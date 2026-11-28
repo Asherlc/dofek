@@ -1,5 +1,25 @@
 # Production Incident Baseline
 
+## 2026-11-28 — MCP activity summary rejected a noncanonical type in Postgres
+
+- **Impact.** One production `get_activity_summary` request failed at
+  14:31:22 PST on release `675528841`.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/7872590353/)
+- **Evidence and cause.** The MCP input schema accepted arbitrary strings in
+  `canonical_types`, and the repository passed them to a PostgreSQL enum
+  comparison. PostgreSQL aborted the query with
+  `invalid input value for enum fitness.canonical_activity_type: "flexibility"`.
+  The request also contained `mobility`, which is outside the canonical enum.
+  [Deployed MCP schema](https://github.com/Asherlc/dofek/blob/67552884145b39b6db77ffeaf714f83383f77db9/packages/server/src/mcp/tools.ts#L503-L534)
+- **Fix and verification.** The tool advertises the shared canonical enum and
+  rejects unsupported values before activity lookup. The MCP route regression
+  covers a filter containing valid and unsupported values. All 20
+  activity-repository integration tests passed against PostgreSQL.
+  [MCP route tests](../packages/server/src/mcp/route.test.ts)
+- **Follow-up.** Verify the next server release and watch the Sentry issue for
+  recurrence. Callers querying yoga and stretching can send `yoga` and
+  `stretching`.
+
 ## 2026-11-27 — Background Apple Health upload returned HTTP 408
 
 - **Impact.** One production iOS user had a quantity-sample upload fail at

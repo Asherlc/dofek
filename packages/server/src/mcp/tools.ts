@@ -517,7 +517,7 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
             "canonical_type_and_purpose",
           ])
           .optional(),
-        canonical_types: z.array(z.string()).optional(),
+        canonical_types: z.array(z.enum(CANONICAL_ACTIVITY_TYPES)).optional(),
       }),
       outputSchema: mcpOutputSchemas.activitySummary,
     },
