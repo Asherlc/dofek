@@ -205,6 +205,58 @@ describe("SleepScreen", () => {
     expect(screen.queryByText("No sleep records in this period")).toBeNull();
   });
 
+  it("shows a standalone refresh error beside cached sleep history", async () => {
+    const today = new Intl.DateTimeFormat("en-CA").format(new Date());
+    mockSleepData = {
+      nightly: [
+        {
+          date: today,
+          startedAt: `${today}T08:00:00.000Z`,
+          endedAt: `${today}T16:00:00.000Z`,
+          localTimeContext: {
+            timezone: "UTC",
+            startUtcOffsetMinutes: 0,
+            endUtcOffsetMinutes: 0,
+            source: "provider_timezone",
+          },
+          durationMinutes: 480,
+          sleepMinutes: 450,
+          deepPct: 20,
+          remPct: 20,
+          lightPct: 50,
+          awakePct: 10,
+          efficiency: 90,
+          stagingAvailable: true,
+          rollingAvgDuration: 450,
+          durationState: { status: "available" },
+          sleepState: { status: "available" },
+          stageState: { status: "available" },
+        },
+      ],
+      averageSleepMinutes: 450,
+      averageEfficiencyPercent: 90,
+    };
+    mockSleepError = new Error("Sleep history refresh failed.");
+
+    const { default: SleepScreen } = await import("../app/sleep");
+    const { rerender } = render(<SleepScreen />);
+
+    expect(screen.getByText("Could not refresh sleep history")).toBeTruthy();
+    expect(screen.getByText("Sleep history refresh failed.")).toBeTruthy();
+    expect(screen.getByText("Recent Nights")).toBeTruthy();
+    expect(screen.getByText("Average Duration")).toBeTruthy();
+    expect(screen.queryByText("No sleep records in this period")).toBeNull();
+    expect(screen.getAllByTestId("query-state-error")).toHaveLength(1);
+
+    mockSleepData = { ...mockSleepData, nightly: [] };
+    rerender(<SleepScreen />);
+
+    expect(screen.getByText("Could not refresh sleep history")).toBeTruthy();
+    expect(screen.getByText("Sleep history refresh failed.")).toBeTruthy();
+    expect(screen.getByText("No sleep records in this period")).toBeTruthy();
+    expect(screen.getAllByTestId("query-state-error")).toHaveLength(1);
+  });
+
   it("shows one truthful empty state without zero-valued summary measurements", async () => {
     mockSleepData = {
       nightly: [],

@@ -70,9 +70,6 @@ vi.mock("../components/PageSection.tsx", () => ({
     </section>
   ),
 }));
-vi.mock("../components/QueryStatePanel.tsx", () => ({
-  QueryStatePanel: ({ error }: { error: Error | null }) => <p>{error?.message ?? "Loading"}</p>,
-}));
 vi.mock("../components/TimeRangeSelector.tsx", () => ({
   TimeRangeSelector: ({ days }: { days: number }) => (
     <fieldset aria-label="Time range">
@@ -417,9 +414,11 @@ describe("SleepPage", () => {
     expect(screen.getByText("Hypnogram")).toBeTruthy();
     expect(screen.getByText("Refresh failed: Latest stages refresh failed")).toBeTruthy();
     expect(screen.getByText("Insight: sleep-effect")).toBeTruthy();
-    expect(screen.queryByText("Sleep history refresh failed")).toBeNull();
+    expect(screen.getByText("Could not refresh sleep history")).toBeTruthy();
+    expect(screen.getByText("Sleep history refresh failed")).toBeTruthy();
+    expect(screen.getByText("Could not refresh sleep insights")).toBeTruthy();
+    expect(screen.getByText("Sleep insights refresh failed")).toBeTruthy();
     expect(screen.queryByText("Latest stages refresh failed")).toBeNull();
-    expect(screen.queryByText("Sleep insights refresh failed")).toBeNull();
   });
 
   it("uses the latest response date independently of trend range and orders the timeline above sources", async () => {

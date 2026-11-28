@@ -240,8 +240,12 @@ export function SleepPage() {
           <div className="mb-3 flex justify-end">
             <TimeRangeSelector days={days} onChange={setDays} />
           </div>
-          {sleepData.isError && !sleepData.data && !isSharedConnectionFailure(sleepData.error) && (
-            <QueryStatePanel error={sleepData.error} height={72} />
+          {sleepData.isError && !isSharedConnectionFailure(sleepData.error) && (
+            <QueryStatePanel
+              error={sleepData.error}
+              title={sleepData.data ? "Could not refresh sleep history" : undefined}
+              height={72}
+            />
           )}
           {!omitEmptySleepList && <SleepChart data={sleepRows} loading={sleepData.isLoading} />}
         </PageSection>
@@ -269,11 +273,13 @@ export function SleepPage() {
               isLoading={lateWorkouts.isPending}
               isFetching={!canShowLateWorkouts && lateWorkouts.data !== undefined}
             />
-            {insightsQuery.isError &&
-              !insightsQuery.data &&
-              !isSharedConnectionFailure(insightsQuery.error) && (
-                <QueryStatePanel error={insightsQuery.error} height={72} />
-              )}
+            {insightsQuery.isError && !isSharedConnectionFailure(insightsQuery.error) && (
+              <QueryStatePanel
+                error={insightsQuery.error}
+                title={insightsQuery.data ? "Could not refresh sleep insights" : undefined}
+                height={72}
+              />
+            )}
             {insightsQuery.isLoading && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {["s1", "s2"].map((id) => (

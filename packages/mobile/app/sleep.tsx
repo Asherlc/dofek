@@ -336,6 +336,17 @@ export default function SleepScreen() {
       {/* Trend range, grouped with the trend content below the independently browsed night. */}
       <DaySelector days={days} onChange={setDays} />
 
+      {sleepQuery.isError &&
+        sleepQuery.data != null &&
+        !isSharedConnectionFailure(sleepQuery.error) && (
+          <QueryStatePanel
+            variant="error"
+            title="Could not refresh sleep history"
+            message={userFacingErrorMessage(sleepQuery.error)}
+            minHeight={72}
+          />
+        )}
+
       {isLoading ? (
         <View style={styles.loadingContainer}>
           <Text style={styles.loadingText}>Loading sleep data...</Text>
