@@ -444,9 +444,10 @@ describe("sleepRouter stagesByDate", () => {
       stage: "awake",
       started_at: "2026-11-15T23:00:15Z",
       ended_at: "2026-11-15T23:01:30Z",
+      stage_unspecified: false,
     };
     const caller = createSleepCaller(vi.fn());
-    const scopedVersion = "v2-2026-04-10-to-2026-04-17";
+    const scopedVersion = "sleep-stage-unspecified-v2-2026-04-10-to-2026-04-17";
     const datedInput = { date: "2026-04-12" };
     cache.set(requestCacheKey("user-1", "stagesByDate", datedInput, "UTC", scopedVersion), {
       date: datedInput.date,
@@ -461,7 +462,10 @@ describe("sleepRouter stagesByDate", () => {
     ]);
     expect(await caller.latestStages()).toEqual([{ ...interval, duration_seconds: 75 }]);
     const sessionInput = { sessionId: "00000000-0000-0000-0000-000000000001" };
-    cache.set(requestCacheKey("user-1", "stages", sessionInput, "UTC"), [interval]);
+    cache.set(
+      requestCacheKey("user-1", "stages", sessionInput, "UTC", "sleep-stage-unspecified-v2"),
+      [interval],
+    );
     expect(await caller.stages(sessionInput)).toEqual([{ ...interval, duration_seconds: 75 }]);
   });
 

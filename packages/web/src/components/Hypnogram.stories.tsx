@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { within } from "storybook/test";
 import { Hypnogram } from "./Hypnogram";
 
 const sampleStages = [
@@ -130,6 +131,57 @@ export const GapsAndBriefAwakenings: Story = {
 };
 
 export const SingleStage: Story = { args: { data: sampleStages.slice(0, 1) } };
+
+// Apple Health can supply awake/asleep timings without stage detail. Those
+// intervals keep their wire "light" value but are labeled Asleep; open the
+// disclosure and select one to review the exact interval and its explanation.
+export const UnstagedTimeline: Story = {
+  args: {
+    data: [
+      {
+        stage: "awake",
+        started_at: "2026-04-02T22:30:00",
+        ended_at: "2026-04-02T22:45:00",
+        duration_seconds: 900,
+      },
+      {
+        stage: "light",
+        started_at: "2026-04-02T22:45:00",
+        ended_at: "2026-04-03T00:15:00",
+        duration_seconds: 5400,
+        stage_unspecified: true,
+      },
+      {
+        stage: "awake",
+        started_at: "2026-04-03T00:15:00",
+        ended_at: "2026-04-03T00:20:00",
+        duration_seconds: 300,
+      },
+      {
+        stage: "light",
+        started_at: "2026-04-03T00:20:00",
+        ended_at: "2026-04-03T02:00:00",
+        duration_seconds: 6000,
+        stage_unspecified: true,
+      },
+      {
+        stage: "light",
+        started_at: "2026-04-03T02:00:00",
+        ended_at: "2026-04-03T02:30:00",
+        duration_seconds: 1800,
+        stage_unspecified: true,
+      },
+    ],
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(canvas.getByRole("button", { name: "View chart data" }));
+    const asleepButtons = canvas.getAllByRole("button", { name: /Asleep interval starting/ });
+    const first = asleepButtons[0];
+    if (!first) throw new Error("Asleep interval button is missing");
+    await userEvent.click(first);
+  },
+};
 
 export const Narrow: Story = {
   decorators: [

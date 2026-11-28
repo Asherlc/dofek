@@ -16,11 +16,26 @@ export const sleepStageRowSchema = z
     stage: z.enum(["deep", "light", "rem", "awake"]),
     started_at: z.string(),
     ended_at: z.string(),
+    stage_unspecified: z.boolean(),
   })
   .transform((stage) => ({
     ...stage,
     duration_seconds: (Date.parse(stage.ended_at) - Date.parse(stage.started_at)) / 1000,
   }));
+
+/**
+ * A "light" interval that really carries no stage detail. Read from the
+ * interval's own session: Apple Health stores awake/asleep timings without
+ * staging, while other providers' light intervals remain genuine Light. The
+ * final three checks guard historical rows whose recorded totals predate the
+ * staging flag.
+ */
+const stageUnspecifiedExpression = sql`(ss.provider_id = 'apple_health'
+  AND st.stage = 'light'
+  AND ss.staging_available = false
+  AND ss.rem_minutes IS NULL
+  AND ss.deep_minutes IS NULL
+  AND ss.light_minutes IS NULL)`;
 
 // ---------------------------------------------------------------------------
 // Repository
@@ -81,7 +96,8 @@ export class SleepRepository extends BaseRepository {
       sql`SELECT
 						st.stage,
 						to_char(st.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS started_at,
-						to_char(st.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS ended_at
+						to_char(st.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS ended_at,
+						${stageUnspecifiedExpression} AS stage_unspecified
 					FROM fitness.sleep_stage st
 					JOIN fitness.sleep_session ss ON ss.id = st.session_id
 					WHERE ss.id = ${sessionId}
@@ -141,8 +157,10 @@ export class SleepRepository extends BaseRepository {
 					SELECT
 						st.stage,
 						to_char(st.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS started_at,
-						to_char(st.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS ended_at
+						to_char(st.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS ended_at,
+						${stageUnspecifiedExpression} AS stage_unspecified
 					FROM fitness.sleep_stage st
+					JOIN fitness.sleep_session ss ON ss.id = st.session_id
 					WHERE st.session_id = (SELECT id FROM best_stage_session)
 					ORDER BY st.started_at ASC`,
     );

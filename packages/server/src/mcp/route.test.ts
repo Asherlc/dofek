@@ -1189,7 +1189,10 @@ describe("createMcpRouter", () => {
     });
     expect(findListedTool(tools, "get_activity_summary").inputSchema).toMatchObject({
       properties: {
-        canonical_types: { type: "array" },
+        canonical_types: {
+          type: "array",
+          items: { enum: expect.arrayContaining(["yoga", "stretching", "other"]), type: "string" },
+        },
         group_by: {
           enum: [
             "canonical_type",
@@ -3418,6 +3421,26 @@ describe("createMcpRouter", () => {
     });
   });
 
+  it("rejects unsupported activity summary filters before looking up activities", async () => {
+    authorizeMcpToken();
+
+    const response = await request(createTestApp(), {
+      authorization: "Bearer good-token",
+      body: createToolCallRequest("get_activity_summary", {
+        canonical_types: ["yoga", "flexibility", "mobility"],
+        end_date: "2026-11-28",
+        start_date: "2026-11-05",
+      }),
+    });
+
+    const { result } = toolCallResponseSchema.parse(parseJsonRpcEvent(response.text));
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toContain(
+      "Input validation error: Invalid arguments for tool get_activity_summary",
+    );
+    expect(toolTestMocks.activityListRange).not.toHaveBeenCalled();
+  });
+
   it("reports the percentage of activities that remain unclassified", async () => {
     authorizeMcpToken();
     toolTestMocks.activityListRange.mockResolvedValue([
@@ -3448,11 +3471,16 @@ describe("createMcpRouter", () => {
     const response = await request(createTestApp(), {
       authorization: "Bearer good-token",
       body: createToolCallRequest("get_activity_summary", {
+        canonical_types: ["cycling", "other"],
         end_date: "2026-08-21",
         start_date: "2026-08-02",
       }),
     });
 
+    expect(toolTestMocks.activityListRange).toHaveBeenCalledWith("2026-08-02", "2026-08-21", [
+      "cycling",
+      "other",
+    ]);
     expect(parseToolCallText(response.text)).toMatchObject({
       unclassified_pct: 10,
       summaries: expect.arrayContaining([

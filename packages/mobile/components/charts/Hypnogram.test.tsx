@@ -169,4 +169,69 @@ describe("Hypnogram", () => {
     expect(screen.getAllByText("REM").length).toBeGreaterThan(0);
     expect(screen.getByText(/10:30:00 PM to 11:00:00 PM/)).toBeDefined();
   });
+
+  const unstagedStages = [
+    {
+      stage: "awake",
+      started_at: "2026-11-27T23:00:00",
+      ended_at: "2026-11-27T23:15:00",
+      duration_seconds: 900,
+    },
+    {
+      stage: "light",
+      started_at: "2026-11-27T23:15:00",
+      ended_at: "2026-11-28T00:45:00",
+      duration_seconds: 5400,
+      stage_unspecified: true,
+    },
+    {
+      stage: "light",
+      started_at: "2026-11-28T00:45:00",
+      ended_at: "2026-11-28T01:45:00",
+      duration_seconds: 3600,
+      stage_unspecified: true,
+    },
+  ];
+
+  it("shows Awake and Asleep lanes with an explanation when stage detail is unavailable", () => {
+    render(<Hypnogram data={unstagedStages} />);
+    expect(screen.getByText("Awake")).toBeDefined();
+    expect(screen.getByText("Asleep")).toBeDefined();
+    expect(screen.getByText("Sleep stages were unavailable for this timeline.")).toBeDefined();
+    expect(screen.queryByText("REM")).toBeNull();
+    expect(screen.queryByText("Light")).toBeNull();
+    expect(screen.queryByText("Deep")).toBeNull();
+  });
+
+  it("labels unstaged intervals as Asleep in the disclosure and selection detail", () => {
+    render(<Hypnogram data={unstagedStages} />);
+    fireEvent.click(screen.getByRole("button", { name: "View Sleep stages data" }));
+    const asleepRows = screen.getAllByRole("button", { name: /Asleep:/ });
+    expect(asleepRows).toHaveLength(2);
+    const first = asleepRows[0];
+    if (!first) throw new Error("Asleep interval row is missing");
+    fireEvent.click(first);
+    expect(screen.getByText(/Asleep · 11:15:00 PM – 12:45:00 AM/)).toBeDefined();
+    expect(screen.queryByText(/Light ·/)).toBeNull();
+  });
+
+  it("keeps four stage lanes and Light labels when stage detail is available", () => {
+    render(
+      <Hypnogram
+        data={[
+          {
+            stage: "light",
+            started_at: "2026-11-28T02:00:00",
+            ended_at: "2026-11-28T03:00:00",
+            duration_seconds: 3600,
+            stage_unspecified: false,
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("Light")).toBeDefined();
+    expect(screen.getByText("REM")).toBeDefined();
+    expect(screen.getByText("Deep")).toBeDefined();
+    expect(screen.queryByText("Sleep stages were unavailable for this timeline.")).toBeNull();
+  });
 });
