@@ -572,7 +572,7 @@ describe("sleep router integration", () => {
       VALUES ('whoop_totals', 1, 1)
       ON CONFLICT (provider_id) DO UPDATE SET priority = 1, sleep_priority = 1
     `);
-    // WHOOP wins dedup with recorded totals but no plottable stages; Apple
+    // WHOOP wins dedup with recorded totals but no stage intervals; Apple
     // Health has awake/light timings but no totals or staging detail.
     await testCtx.db.execute(sql`
       INSERT INTO fitness.sleep_session (
