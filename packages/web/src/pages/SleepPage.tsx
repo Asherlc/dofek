@@ -15,7 +15,6 @@ import { PageLayout } from "../components/PageLayout.tsx";
 import { PageSection } from "../components/PageSection.tsx";
 import { ProcessingStatusWidget } from "../components/ProcessingStatusWidget.tsx";
 import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
-import { RecordedDailyMetrics } from "../components/RecordedDailyMetrics.tsx";
 import { SleepChart } from "../components/SleepChart.tsx";
 import { SleepDataSourcesTable } from "../components/SleepDataSourcesTable.tsx";
 import { TimeRangeSelector } from "../components/TimeRangeSelector.tsx";
@@ -91,11 +90,6 @@ export function SleepPage() {
   const stagesByDate = trpc.sleep.stagesByDate.useQuery(
     selectedDate ? { date: selectedDate } : undefined,
   );
-  const recorded = trpc.dailyMetrics.recorded.useQuery({
-    ...selectedRangeQueryInput(days),
-    endDate,
-    group: "sleep",
-  });
   const insightsQuery = trpc.insights.compute.useQuery({
     ...minimumSelectedRangeQueryInput(days, 90),
     endDate,
@@ -118,13 +112,9 @@ export function SleepPage() {
   // Night stages, the trend, insights, and processing status can all fail from
   // the same offline condition. Group only visible failures so one notice is
   // shown and every matching copy is suppressed.
-  const connectionFailures = [
-    stagesByDate,
-    sleepData,
-    recorded,
-    insightsQuery,
-    processingStatus,
-  ].filter((query) => query.error != null && isConnectionFailure(query.error));
+  const connectionFailures = [stagesByDate, sleepData, insightsQuery, processingStatus].filter(
+    (query) => query.error != null && isConnectionFailure(query.error),
+  );
   const sharedConnectionFailure = connectionFailures.length > 1;
   const isSharedConnectionFailure = (error: unknown) =>
     sharedConnectionFailure && isConnectionFailure(error);
@@ -183,11 +173,6 @@ export function SleepPage() {
           }
           loading={processingStatus.isLoading}
         />
-
-        <RecordedDailyMetrics rows={recorded.data} />
-        {recorded.isError && !recorded.data && !isSharedConnectionFailure(recorded.error) && (
-          <QueryStatePanel error={recorded.error} height={72} />
-        )}
 
         <PageSection title="Night’s Stages">
           <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -255,8 +240,12 @@ export function SleepPage() {
           <div className="mb-3 flex justify-end">
             <TimeRangeSelector days={days} onChange={setDays} />
           </div>
-          {sleepData.isError && !sleepData.data && !isSharedConnectionFailure(sleepData.error) && (
-            <QueryStatePanel error={sleepData.error} height={72} />
+          {sleepData.isError && !isSharedConnectionFailure(sleepData.error) && (
+            <QueryStatePanel
+              error={sleepData.error}
+              title={sleepData.data ? "Could not refresh sleep history" : undefined}
+              height={72}
+            />
           )}
           {!omitEmptySleepList && <SleepChart data={sleepRows} loading={sleepData.isLoading} />}
         </PageSection>
@@ -284,11 +273,13 @@ export function SleepPage() {
               isLoading={lateWorkouts.isPending}
               isFetching={!canShowLateWorkouts && lateWorkouts.data !== undefined}
             />
-            {insightsQuery.isError &&
-              !insightsQuery.data &&
-              !isSharedConnectionFailure(insightsQuery.error) && (
-                <QueryStatePanel error={insightsQuery.error} height={72} />
-              )}
+            {insightsQuery.isError && !isSharedConnectionFailure(insightsQuery.error) && (
+              <QueryStatePanel
+                error={insightsQuery.error}
+                title={insightsQuery.data ? "Could not refresh sleep insights" : undefined}
+                height={72}
+              />
+            )}
             {insightsQuery.isLoading && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {["s1", "s2"].map((id) => (
