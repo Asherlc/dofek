@@ -888,8 +888,8 @@ metadata to `null`, using a [Zod default](https://zod.dev/api#defaults) while
 retaining a required nullable field in parsed records. Older responses during
 rolling deployments can therefore use the representative activity type for an
 unnamed activity. Supplied primary titles and types keep precedence in the
-[activity card](components/ActivityCard.tsx); unrelated required response fields
-remain validated.
+[completed activity card](components/CompletedActivityCard.tsx); unrelated required
+response fields remain validated.
 
 Cycling activities resolve dated manual FTP from `activity.powerZones`. When
 power is present and no FTP applies, **Set FTP for this date** opens Models &

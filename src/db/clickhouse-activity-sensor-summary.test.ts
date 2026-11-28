@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { extractClickHouseTableColumnNames } from "./clickhouse-activity-sensor-summary.ts";
 import {
   buildActivitySensorSummaryRowsTableSql,
-  extractClickHouseTableColumnNames,
   extractDbtFinalSelectColumnNames,
-} from "./clickhouse-activity-sensor-summary.ts";
+} from "./clickhouse-activity-sensor-summary-test-helpers.ts";
 
 const modelSql = readFileSync(
   new URL("../../analytics/models/read_models/activity_sensor_summary_rows.sql", import.meta.url),

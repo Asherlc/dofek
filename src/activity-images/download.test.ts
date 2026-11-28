@@ -1,11 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { inspectImageBytes, isPublicImageAddress, validateImageUrl } from "./download.ts";
+import { isPublicImageAddress, validateImageUrl } from "./download.ts";
 
-const png = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ1sAAAAASUVORK5CYII=",
-  "base64",
-);
 describe("private image downloads", () => {
   it("loads image errors and retry metadata in Node's production TypeScript mode", () => {
     const moduleUrl = new URL("./download.ts", import.meta.url).href;
@@ -73,55 +69,7 @@ describe("private image downloads", () => {
       "cdn.test",
     );
   });
-  it("recognizes originals without transforming bytes", async () => {
-    const metadata = await inspectImageBytes(png, "image/png");
-    expect(metadata).toMatchObject({
-      width: 1,
-      height: 1,
-      mimeType: "image/png",
-      sizeBytes: png.length,
-    });
-    expect(metadata.sha256).toMatch(/^[a-f0-9]{64}$/);
-  });
-  it("rejects fake images and mismatched content types", async () => {
-    await expect(
-      inspectImageBytes(Buffer.from("<html>error</html>"), "image/png"),
-    ).rejects.toThrow();
-    await expect(inspectImageBytes(png, "image/jpeg")).rejects.toThrow("MIME");
-  });
 });
-
-it.each(["jpeg", "png", "webp", "gif", "avif"])(
-  "recognizes %s originals without recompressing them",
-  async (format) => {
-    const { default: sharp } = await import("sharp");
-    let image = sharp({
-      create: { width: 2, height: 2, channels: 3, background: { r: 1, g: 2, b: 3 } },
-    });
-    switch (format) {
-      case "jpeg":
-        image = image.jpeg();
-        break;
-      case "png":
-        image = image.png();
-        break;
-      case "webp":
-        image = image.webp();
-        break;
-      case "gif":
-        image = image.gif();
-        break;
-      case "avif":
-        image = image.avif();
-        break;
-    }
-    const bytes = await image.toBuffer();
-    const before = Buffer.from(bytes);
-    const metadata = await inspectImageBytes(bytes, `image/${format}`);
-    expect(bytes).toEqual(before);
-    expect(metadata).toMatchObject({ width: 2, height: 2, mimeType: `image/${format}` });
-  },
-);
 
 it.each([
   "0.1.2.3",
@@ -144,19 +92,6 @@ it.each(["172.15.255.255", "172.32.0.1", "192.1.1.1", "2001:4860:4860::8888", "3
   "allows routable image address %s",
   (ip) => expect(isPublicImageAddress(ip)).toBe(true),
 );
-it("normalizes a declared image type including whitespace and MIME parameters", async () => {
-  expect(await inspectImageBytes(png, "  IMAGE/PNG  ; charset=binary")).toMatchObject({
-    mimeType: "image/png",
-    width: 1,
-    height: 1,
-    sizeBytes: png.length,
-  });
-  await expect(inspectImageBytes(Buffer.alloc(0), "image/png")).rejects.toThrow("image_size_limit");
-  await expect(inspectImageBytes(Buffer.alloc(50 * 1024 * 1024 + 1), "image/png")).rejects.toThrow(
-    "image_size_limit",
-  );
-});
-
 it("enforces transport restrictions independently of the provider origin allowlist", () => {
   for (const [url, origin] of [
     ["http://cdn.test/a", "http://cdn.test"],
@@ -166,11 +101,4 @@ it("enforces transport restrictions independently of the provider origin allowli
   ])
     expect(() => validateImageUrl(url ?? "", [origin ?? ""])).toThrow("image_origin_rejected");
   expect(isPublicImageAddress("2-not-an-ip")).toBe(false);
-});
-it("accepts an original at the exact byte limit", async () => {
-  const bytes = Buffer.concat([png, Buffer.alloc(50 * 1024 * 1024 - png.length)]);
-  expect(await inspectImageBytes(bytes, "image/png")).toMatchObject({
-    sizeBytes: 50 * 1024 * 1024,
-    mimeType: "image/png",
-  });
 });

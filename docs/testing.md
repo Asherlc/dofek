@@ -63,6 +63,17 @@ The inventory below preserves the original job IDs and check names from before
 extraction, so reviewers can map the historical combined workflow to its new
 owners. The protected merge contexts remain listed above.
 
+### Knip
+
+The Knip job runs two required checks against the same candidate commit.
+`pnpm knip` examines the full workspace, including tests, stories and development
+dependencies. `pnpm knip --production` traces runtime imports from the
+production entry points, including the server, workers, migrations and Expo
+routes. In [knip.json](../knip.json), suffix custom production entry and project
+patterns with `!`. Keep test fixtures in test support paths so production mode
+can identify source code that has lost its runtime callers.
+[Knip production mode](https://knip.dev/features/production-mode)
+
 ### Historical job inventory
 
 Before extraction, `test.yml` owned most test, lint, and policy jobs. This

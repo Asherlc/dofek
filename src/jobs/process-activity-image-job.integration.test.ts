@@ -7,7 +7,7 @@ import type { StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createSeaweedFsS3Container } from "../account-erasure/test-helpers.ts";
 import { createActivityImageJobDependencies } from "../activity-images/acquire.ts";
-import { inspectImageBytes } from "../activity-images/download.ts";
+import { inspectImageBytes } from "../activity-images/original-image-test-helpers.ts";
 import { activityImageObjectKey, eraseActivityImageObjects } from "../activity-images/storage.ts";
 import { initiateAccountErasure } from "../db/account-erasure.ts";
 import {

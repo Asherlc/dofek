@@ -1,15 +1,9 @@
-import { z } from "zod";
 import type { ClickHouseClient } from "../db/clickhouse.ts";
-import { METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE } from "../metric-stream/clickhouse-table.ts";
 
 export interface WaitForPeerDbActivityDeletesOptions {
   timeoutMs?: number;
   pollIntervalMs?: number;
 }
-
-const metricStreamDeleteAcknowledgementCountRowsSchema = z.array(
-  z.object({ acknowledgement_count: z.coerce.number().int().nonnegative() }),
-);
 
 export async function countActivePeerDbActivities(
   client: ClickHouseClient,
@@ -93,41 +87,6 @@ export async function waitForPeerDbActivityRestores(
 
   throw new Error(
     `Timed out waiting for PeerDB to reflect restoration of ${uniqueActivityIds.length} activities`,
-  );
-}
-
-async function countMetricStreamDeleteAcknowledgements(
-  client: ClickHouseClient,
-  eventId: string,
-): Promise<number> {
-  const result = await client.query({
-    query: `SELECT count() AS acknowledgement_count
-      FROM ${METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE}
-      WHERE event_id = {eventId:UUID}`,
-    format: "JSONEachRow",
-    query_params: { eventId },
-  });
-  const rows = metricStreamDeleteAcknowledgementCountRowsSchema.parse(await result.json());
-  return rows[0]?.acknowledgement_count ?? 0;
-}
-
-export async function waitForMetricStreamDeleteAcknowledgement(
-  client: ClickHouseClient,
-  eventId: string,
-  options: WaitForPeerDbActivityDeletesOptions = {},
-): Promise<void> {
-  const timeoutMs = options.timeoutMs ?? 120_000;
-  const pollIntervalMs = options.pollIntervalMs ?? 2_000;
-  const deadline = Date.now() + timeoutMs;
-
-  while (Date.now() < deadline) {
-    const acknowledgementCount = await countMetricStreamDeleteAcknowledgements(client, eventId);
-    if (acknowledgementCount > 0) return;
-    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
-  }
-
-  throw new Error(
-    `Timed out waiting for ClickHouse to acknowledge metric-stream deletion event ${eventId}`,
   );
 }
 

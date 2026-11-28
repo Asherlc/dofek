@@ -42,13 +42,6 @@ export const EQUIVALENCE_STRENGTHS = [
 
 export type EquivalenceStrength = (typeof EQUIVALENCE_STRENGTHS)[number];
 
-/** A reusable identity; it deliberately excludes a provider activity instance ID. */
-export interface RepeatedEffortKey {
-  kind: EffortIdentityKind;
-  namespace: string | null;
-  value: string;
-}
-
 export type {
   AcceptedRouteMatchEvidence,
   NormalizedRoutePoint,

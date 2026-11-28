@@ -46,20 +46,6 @@ export async function executeWithSchema<T extends z.ZodType>(
 }
 
 /**
- * Zod schema for SQL date columns (::date).
- * Database drivers may return Date objects or strings. This schema normalizes
- * both to YYYY-MM-DD strings.
- *
- * We intentionally do not normalize SQL DATE values to JavaScript Date objects:
- * a date-only value gains an implicit timezone once coerced to Date, which can
- * shift the calendar day in clients. Keeping YYYY-MM-DD as the canonical shape
- * preserves the exact date across JSON boundaries.
- */
-export const dateStringSchema = z
-  .union([z.string(), z.date()])
-  .transform((value) => (value instanceof Date ? value.toISOString().slice(0, 10) : value));
-
-/**
  * Zod schema for SQL timestamp/timestamptz columns.
  * Database drivers may return Date objects or strings. This schema normalizes
  * both to ISO 8601 strings that all browsers (including Safari) can parse.

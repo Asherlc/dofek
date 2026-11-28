@@ -7,7 +7,7 @@ import {
 } from "../../../src/db/clickhouse.ts";
 import { buildActivityStepCadenceRowsTableSql } from "../../../src/db/clickhouse-activity-step-cadence.ts";
 import { buildActivitySummaryRowsTableSql } from "../../../src/db/clickhouse-activity-summary.ts";
-import { buildActivitySensorSummaryRowsTableSql } from "../../../src/db/clickhouse-activity-sensor-summary.ts";
+import { buildActivitySensorSummaryRowsTableSql } from "../../../src/db/clickhouse-activity-sensor-summary-test-helpers.ts";
 import { createActivitySourceRecordsSql } from "../../../src/db/activity-payload-dbt-source-test-helpers.ts";
 import { readModelSql, renderDbtModelSql } from "../../../src/db/read-model-sql-test-helpers.ts";
 import { buildIngestMetricStreamCreateTableSql } from "../../../src/metric-stream/clickhouse-table.ts";
