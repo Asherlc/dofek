@@ -62,6 +62,7 @@ function createStages(date: string) {
     started_at: `${date}T05:30:${String(index * 10).padStart(2, "0")}.000Z`,
     ended_at: `${date}T05:40:${String(index * 10).padStart(2, "0")}.000Z`,
     duration_seconds: 600,
+    stage_unspecified: false,
   }));
 }
 
