@@ -547,4 +547,117 @@ describe("sleep router integration", () => {
 
     expect(stages).toEqual([]);
   });
+  type StageRow = { stage: string; stage_unspecified: boolean };
+  const selectedStages = (rows: StageRow[]) =>
+    rows.map(({ stage, stage_unspecified }) => ({ stage, stage_unspecified }));
+
+  it("marks unstaged Apple Health light intervals as unspecified across session, date, and latest reads", async () => {
+    const whoopSessionId = "00000000-0000-4000-8000-000000001800";
+    const appleHealthSessionId = "00000000-0000-4000-8000-000000001801";
+    const night = new Date(`${fixtureDate}T00:00:00Z`);
+    night.setUTCDate(night.getUTCDate() + 2);
+    const day = night.toISOString().slice(0, 10);
+    night.setUTCDate(night.getUTCDate() + 1);
+    const nextDay = night.toISOString().slice(0, 10);
+
+    await testCtx.db.execute(sql`
+      INSERT INTO fitness.provider (id, name, user_id)
+      VALUES
+        ('apple_health', 'Apple Health', ${TEST_USER_ID}),
+        ('whoop_totals', 'WHOOP Totals', ${TEST_USER_ID})
+      ON CONFLICT DO NOTHING
+    `);
+    await testCtx.db.execute(sql`
+      INSERT INTO fitness.provider_priority (provider_id, priority, sleep_priority)
+      VALUES ('whoop_totals', 1, 1)
+      ON CONFLICT (provider_id) DO UPDATE SET priority = 1, sleep_priority = 1
+    `);
+    // WHOOP wins dedup with recorded totals but no plottable stages; Apple
+    // Health has awake/light timings but no totals or staging detail.
+    await testCtx.db.execute(sql`
+      INSERT INTO fitness.sleep_session (
+        id, provider_id, user_id, started_at, ended_at,
+        duration_minutes, deep_minutes, rem_minutes, light_minutes, awake_minutes,
+        staging_available, sleep_type
+      ) VALUES
+        (
+          ${whoopSessionId}::uuid, 'whoop_totals', ${TEST_USER_ID},
+          ${`${day}T22:30:00Z`}::timestamptz, ${`${nextDay}T05:30:00Z`}::timestamptz,
+          420, 66, 184, 120, 30, true, 'sleep'
+        ),
+        (
+          ${appleHealthSessionId}::uuid, 'apple_health', ${TEST_USER_ID},
+          ${`${day}T23:00:00Z`}::timestamptz, ${`${nextDay}T05:00:00Z`}::timestamptz,
+          360, NULL, NULL, NULL, 30, false, 'sleep'
+        )
+    `);
+    await testCtx.db.execute(sql`
+      INSERT INTO fitness.sleep_stage (session_id, stage, started_at, ended_at)
+      VALUES
+        (${appleHealthSessionId}::uuid, 'awake', ${`${day}T23:00:00Z`}::timestamptz, ${`${day}T23:15:00Z`}::timestamptz),
+        (${appleHealthSessionId}::uuid, 'light', ${`${day}T23:15:00Z`}::timestamptz, ${`${nextDay}T01:00:00Z`}::timestamptz)
+    `);
+    await syncClickHouseTestActivitySensorStore(testCtx);
+
+    const expected: StageRow[] = [
+      { stage: "awake", stage_unspecified: false },
+      { stage: "light", stage_unspecified: true },
+    ];
+    await queryCache.invalidateAll();
+    const latest = await query<{ date: string; selected_session_id: string | null }>(
+      "sleep.latest",
+    );
+    // daily_sleep dates by started_at minus six hours, not the wake date, so
+    // read the date back instead of deriving it from the session's end.
+    expect(latest?.selected_session_id).toBe(whoopSessionId);
+    expect(
+      selectedStages(await query<StageRow[]>("sleep.stages", { sessionId: appleHealthSessionId })),
+    ).toEqual(expected);
+    expect(selectedStages(await query<StageRow[]>("sleep.latestStages"))).toEqual(expected);
+    expect(
+      selectedStages(
+        (await query<{ stages: StageRow[] }>("sleep.stagesByDate", { date: latest?.date })).stages,
+      ),
+    ).toEqual(expected);
+  });
+
+  it("keeps recorded Light labeled Light for staged and historical total-bearing sessions", async () => {
+    const stagedId = "00000000-0000-4000-8000-000000001810";
+    const historicalId = "00000000-0000-4000-8000-000000001811";
+    const otherProviderId = "00000000-0000-4000-8000-000000001812";
+    const night = new Date(`${fixtureDate}T00:00:00Z`);
+    night.setUTCDate(night.getUTCDate() + 3);
+    const day = night.toISOString().slice(0, 10);
+    night.setUTCDate(night.getUTCDate() + 1);
+    const nextDay = night.toISOString().slice(0, 10);
+    const start = `${day}T23:00:00Z`;
+    const stageEnd = `${day}T23:30:00Z`;
+
+    // Staged Apple Health, a historical Apple Health row whose totals predate
+    // the staging flag, and another provider's true Light must stay Light.
+    await testCtx.db.execute(sql`
+      INSERT INTO fitness.sleep_session (
+        id, provider_id, user_id, started_at, ended_at,
+        duration_minutes, deep_minutes, rem_minutes, light_minutes, awake_minutes,
+        staging_available, sleep_type
+      ) VALUES
+        (${stagedId}::uuid, 'apple_health', ${TEST_USER_ID}, ${start}::timestamptz, ${`${nextDay}T05:00:00Z`}::timestamptz, 360, 60, 90, 180, 30, true, 'sleep'),
+        (${historicalId}::uuid, 'apple_health', ${TEST_USER_ID}, ${start}::timestamptz, ${`${nextDay}T05:00:00Z`}::timestamptz, 360, NULL, NULL, 90, 30, false, 'sleep'),
+        (${otherProviderId}::uuid, 'test_provider', ${TEST_USER_ID}, ${start}::timestamptz, ${`${nextDay}T05:00:00Z`}::timestamptz, 360, NULL, NULL, NULL, 30, false, 'sleep')
+    `);
+    await testCtx.db.execute(sql`
+      INSERT INTO fitness.sleep_stage (session_id, stage, started_at, ended_at)
+      VALUES
+        (${stagedId}::uuid, 'light', ${start}::timestamptz, ${stageEnd}::timestamptz),
+        (${historicalId}::uuid, 'light', ${start}::timestamptz, ${stageEnd}::timestamptz),
+        (${otherProviderId}::uuid, 'light', ${start}::timestamptz, ${stageEnd}::timestamptz)
+    `);
+
+    await queryCache.invalidateAll();
+    for (const sessionId of [stagedId, historicalId, otherProviderId]) {
+      expect(selectedStages(await query<StageRow[]>("sleep.stages", { sessionId }))).toEqual([
+        { stage: "light", stage_unspecified: false },
+      ]);
+    }
+  });
 });

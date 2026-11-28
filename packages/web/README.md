@@ -29,7 +29,11 @@ recommendations have been retired as described in the
   The [stage chart](src/components/Hypnogram.tsx) uses four labeled lanes with
   solid start/end interval blocks and blank gaps. Hover, tap, or select an exact
   value in the data disclosure to inspect the stage, times, and server-computed
-  duration. It uses ECharts' [custom interval rendering](https://github.com/apache/echarts-doc/blob/master/en/tutorial/custom-series.md).
+  duration. When the server marks every asleep interval `stage_unspecified`
+  (timings recorded without stage detail), the chart shows Awake and Asleep
+  lanes instead of four stage lanes, explains that stages were unavailable, and
+  labels those intervals Asleep in the data disclosure and selection detail. The
+  recorded interval times and duration are unchanged. It uses ECharts' [custom interval rendering](https://github.com/apache/echarts-doc/blob/master/en/tutorial/custom-series.md).
 - **Late workouts & sleep**: Sleep Insights follows the selected trend range and
   shows the effective dates, matched nights, and measured-load count. Open **View
   nights** to compare workout finish and sleep onset with usual onset, and to

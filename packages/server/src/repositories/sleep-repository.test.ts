@@ -111,7 +111,9 @@ describe("SleepRepository", () => {
       ["2026-11-15T23:30:00Z", "2026-11-16T00:30:30Z", 3630],
       ["2026-11-01T01:59:45-07:00", "2026-11-01T01:00:00-08:00", 15],
     ])("supplies elapsed seconds for %s to %s", async (started_at, ended_at, expected) => {
-      const { repo } = makeRepository({ postgresRows: [{ stage: "awake", started_at, ended_at }] });
+      const { repo } = makeRepository({
+        postgresRows: [{ stage: "awake", started_at, ended_at, stage_unspecified: false }],
+      });
       const result = await repo.getStages("00000000-0000-0000-0000-000000000001");
       expect(result[0]).toMatchObject({ duration_seconds: expected });
     });
@@ -128,11 +130,13 @@ describe("SleepRepository", () => {
             stage: "deep",
             started_at: "2026-03-27T23:30:00Z",
             ended_at: "2026-03-28T00:15:00Z",
+            stage_unspecified: false,
           },
           {
             stage: "rem",
             started_at: "2026-03-28T00:15:00Z",
             ended_at: "2026-03-28T01:00:00Z",
+            stage_unspecified: false,
           },
         ],
       });
@@ -162,6 +166,7 @@ describe("SleepRepository", () => {
             stage: "light",
             started_at: "2026-03-27T23:30:00Z",
             ended_at: "2026-03-28T00:00:00Z",
+            stage_unspecified: false,
           },
         ],
         clickHouseRows: [
@@ -206,7 +211,12 @@ describe("SleepRepository", () => {
           },
         ],
         postgresRows: [
-          { stage: "deep", started_at: "2026-03-27T23:30:00Z", ended_at: "2026-03-28T00:15:00Z" },
+          {
+            stage: "deep",
+            started_at: "2026-03-27T23:30:00Z",
+            ended_at: "2026-03-28T00:15:00Z",
+            stage_unspecified: false,
+          },
         ],
       });
 
@@ -218,6 +228,7 @@ describe("SleepRepository", () => {
             started_at: "2026-03-27T23:30:00Z",
             ended_at: "2026-03-28T00:15:00Z",
             duration_seconds: 2700,
+            stage_unspecified: false,
           },
         ],
       });

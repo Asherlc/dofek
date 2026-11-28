@@ -157,4 +157,94 @@ describe("Hypnogram", () => {
     rerender(<Hypnogram data={[]} loading />);
     expect(screen.getByText("Loading chart")).toBeTruthy();
   });
+
+  const unstagedStages = [
+    {
+      stage: "awake",
+      started_at: "2026-11-27T23:00:00",
+      ended_at: "2026-11-27T23:15:00",
+      duration_seconds: 900,
+    },
+    {
+      stage: "light",
+      started_at: "2026-11-27T23:15:00",
+      ended_at: "2026-11-28T00:45:00",
+      duration_seconds: 5400,
+      stage_unspecified: true,
+    },
+    {
+      stage: "light",
+      started_at: "2026-11-28T00:45:00",
+      ended_at: "2026-11-28T01:45:00",
+      duration_seconds: 3600,
+      stage_unspecified: true,
+    },
+  ];
+
+  it("shows Awake and Asleep lanes with an explanation when stage detail is unavailable", () => {
+    render(<Hypnogram data={unstagedStages} />);
+    const chart = renderChart();
+    try {
+      const labels = Array.from(
+        new DOMParser()
+          .parseFromString(chart.renderToSVGString(), "image/svg+xml")
+          .querySelectorAll("text"),
+        (node) => node.textContent,
+      );
+      expect(labels).toEqual(expect.arrayContaining(["Awake", "Asleep"]));
+      for (const label of ["REM", "Light", "Deep"]) expect(labels).not.toContain(label);
+    } finally {
+      chart.dispose();
+    }
+    expect(screen.getByText("Sleep stages were unavailable for this timeline.")).toBeDefined();
+    fireEvent.click(screen.getByText("View chart data"));
+    expect(screen.getAllByRole("button", { name: /Asleep interval starting/ })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /Light interval/ })).toBeNull();
+    expect(screen.getAllByRole("row")).toHaveLength(4);
+  });
+
+  it("labels a selected unstaged interval as Asleep without changing its recorded time", () => {
+    render(<Hypnogram data={unstagedStages} />);
+    fireEvent.click(screen.getByText("View chart data"));
+    const asleepButtons = screen.getAllByRole("button", { name: /Asleep interval starting/ });
+    const first = asleepButtons[0];
+    if (!first) throw new Error("Asleep interval button is missing");
+    fireEvent.click(first);
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("Asleep");
+    expect(status.textContent).not.toContain("Light");
+    expect(status.textContent).toContain("11:15:00 PM");
+    expect(status.textContent).toContain("12:45:00 AM");
+    expect(status.textContent).toContain("1h 30m");
+  });
+
+  it("keeps four stage lanes and Light labels when stage detail is available", () => {
+    render(
+      <Hypnogram
+        data={[
+          {
+            stage: "light",
+            started_at: "2026-11-28T02:00:00Z",
+            ended_at: "2026-11-28T03:00:00Z",
+            duration_seconds: 3600,
+            stage_unspecified: false,
+          },
+        ]}
+      />,
+    );
+    const chart = renderChart();
+    try {
+      const labels = Array.from(
+        new DOMParser()
+          .parseFromString(chart.renderToSVGString(), "image/svg+xml")
+          .querySelectorAll("text"),
+        (node) => node.textContent,
+      );
+      expect(labels).toEqual(expect.arrayContaining(["Awake", "REM", "Light", "Deep"]));
+    } finally {
+      chart.dispose();
+    }
+    fireEvent.click(screen.getByText("View chart data"));
+    expect(screen.getByRole("button", { name: /Light interval starting/ })).toBeDefined();
+  });
 });
