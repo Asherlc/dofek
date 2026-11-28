@@ -75,8 +75,10 @@ function NightEvidence({ night, timezone }: { night: LateWorkoutSleepNight; time
         </View>
       </View>
       <Text style={styles.muted}>
-        Sleep record from {providerLabel(night.sleepProvider)} · Usual onset{" "}
-        {clock(reference.timestamp)}
+        Sleep record from {providerLabel(night.sleepProvider)}
+        {night.sleepOnset?.method === "first_asleep_stage" &&
+          " (onset estimated from sleep stages)"}{" "}
+        · Usual onset {clock(reference.timestamp)}
       </Text>
       {reference.reason && <Text style={styles.text}>{reference.reason}</Text>}
       <Pressable
@@ -108,7 +110,7 @@ function NightEvidence({ night, timezone }: { night: LateWorkoutSleepNight; time
           {reference.referenceNights.map((record) => (
             <Text style={styles.text} key={record.episodeId}>
               {formatDateShort(record.date, calendarDateOptions)} ·{" "}
-              {providerLabel(record.sleepProvider)} · {record.episodeId}
+              {providerLabel(record.sleepProvider)} · {record.sourceSessionId} · {record.episodeId}
             </Text>
           ))}
           {reference.ambiguousReferenceDates.map((date) => (

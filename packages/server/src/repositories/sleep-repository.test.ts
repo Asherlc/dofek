@@ -1,3 +1,4 @@
+import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it, vi } from "vitest";
 import { makeMockSensorStore } from "../routers/test-helpers.ts";
 import { SleepRepository } from "./sleep-repository.ts";
@@ -61,8 +62,9 @@ describe("SleepRepository", () => {
       );
       expect(execute).not.toHaveBeenCalled();
       const queryText = vi.mocked(sensorStore.query).mock.calls[0]?.[1] ?? "";
-      expect(queryText).toContain("analytics.daily_sleep");
-      expect(queryText).not.toContain("fitness.v_sleep");
+      expect(queryText).toContain("postgres_fitness.sleep_session FINAL");
+      expect(queryText).toContain("sleep_onset");
+      expect(queryText).not.toContain("analytics.daily_sleep");
     });
 
     it("handles nullable fields", async () => {
@@ -100,7 +102,7 @@ describe("SleepRepository", () => {
       await repo.listRange("2026-03-20", "2026-03-28");
 
       expect(vi.mocked(sensorStore.query).mock.calls[0]?.[2]).toMatchObject({
-        days: 8,
+        startDate: "2026-03-20",
         endDate: "2026-03-28",
       });
     });
@@ -181,16 +183,18 @@ describe("SleepRepository", () => {
       const result = await repo.getLatestStages();
       expect(result).toHaveLength(1);
       expect(result[0]?.stage).toBe("light");
-      expect(sensorStore.query).toHaveBeenCalledOnce();
+      // getLatestStages reuses getLatest, which reads the canonical list once.
+      expect(sensorStore.query).toHaveBeenCalledTimes(1);
       expect(execute).toHaveBeenCalledOnce();
     });
 
-    it("queries ClickHouse for the latest sleep window before reading raw stages", async () => {
+    it("reads the canonical latest window from the episode reconciler before raw stages", async () => {
       const { repo, execute, sensorStore } = makeRepository();
       await repo.getLatestStages();
       expect(execute).not.toHaveBeenCalled();
       const queryText = vi.mocked(sensorStore.query).mock.calls[0]?.[1] ?? "";
-      expect(queryText).toContain("analytics.daily_sleep");
+      expect(queryText).toContain("postgres_fitness.sleep_session FINAL");
+      expect(queryText).not.toContain("analytics.daily_sleep");
       expect(queryText).not.toContain("fitness.v_sleep");
     });
   });
@@ -222,7 +226,8 @@ describe("SleepRepository", () => {
         ],
       });
       const queryText = vi.mocked(sensorStore.query).mock.calls[0]?.[1] ?? "";
-      expect(queryText).toContain("ORDER BY sleep.date DESC");
+      expect(queryText).toContain("postgres_fitness.sleep_session FINAL");
+      expect(queryText).not.toContain("analytics.daily_sleep");
     });
 
     it("looks up only the requested sleep date and returns no prior night when missing", async () => {
@@ -233,7 +238,7 @@ describe("SleepRepository", () => {
         stages: [],
       });
       expect(vi.mocked(sensorStore.query).mock.calls[0]?.[2]).toMatchObject({
-        days: 0,
+        startDate: "2026-03-26",
         endDate: "2026-03-26",
       });
       expect(execute).not.toHaveBeenCalled();
@@ -276,7 +281,8 @@ describe("SleepRepository", () => {
       );
       expect(execute).not.toHaveBeenCalled();
       const queryText = vi.mocked(sensorStore.query).mock.calls[0]?.[1] ?? "";
-      expect(queryText).toContain("analytics.daily_sleep");
+      expect(queryText).toContain("postgres_fitness.sleep_session FINAL");
+      expect(queryText).not.toContain("analytics.daily_sleep");
       expect(queryText).not.toContain("fitness.v_sleep");
     });
 
@@ -292,8 +298,8 @@ describe("SleepRepository", () => {
         clickHouseRows: [
           {
             date: "2026-03-28",
-            started_at: "2026-03-28T00:00:00Z",
-            ended_at: "2026-03-28T08:20:00Z",
+            started_at: "2026-03-28T12:00:00Z",
+            ended_at: "2026-03-28T20:20:00Z",
             duration_minutes: "500",
             deep_minutes: "110",
             rem_minutes: "130",
@@ -303,8 +309,8 @@ describe("SleepRepository", () => {
           },
           {
             date: "2026-03-27",
-            started_at: "2026-03-27T00:00:00Z",
-            ended_at: "2026-03-27T06:40:00Z",
+            started_at: "2026-03-27T12:00:00Z",
+            ended_at: "2026-03-27T18:40:00Z",
             duration_minutes: "400",
             deep_minutes: "80",
             rem_minutes: "100",
@@ -317,6 +323,97 @@ describe("SleepRepository", () => {
       const result = await repo.getLatest();
       expect(result?.duration_minutes).toBe(500);
       expect(result?.duration_minutes).not.toBe(400);
+    });
+  });
+
+  describe("canonical latest", () => {
+    const canonicalRows = [
+      {
+        date: "2026-03-27",
+        started_at: "2026-03-27T23:30:00Z",
+        ended_at: "2026-03-28T07:30:00Z",
+        duration_minutes: 420,
+      },
+      {
+        date: "2026-03-28",
+        started_at: "2026-03-28T23:30:00Z",
+        ended_at: "2026-03-29T07:30:00Z",
+        duration_minutes: 480,
+      },
+    ];
+
+    it("derives the latest sleep from the canonical list through today's UTC chart date", async () => {
+      const { repo, sensorStore, execute } = makeRepository({ clickHouseRows: canonicalRows });
+
+      const latest = await repo.getLatest();
+
+      expect(latest?.date).toBe("2026-03-28");
+      expect(execute).not.toHaveBeenCalled();
+      expect(sensorStore.query).toHaveBeenCalledTimes(1);
+      const [schema, sqlText, params] = vi.mocked(sensorStore.query).mock.calls[0] ?? [];
+      expect(schema).toBeDefined();
+      expect(String(sqlText)).not.toContain("analytics.daily_sleep");
+      expect(params).toMatchObject({
+        endDate: new Date().toISOString().slice(0, 10),
+      });
+    });
+
+    it("reuses getLatest for default stage reads", async () => {
+      const { repo, sensorStore } = makeRepository({
+        clickHouseRows: canonicalRows,
+        postgresRows: [
+          {
+            stage: "deep",
+            started_at: "2026-03-28T23:30:00Z",
+            ended_at: "2026-03-29T00:15:00Z",
+          },
+        ],
+      });
+
+      await expect(repo.getLatestStages()).resolves.toHaveLength(1);
+      expect(sensorStore.query).toHaveBeenCalledTimes(1);
+      const queryText = String(vi.mocked(sensorStore.query).mock.calls[0]?.[1]);
+      expect(queryText).not.toContain("analytics.daily_sleep");
+    });
+
+    it("scopes the raw overlapping-stage fallback to permitted chart days", async () => {
+      const execute = vi.fn().mockResolvedValue([]);
+      const sensorStore = makeMockSensorStore([
+        {
+          date: "2026-03-27",
+          started_at: "2026-03-27T23:30:00Z",
+          ended_at: "2026-03-28T07:30:00Z",
+          duration_minutes: 420,
+          staging_available: false,
+        },
+      ]);
+      const repo = new SleepRepository(
+        { execute },
+        "user-1",
+        "UTC",
+        {
+          kind: "limited",
+          startDate: "2026-03-27",
+          endDateExclusive: "2026-03-29",
+        },
+        sensorStore,
+      );
+
+      const dialect = new PgDialect();
+      const compiled = () => {
+        const firstCall = vi.mocked(execute).mock.calls[0];
+        if (!firstCall) throw new Error("Expected a sleep stage query");
+        return dialect.sqlToQuery(firstCall[0]);
+      };
+
+      await repo.getStages("00000000-0000-0000-0000-000000000001");
+      expect(compiled().sql).not.toContain("- INTERVAL '6 hours'");
+
+      vi.mocked(execute).mockClear();
+      await repo.getStagesByDate("2026-03-27");
+      const fallback = compiled();
+      expect(fallback.sql).toContain("- INTERVAL '6 hours'");
+      expect(fallback.params).toEqual(expect.arrayContaining(["2026-03-27", "2026-03-29"]));
     });
   });
 });

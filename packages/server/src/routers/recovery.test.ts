@@ -51,34 +51,38 @@ function makeSensorStore(rows: unknown[] | unknown[][] = []): SensorStore {
   };
 }
 
+type SleepNightLocalTimeSource =
+  | "provider_timezone"
+  | "provider_offset"
+  | "device_timezone"
+  | "device_offset"
+  | "unknown";
+
+/** The episode-member tuple returned by the shared canonical sleep reader. */
+type SleepEpisodeMemberTuple = [
+  session_id: string,
+  provider_id: string,
+  source_name: string | null,
+  timezone: string | null,
+  start_utc_offset_minutes: number | null,
+  end_utc_offset_minutes: number | null,
+  local_time_source: SleepNightLocalTimeSource,
+  started_at: string,
+  ended_at: string | null,
+  duration_minutes: number | null,
+];
+
 type SleepNightTestRow = {
   date: string;
   provider_id: string;
   source_name?: string | null;
   source_providers?: string[];
   selected_session_id?: string | null;
-  overlapping_sessions?: {
-    session_id: string;
-    provider_id: string;
-    source_name: string | null;
-    source_providers: string[];
-    timezone: string | null;
-    start_utc_offset_minutes: number | null;
-    end_utc_offset_minutes: number | null;
-    local_time_source: SleepNightTestRow["local_time_source"];
-    started_at: string;
-    ended_at: string | null;
-    duration_minutes: number | null;
-  }[];
+  source_members?: SleepEpisodeMemberTuple[];
   timezone: string | null;
   start_utc_offset_minutes: number | null;
   end_utc_offset_minutes: number | null;
-  local_time_source:
-    | "provider_timezone"
-    | "provider_offset"
-    | "device_timezone"
-    | "device_offset"
-    | "unknown";
+  local_time_source: SleepNightLocalTimeSource;
   started_at: string;
   ended_at: string | null;
   duration_minutes: number | null;
@@ -90,29 +94,58 @@ type SleepNightTestRow = {
   staging_available: boolean;
 };
 
-function sleepNightRow(overrides: Partial<SleepNightTestRow> = {}): SleepNightTestRow {
+function sleepNightRow(overrides: Partial<SleepNightTestRow> = {}) {
   const date = overrides.date ?? "2026-03-01";
+  const providerId = overrides.provider_id ?? "apple_health";
+  const selectedSessionId = overrides.selected_session_id ?? `session-${date}-${providerId}`;
+  const startedAt = overrides.started_at ?? `${date}T22:00:00Z`;
+  const endedAt = "ended_at" in overrides ? overrides.ended_at : `${addDays(date, 1)}T06:00:00Z`;
+  const sourceName = "source_name" in overrides ? overrides.source_name : null;
+  const timezone = "timezone" in overrides ? overrides.timezone : null;
+  const startOffset =
+    "start_utc_offset_minutes" in overrides ? overrides.start_utc_offset_minutes : 0;
+  const endOffset = "end_utc_offset_minutes" in overrides ? overrides.end_utc_offset_minutes : 0;
+  const localTimeSource = overrides.local_time_source ?? "device_offset";
+  const duration = "duration_minutes" in overrides ? overrides.duration_minutes : 480;
+  const fields = {
+    provider_id: providerId,
+    source_name: sourceName,
+    timezone,
+    start_utc_offset_minutes: startOffset,
+    end_utc_offset_minutes: endOffset,
+    local_time_source: localTimeSource,
+    started_at: startedAt,
+    ended_at: endedAt,
+    duration_minutes: duration,
+    deep_minutes: "deep_minutes" in overrides ? overrides.deep_minutes : 90,
+    rem_minutes: "rem_minutes" in overrides ? overrides.rem_minutes : 105,
+    light_minutes: "light_minutes" in overrides ? overrides.light_minutes : 255,
+    awake_minutes: "awake_minutes" in overrides ? overrides.awake_minutes : 30,
+    efficiency_pct: "efficiency_pct" in overrides ? overrides.efficiency_pct : 93.75,
+    staging_available: overrides.staging_available ?? true,
+  };
   return {
-    date,
-    provider_id: "apple_health",
-    source_name: null,
-    source_providers: [],
-    selected_session_id: null,
-    overlapping_sessions: [],
-    timezone: null,
-    start_utc_offset_minutes: 0,
-    end_utc_offset_minutes: 0,
-    local_time_source: "device_offset",
-    started_at: `${date}T22:00:00Z`,
-    ended_at: `${addDays(date, 1)}T06:00:00Z`,
-    duration_minutes: 480,
-    deep_minutes: 90,
-    rem_minutes: 105,
-    light_minutes: 255,
-    awake_minutes: 30,
-    efficiency_pct: 93.75,
-    staging_available: true,
-    ...overrides,
+    selected_session_id: selectedSessionId,
+    source_session_ids: [selectedSessionId],
+    source_providers: overrides.source_providers ?? [providerId],
+    ...fields,
+    is_nap: false,
+    sleep_kind_recorded: true,
+    sleep_onset: null,
+    source_members: overrides.source_members ?? [
+      [
+        selectedSessionId,
+        providerId,
+        sourceName,
+        timezone,
+        startOffset,
+        endOffset,
+        localTimeSource,
+        startedAt,
+        endedAt,
+        duration,
+      ],
+    ],
   };
 }
 
@@ -602,6 +635,13 @@ describe("recoveryRouter.workloadRatio", () => {
 // ── sleepAnalytics ──────────────────────────────────────────────
 
 describe("recoveryRouter.sleepAnalytics", () => {
+  beforeAll(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-31"));
+  });
+  afterAll(() => {
+    vi.useRealTimers();
+  });
   it("returns unavailable summary metrics when no sleep data exists", async () => {
     const caller = createCaller({
       db: { execute: vi.fn().mockResolvedValue([]) },
@@ -1011,26 +1051,42 @@ describe("recoveryRouter.sleepAnalytics", () => {
   it("maps the server-owned nightly selection and overlap evidence", async () => {
     const selectedSessionId = "00000000-0000-4000-8000-000000001774";
     const overlappingSessionId = "00000000-0000-4000-8000-000000001775";
+    // Two distinct episodes on the same chart date: the canonical projection
+    // keeps the longest as the row and the intersecting one as source overlap.
     const rows = [
       sleepNightRow({
         provider_id: "whoop",
         source_name: "WHOOP 4.0",
         source_providers: ["apple_health", "whoop"],
         selected_session_id: selectedSessionId,
-        overlapping_sessions: [
-          {
-            session_id: overlappingSessionId,
-            provider_id: "oura",
-            source_name: "Oura Ring",
-            source_providers: ["oura"],
-            timezone: "America/Los_Angeles",
-            start_utc_offset_minutes: -420,
-            end_utc_offset_minutes: -420,
-            local_time_source: "provider_timezone",
-            started_at: "2026-03-01T23:30:00Z",
-            ended_at: "2026-03-02T05:00:00Z",
-            duration_minutes: 330,
-          },
+        started_at: "2026-03-01T22:00:00Z",
+        ended_at: "2026-03-02T06:00:00Z",
+        duration_minutes: 480,
+        source_members: [
+          [
+            selectedSessionId,
+            "whoop",
+            "WHOOP 4.0",
+            null,
+            0,
+            0,
+            "device_offset",
+            "2026-03-01T22:00:00Z",
+            "2026-03-02T06:00:00Z",
+            480,
+          ],
+          [
+            overlappingSessionId,
+            "oura",
+            "Oura Ring",
+            "America/Los_Angeles",
+            -420,
+            -420,
+            "provider_timezone",
+            "2026-03-01T23:30:00Z",
+            "2026-03-02T05:00:00Z",
+            330,
+          ],
         ],
       }),
     ];
@@ -1497,6 +1553,13 @@ describe("recoveryRouter.workloadRatio - mutation killers", () => {
 // ── Mutation-killing tests for sleepAnalytics ──────────────────
 
 describe("recoveryRouter.sleepAnalytics - mutation killers", () => {
+  beforeAll(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-31"));
+  });
+  afterAll(() => {
+    vi.useRealTimers();
+  });
   it("deepPct rounds to 1 decimal", async () => {
     const rows = [
       sleepAnalyticsRow({

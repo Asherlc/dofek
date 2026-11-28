@@ -581,29 +581,54 @@ export async function createClickHouseTestRawSensorStore(
   return createClickHouseTestStore(testContext, syncClickHouseRawTablesWithClient);
 }
 
+const sleepEpisodeRawTableNames = [
+  "sleep_session",
+  "sleep_stage",
+  "provider_priority",
+  "device_priority",
+] as const;
+
 /** Mirrors the raw inputs used by episode reconciliation. The caller seeds its serving tables. */
 export async function createClickHouseTestSleepEpisodeStore(
   testContext: ClickHouseSyncTestContext,
 ): Promise<ActivitySensorStore> {
   return createClickHouseTestStore(
     testContext,
-    async () => {},
-    async (client, connectionString) => {
+    (client, connectionString) =>
+      syncClickHouseRawTablesWithClient(client, connectionString, sleepEpisodeRawTableNames),
+    async (client) => {
       await client.command({ query: "CREATE DATABASE IF NOT EXISTS analytics" });
       await client.command({ query: "CREATE DATABASE IF NOT EXISTS postgres_fitness" });
       const statements = buildPostgresFitnessRawTableStatements();
-      for (const tableName of ["sleep_session", "provider_priority", "device_priority"]) {
+      for (const tableName of sleepEpisodeRawTableNames) {
         const statement = statements.find((query) =>
           query.startsWith(`CREATE TABLE IF NOT EXISTS postgres_fitness.${tableName} (`),
         );
-        const sync = rawTableSyncs.find((candidate) => candidate.tableName === tableName);
-        if (!statement || !sync)
+        if (!statement)
           throw new Error(`Missing ClickHouse raw fixture definition for ${tableName}`);
         await client.command({ query: statement });
-        await client.command({ query: buildRawTableInsertStatement(connectionString, sync) });
       }
     },
   );
+}
+
+export async function syncClickHouseTestSleepEpisodeStore(
+  testContext: ClickHouseSyncTestContext,
+): Promise<void> {
+  const releaseSlot = await acquireClickHouseTestSetupSlot();
+  try {
+    const handle = handlesByContext.get(testContext);
+    if (!handle) {
+      throw new Error("ClickHouse test activity sensor store has not been created");
+    }
+    await syncClickHouseRawTablesWithClient(
+      handle.setupClient,
+      testContext.connectionString,
+      sleepEpisodeRawTableNames,
+    );
+  } finally {
+    await releaseSlot();
+  }
 }
 
 export async function createClickHouseTestActivityPowerCurveStore(
@@ -855,8 +880,12 @@ async function syncClickHouseTestActivityPowerCurveStoreWithClient(
 async function syncClickHouseRawTablesWithClient(
   client: ClickHouseClient,
   connectionString: string,
+  tableNames?: readonly string[],
 ): Promise<void> {
-  for (const rawTableSync of rawTableSyncs) {
+  const syncs = tableNames
+    ? rawTableSyncs.filter((sync) => tableNames.includes(sync.tableName))
+    : rawTableSyncs;
+  for (const rawTableSync of syncs) {
     await client.command({
       query: `TRUNCATE TABLE postgres_fitness.${rawTableSync.tableName}`,
     });

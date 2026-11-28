@@ -1,3 +1,4 @@
+import { formatTimeOnly } from "@dofek/format/format";
 import { formatRecordLocalTime } from "@dofek/format/record-local-time";
 import { CANONICAL_ACTIVITY_TYPES } from "@dofek/training/activity-types";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -347,13 +348,18 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
             ...row.timing.local_time_context,
             timezone: row.timing.display_timezone,
           };
-          const onsetTime = formatRecordLocalTime(
+          const recordingStartTime = formatRecordLocalTime(
             row.timing.started_at,
             localTimeContext,
             "start",
             undefined,
             requestedTimezone,
           );
+          const onset = row.timing.sleep_onset;
+          const onsetTime =
+            onset === null
+              ? null
+              : formatTimeOnly(onset.timestamp, { timeZone: requestedTimezone });
           const wakeTime =
             row.timing.ended_at == null
               ? "--"
@@ -374,7 +380,8 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
               row.duration_minutes == null || row.stages_minutes.awake == null
                 ? null
                 : row.duration_minutes + row.stages_minutes.awake,
-            onset_time: onsetTime === "--" ? null : onsetTime,
+            onset_time: onsetTime,
+            recording_start_time: recordingStartTime === "--" ? null : recordingStartTime,
             wake_time: wakeTime === "--" ? null : wakeTime,
             stages: {
               rem_minutes: row.stages_minutes.rem,

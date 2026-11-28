@@ -5,15 +5,32 @@ export function buildSleepReadModelSql(): string {
 ${buildSleepSelectSql(false)}`;
 }
 
-/** Reuse the sleep priority and stage rules for a bounded, episode-level analysis. */
-export function buildSleepEpisodeAnalysisSelectSql(preferDetectedOnset = false): string {
-  return buildSleepSelectSql(true, preferDetectedOnset);
+/**
+ * Reuse the sleep priority and stage rules for a bounded, episode-level analysis.
+ *
+ * `chartDateScoped` switches authorization to the UTC-06 chart day used by the
+ * Sleep screens. The requested range always stays a padded membership window so
+ * records straddling a chart boundary are reconciled before the chart date is
+ * applied to the selected episode.
+ */
+export function buildSleepEpisodeAnalysisSelectSql(
+  accessScoped = false,
+  lowerBoundScoped = true,
+  chartDateScoped = false,
+): string {
+  return buildSleepSelectSql(true, accessScoped, lowerBoundScoped, chartDateScoped);
 }
 
-function buildSleepSelectSql(episodeAnalysis: boolean, preferDetectedOnset = false): string {
+function buildSleepSelectSql(
+  episodeAnalysis: boolean,
+  accessScoped = false,
+  lowerBoundScoped = true,
+  chartDateScoped = false,
+): string {
   const explicitMain = "('sleep', 'long_sleep', 'main')";
   const explicitNap = "('nap', 'late_nap', 'rest')";
   const materialized = episodeAnalysis ? "MATERIALIZED " : "";
+  const pairSource = episodeAnalysis ? "ranked_islands" : "ranked";
   // The episode query groups a bounded user range without traversing each path in the overlap graph.
   return `WITH ${episodeAnalysis ? "" : "RECURSIVE"}
 active_sleep AS ${materialized}(
@@ -24,13 +41,20 @@ active_sleep AS ${materialized}(
     episodeAnalysis
       ? `AND user_id = {userId:UUID}
     AND started_at < addDays(toDateTime({endDate:String}, 'UTC'), 2)
-    AND coalesce(ended_at, started_at) >= subtractDays(toDateTime({startDate:String}, 'UTC'), 2)`
+    ${
+      lowerBoundScoped
+        ? "AND coalesce(ended_at, started_at) >= subtractDays(toDateTime({startDate:String}, 'UTC'), 2)"
+        : ""
+    }`
       : ""
   }
   ${
-    preferDetectedOnset
-      ? `AND formatDateTime(coalesce(ended_at, started_at), '%F', {analysisTimezone:String})
-          BETWEEN {accessStartDate:String} AND {accessEndDate:String}`
+    accessScoped
+      ? chartDateScoped
+        ? `AND toDate(started_at - INTERVAL 6 HOUR)
+            BETWEEN toDate({accessStartDate:String}) AND toDate({accessEndDate:String})`
+        : `AND formatDateTime(coalesce(ended_at, started_at), '%F', {analysisTimezone:String})
+            BETWEEN {accessStartDate:String} AND {accessEndDate:String}`
       : ""
   }
 ),
@@ -105,14 +129,45 @@ ranked AS ${materialized}(
   LEFT JOIN device_priority_match
     ON device_priority_match.sleep_id = active_sleep.id
 ),
+${
+  episodeAnalysis
+    ? `ranked_islands AS ${materialized}(
+  SELECT
+    *,
+    countIf(starts_island) OVER (
+      ORDER BY started_at ASC, toString(id) ASC
+      ROWS UNBOUNDED PRECEDING
+    ) AS island
+  FROM (
+    SELECT
+      *,
+      coalesce(started_at >= previous_effective_end, 1) AS starts_island
+    FROM (
+      SELECT
+        *,
+        maxOrNull(coalesce(ended_at, started_at + INTERVAL 8 HOUR)) OVER (
+          ORDER BY started_at ASC, toString(id) ASC
+          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+        ) AS previous_effective_end
+      FROM ranked
+    )
+  )
+),
+`
+    : ""
+}
 pairs AS (
   SELECT
-    left_sleep.id AS id1,
+${episodeAnalysis ? "    left_sleep.island AS island,\n" : ""}    left_sleep.id AS id1,
     right_sleep.id AS id2
-  FROM ranked AS left_sleep
-  INNER JOIN ranked AS right_sleep
+  FROM ${pairSource} AS left_sleep
+  INNER JOIN ${pairSource} AS right_sleep
     ON left_sleep.user_id = right_sleep.user_id
-   AND toString(left_sleep.id) < toString(right_sleep.id)
+${episodeAnalysis ? "   AND left_sleep.island = right_sleep.island\n" : ""}   AND toString(left_sleep.id) < toString(right_sleep.id)
+   AND greatest(left_sleep.started_at, right_sleep.started_at) < least(
+     coalesce(left_sleep.ended_at, left_sleep.started_at + INTERVAL 8 HOUR),
+     coalesce(right_sleep.ended_at, right_sleep.started_at + INTERVAL 8 HOUR)
+   )
    AND ((left_sleep.is_nap = right_sleep.is_nap AND dateDiff(
       'second',
       greatest(left_sleep.started_at, right_sleep.started_at),
@@ -165,10 +220,16 @@ ${
       ),
       session_ids
     ) AS group_ids
-  FROM (SELECT groupArray(toString(id)) AS session_ids FROM ranked) AS sessions
-  CROSS JOIN (
-    SELECT groupArray(tuple(toString(id1), toString(id2))) AS overlapping_pairs FROM pairs
-  ) AS edges
+  FROM (
+    SELECT island, groupArray(toString(id)) AS session_ids
+    FROM ranked_islands
+    GROUP BY island
+  ) AS sessions
+  LEFT JOIN (
+    SELECT island, groupArray(tuple(toString(id1), toString(id2))) AS overlapping_pairs
+    FROM pairs
+    GROUP BY island
+  ) AS edges ON sessions.island = edges.island
 ),
 final_groups AS MATERIALIZED (
   SELECT toUUID(member.1) AS sleep_id, member.2 AS group_id
@@ -232,11 +293,7 @@ best AS (
       ranked.is_nap AS is_nap,
       row_number() OVER (
         PARTITION BY final_groups.group_id
-        ORDER BY ${
-          preferDetectedOnset
-            ? "if(ranked.provider_id = 'polar' AND ranked.ended_at > ranked.started_at AND NOT ranked.is_nap, 0, 1), "
-            : ""
-        }ranked.priority ASC, toString(ranked.id) ASC
+        ORDER BY ranked.priority ASC, toString(ranked.id) ASC
       ) AS row_number
     FROM final_groups
     INNER JOIN ranked
@@ -248,7 +305,77 @@ best AS (
     }
   )
   WHERE row_number = 1
-)
+)${
+    episodeAnalysis
+      ? `,
+onset_candidates AS (
+  SELECT
+    final_groups.group_id AS group_id,
+    ranked.id AS session_id,
+    ranked.provider_id AS provider_id,
+    ranked.priority AS priority,
+    0 AS method_rank,
+    replaceRegexpOne(
+      formatDateTime(ranked.started_at, '%FT%T.%fZ', 'UTC'),
+      '[.]0+Z$',
+      'Z'
+    ) AS timestamp,
+    'provider_detected' AS method,
+    if(ranked.duration_minutes >= 0, ranked.duration_minutes, NULL) AS duration_minutes
+  FROM final_groups
+  INNER JOIN ranked ON ranked.id = final_groups.sleep_id
+  WHERE ranked.provider_id = 'polar'
+    AND isNotNull(ranked.ended_at)
+    AND ranked.ended_at > ranked.started_at
+    AND NOT ranked.is_nap
+    AND (empty({providers:Array(String)}) OR has({providers:Array(String)}, ranked.provider_id))
+  UNION ALL
+  SELECT
+    final_groups.group_id AS group_id,
+    ranked.id AS session_id,
+    ranked.provider_id AS provider_id,
+    ranked.priority AS priority,
+    1 AS method_rank,
+    replaceRegexpOne(
+      formatDateTime(min(stg.started_at), '%FT%T.%fZ', 'UTC'),
+      '[.]0+Z$',
+      'Z'
+    ) AS timestamp,
+    'first_asleep_stage' AS method,
+    if(
+      ranked.provider_id IN ('whoop', 'garmin', 'oura', 'polar')
+        AND any(ranked.duration_minutes) >= 0,
+      any(ranked.duration_minutes),
+      NULL
+    ) AS duration_minutes
+  FROM final_groups
+  INNER JOIN ranked ON ranked.id = final_groups.sleep_id
+  INNER JOIN (
+    SELECT session_id, stage, started_at, ended_at
+    FROM postgres_fitness.sleep_stage FINAL
+    WHERE _peerdb_is_deleted = 0
+      AND session_id IN (SELECT id FROM ranked)
+  ) AS stg ON stg.session_id = ranked.id
+  WHERE stg.stage IN ('deep', 'light', 'rem')
+    AND stg.ended_at > stg.started_at
+    AND isNotNull(ranked.ended_at)
+    AND stg.started_at >= ranked.started_at
+    AND stg.ended_at <= ranked.ended_at
+    AND (empty({providers:Array(String)}) OR has({providers:Array(String)}, ranked.provider_id))
+  GROUP BY final_groups.group_id, ranked.id, ranked.provider_id, ranked.priority
+),
+onset AS (
+  SELECT
+    group_id,
+    toNullable(argMin(
+      tuple(timestamp, method, toString(session_id), provider_id, duration_minutes),
+      (method_rank, priority, toString(session_id))
+    )) AS sleep_onset
+  FROM onset_candidates
+  GROUP BY group_id
+)`
+      : ""
+  }
 SELECT
   best.id AS id,
   best.provider_id AS provider_id,
@@ -285,7 +412,23 @@ SELECT
     best.is_nap
   ) AS is_nap,
   countIf(isNotNull(ranked.stored_kind)) > 0 AS sleep_kind_recorded,
-  arraySort(groupUniqArray(toString(ranked.id))) AS source_session_ids,`
+  arraySort(groupUniqArray(toString(ranked.id))) AS source_session_ids,
+   arraySort(groupUniqArray(tuple(
+     toString(ranked.id),
+     ranked.provider_id,
+     ranked.source_name,
+     ranked.timezone,
+     ranked.start_utc_offset_minutes,
+     ranked.end_utc_offset_minutes,
+     ranked.local_time_source,
+     replaceRegexpOne(formatDateTime(ranked.started_at, '%FT%T.%fZ', 'UTC'), '[.]0+Z$', 'Z'),
+     if(
+       isNull(ranked.ended_at),
+       NULL,
+       replaceRegexpOne(formatDateTime(ranked.ended_at, '%FT%T.%fZ', 'UTC'), '[.]0+Z$', 'Z')
+     ),
+     ranked.duration_minutes
+   ))) AS source_members,`
       : "best.is_nap AS is_nap,"
   }
   best.source_name AS source_name,
@@ -293,12 +436,14 @@ SELECT
   best.start_utc_offset_minutes AS start_utc_offset_minutes,
   best.end_utc_offset_minutes AS end_utc_offset_minutes,
   best.local_time_source AS local_time_source,
+  ${episodeAnalysis ? "any(onset.sleep_onset) AS sleep_onset," : ""}
   arraySort(groupUniqArray(ranked.provider_id)) AS source_providers
 FROM best
 INNER JOIN final_groups
   ON final_groups.group_id = best.group_id
 INNER JOIN ranked
   ON ranked.id = final_groups.sleep_id
+${episodeAnalysis ? "LEFT JOIN onset ON onset.group_id = best.group_id" : ""}
 GROUP BY
   best.id,
   best.provider_id,

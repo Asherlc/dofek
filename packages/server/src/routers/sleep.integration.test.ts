@@ -8,8 +8,8 @@ import { createSession } from "../auth/session.ts";
 import { createApp } from "../index.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
 import {
-  createClickHouseTestActivitySensorStore,
-  syncClickHouseTestActivitySensorStore,
+  createClickHouseTestSleepEpisodeStore,
+  syncClickHouseTestSleepEpisodeStore,
 } from "./clickhouse-integration-test-helpers.ts";
 
 const selectedSessionId = "00000000-0000-4000-8000-000000001774";
@@ -82,8 +82,7 @@ describe("sleep router integration", () => {
           )`,
     );
 
-    const sensorStore = await createClickHouseTestActivitySensorStore(testCtx);
-    await syncClickHouseTestActivitySensorStore(testCtx);
+    const sensorStore = await createClickHouseTestSleepEpisodeStore(testCtx);
     const app = createApp(testCtx.db, sensorStore);
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => {
@@ -232,7 +231,7 @@ describe("sleep router integration", () => {
           'sleep'
         )
     `);
-    await syncClickHouseTestActivitySensorStore(testCtx);
+    await syncClickHouseTestSleepEpisodeStore(testCtx);
     await queryCache.invalidateAll();
 
     const result = await query<{
@@ -336,7 +335,7 @@ describe("sleep router integration", () => {
             (${foreignSessionId}::uuid, 'deep', ${fixtureDate}::date - INTERVAL '2 days' + INTERVAL '23:00:00', ${fixtureDate}::date - INTERVAL '1 day' + INTERVAL '00:00:00'),
             (${foreignSessionId}::uuid, 'rem', ${fixtureDate}::date - INTERVAL '1 day' + INTERVAL '00:00:00', ${fixtureDate}::date - INTERVAL '1 day' + INTERVAL '01:00:00')`,
     );
-    await syncClickHouseTestActivitySensorStore(testCtx);
+    await syncClickHouseTestSleepEpisodeStore(testCtx);
 
     const stages =
       await query<{ stage: string; started_at: string; ended_at: string }[]>("sleep.latestStages");
@@ -468,7 +467,7 @@ describe("sleep router integration", () => {
             'sleep'
           )`,
     );
-    await syncClickHouseTestActivitySensorStore(testCtx);
+    await syncClickHouseTestSleepEpisodeStore(testCtx);
 
     const stages =
       await query<{ stage: string; started_at: string; ended_at: string }[]>("sleep.latestStages");
@@ -540,7 +539,7 @@ describe("sleep router integration", () => {
             'sleep'
           )`,
     );
-    await syncClickHouseTestActivitySensorStore(testCtx);
+    await syncClickHouseTestSleepEpisodeStore(testCtx);
 
     const stages =
       await query<{ stage: string; started_at: string; ended_at: string }[]>("sleep.latestStages");

@@ -18,6 +18,10 @@ function episode(overrides: {
   local_wake_time?: string | null;
   source_providers?: string[];
 }): SleepEpisode {
+  const durationMinutes =
+    overrides.ended_at === null
+      ? null
+      : (Date.parse(overrides.ended_at) - Date.parse(overrides.started_at)) / 60_000;
   return {
     date: overrides.local_wake_date ?? overrides.local_start_date,
     timing: {
@@ -42,15 +46,15 @@ function episode(overrides: {
       },
       is_nap: false,
       sleep_kind_recorded: true,
+      sleep_onset: null,
       elapsed_minutes:
         overrides.ended_at === null
           ? null
           : (Date.parse(overrides.ended_at) - Date.parse(overrides.started_at)) / 60_000,
     },
-    duration_minutes:
-      overrides.ended_at === null
-        ? null
-        : (Date.parse(overrides.ended_at) - Date.parse(overrides.started_at)) / 60_000,
+    duration_minutes: durationMinutes,
+    knownTimeAsleepMinutes:
+      durationMinutes !== null && durationMinutes >= 0 ? durationMinutes : null,
     efficiency_pct: 90,
     staging_available: false,
     stages_minutes: { deep: null, rem: null, light: null, awake: null },
@@ -525,5 +529,38 @@ describe("listWorkoutWindows", () => {
     const db = makeDb([]);
     const result = await listWorkoutWindows(db, "user-1", [current, previous], access);
     expect(result.size).toBe(0);
+  });
+
+  it("bounds workout windows by onset evidence while legacy summaries keep the session start", async () => {
+    const [current, previous] = pair("2026-03-07T06:00:00.000Z");
+    if (!current) throw new Error("fixture");
+    current.timing = {
+      ...current.timing,
+      sleep_onset: {
+        timestamp: "2026-03-09T15:00:00.000Z",
+        method: "first_asleep_stage",
+        source_session_id: "stage-source",
+        source_provider: "whoop",
+        duration_minutes: null,
+      },
+    };
+    const sqlOf = (db: { execute: ReturnType<typeof vi.fn> }) => {
+      const query: unknown = vi.mocked(db.execute).mock.calls[0]?.[0];
+      return JSON.stringify(
+        query !== null && typeof query === "object" && "queryChunks" in query
+          ? Reflect.get(query, "queryChunks")
+          : query,
+      );
+    };
+
+    const workoutDb = makeDb([]);
+    await listWorkoutWindows(workoutDb, "user-1", [current, previous], access);
+    expect(sqlOf(workoutDb)).toContain("2026-03-09T15:00:00.000Z");
+    expect(sqlOf(workoutDb)).not.toContain("2026-03-09T12:00:00.000Z");
+
+    const legacyDb = makeDb([]);
+    await listPreSleepActivities(legacyDb, "user-1", [current, previous], "UTC", filters);
+    expect(sqlOf(legacyDb)).toContain("2026-03-09T12:00:00.000Z");
+    expect(sqlOf(legacyDb)).not.toContain("2026-03-09T15:00:00.000Z");
   });
 });

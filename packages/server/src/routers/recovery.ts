@@ -4,6 +4,7 @@ import {
   recordLocalTimeContextSchema,
 } from "@dofek/format/record-local-time";
 import { computeSleepConsistencyScore } from "@dofek/recovery/sleep-consistency";
+import { type SleepOnset, sleepOnsetSchema } from "@dofek/training/sleep-onset";
 import { TRPCError } from "@trpc/server";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -16,7 +17,7 @@ import {
 } from "../lib/date-window.ts";
 import { dateStringSchema, executeWithSchema } from "../lib/typed-sql.ts";
 import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
-import { fetchSleepNights } from "../repositories/clickhouse-sleep-repository.ts";
+import { SleepRepository } from "../repositories/sleep-repository.ts";
 import {
   buildWorkloadRatioResult,
   type WorkloadRatioResult,
@@ -86,7 +87,9 @@ export interface SleepNightlyRow {
   providerId: string | null;
   sourceName: string | null;
   sourceProviders: string[];
+  source_session_ids: string[];
   selectedSessionId: string | null;
+  sleep_onset: SleepOnset | null;
   overlappingSessions: SleepOverlappingSession[];
 }
 
@@ -95,6 +98,8 @@ export interface SleepOverlappingSession {
   providerId: string;
   sourceName: string | null;
   sourceProviders: string[];
+  source_session_ids: string[];
+  sleep_onset: SleepOnset | null;
   localTimeContext: RecordLocalTimeContext;
   startedAt: string;
   endedAt: string | null;
@@ -121,6 +126,8 @@ const sleepOverlappingSessionSchema = z.object({
   providerId: z.string(),
   sourceName: z.string().nullable(),
   sourceProviders: z.array(z.string()),
+  source_session_ids: z.array(z.string()),
+  sleep_onset: sleepOnsetSchema.nullable(),
   localTimeContext: recordLocalTimeContextSchema,
   startedAt: z.string(),
   endedAt: z.string().nullable(),
@@ -147,7 +154,9 @@ const sleepNightlyRowSchema = z.object({
   providerId: z.string().nullable(),
   sourceName: z.string().nullable(),
   sourceProviders: z.array(z.string()),
+  source_session_ids: z.array(z.string()),
   selectedSessionId: z.string().nullable(),
+  sleep_onset: sleepOnsetSchema.nullable(),
   overlappingSessions: z.array(sleepOverlappingSessionSchema),
 });
 
@@ -172,22 +181,24 @@ export const recoveryRouter = router({
    * Lower stddev = more consistent schedule. Consistency score 0-100 based on how
    * tight the schedule is (< 30 min stddev = 100, > 90 min = 0).
    */
-  sleepConsistency: cachedProtectedQuery({ maxAge: CacheTTL.MEDIUM })
+  sleepConsistency: cachedProtectedQuery({
+    maxAge: CacheTTL.MEDIUM,
+    scopeByAccessWindow: true,
+    keyVersion: "v2",
+  })
     .input(z.object({ days: z.number().default(90) }))
     .query(async ({ ctx, input }): Promise<SleepConsistencyRow[]> => {
       const queryDays = input.days + 14;
       const sensorStore = requireSensorStore(ctx.sensorStore, "recovery.sleepConsistency");
       const today = new Date().toISOString().slice(0, 10);
       const rows = (
-        await fetchSleepNights({
+        await new SleepRepository(
+          ctx.db,
+          ctx.userId,
+          ctx.timezone,
+          ctx.accessWindow,
           sensorStore,
-          userId: ctx.userId,
-          timezone: ctx.timezone,
-          endDate: today,
-          days: queryDays,
-          accessWindow: ctx.accessWindow,
-          order: "asc",
-        })
+        ).list(queryDays, today)
       ).flatMap((row) => {
         const endedAt = row.ended_at;
         const localTimeContext = {
@@ -370,15 +381,13 @@ export const recoveryRouter = router({
     async ({ ctx, input, range }): Promise<SleepAnalyticsResult> => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "recovery.sleepAnalytics");
       const endDate = input.endDate;
-      const rows = await fetchSleepNights({
+      const rows = await new SleepRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        ctx.accessWindow,
         sensorStore,
-        userId: ctx.userId,
-        timezone: ctx.timezone,
-        endDate,
-        days: range.days,
-        accessWindow: ctx.accessWindow,
-        order: "asc",
-      });
+      ).list(range.days, endDate);
 
       // Apple Health reports duration as in-bed time, so derive actual sleep
       // from stage minutes. Other providers already exclude awake time from
@@ -454,12 +463,16 @@ export const recoveryRouter = router({
           providerId: row.provider_id,
           sourceName: row.source_name,
           sourceProviders: row.source_providers,
+          source_session_ids: row.source_session_ids,
           selectedSessionId: row.selected_session_id,
+          sleep_onset: row.sleep_onset,
           overlappingSessions: row.overlapping_sessions.map((session) => ({
             sessionId: session.session_id,
             providerId: session.provider_id,
             sourceName: session.source_name,
             sourceProviders: session.source_providers,
+            source_session_ids: session.source_session_ids,
+            sleep_onset: session.sleep_onset,
             localTimeContext: {
               timezone: session.timezone,
               startUtcOffsetMinutes: session.start_utc_offset_minutes,
@@ -515,6 +528,10 @@ export const recoveryRouter = router({
         averageEfficiencyPercent,
       };
     },
-    { outputSchema: sleepAnalyticsOutputSchema },
+    {
+      outputSchema: sleepAnalyticsOutputSchema,
+      scopeByAccessWindow: true,
+      keyVersion: "v2",
+    },
   ),
 });

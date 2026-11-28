@@ -23,6 +23,8 @@ const groupId = "00000000-0000-4000-8000-000000005711";
 const fitId = "00000000-0000-4000-8000-000000005712";
 const foreignUser = "00000000-0000-4000-8000-000000005713";
 const invalidFitId = "00000000-0000-4000-8000-000000005714";
+const stagedSession = "00000000-0000-4000-8000-000000005715";
+const stagedStage = "00000000-0000-4000-8000-000000005716";
 const input = { days: 1, endDate: "2026-03-10" };
 const timingAccess = { startDate: "2026-03-09", endDate: "2026-03-12", timezone: "UTC" };
 
@@ -72,6 +74,9 @@ describe("sleep.lateWorkouts real stores", () => {
         DEFAULT, DEFAULT, 'fit-file', ${TEST_USER_ID}, 'before-access', 'cycling', 'ride',
         '2026-03-08T20:00:00Z', '2026-03-09T07:15:00Z', null
       ), (
+        DEFAULT, DEFAULT, 'apple_health', ${TEST_USER_ID}, 'staged-late-workout', 'running', 'run',
+        '2026-03-12T22:30:00Z', '2026-03-12T22:55:00Z', null
+      ), (
         DEFAULT, DEFAULT, 'fit-file', ${foreignUser}, 'foreign-workout', 'cycling', 'ride',
         '2026-03-09T21:00:00Z', '2026-03-09T22:00:00Z', null
       )
@@ -88,7 +93,23 @@ describe("sleep.lateWorkouts real stores", () => {
         ('polar', ${TEST_USER_ID}, 'reference', '2026-03-11T23:00:00Z', '2026-03-12T07:00:00Z', 460, 'sleep'),
         ('polar', ${foreignUser}, 'foreign', '2026-03-09T23:15:00Z', '2026-03-10T07:15:00Z', 333, 'sleep')
     `);
+    await context.db.execute(sql`
+      INSERT INTO fitness.sleep_session (
+        id, provider_id, user_id, external_id, started_at, ended_at, duration_minutes, sleep_type
+      ) VALUES (
+        ${stagedSession}, 'apple_health', ${TEST_USER_ID}, 'staged-non-polar',
+        '2026-03-12T22:00:00Z', '2026-03-13T07:00:00Z', 540, 'sleep'
+      )
+    `);
     sensorStore = await createClickHouseTestSleepEpisodeStore(context);
+    await clickhouse(`
+      INSERT INTO postgres_fitness.sleep_stage
+        (id, session_id, stage, started_at, ended_at, created_at, _peerdb_is_deleted)
+      VALUES (
+        '${stagedStage}', '${stagedSession}', 'light',
+        '2026-03-12 23:10:00', '2026-03-12 23:40:00', '2026-03-12 23:40:00', 0
+      )
+    `);
     for (const table of ["analytics.deduped_activities", "analytics.activity_sensor_sample"]) {
       await clickhouse(buildTestAnalyticsTableStatement(table));
     }
@@ -174,6 +195,7 @@ describe("sleep.lateWorkouts real stores", () => {
               { date: "2026-03-06" },
               { date: "2026-03-10" },
               { date: "2026-03-12" },
+              { date: "2026-03-13" },
             ],
           },
           load: { score: 60, category: "light", coveredSeconds: 1800 },
@@ -218,20 +240,25 @@ describe("sleep.lateWorkouts real stores", () => {
     });
   });
 
-  it("selects Polar within the overlap and preserves the ordinary Apple Health read and summary", async () => {
+  it("keeps one canonical summary for ordinary and access reads while exposing Polar onset evidence", async () => {
     const input = { ...timingAccess, userId: TEST_USER_ID, profileTimezone: timingAccess.timezone };
     const ordinary = await listSleepEpisodes(sensorStore, input);
     const selected = await listSleepEpisodes(sensorStore, {
       ...input,
-      detectedOnsetAccess: timingAccess,
+      access: timingAccess,
     });
     const ordinarySession = ordinary.find(({ date }) => date === "2026-03-10");
     const selectedSession = selected.find(({ date }) => date === "2026-03-10");
 
     expect(ordinarySession?.timing.source_provider).toBe("apple_health");
     expect(selectedSession).toMatchObject({
-      timing: { source_provider: "polar", started_at: "2026-03-09T23:00:00Z" },
-      duration_minutes: 460,
+      timing: { source_provider: "apple_health", started_at: "2026-03-09T22:30:00Z" },
+      duration_minutes: 510,
+    });
+    expect(selectedSession?.timing.sleep_onset).toMatchObject({
+      timestamp: "2026-03-09T23:00:00Z",
+      method: "provider_detected",
+      source_provider: "polar",
     });
     expect(selectedSession?.timing.source_session_ids).toEqual(
       ordinarySession?.timing.source_session_ids,
@@ -259,7 +286,7 @@ describe("sleep.lateWorkouts real stores", () => {
       startDate: "2026-03-06",
       userId: TEST_USER_ID,
       profileTimezone: timingAccess.timezone,
-      detectedOnsetAccess: timingAccess,
+      access: timingAccess,
     });
     const windows = await listWorkoutWindows(context.db, TEST_USER_ID, episodes, timingAccess);
     const results = buildLateWorkoutSleepTiming(episodes, windows, timingAccess);
@@ -283,5 +310,33 @@ describe("sleep.lateWorkouts real stores", () => {
       { date: "2026-03-12", workouts: [], actualOnset: "2026-03-11T23:00:00Z" },
     ]);
     expect(results[1]?.workouts).toHaveLength(1);
+  });
+
+  it("matches a staged non-Polar night whose workout starts after the in-bed start", async () => {
+    const result = await caller(TEST_USER_ID).sleep.lateWorkouts({
+      ...input,
+      endDate: "2026-03-13",
+    });
+    const night = result.nights.find(({ date }) => date === "2026-03-13");
+
+    expect(result.matchedNightCount).toBe(1);
+    expect(night).toMatchObject({
+      status: "matched",
+      sleepProvider: "apple_health",
+      actualOnset: "2026-03-12T23:10:00Z",
+      durationMinutes: null,
+      finishOffsetMinutes: -30,
+      minutesFromFinishToSleep: 15,
+      sleepOnset: {
+        timestamp: "2026-03-12T23:10:00Z",
+        method: "first_asleep_stage",
+        source_session_id: stagedSession,
+        source_provider: "apple_health",
+        duration_minutes: null,
+      },
+    });
+    expect(night?.workouts).toEqual([
+      expect.objectContaining({ canonicalType: "running", status: "eligible" }),
+    ]);
   });
 });

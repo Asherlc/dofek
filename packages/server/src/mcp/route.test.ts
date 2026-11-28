@@ -2935,7 +2935,7 @@ describe("createMcpRouter", () => {
     );
   });
 
-  it("returns sleep summaries with stages and local sleep times", async () => {
+  it("returns sleep summaries with stages, shared onset evidence and local sleep times", async () => {
     authorizeMcpToken();
     toolTestMocks.dailyMetricsListRange.mockResolvedValue([
       { date: "2026-05-19", respiratory_rate_avg: 14.2 },
@@ -2970,6 +2970,13 @@ describe("createMcpRouter", () => {
           is_nap: false,
           sleep_kind_recorded: true,
           elapsed_minutes: 480,
+          sleep_onset: {
+            timestamp: "2026-05-19T06:20:00.000Z",
+            method: "first_asleep_stage",
+            source_session_id: "sleep-fixture",
+            source_provider: "whoop",
+            duration_minutes: null,
+          },
         },
       },
     ]);
@@ -2989,7 +2996,16 @@ describe("createMcpRouter", () => {
         local_start_date: "2026-05-18",
         local_wake_date: "2026-05-19",
         timezone_source: "caller",
-        onset_time: "11:00 PM",
+        started_at: "2026-05-19T06:00:00.000Z",
+        recording_start_time: "11:00 PM",
+        onset_time: "11:20 PM",
+        sleep_onset: {
+          timestamp: "2026-05-19T06:20:00.000Z",
+          method: "first_asleep_stage",
+          source_session_id: "sleep-fixture",
+          source_provider: "whoop",
+          duration_minutes: null,
+        },
         respiratory_rate_avg: 14.2,
         sleep_consistency_pct: null,
         staging_available: true,
@@ -3009,7 +3025,7 @@ describe("createMcpRouter", () => {
     ]);
   });
 
-  it("uses the requested timezone for sleep clock times when record-local context is unavailable", async () => {
+  it("reports a null onset but keeps the recording start in the requested timezone when evidence is missing", async () => {
     authorizeMcpToken();
     toolTestMocks.dailyMetricsListRange.mockResolvedValue([]);
     toolTestMocks.sleepListRange.mockResolvedValue([
@@ -3042,6 +3058,7 @@ describe("createMcpRouter", () => {
           is_nap: false,
           sleep_kind_recorded: false,
           elapsed_minutes: null,
+          sleep_onset: null,
         },
       },
     ]);
@@ -3057,7 +3074,10 @@ describe("createMcpRouter", () => {
 
     expect(parseToolCallText(response.text)).toEqual([
       expect.objectContaining({
-        onset_time: "11:00 PM",
+        started_at: "2026-05-19T06:00:00.000Z",
+        recording_start_time: "11:00 PM",
+        onset_time: null,
+        sleep_onset: null,
         time_in_bed_minutes: null,
         total_duration_minutes: null,
         wake_time: null,

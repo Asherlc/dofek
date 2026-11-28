@@ -62,6 +62,10 @@ function episodeRecord(id: string, provider: string, startedAt: string, endedAt:
     light_minutes: null,
     awake_minutes: null,
     staging_available: false,
+    sleep_onset:
+      provider === "polar" && Date.parse(endedAt) > Date.parse(startedAt)
+        ? [startedAt, "provider_detected", id, provider, 440]
+        : null,
   };
 }
 
@@ -393,8 +397,14 @@ describe("sleepRouter access window", () => {
 
     const queryText = query.mock.calls[0]?.[1];
     const queryParams = query.mock.calls[0]?.[2];
-    expect(queryText).toContain("subtractDays(toDate({endDate:String}), {days:UInt32})");
-    expect(queryParams).toMatchObject({ endDate: "2026-04-26", days: 30 });
+    expect(queryText).toContain("FROM postgres_fitness.sleep_session FINAL");
+    expect(queryText).toContain("subtractDays(toDateTime({startDate:String}, 'UTC'), 2)");
+    expect(queryParams).toMatchObject({
+      userId: "user-1",
+      startDate: "2026-03-27",
+      endDate: "2026-04-26",
+    });
+    expect(queryParams).not.toHaveProperty("days");
   });
 
   it("list omits the lower date bound when days is null", async () => {
@@ -421,24 +431,24 @@ describe("sleepRouter access window", () => {
 
     const queryText = query.mock.calls[0]?.[1];
     const queryParams = query.mock.calls[0]?.[2];
-    expect(queryText).toContain("WHERE sleep.user_id = {userId:UUID}");
-    expect(queryText).toContain("<= toDate({endDate:String})");
-    expect(queryText).not.toContain("subtractDays");
+    expect(queryText).toContain("FROM postgres_fitness.sleep_session FINAL");
+    expect(queryText).not.toContain("subtractDays(toDateTime({startDate:String}");
     expect(queryParams).toMatchObject({ userId: "user-1", endDate: "2026-04-26" });
-    expect(queryParams).not.toHaveProperty("days");
+    expect(queryParams).not.toHaveProperty("startDate");
   });
 });
 
 describe("sleepRouter stagesByDate", () => {
-  it("supplies duration seconds from legacy server cache entries", async () => {
+  it("supplies duration seconds from served cache entries", async () => {
     const interval = {
       stage: "awake",
       started_at: "2026-11-15T23:00:15Z",
       ended_at: "2026-11-15T23:01:30Z",
     };
     const caller = createSleepCaller(vi.fn());
+    const scopedVersion = "v2-2026-04-10-to-2026-04-17";
     const datedInput = { date: "2026-04-12" };
-    cache.set(requestCacheKey("user-1", "stagesByDate", datedInput, "UTC"), {
+    cache.set(requestCacheKey("user-1", "stagesByDate", datedInput, "UTC", scopedVersion), {
       date: datedInput.date,
       stages: [interval],
     });
@@ -446,7 +456,9 @@ describe("sleepRouter stagesByDate", () => {
       date: datedInput.date,
       stages: [{ ...interval, duration_seconds: 75 }],
     });
-    cache.set(requestCacheKey("user-1", "latestStages", undefined, "UTC"), [interval]);
+    cache.set(requestCacheKey("user-1", "latestStages", undefined, "UTC", scopedVersion), [
+      interval,
+    ]);
     expect(await caller.latestStages()).toEqual([{ ...interval, duration_seconds: 75 }]);
     const sessionInput = { sessionId: "00000000-0000-0000-0000-000000000001" };
     cache.set(requestCacheKey("user-1", "stages", sessionInput, "UTC"), [interval]);
@@ -488,7 +500,10 @@ describe("sleepRouter stagesByDate", () => {
       date: "2026-04-12",
       stages: [],
     });
-    expect(query.mock.calls[0]?.[2]).toMatchObject({ days: 0, endDate: "2026-04-12" });
+    expect(query.mock.calls[0]?.[2]).toMatchObject({
+      startDate: "2026-04-12",
+      endDate: "2026-04-12",
+    });
   });
 
   it("does not expose dates outside the caller's sleep access window", async () => {
@@ -499,8 +514,13 @@ describe("sleepRouter stagesByDate", () => {
       date: "2026-04-18",
       stages: [],
     });
-    expect(query.mock.calls[0]?.[1]).toContain("sleep.date >= toDate({accessStartDate:String})");
-    expect(query.mock.calls[0]?.[2]).toMatchObject({ days: 0, endDate: "2026-04-18" });
+    expect(query.mock.calls[0]?.[1]).toContain("toDate(started_at - INTERVAL 6 HOUR)");
+    expect(query.mock.calls[0]?.[2]).toMatchObject({
+      startDate: "2026-04-18",
+      endDate: "2026-04-18",
+      accessStartDate: "2026-04-10",
+      accessEndDate: "2026-04-16",
+    });
   });
 
   it("defaults omitted input to the latest recorded sleep night", async () => {
@@ -515,9 +535,12 @@ describe("sleepRouter stagesByDate", () => {
     const caller = createSleepCaller(query);
 
     await expect(caller.stagesByDate()).resolves.toEqual({ date: "2026-04-16", stages: [] });
-    expect(query.mock.calls[0]?.[1]).toContain("ORDER BY sleep.date DESC");
-    expect(query.mock.calls[0]?.[2]).toMatchObject({ userId: "user-1" });
-    expect(query.mock.calls[0]?.[2]).not.toHaveProperty("endDate");
+    expect(query.mock.calls[0]?.[1]).toContain("FROM postgres_fitness.sleep_session FINAL");
+    expect(query.mock.calls[0]?.[2]).toMatchObject({
+      userId: "user-1",
+      endDate: new Date().toISOString().slice(0, 10),
+    });
+    expect(query.mock.calls[0]?.[2]).not.toHaveProperty("startDate");
   });
 
   it("validates calendar dates and keeps empty object input valid", async () => {

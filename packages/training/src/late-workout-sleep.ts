@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sleepOnsetSchema } from "./sleep-onset.ts";
 
 const nullableTimestamp = z.iso.datetime().nullable();
 const nullableNumber = z.number().nullable();
@@ -66,6 +67,7 @@ const nightSchema = z.object({
       z.object({
         date: z.iso.date(),
         episodeId: z.string(),
+        sourceSessionId: z.string(),
         sleepProvider: z.string(),
       }),
     ),
@@ -73,6 +75,7 @@ const nightSchema = z.object({
     reason: z.string().nullable(),
   }),
   actualOnset: nullableTimestamp,
+  sleepOnset: sleepOnsetSchema.nullable(),
   workoutFinish: nullableTimestamp,
   durationMinutes: nullableNumber,
   durationReason: z.string().nullable(),

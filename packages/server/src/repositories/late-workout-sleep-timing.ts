@@ -23,28 +23,23 @@ function referenceGroup(date: string) {
   return { month, dayClass, key: `${month}:${dayClass}` } as const;
 }
 
-function detectedOnset({ timing }: SleepEpisode): string | null {
-  return timing.source_provider === "polar" && timing.elapsed_minutes !== null
-    ? timing.started_at
-    : null;
-}
-
 function buildReferences(episodes: readonly SleepEpisode[], timezone: string) {
   const byDate = new Map<
     string,
-    { episodeId: string; sleepProvider: string; offsetMs: number }[]
+    { episodeId: string; sourceSessionId: string; sleepProvider: string; offsetMs: number }[]
   >();
   for (const episode of episodes) {
-    const onset = detectedOnset(episode);
-    if (!onset) continue;
-    const clock = analysisLocalClock(onset, timezone);
-    const instantMs = Date.parse(onset);
+    const evidence = episode.timing.sleep_onset;
+    if (!evidence) continue;
+    const clock = analysisLocalClock(evidence.timestamp, timezone);
+    const instantMs = Date.parse(evidence.timestamp);
     const wallMs =
       Date.parse(`${clock.date}T${clock.time}Z`) + new Date(instantMs).getUTCMilliseconds();
     const candidates = byDate.get(episode.date) ?? [];
     candidates.push({
       episodeId: episode.timing.selected_session_id,
-      sleepProvider: episode.timing.source_provider,
+      sourceSessionId: evidence.source_session_id,
+      sleepProvider: evidence.source_provider,
       offsetMs: wallMs - Date.parse(episode.date),
     });
     byDate.set(episode.date, candidates);
@@ -53,7 +48,12 @@ function buildReferences(episodes: readonly SleepEpisode[], timezone: string) {
   const groups = new Map<
     string,
     {
-      referenceNights: { date: string; episodeId: string; sleepProvider: string }[];
+      referenceNights: {
+        date: string;
+        episodeId: string;
+        sourceSessionId: string;
+        sleepProvider: string;
+      }[];
       ambiguousReferenceDates: string[];
       totalOffsetMs: number;
     }
@@ -72,6 +72,7 @@ function buildReferences(episodes: readonly SleepEpisode[], timezone: string) {
       group.referenceNights.push({
         date,
         episodeId: first.episodeId,
+        sourceSessionId: first.sourceSessionId,
         sleepProvider: first.sleepProvider,
       });
       group.totalOffsetMs += first.offsetMs;
@@ -269,7 +270,8 @@ function matchNight(
   window: WorkoutWindow | undefined,
   habitualOnset: ReturnType<typeof habitualOnsetFor>,
 ) {
-  const actualOnset = detectedOnset(episode);
+  const evidence = episode.timing.sleep_onset;
+  const actualOnset = evidence?.timestamp ?? null;
   const actual = actualOnset === null ? null : Date.parse(actualOnset);
   const habitual = habitualOnset.timestamp === null ? null : Date.parse(habitualOnset.timestamp);
   const workouts = window
@@ -327,18 +329,16 @@ function matchNight(
       ? onlyBout
       : null;
   const timedBout = matchedBout ?? contextBout;
-  const provider = episode.timing.source_provider;
-  const durationMinutes =
-    (provider === "polar" || provider === "oura") &&
-    episode.duration_minutes !== null &&
-    episode.duration_minutes >= 0
-      ? episode.duration_minutes
-      : null;
+  const provider = evidence?.source_provider ?? episode.timing.source_provider;
+  // With onset evidence, only the evidence member's duration applies; otherwise the selected
+  // source's known time-asleep duration supplies the context.
+  const durationMinutes = evidence ? evidence.duration_minutes : episode.knownTimeAsleepMinutes;
   return {
     episodeId: episode.timing.selected_session_id,
     date: episode.date,
     selectedEpisode: episode,
     sleepProvider: provider,
+    sleepOnset: evidence,
     durationMinutes,
     durationReason:
       durationMinutes === null ? "Time asleep is unavailable from this recording." : null,
