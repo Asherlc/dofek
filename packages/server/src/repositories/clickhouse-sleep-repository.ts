@@ -348,6 +348,7 @@ export interface ListCanonicalSleepNightsInput {
   endDate: string;
   days: RangeDays;
   accessWindow?: AccessWindow;
+  keepWholeIslands?: boolean;
 }
 
 /**
@@ -374,6 +375,7 @@ export async function listCanonicalSleepNights(
     profileTimezone: input.timezone,
     dateBasis: "chart",
     access,
+    keepWholeIslands: input.keepWholeIslands,
   });
   const byDate = new Map<string, SleepEpisode[]>();
   for (const episode of episodes) {

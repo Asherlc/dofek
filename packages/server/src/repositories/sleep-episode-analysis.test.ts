@@ -180,6 +180,80 @@ describe("listSleepEpisodes", () => {
     }
   });
 
+  it("keeps ordinary bounded and all-time SQL unchanged when the whole-island flag is off", () => {
+    const bounded = buildSleepEpisodeAnalysisSelectSql(false, true, false, false);
+    const allTime = buildSleepEpisodeAnalysisSelectSql(false, false, false, false);
+
+    for (const sql of [bounded, allTime]) {
+      expect(sql).not.toContain("ifNull(started_at >= (");
+      expect(sql).not.toContain("addHours(toDateTime({startDate:String}");
+      expect(sql).toContain("FROM ranked_islands AS left_sleep");
+      expect(sql).toMatch(/FROM ranked_islands\s+GROUP BY island/);
+    }
+    expect(bounded).toContain(
+      "coalesce(ended_at, started_at) >= subtractDays(toDateTime({startDate:String}, 'UTC'), 2)",
+    );
+    expect(allTime).not.toContain("subtractDays(toDateTime({startDate:String}");
+  });
+
+  it("bounds a chart read by the last whole island that reaches its first day", () => {
+    const sql = buildSleepEpisodeAnalysisSelectSql(false, true, true, true);
+
+    expect(sql).toContain("ifNull(started_at >= (");
+    expect(sql).toContain("started_at <= addHours(toDateTime({startDate:String}, 'UTC'), 6)");
+    expect(sql).toContain("previous_effective_end");
+    expect(sql).toContain("ORDER BY started_at, toString(id)");
+    expect(sql).toContain("ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING");
+    expect(sql).not.toContain("subtractDays(toDateTime({startDate:String}, 'UTC'), 2)");
+    expect(sql).not.toContain("WHERE island IN (");
+    expect(sql).toContain("FROM ranked_islands AS left_sleep");
+    expect(sql).toContain("INNER JOIN ranked_islands AS right_sleep");
+    expect(sql).toMatch(/FROM ranked_islands\s+GROUP BY island/);
+  });
+
+  it("ignores the whole-island flag when there is no lower bound", async () => {
+    const store = makeMockSensorStore([]);
+    await listSleepEpisodes(store, {
+      userId: "user-1",
+      startDate: null,
+      endDate: "2026-03-11",
+      profileTimezone: "UTC",
+      keepWholeIslands: true,
+    });
+
+    const sql = String(vi.mocked(store.query).mock.calls[0]?.[1]);
+    expect(sql).not.toContain("ifNull(started_at >= (");
+    expect(sql).not.toContain("addHours(toDateTime({startDate:String}");
+  });
+
+  it("applies the chart entitlement to the whole-island candidate scan too", () => {
+    const sql = buildSleepEpisodeAnalysisSelectSql(true, true, true, true);
+
+    expect(sql.match(/toDate\(started_at - INTERVAL 6 HOUR\)/g)).toHaveLength(2);
+    expect(
+      sql.match(
+        /BETWEEN toDate\(\{accessStartDate:String\}\) AND toDate\(\{accessEndDate:String\}\)/g,
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("ignores the whole-island flag when the date basis is not chart", async () => {
+    const store = makeMockSensorStore([]);
+    await listSleepEpisodes(store, {
+      userId: "user-1",
+      startDate: "2026-03-01",
+      endDate: "2026-03-11",
+      profileTimezone: "UTC",
+      keepWholeIslands: true,
+    });
+
+    const sql = String(vi.mocked(store.query).mock.calls[0]?.[1]);
+    expect(sql).not.toContain("ifNull(started_at >= (");
+    expect(sql).toContain(
+      "coalesce(ended_at, started_at) >= subtractDays(toDateTime({startDate:String}, 'UTC'), 2)",
+    );
+  });
+
   it("passes copied provider bindings and explicit nap inclusion", async () => {
     const providers = ["oura", "apple"];
     const store = makeMockSensorStore([]);

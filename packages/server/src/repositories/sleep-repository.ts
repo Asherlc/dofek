@@ -64,7 +64,7 @@ export class SleepRepository extends BaseRepository {
   }
 
   /** All sleep sessions within the given day window, deduplicated per chart date, oldest first. */
-  async list(days: RangeDays, endDate: string) {
+  async list(days: RangeDays, endDate: string, options?: { keepWholeIslands?: boolean }) {
     return listCanonicalSleepNights({
       sensorStore: this.#requireSensorStore(),
       userId: this.userId,
@@ -72,6 +72,7 @@ export class SleepRepository extends BaseRepository {
       endDate,
       days,
       accessWindow: this.accessWindow,
+      keepWholeIslands: options?.keepWholeIslands,
     });
   }
 
@@ -170,9 +171,16 @@ export class SleepRepository extends BaseRepository {
    * The most recent canonical episode through today's UTC chart date. The
    * indexed daily_sleep latest-date hint is not used here: it can be stale or
    * point at a chart date the reconciler merged into an adjacent night.
+   *
+   * The two-week attempt keeps whole overlap islands so an older transitive
+   * member cannot be dropped by the two-day raw padding. Only an empty recent
+   * result falls back to the all-time read.
    */
   async getLatest() {
-    const nights = await this.list(null, new Date().toISOString().slice(0, 10));
-    return nights.at(-1) ?? null;
+    const endDate = new Date().toISOString().slice(0, 10);
+    const recent = await this.list(14, endDate, { keepWholeIslands: true });
+    if (recent.length > 0) return recent.at(-1) ?? null;
+    const allTime = await this.list(null, endDate);
+    return allTime.at(-1) ?? null;
   }
 }

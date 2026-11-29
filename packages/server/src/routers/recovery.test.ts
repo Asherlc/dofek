@@ -125,6 +125,7 @@ function sleepNightRow(overrides: Partial<SleepNightTestRow> = {}) {
     staging_available: overrides.staging_available ?? true,
   };
   return {
+    date,
     selected_session_id: selectedSessionId,
     source_session_ids: [selectedSessionId],
     source_providers: overrides.source_providers ?? [providerId],

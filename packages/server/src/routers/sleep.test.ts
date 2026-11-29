@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRegisteredQueryCacheKey } from "../../../../scripts/warm-query-cache.ts";
 import type { AccessWindow } from "../billing/entitlement.ts";
+import { dateWindowStartString } from "../lib/date-window.ts";
 import { requestCacheKey } from "../trpc.ts";
 
 const cache = vi.hoisted(() => new Map<string, unknown>());
@@ -540,11 +541,12 @@ describe("sleepRouter stagesByDate", () => {
 
     await expect(caller.stagesByDate()).resolves.toEqual({ date: "2026-04-16", stages: [] });
     expect(query.mock.calls[0]?.[1]).toContain("FROM postgres_fitness.sleep_session FINAL");
+    const currentUtcDate = new Date().toISOString().slice(0, 10);
     expect(query.mock.calls[0]?.[2]).toMatchObject({
       userId: "user-1",
-      endDate: new Date().toISOString().slice(0, 10),
+      endDate: currentUtcDate,
+      startDate: dateWindowStartString(currentUtcDate, 14),
     });
-    expect(query.mock.calls[0]?.[2]).not.toHaveProperty("startDate");
   });
 
   it("validates calendar dates and keeps empty object input valid", async () => {

@@ -1,5 +1,5 @@
 import { PgDialect } from "drizzle-orm/pg-core";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeMockSensorStore } from "../routers/test-helpers.ts";
 import { SleepRepository } from "./sleep-repository.ts";
 
@@ -188,8 +188,9 @@ describe("SleepRepository", () => {
       const result = await repo.getLatestStages();
       expect(result).toHaveLength(1);
       expect(result[0]?.stage).toBe("light");
-      // getLatestStages reuses getLatest, which reads the canonical list once.
-      expect(sensorStore.query).toHaveBeenCalledTimes(1);
+      // getLatestStages reuses getLatest. These March rows predate the current
+      // two-week window, so getLatest falls back to the all-time canonical read.
+      expect(sensorStore.query).toHaveBeenCalledTimes(2);
       expect(execute).toHaveBeenCalledOnce();
     });
 
@@ -301,7 +302,8 @@ describe("SleepRepository", () => {
       const { repo, execute, sensorStore } = makeRepository();
       await repo.getLatest();
       expect(execute).not.toHaveBeenCalled();
-      expect(sensorStore.query).toHaveBeenCalledOnce();
+      // No recent rows: the bounded whole-island read is followed by the all-time fallback.
+      expect(sensorStore.query).toHaveBeenCalledTimes(2);
     });
 
     it("returns first row (rows[0]) not second row when multiple rows exist", async () => {
@@ -337,6 +339,85 @@ describe("SleepRepository", () => {
     });
   });
 
+  describe("getLatest whole-island window", () => {
+    const currentUtcInstant = "2026-11-28T14:37:00.000Z";
+    const endDate = "2026-11-28";
+    const twoWeekStart = "2026-11-14";
+    const recentNight = {
+      date: "2026-11-27",
+      started_at: "2026-11-27T23:00:00Z",
+      ended_at: "2026-11-28T07:00:00Z",
+      duration_minutes: 480,
+    };
+    const historicalNight = {
+      date: "2026-09-01",
+      started_at: "2026-09-01T23:00:00Z",
+      ended_at: "2026-09-02T07:00:00Z",
+      duration_minutes: 430,
+    };
+
+    function makeBatchedRepository(batches: Record<string, unknown>[][]) {
+      const execute = vi.fn().mockResolvedValue([]);
+      const sensorStore = makeMockSensorStore(
+        batches.map((batch) => batch.map((row) => ({ staging_available: false, ...row }))),
+      );
+      const repo = new SleepRepository(
+        { execute },
+        "user-1",
+        "America/New_York",
+        { kind: "full", paid: true, reason: "paid_grant" },
+        sensorStore,
+      );
+      return { repo, execute, sensorStore };
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(currentUtcInstant));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("reads the current UTC day once through the bounded whole-island window", async () => {
+      const { repo, execute, sensorStore } = makeBatchedRepository([[recentNight]]);
+
+      const latest = await repo.getLatest();
+
+      expect(latest?.date).toBe("2026-11-27");
+      expect(execute).not.toHaveBeenCalled();
+      expect(sensorStore.query).toHaveBeenCalledOnce();
+      const [schema, sqlText, params] = vi.mocked(sensorStore.query).mock.calls[0] ?? [];
+      expect(schema).toBeDefined();
+      expect(params).toMatchObject({ startDate: twoWeekStart, endDate });
+      const sql = String(sqlText);
+      expect(sql).toContain("ifNull(started_at >= (");
+      expect(sql).toContain("started_at <= addHours(toDateTime({startDate:String}, 'UTC'), 6)");
+    });
+
+    it("falls back to all time only when the recent whole-island window is empty", async () => {
+      const { repo, sensorStore } = makeBatchedRepository([[], [historicalNight]]);
+
+      const latest = await repo.getLatest();
+
+      expect(latest?.date).toBe("2026-09-01");
+      expect(sensorStore.query).toHaveBeenCalledTimes(2);
+      const calls = vi.mocked(sensorStore.query).mock.calls;
+      expect(calls[0]?.[2]).toMatchObject({ startDate: twoWeekStart, endDate });
+      expect(calls[1]?.[2]).toMatchObject({ endDate });
+      expect(calls[1]?.[2]).not.toHaveProperty("startDate");
+      expect(String(calls[1]?.[1])).not.toContain("ifNull(started_at >= (");
+    });
+
+    it("returns null after both the recent and all-time windows are empty", async () => {
+      const { repo, sensorStore } = makeBatchedRepository([[], []]);
+
+      expect(await repo.getLatest()).toBeNull();
+      expect(sensorStore.query).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe("canonical latest", () => {
     const canonicalRows = [
       {
@@ -360,7 +441,9 @@ describe("SleepRepository", () => {
 
       expect(latest?.date).toBe("2026-03-28");
       expect(execute).not.toHaveBeenCalled();
-      expect(sensorStore.query).toHaveBeenCalledTimes(1);
+      // The frozen March rows fall outside today's two-week window, so the
+      // whole-island read is followed by the all-time fallback.
+      expect(sensorStore.query).toHaveBeenCalledTimes(2);
       const [schema, sqlText, params] = vi.mocked(sensorStore.query).mock.calls[0] ?? [];
       expect(schema).toBeDefined();
       expect(String(sqlText)).not.toContain("analytics.daily_sleep");
@@ -383,7 +466,7 @@ describe("SleepRepository", () => {
       });
 
       await expect(repo.getLatestStages()).resolves.toHaveLength(1);
-      expect(sensorStore.query).toHaveBeenCalledTimes(1);
+      expect(sensorStore.query).toHaveBeenCalledTimes(2);
       const queryText = String(vi.mocked(sensorStore.query).mock.calls[0]?.[1]);
       expect(queryText).not.toContain("analytics.daily_sleep");
     });

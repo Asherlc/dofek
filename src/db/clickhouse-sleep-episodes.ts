@@ -9,16 +9,26 @@ ${buildSleepSelectSql(false)}`;
  * Reuse the sleep priority and stage rules for a bounded, episode-level analysis.
  *
  * `chartDateScoped` switches authorization to the UTC-06 chart day used by the
- * Sleep screens. The requested range always stays a padded membership window so
- * records straddling a chart boundary are reconciled before the chart date is
- * applied to the selected episode.
+ * Sleep screens. The requested range stays a padded membership window, except
+ * for a bounded chart read with `keepWholeIslands`, which bounds starts by the
+ * whole island reaching that window. Records straddling a chart boundary are
+ * reconciled before the chart date is applied to the selected episode.
  */
 export function buildSleepEpisodeAnalysisSelectSql(
   accessScoped = false,
   lowerBoundScoped = true,
   chartDateScoped = false,
+  keepWholeIslands = false,
 ): string {
-  return buildSleepSelectSql(true, accessScoped, lowerBoundScoped, chartDateScoped);
+  return buildSleepSelectSql(
+    true,
+    accessScoped,
+    lowerBoundScoped,
+    chartDateScoped,
+    // Whole-island reconciliation only applies to a bounded chart-day read.
+    // Wake-date and all-time callers keep the stock padded membership window.
+    chartDateScoped && lowerBoundScoped && keepWholeIslands,
+  );
 }
 
 function buildSleepSelectSql(
@@ -26,12 +36,41 @@ function buildSleepSelectSql(
   accessScoped = false,
   lowerBoundScoped = true,
   chartDateScoped = false,
+  keepWholeIslands = false,
 ): string {
   const explicitMain = "('sleep', 'long_sleep', 'main')";
   const explicitNap = "('nap', 'late_nap', 'rest')";
   const materialized = episodeAnalysis ? "MATERIALIZED " : "";
-  const pairSource = episodeAnalysis ? "ranked_islands" : "ranked";
   // The episode query groups a bounded user range without traversing each path in the overlap graph.
+  const pairSource = episodeAnalysis ? "ranked_islands" : "ranked";
+  const accessClause = accessScoped
+    ? chartDateScoped
+      ? `AND toDate(started_at - INTERVAL 6 HOUR)
+            BETWEEN toDate({accessStartDate:String}) AND toDate({accessEndDate:String})`
+      : `AND formatDateTime(coalesce(ended_at, started_at), '%F', {analysisTimezone:String})
+            BETWEEN {accessStartDate:String} AND {accessEndDate:String}`
+    : "";
+  // A chart-day window retains the whole island that reaches its first day. Only
+  // starts through chartStart can lead into retained rows, so the candidate scan
+  // caps there and shares the entitlement, paired window, and ordering of the
+  // ranked reader. The scalar boundary keeps the expensive pairing bounded.
+  const wholeIslandLowerBound = `AND ifNull(started_at >= (
+    SELECT maxOrNull(started_at)
+    FROM (
+      SELECT
+        started_at,
+        maxOrNull(coalesce(ended_at, started_at + INTERVAL 8 HOUR)) OVER (
+          ORDER BY started_at, toString(id)
+          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+        ) AS previous_effective_end
+      FROM postgres_fitness.sleep_session FINAL
+      WHERE _peerdb_is_deleted = 0
+        AND user_id = {userId:UUID}
+        AND started_at <= addHours(toDateTime({startDate:String}, 'UTC'), 6)
+        ${accessClause}
+    )
+    WHERE coalesce(started_at >= previous_effective_end, true)
+  ), true)`;
   return `WITH ${episodeAnalysis ? "" : "RECURSIVE"}
 active_sleep AS ${materialized}(
   SELECT *
@@ -43,20 +82,14 @@ active_sleep AS ${materialized}(
     AND started_at < addDays(toDateTime({endDate:String}, 'UTC'), 2)
     ${
       lowerBoundScoped
-        ? "AND coalesce(ended_at, started_at) >= subtractDays(toDateTime({startDate:String}, 'UTC'), 2)"
+        ? keepWholeIslands
+          ? wholeIslandLowerBound
+          : "AND coalesce(ended_at, started_at) >= subtractDays(toDateTime({startDate:String}, 'UTC'), 2)"
         : ""
     }`
       : ""
   }
-  ${
-    accessScoped
-      ? chartDateScoped
-        ? `AND toDate(started_at - INTERVAL 6 HOUR)
-            BETWEEN toDate({accessStartDate:String}) AND toDate({accessEndDate:String})`
-        : `AND formatDateTime(coalesce(ended_at, started_at), '%F', {analysisTimezone:String})
-            BETWEEN {accessStartDate:String} AND {accessEndDate:String}`
-      : ""
-  }
+  ${accessClause}
 ),
 active_provider_priority AS (
   SELECT *

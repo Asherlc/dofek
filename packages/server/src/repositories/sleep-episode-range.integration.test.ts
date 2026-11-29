@@ -128,3 +128,99 @@ describe("canonical sleep episode range and access stability", () => {
     ).toMatchObject({ provider_id: "apple_health", duration_minutes: 330 });
   });
 });
+
+/** Isolated account so the long transitive chain cannot change the fixtures above. */
+describe("whole-island latest reconciliation", () => {
+  const chainUser = "00000000-0000-4000-8200-000000000001";
+  const chainOldest = "00000000-0000-4000-8300-000000000000";
+  const chainLast = "00000000-0000-4000-8300-000000000072";
+  let context: TestContext;
+  let sensorStore: ActivitySensorStore;
+
+  beforeAll(async () => {
+    context = await setupTestDatabase();
+    await context.db.execute(sql`
+      INSERT INTO fitness.provider (id, name)
+      VALUES ('apple_health', 'Apple Health'), ('whoop', 'WHOOP')
+      ON CONFLICT DO NOTHING
+    `);
+    await context.db.execute(sql`
+      INSERT INTO fitness.provider_priority (provider_id, priority, sleep_priority)
+      VALUES ('whoop', 1, 1), ('apple_health', 2, 2)
+      ON CONFLICT (provider_id) DO UPDATE SET sleep_priority = excluded.sleep_priority
+    `);
+    await context.db.execute(sql`
+      INSERT INTO fitness.user_profile (id, name, email)
+      VALUES (${chainUser}, 'Whole island user', 'whole-island@example.test')
+      ON CONFLICT DO NOTHING
+    `);
+    // 73 hourly starts from Apr 11 08Z, each 14 hours long: every adjacent pair
+    // overlaps by more than 80%, so early records carry membership and onset
+    // forward into the requested window through a single overlap island.
+    await context.db.execute(sql`
+      INSERT INTO fitness.sleep_session (
+        id, provider_id, user_id, external_id, started_at, ended_at, duration_minutes, sleep_type
+      )
+      SELECT
+        ('00000000-0000-4000-8300-' || lpad(n::text, 12, '0'))::uuid,
+        CASE WHEN n = 72 THEN 'whoop' ELSE 'apple_health' END,
+        ${chainUser},
+        'transitive-' || n::text,
+        timestamptz '2026-04-11 08:00:00+00' + make_interval(hours => n),
+        timestamptz '2026-04-11 08:00:00+00' + make_interval(hours => n + 14),
+        840,
+        'sleep'
+      FROM generate_series(0, 72) AS n
+    `);
+    await context.db.execute(sql`
+      INSERT INTO fitness.sleep_stage (id, session_id, stage, started_at, ended_at)
+      VALUES (
+        '00000000-0000-4000-8301-000000000000',
+        ${chainOldest},
+        'deep'::fitness.sleep_stage_name,
+        '2026-04-11T08:30:00Z',
+        '2026-04-11T09:00:00Z'
+      )
+    `);
+    sensorStore = await createClickHouseTestSleepEpisodeStore(context);
+  }, 120_000);
+
+  afterAll(async () => {
+    await context?.cleanup();
+  });
+
+  it("retains transitive older members and onset while standard padding drops them", async () => {
+    const base = {
+      userId: chainUser,
+      endDate: "2026-04-18",
+      profileTimezone: "UTC",
+      dateBasis: "chart" as const,
+    };
+    const whole = await listSleepEpisodes(sensorStore, {
+      ...base,
+      startDate: "2026-04-14",
+      keepWholeIslands: true,
+    });
+    const allTime = await listSleepEpisodes(sensorStore, { ...base, startDate: null });
+    const padded = await listSleepEpisodes(sensorStore, { ...base, startDate: "2026-04-14" });
+
+    const fromWhole = whole.find((episode) => episode.timing.selected_session_id === chainLast);
+    const fromAllTime = allTime.find((episode) => episode.timing.selected_session_id === chainLast);
+    const fromPadded = padded.find((episode) => episode.timing.selected_session_id === chainLast);
+    expect(fromWhole).toBeDefined();
+    expect(fromAllTime).toBeDefined();
+    expect(fromPadded).toBeDefined();
+
+    expect(fromWhole?.timing.source_session_ids).toEqual(fromAllTime?.timing.source_session_ids);
+    expect(fromWhole?.timing.source_session_ids).toContain(chainOldest);
+    expect(fromWhole?.chartDate).toBe(fromAllTime?.chartDate);
+    expect(fromWhole?.timing.sleep_onset).toEqual(fromAllTime?.timing.sleep_onset);
+    expect(fromWhole?.timing.sleep_onset).toMatchObject({
+      source_session_id: chainOldest,
+      method: "first_asleep_stage",
+    });
+
+    expect(fromPadded?.timing.source_session_ids).not.toContain(chainOldest);
+    expect(fromPadded?.timing.sleep_onset).toBeNull();
+  });
+});

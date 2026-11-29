@@ -133,6 +133,8 @@ interface SleepEpisodeRange {
   access?: { startDate: string; endDate: string; timezone: string };
   /** Group on the legacy chart day (UTC start shifted by six hours) instead of the wake date. */
   dateBasis?: "wake" | "chart";
+  /** Reconcile only complete overlap islands that reach the bounded window. */
+  keepWholeIslands?: boolean;
 }
 
 /** The chart-day label used by daily_sleep and both sleep charts. */
@@ -298,6 +300,7 @@ export async function listSleepEpisodes(
       access !== undefined,
       input.startDate !== null,
       input.dateBasis === "chart",
+      input.keepWholeIslands === true,
     )})
     WHERE {includeNaps:Bool} OR NOT is_nap
     SETTINGS enable_materialized_cte = 1`,
