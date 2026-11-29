@@ -350,22 +350,70 @@ describe("fetchSleepNights", () => {
 });
 
 describe("listCanonicalSleepNights", () => {
-  function episodeRow(overrides: Record<string, unknown> = {}) {
+  type MemberTuple = readonly [
+    sessionId: string,
+    providerId: string,
+    sourceName: string | null,
+    timezone: string | null,
+    startOffset: number | null,
+    endOffset: number | null,
+    localTimeSource: "unknown",
+    startedAt: string,
+    endedAt: string | null,
+    durationMinutes: number | null,
+  ];
+
+  function member(
+    sessionId: string,
+    providerId: string,
+    startedAt: string,
+    endedAt: string | null,
+    durationMinutes: number | null,
+  ): MemberTuple {
+    return [
+      sessionId,
+      providerId,
+      `Source ${providerId}`,
+      null,
+      null,
+      null,
+      "unknown",
+      startedAt,
+      endedAt,
+      durationMinutes,
+    ];
+  }
+
+  function episodeRow({
+    sessionId = "primary",
+    providerId = "whoop",
+    startedAt = "2026-04-10T22:00:00Z",
+    endedAt = "2026-04-11T06:00:00Z",
+    durationMinutes = 480,
+    members = [member(sessionId, providerId, startedAt, endedAt, durationMinutes)],
+  }: {
+    sessionId?: string;
+    providerId?: string;
+    startedAt?: string;
+    endedAt?: string | null;
+    durationMinutes?: number | null;
+    members?: readonly MemberTuple[];
+  } = {}) {
     return {
-      selected_session_id: "primary",
-      source_session_ids: ["primary", "alternate"],
-      source_providers: ["whoop", "apple_health"],
-      provider_id: "whoop",
-      source_name: "WHOOP",
-      started_at: "2026-04-10T22:00:00Z",
-      ended_at: "2026-04-11T06:00:00Z",
+      selected_session_id: sessionId,
+      source_session_ids: members.map((entry) => entry[0]),
+      source_providers: [...new Set(members.map((entry) => entry[1]))],
+      provider_id: providerId,
+      source_name: `Source ${providerId}`,
+      started_at: startedAt,
+      ended_at: endedAt,
       timezone: null,
       start_utc_offset_minutes: null,
       end_utc_offset_minutes: null,
       local_time_source: "unknown",
       is_nap: false,
       sleep_kind_recorded: true,
-      duration_minutes: 480,
+      duration_minutes: durationMinutes,
       efficiency_pct: 90,
       deep_minutes: 90,
       rem_minutes: 100,
@@ -373,126 +421,265 @@ describe("listCanonicalSleepNights", () => {
       awake_minutes: 40,
       staging_available: true,
       sleep_onset: null,
-      source_members: [
-        [
-          "primary",
-          "whoop",
-          "WHOOP",
-          null,
-          null,
-          null,
-          "unknown",
-          "2026-04-10T22:00:00Z",
-          "2026-04-11T06:00:00Z",
-          480,
-        ],
-        [
-          "alternate",
-          "apple_health",
-          "Apple Watch",
-          null,
-          null,
-          null,
-          "unknown",
-          "2026-04-10T23:30:00Z",
-          "2026-04-11T05:00:00Z",
-          330,
-        ],
-      ],
-      ...overrides,
+      source_members: members,
     };
   }
 
-  it("keeps intersecting non-selected group members in overlapping_sessions", async () => {
-    const sensorStore = makeMockSensorStore([episodeRow()]);
-    const nights = await listCanonicalSleepNights({
-      sensorStore,
+  function list(rows: unknown[]) {
+    return listCanonicalSleepNights({
+      sensorStore: makeMockSensorStore(rows),
       userId: "user-1",
       timezone: "UTC",
       endDate: "2026-04-10",
       days: 0,
     });
+  }
+
+  it("keeps intersecting non-selected group members in overlapping_sessions", async () => {
+    const nights = await list([
+      episodeRow({
+        members: [
+          member("primary", "whoop", "2026-04-10T22:00:00Z", "2026-04-11T06:00:00Z", 480),
+          member("alternate", "apple_health", "2026-04-10T22:30:00Z", "2026-04-11T05:30:00Z", 420),
+        ],
+      }),
+    ]);
 
     expect(nights).toHaveLength(1);
     expect(nights[0]).toMatchObject({
       date: "2026-04-10",
       selected_session_id: "primary",
+      source_session_ids: ["primary", "alternate"],
       duration_minutes: 480,
     });
-    expect(nights[0]?.overlapping_sessions.map((session) => session.session_id)).toEqual([
-      "alternate",
+    expect(nights[0]?.overlapping_sessions).toEqual([
+      {
+        session_id: "alternate",
+        provider_id: "apple_health",
+        source_name: "Source apple_health",
+        source_providers: ["apple_health"],
+        timezone: null,
+        start_utc_offset_minutes: null,
+        end_utc_offset_minutes: null,
+        local_time_source: "unknown",
+        started_at: expect.stringContaining("2026-04-10T22:30:00"),
+        ended_at: expect.stringContaining("2026-04-11T05:30:00"),
+        duration_minutes: 420,
+        sleep_onset: null,
+        source_session_ids: ["alternate"],
+      },
     ]);
-    expect(nights[0]?.overlapping_sessions[0]).toMatchObject({
-      provider_id: "apple_health",
-      source_name: "Apple Watch",
-      duration_minutes: 330,
-      started_at: expect.stringContaining("2026-04-10T23:30:00"),
-    });
   });
 
+  it.each([
+    {
+      label: "touching",
+      startedAt: "2026-04-10T20:00:00Z",
+      endedAt: "2026-04-10T22:00:00Z",
+      durationMinutes: 120,
+    },
+    {
+      label: "disjoint",
+      startedAt: "2026-04-10T20:00:00Z",
+      endedAt: "2026-04-10T21:00:00Z",
+      durationMinutes: 60,
+    },
+  ])(
+    "excludes an independent $label episode from overlapping_sessions",
+    async ({ startedAt, endedAt, durationMinutes }) => {
+      const nights = await list([
+        episodeRow(),
+        episodeRow({
+          sessionId: "other",
+          providerId: "apple_health",
+          startedAt,
+          endedAt,
+          durationMinutes,
+        }),
+      ]);
+
+      expect(nights).toHaveLength(1);
+      expect(nights[0]?.overlapping_sessions).toEqual([]);
+    },
+  );
+
+  it.each([
+    {
+      label: "exhausted at the selected start",
+      startedAt: "2026-04-10T14:00:00Z",
+      expectedSessionIds: [],
+    },
+    {
+      label: "overlapping by one microsecond",
+      startedAt: "2026-04-10T14:00:00.000001Z",
+      expectedSessionIds: ["open"],
+    },
+  ])(
+    "applies the eight-hour open-ended fallback when $label",
+    async ({ startedAt, expectedSessionIds }) => {
+      const nights = await list([
+        episodeRow(),
+        episodeRow({
+          sessionId: "open",
+          providerId: "apple_health",
+          startedAt,
+          endedAt: null,
+          durationMinutes: null,
+        }),
+      ]);
+
+      expect(nights).toHaveLength(1);
+      expect(nights[0]?.overlapping_sessions.map((session) => session.session_id)).toEqual(
+        expectedSessionIds,
+      );
+    },
+  );
+
   it("drops invalid reversed intervals when choosing overlaps", async () => {
-    const sensorStore = makeMockSensorStore([
+    const nights = await list([
+      episodeRow(),
       episodeRow({
-        source_members: [
-          [
-            "primary",
-            "whoop",
-            "WHOOP",
-            null,
-            null,
-            null,
-            "unknown",
-            "2026-04-10T22:00:00Z",
-            "2026-04-11T06:00:00Z",
-            480,
-          ],
-          [
-            "reversed",
-            "apple_health",
-            "Apple Watch",
-            null,
-            null,
-            null,
-            "unknown",
-            "2026-04-11T08:00:00Z",
-            "2026-04-11T05:00:00Z",
-            330,
-          ],
-        ],
+        sessionId: "reversed",
+        providerId: "apple_health",
+        startedAt: "2026-04-10T23:30:00Z",
+        endedAt: "2026-04-10T23:00:00Z",
+        durationMinutes: 330,
       }),
     ]);
-    const nights = await listCanonicalSleepNights({
-      sensorStore,
-      userId: "user-1",
-      timezone: "UTC",
-      endDate: "2026-04-10",
-      days: 0,
-    });
 
     expect(nights[0]?.overlapping_sessions).toEqual([]);
   });
 
-  it("picks the longest duration then newest normalized start without a non-null assertion", async () => {
-    const sensorStore = makeMockSensorStore([
+  it("selects the later episode when it has the longer duration", async () => {
+    const nights = await list([
       episodeRow({
-        selected_session_id: "shortest",
-        duration_minutes: 300,
-        started_at: "2026-04-10T23:00:00Z",
+        sessionId: "shorter",
+        providerId: "whoop",
+        startedAt: "2026-04-10T21:00:00Z",
+        endedAt: "2026-04-11T02:00:00Z",
+        durationMinutes: 300,
       }),
       episodeRow({
-        selected_session_id: "longest",
-        duration_minutes: 500,
-        started_at: "2026-04-10T21:00:00Z",
+        sessionId: "longer",
+        providerId: "apple_health",
+        startedAt: "2026-04-10T22:00:00Z",
+        endedAt: "2026-04-11T06:00:00Z",
+        durationMinutes: 480,
       }),
     ]);
+
+    expect(nights[0]?.selected_session_id).toBe("longer");
+  });
+
+  it("prefers an older longer episode over a newer shorter one", async () => {
+    const nights = await list([
+      episodeRow({
+        sessionId: "older-longer",
+        providerId: "whoop",
+        startedAt: "2026-04-10T21:00:00Z",
+        endedAt: "2026-04-11T06:00:00Z",
+        durationMinutes: 540,
+      }),
+      episodeRow({
+        sessionId: "newer-shorter",
+        providerId: "apple_health",
+        startedAt: "2026-04-10T22:00:00Z",
+        endedAt: "2026-04-11T04:00:00Z",
+        durationMinutes: 360,
+      }),
+    ]);
+
+    expect(nights[0]?.selected_session_id).toBe("older-longer");
+  });
+
+  it("prefers a newer measured duration over an older null duration", async () => {
+    const nights = await list([
+      episodeRow({
+        sessionId: "unmeasured",
+        providerId: "whoop",
+        startedAt: "2026-04-10T21:00:00Z",
+        endedAt: "2026-04-11T05:00:00Z",
+        durationMinutes: null,
+      }),
+      episodeRow({
+        sessionId: "measured",
+        providerId: "apple_health",
+        startedAt: "2026-04-10T22:00:00Z",
+        endedAt: "2026-04-11T06:00:00Z",
+        durationMinutes: 480,
+      }),
+    ]);
+
+    expect(nights[0]?.selected_session_id).toBe("measured");
+  });
+
+  it("breaks equal measured durations by fractional-microsecond start", async () => {
+    const nights = await list([
+      episodeRow({
+        sessionId: "earlier",
+        providerId: "whoop",
+        startedAt: "2026-04-10T22:00:00Z",
+        endedAt: "2026-04-11T05:00:00Z",
+        durationMinutes: 360,
+      }),
+      episodeRow({
+        sessionId: "later",
+        providerId: "apple_health",
+        startedAt: "2026-04-10T22:00:00.000001Z",
+        endedAt: "2026-04-11T07:00:00.000001Z",
+        durationMinutes: 360,
+      }),
+    ]);
+
+    expect(nights[0]?.selected_session_id).toBe("later");
+  });
+
+  it("uses the lexicographically first session ID when duration and start tie", async () => {
+    const nights = await list([
+      episodeRow({
+        sessionId: "zeta",
+        providerId: "whoop",
+        startedAt: "2026-04-10T22:00:00Z",
+        endedAt: "2026-04-11T05:00:00Z",
+        durationMinutes: 360,
+      }),
+      episodeRow({
+        sessionId: "alpha",
+        providerId: "apple_health",
+        startedAt: "2026-04-10T22:00:00Z",
+        endedAt: "2026-04-11T07:00:00Z",
+        durationMinutes: 360,
+      }),
+    ]);
+
+    expect(nights[0]?.selected_session_id).toBe("alpha");
+  });
+
+  it("returns canonical nights in ascending chart-date order from out-of-order rows", async () => {
     const nights = await listCanonicalSleepNights({
-      sensorStore,
+      sensorStore: makeMockSensorStore([
+        episodeRow({
+          sessionId: "late",
+          startedAt: "2026-04-12T22:00:00Z",
+          endedAt: "2026-04-13T06:00:00Z",
+        }),
+        episodeRow({
+          sessionId: "early",
+          startedAt: "2026-04-10T22:00:00Z",
+          endedAt: "2026-04-11T06:00:00Z",
+        }),
+        episodeRow({
+          sessionId: "middle",
+          startedAt: "2026-04-11T22:00:00Z",
+          endedAt: "2026-04-12T06:00:00Z",
+        }),
+      ]),
       userId: "user-1",
       timezone: "UTC",
-      endDate: "2026-04-10",
-      days: 0,
+      endDate: "2026-04-12",
+      days: 3,
     });
 
-    expect(nights[0]?.selected_session_id).toBe("longest");
+    expect(nights.map((night) => night.date)).toEqual(["2026-04-10", "2026-04-11", "2026-04-12"]);
   });
 });

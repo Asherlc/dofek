@@ -1,5 +1,6 @@
 import { buildSleepEpisodeAnalysisSelectSql } from "dofek/db/clickhouse-sleep-episodes";
 import { describe, expect, it, vi } from "vitest";
+import type { z } from "zod";
 import { makeMockSensorStore } from "../routers/test-helpers.ts";
 import {
   analysisLocalClock,
@@ -32,6 +33,15 @@ function row(overrides: Record<string, unknown> = {}) {
     staging_available: true,
     sleep_onset: null,
     ...overrides,
+  };
+}
+
+/** Runs the production Zod schema over genuine SQL-shaped rows instead of bypassing parsing. */
+function makeSchemaParsingStore(rawRows: unknown[]) {
+  return {
+    async query<TSchema extends z.ZodType>(schema: TSchema): Promise<z.infer<TSchema>[]> {
+      return rawRows.map((raw) => schema.parse(raw));
+    },
   };
 }
 
@@ -548,5 +558,185 @@ describe("listSleepEpisodes", () => {
       "whole-second",
       "sub-ms-later",
     ]);
+  });
+
+  it.each([
+    { name: "Oura positive duration", providerId: "oura", durationMinutes: 450, expected: 450 },
+    { name: "Polar positive duration", providerId: "polar", durationMinutes: 420, expected: 420 },
+    { name: "Oura zero duration", providerId: "oura", durationMinutes: 0, expected: 0 },
+    { name: "Polar zero duration", providerId: "polar", durationMinutes: 0, expected: 0 },
+    { name: "Oura null duration", providerId: "oura", durationMinutes: null, expected: null },
+    { name: "Polar negative duration", providerId: "polar", durationMinutes: -15, expected: null },
+    {
+      name: "Apple Health positive duration",
+      providerId: "apple_health",
+      durationMinutes: 450,
+      expected: null,
+    },
+  ])(
+    "resolves known time asleep from $name independently of elapsed time",
+    async ({ providerId, durationMinutes, expected }) => {
+      const startedAt = "2026-03-10T05:00:00.000Z";
+      const selectedSessionId = "sleep-1";
+      const store = makeMockSensorStore([
+        row({
+          provider_id: providerId,
+          selected_session_id: selectedSessionId,
+          source_providers: [providerId],
+          duration_minutes: durationMinutes,
+          started_at: startedAt,
+          ended_at: "2026-03-10T13:00:00.000Z",
+          is_nap: false,
+          sleep_kind_recorded: true,
+          sleep_onset:
+            providerId === "polar"
+              ? [startedAt, "provider_detected", selectedSessionId, providerId, expected]
+              : null,
+        }),
+      ]);
+      const [episode] = await listSleepEpisodes(store, {
+        userId: "user-1",
+        startDate: "2026-03-10",
+        endDate: "2026-03-10",
+        profileTimezone: "UTC",
+      });
+      expect(episode?.knownTimeAsleepMinutes).toBe(expected);
+      expect(episode?.timing.elapsed_minutes).toBe(480);
+    },
+  );
+
+  it.each([
+    { name: "an all-null tuple", tuple: [null, null, null, null, null] },
+    { name: "a missing timestamp", tuple: [null, "first_asleep_stage", "whoop-1", "whoop", 420] },
+    {
+      name: "a missing method",
+      tuple: ["2026-03-10T05:15:00.000Z", null, "whoop-1", "whoop", 420],
+    },
+    {
+      name: "a missing source session",
+      tuple: ["2026-03-10T05:15:00.000Z", "first_asleep_stage", null, "whoop", 420],
+    },
+    {
+      name: "a missing source provider",
+      tuple: ["2026-03-10T05:15:00.000Z", "first_asleep_stage", "whoop-1", null, 420],
+    },
+  ])(
+    "withholds onset evidence for $name from a malformed adapter without inventing a stage",
+    async ({ tuple }) => {
+      const store = makeMockSensorStore([row({ sleep_onset: tuple })]);
+      const [episode] = await listSleepEpisodes(store, {
+        userId: "user-1",
+        startDate: "2026-03-10",
+        endDate: "2026-03-10",
+        profileTimezone: "UTC",
+      });
+      expect(episode?.timing.sleep_onset).toBeNull();
+    },
+  );
+
+  it("assigns chart dates at the 06:00 UTC cutoff and selects chart-reader dates from them", async () => {
+    const store = makeMockSensorStore([
+      row({
+        selected_session_id: "before-cutoff",
+        started_at: "2026-04-10T05:59:59.999999Z",
+        ended_at: "2026-04-10T11:30:00.000Z",
+      }),
+      row({
+        selected_session_id: "at-cutoff",
+        started_at: "2026-04-10T06:00:00.000Z",
+        ended_at: "2026-04-10T13:30:00.000Z",
+      }),
+    ]);
+    const episodes = await listSleepEpisodes(store, {
+      userId: "user-1",
+      startDate: "2026-04-10",
+      endDate: "2026-04-10",
+      profileTimezone: "UTC",
+      dateBasis: "chart",
+    });
+    expect(
+      episodes.map((episode) => [episode.timing.selected_session_id, episode.chartDate]),
+    ).toEqual([["at-cutoff", "2026-04-10"]]);
+  });
+
+  it("keeps onset provenance and the known-time-asleep fallback distinct across source members", async () => {
+    const store = makeSchemaParsingStore([
+      {
+        ...row({
+          selected_session_id: "raw-a",
+          provider_id: "oura",
+          duration_minutes: 450,
+          source_session_ids: ["raw-a", "raw-b"],
+          source_providers: ["oura", "whoop"],
+          sleep_onset: ["2026-03-10T05:15:00.000Z", "first_asleep_stage", "raw-b", "whoop", 420],
+        }),
+        source_members: [
+          [
+            "raw-a",
+            "oura",
+            "Oura Ring",
+            "America/New_York",
+            -300,
+            -240,
+            "provider_timezone",
+            "2026-03-10T05:00:00.000Z",
+            "2026-03-10T12:30:00.000Z",
+            450,
+          ],
+          [
+            "raw-b",
+            "whoop",
+            "WHOOP",
+            null,
+            null,
+            null,
+            "unknown",
+            "2026-03-10T05:10:00.000Z",
+            "2026-03-10T12:20:00.000Z",
+            420,
+          ],
+        ],
+      },
+    ]);
+    const [episode] = await listSleepEpisodes(store, {
+      userId: "user-1",
+      startDate: "2026-03-10",
+      endDate: "2026-03-10",
+      profileTimezone: "UTC",
+    });
+    expect(episode?.members).toEqual([
+      {
+        session_id: "raw-a",
+        provider_id: "oura",
+        source_name: "Oura Ring",
+        timezone: "America/New_York",
+        start_utc_offset_minutes: -300,
+        end_utc_offset_minutes: -240,
+        local_time_source: "provider_timezone",
+        started_at: "2026-03-10T05:00:00.000Z",
+        ended_at: "2026-03-10T12:30:00.000Z",
+        duration_minutes: 450,
+      },
+      {
+        session_id: "raw-b",
+        provider_id: "whoop",
+        source_name: "WHOOP",
+        timezone: null,
+        start_utc_offset_minutes: null,
+        end_utc_offset_minutes: null,
+        local_time_source: "unknown",
+        started_at: "2026-03-10T05:10:00.000Z",
+        ended_at: "2026-03-10T12:20:00.000Z",
+        duration_minutes: 420,
+      },
+    ]);
+    expect(episode?.timing.sleep_onset).toEqual({
+      timestamp: "2026-03-10T05:15:00.000Z",
+      method: "first_asleep_stage",
+      source_session_id: "raw-b",
+      source_provider: "whoop",
+      duration_minutes: 420,
+    });
+    expect(episode?.knownTimeAsleepMinutes).toBe(450);
   });
 });
