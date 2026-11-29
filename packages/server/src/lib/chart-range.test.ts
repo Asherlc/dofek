@@ -14,13 +14,16 @@ import {
 
 const dialect = new PgDialect();
 const cacheSetCalls = vi.hoisted((): Array<{ key: string; data: unknown; ttlMs: number }> => []);
+const cacheGet = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const cacheInvalidate = vi.hoisted(() => vi.fn());
 
 vi.mock("dofek/lib/cache", () => ({
   queryCache: {
-    get: vi.fn().mockResolvedValue(undefined),
+    get: cacheGet,
     set: vi.fn(async (key: string, data: unknown, ttlMs: number) => {
       cacheSetCalls.push({ key, data, ttlMs });
     }),
+    invalidate: cacheInvalidate,
     invalidateByPrefix: vi.fn(),
     invalidateAll: vi.fn(),
   },
@@ -189,6 +192,8 @@ describe("ChartRange", () => {
 describe("selected chart range query builders", () => {
   beforeEach(() => {
     cacheSetCalls.length = 0;
+    cacheGet.mockReset().mockResolvedValue(undefined);
+    cacheInvalidate.mockReset();
   });
 
   it("injects ChartRange into days-only selected chart handlers", async () => {
@@ -389,6 +394,46 @@ describe("selected chart range query builders", () => {
     await caller.activityVariability({ days: null });
 
     expect(cacheSetCalls.at(-1)?.key).toContain(":activity-states-v1:");
+  });
+
+  it("invalidates malformed cached custom-range output only when opted in", async () => {
+    const outputSchema = z.object({ days: z.number().nullable(), label: z.string() });
+    const resolve = vi.fn(({ range }: { range: ChartRange }) => ({
+      days: range.days,
+      label: "fresh",
+    }));
+    const buildCaller = (validateCachedOutput: boolean) => {
+      const testRouter = router({
+        activityVariability: selectedChartCustomRangeQuery(
+          "cyclingAdvanced.activityVariability",
+          1,
+          z.object({ days: selectedChartRangeSchema("cyclingAdvanced.activityVariability") }),
+          resolve,
+          outputSchema,
+          { validateCachedOutput },
+        ),
+      });
+      return createTestCallerFactory(testRouter)({
+        db: {},
+        userId: "user-1",
+        timezone: "UTC",
+      });
+    };
+
+    cacheGet.mockResolvedValueOnce({ days: 30, label: 42 });
+    await expect(buildCaller(true).activityVariability({ days: 30 })).resolves.toEqual({
+      days: 30,
+      label: "fresh",
+    });
+    expect(cacheInvalidate).toHaveBeenCalledOnce();
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(cacheSetCalls.at(-1)?.data).toEqual({ days: 30, label: "fresh" });
+
+    cacheInvalidate.mockClear();
+    cacheGet.mockResolvedValueOnce({ days: 30, label: 42 });
+    await buildCaller(false).activityVariability({ days: 30 });
+    expect(cacheInvalidate).not.toHaveBeenCalled();
+    expect(resolve).toHaveBeenCalledOnce();
   });
 
   it("rejects custom selected chart handlers without input", async () => {

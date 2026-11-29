@@ -196,6 +196,20 @@ describe("listSleepEpisodes", () => {
     expect(params?.providers).not.toBe(providers);
   });
 
+  it("passes recordedAsleepOnly to the episode analysis SQL builder", async () => {
+    const store = makeMockSensorStore([]);
+    await listSleepEpisodes(store, {
+      userId: "user-1",
+      startDate: "2026-03-09",
+      endDate: "2026-03-11",
+      profileTimezone: "UTC",
+      recordedAsleepOnly: true,
+    });
+
+    const sql = String(vi.mocked(store.query).mock.calls[0]?.[1]);
+    expect(sql).toContain(buildSleepEpisodeAnalysisSelectSql(false, true, false, true));
+  });
+
   it("uses caller timezone provenance and ignores source timezone/offsets", async () => {
     const store = makeMockSensorStore([
       row({

@@ -644,14 +644,42 @@ describe("HealthStatusBar", () => {
       baseline: 415,
       baselineText: "6h 55m",
       statusLabel: "Notably above baseline",
+      provenance: {
+        latestDate: "2024-01-16",
+        sourceProviders: ["whoop"],
+        observedDays: 4,
+        windowDays: 30,
+      },
     };
     render(<HealthStatusBar metrics={[sleepStatus]} />);
 
     expect(screen.getByText("7h 45m")).toBeTruthy();
     expect(screen.queryByText("465")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show details for Sleep Duration" }));
-    expect(screen.getByText("Previous 30 nights: 6h 55m")).toBeTruthy();
+    expect(screen.getByText("6h 55m average over 4 of the previous 30 nights")).toBeTruthy();
     expect(screen.queryByText("415")).toBeNull();
+  });
+
+  it("does not invent a night count when sleep provenance is missing", () => {
+    render(
+      <HealthStatusBar
+        metrics={[
+          {
+            ...serverMetric,
+            metric: "sleep_duration",
+            label: "Sleep Duration",
+            value: 465,
+            valueText: "7h 45m",
+            baseline: 415,
+            baselineText: "6h 55m",
+          },
+        ]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Show details for Sleep Duration" }));
+    expect(screen.getByText("6h 55m average")).toBeTruthy();
+    expect(screen.queryByText(/previous 30 nights/)).toBeNull();
   });
 
   it("renders the approved missing sleep label without stale reading text", () => {

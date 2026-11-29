@@ -929,46 +929,61 @@ describe("buildWeightHealthStatus", () => {
 });
 
 describe("buildSleepDurationHealthStatus", () => {
+  const varied = { baseline: 415, sampleDeviation: 26.5, observedDays: 3 } as const;
+  type SleepInput = Parameters<typeof buildSleepDurationHealthStatus>[0];
+  const sleep = (input: Partial<SleepInput> = {}) =>
+    buildSleepDurationHealthStatus({ value: null, ...varied, processingStatus: null, ...input });
+  const prior = "Needs a current night plus at least 3 prior nights with measurable variation";
+  const current = "Needs a current night to compare with your recorded baseline";
+
   it.each([
-    { observedDays: 0, baseline: null, sampleDeviation: null },
-    { observedDays: 2, baseline: 415, sampleDeviation: 26.5 },
-    { observedDays: 4, baseline: 415, sampleDeviation: 26.5 },
-  ])("shows the approved missing label with $observedDays prior nights", (input) => {
-    const result = buildSleepDurationHealthStatus({
-      value: null,
-      ...input,
-      processingStatus: null,
+    { name: "0 nights", baseline: null, sampleDeviation: null, observedDays: 0, rule: prior },
+    { name: "2 nights", baseline: 415, sampleDeviation: 26.5, observedDays: 2, rule: prior },
+    { name: "flat 3 nights", baseline: 415, sampleDeviation: 0, observedDays: 3, rule: prior },
+    { name: "3 varied nights", rule: current },
+  ])("keeps the approved missing label with $name", ({ rule, ...input }) => {
+    expect(sleep(input)).toMatchObject({
+      label: "Sleep Duration",
+      statusToken: "insufficient_data",
+      statusLabel: "No sleep recorded for last night",
+      evaluationRule: rule,
+      baselineProgress: {
+        requirement: "A current night plus at least 3 prior nights with measurable variation.",
+      },
     });
-
-    expect(result.label).toBe("Sleep Duration");
-    expect(result.statusToken).toBe("insufficient_data");
-    expect(result.statusLabel).toBe("No sleep recorded for last night");
   });
 
-  it("requires three varied prior nights before classifying a reading", () => {
-    const result = buildSleepDurationHealthStatus({
-      value: 465,
-      baseline: 415,
-      sampleDeviation: 26.5,
-      observedDays: 2,
-      processingStatus: null,
+  it.each([
+    {
+      processingStatus: "syncing" as const,
+      statusLabel: "Sleep duration sync in progress",
+      summary: "Sleep Duration baseline data is still syncing.",
+    },
+    {
+      processingStatus: "sync_error" as const,
+      statusLabel: "Sleep duration sync failed",
+      summary: "Sleep Duration baseline data could not sync.",
+    },
+  ])("uses the $processingStatus label instead of claiming no sleep", (fixture) => {
+    expect(sleep({ processingStatus: fixture.processingStatus })).toMatchObject({
+      statusToken: "insufficient_data",
+      statusLabel: fixture.statusLabel,
+      explanation: fixture.summary,
     });
-
-    expect(result.statusToken).toBe("insufficient_data");
-    expect(result.baselineProgress.blocker).not.toBeNull();
   });
 
-  it("states the current night and three prior nights in the requirement", () => {
-    const result = buildSleepDurationHealthStatus({
-      value: null,
-      baseline: null,
-      sampleDeviation: null,
-      observedDays: 1,
-      processingStatus: null,
+  it("classifies at the 3-prior boundary and formats the reading", () => {
+    expect(sleep({ value: 465 })).toMatchObject({
+      statusToken: "notable_deviation",
+      valueText: "7h 45m",
+      baselineText: "6h 55m",
     });
+  });
 
-    expect(result.baselineProgress.requirement).toBe(
-      "A current night plus at least 3 prior nights with measurable variation.",
-    );
+  it.each([null, 0, Number.NaN])("keeps the broader rule with %s variation", (sampleDeviation) => {
+    expect(sleep({ value: 465, sampleDeviation })).toMatchObject({
+      statusToken: "insufficient_data",
+      evaluationRule: "Needs a current value, baseline, and measurable day-to-day variation",
+    });
   });
 });

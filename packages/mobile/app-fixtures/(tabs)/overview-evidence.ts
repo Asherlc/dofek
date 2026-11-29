@@ -82,6 +82,12 @@ export const overviewEvidenceFixture = {
           ...sampleMetric("sleep_duration", "Sleep Duration", 465, "7h 45m"),
           baseline: 415,
           baselineText: "6h 55m",
+          provenance: {
+            latestDate: "2026-11-28",
+            sourceProviders: ["fitbit"],
+            observedDays: 4,
+            windowDays: 30,
+          },
         },
         sampleMetric("resting_heart_rate", "Resting heart rate", 52, null),
         {

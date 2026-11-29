@@ -225,6 +225,7 @@ export const dailyMetricsRouter = router({
     {
       keyVersion: HEALTH_STATUS_CACHE_KEY_VERSION,
       scopeByAccessWindow: true,
+      validateCachedOutput: true,
     },
   ),
 });

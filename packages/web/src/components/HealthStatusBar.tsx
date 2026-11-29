@@ -1,4 +1,8 @@
-import { formatBaselineContext, formatComparisonContext } from "@dofek/format/baseline-context";
+import {
+  formatBaselineContext,
+  formatComparisonContext,
+  formatSleepBaselineContext,
+} from "@dofek/format/baseline-context";
 import {
   type FormattedMeasurement,
   type FormattedMeasurementFormatter,
@@ -154,8 +158,8 @@ function metricDetailText({
   }
   return {
     baselineDetails:
-      metric.metric === "sleep_duration" && metric.baseline != null
-        ? `Previous ${metric.provenance?.windowDays ?? 30} nights: ${formatBaseline(metric, formatter)}`
+      metric.metric === "sleep_duration"
+        ? formatSleepBaselineContext(metric.baselineText, metric.provenance)
         : formatBaseline(metric, formatter),
     comparisonDetails: metric.comparison
       ? formatComparisonContext(metric.comparison, {
