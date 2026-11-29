@@ -169,7 +169,7 @@ export class SleepRepository extends BaseRepository {
   /**
    * The most recent canonical episode through today's UTC chart date. The
    * indexed daily_sleep latest-date hint is not used here: it can be stale or
-   * point at a chart date the reconciler merged into a neighbouring night.
+   * point at a chart date the reconciler merged into an adjacent night.
    */
   async getLatest() {
     const nights = await this.list(null, new Date().toISOString().slice(0, 10));
