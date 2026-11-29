@@ -232,6 +232,7 @@ export function ActivitiesPage() {
         trpcUtils.calendar.activityOverview.invalidate(),
         trpcUtils.calendar.upcomingWorkouts.invalidate(),
         trpcUtils.activity.list.invalidate(),
+        trpcUtils.insights.findings.invalidate(),
       ]);
       setSelectedActivities(new Map());
       setSelectMode(false);
@@ -257,6 +258,7 @@ export function ActivitiesPage() {
         trpcUtils.calendar.calendarData.invalidate(),
         trpcUtils.calendar.upcomingWorkouts.invalidate(),
         trpcUtils.activity.list.invalidate(),
+        trpcUtils.insights.findings.invalidate(),
       ]);
       setSelectedActivities(new Map());
       setSelectMode(false);
@@ -272,6 +274,7 @@ export function ActivitiesPage() {
         trpcUtils.calendar.activityOverview.invalidate(),
         trpcUtils.calendar.upcomingWorkouts.invalidate(),
         trpcUtils.activity.list.invalidate(),
+        trpcUtils.insights.findings.invalidate(),
       ]);
       setSelectedActivities(new Map());
       setSelectMode(false);

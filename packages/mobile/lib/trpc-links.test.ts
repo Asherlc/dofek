@@ -84,6 +84,7 @@ describe("createMobileTrpcLinks", () => {
       client.query("mobileDashboard.dashboardV2"),
       client.query("mobileDashboard.recovery"),
       client.query("mobileDashboard.trainingV2"),
+      client.query("insights.findings", {}),
       client.query("processing.status"),
       client.query("anomalyDetection.check"),
       client.mutation("healthKitSync.recordSync", {}),
@@ -97,6 +98,7 @@ describe("createMobileTrpcLinks", () => {
         "/api/trpc/mobileDashboard.dashboardV2",
         "/api/trpc/mobileDashboard.recovery",
         "/api/trpc/mobileDashboard.trainingV2",
+        "/api/trpc/insights.findings",
       ],
     );
     expect(urls.filter((url) => url.searchParams.has("batch")).map((url) => url.pathname)).toEqual([

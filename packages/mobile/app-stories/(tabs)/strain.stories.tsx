@@ -23,11 +23,17 @@ import {
 } from "../../components/climbing-log-attachment-test-helpers";
 import { climbingStrengthsFixture } from "../../components/climbing-strengths-fixtures";
 import { createClimbingRecordDetailLink } from "../../components/fixtures/climbing-best-onsight-story-helpers";
+import { climbingVolumeFinding } from "../../components/insights-findings-fixture";
 import { routeComparisonFixture } from "../../components/route-comparison-fixtures";
 import { runningData } from "../../components/running-training-test-helpers";
 import { trpc } from "../../lib/trpc";
 
 const STRAIN_COMPANION_RESPONSES = {
+  "insights.findings": {
+    evaluatedAt: new Date().toISOString(),
+    timezone: "UTC",
+    findings: [climbingVolumeFinding],
+  },
   "cycling.decoupling": { workoutName: null, rides: [] },
   "running.dynamicsV2": runningData,
   "hiking.activityComparison": routeComparisonFixture,

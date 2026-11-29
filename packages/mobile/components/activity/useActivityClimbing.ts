@@ -42,6 +42,7 @@ export function useActivityClimbing(activityId: string | undefined, enabled: boo
         utils.climbing.volumeByGrade.invalidate(),
         utils.climbing.strengths.invalidate(),
         utils.climbing.attemptIncrease.invalidate(),
+        utils.insights.findings.invalidate(),
         utils.climbing.unattachedClimbingLogEntries.invalidate({
           activityId: input.activityId,
           responseVersion: 5,

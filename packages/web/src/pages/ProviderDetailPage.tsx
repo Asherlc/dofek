@@ -188,6 +188,7 @@ export function ProviderDetailPage() {
               trpcUtils.providerDetail.records.invalidate();
               trpcUtils.dailyMetrics.recorded.invalidate();
               trpcUtils.calendar.upcomingWorkouts.invalidate();
+              trpcUtils.insights.findings.invalidate();
             },
             onError: (error) => {
               captureException(error, {

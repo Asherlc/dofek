@@ -177,6 +177,7 @@ const mockSettingsGetInvalidate = vi.fn();
 const mockProcessingStatusInvalidate = vi.fn();
 const mockRecordedDailyMetricsInvalidate = vi.fn();
 const mockUpcomingWorkoutsInvalidate = vi.fn();
+const mockFindingsInvalidate = vi.fn();
 const mockProcessingDismissMutation = { mutate: vi.fn(), isPending: false, error: null };
 const mockPollSyncJob = vi.fn();
 const mockSyncStatusFetch = vi.fn();
@@ -229,6 +230,7 @@ vi.mock("../lib/trpc.ts", () => ({
       },
       dailyMetrics: { recorded: { invalidate: mockRecordedDailyMetricsInvalidate } },
       calendar: { upcomingWorkouts: { invalidate: mockUpcomingWorkoutsInvalidate } },
+      insights: { findings: { invalidate: mockFindingsInvalidate } },
       settings: {
         get: {
           getData: mockSettingsGetGetData,
@@ -987,7 +989,7 @@ describe("ProviderDetailPage import-only providers", () => {
     expect(screen.getByText("Full sync is already current.")).toBeTruthy();
   });
 
-  it("invalidates calendar, processing status and recorded daily metrics when a manual sync completes", async () => {
+  it("invalidates calendar, processing status, daily metrics and findings when a manual sync completes", async () => {
     mockUseParams.mockReturnValue({ id: "wahoo" });
     mockProviders.data = [
       {
@@ -1022,6 +1024,7 @@ describe("ProviderDetailPage import-only providers", () => {
     expect(mockProcessingStatusInvalidate).toHaveBeenCalledOnce();
     expect(mockRecordedDailyMetricsInvalidate).toHaveBeenCalledOnce();
     expect(mockUpcomingWorkoutsInvalidate).toHaveBeenCalledOnce();
+    expect(mockFindingsInvalidate).toHaveBeenCalledOnce();
   });
 
   it("cancels sync polling when the provider page unmounts", async () => {
