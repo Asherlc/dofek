@@ -462,6 +462,56 @@ describe("listWorkoutWindows", () => {
     return { ...row, matches_filter: false, provider_type: "strava", fit_members: [] };
   }
 
+  // Late-night LA session: the current sleep starts Mar 9 23:00 PDT (Mar 10 06:00Z),
+  // so its recorded session date trails the access-local date when read in UTC.
+  const priorWakeAt = "2026-03-07T14:00:00.000Z";
+  const lateNightOnset = "2026-03-10T07:10:00.000Z";
+  const lateNightAccess = {
+    startDate: "2026-03-07",
+    endDate: "2026-03-10",
+    timezone: "America/Los_Angeles",
+  };
+
+  function lateNightPair(): [SleepEpisode, SleepEpisode] {
+    const previous = episode({
+      id: "sleep-prev",
+      started_at: "2026-03-07T06:00:00.000Z", // Mar 6 22:00 PST
+      ended_at: priorWakeAt,
+      local_start_date: "2026-03-06",
+      local_start_time: "22:00:00",
+      local_wake_date: "2026-03-07",
+      local_wake_time: "06:00:00",
+    });
+    previous.timing = { ...previous.timing, display_timezone: "America/Los_Angeles" };
+    const current = episode({
+      id: "sleep-current",
+      started_at: "2026-03-10T06:00:00.000Z", // Mar 9 23:00 PDT
+      ended_at: "2026-03-10T14:00:00.000Z",
+      local_start_date: "2026-03-09",
+      local_start_time: "23:00:00",
+      local_wake_date: "2026-03-10",
+      local_wake_time: "06:00:00",
+    });
+    current.timing = { ...current.timing, display_timezone: "America/Los_Angeles" };
+    return [current, previous];
+  }
+
+  function withOnset(current: SleepEpisode, timestamp: string): SleepEpisode {
+    return {
+      ...current,
+      timing: {
+        ...current.timing,
+        sleep_onset: {
+          timestamp,
+          method: "first_asleep_stage",
+          source_session_id: "stage-source",
+          source_provider: "whoop",
+          duration_minutes: null,
+        },
+      },
+    };
+  }
+
   it("returns previous wake and activities without internal columns", async () => {
     const db = makeDb([workoutRow()]);
     const result = await listWorkoutWindows(db, "user-1", pair("2026-03-07T06:00:00.000Z"), access);
@@ -562,5 +612,63 @@ describe("listWorkoutWindows", () => {
     await listPreSleepActivities(legacyDb, "user-1", [current, previous], "UTC", filters);
     expect(sqlOf(legacyDb)).toContain("2026-03-09T12:00:00.000Z");
     expect(sqlOf(legacyDb)).not.toContain("2026-03-09T15:00:00.000Z");
+  });
+
+  it("excludes a previous wake that lands exactly on the chosen onset", async () => {
+    const [current] = lateNightPair();
+    if (!current) throw new Error("fixture");
+    // This previous session wakes at the exact onset instant (Mar 10 00:10 PDT), so the
+    // `previous.ended_at >= cutoff` exclusion is the only reason the window is dropped.
+    const previous = episode({
+      id: "sleep-prev",
+      started_at: "2026-03-10T05:00:00.000Z", // Mar 9 22:00 PDT
+      ended_at: lateNightOnset, // Mar 10 00:10 PDT
+      local_start_date: "2026-03-09",
+      local_start_time: "22:00:00",
+      local_wake_date: "2026-03-10",
+      local_wake_time: "00:10:00",
+    });
+    previous.timing = { ...previous.timing, display_timezone: "America/Los_Angeles" };
+    const db = makeDb([]);
+    const result = await listWorkoutWindows(
+      db,
+      "user-1",
+      [withOnset(current, lateNightOnset), previous],
+      lateNightAccess,
+    );
+
+    expect(result.size).toBe(0);
+    expect(db.execute).not.toHaveBeenCalled();
+  });
+
+  it("excludes a wake three local days before an onset that crosses local midnight", async () => {
+    const [current, previous] = lateNightPair();
+    const db = makeDb([]);
+    const result = await listWorkoutWindows(
+      db,
+      "user-1",
+      [withOnset(current, lateNightOnset), previous],
+      lateNightAccess,
+    );
+
+    expect(result.size).toBe(0);
+    expect(db.execute).not.toHaveBeenCalled();
+  });
+
+  it("includes the same pair via the recorded session date when no onset is present", async () => {
+    const pair = lateNightPair();
+
+    // UTC puts the session start on the next calendar day from the recorded session date,
+    // so the fallback must use that recorded date instead of the access-local start date.
+    for (const timezone of ["America/Los_Angeles", "UTC"]) {
+      const db = makeDb([]);
+      const result = await listWorkoutWindows(db, "user-1", pair, {
+        ...lateNightAccess,
+        timezone,
+      });
+
+      expect(result.has("sleep-current")).toBe(true);
+      expect(db.execute).toHaveBeenCalledOnce();
+    }
   });
 });
