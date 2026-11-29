@@ -52,4 +52,12 @@ describe("rangeLabel", () => {
   it("includes both years when the range crosses a year boundary", () => {
     expect(rangeLabel("2026-12-28", "2027-01-04")).toBe("Dec 28, 2026 – Jan 4, 2027");
   });
+
+  it.each([
+    ["missing start", null, "2026-11-21"],
+    ["missing end", "2026-11-08", null],
+    ["both missing", null, null],
+  ] as const)("returns null with a %s", (_case, startDate, endDate) => {
+    expect(rangeLabel(startDate, endDate)).toBeNull();
+  });
 });
