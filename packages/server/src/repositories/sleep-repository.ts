@@ -64,7 +64,7 @@ export class SleepRepository extends BaseRepository {
   }
 
   /** All sleep sessions within the given day window, deduplicated per chart date, oldest first. */
-  async list(days: RangeDays, endDate: string, options?: { keepWholeIslands?: boolean }) {
+  async list(days: RangeDays, endDate: string) {
     return listCanonicalSleepNights({
       sensorStore: this.#requireSensorStore(),
       userId: this.userId,
@@ -72,7 +72,6 @@ export class SleepRepository extends BaseRepository {
       endDate,
       days,
       accessWindow: this.accessWindow,
-      keepWholeIslands: options?.keepWholeIslands,
     });
   }
 
@@ -178,7 +177,7 @@ export class SleepRepository extends BaseRepository {
    */
   async getLatest() {
     const endDate = new Date().toISOString().slice(0, 10);
-    const recent = await this.list(14, endDate, { keepWholeIslands: true });
+    const recent = await this.list(14, endDate);
     if (recent.length > 0) return recent.at(-1) ?? null;
     const allTime = await this.list(null, endDate);
     return allTime.at(-1) ?? null;

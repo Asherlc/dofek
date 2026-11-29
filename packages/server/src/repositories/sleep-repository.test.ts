@@ -388,12 +388,9 @@ describe("SleepRepository", () => {
       expect(latest?.date).toBe("2026-11-27");
       expect(execute).not.toHaveBeenCalled();
       expect(sensorStore.query).toHaveBeenCalledOnce();
-      const [schema, sqlText, params] = vi.mocked(sensorStore.query).mock.calls[0] ?? [];
+      const [schema, , params] = vi.mocked(sensorStore.query).mock.calls[0] ?? [];
       expect(schema).toBeDefined();
       expect(params).toMatchObject({ startDate: twoWeekStart, endDate });
-      const sql = String(sqlText);
-      expect(sql).toContain("ifNull(started_at >= (");
-      expect(sql).toContain("started_at <= addHours(toDateTime({startDate:String}, 'UTC'), 6)");
     });
 
     it("falls back to all time only when the recent whole-island window is empty", async () => {
@@ -407,7 +404,6 @@ describe("SleepRepository", () => {
       expect(calls[0]?.[2]).toMatchObject({ startDate: twoWeekStart, endDate });
       expect(calls[1]?.[2]).toMatchObject({ endDate });
       expect(calls[1]?.[2]).not.toHaveProperty("startDate");
-      expect(String(calls[1]?.[1])).not.toContain("ifNull(started_at >= (");
     });
 
     it("returns null after both the recent and all-time windows are empty", async () => {

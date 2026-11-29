@@ -1,11 +1,12 @@
 import { sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { createClickHouseTestSleepEpisodeStore } from "../routers/clickhouse-integration-test-helpers.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { listCanonicalSleepNights } from "./clickhouse-sleep-repository.ts";
 import { listSleepEpisodes } from "./sleep-episode-analysis.ts";
+import { SleepRepository } from "./sleep-repository.ts";
 
 const boundaryEarly = "00000000-0000-4000-8000-000000008101";
 const boundaryLate = "00000000-0000-4000-8000-000000008102";
@@ -18,9 +19,9 @@ const today = "2026-04-18";
 
 /**
  * Real-engine regressions for chart authorization and range stability. The
- * reconciler must keep padded membership before grouping, apply account access
- * on the UTC-06 chart day for chart callers, and retain alternate members so
- * Source Review can still show the shorter record.
+ * reconciler must group whole overlap islands for chart callers, keep wake-date
+ * callers on their own basis, apply account access on the UTC-06 chart day for
+ * charts, and retain alternate members so Source Review shows the shorter record.
  */
 describe("canonical sleep episode range and access stability", () => {
   let context: TestContext;
@@ -133,6 +134,8 @@ describe("canonical sleep episode range and access stability", () => {
 describe("whole-island latest reconciliation", () => {
   const chainUser = "00000000-0000-4000-8200-000000000001";
   const chainOldest = "00000000-0000-4000-8300-000000000000";
+  const chainSecond = "00000000-0000-4000-8300-000000000002";
+  const chainInside = "00000000-0000-4000-8300-000000000024";
   const chainLast = "00000000-0000-4000-8300-000000000072";
   let context: TestContext;
   let sensorStore: ActivitySensorStore;
@@ -189,38 +192,110 @@ describe("whole-island latest reconciliation", () => {
     await context?.cleanup();
   });
 
-  it("retains transitive older members and onset while standard padding drops them", async () => {
+  it("limits a whole-island chart to entitled chart days", async () => {
     const base = {
       userId: chainUser,
+      startDate: null,
       endDate: "2026-04-18",
       profileTimezone: "UTC",
       dateBasis: "chart" as const,
     };
-    const whole = await listSleepEpisodes(sensorStore, {
+    const allTime = await listSleepEpisodes(sensorStore, base);
+    const limited = await listSleepEpisodes(sensorStore, {
       ...base,
-      startDate: "2026-04-14",
-      keepWholeIslands: true,
+      access: { startDate: "2026-04-12", endDate: "2026-04-13", timezone: "UTC" },
     });
-    const allTime = await listSleepEpisodes(sensorStore, { ...base, startDate: null });
-    const padded = await listSleepEpisodes(sensorStore, { ...base, startDate: "2026-04-14" });
 
-    const fromWhole = whole.find((episode) => episode.timing.selected_session_id === chainLast);
-    const fromAllTime = allTime.find((episode) => episode.timing.selected_session_id === chainLast);
-    const fromPadded = padded.find((episode) => episode.timing.selected_session_id === chainLast);
-    expect(fromWhole).toBeDefined();
-    expect(fromAllTime).toBeDefined();
-    expect(fromPadded).toBeDefined();
+    expect(limited.length).toBeGreaterThan(0);
+    const dates = limited.map((episode) => episode.chartDate);
+    expect(dates.every((date) => date === "2026-04-12" || date === "2026-04-13")).toBe(true);
+    expect(dates).not.toContain("2026-04-11");
+    expect(dates).not.toContain("2026-04-14");
+    expect(allTime.map((episode) => episode.chartDate)).toContain("2026-04-14");
 
-    expect(fromWhole?.timing.source_session_ids).toEqual(fromAllTime?.timing.source_session_ids);
-    expect(fromWhole?.timing.source_session_ids).toContain(chainOldest);
-    expect(fromWhole?.chartDate).toBe(fromAllTime?.chartDate);
-    expect(fromWhole?.timing.sleep_onset).toEqual(fromAllTime?.timing.sleep_onset);
-    expect(fromWhole?.timing.sleep_onset).toMatchObject({
+    const memberIds = limited.flatMap((episode) => episode.timing.source_session_ids);
+    expect(memberIds).toContain(chainInside);
+    expect(memberIds).not.toContain(chainOldest);
+    // The only staged chain member starts on Apr 11, outside the entitlement.
+    expect(limited.every((episode) => episode.timing.sleep_onset === null)).toBe(true);
+  });
+
+  it("preserves wake-day authorization for non-chart readers", async () => {
+    const access = { startDate: "2026-04-11", endDate: "2026-04-11", timezone: "UTC" };
+    const base = {
+      userId: chainUser,
+      startDate: null,
+      endDate: "2026-04-18",
+      profileTimezone: "UTC",
+    };
+    const wake = await listSleepEpisodes(sensorStore, { ...base, access });
+    const chart = await listSleepEpisodes(sensorStore, { ...base, dateBasis: "chart", access });
+
+    expect(wake.length).toBeGreaterThan(0);
+    expect(wake.every((episode) => episode.date === "2026-04-11")).toBe(true);
+    const wakeIds = wake.flatMap((episode) => episode.timing.source_session_ids);
+    expect(wakeIds).toContain(chainOldest);
+    expect(wakeIds).not.toContain(chainSecond);
+    expect(wake[0]?.timing.sleep_onset).toMatchObject({
       source_session_id: chainOldest,
       method: "first_asleep_stage",
     });
 
-    expect(fromPadded?.timing.source_session_ids).not.toContain(chainOldest);
-    expect(fromPadded?.timing.sleep_onset).toBeNull();
+    // The chart day of a later chain member is still Apr 11, but its wake date
+    // is Apr 12: only the chart reader may reconcile it into the same night.
+    const chartIds = chart.flatMap((episode) => episode.timing.source_session_ids);
+    expect(chart.every((episode) => episode.chartDate === "2026-04-11")).toBe(true);
+    expect(chartIds).toContain(chainSecond);
+    expect(chartIds.length).toBeGreaterThan(wakeIds.length);
   });
+
+  // Defect 1: a single recent chart night drops the old onset evidence that
+  // Latest keeps through the whole overlap island. The chart and Latest reads
+  // must produce the same identity, onset source and source IDs.
+  it("keeps a recent chart night identical to Latest across the whole overlap island", async () => {
+    const repo = new SleepRepository(context.db, chainUser, "UTC", undefined, sensorStore);
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-04-28T12:00:00.000Z"));
+    try {
+      const chart = await repo.list(0, "2026-04-14");
+      const latest = await repo.getLatest();
+
+      const fromChart = chart.find((night) => night.selected_session_id === chainLast);
+      expect(fromChart).toBeDefined();
+      expect(latest).not.toBeNull();
+      expect(latest?.selected_session_id).toBe(chainLast);
+
+      expect(fromChart?.date).toBe("2026-04-14");
+      expect(fromChart?.date).toBe(latest?.date);
+      expect(fromChart?.source_session_ids).toEqual(latest?.source_session_ids);
+      expect(fromChart?.source_session_ids).toContain(chainOldest);
+      expect(fromChart?.sleep_onset).toEqual(latest?.sleep_onset);
+      expect(fromChart?.sleep_onset).toMatchObject({
+        source_session_id: chainOldest,
+        method: "first_asleep_stage",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Defect 2: a chart range ending at the first chain day cuts the overlap
+  // island at its upper edge and manufactures an old Apr 11 winner. Wider
+  // All-Time history selects the later WHOOP member instead, leaving Apr 11
+  // empty. Both the single-day and All-Time historical reads must agree.
+  it.each([0, null] as const)(
+    "does not manufacture a phantom Apr 11 winner at the %s-day upper edge",
+    async (days) => {
+      const repo = new SleepRepository(context.db, chainUser, "UTC", undefined, sensorStore);
+      const wide = await repo.list(null, "2026-04-18");
+      const atEdge = await repo.list(days, "2026-04-11");
+
+      const wideApr11 = wide.filter((night) => night.date === "2026-04-11");
+      const edgeApr11 = atEdge.filter((night) => night.date === "2026-04-11");
+      expect(wideApr11).toEqual([]);
+      expect(wide.map((night) => night.selected_session_id)).toContain(chainLast);
+      expect(edgeApr11).toEqual(wideApr11);
+    },
+  );
 });

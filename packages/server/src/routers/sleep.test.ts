@@ -399,7 +399,6 @@ describe("sleepRouter access window", () => {
     const queryText = query.mock.calls[0]?.[1];
     const queryParams = query.mock.calls[0]?.[2];
     expect(queryText).toContain("FROM postgres_fitness.sleep_session FINAL");
-    expect(queryText).toContain("subtractDays(toDateTime({startDate:String}, 'UTC'), 2)");
     expect(queryParams).toMatchObject({
       userId: "user-1",
       startDate: "2026-03-27",
@@ -433,7 +432,6 @@ describe("sleepRouter access window", () => {
     const queryText = query.mock.calls[0]?.[1];
     const queryParams = query.mock.calls[0]?.[2];
     expect(queryText).toContain("FROM postgres_fitness.sleep_session FINAL");
-    expect(queryText).not.toContain("subtractDays(toDateTime({startDate:String}");
     expect(queryParams).toMatchObject({ userId: "user-1", endDate: "2026-04-26" });
     expect(queryParams).not.toHaveProperty("startDate");
   });

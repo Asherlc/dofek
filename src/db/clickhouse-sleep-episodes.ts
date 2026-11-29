@@ -8,27 +8,17 @@ ${buildSleepSelectSql(false)}`;
 /**
  * Reuse the sleep priority and stage rules for a bounded, episode-level analysis.
  *
- * `chartDateScoped` switches authorization to the UTC-06 chart day used by the
- * Sleep screens. The requested range stays a padded membership window, except
- * for a bounded chart read with `keepWholeIslands`, which bounds starts by the
- * whole island reaching that window. Records straddling a chart boundary are
- * reconciled before the chart date is applied to the selected episode.
+ * Chart callers group on the UTC-06 chart day. Their requested range bounds the
+ * owning overlap islands, not individual session starts: a chart read reconciles
+ * complete overlap islands before filtering the selected episode to the UTC-06
+ * chart-date range, so out-of-range members can supply evidence.
  */
 export function buildSleepEpisodeAnalysisSelectSql(
   accessScoped = false,
   lowerBoundScoped = true,
   chartDateScoped = false,
-  keepWholeIslands = false,
 ): string {
-  return buildSleepSelectSql(
-    true,
-    accessScoped,
-    lowerBoundScoped,
-    chartDateScoped,
-    // Whole-island reconciliation only applies to a bounded chart-day read.
-    // Wake-date and all-time callers keep the stock padded membership window.
-    chartDateScoped && lowerBoundScoped && keepWholeIslands,
-  );
+  return buildSleepSelectSql(true, accessScoped, lowerBoundScoped, chartDateScoped);
 }
 
 function buildSleepSelectSql(
@@ -36,7 +26,6 @@ function buildSleepSelectSql(
   accessScoped = false,
   lowerBoundScoped = true,
   chartDateScoped = false,
-  keepWholeIslands = false,
 ): string {
   const explicitMain = "('sleep', 'long_sleep', 'main')";
   const explicitNap = "('nap', 'late_nap', 'rest')";
@@ -50,42 +39,70 @@ function buildSleepSelectSql(
       : `AND formatDateTime(coalesce(ended_at, started_at), '%F', {analysisTimezone:String})
             BETWEEN {accessStartDate:String} AND {accessEndDate:String}`
     : "";
-  // A chart-day window retains the whole island that reaches its first day. Only
-  // starts through chartStart can lead into retained rows, so the candidate scan
-  // caps there and shares the entitlement, paired window, and ordering of the
-  // ranked reader. The scalar boundary keeps the expensive pairing bounded.
-  const wholeIslandLowerBound = `AND ifNull(started_at >= (
-    SELECT maxOrNull(started_at)
+  const effectiveEnd = "coalesce(ended_at, started_at + INTERVAL 8 HOUR)";
+  // A chart day is the UTC day of started_at shifted back six hours, so the
+  // exclusive upper edge of the requested window is (endDate + 1) at 06:00Z.
+  // Strict gap cuts (a start at or after the previous effective end) delimit
+  // islands: a chart boundary never splits one island, so the winner stays the
+  // same whether the chart asks for one day, a range, or all time.
+  const chartEnd = "addHours(addDays(toDateTime({endDate:String}, 'UTC'), 1), 6)";
+  const firstCandidateWindow = lowerBoundScoped
+    ? `started_at >= addHours(toDateTime({startDate:String}, 'UTC'), 6)
+        AND started_at < ${chartEnd}`
+    : `started_at < ${chartEnd}`;
+  // A small, entitlement- and owner-scanned timestamp pass shares the pairing
+  // island rule, so the heavy ranked/pairing scan only sees the whole islands
+  // that reach the requested chart window. A null tuple element means no
+  // in-range candidate (first) or an unbounded chart end (second).
+  const chartBounds =
+    episodeAnalysis && chartDateScoped
+      ? `(
+  SELECT
+    tuple(maxOrNullIf(started_at, started_at <= first_candidate), minOrNullIf(started_at, started_at >= chart_end))
+  FROM (
+    SELECT
+      started_at,
+      first_candidate,
+      chart_end,
+      maxOrNull(${effectiveEnd}) OVER (
+        ORDER BY started_at, toString(id)
+        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+      ) AS previous_effective_end
     FROM (
       SELECT
         started_at,
-        maxOrNull(coalesce(ended_at, started_at + INTERVAL 8 HOUR)) OVER (
-          ORDER BY started_at, toString(id)
-          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-        ) AS previous_effective_end
+        id,
+        ended_at,
+        ${chartEnd} AS chart_end,
+        minOrNullIf(started_at, ${firstCandidateWindow}) OVER () AS first_candidate
       FROM postgres_fitness.sleep_session FINAL
       WHERE _peerdb_is_deleted = 0
         AND user_id = {userId:UUID}
-        AND started_at <= addHours(toDateTime({startDate:String}, 'UTC'), 6)
         ${accessClause}
     )
-    WHERE coalesce(started_at >= previous_effective_end, true)
-  ), true)`;
+  )
+  WHERE coalesce(started_at >= previous_effective_end, true)
+) AS chart_bounds,
+`
+      : "";
   return `WITH ${episodeAnalysis ? "" : "RECURSIVE"}
-active_sleep AS ${materialized}(
+${chartBounds}active_sleep AS ${materialized}(
   SELECT *
   FROM postgres_fitness.sleep_session FINAL
   WHERE _peerdb_is_deleted = 0
   ${
     episodeAnalysis
       ? `AND user_id = {userId:UUID}
-    AND started_at < addDays(toDateTime({endDate:String}, 'UTC'), 2)
+    ${
+      chartDateScoped
+        ? `AND started_at >= tupleElement(chart_bounds, 1)
+    AND ifNull(started_at < tupleElement(chart_bounds, 2), true)`
+        : `AND started_at < addDays(toDateTime({endDate:String}, 'UTC'), 2)
     ${
       lowerBoundScoped
-        ? keepWholeIslands
-          ? wholeIslandLowerBound
-          : "AND coalesce(ended_at, started_at) >= subtractDays(toDateTime({startDate:String}, 'UTC'), 2)"
+        ? "AND coalesce(ended_at, started_at) >= subtractDays(toDateTime({startDate:String}, 'UTC'), 2)"
         : ""
+    }`
     }`
       : ""
   }
@@ -178,7 +195,7 @@ ${
     FROM (
       SELECT
         *,
-        maxOrNull(coalesce(ended_at, started_at + INTERVAL 8 HOUR)) OVER (
+        maxOrNull(${effectiveEnd}) OVER (
           ORDER BY started_at ASC, toString(id) ASC
           ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
         ) AS previous_effective_end
