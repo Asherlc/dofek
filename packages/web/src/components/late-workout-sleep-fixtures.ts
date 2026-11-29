@@ -19,6 +19,7 @@ const latest: LateWorkoutSleepNight = {
       id: "workout-2",
       canonicalType: "running",
       sourceProviders: ["fit-file"],
+      boundsMemberId: "fit-2",
       fitMemberId: "fit-2",
       status: "eligible",
       reason: null,
@@ -79,6 +80,14 @@ const latest: LateWorkoutSleepNight = {
     coveredSeconds: 1800,
     reason: null,
     maximums: [{ date: "2026-11-14", bpm: 200, basis: "profile" }],
+    recordings: [
+      {
+        workoutId: "workout-2",
+        providerId: "whoop_ble",
+        deviceId: "strap-2",
+        memberActivityId: null,
+      },
+    ],
   },
   plot: { workoutFinish: position(-45), actualOnset: position(15) },
 };
@@ -176,6 +185,11 @@ export const matchedLateWorkoutSleep: LateWorkoutSleep = {
   matchedNightCount: 2,
   measuredLoadNightCount: 1,
   nights: [timingOnly, latest, contextNight],
+};
+
+export const crossYearLateWorkoutSleep: LateWorkoutSleep = {
+  ...matchedLateWorkoutSleep,
+  range: { startDate: "2025-11-29", endDate: "2026-11-29", timezone: "UTC" },
 };
 
 export const timingOnlyLateWorkoutSleep: LateWorkoutSleep = {

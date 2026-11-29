@@ -120,12 +120,25 @@ const workoutReasons = {
   too_short: "The recorded workout lasted less than one minute.",
   onset_unavailable: "The wake window has no verified sleep onset.",
   unknown_bounds: "The workout has missing or invalid bounds.",
-  conflicting_member_bounds: "FIT recordings disagree on the workout bounds.",
+  conflicting_member_bounds: "Workout recordings disagree on the bounds.",
   crosses_wake_window: "The workout crosses the preceding wake or detected sleep onset.",
   overlapping_workouts: "Independent workout recordings overlap.",
   eligible: null,
 } as const;
 type WorkoutStatus = keyof typeof workoutReasons;
+
+type BoundsMember = WorkoutWindow["activities"][number]["members"][number];
+
+function usableBounds(
+  member: BoundsMember,
+): member is BoundsMember & { started_at: string; ended_at: string } {
+  return (
+    member.started_at !== null &&
+    member.ended_at !== null &&
+    // The repository formats both UTC bounds with six fractional digits.
+    member.ended_at > member.started_at
+  );
+}
 
 type WorkoutEvidence = {
   id: string;
@@ -134,8 +147,10 @@ type WorkoutEvidence = {
   sourceProviders: string[];
   canonicalStartedAt: string;
   canonicalEndedAt: string | null;
+  boundsMemberId: string | null;
+  /** Legacy FIT-only alias, retained for older payload shapes. */
   fitMemberId: string | null;
-  fitMembers: WorkoutWindow["activities"][number]["fit_members"];
+  members: readonly BoundsMember[];
   startedAt: string;
   endedAt: string | null;
   status: WorkoutStatus;
@@ -147,15 +162,22 @@ function workoutFacts(
   window: WorkoutWindow,
   onset: string | null,
 ): WorkoutEvidence {
-  const [fit, otherFit] = activity.fit_members;
-  const conflicting =
-    fit &&
-    activity.fit_members.some(
-      (member) => member.started_at !== fit.started_at || member.ended_at !== fit.ended_at,
+  // Prefer the canonical group's primary member. If none has usable bounds,
+  // choose a stable member only when the complete member bounds agree.
+  const usable = activity.members
+    .filter(usableBounds)
+    .sort((left, right) => (left.id < right.id ? -1 : Number(left.id > right.id)));
+  const primary = usable.find(({ is_primary }) => is_primary);
+  const [first] = usable;
+  const agreeing =
+    first &&
+    usable.every(
+      (member) => member.started_at === first.started_at && member.ended_at === first.ended_at,
     );
-  const resolvedFit = conflicting ? null : fit;
-  const start = resolvedFit?.started_at ?? activity.started_at;
-  const end = resolvedFit ? resolvedFit.ended_at : activity.ended_at;
+  const selected = primary ?? (agreeing ? first : null);
+  const conflicting = usable.length > 1 && selected === null;
+  const start = selected?.started_at ?? activity.started_at;
+  const end = selected?.ended_at ?? activity.ended_at;
   const started = Date.parse(start);
   const finished = end === null ? null : Date.parse(end);
   const duration = finished === null ? null : finished - started;
@@ -185,8 +207,9 @@ function workoutFacts(
     sourceProviders: activity.source_providers,
     canonicalStartedAt: activity.started_at,
     canonicalEndedAt: activity.ended_at,
-    fitMemberId: otherFit ? null : (fit?.id ?? null),
-    fitMembers: activity.fit_members,
+    boundsMemberId: selected?.id ?? null,
+    fitMemberId: selected?.provider_id === "fit-file" ? selected.id : null,
+    members: activity.members,
     startedAt: start,
     endedAt: end,
     status,
@@ -293,9 +316,9 @@ function matchNight(
     habitual !== null &&
     workouts.some((workout) => {
       if (workout.status === "conflicting_member_bounds") {
-        return workout.fitMembers.some((member) =>
-          couldFinishInStudyWindow(member.started_at, member.ended_at, habitual),
-        );
+        return workout.members
+          .filter(usableBounds)
+          .some((member) => couldFinishInStudyWindow(member.started_at, member.ended_at, habitual));
       }
       return (
         (workout.status === "unknown_bounds" || workout.status === "crosses_wake_window") &&

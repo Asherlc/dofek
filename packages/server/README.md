@@ -275,9 +275,16 @@ session and method. A bare session start remains available as recording context.
 The workout matcher compares finish times with the night's onset and a
 local-time reference for the same month and day type. The account's access
 window applies to the displayed nights, reference nights, preceding wakes, and
-workouts. Timing stays available when heart-rate load is unavailable. Load
-requires a complete, current one-second FIT recording for each workout in the
-bout and uses a profile maximum heart rate or a labeled age estimate.
+workouts. Timing stays available when heart-rate load is unavailable. Workout
+bounds come from one owned, live group member with a finished positive interval.
+The canonical primary member takes precedence. When it has no usable bounds,
+the complete member bounds must agree. Load requires a
+complete, current one-second heart-rate recording for each workout in the bout,
+irrespective of provider or device. The response retains generic sensor provider,
+device and member provenance; legacy FIT-only rows without that provenance are
+withheld. Missing, partial, stale, deleted, or conflicting evidence produces an
+actionable reason rather than a zero score. The score uses a profile maximum
+heart rate or a labeled age estimate.
 [Design and study rules](../../docs/superpowers/specs/2026-11-21-late-workouts-and-sleep-design.md)
 
 - **Activity hardware**: `activity.hardware` resolves owned, visible activity
