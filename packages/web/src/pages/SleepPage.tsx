@@ -250,21 +250,6 @@ export function SleepPage() {
           {!omitEmptySleepList && <SleepChart data={sleepRows} loading={sleepData.isLoading} />}
         </PageSection>
 
-        {/* Data Sources */}
-        {!omitEmptySleepList && (
-          <PageSection
-            id="sleep-data-sources"
-            title="Data Sources"
-            subtitle="See which sleep record is used for each night and compare overlapping records"
-          >
-            <SleepDataSourcesTable
-              key={days ?? "all"}
-              rows={sourceRows}
-              loading={sleepData.isLoading}
-            />
-          </PageSection>
-        )}
-
         <PageSection title="Sleep Insights" card={false}>
           <div className="space-y-3">
             <LateWorkoutSleepCard
@@ -296,6 +281,21 @@ export function SleepPage() {
             )}
           </div>
         </PageSection>
+
+        {/* Data Sources */}
+        {!omitEmptySleepList && (
+          <PageSection
+            id="sleep-data-sources"
+            title="Data Sources"
+            subtitle="See which sleep record is used for each night and compare overlapping records"
+          >
+            <SleepDataSourcesTable
+              key={days ?? "all"}
+              rows={sourceRows}
+              loading={sleepData.isLoading}
+            />
+          </PageSection>
+        )}
       </PageLayout>
     </ChartRangeProvider>
   );
