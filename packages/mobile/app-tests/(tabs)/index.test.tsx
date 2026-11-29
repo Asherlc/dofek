@@ -491,6 +491,17 @@ describe("TodayScreen independent loading states", () => {
     expect(mockTrendsSetData).not.toHaveBeenCalled();
   });
 
+  it("treats a persisted null trends snapshot as a successful empty result", async () => {
+    mockTrendsGetData.mockReturnValue(null);
+    mockTrendsQuery.mockReturnValue({ ...successfulTrends, data: undefined, isPaused: true });
+    mockHeartRateQuery.mockReturnValue(overviewEvidenceFixture.heartRate);
+    await renderOverview();
+
+    expect(screen.getByText("No health measurements to display")).toBeTruthy();
+    expect(screen.queryByText("Waiting for a connection")).toBeNull();
+    expect(screen.queryByText("Sleep Duration")).toBeNull();
+  });
+
   it("respects an explicit fresh null instead of cached trends", async () => {
     mockTrendsGetData.mockReturnValue(overviewEvidenceFixture.trends.data);
     mockTrendsQuery.mockReturnValue({ ...successfulTrends, data: null });

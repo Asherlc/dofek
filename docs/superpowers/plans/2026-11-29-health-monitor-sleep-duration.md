@@ -1,6 +1,6 @@
 # Health Monitor sleep duration
 
-The approved dashboard card shows last night’s recorded time asleep in hours and minutes on web and iOS. It compares that reading with the prior 30 nights and shows “No sleep recorded for last night” when the reading is absent. The card uses the existing Health Monitor tile and Details disclosure.
+The approved dashboard card shows last night’s recorded time asleep in hours and minutes on web and iOS. It compares that reading with the prior 30 nights and shows “No sleep recorded for last night” when the reading is absent, unless an active or failed sleep sync supplies its own status message. The card uses the existing Health Monitor tile and Details disclosure.
 
 ## 1. Serve the sleep duration status
 

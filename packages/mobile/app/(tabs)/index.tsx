@@ -58,7 +58,7 @@ export default function OverviewScreen() {
   const utils = trpc.useUtils();
   const cachedTrends = utils.dailyMetrics.trends.getData(overviewInput);
   const trends =
-    trendsQuery.data === undefined && cachedTrends != null
+    trendsQuery.data === undefined && cachedTrends !== undefined
       ? { ...trendsQuery, data: cachedTrends, isPlaceholderData: true }
       : trendsQuery;
   const trendsData = trendsQuery.data;
