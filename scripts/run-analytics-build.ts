@@ -34,7 +34,7 @@ import { AnalyticsBuildError, createAnalyticsBuildFailure } from "./analytics-bu
 
 /** Only these models write a bounded batch and need a drain before publication. */
 const BOUNDED_MODEL_TABLES = {
-  activity_fit_heart_rate: "analytics.activity_fit_heart_rate",
+  activity_heart_rate_coverage: "analytics.activity_heart_rate_coverage",
   activity_polarization_zones: "analytics.activity_cycling_polarization",
 } as const;
 

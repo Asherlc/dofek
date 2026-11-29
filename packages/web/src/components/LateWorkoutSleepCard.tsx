@@ -9,7 +9,7 @@ import {
   sameDateNightLabel,
   timingLabel,
 } from "@dofek/format/late-workout-sleep-labels";
-import { providerLabel } from "@dofek/providers/providers";
+import { providerLabel, providerRecordLabel } from "@dofek/providers/providers";
 import type { LateWorkoutSleep, LateWorkoutSleepNight } from "@dofek/training/late-workout-sleep";
 import { useId, useState } from "react";
 import { QueryStatePanel } from "./QueryStatePanel.tsx";
@@ -88,7 +88,8 @@ function NightEvidence({ night, timezone }: { night: LateWorkoutSleepNight; time
           <p key={workout.id}>
             Workout {workout.id} · {workout.sourceProviders.map(providerLabel).join(", ")} ·{" "}
             {clock(workout.startedAt)} to {clock(workout.endedAt)}
-            {workout.fitMemberId && ` · FIT record ${workout.fitMemberId}`}
+            {(workout.boundsMemberId ?? workout.fitMemberId) &&
+              ` · Bounds record ${workout.boundsMemberId ?? workout.fitMemberId}`}
             {workout.reason && ` · ${workout.reason}`}
           </p>
         ))}
@@ -112,6 +113,13 @@ function NightEvidence({ night, timezone }: { night: LateWorkoutSleepNight; time
         {load.coveredSeconds !== null && (
           <p>Heart-rate coverage: {formatDurationMinutes(load.coveredSeconds / 60)}</p>
         )}
+        {load.recordings?.map((recording) => (
+          <p key={recording.workoutId}>
+            Heart rate for {recording.workoutId} ·{" "}
+            {providerRecordLabel(recording.providerId, recording.deviceId)}
+            {recording.memberActivityId && ` · Member ${recording.memberActivityId}`}
+          </p>
+        ))}
         {Array.from(maximumsByDate.values(), (maximum) => (
           <p key={maximum.date}>
             Maximum heart rate on {formatDateShort(maximum.date, calendarDateOptions)} ·{" "}

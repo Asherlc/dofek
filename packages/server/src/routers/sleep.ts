@@ -26,7 +26,7 @@ export const sleepRouter = router({
     {
       outputSchema: lateWorkoutSleepSchema,
       scopeByAccessWindow: true,
-      keyVersion: "v2",
+      keyVersion: "v3-generic-heart-rate-coverage",
     },
   ),
 

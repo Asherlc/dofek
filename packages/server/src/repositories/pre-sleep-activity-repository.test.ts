@@ -459,7 +459,7 @@ describe("listWorkoutWindows", () => {
 
   function workoutRow() {
     const { matches_filter: _matches, ...row } = activityRow();
-    return { ...row, matches_filter: false, provider_type: "strava", fit_members: [] };
+    return { ...row, matches_filter: false, provider_type: "strava", members: [] };
   }
 
   // Late-night LA session: the current sleep starts Mar 9 23:00 PDT (Mar 10 06:00Z),
