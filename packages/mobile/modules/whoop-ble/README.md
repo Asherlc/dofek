@@ -467,6 +467,19 @@ after upgrading; that initial creation still scans existing rows once. The
 [store regression tests](Tests/WhoopBleSampleStoreTests.swift) exercise an
 acknowledgment with unrelated queued samples under a SQLite instruction budget.
 
+### TestFlight queue write diagnostics
+
+In Sentry Logs, search for `WHOOP queue write summary`. The `stage` values are
+`stage_samples`, `drain_inbox`, `reserve_batch`, `write_upload_body`, and
+`acknowledge_batch`. Compare `logical_write_bytes` and `signpost_count` by
+`period_start`, `period_end`, and `report_build` when MetricKit supplies a build.
+Use deltas in the existing `capture_snapshot` WAL page and sample counters for
+the same report window and build. Compare snapshots from the same uploader lifetime.
+MetricKit reports daily logical writes during signpost intervals. It provides
+no per-file or per-checkpoint physical byte counts.
+[Apple MetricKit signpost measurements](https://developer.apple.com/documentation/metrickit/mxsignpostintervaldata/cumulativelogicalwrites) ·
+[Sentry Cocoa structured logging](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Tools/SentryLogger.swift)
+
 ## Native bridge tests
 
 On macOS with Xcode and an installed iPhone Simulator runtime, run from
