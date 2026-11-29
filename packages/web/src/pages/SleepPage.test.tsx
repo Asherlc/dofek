@@ -436,6 +436,16 @@ describe("SleepPage", () => {
     expect(headings.indexOf("Night’s Stages")).toBeLessThan(headings.indexOf("Data Sources"));
   });
 
+  it("makes Data Sources the last page section", async () => {
+    const { SleepPage } = await import("./SleepPage.tsx");
+
+    render(<SleepPage />);
+
+    expect(screen.getAllByRole("region").at(-1)).toBe(
+      screen.getByRole("region", { name: "Data Sources" }),
+    );
+  });
+
   it("keeps navigation available for empty or failed selected dates and requests the chosen day", async () => {
     mocks.stagesByDate.mockImplementation((input?: { date?: string }) =>
       input?.date === "2026-03-27"
