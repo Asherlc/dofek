@@ -118,4 +118,3 @@ export const climbingAttachmentActivitySchema = z.object({
   providerId: z.string(),
   startTime: z.string(),
 });
-export type ClimbingAttachmentActivity = z.infer<typeof climbingAttachmentActivitySchema>;

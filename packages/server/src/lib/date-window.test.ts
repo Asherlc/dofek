@@ -22,7 +22,6 @@ import {
   selectedChartRangeInput,
   selectedDateRangeInput,
   timestampWindowStart,
-  timestampWindowStartPredicate,
 } from "./date-window.ts";
 
 const dialect = new PgDialect();
@@ -170,20 +169,6 @@ describe("range lower-bound predicates", () => {
 
     expect(compiledQuery.sql).toBe("");
     expect(compiledQuery.params).toEqual([]);
-  });
-
-  it("builds timestamp predicates for finite endDate ranges and omits them for unbounded ranges", () => {
-    const finiteQuery = dialect.sqlToQuery(
-      timestampWindowStartPredicate(sql`activity.started_at`, "2026-03-23", 7),
-    );
-    const unboundedQuery = dialect.sqlToQuery(
-      timestampWindowStartPredicate(sql`activity.started_at`, "2026-03-23", null),
-    );
-
-    expect(finiteQuery.sql).toBe("AND activity.started_at > ($1::date - $2::int)::timestamp");
-    expect(finiteQuery.params).toEqual(["2026-03-23", 7]);
-    expect(unboundedQuery.sql).toBe("");
-    expect(unboundedQuery.params).toEqual([]);
   });
 
   it("builds current-date predicates for finite ranges and omits them for unbounded ranges", () => {

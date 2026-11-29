@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createClient } from "@clickhouse/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildIncrementalDedupedSensorStatements } from "./clickhouse-deduped-sensor.ts";
 import {
   buildDedupedSensorBackfillSql,
-  buildIncrementalDedupedSensorStatements,
   buildSensorScalarSampleBackfillSql,
-} from "./clickhouse-deduped-sensor.ts";
+} from "./clickhouse-deduped-sensor-test-helpers.ts";
 import { clickHouseMigrations } from "./clickhouse-migrations/registry.ts";
 import { buildPostgresFitnessActivityRawTableStatement } from "./clickhouse-raw-tables.ts";
 import { readModelSql, renderDbtModelSql } from "./read-model-sql-test-helpers.ts";

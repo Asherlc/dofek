@@ -8,8 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import sharp from "sharp";
 import type { StoredImageMetadata } from "../db/activity-images.ts";
+import { ImageDownloadError, inspectImageOriginal } from "./original-image.ts";
+
+export { ImageDownloadError };
 
 export const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
 const privateAddresses = new BlockList();
@@ -40,18 +42,6 @@ export function isPublicImageAddress(address: string): boolean {
   if (family === 6) return /^[23]/i.test(address) && !specialV6.check(address, "ipv6");
   return false;
 }
-export class ImageDownloadError extends Error {
-  readonly code: string;
-  readonly retryable: boolean;
-  readonly retryAfterSeconds: number;
-
-  constructor(code: string, retryable = false, retryAfterSeconds = 0) {
-    super(code);
-    this.code = code;
-    this.retryable = retryable;
-    this.retryAfterSeconds = retryAfterSeconds;
-  }
-}
 export function validateImageUrl(value: string, allowedOrigins: string[]): URL {
   const url = new URL(value);
   if (
@@ -63,51 +53,6 @@ export function validateImageUrl(value: string, allowedOrigins: string[]): URL {
   )
     throw new ImageDownloadError("image_origin_rejected");
   return url;
-}
-const formats: Record<string, string> = {
-  jpeg: "image/jpeg",
-  png: "image/png",
-  webp: "image/webp",
-  gif: "image/gif",
-  avif: "image/avif",
-  heif: "image/heif",
-};
-export async function inspectImageBytes(
-  bytes: Buffer,
-  contentType: string,
-): Promise<Omit<StoredImageMetadata, "objectKey">> {
-  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES)
-    throw new ImageDownloadError("image_size_limit");
-  return inspectImageOriginal(
-    bytes,
-    contentType,
-    bytes.length,
-    createHash("sha256").update(bytes).digest("hex"),
-  );
-}
-async function inspectImageOriginal(
-  input: Buffer | string,
-  contentType: string,
-  sizeBytes: number,
-  sha256: string,
-): Promise<Omit<StoredImageMetadata, "objectKey">> {
-  const metadata = await sharp(input, { limitInputPixels: 100_000_000, animated: true }).metadata();
-  let mimeType = metadata.format ? formats[metadata.format] : undefined;
-  if (metadata.format === "heif" && metadata.compression === "av1") mimeType = "image/avif";
-  if (!mimeType || !metadata.width || !metadata.height)
-    throw new ImageDownloadError("unsupported_image");
-  const declared = contentType.split(";")[0]?.trim().toLowerCase();
-  if (declared !== mimeType && !(mimeType === "image/heif" && declared === "image/heic"))
-    throw new ImageDownloadError("image_MIME_mismatch");
-  if (metadata.width * metadata.height > 100_000_000)
-    throw new ImageDownloadError("image_pixel_limit");
-  return {
-    sha256,
-    mimeType,
-    sizeBytes,
-    width: metadata.width,
-    height: metadata.height,
-  };
 }
 async function getPublicImage(
   url: URL,
