@@ -3,7 +3,6 @@ export const SELECTED_RANGE_QUERY_REGISTRY = {
     "dailyMetrics.trends",
     "dailyMetrics.list",
     "dailyMetrics.hrvBaseline",
-    "dailyMetrics.recorded",
     "stress.scores",
     "bodyAnalytics.weightOverview",
     "insights.compute",
