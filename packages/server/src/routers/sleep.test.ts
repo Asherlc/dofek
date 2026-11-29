@@ -83,10 +83,13 @@ const referenceNight = episodeRecord(
   "2026-03-11T23:00:00Z",
   "2026-03-12T07:00:00Z",
 );
+// Workout and coverage rows carry the repository's UTC timestamps with six fractional digits.
 const fitMember = {
   id: "fit-member",
-  started_at: "2026-03-09T20:30:00Z",
-  ended_at: "2026-03-09T21:00:00Z",
+  provider_id: "fit-file",
+  started_at: "2026-03-09T20:30:00.000000Z",
+  ended_at: "2026-03-09T21:00:00.000000Z",
+  is_primary: true,
 };
 const workoutRecord = {
   sleep_id: "target",
@@ -97,7 +100,7 @@ const workoutRecord = {
   ended_at: fitMember.ended_at,
   source_providers: ["fit-file"],
   matches_filter: true,
-  fit_members: [fitMember],
+  members: [fitMember],
 };
 const coverageRecord = {
   user_id: "user-1",
@@ -106,9 +109,13 @@ const coverageRecord = {
   started_at: fitMember.started_at,
   ended_at: fitMember.ended_at,
   covered_seconds: 1800,
+  expected_seconds: 1800,
   bpm_seconds: [[130, 1800]],
   status: "complete",
   is_current: true,
+  sensor_provider_id: "fit-file",
+  sensor_device_id: null,
+  sensor_member_activity_id: fitMember.id,
 };
 
 function createLateWorkoutsCaller({
@@ -156,7 +163,19 @@ describe("sleep.lateWorkouts", () => {
           actualOnsetOffsetMinutes: 0,
           minutesFromFinishToSleep: 120,
           plot: { workoutFinish: 2 / 3, actualOnset: 5 / 6 },
-          load: { score: 60, category: "light", coveredSeconds: 1800 },
+          load: {
+            score: 60,
+            category: "light",
+            coveredSeconds: 1800,
+            recordings: [
+              {
+                workoutId: "workout",
+                providerId: "fit-file",
+                deviceId: null,
+                memberActivityId: "fit-member",
+              },
+            ],
+          },
         },
       ],
     });
@@ -167,8 +186,8 @@ describe("sleep.lateWorkouts", () => {
   it.each([
     { is_current: false },
     { member_activity_id: "superseded" },
-    { ended_at: "2026-03-09T20:59:00Z" },
-    { status: "incomplete", covered_seconds: 1799 },
+    { ended_at: "2026-03-09T20:59:00.000000Z" },
+    { status: "incomplete_heart_rate", covered_seconds: 1799 },
     { user_id: "second-account" },
   ])("preserves timing when FIT verification rejects %j", async (overrides) => {
     const { caller } = createLateWorkoutsCaller({
@@ -206,17 +225,17 @@ describe("sleep.lateWorkouts", () => {
       workoutRows: [
         {
           ...workoutRecord,
-          started_at: "2026-03-09T16:30:00Z",
-          ended_at: "2026-03-09T17:00:00Z",
-          fit_members: [],
+          started_at: "2026-03-09T16:30:00.000000Z",
+          ended_at: "2026-03-09T17:00:00.000000Z",
+          members: [],
         },
         {
           ...workoutRecord,
           id: "second-workout",
           sleep_id: "second",
-          started_at: "2026-03-10T00:10:00Z",
-          ended_at: "2026-03-10T00:25:00Z",
-          fit_members: [],
+          started_at: "2026-03-10T00:10:00.000000Z",
+          ended_at: "2026-03-10T00:25:00.000000Z",
+          members: [],
         },
       ],
     });

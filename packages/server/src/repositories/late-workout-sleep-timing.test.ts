@@ -79,7 +79,7 @@ function workout(
     started_at: `2026-03-09T${start}:00Z`,
     ended_at: end && (end.startsWith("00") ? `2026-03-10T${end}:00Z` : `2026-03-09T${end}:00Z`),
     source_providers: ["strava"],
-    fit_members: [],
+    members: [],
     ...overrides,
   };
 }
@@ -252,11 +252,13 @@ describe("late workout sleep timing", () => {
   it("uses a unique FIT member's own endpoints while retaining canonical bounds", () => {
     const result = timing([
       workout("04:00", "19:00", {
-        fit_members: [
+        members: [
           {
             id: "fit",
+            provider_id: "fit-file",
             started_at: "2026-03-09T17:00:00Z",
             ended_at: "2026-03-09T18:00:00Z",
+            is_primary: true,
           },
         ],
       }),
@@ -267,6 +269,149 @@ describe("late workout sleep timing", () => {
       finishOffsetMinutes: -360,
       workouts: [{ canonicalStartedAt: "2026-03-09T04:00:00Z", fitMemberId: "fit" }],
     });
+  });
+
+  it("uses a primary non-FIT member's bounds, then agreeing stable members", () => {
+    const primary = workout("04:00", "19:00", {
+      members: [
+        {
+          id: "ble",
+          provider_id: "apple-health",
+          started_at: "2026-03-09T18:00:00Z",
+          ended_at: "2026-03-09T19:00:00Z",
+          is_primary: true,
+        },
+      ],
+    });
+    expect(timing([primary])).toMatchObject({
+      status: "matched",
+      workouts: [{ boundsMemberId: "ble", fitMemberId: null, startedAt: "2026-03-09T18:00:00Z" }],
+    });
+
+    const agreeingMembers = [
+      {
+        id: "beta",
+        provider_id: "garmin",
+        started_at: "2026-03-09T18:00:00.000000Z",
+        ended_at: "2026-03-09T19:00:00.000000Z",
+        is_primary: false,
+      },
+      {
+        id: "alpha",
+        provider_id: "apple-health",
+        started_at: "2026-03-09T18:00:00.000000Z",
+        ended_at: "2026-03-09T19:00:00.000000Z",
+        is_primary: false,
+      },
+    ] as const;
+    expect(timing([workout("04:00", "19:00", { members: [...agreeingMembers] })])).toMatchObject({
+      status: "matched",
+      workouts: [{ boundsMemberId: "alpha", status: "eligible" }],
+    });
+    expect(
+      timing([workout("04:00", "19:00", { members: [...agreeingMembers].reverse() })]),
+    ).toMatchObject({
+      status: "matched",
+      workouts: [{ boundsMemberId: "alpha", status: "eligible" }],
+    });
+  });
+
+  it.each([
+    ["missing start", null, "2026-03-09T19:00:00.000000Z"],
+    ["missing end", "2026-03-09T18:00:00.000000Z", null],
+    ["reversed", "2026-03-09T19:00:00.000000Z", "2026-03-09T18:00:00.000000Z"],
+    ["equal", "2026-03-09T18:00:00.000000Z", "2026-03-09T18:00:00.000000Z"],
+  ] as const)("falls back from a primary with %s bounds", (caseLabel, startedAt, endedAt) => {
+    const result = timing([
+      workout("04:00", "19:00", {
+        members: [
+          {
+            id: caseLabel,
+            provider_id: "fit-file",
+            started_at: startedAt,
+            ended_at: endedAt,
+            is_primary: true,
+          },
+          {
+            id: "fallback",
+            provider_id: "apple-health",
+            started_at: "2026-03-09T18:00:00.000000Z",
+            ended_at: "2026-03-09T19:00:00.000000Z",
+            is_primary: false,
+          },
+        ],
+      }),
+    ]);
+
+    expect(result).toMatchObject({
+      status: "matched",
+      finishOffsetMinutes: -300,
+      workouts: [
+        {
+          boundsMemberId: "fallback",
+          status: "eligible",
+          startedAt: "2026-03-09T18:00:00.000000Z",
+          endedAt: "2026-03-09T19:00:00.000000Z",
+        },
+      ],
+    });
+  });
+
+  it.each([
+    ["start", "2026-03-09T18:05:00.000000Z", "2026-03-09T19:00:00.000000Z"],
+    ["end", "2026-03-09T18:00:00.000000Z", "2026-03-09T19:05:00.000000Z"],
+  ] as const)(
+    "conflicts when usable members disagree only in %s",
+    (caseLabel, startedAt, endedAt) => {
+      const result = timing([
+        workout("04:00", "19:00", {
+          members: [
+            {
+              id: "baseline",
+              provider_id: "apple-health",
+              started_at: "2026-03-09T18:00:00.000000Z",
+              ended_at: "2026-03-09T19:00:00.000000Z",
+              is_primary: false,
+            },
+            {
+              id: `later-${caseLabel}`,
+              provider_id: "fit-file",
+              started_at: startedAt,
+              ended_at: endedAt,
+              is_primary: false,
+            },
+          ],
+        }),
+      ]);
+
+      expect(result?.workouts).toMatchObject([{ status: "conflicting_member_bounds" }]);
+      expect(result?.status).toBe("ambiguous_workouts");
+    },
+  );
+
+  it("preserves microsecond precision when selecting the primary bounds", () => {
+    const activity = workout("18:00", "19:00", {
+      members: [
+        {
+          id: "primary",
+          provider_id: "apple-health",
+          started_at: "2026-03-09T18:00:00.000100Z",
+          ended_at: "2026-03-09T18:00:00.000600Z",
+          is_primary: true,
+        },
+        {
+          id: "other",
+          provider_id: "garmin",
+          started_at: "2026-03-09T18:00:00.000000Z",
+          ended_at: "2026-03-09T19:00:00.000000Z",
+          is_primary: false,
+        },
+      ],
+    });
+
+    expect(timing([activity])?.workouts).toMatchObject([
+      { boundsMemberId: "primary", status: "too_short" },
+    ]);
   });
 
   it("treats an unresolved record overlapping the evening bout as ambiguous even when it finishes outside the study window", () => {
@@ -285,11 +430,30 @@ describe("late workout sleep timing", () => {
     expect(result?.status).toBe("matched");
   });
 
-  it("keeps an evening match when conflicting FIT bounds all finish outside the study window", () => {
+  it("ignores incomplete members when the usable conflicting bounds finish outside the study window", () => {
     const conflicting = workout("07:00", "09:00", {
-      fit_members: [
-        { id: "fit-1", started_at: "2026-03-09T07:00:00Z", ended_at: "2026-03-09T08:00:00Z" },
-        { id: "fit-2", started_at: "2026-03-09T08:00:00Z", ended_at: "2026-03-09T09:00:00Z" },
+      members: [
+        {
+          id: "fit-1",
+          provider_id: "fit-file",
+          started_at: "2026-03-09T07:00:00.000000Z",
+          ended_at: "2026-03-09T08:00:00.000000Z",
+          is_primary: false,
+        },
+        {
+          id: "fit-2",
+          provider_id: "fit-file",
+          started_at: "2026-03-09T08:00:00.000000Z",
+          ended_at: "2026-03-09T09:00:00.000000Z",
+          is_primary: false,
+        },
+        {
+          id: "fit-open",
+          provider_id: "fit-file",
+          started_at: "2026-03-09T13:00:00.000000Z",
+          ended_at: null,
+          is_primary: false,
+        },
       ],
     });
 
@@ -297,6 +461,32 @@ describe("late workout sleep timing", () => {
       status: "matched",
       workouts: [{ status: "conflicting_member_bounds" }, { status: "eligible" }],
       matchedBout: { workouts: [{ id: "18:00" }] },
+    });
+  });
+
+  it("makes the night ambiguous when one conflicting FIT member could finish in the study window", () => {
+    const conflicting = workout("04:00", "20:00", {
+      members: [
+        {
+          id: "fit-outside",
+          provider_id: "fit-file",
+          started_at: "2026-03-09T07:00:00.000000Z",
+          ended_at: "2026-03-09T08:00:00.000000Z",
+          is_primary: false,
+        },
+        {
+          id: "fit-inside",
+          provider_id: "fit-file",
+          started_at: "2026-03-09T18:00:00.000000Z",
+          ended_at: "2026-03-09T19:00:00.000000Z",
+          is_primary: false,
+        },
+      ],
+    });
+
+    expect(timing([conflicting, workout("18:00", "19:00")])).toMatchObject({
+      status: "ambiguous_workouts",
+      workouts: [{ status: "conflicting_member_bounds" }, { status: "eligible" }],
     });
   });
 

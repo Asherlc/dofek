@@ -598,3 +598,126 @@ describe("checkAnomalies", () => {
     expect(result.checkedMetrics).not.toContain("resting_hr");
   });
 });
+
+describe("anomaly candidate selection", () => {
+  it("keeps the unrounded z-score on the findings path without changing the legacy row", async () => {
+    const db = makeDb([
+      {
+        date: "2024-01-15",
+        resting_hr: 75.02,
+        rhr_mean: 60,
+        rhr_sd: 5,
+        rhr_count: 20,
+        hrv: null,
+        hrv_mean: null,
+        hrv_sd: null,
+        hrv_count: null,
+      },
+    ]);
+    const sensorStore = makeSensorStore();
+
+    const legacy = await checkAnomalies(db, "user-1", "UTC", "2024-01-15", sensorStore);
+    expect(legacy.anomalies[0]).toMatchObject({ zScore: 3 });
+    expect(legacy.anomalies[0]).not.toHaveProperty("rawZScore");
+
+    const findings = await checkAnomalies(db, "user-1", "UTC", "2024-01-15", sensorStore, {
+      metrics: ["resting_hr"],
+      includeRawZScore: true,
+    });
+    expect(findings.anomalies[0]).toMatchObject({ zScore: 3 });
+    expect(findings.anomalies[0]?.rawZScore).toBeCloseTo(3.004, 10);
+  });
+
+  it("does not execute the shared Postgres query for a sleep-only check", async () => {
+    const db = makeDb([]);
+    const result = await checkAnomalies(
+      db,
+      "user-1",
+      "UTC",
+      "2024-01-15",
+      makeSensorStore(
+        sleepRowsForBaseline({
+          targetDate: "2024-01-15",
+          targetDuration: 300,
+          baselineMean: 480,
+          baselineStddev: 60,
+        }),
+      ),
+      { metrics: ["sleep_duration"] },
+    );
+
+    expect(mockExecuteWithSchema).not.toHaveBeenCalled();
+    expect(result.checkedMetrics).toEqual(["sleep_duration"]);
+    expect(result.anomalies).toEqual([
+      expect.objectContaining({ date: "2024-01-15", metric: "Sleep Duration" }),
+    ]);
+  });
+
+  it("does not read sleep rows for a recovery-only check", async () => {
+    const db = makeDb([
+      {
+        date: "2024-01-15",
+        resting_hr: 75,
+        rhr_mean: 60,
+        rhr_sd: 5,
+        rhr_count: 20,
+        hrv: 15,
+        hrv_mean: 50,
+        hrv_sd: 10,
+        hrv_count: 20,
+      },
+    ]);
+    const query = vi.fn(async (_schema: unknown, text: string) =>
+      text.includes("analytics.daily_sleep") || text.includes("analytics.v_sleep")
+        ? []
+        : [{ date: "2024-01-14", resting_hr: 52 }],
+    );
+
+    const result = await checkAnomalies(
+      db,
+      "user-1",
+      "UTC",
+      "2024-01-15",
+      { query },
+      {
+        metrics: ["resting_hr", "hrv"],
+      },
+    );
+
+    expect(
+      query.mock.calls.every((call) => !String(call[1]).includes("analytics.daily_sleep")),
+    ).toBe(true);
+    expect(result.checkedMetrics).toEqual(["resting_hr", "hrv"]);
+    expect(result.anomalies).toHaveLength(2);
+  });
+
+  it("reuses a pre-fetched resting-heart-rate CTE", async () => {
+    const { sql } = await import("drizzle-orm");
+    const db = makeDb([
+      {
+        date: "2024-01-15",
+        resting_hr: 75,
+        rhr_mean: 60,
+        rhr_sd: 5,
+        rhr_count: 20,
+        hrv: null,
+        hrv_mean: null,
+        hrv_sd: null,
+        hrv_count: null,
+      },
+    ]);
+    const sensorStore = {
+      query: vi.fn(() => {
+        throw new Error("resting-heart-rate reader should not run");
+      }),
+    };
+
+    const result = await checkAnomalies(db, "user-1", "UTC", "2024-01-15", sensorStore, {
+      metrics: ["resting_hr"],
+      restingHeartRateCte: sql`resting_heart_rate AS (SELECT 1)`,
+    });
+
+    expect(result.anomalies).toHaveLength(1);
+    expect(sensorStore.query).not.toHaveBeenCalled();
+  });
+});

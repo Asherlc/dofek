@@ -614,6 +614,7 @@ export function makeTrpcMock() {
         },
       },
       useUtils: () => ({
+        insights: { findings: { invalidate: vi.fn().mockResolvedValue(undefined) } },
         mobileDashboard: { trainingV2: { invalidate: mocks.mobileTrainingInvalidate } },
         trainingProgression: {
           strength: { reset: mocks.trainingProgressionStrengthReset },

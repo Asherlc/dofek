@@ -15,8 +15,8 @@ const locationMapQuery = vi.hoisted(() => vi.fn());
 const strengthsQuery = vi.hoisted(() => vi.fn());
 const bestOnsightQuery = vi.hoisted(() => vi.fn());
 const bestOnsightRefetch = vi.hoisted(() => vi.fn());
-const volumeIncreaseQuery = vi.hoisted(() => vi.fn());
-const attemptIncreaseQuery = vi.hoisted(() => vi.fn());
+const findingsQuery = vi.hoisted(() => vi.fn());
+const findingsRefetch = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const trainingDaysState = vi.hoisted<{ days: number | null }>(() => ({ days: 90 }));
 const queryDate = vi.hoisted(() => ({ value: "2026-10-26" }));
 
@@ -83,14 +83,34 @@ vi.mock("../../pages/ProviderRecordDetail.tsx", () => ({
   ),
 }));
 
+vi.mock("../../lib/unitContext.ts", () => ({
+  useUnitConverter: () => ({ system: "metric" }),
+}));
+
+vi.mock("../../components/InsightsFindingsFeed.tsx", () => ({
+  InsightsFindingsFeed: ({
+    findings,
+    showEmpty,
+  }: {
+    findings: Array<{ id: string; kind: string }>;
+    showEmpty?: boolean;
+  }) => (
+    <section aria-label="Current findings">
+      {showEmpty ? "No current findings." : null}
+      {findings.map((finding) => (
+        <p key={finding.id}>Finding: {finding.kind}</p>
+      ))}
+    </section>
+  ),
+}));
+
 vi.mock("../../lib/trpc.ts", () => ({
   trpc: {
+    insights: { findings: { useQuery: findingsQuery } },
     climbing: {
       gradeProgressionV2: { useQuery: gradeProgressionQuery },
       demonstratedGrade: { useQuery: demonstratedGradeQuery },
       volumeByGrade: { useQuery: volumeByGradeQuery },
-      volumeIncrease: { useQuery: volumeIncreaseQuery },
-      attemptIncrease: { useQuery: attemptIncreaseQuery },
       bestOnsight: { useQuery: bestOnsightQuery },
       volumeOverTime: {
         useQuery: () => ({ data: [], isLoading: false, isFetching: false, error: null }),
@@ -108,32 +128,34 @@ async function importClimbingTab() {
 }
 
 describe("ClimbingTab", () => {
-  it("shows an attempt increase independently of the duration alert", async () => {
-    attemptIncreaseQuery.mockReturnValue({
-      data: { status: "increase", recentAttempts: 50, baselineAttempts: 40, increasePercent: 25 },
+  it("shows an attempt finding independently of the volume finding", async () => {
+    findingsQuery.mockReturnValue({
+      data: {
+        evaluatedAt: "2026-10-26T12:00:00.000Z",
+        findings: [{ id: "climbing_attempts", kind: "climbing_attempts", category: "climbing" }],
+      },
       error: null,
+      refetch: findingsRefetch,
     });
     const ClimbingTab = await importClimbingTab();
     render(<ClimbingTab />);
-    const alert = screen.getByRole("complementary", {
-      name: "Recorded climbing attempts increased",
-    });
-    expect(
-      within(alert).getByText(/50 climbing attempts in the last 7 days, up 25%/),
-    ).toBeVisible();
-    expect(screen.queryByRole("heading", { name: "Climbing volume increased" })).toBeNull();
-    expect(attemptIncreaseQuery.mock.lastCall?.[0]).toBeUndefined();
+    const volumeSection = screen
+      .getByRole("heading", { name: "Climbing Volume" })
+      .closest("section");
+    if (!volumeSection) throw new Error("Missing volume section");
+    expect(within(volumeSection).getByText("Finding: climbing_attempts")).toBeVisible();
+    expect(within(volumeSection).queryByText("Finding: climbing_volume")).toBeNull();
+    expect(findingsQuery.mock.lastCall?.[0]).toEqual({ category: "climbing" });
   });
 
-  it("shows the training-wide volume increase beside the chart and clears it on refresh", async () => {
-    volumeIncreaseQuery.mockReturnValue({
+  it("keeps cached findings across filter changes and clears them on refresh", async () => {
+    findingsQuery.mockReturnValue({
       data: {
-        status: "increase",
-        recentMinutes: 300,
-        baselineMinutes: 210,
-        increasePercent: 42.86,
+        evaluatedAt: "2026-10-26T12:00:00.000Z",
+        findings: [{ id: "climbing_volume", kind: "climbing_volume", category: "climbing" }],
       },
       error: null,
+      refetch: findingsRefetch,
     });
     const ClimbingTab = await importClimbingTab();
     const { rerender } = render(<ClimbingTab />);
@@ -141,47 +163,51 @@ describe("ClimbingTab", () => {
       .getByRole("heading", { name: "Climbing Volume" })
       .closest("section");
     if (!volumeSection) throw new Error("Missing volume section");
-    const alert = within(volumeSection).getByRole("complementary", {
-      name: "Climbing volume increased",
-    });
-    expect(within(alert).getByRole("heading", { name: "Climbing volume increased" })).toBeVisible();
-    expect(
-      within(alert).getByText(
-        "You logged 5 hours of climbing in the last 7 days, up 43% from your recent weekly average of 3 hours 30 minutes.",
-      ),
-    ).toBeVisible();
+    expect(within(volumeSection).getByText("Finding: climbing_volume")).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Filters" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "All climbing" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Lead" }));
     trainingDaysState.days = 30;
     rerender(<ClimbingTab />);
-    expect(volumeIncreaseQuery.mock.calls.every(([input]) => input === undefined)).toBe(true);
-    expect(volumeIncreaseQuery.mock.lastCall?.[1]).toMatchObject({ refetchOnWindowFocus: true });
-    expect(alert).toBeVisible();
+    expect(findingsQuery.mock.calls.every(([input]) => input?.category === "climbing")).toBe(true);
+    expect(findingsQuery.mock.lastCall?.[1]).toMatchObject({ refetchOnWindowFocus: true });
+    expect(within(volumeSection).getByText("Finding: climbing_volume")).toBeVisible();
 
-    volumeIncreaseQuery.mockReturnValue({ data: { status: "below_threshold" }, error: null });
+    findingsQuery.mockReturnValue({
+      data: { evaluatedAt: "2026-10-26T12:00:00.000Z", findings: [] },
+      error: null,
+      refetch: findingsRefetch,
+    });
     rerender(<ClimbingTab />);
-    expect(within(volumeSection).queryByText("Climbing volume increased")).toBeNull();
+    expect(within(volumeSection).queryByText("Finding: climbing_volume")).toBeNull();
+    expect(within(volumeSection).queryByText("No current findings.")).toBeNull();
   });
 
-  it("keeps the comparison while refreshing and hides it after a failed refresh", async () => {
+  it("keeps cached findings visible during a failed refresh", async () => {
     const data = {
-      status: "increase",
-      recentMinutes: 300,
-      baselineMinutes: 210,
-      increasePercent: 42.86,
+      evaluatedAt: "2026-10-26T12:00:00.000Z",
+      findings: [{ id: "climbing_volume", kind: "climbing_volume", category: "climbing" }],
     };
-    volumeIncreaseQuery.mockReturnValue({ data, isFetching: true, error: null });
+    findingsQuery.mockReturnValue({
+      data,
+      isFetching: true,
+      error: null,
+      refetch: findingsRefetch,
+    });
     const ClimbingTab = await importClimbingTab();
     const { rerender } = render(<ClimbingTab />);
-    expect(screen.getByRole("heading", { name: "Climbing volume increased" })).toBeVisible();
+    expect(screen.getByText("Finding: climbing_volume")).toBeVisible();
 
-    volumeIncreaseQuery.mockReturnValue({ data, error: new Error("Climbing time unavailable") });
+    findingsQuery.mockReturnValue({
+      data,
+      error: new Error("Climbing time unavailable"),
+      refetch: findingsRefetch,
+    });
     rerender(<ClimbingTab />);
     expect(screen.getByText("Error: Climbing time unavailable")).toBeVisible();
     expect(screen.getByRole("heading", { name: "Climbing Volume" })).toBeVisible();
-    expect(screen.queryByRole("heading", { name: "Climbing volume increased" })).toBeNull();
+    expect(screen.getByText("Finding: climbing_volume")).toBeVisible();
   });
 
   it("keeps the refresh status space and selected strengths view through polling cycles", async () => {
@@ -386,8 +412,13 @@ describe("ClimbingTab", () => {
     );
   });
   beforeEach(() => {
-    volumeIncreaseQuery.mockReset().mockReturnValue({ data: undefined, error: null });
-    attemptIncreaseQuery.mockReset().mockReturnValue({ data: undefined, error: null });
+    findingsQuery.mockReset().mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: null,
+      refetch: findingsRefetch,
+    });
+    findingsRefetch.mockReset().mockResolvedValue(undefined);
     strengthsQuery.mockReset();
     strengthsQuery.mockReturnValue({ data: undefined, isLoading: false, error: null });
     gradeProgressionQuery.mockReset();
@@ -572,6 +603,18 @@ describe("ClimbingTab", () => {
     expect(strengthsQuery).toHaveBeenLastCalledWith(
       { days: 90, endDate: "2026-10-27", includeAreaMetadata: true, responseVersion: 2 },
       expect.any(Object),
+    );
+  });
+
+  it("schedules climbing findings refresh by account timezone and keeps focus refetch", async () => {
+    const ClimbingTab = await importClimbingTab();
+    render(<ClimbingTab />);
+    expect(findingsQuery).toHaveBeenCalledWith(
+      { category: "climbing" },
+      expect.objectContaining({
+        refetchOnWindowFocus: true,
+        refetchInterval: expect.any(Function),
+      }),
     );
   });
 

@@ -19,6 +19,7 @@ const selectedSensorRowSchema = z.object({
   source_activity_id: z.string().nullable(),
   provider_priority: z.coerce.number(),
   source_refreshed_at: z.string(),
+  refresh_version: z.coerce.string(),
   is_deleted: z.coerce.number(),
   heart_rate_changed_at: z.string(),
 });
@@ -78,6 +79,30 @@ describe("deduped_sensor read model", () => {
     const liveRow = rows.find((row) => row.is_deleted === 0 && row.scalar === 111);
     expect(liveRow?.heart_rate_changed_at).toBe(preservedStamp);
     expect(liveRow?.source_refreshed_at).toBe(latestSourceFreshness);
+  });
+
+  it("advances the refresh watermark when a lower-priority reading is removed", async () => {
+    const activeClient = requireClient(client);
+    const before = (await queryDeduped(activeClient, database, true)).find(
+      ({ is_deleted }) => is_deleted === 0,
+    );
+    await activeClient.command({
+      query: `INSERT INTO ${database}.sensor_scalar_sample
+        SELECT * REPLACE (toUInt8(1) AS _peerdb_is_deleted, toInt64(2) AS _peerdb_version)
+        FROM ${database}.sensor_scalar_sample FINAL
+        WHERE id = toUUID('10000000-0000-0000-0000-000000000002')`,
+    });
+    const after = (await queryDeduped(activeClient, database, true)).find(
+      ({ is_deleted }) => is_deleted === 0,
+    );
+    if (!before || !after) throw new Error("Expected the higher-priority reading to survive");
+    expect(after).toMatchObject({
+      scalar: before.scalar,
+      provider_id: before.provider_id,
+      source_refreshed_at: before.source_refreshed_at,
+      heart_rate_changed_at: before.heart_rate_changed_at,
+    });
+    expect(BigInt(after.refresh_version)).toBeGreaterThan(BigInt(before.refresh_version));
   });
 
   it("assigns a new heart_rate_changed_at for priority corrections with an older source clock", async () => {

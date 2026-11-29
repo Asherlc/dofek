@@ -3,7 +3,11 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { LateWorkoutSleepCard } from "./LateWorkoutSleepCard";
-import { emptyLateWorkoutSleep, matchedLateWorkoutSleep } from "./late-workout-sleep-fixtures";
+import {
+  crossYearLateWorkoutSleep,
+  emptyLateWorkoutSleep,
+  matchedLateWorkoutSleep,
+} from "./late-workout-sleep-fixtures";
 
 describe("LateWorkoutSleepCard", () => {
   it("opens the latest matched night and shows timing-only evidence on selection", () => {
@@ -76,5 +80,19 @@ describe("LateWorkoutSleepCard", () => {
     rerender(<LateWorkoutSleepCard data={matchedLateWorkoutSleep} isFetching />);
     expect(screen.getByText("Refreshing night evidence…")).toBeTruthy();
     expect(screen.getByText("2 matched nights · 1 with measured load")).toBeTruthy();
+  });
+
+  it("shows generic workout bounds and heart-rate source provenance", () => {
+    render(<LateWorkoutSleepCard data={matchedLateWorkoutSleep} />);
+    fireEvent.click(screen.getByRole("button", { name: "View nights" }));
+    fireEvent.click(screen.getByText("Source records and reference nights"));
+
+    expect(screen.getByText(/Bounds record fit-2/)).toBeTruthy();
+    expect(screen.getByText("Heart rate for workout-2 · WHOOP (Bluetooth) · strap-2")).toBeTruthy();
+  });
+
+  it("shows both years when the selected range crosses a year boundary", () => {
+    render(<LateWorkoutSleepCard data={crossYearLateWorkoutSleep} />);
+    expect(screen.getByText("Nov 29, 2025 – Nov 29, 2026 · UTC")).toBeTruthy();
   });
 });

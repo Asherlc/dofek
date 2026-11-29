@@ -1,4 +1,5 @@
 import { formatDateYmdInTimeZone, shiftDateYmd } from "@dofek/format/format";
+import { nextFindingsRefreshMs } from "@dofek/format/insights-findings";
 import { localTimeSourceSchema } from "@dofek/format/record-local-time";
 import { isConnectionFailure } from "@dofek/format/user-facing-error";
 import { useMemo, useState } from "react";
@@ -10,6 +11,7 @@ import {
 } from "../components/CorrelationCard.tsx";
 import { ChartRangeProvider } from "../components/DofekChart.tsx";
 import { Hypnogram } from "../components/Hypnogram.tsx";
+import { InsightsFindingsFeed } from "../components/InsightsFindingsFeed.tsx";
 import { LateWorkoutSleepCard } from "../components/LateWorkoutSleepCard.tsx";
 import { PageLayout } from "../components/PageLayout.tsx";
 import { PageSection } from "../components/PageSection.tsx";
@@ -23,6 +25,7 @@ import { useTimeRangePreference } from "../hooks/useTimeRangePreference.ts";
 import { useTodayQueryDate } from "../hooks/useTodayQueryDate.ts";
 import { minimumSelectedRangeQueryInput, selectedRangeQueryInput } from "../lib/timeRange.ts";
 import { trpc } from "../lib/trpc.ts";
+import { useUnitConverter } from "../lib/unitContext.ts";
 import { assertRows } from "../lib/utils.ts";
 
 const sleepRowSchema = z.object({
@@ -69,6 +72,7 @@ function isSleepInsight(metric: string): boolean {
 }
 
 export function SleepPage() {
+  const units = useUnitConverter();
   const { days, setDays } = useTimeRangePreference("sleep");
   const endDate = useTodayQueryDate();
   const [selectedDate, setSelectedDate] = useState<string>();
@@ -94,6 +98,14 @@ export function SleepPage() {
     ...minimumSelectedRangeQueryInput(days, 90),
     endDate,
   });
+  const findingsQuery = trpc.insights.findings.useQuery(
+    { category: "sleep" },
+    {
+      placeholderData: (previous) => previous,
+      refetchOnWindowFocus: true,
+      refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
+    },
+  );
   const processingStatus = useProcessingStatus({ datasets: ["sleep"] });
 
   const sleepInsights = useMemo(() => {
@@ -112,9 +124,13 @@ export function SleepPage() {
   // Night stages, the trend, insights, and processing status can all fail from
   // the same offline condition. Group only visible failures so one notice is
   // shown and every matching copy is suppressed.
-  const connectionFailures = [stagesByDate, sleepData, insightsQuery, processingStatus].filter(
-    (query) => query.error != null && isConnectionFailure(query.error),
-  );
+  const connectionFailures = [
+    stagesByDate,
+    sleepData,
+    insightsQuery,
+    findingsQuery,
+    processingStatus,
+  ].filter((query) => query.error != null && isConnectionFailure(query.error));
   const sharedConnectionFailure = connectionFailures.length > 1;
   const isSharedConnectionFailure = (error: unknown) =>
     sharedConnectionFailure && isConnectionFailure(error);
@@ -173,6 +189,16 @@ export function SleepPage() {
           }
           loading={processingStatus.isLoading}
         />
+        {findingsQuery.error && !isSharedConnectionFailure(findingsQuery.error) ? (
+          <QueryStatePanel error={findingsQuery.error} height={72} />
+        ) : null}
+        {findingsQuery.data?.findings ? (
+          <InsightsFindingsFeed
+            findings={findingsQuery.data.findings}
+            units={units}
+            showEmpty={false}
+          />
+        ) : null}
 
         <PageSection title="Night’s Stages">
           <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -250,21 +276,6 @@ export function SleepPage() {
           {!omitEmptySleepList && <SleepChart data={sleepRows} loading={sleepData.isLoading} />}
         </PageSection>
 
-        {/* Data Sources */}
-        {!omitEmptySleepList && (
-          <PageSection
-            id="sleep-data-sources"
-            title="Data Sources"
-            subtitle="See which sleep record is used for each night and compare overlapping records"
-          >
-            <SleepDataSourcesTable
-              key={days ?? "all"}
-              rows={sourceRows}
-              loading={sleepData.isLoading}
-            />
-          </PageSection>
-        )}
-
         <PageSection title="Sleep Insights" card={false}>
           <div className="space-y-3">
             <LateWorkoutSleepCard
@@ -296,6 +307,21 @@ export function SleepPage() {
             )}
           </div>
         </PageSection>
+
+        {/* Data Sources */}
+        {!omitEmptySleepList && (
+          <PageSection
+            id="sleep-data-sources"
+            title="Data Sources"
+            subtitle="See which sleep record is used for each night and compare overlapping records"
+          >
+            <SleepDataSourcesTable
+              key={days ?? "all"}
+              rows={sourceRows}
+              loading={sleepData.isLoading}
+            />
+          </PageSection>
+        )}
       </PageLayout>
     </ChartRangeProvider>
   );

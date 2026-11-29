@@ -500,7 +500,8 @@ Production `DBT_SAFE_MODELS` currently selects `sensor_scalar_sample`,
 `activity_effort_identity`, `activity_route_identity`,
 `provider_metric_stream_daily`, `provider_change_watermark`, `sleep_heart_rate_window`,
 `sleep_heart_rate_sample`, `resting_heart_rate_sleep_window`,
-`daily_sleep`, `daily_recovery_inputs`, `daily_recovery`, `activity_sensor_sample`, `activity_location_sample`,
+`daily_sleep`, `daily_recovery_inputs`, `daily_recovery`, `activity_sensor_sample`,
+`activity_heart_rate_coverage`, `activity_location_sample`,
 `activity_sensor_summary_rows`, `activity_location_summary_rows`,
 `activity_stream_points`, `activity_heart_rate_zones`, `activity_summary_rows`,
 `hiking_activity`, `body_measurement`, `activity_vo2max_estimate`,
@@ -534,6 +535,17 @@ its fifteen-minute freshness target. The existing `activity_heart_rate_zones`
 model is unchanged. See ClickHouse's
 [Tuple type](https://clickhouse.com/docs/sql-reference/data-types/tuple) and
 [ReplacingMergeTree current-state semantics](https://clickhouse.com/docs/engines/table-engines/mergetree-family/replacingmergetree).
+
+`activity_heart_rate_coverage` supplies the Late workouts and sleep card with
+the number of complete elapsed seconds at each recorded heart rate. It verifies
+coverage separately for each identifiable recording and selects a complete
+stream by the configured source priority. A reading supplies the heart rate for
+its one-second interval within the workout. If no stream has complete and
+consistent readings, the card can still show workout timing. See the
+[Sleep API contract](../packages/server/README.md#late-workouts-and-sleep).
+The [heart-rate refresh watermark](./models/read_models/deduped_sensor.sql)
+tracks each UTC date a workout touches, including changes to readings outside
+the chart's selected source.
 
 The shared `activity_sensor_dirty_keys` macro selects at most 32 unique
 user/activity keys on both first and incremental builds. Every selected key emits

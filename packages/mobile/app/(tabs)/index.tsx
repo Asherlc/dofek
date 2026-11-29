@@ -1,11 +1,12 @@
 import { formatDurationMinutes } from "@dofek/format/format";
+import { nextFindingsRefreshMs } from "@dofek/format/insights-findings";
 import { formatSummaryDateContext } from "@dofek/format/summary-date-context";
 import { isConnectionFailure, userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { shouldShowBlockingLoading } from "@dofek/scoring/loading-policy";
 import { useQueryClient } from "@tanstack/react-query";
 import { getQueryKey } from "@trpc/react-query";
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback } from "react";
 import {
   AppState,
   RefreshControl,
@@ -13,23 +14,16 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
-  View,
 } from "react-native";
 import Animated, { Easing, FadeInUp } from "react-native-reanimated";
 import { Card } from "../../components/Card";
 import { SleepBar } from "../../components/charts/SleepBar";
+import { InsightsFindingsFeed } from "../../components/InsightsFindingsFeed";
 import { OverviewEvidence, overviewDays } from "../../components/OverviewEvidence";
 import { ProcessingStatusWidget } from "../../components/ProcessingStatusWidget";
 import { ProviderGuide } from "../../components/ProviderGuide";
 import { getQueryErrorMessage, QueryStatePanel } from "../../components/QueryStatePanel";
-import { StrengthProgressionEvidence } from "../../components/StrengthProgressionEvidence";
-import { TrainingProgressionStatusCard } from "../../components/TrainingProgressionStatusCard";
 import { refetchStaleDashboardV2 } from "../../lib/sleep-widget";
-import {
-  firstStatusRow,
-  strengthEvidenceSummary,
-  strengthHeadline,
-} from "../../lib/training-progression";
 import { trpc } from "../../lib/trpc";
 import { useUnitConverter } from "../../lib/units";
 import { useProcessingStatus } from "../../lib/useProcessingStatus";
@@ -61,16 +55,6 @@ export default function OverviewScreen() {
     },
   );
   const heartRateQuery = trpc.dailyMetrics.hrvBaseline.useQuery(overviewInput, overviewOptions);
-  const strengthProgression = trpc.trainingProgression.strength.useQuery();
-  const previousStrengthProgressionDate = useRef(endDate);
-  const { refetch: refetchStrengthProgression } = strengthProgression;
-  useEffect(() => {
-    const dateChanged = previousStrengthProgressionDate.current !== endDate;
-    previousStrengthProgressionDate.current = endDate;
-    if (!dateChanged) return;
-    void refetchStrengthProgression();
-  }, [endDate, refetchStrengthProgression]);
-  const latestStrengthStatus = firstStatusRow(strengthProgression.data);
 
   // Consolidated dashboard data fetch
   const dashboardQuery = trpc.mobileDashboard.dashboardV2.useQuery(
@@ -81,10 +65,13 @@ export default function OverviewScreen() {
     datasets: ["activity", "sleep", "recovery", "training", "body"],
   });
   const dashboardData = dashboardQuery.data;
-  const anomalyQuery = trpc.anomalyDetection.check.useQuery(
-    { endDate },
-    { staleTime: 10 * 60 * 1000, enabled: dashboardData != null },
-  );
+  const findingsQuery = trpc.insights.findings.useQuery(undefined, {
+    meta: { persist: false },
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+    refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
+  });
 
   const queryClient = useQueryClient();
   useFocusEffect(
@@ -111,7 +98,7 @@ export default function OverviewScreen() {
   );
 
   const lastNight = dashboardData?.sleep?.lastNight;
-  const anomalies = anomalyQuery.data ?? dashboardData?.anomalies;
+  const findings = findingsQuery.data?.findings;
 
   const isLoading = shouldShowBlockingLoading({
     data: dashboardData,
@@ -127,7 +114,7 @@ export default function OverviewScreen() {
     trendsQuery.error,
     heartRateQuery.error,
     processingStatusQuery.error,
-    strengthProgression.error,
+    findingsQuery.error,
   ].filter((error) => error != null && isConnectionFailure(error));
   const sharedConnectionFailure = connectionFailures.length > 1;
 
@@ -138,9 +125,8 @@ export default function OverviewScreen() {
         insightsQuery.refetch(),
         trendsQuery.refetch(),
         heartRateQuery.refetch(),
-        anomalyQuery.refetch(),
+        findingsQuery.refetch(),
         processingStatusQuery.refetch(),
-        strengthProgression.refetch(),
       ]);
     },
     invalidate: null,
@@ -194,29 +180,21 @@ export default function OverviewScreen() {
         loading={processingStatusQuery.isLoading}
       />
 
-      {strengthProgression.error &&
-      !(sharedConnectionFailure && isConnectionFailure(strengthProgression.error)) ? (
+      {findingsQuery.error &&
+      !(sharedConnectionFailure && isConnectionFailure(findingsQuery.error)) ? (
         <QueryStatePanel
           variant="error"
-          message={getQueryErrorMessage(strengthProgression.error)}
+          message={getQueryErrorMessage(findingsQuery.error)}
           minHeight={72}
         />
       ) : null}
-      {latestStrengthStatus ? (
-        <TrainingProgressionStatusCard
-          status={latestStrengthStatus.status}
-          headline={strengthHeadline(latestStrengthStatus)}
-          summary={strengthEvidenceSummary(latestStrengthStatus)}
-          details={<StrengthProgressionEvidence row={latestStrengthStatus} units={units} />}
-          action={
-            <TouchableOpacity
-              accessibilityRole="button"
-              onPress={() =>
-                router.push({ pathname: "/training/[section]", params: { section: "strength" } })
-              }
-            >
-              <Text style={styles.statusLink}>Open Strength</Text>
-            </TouchableOpacity>
+      {findings != null ? (
+        <InsightsFindingsFeed
+          findings={findings}
+          units={units}
+          showEmpty={false}
+          onOpenStrength={() =>
+            router.push({ pathname: "/training/[section]", params: { section: "strength" } })
           }
         />
       ) : null}
@@ -248,17 +226,6 @@ export default function OverviewScreen() {
           minHeight={72}
         />
       ) : null}
-
-      {/* Anomaly Alert Banner */}
-      {anomalies != null && anomalies.anomalies.length > 0 && (
-        <View style={styles.anomalyBanner}>
-          <Text style={styles.anomalyIcon}>{"\u26A0\uFE0F"}</Text>
-          <Text style={styles.anomalyText}>
-            {anomalies.anomalies[0]?.metric}: {anomalies.anomalies[0]?.value} (baseline{" "}
-            {anomalies.anomalies[0]?.baselineMean} ± {anomalies.anomalies[0]?.baselineStddev})
-          </Text>
-        </View>
-      )}
 
       {dashboardData?.summaryDateContext ? (
         <Text style={styles.date}>
@@ -345,26 +312,5 @@ const styles = StyleSheet.create({
   noDataText: {
     fontSize: 15,
     color: colors.textTertiary,
-  },
-  statusLink: { color: colors.accent, fontSize: 14 },
-  // Anomaly banner
-  anomalyBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: colors.surface,
-    borderRadius: 12,
-    padding: 12,
-    gap: 10,
-    borderWidth: 1,
-    borderColor: colors.warning,
-  },
-  anomalyIcon: {
-    fontSize: 20,
-  },
-  anomalyText: {
-    flex: 1,
-    fontSize: 13,
-    color: colors.text,
-    fontWeight: "500",
   },
 });

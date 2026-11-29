@@ -272,6 +272,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
         trpcUtils.calendar.calendarData.invalidate(),
         trpcUtils.trainingProgression.strength.reset(),
         trpcUtils.trainingProgression.cycling.reset(),
+        trpcUtils.insights.findings.invalidate(),
       ]);
       router.back();
     },

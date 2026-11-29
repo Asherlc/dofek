@@ -5,6 +5,7 @@ import type { AppRouter } from "dofek-server/router";
 type ScreenshotProcessingDataset = "activity" | "sleep" | "recovery" | "training" | "body";
 type AppRouterClient = inferRouterClient<AppRouter>;
 type ProcessingStatusStoryCompanionResponses = {
+  "insights.findings"?: Awaited<ReturnType<AppRouterClient["insights"]["findings"]["query"]>>;
   "hiking.activityComparison"?: Awaited<
     ReturnType<AppRouterClient["hiking"]["activityComparison"]["query"]>
   >;
@@ -43,6 +44,11 @@ type ProcessingStatusStoryCompanionResponses = {
     ReturnType<AppRouterClient["efficiency"]["polarizationTrend"]["query"]>
   >;
 
+  "sleep.lateWorkouts"?:
+    | Awaited<ReturnType<AppRouterClient["sleep"]["lateWorkouts"]["query"]>>
+    | ((
+        input: Record<string, unknown> | undefined,
+      ) => Awaited<ReturnType<AppRouterClient["sleep"]["lateWorkouts"]["query"]>>);
   "sleep.stagesByDate"?:
     | Awaited<ReturnType<AppRouterClient["sleep"]["stagesByDate"]["query"]>>
     | ((
@@ -62,6 +68,7 @@ type ProcessingStatusStoryCompanionResponses = {
 type ProcessingStatusStoryCompanionPath = keyof ProcessingStatusStoryCompanionResponses;
 
 const PROCESSING_STATUS_STORY_COMPANION_PATHS = [
+  "insights.findings",
   "hiking.activityComparison",
   "climbing.attachmentActivities",
   "climbing.attachClimbingLogEntry",
@@ -78,6 +85,7 @@ const PROCESSING_STATUS_STORY_COMPANION_PATHS = [
 
   "training.hrZones",
   "efficiency.polarizationTrend",
+  "sleep.lateWorkouts",
   "sleep.stagesByDate",
   "recovery.sleepAnalytics",
   "recovery.sleepConsistency",

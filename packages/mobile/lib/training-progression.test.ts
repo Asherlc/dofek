@@ -3,21 +3,10 @@ import {
   flatBenchmarkRow,
   repImprovementRow,
   repImprovementWithoutBadge,
-  statusRowWithoutBadgeFirst,
 } from "../components/training-progression-fixture.ts";
-import {
-  firstStatusRow,
-  strengthEvidenceSummary,
-  strengthHeadline,
-} from "./training-progression.ts";
+import { strengthEvidenceSummary, strengthHeadline } from "./training-progression.ts";
 
 describe("training progression client formatting", () => {
-  it("selects the first server-ordered row that has a status", () => {
-    expect(firstStatusRow(statusRowWithoutBadgeFirst)?.exerciseId).toBe("bench");
-    expect(firstStatusRow([])).toBeUndefined();
-    expect(firstStatusRow(undefined)).toBeUndefined();
-  });
-
   it("uses the shared headline for exercises with and without equipment", () => {
     expect(strengthHeadline(repImprovementRow)).toBe("Bench press · Barbell");
     expect(strengthHeadline({ ...repImprovementRow, equipment: null })).toBe("Bench press");
