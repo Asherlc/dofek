@@ -106,6 +106,7 @@ describe("analytics microbatch bounds", () => {
   started_at DateTime64(6, 'UTC'),
   ended_at Nullable(DateTime64(6, 'UTC')),
   member_activity_ids Array(UUID),
+  active_member_activity_ids Array(UUID) DEFAULT [],
   source_synced_at DateTime64(9, 'UTC'),
   is_deleted UInt8,
   refresh_version UInt64,

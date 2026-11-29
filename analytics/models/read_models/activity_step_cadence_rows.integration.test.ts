@@ -18,6 +18,7 @@ const member = randomUUID();
 const workout = randomUUID();
 const database = `running_cadence_${randomUUID().replaceAll("-", "")}`;
 let client: ClickHouseClient;
+let canonicalRefreshVersion = 0;
 function render(name: string, scopedIds?: string[], isIncremental = true, exactIds?: string[]) {
   return renderDbtModelSql(readModelSql(`${name}.sql`), {
     isIncremental,
@@ -104,6 +105,7 @@ async function activities(
   records: { id: string; memberId: string; uuid: string; deleted?: number; owner?: string }[],
 ) {
   const refreshVersion = Date.now();
+  canonicalRefreshVersion = refreshVersion;
   const refreshedAt = new Date().toISOString();
   await insertValues({
     table: `${database}.deduped_activities`,
@@ -252,6 +254,7 @@ describe("running step cadence read model", () => {
           activity_id: group,
           user_id: user,
           avg_cadence: 172,
+          activity_source_refresh_version: canonicalRefreshVersion,
           refresh_version: 1,
           refreshed_at: new Date().toISOString(),
         },
