@@ -249,6 +249,84 @@ describe("loadSleepChangeFindings", () => {
     expect(findings.map((finding) => finding.evidence.baseline.value)).toEqual([1425, 1430]);
   });
 
+  it("wraps an inverse midnight onset shift to a negative change", async () => {
+    const inverseWrap = Object.fromEntries(
+      allOffsets.map((offset) => [
+        offset,
+        {
+          duration: 420,
+          onset: offset >= -6 ? 1425 : 15,
+          wake: 420,
+          onsetDuration: 420,
+        },
+      ]),
+    );
+    const findings = await findingsFor(rowsFor(allOffsets, inverseWrap)).findings;
+
+    expect(findings).toEqual([
+      {
+        id: "sleep_onset",
+        category: "sleep",
+        kind: "sleep_onset",
+        evidence: {
+          recent: window("recent", 1425, 7),
+          baseline: window("baseline", 15, 28),
+          changeMinutes: -30,
+        },
+      },
+    ]);
+  });
+
+  it("keeps the earliest start among non-overlapping equal-elapsed episodes regardless of input order", async () => {
+    const baselineOffsets = allOffsets.filter((value) => value < -6);
+    const baselineRows = rowsFor(
+      baselineOffsets,
+      Object.fromEntries(
+        baselineOffsets.map((offset) => [
+          offset,
+          { duration: 240, wake: 150, includeOnset: false },
+        ]),
+      ),
+    );
+    const competing: unknown[] = [];
+    for (const offset of allOffsets.filter((value) => value >= -6)) {
+      const wakeDate = shiftDateYmd(today, offset);
+      // 22:30–02:30 and 03:30–07:30 are equal elapsed episodes that do not
+      // overlap, so the reconciled reader keeps both as distinct candidates.
+      const earlier = {
+        ...rawRow(wakeDate, { duration: 180, wake: 150, includeOnset: false }),
+        selected_session_id: `z-earlier-${wakeDate}`,
+        source_session_ids: [`raw-z-earlier-${wakeDate}`],
+        started_at: timestampFor(shiftDateYmd(wakeDate, -1), 1350),
+        ended_at: timestampFor(wakeDate, 150),
+      };
+      const later = {
+        ...rawRow(wakeDate, { duration: 120, wake: 450, includeOnset: false }),
+        selected_session_id: `a-later-${wakeDate}`,
+        source_session_ids: [`raw-a-later-${wakeDate}`],
+        started_at: timestampFor(wakeDate, 210),
+        ended_at: timestampFor(wakeDate, 450),
+      };
+      competing.push(earlier, later);
+    }
+
+    for (const extras of [competing, [...competing].reverse()]) {
+      const findings = await findingsFor([...baselineRows, ...extras]).findings;
+      expect(findings).toEqual([
+        {
+          id: "sleep_duration",
+          category: "sleep",
+          kind: "sleep_duration",
+          evidence: {
+            recent: window("recent", 180, 7),
+            baseline: window("baseline", 240, 28),
+            changeMinutes: -60,
+          },
+        },
+      ]);
+    }
+  });
+
   it("keeps a stable circular median when baseline times straddle midnight", async () => {
     const straddling = Object.fromEntries(
       allOffsets.map((offset) => [
