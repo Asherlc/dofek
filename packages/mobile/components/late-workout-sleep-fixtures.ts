@@ -178,6 +178,11 @@ export const matchedLateWorkoutSleep: LateWorkoutSleep = {
   nights: [timingOnly, latest, contextNight],
 };
 
+export const crossYearLateWorkoutSleep: LateWorkoutSleep = {
+  ...matchedLateWorkoutSleep,
+  range: { startDate: "2025-11-29", endDate: "2026-11-29", timezone: "UTC" },
+};
+
 export const timingOnlyLateWorkoutSleep: LateWorkoutSleep = {
   ...matchedLateWorkoutSleep,
   matchedNightCount: 1,

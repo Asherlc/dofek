@@ -1,11 +1,14 @@
 import {
   formatDateLong,
-  formatDateMedium,
   formatDateShort,
   formatDurationMinutes,
   formatTimeOnly,
 } from "@dofek/format/format";
-import { sameDateNightLabel, timingLabel } from "@dofek/format/late-workout-sleep-labels";
+import {
+  rangeLabel,
+  sameDateNightLabel,
+  timingLabel,
+} from "@dofek/format/late-workout-sleep-labels";
 import { providerLabel } from "@dofek/providers/providers";
 import type { LateWorkoutSleep, LateWorkoutSleepNight } from "@dofek/training/late-workout-sleep";
 import { useId, useState } from "react";
@@ -142,6 +145,7 @@ export function LateWorkoutSleepCard({
     else nightsByDate.set(night.date, [night]);
   }
   const selected = nights.find((night) => night.episodeId === episodeId) ?? nights[0];
+  const range = data ? rangeLabel(data.range.startDate, data.range.endDate) : null;
   return (
     <article className="space-y-3 rounded-xl border border-border bg-surface p-4 text-sm">
       <h3 className="text-base font-semibold">Late workouts &amp; sleep</h3>
@@ -153,9 +157,7 @@ export function LateWorkoutSleepCard({
       {data && (
         <>
           <p className="text-muted">
-            {data.range.startDate && data.range.endDate
-              ? `${formatDateShort(data.range.startDate, calendarDateOptions)} – ${formatDateMedium(data.range.endDate, calendarDateOptions)} · `
-              : null}
+            {range && `${range} · `}
             {data.range.timezone}
           </p>
           {nights.length === 0 ? (
