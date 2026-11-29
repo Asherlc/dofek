@@ -582,6 +582,7 @@ SELECT
   CAST(NULL, 'Nullable(Float64)') AS smoothed_avg_power,
   CAST(NULL, 'Nullable(Float64)') AS climbing_elevation_gain_m,
   CAST(NULL, 'Nullable(Int32)') AS climbing_seconds,
+  activity.refresh_version AS activity_source_refresh_version,
   now64(9, 'UTC') AS refreshed_at
 FROM ${databases.analytics}.deduped_activities AS activity FINAL
 LEFT JOIN ${databases.analytics}.activity_sensor_summary_rows AS altitude FINAL
