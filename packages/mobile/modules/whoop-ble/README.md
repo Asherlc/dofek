@@ -473,10 +473,11 @@ In Sentry Logs, search for `WHOOP queue write summary`. The `stage` values are
 `stage_samples`, `drain_inbox`, `reserve_batch`, `write_upload_body`, and
 `acknowledge_batch`. Compare `logical_write_bytes` and `signpost_count` by
 `period_start`, `period_end`, and `report_build` when MetricKit supplies a build.
-Compare stage totals across devices by build and report window. For the existing
-`capture_snapshot` WAL page and sample counters, calculate deltas within each
-uploader lifetime before totaling those deltas by build and window. Use those
-totals to compare trends across builds.
+Compare stage totals across devices by build and report window. For
+`capture_snapshot`, calculate reservation WAL page deltas within each uploader
+instance (`bufferCreatedAt`). Calculate received and confirmed sample deltas
+within each queue generation (`bufferInstanceId`), including across uploader
+restarts. Aggregate each set of deltas by build and report window.
 MetricKit reports daily logical writes during signpost intervals. It provides
 no per-file or per-checkpoint physical byte counts.
 [Apple MetricKit signpost measurements](https://developer.apple.com/documentation/metrickit/mxsignpostintervaldata/cumulativelogicalwrites) ·
