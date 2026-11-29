@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildDedupedSensorRecomputeInsertSql,
   buildIncrementalDedupedSensorMigrationStatements,
   buildIncrementalDedupedSensorStatements,
-  buildSensorScalarSampleBackfillSql,
 } from "./clickhouse-deduped-sensor.ts";
+import {
+  buildDedupedSensorRecomputeInsertSql,
+  buildSensorScalarSampleBackfillSql,
+} from "./clickhouse-deduped-sensor-test-helpers.ts";
 
 describe("ClickHouse deduped sensor bootstrap", () => {
   it("creates dbt-owned target tables without custom dirty-key processors", () => {

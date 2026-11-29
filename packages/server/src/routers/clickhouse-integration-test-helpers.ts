@@ -13,7 +13,7 @@ import { buildActivityVo2MaxEstimateTableSql } from "../../../../src/db/clickhou
 import {
   buildDedupedSensorBackfillSql,
   buildSensorScalarSampleBackfillSql,
-} from "../../../../src/db/clickhouse-deduped-sensor.ts";
+} from "../../../../src/db/clickhouse-deduped-sensor-test-helpers.ts";
 import { createMigration as createActivityLocationMemberChangeMigration } from "../../../../src/db/clickhouse-migrations/0086_activity_location_member_change.ts";
 import { buildPostgresFitnessRawTableStatements } from "../../../../src/db/clickhouse-raw-tables.ts";
 import type { ActivitySensorStore } from "../repositories/activity-repository.ts";

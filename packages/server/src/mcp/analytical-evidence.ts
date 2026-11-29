@@ -1,16 +1,5 @@
 import { z } from "zod";
 
-export const epistemicKindSchema = z.enum([
-  "measured",
-  "provider_recorded",
-  "aggregated",
-  "calculated",
-  "estimated",
-  "interpolated",
-  "inferred",
-  "unknown",
-]);
-
 export const measurementKindSchema = z.enum(["direct", "estimated", "unknown"]);
 
 export const sourceReferenceSchema = z.object({

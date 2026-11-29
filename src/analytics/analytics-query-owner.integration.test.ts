@@ -17,8 +17,8 @@ import {
 import {
   analyticsDeliveryGroupIngestionTimes,
   analyticsDeliveryGroupIntentId,
-  describeAnalyticsDeliveryGroup,
 } from "./analytics-delivery-group.ts";
+import { analyticsDeliveryGroupFixture } from "./analytics-delivery-group-test-helpers.ts";
 import { withAnalyticsQueryOwner } from "./analytics-query-owner.ts";
 
 describe("analytics query owner database boundaries", () => {
@@ -312,7 +312,7 @@ describe("analytics query owner database boundaries", () => {
         partition: 0,
         offset: "9",
       };
-      const group = describeAnalyticsDeliveryGroup([first, { ...first, offset: "10" }], 500);
+      const group = analyticsDeliveryGroupFixture([first, { ...first, offset: "10" }]);
       const intentId = analyticsDeliveryGroupIntentId(group);
       const resourceId = randomUUID();
       await expect(

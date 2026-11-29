@@ -10,10 +10,8 @@ import {
 } from "./activity-ghost-scalar-sample.ts";
 import { createActivitySourceRecordsSql } from "./activity-payload-dbt-source-test-helpers.ts";
 import type { ClickHouseClient } from "./clickhouse.ts";
-import {
-  buildDedupedSensorBackfillSql,
-  buildIncrementalDedupedSensorBaseTableStatements,
-} from "./clickhouse-deduped-sensor.ts";
+import { buildIncrementalDedupedSensorBaseTableStatements } from "./clickhouse-deduped-sensor.ts";
+import { buildDedupedSensorBackfillSql } from "./clickhouse-deduped-sensor-test-helpers.ts";
 
 const userId = randomUUID();
 const otherUserId = randomUUID();

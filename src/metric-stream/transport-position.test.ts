@@ -57,29 +57,3 @@ describe("metricStreamPositionSchema", () => {
     expect(() => subject.metricStreamPositionSchema.parse({ ...base, partition: -1 })).toThrow();
   });
 });
-
-describe("compareMetricStreamPositions", () => {
-  it("validates both inputs before comparing coordinates", () => {
-    expect(() => subject.compareMetricStreamPositions({ ...base, offset: "01" }, base)).toThrow();
-    expect(() => subject.compareMetricStreamPositions(base, { ...base, offset: "01" })).toThrow();
-  });
-  it("orders by offset on the same topic partition", () => {
-    expect(subject.compareMetricStreamPositions(base, { ...base, offset: "11" })).toBe(-1);
-    expect(subject.compareMetricStreamPositions({ ...base, offset: "11" }, base)).toBe(1);
-    expect(subject.compareMetricStreamPositions(base, { ...base })).toBe(0);
-    expect(subject.compareMetricStreamPositions({ ...base, offset: "9" }, base)).toBe(-1);
-    expect(subject.compareMetricStreamPositions(base, { ...base, offset: "9" })).toBe(1);
-  });
-
-  it("fails closed across epoch, topic, or partition mismatches", () => {
-    expect(() => subject.compareMetricStreamPositions(base, { ...base, epoch: "other" })).toThrow(
-      /share epoch, topic, and partition/,
-    );
-    expect(() =>
-      subject.compareMetricStreamPositions(base, { ...base, topic: "metric-stream-history-v2" }),
-    ).toThrow(/share epoch, topic, and partition/);
-    expect(() => subject.compareMetricStreamPositions(base, { ...base, partition: 1 })).toThrow(
-      /share epoch, topic, and partition/,
-    );
-  });
-});
