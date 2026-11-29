@@ -78,6 +78,11 @@ export const overviewEvidenceFixture = {
         sampleMetric("respiratory_rate", "Respiratory rate", 14, null),
         sampleMetric("steps", "Steps", 7640, "7,640"),
         sampleMetric("sleep_efficiency", "Sleep efficiency", 92, null),
+        {
+          ...sampleMetric("sleep_duration", "Sleep Duration", 465, "7h 45m"),
+          baseline: 415,
+          baselineText: "6h 55m",
+        },
         sampleMetric("resting_heart_rate", "Resting heart rate", 52, null),
         {
           ...sampleMetric("skin_temperature", "Skin Temperature", 36, null),

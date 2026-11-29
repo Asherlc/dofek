@@ -69,7 +69,11 @@ export function Dashboard() {
   const units = useUnitConverter();
   const overviewDays = 90;
   const endDate = useTodayQueryDate();
-  const trends = trpc.dailyMetrics.trends.useQuery({ days: overviewDays, endDate });
+  const trends = trpc.dailyMetrics.trends.useQuery({
+    days: overviewDays,
+    endDate,
+    includeSleepDuration: true,
+  });
   const heartRateBaseline = trpc.dailyMetrics.hrvBaseline.useQuery({
     days: overviewDays,
     endDate,

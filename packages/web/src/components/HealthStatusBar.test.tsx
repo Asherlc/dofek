@@ -633,4 +633,44 @@ describe("HealthStatusBar", () => {
     expect(screen.getByText("6,055")).toBeTruthy();
     expect(screen.getByText("7d avg 6100.0 vs prior 28d avg 6055.0 · +45.0")).toBeTruthy();
   });
+
+  it("renders a recorded sleep duration as a compact duration rather than raw minutes", () => {
+    const sleepStatus = {
+      ...serverMetric,
+      metric: "sleep_duration" as const,
+      label: "Sleep Duration",
+      value: 465,
+      valueText: "7h 45m",
+      baseline: 415,
+      baselineText: "6h 55m",
+      statusLabel: "Notably above baseline",
+    };
+    render(<HealthStatusBar metrics={[sleepStatus]} />);
+
+    expect(screen.getByText("7h 45m")).toBeTruthy();
+    expect(screen.queryByText("465")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show details for Sleep Duration" }));
+    expect(screen.getByText("Previous 30 nights: 6h 55m")).toBeTruthy();
+    expect(screen.queryByText("415")).toBeNull();
+  });
+
+  it("renders the approved missing sleep label without stale reading text", () => {
+    const missingSleep = {
+      ...serverMetric,
+      metric: "sleep_duration" as const,
+      label: "Sleep Duration",
+      value: null,
+      valueText: null,
+      baseline: 425,
+      baselineText: "7h 5m",
+      statusToken: "insufficient_data" as const,
+      statusColor: "muted" as const,
+      statusLabel: "No sleep recorded for last night",
+    };
+    render(<HealthStatusBar metrics={[missingSleep]} />);
+
+    expect(screen.getByText("Sleep Duration")).toBeTruthy();
+    expect(screen.getByText(/No sleep recorded for last night/)).toBeTruthy();
+    expect(screen.queryByText("7h 45m")).toBeNull();
+  });
 });

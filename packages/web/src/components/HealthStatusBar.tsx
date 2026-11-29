@@ -153,7 +153,10 @@ function metricDetailText({
     };
   }
   return {
-    baselineDetails: formatBaseline(metric, formatter),
+    baselineDetails:
+      metric.metric === "sleep_duration" && metric.baseline != null
+        ? `Previous ${metric.provenance?.windowDays ?? 30} nights: ${formatBaseline(metric, formatter)}`
+        : formatBaseline(metric, formatter),
     comparisonDetails: metric.comparison
       ? formatComparisonContext(metric.comparison, {
           formatValue: (value) => formatContextValue(value, formatter, unit),

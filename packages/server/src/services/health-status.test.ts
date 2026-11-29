@@ -7,6 +7,7 @@ import {
   buildHealthStatusFromSummary,
   buildHealthStatusFromValues,
   buildRestingHeartRateTrendLabel,
+  buildSleepDurationHealthStatus,
   buildWeightHealthStatus,
   resolveWeightGoalIntent,
 } from "./health-status.ts";
@@ -925,4 +926,49 @@ describe("buildWeightHealthStatus", () => {
       });
     },
   );
+});
+
+describe("buildSleepDurationHealthStatus", () => {
+  it.each([
+    { observedDays: 0, baseline: null, sampleDeviation: null },
+    { observedDays: 2, baseline: 415, sampleDeviation: 26.5 },
+    { observedDays: 4, baseline: 415, sampleDeviation: 26.5 },
+  ])("shows the approved missing label with $observedDays prior nights", (input) => {
+    const result = buildSleepDurationHealthStatus({
+      value: null,
+      ...input,
+      processingStatus: null,
+    });
+
+    expect(result.label).toBe("Sleep Duration");
+    expect(result.statusToken).toBe("insufficient_data");
+    expect(result.statusLabel).toBe("No sleep recorded for last night");
+  });
+
+  it("requires three varied prior nights before classifying a reading", () => {
+    const result = buildSleepDurationHealthStatus({
+      value: 465,
+      baseline: 415,
+      sampleDeviation: 26.5,
+      observedDays: 2,
+      processingStatus: null,
+    });
+
+    expect(result.statusToken).toBe("insufficient_data");
+    expect(result.baselineProgress.blocker).not.toBeNull();
+  });
+
+  it("states the current night and three prior nights in the requirement", () => {
+    const result = buildSleepDurationHealthStatus({
+      value: null,
+      baseline: null,
+      sampleDeviation: null,
+      observedDays: 1,
+      processingStatus: null,
+    });
+
+    expect(result.baselineProgress.requirement).toBe(
+      "A current night plus at least 3 prior nights with measurable variation.",
+    );
+  });
 });

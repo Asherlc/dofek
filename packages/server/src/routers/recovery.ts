@@ -18,6 +18,7 @@ import {
 import { dateStringSchema, executeWithSchema } from "../lib/typed-sql.ts";
 import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
 import { SleepRepository } from "../repositories/sleep-repository.ts";
+import { asleepMinutes, hasValidSleepStages } from "../services/sleep-minutes.ts";
 import {
   buildWorkloadRatioResult,
   type WorkloadRatioResult,
@@ -389,9 +390,6 @@ export const recoveryRouter = router({
         sensorStore,
       ).list(range.days, endDate);
 
-      // Apple Health reports duration as in-bed time, so derive actual sleep
-      // from stage minutes. Other providers already exclude awake time from
-      // duration_minutes, so use duration directly to preserve their accounting.
       const availableState: SleepAnalyticsDataState = { status: "available" };
       const missingDurationState: SleepAnalyticsDataState = {
         status: "missing",
@@ -403,34 +401,25 @@ export const recoveryRouter = router({
         reason: "Sleep stages were not reported for this night.",
         nextAction: "Sync sleep data from a source that reports sleep stages.",
       };
-      const hasStageMinutes = (
-        row: (typeof rows)[number],
-      ): row is (typeof rows)[number] & {
-        deep_minutes: number;
-        rem_minutes: number;
-        light_minutes: number;
-        awake_minutes: number;
-      } =>
-        row.staging_available &&
-        row.deep_minutes != null &&
-        row.rem_minutes != null &&
-        row.light_minutes != null &&
-        row.awake_minutes != null;
-      const computeSleepMinutes = (row: (typeof rows)[number]): number | null => {
-        if (row.provider_id !== "apple_health") {
-          return row.duration_minutes;
-        }
-        if (!hasStageMinutes(row)) {
-          return null;
-        }
-        return row.deep_minutes + row.rem_minutes + row.light_minutes;
-      };
+      const sleepEvidenceFor = (row: (typeof rows)[number]) => ({
+        providerId: row.provider_id,
+        durationMinutes: row.duration_minutes,
+        stagingAvailable: row.staging_available,
+        stagesMinutes: {
+          deep: row.deep_minutes,
+          rem: row.rem_minutes,
+          light: row.light_minutes,
+          awake: row.awake_minutes,
+        },
+      });
+      const sleepMinutesFor = (row: (typeof rows)[number]) => asleepMinutes(sleepEvidenceFor(row));
 
       const nightly = rows.map((row, rowIndex) => {
+        const evidence = sleepEvidenceFor(row);
         const durationMinutes = row.duration_minutes;
-        const sleepMinutes = computeSleepMinutes(row);
+        const sleepMinutes = asleepMinutes(evidence);
         const durationState = durationMinutes == null ? missingDurationState : availableState;
-        const stageState = hasStageMinutes(row) ? availableState : missingStagesState;
+        const stageState = hasValidSleepStages(evidence) ? availableState : missingStagesState;
         const sleepState =
           sleepMinutes != null
             ? availableState
@@ -439,7 +428,7 @@ export const recoveryRouter = router({
               : missingStagesState;
         const windowRows = rows.slice(Math.max(0, rowIndex - 6), rowIndex + 1);
         const rollingDurations = windowRows
-          .map(computeSleepMinutes)
+          .map(sleepMinutesFor)
           .filter((duration): duration is number => duration != null);
         const rollingAvgDuration =
           rollingDurations.length > 0
@@ -447,7 +436,10 @@ export const recoveryRouter = router({
               rollingDurations.length
             : null;
         const stagePercent = (minutes: number | null): number | null =>
-          hasStageMinutes(row) && durationMinutes != null && durationMinutes > 0 && minutes != null
+          hasValidSleepStages(evidence) &&
+          durationMinutes != null &&
+          durationMinutes > 0 &&
+          minutes != null
             ? Math.round((minutes / durationMinutes) * 1000) / 10
             : null;
         return {

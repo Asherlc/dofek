@@ -428,6 +428,73 @@ describe("TodayScreen independent loading states", () => {
     }
   });
 
+  it("opts in to sleep duration with the exact Overview trends input and renders the reading", async () => {
+    mockTrendsQuery.mockReturnValue(overviewEvidenceFixture.trends);
+    mockHeartRateQuery.mockReturnValue(overviewEvidenceFixture.heartRate);
+    const { default: OverviewScreen } = await import("../../app/(tabs)/index");
+    render(<OverviewScreen />);
+
+    const endDate = mockTodayQueryDate.current || formatDateYmd();
+    expect(mockTrendsQuery).toHaveBeenCalledWith(
+      { days: 90, endDate, includeSleepDuration: true },
+      expect.objectContaining({
+        meta: { persist: false },
+        refetchOnMount: "always",
+      }),
+    );
+    expect(screen.getByText("Sleep Duration")).toBeTruthy();
+    expect(screen.getByText("7h 45m")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Sleep Duration, 7h 45m/ }));
+    expect(screen.getByText("Previous 30 nights: 6h 55m")).toBeTruthy();
+  });
+
+  it("omits only Sleep Duration before the trends query has fetched for this mount", async () => {
+    mockTrendsQuery.mockReturnValue({
+      ...overviewEvidenceFixture.trends,
+      isFetchedAfterMount: false,
+    });
+    mockHeartRateQuery.mockReturnValue(overviewEvidenceFixture.heartRate);
+    const { default: OverviewScreen } = await import("../../app/(tabs)/index");
+    render(<OverviewScreen />);
+
+    expect(screen.queryByText("Sleep Duration")).toBeNull();
+    expect(screen.queryByText("7h 45m")).toBeNull();
+    expect(screen.getByText("Heart rate variability")).toBeTruthy();
+    expect(screen.getByText("Steps")).toBeTruthy();
+    expect(screen.getByText("52 bpm")).toBeTruthy();
+  });
+
+  it("omits only Sleep Duration when the trends refresh errors with cached data", async () => {
+    mockTrendsQuery.mockReturnValue({
+      ...overviewEvidenceFixture.trends,
+      error: new Error("Could not refresh trends"),
+    });
+    mockHeartRateQuery.mockReturnValue(overviewEvidenceFixture.heartRate);
+    const { default: OverviewScreen } = await import("../../app/(tabs)/index");
+    render(<OverviewScreen />);
+
+    expect(screen.queryByText("Sleep Duration")).toBeNull();
+    expect(screen.queryByText("7h 45m")).toBeNull();
+    expect(screen.getByText("Heart rate variability")).toBeTruthy();
+    expect(screen.getByText("Steps")).toBeTruthy();
+    expect(screen.getByText("52 bpm")).toBeTruthy();
+  });
+
+  it("omits only Sleep Duration while the date-key trends result is a placeholder", async () => {
+    mockTrendsQuery.mockReturnValue({
+      ...overviewEvidenceFixture.trends,
+      isPlaceholderData: true,
+    });
+    mockHeartRateQuery.mockReturnValue(overviewEvidenceFixture.heartRate);
+    const { default: OverviewScreen } = await import("../../app/(tabs)/index");
+    render(<OverviewScreen />);
+
+    expect(screen.queryByText("Sleep Duration")).toBeNull();
+    expect(screen.queryByText("7h 45m")).toBeNull();
+    expect(screen.getByText("Heart rate variability")).toBeTruthy();
+    expect(screen.getByText("Steps")).toBeTruthy();
+  });
+
   it("shows Fahrenheit averages and temperature differences in Health Monitor details", async () => {
     mockUnitSystem = "imperial";
     mockTrendsQuery.mockReturnValue(overviewEvidenceFixture.trends);

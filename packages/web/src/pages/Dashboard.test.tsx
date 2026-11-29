@@ -425,7 +425,7 @@ describe("Dashboard", () => {
     render(<Dashboard />);
 
     const overviewRange = { days: 90, endDate: "2026-05-27" };
-    expect(mockTrendsQuery).toHaveBeenCalledWith(overviewRange);
+    expect(mockTrendsQuery).toHaveBeenCalledWith({ ...overviewRange, includeSleepDuration: true });
     expect(mockHeartRateBaselineQuery).toHaveBeenCalledWith(overviewRange);
     expect(mockInsightsQuery).toHaveBeenCalledWith(
       overviewRange,
@@ -433,6 +433,80 @@ describe("Dashboard", () => {
     );
     expect(mockDashboardEvidenceOverview).toHaveBeenCalledWith(
       expect.objectContaining({ days: 90, endDate: "2026-05-27" }),
+    );
+  });
+
+  it("renders the server-authored sleep duration card from the opted-in trends query", () => {
+    const sleepDurationStatus = {
+      metric: "sleep_duration" as const,
+      label: "Sleep Duration",
+      value: 465,
+      valueText: "7h 45m",
+      baseline: 415,
+      baselineText: "6h 55m",
+      sampleDeviation: 26.46,
+      deviation: 1.89,
+      direction: "above" as const,
+      intent: "neutral" as const,
+      statusToken: "notable_deviation" as const,
+      statusColor: "warning" as const,
+      statusLabel: "Notably above baseline",
+      evaluationRule:
+        "Outside your usual range: 1 to less than 2 standard deviations from baseline",
+      explanation: "Sleep Duration is above your usual range.",
+      provenance: {
+        latestDate: "2026-05-27",
+        sourceProviders: ["whoop"],
+        observedDays: 4,
+        windowDays: 30,
+      },
+      comparison: null,
+      baselineProgress: {
+        requiredObservationDays: 3,
+        observedObservationDays: 4,
+        hasMeasurableVariation: true,
+        blocker: null,
+        requirement:
+          "A current value plus at least 2 more recorded days with measurable variation.",
+        summary: "Sleep Duration baseline is ready.",
+        action: "No action needed.",
+      },
+    };
+    mockTrendsQuery.mockReturnValue({
+      data: {
+        avg_hrv: null,
+        avg_resting_hr: null,
+        avg_spo2: null,
+        avg_steps: null,
+        avg_skin_temp: null,
+        stddev_hrv: null,
+        stddev_resting_hr: null,
+        stddev_spo2: null,
+        stddev_steps: null,
+        stddev_skin_temp: null,
+        latest_hrv: null,
+        latest_resting_hr: null,
+        latest_spo2: null,
+        latest_steps: null,
+        latest_skin_temp: null,
+        latest_date: "2026-05-27",
+        restingHeartRateTrendLabel: "Waiting for baseline",
+        baselineRelative: [],
+        healthStatus: [sleepDurationStatus],
+      },
+      isLoading: false,
+      error: null,
+    });
+
+    render(<Dashboard />);
+
+    expect(mockTrendsQuery).toHaveBeenCalledWith({
+      days: 90,
+      endDate: "2026-05-27",
+      includeSleepDuration: true,
+    });
+    expect(mockHealthStatusBar).toHaveBeenLastCalledWith(
+      expect.objectContaining({ metrics: [sleepDurationStatus] }),
     );
   });
 

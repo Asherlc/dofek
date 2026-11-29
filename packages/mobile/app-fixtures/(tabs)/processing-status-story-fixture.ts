@@ -33,6 +33,10 @@ type ProcessingStatusStoryCompanionResponses = {
     ReturnType<AppRouterClient["strength"]["volumeOverTime"]["query"]>
   >;
   "running.dynamicsV2"?: Awaited<ReturnType<AppRouterClient["running"]["dynamicsV2"]["query"]>>;
+  "dailyMetrics.trends"?: Pick<
+    NonNullable<Awaited<ReturnType<AppRouterClient["dailyMetrics"]["trends"]["query"]>>>,
+    "latest_resting_hr" | "restingHeartRateTrendLabel" | "healthStatus"
+  >;
 
   "training.hrZones"?: Awaited<ReturnType<AppRouterClient["training"]["hrZones"]["query"]>>;
   "efficiency.polarizationTrend"?: Awaited<
@@ -70,6 +74,7 @@ const PROCESSING_STATUS_STORY_COMPANION_PATHS = [
   "climbing.volumeOverTime",
   "strength.volumeOverTime",
   "running.dynamicsV2",
+  "dailyMetrics.trends",
 
   "training.hrZones",
   "efficiency.polarizationTrend",

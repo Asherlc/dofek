@@ -67,7 +67,11 @@ function expandedDetails(
   return (
     <View style={styles.provenanceDetails}>
       {grouped && baseline != null ? (
-        <Text style={styles.provenance}>Baseline: {baseline}</Text>
+        <Text style={styles.provenance}>
+          {metric.metric === "sleep_duration"
+            ? `Previous ${metric.provenance?.windowDays ?? 30} nights: ${baseline}`
+            : `Baseline: ${baseline}`}
+        </Text>
       ) : null}
       {!blocked || grouped ? <Text style={styles.rule}>{metric.evaluationRule}</Text> : null}
       <Text style={styles.explanation}>{metric.explanation}</Text>

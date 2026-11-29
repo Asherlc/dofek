@@ -50,7 +50,16 @@ export default function OverviewScreen() {
     refetchOnWindowFocus: "always",
     refetchOnMount: true,
   });
-  const trendsQuery = trpc.dailyMetrics.trends.useQuery(overviewInput, overviewOptions);
+  const trendsQuery = trpc.dailyMetrics.trends.useQuery(
+    { ...overviewInput, includeSleepDuration: true },
+    {
+      ...overviewOptions,
+      // The sleep tile only reflects a fresh, entitlement-bounded fetch; never
+      // restore a paid-history baseline from a persisted previous session.
+      meta: { persist: false },
+      refetchOnMount: "always",
+    },
+  );
   const heartRateQuery = trpc.dailyMetrics.hrvBaseline.useQuery(overviewInput, overviewOptions);
   const strengthProgression = trpc.trainingProgression.strength.useQuery();
   const previousStrengthProgressionDate = useRef(endDate);

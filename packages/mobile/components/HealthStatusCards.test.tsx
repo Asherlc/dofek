@@ -492,6 +492,29 @@ describe("HealthStatusCards compact grouped summary", () => {
     expect(screen.queryByText(stepsExplanation)).toBeNull();
   });
 
+  it("labels the sleep duration baseline with its previous-night window", () => {
+    const metric = compactMetric({
+      metric: "sleep_duration",
+      label: "Sleep Duration",
+      value: 465,
+      valueText: "7h 45m",
+      baseline: 415,
+      baselineText: "6h 55m",
+      provenance: {
+        latestDate: "2026-11-28",
+        sourceProviders: ["fitbit"],
+        observedDays: 30,
+        windowDays: 30,
+      },
+    });
+    render(<HealthStatusCards compact metrics={[metric]} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Sleep Duration, 7h 45m, .*Show details/ }));
+
+    expect(screen.getByText("Previous 30 nights: 6h 55m")).toBeTruthy();
+    expect(screen.queryByText("Baseline: 6h 55m")).toBeNull();
+  });
+
   it("shows the concise status in the row and moves exact baseline and evidence into expanded details", () => {
     const longStatus = "Notably above baseline · Weight management goal";
     const metric = compactMetric({

@@ -43,7 +43,7 @@ function createSeededProviders(sleepDataUnavailable: boolean) {
           ? null
           : {
               date: localDateString(-1),
-              durationMinutes: 456,
+              durationMinutes: 465,
               deepPct: 21,
               remPct: 24,
               lightPct: 47,
@@ -98,7 +98,10 @@ function createSeededProviders(sleepDataUnavailable: boolean) {
 
   const overviewInput = { days: overviewDays, endDate: todayDate };
   queryClient.setQueryData(
-    [["dailyMetrics", "trends"], { input: overviewInput, type: "query" }],
+    [
+      ["dailyMetrics", "trends"],
+      { input: { ...overviewInput, includeSleepDuration: true }, type: "query" },
+    ],
     overviewEvidenceFixture.trends.data,
   );
   queryClient.setQueryData(
@@ -159,7 +162,11 @@ function MockProviders({
     return {
       ...seededProviders,
       trpcClient: trpc.createClient({
-        links: [createProcessingStatusStoryLink(seededProviders.processingStatus)],
+        links: [
+          createProcessingStatusStoryLink(seededProviders.processingStatus, {
+            "dailyMetrics.trends": overviewEvidenceFixture.trends.data,
+          }),
+        ],
       }),
     };
   }, [sleepDataUnavailable]);

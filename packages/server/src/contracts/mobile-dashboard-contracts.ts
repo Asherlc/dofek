@@ -100,6 +100,7 @@ export const healthMetricKeySchema = z.enum([
   "resting_heart_rate",
   "respiratory_rate",
   "sleep_efficiency",
+  "sleep_duration",
   "spo2",
   "steps",
   "skin_temperature",

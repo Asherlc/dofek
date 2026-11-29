@@ -130,6 +130,8 @@ interface SleepEpisodeRange {
   alignToProfileTimezone?: boolean;
   providers?: readonly string[];
   includeNaps?: boolean;
+  /** Keep only finished candidates that can supply recorded asleep minutes, before canonical winner selection. */
+  recordedAsleepOnly?: boolean;
   access?: { startDate: string; endDate: string; timezone: string };
   /** Group on the legacy chart day (UTC start shifted by six hours) instead of the wake date. */
   dateBasis?: "wake" | "chart";
@@ -298,6 +300,7 @@ export async function listSleepEpisodes(
       access !== undefined,
       input.startDate !== null,
       input.dateBasis === "chart",
+      input.recordedAsleepOnly === true,
     )})
     WHERE {includeNaps:Bool} OR NOT is_nap
     SETTINGS enable_materialized_cte = 1`,
