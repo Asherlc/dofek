@@ -37,6 +37,8 @@ let mockDataHealthError: Error | null = null;
 let mockProviderGuideError: Error | null = null;
 const mockDataHealthRefetch = vi.fn(() => Promise.resolve());
 const mockTrendsQuery = vi.fn();
+const mockTrendsGetData = vi.fn();
+const mockTrendsSetData = vi.fn();
 const mockHeartRateQuery = vi.fn();
 const mockInsightsQuery = vi.fn();
 const mockTodayQueryDate = vi.hoisted(() => ({ current: "" }));
@@ -138,6 +140,7 @@ vi.mock("../../lib/trpc", async () => {
       },
       useUtils: () => ({
         invalidate: mockInvalidate,
+        dailyMetrics: { trends: { getData: mockTrendsGetData, setData: mockTrendsSetData } },
         processing: { status: { invalidate: vi.fn() } },
       }),
     },
@@ -206,6 +209,8 @@ describe("TodayScreen independent loading states", () => {
       query.mockReset();
       query.mockReturnValue({ isLoading: false, error: null, refetch: vi.fn() });
     }
+    mockTrendsGetData.mockReset().mockReturnValue(undefined);
+    mockTrendsSetData.mockReset();
     mockDashboardLoading = false;
     mockDashboardFetching = false;
     mockDashboardPaused = false;
@@ -252,6 +257,10 @@ describe("TodayScreen independent loading states", () => {
     mockUseRefresh.mockClear();
   });
 
+  const renderOverview = async () => {
+    const { default: OverviewScreen } = await import("../../app/(tabs)/index");
+    return { ...render(<OverviewScreen />), OverviewScreen };
+  };
   it("shows every qualified finding and opens the strength evidence", async () => {
     mockFindingsQuery.mockReturnValue({
       data: { findings: [sleepDurationFinding, readyStrengthFinding] },
@@ -409,24 +418,43 @@ describe("TodayScreen independent loading states", () => {
     }
   });
 
-  it("opts in to sleep duration with the exact Overview trends input and renders the reading", async () => {
-    mockTrendsQuery.mockReturnValue(overviewEvidenceFixture.trends);
-    mockHeartRateQuery.mockReturnValue(overviewEvidenceFixture.heartRate);
-    const { default: OverviewScreen } = await import("../../app/(tabs)/index");
-    render(<OverviewScreen />);
+  const successfulTrends = {
+    ...overviewEvidenceFixture.trends,
+    isFetchedAfterMount: true,
+    dataUpdatedAt: 4242,
+  };
+  const failedTrends = { ...successfulTrends, error: new Error("Could not refresh trends") };
+  const ordinaryTrends = {
+    ...overviewEvidenceFixture.trends.data,
+    healthStatus: overviewEvidenceFixture.trends.data.healthStatus.filter(
+      (metric) => metric.metric !== "sleep_duration",
+    ),
+  };
+  const overviewInput = { days: 90, endDate: mockTodayQueryDate.current || formatDateYmd() };
 
-    const endDate = mockTodayQueryDate.current || formatDateYmd();
+  it("opts in to sleep duration and copies only ordinary trends after a fresh fetch", async () => {
+    mockTrendsQuery.mockReturnValue(successfulTrends);
+    const { rerender, OverviewScreen } = await renderOverview();
+
     expect(mockTrendsQuery).toHaveBeenCalledWith(
-      { days: 90, endDate, includeSleepDuration: true },
+      { ...overviewInput, includeSleepDuration: true },
       expect.objectContaining({
         meta: { persist: false },
         refetchOnMount: "always",
+        placeholderData: expect.any(Function),
       }),
     );
-    expect(screen.getByText("Sleep Duration")).toBeTruthy();
+    expect(mockTrendsSetData).toHaveBeenCalledWith(overviewInput, ordinaryTrends, {
+      updatedAt: 4242,
+    });
     expect(screen.getByText("7h 45m")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Sleep Duration, 7h 45m/ }));
     expect(screen.getByText("6h 55m average over 4 of the previous 30 nights")).toBeTruthy();
+
+    mockTrendsQuery.mockReturnValue(failedTrends);
+    rerender(<OverviewScreen />);
+    expect(screen.getByText("7h 45m")).toBeTruthy();
+    expect(mockTrendsSetData).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -438,42 +466,38 @@ describe("TodayScreen independent loading states", () => {
       name: "while the date-key trends result is a placeholder",
       result: { isPlaceholderData: true },
     },
+    { name: "on a first-fetch error", result: { error: new Error("Could not refresh trends") } },
   ])("omits only Sleep Duration $name", async ({ result }) => {
-    mockTrendsQuery.mockReturnValue({ ...overviewEvidenceFixture.trends, ...result });
-    mockHeartRateQuery.mockReturnValue(overviewEvidenceFixture.heartRate);
-    const { default: OverviewScreen } = await import("../../app/(tabs)/index");
-    render(<OverviewScreen />);
-
+    mockTrendsQuery.mockReturnValue({ ...successfulTrends, ...result });
+    await renderOverview();
     expect(screen.queryByText("Sleep Duration")).toBeNull();
     expect(screen.queryByText("7h 45m")).toBeNull();
     expect(screen.getByText("Heart rate variability")).toBeTruthy();
     expect(screen.getByText("Steps")).toBeTruthy();
     expect(screen.getByText("52 bpm")).toBeTruthy();
+    expect(mockTrendsSetData).not.toHaveBeenCalled();
   });
 
-  it("omits only Sleep Duration on a first-fetch error but keeps it after a later background error", async () => {
-    const failedTrends = {
-      ...overviewEvidenceFixture.trends,
-      error: new Error("Could not refresh trends"),
-    };
-    mockTrendsQuery.mockReturnValue(failedTrends);
-    mockHeartRateQuery.mockReturnValue(overviewEvidenceFixture.heartRate);
-    const { default: OverviewScreen } = await import("../../app/(tabs)/index");
-    const { rerender } = render(<OverviewScreen />);
-
-    expect(screen.queryByText("Sleep Duration")).toBeNull();
-    expect(screen.queryByText("7h 45m")).toBeNull();
+  it("uses legacy cached trends on a paused first fetch without seeding a snapshot", async () => {
+    mockTrendsGetData.mockReturnValue(overviewEvidenceFixture.trends.data);
+    mockTrendsQuery.mockReturnValue({ ...successfulTrends, data: undefined, isPaused: true });
+    await renderOverview();
+    expect(mockTrendsGetData).toHaveBeenCalledWith({
+      days: 90,
+      endDate: mockTodayQueryDate.current || formatDateYmd(),
+    });
     expect(screen.getByText("Heart rate variability")).toBeTruthy();
-    expect(screen.getByText("Steps")).toBeTruthy();
-    expect(screen.getByText("52 bpm")).toBeTruthy();
+    expect(screen.queryByText("Sleep Duration")).toBeNull();
+    expect(mockTrendsSetData).not.toHaveBeenCalled();
+  });
 
-    mockTrendsQuery.mockReturnValue(overviewEvidenceFixture.trends);
-    rerender(<OverviewScreen />);
-    expect(screen.getByText("7h 45m")).toBeTruthy();
-
-    mockTrendsQuery.mockReturnValue(failedTrends);
-    rerender(<OverviewScreen />);
-    expect(screen.getByText("7h 45m")).toBeTruthy();
+  it("respects an explicit fresh null instead of cached trends", async () => {
+    mockTrendsGetData.mockReturnValue(overviewEvidenceFixture.trends.data);
+    mockTrendsQuery.mockReturnValue({ ...successfulTrends, data: null });
+    await renderOverview();
+    expect(mockTrendsSetData).toHaveBeenCalledWith(overviewInput, null, { updatedAt: 4242 });
+    expect(screen.queryByText("Heart rate variability")).toBeNull();
+    expect(screen.queryByText("Sleep Duration")).toBeNull();
   });
 
   it("shows Fahrenheit averages and temperature differences in Health Monitor details", async () => {

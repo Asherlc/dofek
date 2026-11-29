@@ -6,7 +6,7 @@ import { shouldShowBlockingLoading } from "@dofek/scoring/loading-policy";
 import { useQueryClient } from "@tanstack/react-query";
 import { getQueryKey } from "@trpc/react-query";
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import {
   AppState,
   RefreshControl,
@@ -48,12 +48,50 @@ export default function OverviewScreen() {
     { ...overviewInput, includeSleepDuration: true },
     {
       ...overviewOptions,
-      // The sleep tile only reflects a fresh, entitlement-bounded fetch; never
-      // restore a paid-history baseline from a persisted previous session.
+      // The sleep tile only reflects a fresh, entitlement-bounded fetch. The
+      // opted-in snapshot stays out of persistence; a successful fetch copies
+      // only ordinary trends into the date-keyed cache.
       meta: { persist: false },
       refetchOnMount: "always",
     },
   );
+  const utils = trpc.useUtils();
+  const cachedTrends = utils.dailyMetrics.trends.getData(overviewInput);
+  const trends =
+    trendsQuery.data === undefined && cachedTrends != null
+      ? { ...trendsQuery, data: cachedTrends, isPlaceholderData: true }
+      : trendsQuery;
+  const trendsData = trendsQuery.data;
+  useEffect(() => {
+    if (
+      trendsQuery.isFetchedAfterMount !== true ||
+      trendsQuery.error != null ||
+      trendsQuery.isPlaceholderData === true ||
+      trendsData === undefined
+    ) {
+      return;
+    }
+    utils.dailyMetrics.trends.setData(
+      { days: overviewDays, endDate },
+      trendsData === null
+        ? null
+        : {
+            ...trendsData,
+            healthStatus: trendsData.healthStatus.filter(
+              (metric) => metric.metric !== "sleep_duration",
+            ),
+          },
+      { updatedAt: trendsQuery.dataUpdatedAt },
+    );
+  }, [
+    endDate,
+    trendsData,
+    trendsQuery.isFetchedAfterMount,
+    trendsQuery.error,
+    trendsQuery.isPlaceholderData,
+    trendsQuery.dataUpdatedAt,
+    utils,
+  ]);
   const heartRateQuery = trpc.dailyMetrics.hrvBaseline.useQuery(overviewInput, overviewOptions);
 
   // Consolidated dashboard data fetch
@@ -202,7 +240,7 @@ export default function OverviewScreen() {
       <OverviewEvidence
         endDate={endDate}
         insights={insightsQuery}
-        trends={trendsQuery}
+        trends={trends}
         heartRate={heartRateQuery}
         units={units}
         hideConnectionErrors={sharedConnectionFailure}

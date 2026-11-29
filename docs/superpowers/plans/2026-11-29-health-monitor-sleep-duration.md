@@ -12,7 +12,7 @@ The approved dashboard card shows last night’s recorded time asleep in hours a
 ## 2. Render on both dashboards
 
 - Add failing regression tests to `Dashboard.test.tsx` and the iOS Overview route test for the requested query input and card behavior. Pass `includeSleepDuration: true` to the trends query in both routes and reuse the existing rendering. Update the Health Monitor stories or dashboard story fixtures to show the duration card, including the iOS exact query key.
-- Retain existing same-date refresh behavior and other iOS Health Monitor cards during a date change. Omit Sleep Duration while the iOS query supplies data from the previous date key or waits for its first fresh result after mounting. Keep the opted-in query out of the persisted cache because access limits can change between sessions. Update the package documentation and verify that recorded and missing readings render in the existing tile. Keep Body and Recovery scoped to their existing cards.
+- Retain existing same-date refresh behavior and other iOS Health Monitor cards during a date change. Omit Sleep Duration while the iOS query supplies data from the previous date key or waits for its first fresh result after mounting. Keep the opted-in query out of persistence and copy only ordinary trends, with the Sleep Duration row omitted, into the date-keyed cache for offline use. Use any trends cached for the same date by an earlier app version as a placeholder until the opted-in query returns data. Update the package documentation and verify that recorded and missing readings render in the existing tile. Keep Body and Recovery scoped to their existing cards.
 
 ## 3. Review and verify
 
