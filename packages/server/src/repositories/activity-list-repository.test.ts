@@ -77,7 +77,12 @@ describe("ActivityListRepository", () => {
     // Typing the mock implementation gives `mock.calls` a precise tuple type,
     // so captured SQL/params can be asserted without unsafe `as` casts.
     const query = vi.fn(
-      (_schema: unknown, sqlText: string, _params: Record<string, unknown> = {}) => {
+      (
+        _schema: unknown,
+        sqlText: string,
+        _params: Record<string, unknown> = {},
+        _options?: { useMultipartParams?: boolean },
+      ) => {
         if (sqlText.includes("count() AS activity_count")) {
           return Promise.resolve([{ activity_count: overrides.count ?? rows.length }]);
         }
@@ -654,6 +659,37 @@ describe("ActivityListRepository", () => {
       expect(sensorStore.getActivitySummaries).toHaveBeenCalledTimes(2);
       expect(sensorStore.getActivitySummaries.mock.calls[0]?.[0]).toHaveLength(1000);
       expect(sensorStore.getActivitySummaries.mock.calls[1]?.[0]).toHaveLength(1);
+    });
+
+    it("chunks large authorization sets into multipart array parameters", async () => {
+      const rows = Array.from({ length: 1001 }, (_, index) => ({
+        id: `activity-${index + 1}`,
+        canonical_type: "running",
+        started_at: "2024-01-15T10:00:00.000Z",
+        ended_at: "2024-01-15T11:00:00.000Z",
+        name: "Run",
+        provider_id: "garmin",
+        source_providers: ["garmin"],
+        avg_hr: null,
+        max_hr: null,
+        avg_power: null,
+        distance_meters: null,
+        elevation_gain_m: null,
+        total_count: 1001,
+      }));
+      const { repo, sensorStore } = makeRepository(rows);
+
+      await repo.listRange("2024-01-01", "2024-12-31");
+
+      const [queryCall] = sensorStore.query.mock.calls;
+      const sqlText = queryCall?.[1] ?? "";
+      const params = queryCall?.[2] ?? {};
+      expect(sqlText).toContain("arrayConcat(");
+      expect(sqlText).toContain("{activityIds0:Array(UUID)}");
+      expect(sqlText).toContain("{activityIds1:Array(UUID)}");
+      expect(params.activityIds0).toHaveLength(1000);
+      expect(params.activityIds1).toHaveLength(1);
+      expect(queryCall?.[3]).toEqual({ useMultipartParams: true });
     });
   });
 

@@ -29,6 +29,13 @@ describe("ClickHouse activity summary read model", () => {
     expect(sql).not.toContain("FROM ingest.metric_stream");
   });
 
+  it("omits the source refresh version when the compatibility view predates the column", () => {
+    const sql = buildActivitySummaryViewSql({ includeActivitySourceRefreshVersion: false });
+
+    expect(sql).not.toContain("summary.activity_source_refresh_version");
+    expect(sql).toContain("summary.climbing_seconds,\n  summary.refreshed_at");
+  });
+
   it("bootstrap statements expose both the target table and compatibility view", () => {
     const sql = buildIncrementalActivitySummaryStatements().join("\n");
 

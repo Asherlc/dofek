@@ -38,6 +38,26 @@ describe("ClickHouseActivitySensorStore", () => {
     });
   });
 
+  it("requests multipart params for large bounded array sets", async () => {
+    const { store, query } = makeStore([{ ok: 1 }]);
+
+    await store.query(
+      z.object({ ok: z.number() }),
+      "SELECT 1 AS ok",
+      { ids: [1, 2] },
+      {
+        useMultipartParams: true,
+      },
+    );
+
+    expect(query).toHaveBeenCalledWith({
+      query: "SELECT 1 AS ok",
+      format: "JSONEachRow",
+      query_params: { ids: [1, 2] },
+      use_multipart_params: true,
+    });
+  });
+
   it("queries precomputed activity stream points from the ClickHouse read model", async () => {
     const { store, query } = makeStore([
       {
