@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { z } from "zod";
+import { z } from "zod";
 import { getActivityMapReadiness, getActivityRoutePreviews } from "./activity-route-preview.ts";
+
+const readinessParamsSchema = z.object({
+  userId: z.string(),
+  activityIds: z.array(z.string()),
+  routeActivityIds: z.array(z.string()),
+  memberActivityIds: z.array(z.string()),
+});
 
 describe("getActivityMapReadiness", () => {
   it("keeps each record, canonical route, and member associated in the user-scoped request", async () => {
@@ -42,6 +49,98 @@ describe("getActivityMapReadiness", () => {
     );
   });
 
+  it("bounds each request to 1,000 flattened member rows across large histories", async () => {
+    const activities = Array.from({ length: 1_001 }, (_, index) => {
+      const suffix = index + 1;
+      return {
+        id: `record-${suffix}`,
+        routeActivityId: `route-${suffix}`,
+        memberActivityIds: [
+          `member-${suffix}-1`,
+          `member-${suffix}-2`,
+          `member-${suffix}-3`,
+          `member-${suffix}-4`,
+        ],
+      };
+    });
+    const captured: Array<Record<string, unknown>> = [];
+    const sensorStore = {
+      query: async <TSchema extends z.ZodType>(
+        _schema: TSchema,
+        _query: string,
+        params?: Record<string, unknown>,
+      ): Promise<z.infer<TSchema>[]> => {
+        captured.push(params ?? {});
+        return [];
+      },
+    };
+
+    await getActivityMapReadiness(sensorStore, "requested-user", activities);
+
+    expect(captured).toHaveLength(5);
+    const parsedChunks = captured.map((params) => readinessParamsSchema.parse(params));
+    for (const params of parsedChunks) {
+      expect(params.activityIds.length).toBeLessThanOrEqual(1_000);
+      expect(params.routeActivityIds.length).toBeLessThanOrEqual(1_000);
+      expect(params.memberActivityIds.length).toBeLessThanOrEqual(1_000);
+    }
+    const allMembers = parsedChunks.flatMap((params) => params.memberActivityIds);
+    expect(allMembers).toHaveLength(4_004);
+    expect(allMembers[0]).toBe("member-1-1");
+    expect(allMembers.at(-1)).toBe("member-1001-4");
+  });
+
+  it.each([
+    { chunkStatuses: ["unavailable", "processing"], expected: "processing" },
+    { chunkStatuses: ["processing", "unavailable"], expected: "processing" },
+    { chunkStatuses: ["unavailable", "awaiting_summary"], expected: "awaiting_summary" },
+  ] as const)(
+    "keeps $expected when a group split across chunks reports $chunkStatuses",
+    async ({ chunkStatuses, expected }) => {
+      const splitGroup = "split-group";
+      const activities = [
+        ...Array.from({ length: 249 }, (_, index) => {
+          const suffix = index + 1;
+          return {
+            id: `record-${suffix}`,
+            routeActivityId: `route-${suffix}`,
+            memberActivityIds: [
+              `member-${suffix}-1`,
+              `member-${suffix}-2`,
+              `member-${suffix}-3`,
+              `member-${suffix}-4`,
+            ],
+          };
+        }),
+        {
+          id: splitGroup,
+          routeActivityId: "split-route",
+          memberActivityIds: Array.from({ length: 8 }, (_, index) => `split-member-${index + 1}`),
+        },
+      ];
+      const captured: Array<Record<string, unknown>> = [];
+      const sensorStore = {
+        query: async <TSchema extends z.ZodType>(
+          schema: TSchema,
+          _query: string,
+          params?: Record<string, unknown>,
+        ): Promise<z.infer<TSchema>[]> => {
+          captured.push(params ?? {});
+          const status = chunkStatuses[captured.length - 1] ?? "unavailable";
+          return [schema.parse({ activity_id: splitGroup, status })];
+        },
+      };
+
+      const result = await getActivityMapReadiness(sensorStore, "requested-user", activities);
+
+      expect(captured).toHaveLength(2);
+      const parsedChunks = captured.map((params) => readinessParamsSchema.parse(params));
+      expect(parsedChunks[0]?.memberActivityIds).toContain("split-member-1");
+      expect(parsedChunks[1]?.memberActivityIds).toContain("split-member-8");
+      expect(result.get(splitGroup)).toBe(expected);
+    },
+  );
+
   it.each([
     { name: "no activities", activities: [] },
     {
@@ -82,4 +181,78 @@ describe("getActivityRoutePreviews", () => {
 
     expect(capturedParams).toMatchObject({ maxPoints: 96 });
   });
+
+  it("fences history previews by authorized canonical version and active members", async () => {
+    const captured: Array<{ query: string; params: Record<string, unknown> }> = [];
+    const sensorStore = {
+      query: async <TSchema extends z.ZodType>(
+        _schema: TSchema,
+        query: string,
+        params?: Record<string, unknown>,
+      ): Promise<z.infer<TSchema>[]> => {
+        captured.push({ query, params: params ?? {} });
+        return [];
+      },
+    };
+
+    await getActivityRoutePreviews(
+      sensorStore,
+      "user-1",
+      ["activity-1"],
+      [
+        {
+          id: "activity-1",
+          refreshVersion: "18446744073709551615",
+        },
+      ],
+    );
+
+    expect(captured).toHaveLength(1);
+    const { query, params } = captured[0] ?? { query: "", params: {} };
+    expect(query).toContain("analytics.deduped_activities AS deduped FINAL");
+    expect(query).toContain("arrayZip({activityIds:Array(UUID)}, {refreshVersions:Array(String)})");
+    expect(query).toContain("ARRAY JOIN authorized.active_member_activity_ids AS member");
+    expect(query).toContain("analytics.activity_location_sample AS location FINAL");
+    expect(query).toContain("eligible_members.member = location.member_activity_id");
+    expect(query).toContain("location.is_deleted = 0");
+    expect(params.refreshVersions).toEqual(["18446744073709551615"]);
+    expect(params.activityIds).toEqual(["activity-1"]);
+  });
+
+  it("bounds history preview parameter arrays to 1,000 entries per request", async () => {
+    const captured: Array<Record<string, unknown>> = [];
+    const sensorStore = {
+      query: async <TSchema extends z.ZodType>(
+        _schema: TSchema,
+        _query: string,
+        params?: Record<string, unknown>,
+      ): Promise<z.infer<TSchema>[]> => {
+        captured.push(params ?? {});
+        return [];
+      },
+    };
+    const entries = Array.from({ length: 1_001 }, (_, index) => ({
+      id: `activity-${index + 1}`,
+      refreshVersion: "1",
+    }));
+
+    await getActivityRoutePreviews(
+      sensorStore,
+      "user-1",
+      entries.map((entry) => entry.id),
+      entries,
+    );
+
+    const parsed = captured.map((params) => historyPreviewParamsSchema.parse(params));
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]?.activityIds).toHaveLength(1_000);
+    expect(parsed[1]?.activityIds).toHaveLength(1);
+  });
+});
+
+const historyPreviewParamsSchema = z.object({
+  userId: z.string(),
+  activityIds: z.array(z.string()),
+  refreshVersions: z.array(z.string()),
+  maxPoints: z.number(),
 });

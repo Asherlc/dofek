@@ -122,6 +122,7 @@ export async function seedProductionDbtFixture(
       total_distance Nullable(Float64),
       centroid_lat Nullable(Float64),
       centroid_lng Nullable(Float64),
+      activity_source_refresh_version UInt64 DEFAULT 0,
       refresh_version UInt64,
       is_deleted UInt8,
       refreshed_at DateTime64(9, 'UTC')

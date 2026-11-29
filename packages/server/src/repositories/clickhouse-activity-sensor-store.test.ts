@@ -179,7 +179,33 @@ describe("ClickHouseActivitySensorStore", () => {
     expect(queryText).not.toContain("analytics.v_activity");
     expect(queryText).not.toContain("cadence_basis");
     expect(queryText).toContain(
-      "activity_id IN (\n          SELECT arrayJoin(CAST({activityIds:Array(String)}, 'Array(UUID)'))",
+      "SELECT arrayJoin(CAST({activityIds:Array(String)}, 'Array(UUID)'))",
+    );
+  });
+
+  it("zips history IDs and versions from the same ordered entries", async () => {
+    const { store, query } = makeStore([]);
+    const entries = [
+      { id: "22222222-2222-2222-2222-222222222222", refreshVersion: "2" },
+      { id: "11111111-1111-1111-1111-111111111111", refreshVersion: "1" },
+    ];
+
+    await store.getActivitySummaries(["99999999-9999-9999-9999-999999999999"], {
+      history: { userId: "owner-user", entries },
+    });
+
+    const params = z
+      .object({
+        userId: z.string(),
+        activityIds: z.array(z.string()),
+        refreshVersions: z.array(z.string()),
+      })
+      .parse(query.mock.calls[0]?.[0]?.query_params);
+    expect(params.userId).toBe("owner-user");
+    expect(params.activityIds).toEqual(entries.map((entry) => entry.id));
+    expect(params.refreshVersions).toEqual(entries.map((entry) => entry.refreshVersion));
+    expect(query.mock.calls[0]?.[0]?.query).toContain(
+      "arrayZip({activityIds:Array(UUID)}, {refreshVersions:Array(String)})",
     );
   });
 

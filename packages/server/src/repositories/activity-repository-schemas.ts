@@ -1,5 +1,4 @@
 import { localTimeSourceSchema } from "@dofek/format/record-local-time";
-import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { dateStringSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import { activityOriginColumnsSchema } from "../models/activity-origin.ts";
@@ -21,6 +20,9 @@ export const activityListRowSchema = z.object({
   local_time_source: localTimeSourceSchema,
   source_providers: z.array(z.string()),
   member_activity_ids: z.array(z.string()).optional().default([]),
+  /** Internal serving scope: never exposed on API items. */
+  active_member_activity_ids: z.array(z.string()).optional().default([]),
+  history_refresh_version: z.string().nullable().optional().default(null),
   avg_hr: z.number().nullable(),
   max_hr: z.number().nullable(),
   avg_power: z.number().nullable(),
@@ -29,29 +31,11 @@ export const activityListRowSchema = z.object({
   total_count: z.coerce.number(),
 });
 
-export const activityListColumns = sql`
-  a.id,
-  a.canonical_type,
-  a.primary_canonical_type::text AS primary_canonical_type,
-  a.provider_type,
-  a.modality::text AS modality,
-  a.started_at::text AS started_at,
-  a.ended_at::text AS ended_at,
-  a.name,
-  a.provider_id,
-  a.timezone,
-  a.start_utc_offset_minutes,
-  a.end_utc_offset_minutes,
-  a.local_time_source,
-  a.source_providers,
-  a.member_activity_ids,
-  NULL::double precision AS avg_hr,
-  NULL::smallint AS max_hr,
-  NULL::double precision AS avg_power,
-  NULL::double precision AS distance_meters,
-  NULL::double precision AS elevation_gain_m,
-  COUNT(*) OVER()::int AS total_count
-`;
+/** History rows always carry the authorized canonical version as text. */
+export const historyActivityListRowSchema = activityListRowSchema.extend({
+  active_member_activity_ids: z.array(z.string()),
+  history_refresh_version: z.string(),
+});
 
 export const activityDetailRowSchema = z.object({
   ...activityOriginColumnsSchema.shape,

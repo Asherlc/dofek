@@ -39,7 +39,9 @@ current_activity AS (
     SELECT
         activity_id,
         user_id,
-        started_at
+        started_at,
+        refresh_version,
+        active_member_activity_ids
     FROM {{ ref('deduped_activities') }} FINAL
     WHERE is_deleted = 0
 ),
@@ -50,7 +52,8 @@ existing_summary_state AS (
             activity_id,
             user_id,
             argMax(source_refresh_version, refresh_version) AS source_refresh_version,
-            argMax(is_deleted, refresh_version) AS is_deleted
+            argMax(is_deleted, refresh_version) AS is_deleted,
+            argMax(activity_source_refresh_version, refresh_version) AS canonical_refresh_version
         FROM {{ this }}
         GROUP BY activity_id, user_id
     {% else %}
@@ -58,7 +61,8 @@ existing_summary_state AS (
             CAST(null, 'Nullable(UUID)') AS activity_id,
             CAST(null, 'Nullable(UUID)') AS user_id,
             CAST(null, 'Nullable(UInt64)') AS source_refresh_version,
-            CAST(null, 'Nullable(UInt8)') AS is_deleted
+            CAST(null, 'Nullable(UInt8)') AS is_deleted,
+            CAST(null, 'Nullable(UInt64)') AS canonical_refresh_version
         WHERE 1 = 0
     {% endif %}
 ),
@@ -208,6 +212,30 @@ restored_dirty_keys AS (
     {% endif %}
 ),
 
+canonical_version_dirty_keys AS (
+    {% if is_incremental() %}
+        SELECT
+            current_activity.activity_id AS activity_id,
+            current_activity.user_id AS user_id,
+            current_activity.refresh_version AS source_refresh_version
+        FROM current_activity
+        INNER JOIN existing_summary_state
+            ON existing_summary_state.activity_id = current_activity.activity_id
+            AND existing_summary_state.user_id = current_activity.user_id
+        WHERE NOT (SELECT is_empty FROM target_state)
+            AND isNotDistinctFrom(
+                current_activity.refresh_version,
+                existing_summary_state.canonical_refresh_version
+            ) = 0
+    {% else %}
+        SELECT
+            CAST(null, 'Nullable(UUID)') AS activity_id,
+            CAST(null, 'Nullable(UUID)') AS user_id,
+            CAST(null, 'Nullable(UInt64)') AS source_refresh_version
+        WHERE 1 = 0
+    {% endif %}
+),
+
 dirty_keys AS MATERIALIZED (
     SELECT
         assumeNotNull(activity_id) AS activity_id,
@@ -249,6 +277,12 @@ dirty_keys AS MATERIALIZED (
             user_id,
             source_refresh_version
         FROM restored_dirty_keys
+        UNION ALL
+        SELECT
+            activity_id,
+            user_id,
+            source_refresh_version
+        FROM canonical_version_dirty_keys
         {% endif %}
     )
     WHERE activity_id IS NOT null
@@ -280,7 +314,7 @@ current_dirty_keys AS (
 ),
 
 latest_sensor_samples AS MATERIALIZED (
-    SELECT *
+    SELECT latest.*
     FROM (
         SELECT *
         FROM {{ ref('activity_sensor_sample') }}
@@ -297,8 +331,15 @@ latest_sensor_samples AS MATERIALIZED (
             recorded_at ASC,
             refresh_version DESC
         LIMIT 1 BY user_id, activity_id, channel, recorded_at
-    )
-    WHERE is_deleted = 0
+    ) AS latest
+    INNER JOIN current_activity
+        ON current_activity.activity_id = latest.activity_id
+        AND current_activity.user_id = latest.user_id
+    WHERE latest.is_deleted = 0
+        AND (
+            latest.member_activity_id IS null
+            OR has(current_activity.active_member_activity_ids, latest.member_activity_id)
+        )
 ),
 
 deduped_samples AS (
@@ -629,6 +670,7 @@ SELECT
         existing_summary_state.source_refresh_version,
         toUInt64(0)
     ) AS source_refresh_version,
+    coalesce(current_activity.refresh_version, toUInt64(0)) AS activity_source_refresh_version,
     toUInt64(toUnixTimestamp64Nano(now64(9))) AS refresh_version,
     if(channel_aggs.activity_id IS null, 1, 0) AS is_deleted,
     now64(9) AS refreshed_at
@@ -650,3 +692,6 @@ LEFT JOIN sample_source_versions
 LEFT JOIN existing_summary_state
     ON existing_summary_state.activity_id = dirty_keys.activity_id
     AND existing_summary_state.user_id = dirty_keys.user_id
+LEFT JOIN current_activity
+    ON current_activity.activity_id = dirty_keys.activity_id
+    AND current_activity.user_id = dirty_keys.user_id

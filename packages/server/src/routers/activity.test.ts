@@ -134,7 +134,7 @@ const createCaller = createTestCallerFactory(activityRouter);
 
 function makeCaller(
   rows: Record<string, unknown>[] = [],
-  sensorStore: unknown = makeSensorStoreStub(),
+  sensorStore: unknown = makeCanonicalSensorStoreStub(rows),
 ) {
   return makeTestCaller(createCaller, [rows], (db) => ({
     db,
@@ -187,6 +187,19 @@ function makeSensorStoreStub(overrides: Partial<Record<string, unknown>> = {}) {
     getVo2MaxEstimates: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
+}
+
+/** Canonical history reads take display rows from ClickHouse, not from PostgreSQL. */
+function makeCanonicalSensorStoreStub(rows: Record<string, unknown>[] = []) {
+  return makeSensorStoreStub({
+    query: vi
+      .fn()
+      .mockImplementation((_schema: unknown, sqlText: string) =>
+        sqlText.includes("count() AS activity_count")
+          ? Promise.resolve([{ activity_count: rows[0]?.total_count ?? rows.length }])
+          : Promise.resolve(rows),
+      ),
+  });
 }
 
 function makeActivityRow(overrides: Partial<ActivityRow>): ActivityRow {
@@ -484,6 +497,8 @@ describe("activityRouter", () => {
           provider_id: "wahoo",
           source_providers: ["wahoo"],
           member_activity_ids: ["a1"],
+          active_member_activity_ids: ["a1"],
+          history_refresh_version: "1",
           avg_hr: 150,
           max_hr: 180,
           avg_power: 200,
@@ -520,6 +535,8 @@ describe("activityRouter", () => {
           provider_id: "apple_health",
           source_providers: ["apple_health"],
           member_activity_ids: ["a1"],
+          active_member_activity_ids: ["a1"],
+          history_refresh_version: "1",
           avg_hr: 142,
           max_hr: 165,
           avg_power: null,

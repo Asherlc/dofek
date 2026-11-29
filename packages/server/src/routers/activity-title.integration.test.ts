@@ -7,16 +7,49 @@ import { setupTestDatabase, type TestContext } from "../../../../src/db/test-hel
 import { createSession } from "../auth/session.ts";
 import { createApp } from "../index.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
-import { makeMockSensorStore } from "./test-helpers.ts";
+import {
+  createClickHouseTestActivitySensorReaderStore,
+  getClickHouseTestClient,
+} from "./clickhouse-integration-test-helpers.ts";
+
+const titleCases = [
+  { primaryName: null, expectedName: null, description: "has no title", day: "2026-10-26" },
+  { primaryName: "", expectedName: null, description: "has an empty title", day: "2026-09-26" },
+  {
+    primaryName: "   ",
+    expectedName: null,
+    description: "has a whitespace-only title",
+    day: "2026-08-26",
+  },
+  {
+    primaryName: "Evening Run",
+    expectedName: "Evening Run",
+    description: "has a title",
+    day: "2026-07-26",
+  },
+  {
+    primaryName: "  Evening Run  ",
+    expectedName: "  Evening Run  ",
+    description: "has a title with surrounding whitespace",
+    day: "2026-06-26",
+  },
+];
+
+/** Stable per-case IDs so all cases can share one canonical projection build. */
+function caseIds(index: number) {
+  const suffix = String(index + 1).padStart(12, "0");
+  return {
+    groupId: `00000000-0000-4000-8000-${suffix}`,
+    primaryId: `00000000-0000-4000-8001-${suffix}`,
+    representativeId: `00000000-0000-4000-8002-${suffix}`,
+  };
+}
 
 describe("Activity primary-source titles", () => {
   let context: TestContext;
   let server: ReturnType<import("express").Express["listen"]>;
   let baseUrl: string;
   let sessionCookie: string;
-  const groupId = "00000000-0000-4000-8000-000000000701";
-  const primaryId = "00000000-0000-4000-8000-000000000702";
-  const representativeId = "00000000-0000-4000-8000-000000000703";
 
   beforeAll(async () => {
     context = await setupTestDatabase();
@@ -24,9 +57,59 @@ describe("Activity primary-source titles", () => {
       VALUES ('apple_health', 'Apple Health', ${TEST_USER_ID}),
         ('whoop', 'WHOOP', ${TEST_USER_ID})
       ON CONFLICT DO NOTHING`);
+
+    // Seed every case before initializing the projection once. Each case gets
+    // a distinct started_at so the list assertion can page to its own row.
+    for (const [index, testCase] of titleCases.entries()) {
+      const { groupId, primaryId, representativeId } = caseIds(index);
+      await context.db.execute(sql`INSERT INTO fitness.activity_group (id, user_id)
+        VALUES (${groupId}::uuid, ${TEST_USER_ID})`);
+      await context.db.execute(sql`INSERT INTO fitness.activity (
+        id, group_id, user_id, provider_id, external_id, canonical_type, provider_type,
+        started_at, ended_at, name, source_name, raw
+      ) VALUES
+        (${primaryId}::uuid, ${groupId}::uuid, ${TEST_USER_ID}, 'apple_health',
+         ${`primary-title-watch-${index + 1}`}, 'running', 'running',
+         ${`${testCase.day}T22:11:00Z`}, ${`${testCase.day}T22:52:00Z`},
+         ${testCase.primaryName}, 'Asher’s Apple Watch', '{"sourceName":"Asher’s Apple Watch"}'),
+        (${representativeId}::uuid, ${groupId}::uuid, ${TEST_USER_ID}, 'whoop',
+         ${`secondary-title-whoop-${index + 1}`}, 'walking', 'walking',
+         ${`${testCase.day}T22:11:00Z`}, ${`${testCase.day}T22:51:58Z`},
+         '40 min 58 sec Walking', NULL, '{}')`);
+    }
+
+    // Canonical list rows are seeded directly into the reader fixture; title and
+    // original-source selection remain asserted against the real PostgreSQL
+    // v_activity projection through activity.byId below.
+    const sensorStore = await createClickHouseTestActivitySensorReaderStore(context);
+    await getClickHouseTestClient(context).insert({
+      table: "analytics.deduped_activities",
+      format: "JSONEachRow",
+      clickhouse_settings: { date_time_input_format: "best_effort" },
+      values: titleCases.map((testCase, index) => {
+        const { groupId, primaryId, representativeId } = caseIds(index);
+        return {
+          activity_id: groupId,
+          user_id: TEST_USER_ID,
+          canonical_type: "walking",
+          primary_canonical_type: "running",
+          provider_type: "walking",
+          provider_id: "whoop",
+          started_at: `${testCase.day}T22:11:00Z`,
+          ended_at: `${testCase.day}T22:51:58Z`,
+          name: testCase.expectedName,
+          timezone: "UTC",
+          local_time_source: "unknown",
+          source_providers: ["apple_health", "whoop"],
+          member_activity_ids: [primaryId, representativeId],
+          active_member_activity_ids: [primaryId, representativeId],
+        };
+      }),
+    });
+
     const session = await createSession(context.db, TEST_USER_ID);
     sessionCookie = `session=${session.sessionId}`;
-    const app = createApp(context.db, makeMockSensorStore());
+    const app = createApp(context.db, sensorStore);
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => {
         const address = server.address();
@@ -37,7 +120,7 @@ describe("Activity primary-source titles", () => {
         resolve();
       });
     });
-  });
+  }, 60_000);
 
   afterAll(async () => {
     if (server) {
@@ -47,108 +130,85 @@ describe("Activity primary-source titles", () => {
     await context?.cleanup();
   });
 
-  it.each([
-    { primaryName: null, expectedName: null, description: "has no title" },
-    { primaryName: "", expectedName: null, description: "has an empty title" },
-    { primaryName: "   ", expectedName: null, description: "has a whitespace-only title" },
-    { primaryName: "Evening Run", expectedName: "Evening Run", description: "has a title" },
-    {
-      primaryName: "  Evening Run  ",
-      expectedName: "  Evening Run  ",
-      description: "has a title with surrounding whitespace",
-    },
-  ])(
+  it.each(titleCases.map((testCase, index) => ({ ...testCase, ...caseIds(index), index })))(
     "follows the resolved primary source when it $description",
-    async ({ primaryName, expectedName }) => {
-      await context.db.execute(sql`INSERT INTO fitness.activity_group (id, user_id)
-      VALUES (${groupId}::uuid, ${TEST_USER_ID})`);
-      await context.db.execute(sql`INSERT INTO fitness.activity (
-      id, group_id, user_id, provider_id, external_id, canonical_type, provider_type,
-      started_at, ended_at, name, source_name, raw
-    ) VALUES
-      (${primaryId}::uuid, ${groupId}::uuid, ${TEST_USER_ID}, 'apple_health',
-       'primary-title-watch', 'running', 'running',
-       '2026-10-26T22:11:00Z', '2026-10-26T22:52:00Z',
-       ${primaryName}, 'Asher’s Apple Watch', '{"sourceName":"Asher’s Apple Watch"}'),
-      (${representativeId}::uuid, ${groupId}::uuid, ${TEST_USER_ID}, 'whoop',
-       'secondary-title-whoop', 'walking', 'walking',
-       '2026-10-26T22:11:00Z', '2026-10-26T22:51:58Z',
-       '40 min 58 sec Walking', NULL, '{}')`);
+    async ({
+      primaryName: _primaryName,
+      expectedName,
+      groupId,
+      primaryId,
+      representativeId,
+      index,
+    }) => {
+      await queryCache.invalidateAll();
 
-      try {
-        const projection = await executeWithSchema(
-          context.db,
-          z.object({
-            representative_activity_id: z.string(),
-            primary_activity_id: z.string(),
-          }),
-          sql`SELECT representative_activity_id::text, primary_activity_id::text
-          FROM fitness.v_activity WHERE id = ${groupId}::uuid`,
-        );
-        expect(projection).toEqual([
-          { representative_activity_id: representativeId, primary_activity_id: primaryId },
-        ]);
-        await queryCache.invalidateAll();
+      const projection = await executeWithSchema(
+        context.db,
+        z.object({
+          representative_activity_id: z.string(),
+          primary_activity_id: z.string(),
+        }),
+        sql`SELECT representative_activity_id::text, primary_activity_id::text
+        FROM fitness.v_activity WHERE id = ${groupId}::uuid`,
+      );
+      expect(projection).toEqual([
+        { representative_activity_id: representativeId, primary_activity_id: primaryId },
+      ]);
 
-        for (const activityId of [groupId, primaryId, representativeId]) {
-          const response = await fetch(`${baseUrl}/api/trpc/activity.byId?batch=1`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Cookie: sessionCookie },
-            body: JSON.stringify({ "0": { id: activityId } }),
-          });
-          expect(response.status).toBe(200);
-          expect(await response.json()).toMatchObject([
-            {
-              result: {
-                data: {
-                  id: groupId,
-                  name: expectedName,
-                  activityType: "walking",
-                  primaryActivityType: "running",
-                  sourceDecision: {
-                    origin: {
-                      status: "resolved",
-                      memberActivityId: primaryId,
-                      providerId: "apple_health",
-                    },
+      for (const activityId of [groupId, primaryId, representativeId]) {
+        const response = await fetch(`${baseUrl}/api/trpc/activity.byId?batch=1`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: sessionCookie },
+          body: JSON.stringify({ "0": { id: activityId } }),
+        });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject([
+          {
+            result: {
+              data: {
+                id: groupId,
+                name: expectedName,
+                activityType: "walking",
+                primaryActivityType: "running",
+                sourceDecision: {
+                  origin: {
+                    status: "resolved",
+                    memberActivityId: primaryId,
+                    providerId: "apple_health",
                   },
                 },
               },
             },
-          ]);
-        }
-
-        const listResponse = await fetch(`${baseUrl}/api/trpc/activity.list?batch=1`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Cookie: sessionCookie },
-          body: JSON.stringify({ "0": { days: 7, endDate: "2026-10-26", limit: 20, offset: 0 } }),
-        });
-        expect(listResponse.status).toBe(200);
-        expect(await listResponse.json()).toMatchObject([
-          {
-            result: {
-              data: {
-                items: [
-                  {
-                    id: groupId,
-                    name: expectedName,
-                    canonical_type: "walking",
-                    primary_canonical_type: "running",
-                  },
-                ],
-              },
-            },
           },
         ]);
-      } finally {
-        await context.db.execute(
-          sql`DELETE FROM fitness.activity WHERE group_id = ${groupId}::uuid`,
-        );
-        await context.db.execute(
-          sql`DELETE FROM fitness.activity_group WHERE id = ${groupId}::uuid`,
-        );
-        await queryCache.invalidateAll();
       }
+
+      // All five canonical rows are in one projection; the list is ordered by
+      // started_at DESC, so paging to this case's index isolates its row.
+      const listResponse = await fetch(`${baseUrl}/api/trpc/activity.list?batch=1`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: sessionCookie },
+        body: JSON.stringify({
+          "0": { days: null, endDate: "2026-10-26", limit: 1, offset: index },
+        }),
+      });
+      expect(listResponse.status).toBe(200);
+      expect(await listResponse.json()).toMatchObject([
+        {
+          result: {
+            data: {
+              items: [
+                {
+                  id: groupId,
+                  name: expectedName,
+                  canonical_type: "walking",
+                  primary_canonical_type: "running",
+                },
+              ],
+            },
+          },
+        },
+      ]);
     },
   );
 });

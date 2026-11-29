@@ -6,6 +6,8 @@ import { createClient } from "@clickhouse/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import * as activityPayloadTest from "./activity-payload-dbt-microbatch-test-helpers.ts";
+import { createSourceActivitySql } from "./activity-payload-dbt-source-test-helpers.ts";
+import { readModelSql, renderDbtModelSql } from "./read-model-sql-test-helpers.ts";
 
 type ClickHouseClient = ReturnType<typeof createClient>;
 
@@ -40,6 +42,11 @@ const providerBPointIds = [
 ] as const;
 const unrelatedPointId = "00000000-0000-0000-0000-000000001047";
 const untrackedRouteMemberId = "00000000-0000-0000-0000-000000009999";
+const scalarGroupA = "00000000-0000-0000-0000-000000001060";
+const scalarMemberA = "00000000-0000-0000-0000-000000001062";
+const scalarMemberB = "00000000-0000-0000-0000-000000001063";
+const scalarPointA = "00000000-0000-0000-0000-000000001064";
+const scalarPointB = "00000000-0000-0000-0000-000000001065";
 
 const queryStatsSchema = z.array(
   z.object({
@@ -991,5 +998,185 @@ describe("activity payload dbt batch reconciliation", () => {
         productionRestoreGroupId,
       ),
     ).toBe(unrelatedRestoreVersion);
+  }, 240_000);
+
+  it("keeps the global winner while a surviving member recovers after provider absence", async () => {
+    const group = scalarGroupA;
+    const aMember = scalarMemberA;
+    const bMember = scalarMemberB;
+    const aEvent = scalarPointA;
+    const bEvent = scalarPointB;
+    const recordedAt = "2026-09-04 10:00:00.000000000";
+    const recordedDate = "2026-09-04";
+
+    const renderSensor = () =>
+      renderDbtModelSql(readModelSql("deduped_sensor.sql"), { isIncremental: false })
+        .replaceAll("{{ ref('sensor_scalar_sample') }}", `${database}.sensor_scalar_sample`)
+        .concat("\nSETTINGS max_threads = 1");
+    const renderActivitySamples = () =>
+      renderDbtModelSql(readModelSql("activity_sensor_sample.sql"), {
+        isIncremental: false,
+        activityRefreshScoped: false,
+      })
+        .replaceAll("{{ ref('deduped_sensor') }}", `${database}.deduped_sensor`)
+        .replaceAll("{{ ref('deduped_activities') }}", `${database}.deduped_activities`)
+        .concat("\nSETTINGS max_threads = 1, join_use_nulls = 1");
+    const rebuildActivitySamples = async () => {
+      await client.command({
+        query: `DROP TABLE IF EXISTS ${database}.activity_sensor_sample SYNC`,
+      });
+      await client.command({
+        query: `CREATE TABLE ${database}.activity_sensor_sample
+          ENGINE = ReplacingMergeTree(refresh_version)
+          ORDER BY (user_id, activity_id, recorded_date, channel, recorded_at)
+          AS ${renderActivitySamples()}`,
+      });
+    };
+    const readSample = async () => {
+      const result = await client.query({
+        query: `SELECT toString(activity_id) AS activity_id_text, scalar,
+          toString(source_metric_stream_id) AS source_id,
+          toString(member_activity_id) AS member_id
+          FROM ${database}.activity_sensor_sample FINAL
+          WHERE activity_id = toUUID('${group}') AND is_deleted = 0`,
+        format: "JSONEachRow",
+      });
+      return (
+        await result.json<{
+          activity_id_text: string;
+          scalar: number;
+          source_id: string;
+          member_id: string;
+        }>()
+      )[0];
+    };
+
+    await client.command({ query: `DROP DATABASE IF EXISTS ${database} SYNC` });
+    await client.command({ query: `CREATE DATABASE ${database}` });
+    await client.command({ query: createSourceActivitySql(database) });
+    await client.command({
+      query: `CREATE TABLE ${database}.sensor_scalar_sample (
+        id UUID,
+        activity_id Nullable(UUID),
+        member_activity_id Nullable(UUID),
+        user_id UUID,
+        recorded_at DateTime64(9, 'UTC'),
+        recorded_date Date DEFAULT toDate(recorded_at),
+        channel String,
+        provider_id String,
+        source_external_id Nullable(String),
+        device_id Nullable(String),
+        source_type Nullable(String),
+        measurement_kind String,
+        scalar Float64,
+        provider_priority UInt16,
+        _peerdb_synced_at DateTime64(9, 'UTC'),
+        _peerdb_is_deleted UInt8,
+        _peerdb_version Int64 DEFAULT 1
+      ) ENGINE = ReplacingMergeTree(_peerdb_version)
+        ORDER BY (user_id, channel, recorded_at, id)`,
+    });
+    await client.command({ query: activityPayloadTest.createDedupedActivitiesSql(database) });
+
+    // One group, both members active. A and B share a recorded timestamp but
+    // arrive in separate ingestion windows; B has the lower priority number.
+    await client.command({
+      query: `INSERT INTO ${database}.sensor_scalar_sample (
+        id, activity_id, member_activity_id, user_id, recorded_at, recorded_date, channel,
+        provider_id, source_external_id, device_id, source_type, measurement_kind, scalar,
+        provider_priority, _peerdb_synced_at, _peerdb_is_deleted, _peerdb_version
+      ) VALUES
+        (toUUID('${aEvent}'), toUUID('${aMember}'), toUUID('${aMember}'), toUUID('${userId}'),
+          toDateTime64('${recordedAt}', 9, 'UTC'), toDate('${recordedDate}'), 'heart_rate',
+          'lower', 'event-a', NULL, NULL, 'direct', 130, 20,
+          toDateTime64('2026-09-04 11:00:00', 9, 'UTC'), 0, 1),
+        (toUUID('${bEvent}'), toUUID('${bMember}'), toUUID('${bMember}'), toUUID('${userId}'),
+          toDateTime64('${recordedAt}', 9, 'UTC'), toDate('${recordedDate}'), 'heart_rate',
+          'higher', 'event-b', NULL, NULL, 'direct', 180, 10,
+          toDateTime64('2026-09-05 11:00:00', 9, 'UTC'), 0, 1)`,
+    });
+    await client.command({
+      query: `CREATE TABLE ${database}.deduped_sensor
+        ENGINE = ReplacingMergeTree(refresh_version)
+        ORDER BY (user_id, channel, recorded_at) AS ${renderSensor()}`,
+    });
+    await client.command({
+      query: `INSERT INTO ${database}.deduped_activities (
+        activity_id, user_id, started_at, ended_at, source_synced_at,
+        member_activity_ids, active_member_activity_ids, refresh_version, is_deleted,
+        refreshed_at, provider_type
+      ) VALUES (
+        toUUID('${group}'), toUUID('${userId}'),
+        toDateTime64('2026-09-04 09:00:00', 6, 'UTC'),
+        toDateTime64('2026-09-04 11:00:00', 6, 'UTC'),
+        toDateTime64('2026-09-04 12:00:00', 9, 'UTC'),
+        [toUUID('${aMember}'), toUUID('${bMember}')],
+        [toUUID('${aMember}'), toUUID('${bMember}')], 1, 0,
+        toDateTime64('2026-09-04 12:00:00', 9, 'UTC'), 'running')`,
+    });
+    await rebuildActivitySamples();
+
+    const globalWinner = await client.query({
+      query: `SELECT toString(source_metric_stream_id) AS source_id,
+        toString(source_activity_id) AS source_activity_id, scalar
+        FROM ${database}.deduped_sensor FINAL
+        WHERE user_id = toUUID('${userId}') AND channel = 'heart_rate'
+          AND recorded_at = toDateTime64('${recordedAt}', 9, 'UTC') AND is_deleted = 0`,
+      format: "JSONEachRow",
+    });
+    expect(await globalWinner.json()).toEqual([
+      { source_id: bEvent, source_activity_id: bMember, scalar: 180 },
+    ]);
+    expect(await readSample()).toMatchObject({
+      activity_id_text: group,
+      source_id: bEvent,
+      member_id: bMember,
+      scalar: 180,
+    });
+
+    // Membership-only change: B leaves the active set while both raw candidates
+    // and B's provenance member remain on the canonical group at a later version.
+    await client.command({
+      query: `INSERT INTO ${database}.deduped_activities (
+        activity_id, user_id, started_at, ended_at, source_synced_at,
+        member_activity_ids, active_member_activity_ids, refresh_version, is_deleted,
+        refreshed_at, provider_type
+      ) VALUES (
+        toUUID('${group}'), toUUID('${userId}'),
+        toDateTime64('2026-09-04 09:00:00', 6, 'UTC'),
+        toDateTime64('2026-09-04 11:00:00', 6, 'UTC'),
+        toDateTime64('2026-09-07 12:00:00', 9, 'UTC'),
+        [toUUID('${aMember}'), toUUID('${bMember}')], [toUUID('${aMember}')], 2, 0,
+        toDateTime64('2026-09-07 12:00:00', 9, 'UTC'), 'running')`,
+    });
+    await activityPayloadTest.runDbtBatch(
+      database,
+      artifactDirectory,
+      ["activity_sensor_sample"],
+      "2026-09-04",
+      "2026-09-07",
+      [group],
+    );
+
+    const globalWinnerAfter = await client.query({
+      query: `SELECT toString(source_metric_stream_id) AS source_id,
+        toString(source_activity_id) AS source_activity_id, scalar
+        FROM ${database}.deduped_sensor FINAL
+        WHERE user_id = toUUID('${userId}') AND channel = 'heart_rate'
+          AND recorded_at = toDateTime64('${recordedAt}', 9, 'UTC') AND is_deleted = 0`,
+      format: "JSONEachRow",
+    });
+    expect(await globalWinnerAfter.json()).toEqual([
+      { source_id: bEvent, source_activity_id: bMember, scalar: 180 },
+    ]);
+
+    // Intended RED: the same group must now expose A's surviving sample.
+    await rebuildActivitySamples();
+    expect(await readSample()).toMatchObject({
+      activity_id_text: group,
+      source_id: aEvent,
+      member_id: aMember,
+      scalar: 130,
+    });
   }, 240_000);
 });

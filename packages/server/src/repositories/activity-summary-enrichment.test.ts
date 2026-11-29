@@ -84,7 +84,7 @@ describe("withActivitySummaries", () => {
 
     const result = await withActivitySummaries(rows, store, "user-1");
 
-    expect(store.getActivitySummaries).toHaveBeenCalledExactlyOnceWith(["stable-group-id"]);
+    expect(store.getActivitySummaries).toHaveBeenCalledExactlyOnceWith(["stable-group-id"], {});
     expect(result[0]).toMatchObject({
       avg_hr: 145,
       max_hr: 171,
@@ -375,7 +375,7 @@ describe("withActivitySummaries", () => {
 
     const [row] = await withActivitySummaries([makeRow("run-3")], store, "user-1");
 
-    expect(store.getActivitySummaries).toHaveBeenCalledExactlyOnceWith(["run-3"]);
+    expect(store.getActivitySummaries).toHaveBeenCalledExactlyOnceWith(["run-3"], {});
     for (const field of Object.keys(runningFormFields)) {
       expect(row).not.toHaveProperty(field);
     }

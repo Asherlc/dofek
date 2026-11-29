@@ -345,7 +345,11 @@ merged AS (
             any(absent_source_links.absent_source_external_ids),
             CAST([], 'Array(Map(String, String))')
         ) AS absent_source_external_ids,
-        arraySort(groupArray(final_groups.activity_id)) AS member_activity_ids
+        arraySort(groupArray(final_groups.activity_id)) AS member_activity_ids,
+        -- Live members only for serving. Refreshed provenance retains
+        -- provider-absent UUIDs in member_activity_ids and absent links;
+        -- a truly deleted ID is removed from the refreshed row.
+        arraySort(groupUniqArrayIf(ranked.activity_id, ranked.activity_id IS NOT null)) AS active_member_activity_ids
     FROM best
     INNER JOIN final_groups
         ON final_groups.group_id = best.group_id
@@ -386,6 +390,7 @@ current_deduped_activities AS (
         merged.source_external_ids AS source_external_ids,
         merged.absent_source_external_ids AS absent_source_external_ids,
         merged.member_activity_ids AS member_activity_ids,
+        merged.active_member_activity_ids AS active_member_activity_ids,
         merged.id AS representative_activity_id,
         activity_origins.primary_provider_id,
         activity_origins.primary_source_name,
@@ -469,6 +474,7 @@ existing_deduped_activities AS (
         deduped.source_external_ids,
         deduped.absent_source_external_ids,
         deduped.member_activity_ids,
+        deduped.active_member_activity_ids,
         deduped.representative_activity_id,
         deduped.primary_provider_id,
         deduped.primary_source_name,
@@ -540,6 +546,7 @@ current_deduped_activity_state AS (
                 AND current_activities.source_external_ids = existing_activities.source_external_ids
                 AND current_activities.absent_source_external_ids = existing_activities.absent_source_external_ids
                 AND current_activities.member_activity_ids = existing_activities.member_activity_ids
+                AND current_activities.active_member_activity_ids = existing_activities.active_member_activity_ids
                 AND isNotDistinctFrom(current_activities.representative_activity_id, existing_activities.representative_activity_id)
                 AND isNotDistinctFrom(current_activities.primary_provider_id, existing_activities.primary_provider_id)
                 AND isNotDistinctFrom(current_activities.primary_source_name, existing_activities.primary_source_name)
@@ -607,6 +614,7 @@ FROM (
         source_external_ids,
         absent_source_external_ids,
         member_activity_ids,
+        active_member_activity_ids,
         representative_activity_id,
         primary_provider_id,
         primary_source_name,
@@ -647,6 +655,7 @@ FROM (
         source_external_ids,
         absent_source_external_ids,
         member_activity_ids,
+        active_member_activity_ids,
         representative_activity_id,
         primary_provider_id,
         primary_source_name,

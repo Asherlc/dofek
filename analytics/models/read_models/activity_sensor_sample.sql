@@ -52,6 +52,7 @@ activity_group_state AS (
         ) AS effective_ended_at,
         deduped.source_synced_at AS source_synced_at,
         deduped.member_activity_ids AS member_activity_ids,
+        deduped.active_member_activity_ids AS active_member_activity_ids,
         deduped.is_deleted AS is_deleted,
         coalesce(deduped.provider_type, '') = 'climbing_log' AS is_point_only,
         deduped.refreshed_at AS refreshed_at
@@ -74,7 +75,8 @@ current_activity AS (
         activity_group_state.ended_at,
         activity_group_state.effective_ended_at,
         activity_group_state.source_synced_at,
-        activity_group_state.member_activity_ids
+        activity_group_state.member_activity_ids,
+        activity_group_state.active_member_activity_ids
     FROM activity_group_state
     WHERE activity_group_state.is_deleted = 0 AND NOT activity_group_state.is_point_only
 ),
@@ -88,6 +90,7 @@ activity_days AS (
         effective_ended_at,
         source_synced_at,
         member_activity_ids,
+        active_member_activity_ids,
         arrayJoin(arrayMap(
             day_offset -> addDays(toDate(started_at), day_offset),
             range(toUInt64(dateDiff('day', started_at, effective_ended_at)) + 1)
@@ -120,7 +123,7 @@ activity_samples AS (
         AND samples.recorded_at <= activity_days.effective_ended_at
         AND (
             samples.source_activity_id IS null
-            OR has(activity_days.member_activity_ids, assumeNotNull(samples.source_activity_id))
+            OR has(activity_days.active_member_activity_ids, assumeNotNull(samples.source_activity_id))
         )
     WHERE samples.is_deleted = 0
 ),
@@ -179,7 +182,7 @@ stale_activity_samples AS (
           OR (
               samples.source_activity_id IS NOT null
               AND NOT has(
-                  activity_group_state.member_activity_ids,
+                  activity_group_state.active_member_activity_ids,
                   assumeNotNull(samples.source_activity_id)
               )
           )

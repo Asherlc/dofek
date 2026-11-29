@@ -642,6 +642,52 @@ freshness evidence; do not infer complete oxygen/temperature coverage solely
 from a successful processing banner. See [analytics processing](../src/processing/analytics-processing.ts)
 and [incremental model behavior](https://docs.getdbt.com/docs/build/incremental-models).
 
+## Activity history cutover
+
+Keep the reader change unmerged while preparation is outstanding and use the
+same [build-only candidate image](../.github/workflows/build-docker.yml) pattern
+as the [daily health sensor preparation](#overview-oxygen-and-temperature-cutover):
+stage the candidate's dbt project in the approved production operator runtime,
+without rolling the API.
+
+1. Drain the incompatible activity analytics worker before the schema change;
+   coordinate quiescence through the [release procedure](../deploy/README.md#deployment).
+2. Apply schema-only migration `0124_active_member_activity_ids`. It adds
+   `active_member_activity_ids Array(UUID) DEFAULT []` and performs no backfill;
+   historical rows keep the empty set and fail closed until dbt publishes them.
+3. After CDC catch-up, run the candidate image's normal dbt command for
+   `deduped_activities` with the existing scoped activity refresh variables.
+   Repeat bounded runs for the affected users; do not run unrestricted history.
+4. Compare the scoped `(user_id, group id, sorted active member IDs)` sets from
+   `fitness.v_activity_group` intersected with live `fitness.activity` rows
+   against `analytics.deduped_activities FINAL` from the candidate. The ClickHouse
+   side must use the same canonical version the reader will authorize.
+
+```sql
+SELECT toString(user_id) AS user_id, toString(activity_id) AS group_id,
+  arraySort(arrayMap(member -> toString(member), active_member_activity_ids)) AS active_members
+FROM analytics.deduped_activities FINAL
+WHERE is_deleted = 0 AND user_id IN {user_ids:Array(UUID)}
+ORDER BY user_id, group_id;
+```
+
+Apply all four schema changes in order: `0124` adds active member IDs to
+`deduped_activities`, `0125` adds the location summary source version, `0126`
+adds the scalar summary source version, and `0127` adds the final summary source
+version and recreates the compatibility view. After CDC catch-up, refresh the
+matching projections in dependency order with bounded scopes: canonical activity
+membership, then scalar and location summaries, then the final activity summary.
+Do not start a later step while an earlier one still has uninitialized live rows.
+
+Require zero unexplained mismatches between the PostgreSQL and ClickHouse
+active-member sets, and a valid source version for every covered group with a
+known measurement, before allowing serving. Report groups with no usable
+observations separately from mismatches; an empty observation set is not a
+failed parity check. Preserve only eligible active-member evidence and the
+existing same-user policy for legitimately unlinked samples; do not add new
+provider-generation fields or change provider-wide ambient deletion behavior.
+No production action is authorized by this document.
+
 ## Activity sensor parts blocked by missing projections
 
 For `activity_sensor_sample: PARTIAL SUCCESS`, inspect the batch's first fatal

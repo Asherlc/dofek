@@ -44,9 +44,19 @@ describe("activity_sensor_summary_rows read model", () => {
       query: `CREATE TABLE ${analyticsDatabase}.deduped_activities (
         activity_id UUID,
         user_id UUID,
+        canonical_type Nullable(String),
+        provider_type Nullable(String),
+        modality Nullable(String),
+        name Nullable(String),
         started_at DateTime64(6, 'UTC'),
-        is_deleted UInt8
-      ) ENGINE = ReplacingMergeTree()
+        ended_at Nullable(DateTime64(6, 'UTC')),
+        source_synced_at DateTime64(9, 'UTC'),
+        member_activity_ids Array(UUID),
+        active_member_activity_ids Array(UUID) DEFAULT [],
+        refresh_version UInt64,
+        is_deleted UInt8,
+        refreshed_at DateTime64(9, 'UTC')
+      ) ENGINE = ReplacingMergeTree(refresh_version)
       ORDER BY (user_id, activity_id)`,
     });
     await client.command({
@@ -94,7 +104,12 @@ describe("activity_sensor_summary_rows read model", () => {
     const zeroId = randomUUID();
     for (const activityId of [mixedId, zeroId]) {
       await client.command({
-        query: `INSERT INTO ${analyticsDatabase}.deduped_activities VALUES ('${activityId}','${userId}',now64(6)-INTERVAL 1 DAY,0)`,
+        query: `INSERT INTO ${analyticsDatabase}.deduped_activities (
+          activity_id, user_id, started_at, ended_at, source_synced_at,
+          member_activity_ids, active_member_activity_ids, refresh_version, is_deleted, refreshed_at
+        ) VALUES (
+          toUUID('${activityId}'), toUUID('${userId}'), now64(6, 'UTC') - INTERVAL 1 DAY, now64(6, 'UTC'),
+          now64(9, 'UTC'), [toUUID('${activityId}')], [toUUID('${activityId}')], 1, 0, now64(9, 'UTC'))`,
       });
       await client.command({
         query: `INSERT INTO ${analyticsDatabase}.activity_sensor_sample (activity_id,user_id,recorded_at,channel,scalar,refresh_version,is_deleted)
@@ -135,12 +150,17 @@ describe("activity_sensor_summary_rows read model", () => {
     await client.command({ query: `TRUNCATE TABLE ${targetTable}` });
     await client.command({
       query: `INSERT INTO ${analyticsDatabase}.deduped_activities (
-        activity_id, user_id, started_at, is_deleted
+        activity_id, user_id, started_at, ended_at, source_synced_at,
+        member_activity_ids, active_member_activity_ids, refresh_version, is_deleted, refreshed_at
       ) VALUES
-        ({noAltitudeActivityId:UUID}, {userId:UUID}, now64(6, 'UTC') - INTERVAL 1 DAY, 0),
-        ({singleAltitudeActivityId:UUID}, {userId:UUID}, now64(6, 'UTC') - INTERVAL 1 DAY, 0),
-        ({ascentActivityId:UUID}, {userId:UUID}, now64(6, 'UTC') - INTERVAL 1 DAY, 0),
-        ({descentActivityId:UUID}, {userId:UUID}, now64(6, 'UTC') - INTERVAL 1 DAY, 0)`,
+        ({noAltitudeActivityId:UUID}, {userId:UUID}, now64(6, 'UTC') - INTERVAL 1 DAY, now64(6, 'UTC'),
+          now64(9, 'UTC'), [{noAltitudeActivityId:UUID}], [{noAltitudeActivityId:UUID}], 1, 0, now64(9, 'UTC')),
+        ({singleAltitudeActivityId:UUID}, {userId:UUID}, now64(6, 'UTC') - INTERVAL 1 DAY, now64(6, 'UTC'),
+          now64(9, 'UTC'), [{singleAltitudeActivityId:UUID}], [{singleAltitudeActivityId:UUID}], 1, 0, now64(9, 'UTC')),
+        ({ascentActivityId:UUID}, {userId:UUID}, now64(6, 'UTC') - INTERVAL 1 DAY, now64(6, 'UTC'),
+          now64(9, 'UTC'), [{ascentActivityId:UUID}], [{ascentActivityId:UUID}], 1, 0, now64(9, 'UTC')),
+        ({descentActivityId:UUID}, {userId:UUID}, now64(6, 'UTC') - INTERVAL 1 DAY, now64(6, 'UTC'),
+          now64(9, 'UTC'), [{descentActivityId:UUID}], [{descentActivityId:UUID}], 1, 0, now64(9, 'UTC'))`,
       query_params: {
         noAltitudeActivityId,
         singleAltitudeActivityId,

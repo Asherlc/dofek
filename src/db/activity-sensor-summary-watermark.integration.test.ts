@@ -444,7 +444,7 @@ async function seedStaleSummaryFixture(
     createSourceActivityTableSql(targetSchema),
     createActivitySensorSampleTableSql(targetSchema),
     buildActivitySensorSummaryRowsTableSql().replaceAll("analytics.", `${targetSchema}.`),
-    `INSERT INTO ${targetSchema}.source_activity VALUES
+    `INSERT INTO ${targetSchema}.source_activity (activity_id, user_id, started_at, is_deleted) VALUES
     ('${historicalActivityId}', '${testUserId}', toDateTime64('2019-07-16 14:56:37', 6, 'UTC'), 0)`,
     insertHistoricalPowerSamplesSql(targetSchema),
     insertExistingHistoricalSummarySql(targetSchema),
@@ -492,6 +492,9 @@ function createSourceActivityTableSql(targetSchema: string): string {
   activity_id UUID,
   user_id UUID,
   started_at DateTime64(6, 'UTC'),
+  refresh_version UInt64 DEFAULT 1,
+  member_activity_ids Array(UUID) DEFAULT [],
+  active_member_activity_ids Array(UUID) DEFAULT [],
   is_deleted UInt8
 )
 ENGINE = ReplacingMergeTree()
@@ -518,7 +521,7 @@ ORDER BY (user_id, activity_id, recorded_date, channel, recorded_at)`;
 }
 
 function insertCurrentActivitiesSql(targetSchema: string): string {
-  return `INSERT INTO ${targetSchema}.source_activity VALUES
+  return `INSERT INTO ${targetSchema}.source_activity (activity_id, user_id, started_at, is_deleted) VALUES
   ('${historicalActivityId}', '${testUserId}', toDateTime64('2019-07-16 14:56:37', 6, 'UTC'), 0),
   ('${unrelatedActivityId}', '${testUserId}', toDateTime64('2026-07-04 01:00:00', 6, 'UTC'), 0),
   ('${tombstonedActivityId}', '${testUserId}', toDateTime64('2026-07-05 01:00:00', 6, 'UTC'), 0),

@@ -167,6 +167,7 @@ describe("dbt merged activity field priorities", () => {
       raw Nullable(String), source_synced_at DateTime64(9, 'UTC'),
       source_providers Array(String), source_external_ids Array(Map(String, String)),
       absent_source_external_ids Array(Map(String, String)), member_activity_ids Array(UUID),
+      active_member_activity_ids Array(UUID) DEFAULT [],
   representative_activity_id UUID DEFAULT assumeNotNull(primary_activity_id),
   primary_provider_id Nullable(String),
   primary_source_name Nullable(String),
@@ -187,6 +188,7 @@ describe("dbt merged activity field priorities", () => {
       query: `CREATE TABLE ${database}.activity_location_summary_rows (
       activity_id UUID, user_id UUID, total_distance Nullable(Float64),
       centroid_lat Nullable(Float64), centroid_lng Nullable(Float64),
+      activity_source_refresh_version UInt64 DEFAULT 0,
       refresh_version UInt64, is_deleted UInt8, refreshed_at DateTime64(9, 'UTC'))
       ENGINE = ReplacingMergeTree(refresh_version) ORDER BY (user_id, activity_id)`,
     });
@@ -820,6 +822,13 @@ describe("dbt merged activity field priorities", () => {
     };
     await insertSources([{ ...source, name: "40 min 58 sec Walking" }]);
     await refreshDeduped(true);
+    const canonicalVersionResult = await client.query({
+      query: `SELECT toString(refresh_version) AS version FROM ${database}.deduped_activities FINAL
+              WHERE activity_id = toUUID('${id}')`,
+      format: "JSONEachRow",
+    });
+    const [canonicalVersionRow] = await canonicalVersionResult.json<{ version: string }>();
+    const canonicalVersion = canonicalVersionRow?.version ?? "0";
     await client.insert({
       table: `${database}.activity_sensor_summary_rows`,
       format: "JSONEachRow",
@@ -831,6 +840,7 @@ describe("dbt merged activity field priorities", () => {
           max_hr: 167,
           sample_count: 30,
           source_refresh_version: 1,
+          activity_source_refresh_version: canonicalVersion,
           refresh_version: 1,
           is_deleted: 0,
           refreshed_at: "2026-09-01 20:00:00",
@@ -843,6 +853,31 @@ describe("dbt merged activity field priorities", () => {
     await insertSources([{ ...source, name: null, refreshVersion: 2 }]);
     await refreshDeduped(true);
     expect((await mergedFields(id))[0]?.name).toBeNull();
+    const updatedVersionResult = await client.query({
+      query: `SELECT toString(refresh_version) AS version FROM ${database}.deduped_activities FINAL
+              WHERE activity_id = toUUID('${id}')`,
+      format: "JSONEachRow",
+    });
+    const [updatedVersionRow] = await updatedVersionResult.json<{ version: string }>();
+    const updatedVersion = updatedVersionRow?.version ?? canonicalVersion;
+    await client.insert({
+      table: `${database}.activity_sensor_summary_rows`,
+      format: "JSONEachRow",
+      values: [
+        {
+          activity_id: id,
+          user_id: userId,
+          avg_hr: 128,
+          max_hr: 167,
+          sample_count: 30,
+          source_refresh_version: 1,
+          activity_source_refresh_version: updatedVersion,
+          refresh_version: 2,
+          is_deleted: 0,
+          refreshed_at: "2026-09-01 20:01:00",
+        },
+      ],
+    });
     await refreshSummary(true);
 
     const result = await client.query({

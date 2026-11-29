@@ -130,6 +130,7 @@ describe("activity_sensor_sample read model", () => {
           ended_at: "2026-06-01 13:00:00.000",
           source_synced_at: "2026-06-01 13:01:00.000",
           member_activity_ids: [movedActivityId],
+          active_member_activity_ids: [movedActivityId],
           is_deleted: 0,
           refreshed_at: "2026-06-01 13:01:00.000",
         },
@@ -140,6 +141,7 @@ describe("activity_sensor_sample read model", () => {
           ended_at: "2026-06-01 13:00:00.000",
           source_synced_at: "2026-06-01 13:01:00.000",
           member_activity_ids: [staleActivityId],
+          active_member_activity_ids: [staleActivityId],
           is_deleted: 0,
           refreshed_at: "2026-06-01 13:01:00.000",
         },
@@ -366,6 +368,7 @@ async function seedFixture(client: ClickHouseClient, targetSchema: string): Prom
       ended_at Nullable(DateTime64(6, 'UTC')),
       source_synced_at DateTime64(9, 'UTC'),
       member_activity_ids Array(UUID),
+      active_member_activity_ids Array(UUID) DEFAULT [],
       is_deleted UInt8,
       refreshed_at DateTime64(9, 'UTC')
     )
@@ -406,6 +409,7 @@ async function seedFixture(client: ClickHouseClient, targetSchema: string): Prom
       ended_at: clickHouseDateTime(endedAt),
       source_synced_at: clickHouseDateTime(endedAt),
       member_activity_ids: [activityId(index)],
+      active_member_activity_ids: [activityId(index)],
       is_deleted: 0,
       refreshed_at: clickHouseDateTime(endedAt),
     };
@@ -418,6 +422,7 @@ async function seedFixture(client: ClickHouseClient, targetSchema: string): Prom
       ended_at: "2026-05-02 00:30:00.000",
       source_synced_at: "2026-05-02 00:31:00.000",
       member_activity_ids: [crossMidnightActivityId],
+      active_member_activity_ids: [crossMidnightActivityId],
       is_deleted: 0,
       refreshed_at: "2026-05-02 00:31:00.000",
     },
@@ -428,6 +433,7 @@ async function seedFixture(client: ClickHouseClient, targetSchema: string): Prom
       ended_at: "2026-05-02 01:00:00.000",
       source_synced_at: "2026-05-02 01:01:00.000",
       member_activity_ids: [overlappingActivityId],
+      active_member_activity_ids: [overlappingActivityId],
       is_deleted: 0,
       refreshed_at: "2026-05-02 01:01:00.000",
     },

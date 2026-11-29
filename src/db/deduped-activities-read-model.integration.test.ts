@@ -1,7 +1,8 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createClient } from "@clickhouse/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { createSourceActivitySql } from "./activity-payload-dbt-source-test-helpers.ts";
 import { buildActivityOriginViewSql } from "./clickhouse-activity-origin.ts";
 import { buildActivitySummaryRowsTableSql } from "./clickhouse-activity-summary.ts";
 import {
@@ -1005,4 +1006,92 @@ ${renderDedupedActivitiesSelectSql(targetSchema)}`,
       }),
     ).rejects.toThrow("missing persisted group_id");
   });
+
+  it("projects active_member_activity_ids from ranked members on first publish and incremental absence", async () => {
+    const activeClient = requireClient(client);
+    await seedMissingSourceNameFixture(activeClient, targetSchema);
+    for (const table of ["deduped_activities", "activity_source_records"]) {
+      await activeClient.command({ query: `TRUNCATE TABLE ${targetSchema}.${table}` });
+    }
+    // The richer raw mirror schema supplies group_id and version for the absence path.
+    await activeClient.command({
+      query: `DROP TABLE IF EXISTS ${targetSchema}.source_activity SYNC`,
+    });
+    await activeClient.command({
+      query: createSourceActivitySql(targetSchema).replaceAll(
+        `${targetSchema}.activity`,
+        `${targetSchema}.source_activity`,
+      ),
+    });
+    const memberA = randomUUID();
+    const memberB = randomUUID();
+    const sourceRecord = (memberId: string, name: string) => `(
+      toUUID('${memberId}'), toUUID('${groupId}'), 'whoop', toUUID('${testUserId}'),
+      'active-${name}', 'running', 'running', CAST(NULL, 'Nullable(String)'),
+      toDateTime64('2026-07-05 16:00:00', 6, 'UTC'), toDateTime64('2026-07-05 17:00:00', 6, 'UTC'),
+      CAST(NULL, 'Nullable(String)'), '${name}', CAST(NULL, 'Nullable(String)'), 'UTC',
+      0, 0, 'unknown', CAST(NULL, 'Nullable(String)'),
+      toDateTime64('2026-07-05 17:01:00', 9, 'UTC'), 10, 1, 0,
+      toDateTime64('2026-07-05 17:02:00', 9, 'UTC'))`;
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.activity_source_records (
+        activity_id, group_id, provider_id, user_id, external_id, canonical_type, provider_type,
+        modality, started_at, ended_at, source_name, name, notes, timezone,
+        start_utc_offset_minutes, end_utc_offset_minutes, local_time_source, raw,
+        source_synced_at, priority, refresh_version, is_deleted, refreshed_at
+      ) VALUES ${sourceRecord(memberA, "Run A")}, ${sourceRecord(memberB, "Run B")}`,
+    });
+    const sourceActivity = (memberId: string, absentAt: string) => `(
+      toUUID('${memberId}'), toUUID('${groupId}'), 'whoop', toUUID('${testUserId}'),
+      'source-${memberId}', 'running', ${absentAt}, CAST(NULL, 'Nullable(String)'),
+      'WHOOP', CAST(NULL, 'Nullable(DateTime64(6, UTC))'), 0, 2,
+      toDateTime64('2026-07-05 15:00:00', 6, 'UTC'))`;
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.source_activity (
+        id, group_id, provider_id, user_id, external_id, provider_type, provider_absent_at,
+        raw, source_name, deleted_at, _peerdb_is_deleted, _peerdb_version, created_at
+      ) VALUES ${sourceActivity(memberA, "CAST(NULL, 'Nullable(DateTime64(6, UTC))')")},
+        ${sourceActivity(memberB, "CAST(NULL, 'Nullable(DateTime64(6, UTC))')")}`,
+    });
+
+    // First publish: every ranked member is active.
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.deduped_activities ${renderDedupedActivitiesSelectSql(
+        targetSchema,
+        undefined,
+        false,
+      )}`,
+    });
+    const readActiveMembers = async () => {
+      const result = await activeClient.query({
+        query: `SELECT member_activity_ids, active_member_activity_ids
+                FROM ${targetSchema}.deduped_activities FINAL
+                WHERE activity_id = toUUID('${groupId}') AND is_deleted = 0`,
+        format: "JSONEachRow",
+      });
+      return result.json<{ member_activity_ids: string[]; active_member_activity_ids: string[] }>();
+    };
+    const first = (await readActiveMembers())[0];
+    expect(new Set(first?.member_activity_ids)).toEqual(new Set([memberA, memberB]));
+    expect(new Set(first?.active_member_activity_ids)).toEqual(new Set([memberA, memberB]));
+
+    // Incremental transition: B becomes provider-absent. It stays in the group's
+    // provenance member list but drops out of the live active set.
+    await activeClient.command({
+      query: `ALTER TABLE ${targetSchema}.activity_source_records
+              UPDATE is_deleted = 1 WHERE activity_id = toUUID('${memberB}') SETTINGS mutations_sync = 2`,
+    });
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.source_activity (
+        id, group_id, provider_id, user_id, external_id, provider_type, provider_absent_at,
+        raw, source_name, deleted_at, _peerdb_is_deleted, _peerdb_version, created_at
+      ) VALUES ${sourceActivity(memberB, "toDateTime64('2026-07-06 00:00:00', 6, 'UTC')")}`,
+    });
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.deduped_activities ${renderDedupedActivitiesSelectSql(targetSchema)}`,
+    });
+    const afterAbsence = (await readActiveMembers())[0];
+    expect(new Set(afterAbsence?.member_activity_ids)).toEqual(new Set([memberA, memberB]));
+    expect(afterAbsence?.active_member_activity_ids).toEqual([memberA]);
+  }, 120_000);
 });

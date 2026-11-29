@@ -108,6 +108,7 @@ SELECT
   activity.source_external_ids AS source_external_ids,
   activity.absent_source_external_ids AS absent_source_external_ids,
   activity.member_activity_ids AS member_activity_ids,
+  activity.member_activity_ids AS active_member_activity_ids,
   best.activity_id AS representative_activity_id,
   activity.primary_provider_id AS primary_provider_id,
   activity.primary_source_name AS primary_source_name,
