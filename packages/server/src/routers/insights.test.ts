@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { collectSqlText, createTestCallerFactory, makeMockSensorStore } from "./test-helpers.ts";
 
+const findingsMock = vi.hoisted(() => vi.fn());
+
+vi.mock("../services/insights-findings.ts", () => ({ loadInsightsFindings: findingsMock }));
+
 const cachedQueryOptions = vi.hoisted((): Array<{ maxAge: number; keyVersion?: string }> => []);
 
 vi.mock("../trpc.ts", async () => {
@@ -149,11 +153,92 @@ describe("insightsRouter", () => {
       expect(sleepQueryParams).not.toHaveProperty("days");
       expect(bodyQueryText).not.toContain("subtractDays");
       expect(bodyQueryParams).not.toHaveProperty("days");
-
       const nutritionQueryText = collectSqlText(execute.mock.calls[1]?.[0]);
       expect(nutritionQueryText).toContain("WHERE user_id =");
       expect(nutritionQueryText).not.toContain("AND date >");
       expect(nutritionQueryText).toContain(`AND date <= ${inclusiveEndCap}`);
+    });
+  });
+
+  describe("findings", () => {
+    it("rejects an unknown category", async () => {
+      const caller = makeCaller([]);
+      await expect(caller.findings({ category: "workouts" })).rejects.toThrow();
+      expect(findingsMock).not.toHaveBeenCalled();
+    });
+
+    it("delegates the category to the findings service and validates the envelope", async () => {
+      const payload = {
+        evaluatedAt: "2026-11-29T08:00:00.000Z",
+        timezone: "UTC",
+        findings: [],
+      };
+      findingsMock.mockResolvedValueOnce(payload);
+      const caller = makeCaller([]);
+
+      await expect(caller.findings({ category: "sleep" })).resolves.toEqual(payload);
+      expect(findingsMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          category: "sleep",
+          userId: "user-1",
+          timezone: "UTC",
+        }),
+      );
+    });
+
+    it("rejects malformed service output", async () => {
+      findingsMock.mockResolvedValueOnce({
+        evaluatedAt: "not-a-date",
+        timezone: "UTC",
+        findings: [],
+      });
+      const caller = makeCaller([]);
+
+      await expect(caller.findings({})).rejects.toThrow();
+    });
+
+    it("accepts zero input", async () => {
+      const payload = {
+        evaluatedAt: "2026-11-29T08:00:00.000Z",
+        timezone: "UTC",
+        findings: [],
+      };
+      findingsMock.mockResolvedValueOnce(payload);
+      const caller = makeCaller([]);
+
+      await expect(caller.findings()).resolves.toEqual(payload);
+      expect(findingsMock).toHaveBeenCalledWith(expect.objectContaining({ category: undefined }));
+    });
+
+    it("rejects unknown input keys", async () => {
+      const caller = makeCaller([]);
+      await expect(caller.findings({ category: "sleep", extra: true })).rejects.toThrow();
+    });
+
+    it("requires ClickHouse only for categories that read it", async () => {
+      const payload = {
+        evaluatedAt: "2026-11-29T08:00:00.000Z",
+        timezone: "UTC",
+        findings: [],
+      };
+      findingsMock.mockResolvedValue(payload);
+      const callsBefore = findingsMock.mock.calls.length;
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
+      });
+
+      await expect(caller.findings({ category: "sleep" })).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+      });
+      await expect(caller.findings({ category: "recovery" })).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+      });
+      await expect(caller.findings()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      await expect(caller.findings({ category: "climbing" })).resolves.toEqual(payload);
+      await expect(caller.findings({ category: "strength" })).resolves.toEqual(payload);
+      expect(findingsMock.mock.calls).toHaveLength(callsBefore + 2);
     });
   });
 });

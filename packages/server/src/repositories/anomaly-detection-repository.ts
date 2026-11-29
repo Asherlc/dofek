@@ -1,11 +1,14 @@
 import type { Database } from "dofek/db";
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { dateWindowEnd } from "../lib/date-window.ts";
 import { dateStringSchema, executeWithSchema } from "../lib/typed-sql.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { fetchDailySleepPerformanceNights } from "./clickhouse-sleep-repository.ts";
-import { fetchRestingHeartRateValuesCte } from "./resting-heart-rate-query.ts";
+import {
+  fetchRestingHeartRateValuesCte,
+  restingHeartRateValuesCte,
+} from "./resting-heart-rate-query.ts";
 
 // ---------------------------------------------------------------------------
 // Domain types
@@ -19,6 +22,8 @@ export interface AnomalyRow {
   baselineStddev: number;
   zScore: number;
   severity: "warning" | "alert";
+  /** Present only on the findings path, where the rounded z-score cannot preserve the 3σ boundary. */
+  rawZScore?: number;
 }
 
 export interface AnomalyCheckResult {
@@ -65,8 +70,30 @@ const anomalyHistoryRowSchema = z.object({
 const MIN_BASELINE_DAYS = 14;
 const WARNING_THRESHOLD = 2;
 const ALERT_THRESHOLD = 3;
-const BASELINE_LOOKBACK_DAYS = 35;
+export const BASELINE_LOOKBACK_DAYS = 35;
 const BASELINE_WINDOW_DAYS = 30;
+
+const anomalyMetricKeys = ["resting_hr", "hrv", "sleep_duration"] as const;
+export type AnomalyMetricKey = (typeof anomalyMetricKeys)[number];
+
+interface AnomalyCandidateRow {
+  date: string | null;
+  resting_hr: number | null;
+  rhr_mean: number | null;
+  rhr_sd: number | null;
+  rhr_count: number | null;
+  hrv: number | null;
+  hrv_mean: number | null;
+  hrv_sd: number | null;
+  hrv_count: number | null;
+}
+
+interface SleepAnomalyStats {
+  durationMinutes: number | null;
+  mean: number | null;
+  stddev: number | null;
+  count: number;
+}
 
 function sleepStatsForDate(
   rows: { date: string; duration_minutes: number | null }[],
@@ -147,6 +174,112 @@ function buildHrvAnomaly(
   };
 }
 
+/**
+ * Pure candidate evaluation shared by the legacy anomaly check and the findings
+ * feed. Only the selected metrics are evaluated, so a category request never
+ * qualifies a detector whose source it deliberately did not read.
+ */
+function evaluateAnomalyCandidates(
+  row: AnomalyCandidateRow,
+  sleepStats: SleepAnomalyStats,
+  metrics: readonly AnomalyMetricKey[] = anomalyMetricKeys,
+  includeRawZScore = false,
+): AnomalyCheckResult {
+  const anomalies: AnomalyRow[] = [];
+  const checkedMetrics: string[] = [];
+  if (!row.date) {
+    return { anomalies, checkedMetrics };
+  }
+  const date = String(row.date);
+  const withRaw = (anomaly: AnomalyRow, raw: number): AnomalyRow =>
+    includeRawZScore ? { ...anomaly, rawZScore: raw } : anomaly;
+
+  if (metrics.includes("resting_hr")) {
+    if (
+      row.resting_hr != null &&
+      row.rhr_mean != null &&
+      row.rhr_sd != null &&
+      Number(row.rhr_sd) > 0 &&
+      Number(row.rhr_count) >= MIN_BASELINE_DAYS
+    ) {
+      checkedMetrics.push("resting_hr");
+      const zScore = (Number(row.resting_hr) - Number(row.rhr_mean)) / Number(row.rhr_sd);
+      if (zScore > WARNING_THRESHOLD) {
+        anomalies.push(
+          withRaw(
+            buildRestingHrAnomaly(
+              date,
+              Number(row.resting_hr),
+              Number(row.rhr_mean),
+              Number(row.rhr_sd),
+              zScore,
+            ),
+            zScore,
+          ),
+        );
+      }
+    }
+  }
+
+  if (metrics.includes("hrv")) {
+    if (
+      row.hrv != null &&
+      row.hrv_mean != null &&
+      row.hrv_sd != null &&
+      Number(row.hrv_sd) > 0 &&
+      Number(row.hrv_count) >= MIN_BASELINE_DAYS
+    ) {
+      checkedMetrics.push("hrv");
+      const zScore = (Number(row.hrv) - Number(row.hrv_mean)) / Number(row.hrv_sd);
+      if (zScore < -WARNING_THRESHOLD) {
+        anomalies.push(
+          withRaw(
+            buildHrvAnomaly(
+              date,
+              Number(row.hrv),
+              Number(row.hrv_mean),
+              Number(row.hrv_sd),
+              zScore,
+            ),
+            zScore,
+          ),
+        );
+      }
+    }
+  }
+
+  if (metrics.includes("sleep_duration")) {
+    if (
+      sleepStats.durationMinutes != null &&
+      sleepStats.mean != null &&
+      sleepStats.stddev != null &&
+      sleepStats.stddev > 0 &&
+      sleepStats.count >= MIN_BASELINE_DAYS
+    ) {
+      checkedMetrics.push("sleep_duration");
+      const zScore = (sleepStats.durationMinutes - sleepStats.mean) / sleepStats.stddev;
+      if (zScore < -WARNING_THRESHOLD) {
+        anomalies.push(
+          withRaw(
+            {
+              date,
+              metric: "Sleep Duration",
+              value: Math.round(sleepStats.durationMinutes),
+              baselineMean: Math.round(sleepStats.mean),
+              baselineStddev: Math.round(sleepStats.stddev),
+              zScore: Math.round(zScore * 100) / 100,
+              severity: zScore < -ALERT_THRESHOLD ? "alert" : "warning",
+            },
+            zScore,
+          ),
+        );
+      }
+    }
+  }
+
+  return { anomalies, checkedMetrics };
+}
+
 // ---------------------------------------------------------------------------
 // Repository
 // ---------------------------------------------------------------------------
@@ -174,19 +307,34 @@ export class AnomalyDetectionRepository {
    * Check a single day's health metrics for anomalies by comparing against
    * a rolling 30-day baseline. Flags deviations beyond 2 standard deviations.
    */
-  async check(endDate: string): Promise<AnomalyCheckResult> {
-    const restingHeartRateCte = await fetchRestingHeartRateValuesCte({
-      sensorStore: this.#sensorStore,
-      userId: this.#userId,
-      timezone: this.#timezone,
-      endDate,
-      days: BASELINE_LOOKBACK_DAYS,
-    });
+  async check(
+    endDate: string,
+    options: {
+      metrics?: readonly AnomalyMetricKey[];
+      restingHeartRateCte?: SQL;
+      includeRawZScore?: boolean;
+    } = {},
+  ): Promise<AnomalyCheckResult> {
+    const metrics = options.metrics ?? anomalyMetricKeys;
+    const needsPostgres = metrics.includes("resting_hr") || metrics.includes("hrv");
+    const needsSleep = metrics.includes("sleep_duration");
+    const restingHeartRateCte =
+      needsPostgres && metrics.includes("resting_hr")
+        ? (options.restingHeartRateCte ??
+          (await fetchRestingHeartRateValuesCte({
+            sensorStore: this.#sensorStore,
+            userId: this.#userId,
+            timezone: this.#timezone,
+            endDate,
+            days: BASELINE_LOOKBACK_DAYS,
+          })))
+        : restingHeartRateValuesCte([]);
     const [rows, sleepRows] = await Promise.all([
-      executeWithSchema(
-        this.#db,
-        anomalyCheckRowSchema,
-        sql`WITH target_date AS (
+      needsPostgres
+        ? executeWithSchema(
+            this.#db,
+            anomalyCheckRowSchema,
+            sql`WITH target_date AS (
 	          SELECT ${dateWindowEnd(endDate)}::date AS date
 	        ),
           ${restingHeartRateCte},
@@ -263,96 +411,37 @@ export class AnomalyDetectionRepository {
           LEFT JOIN baseline b ON b.date = target_date.date
           LEFT JOIN hrv_baseline h ON h.date = target_date.date
           LIMIT 1`,
-      ),
-      fetchDailySleepPerformanceNights({
-        sensorStore: this.#sensorStore,
-        userId: this.#userId,
-        endDate,
-        days: BASELINE_LOOKBACK_DAYS,
-      }),
+          )
+        : Promise.resolve<z.infer<typeof anomalyCheckRowSchema>[]>([]),
+      needsSleep
+        ? fetchDailySleepPerformanceNights({
+            sensorStore: this.#sensorStore,
+            userId: this.#userId,
+            endDate,
+            days: BASELINE_LOOKBACK_DAYS,
+          })
+        : Promise.resolve([]),
     ]);
 
-    const anomalies: AnomalyRow[] = [];
-    const checkedMetrics: string[] = [];
-
     const row = rows[0];
-    if (!row?.date) return { anomalies, checkedMetrics };
-
-    const date = String(row.date);
-    const sleepStats =
-      sleepRows.length > 0
+    const date = String(row?.date ?? endDate);
+    const sleepStats: SleepAnomalyStats =
+      needsSleep && sleepRows.length > 0
         ? sleepStatsForDate(sleepRows, date)
-        : {
-            durationMinutes: null,
-            mean: null,
-            stddev: null,
-            count: 0,
-          };
+        : { durationMinutes: null, mean: null, stddev: null, count: 0 };
 
-    // Check resting HR (higher = worse)
-    if (
-      row.resting_hr != null &&
-      row.rhr_mean != null &&
-      row.rhr_sd != null &&
-      Number(row.rhr_sd) > 0 &&
-      Number(row.rhr_count) >= MIN_BASELINE_DAYS
-    ) {
-      checkedMetrics.push("resting_hr");
-      const zScore = (Number(row.resting_hr) - Number(row.rhr_mean)) / Number(row.rhr_sd);
-      if (zScore > WARNING_THRESHOLD) {
-        anomalies.push(
-          buildRestingHrAnomaly(
-            date,
-            Number(row.resting_hr),
-            Number(row.rhr_mean),
-            Number(row.rhr_sd),
-            zScore,
-          ),
-        );
-      }
-    }
-
-    // Check HRV (lower = worse, so we check negative z-score)
-    if (
-      row.hrv != null &&
-      row.hrv_mean != null &&
-      row.hrv_sd != null &&
-      Number(row.hrv_sd) > 0 &&
-      Number(row.hrv_count) >= MIN_BASELINE_DAYS
-    ) {
-      checkedMetrics.push("hrv");
-      const zScore = (Number(row.hrv) - Number(row.hrv_mean)) / Number(row.hrv_sd);
-      if (zScore < -WARNING_THRESHOLD) {
-        anomalies.push(
-          buildHrvAnomaly(date, Number(row.hrv), Number(row.hrv_mean), Number(row.hrv_sd), zScore),
-        );
-      }
-    }
-
-    // Check sleep duration (shorter = worse)
-    if (
-      sleepStats.durationMinutes != null &&
-      sleepStats.mean != null &&
-      sleepStats.stddev != null &&
-      sleepStats.stddev > 0 &&
-      sleepStats.count >= MIN_BASELINE_DAYS
-    ) {
-      checkedMetrics.push("sleep_duration");
-      const zScore = (sleepStats.durationMinutes - sleepStats.mean) / sleepStats.stddev;
-      if (zScore < -WARNING_THRESHOLD) {
-        anomalies.push({
-          date,
-          metric: "Sleep Duration",
-          value: Math.round(sleepStats.durationMinutes),
-          baselineMean: Math.round(sleepStats.mean),
-          baselineStddev: Math.round(sleepStats.stddev),
-          zScore: Math.round(zScore * 100) / 100,
-          severity: zScore < -ALERT_THRESHOLD ? "alert" : "warning",
-        });
-      }
-    }
-
-    return { anomalies, checkedMetrics };
+    const candidate: AnomalyCandidateRow = {
+      date,
+      resting_hr: row?.resting_hr ?? null,
+      rhr_mean: row?.rhr_mean ?? null,
+      rhr_sd: row?.rhr_sd ?? null,
+      rhr_count: row?.rhr_count ?? null,
+      hrv: row?.hrv ?? null,
+      hrv_mean: row?.hrv_mean ?? null,
+      hrv_sd: row?.hrv_sd ?? null,
+      hrv_count: row?.hrv_count ?? null,
+    };
+    return evaluateAnomalyCandidates(candidate, sleepStats, metrics, options.includeRawZScore);
   }
 
   /**
@@ -516,12 +605,17 @@ export class AnomalyDetectionRepository {
  * the repository for callers that have a full Database handle.
  */
 export async function checkAnomalies(
-  db: Database,
+  db: Pick<Database, "execute">,
   userId: string,
   timezone: string,
   endDate: string,
   sensorStore: Pick<ActivitySensorStore, "query">,
+  options: {
+    metrics?: readonly AnomalyMetricKey[];
+    restingHeartRateCte?: SQL;
+    includeRawZScore?: boolean;
+  } = {},
 ): Promise<AnomalyCheckResult> {
   const repo = new AnomalyDetectionRepository(db, userId, timezone, sensorStore);
-  return repo.check(endDate);
+  return repo.check(endDate, options);
 }
