@@ -347,23 +347,19 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
             ...row.timing.local_time_context,
             timezone: row.timing.display_timezone,
           };
-          const onsetTime = formatRecordLocalTime(
-            row.timing.started_at,
-            localTimeContext,
-            "start",
-            undefined,
-            requestedTimezone,
-          );
-          const wakeTime =
-            row.timing.ended_at == null
-              ? "--"
-              : formatRecordLocalTime(
-                  row.timing.ended_at,
-                  localTimeContext,
-                  "end",
-                  undefined,
-                  requestedTimezone,
-                );
+          const formatSleepTime = (timestamp: string | null, boundary: "start" | "end") => {
+            const formatted =
+              timestamp === null
+                ? "--"
+                : formatRecordLocalTime(
+                    timestamp,
+                    localTimeContext,
+                    boundary,
+                    undefined,
+                    requestedTimezone,
+                  );
+            return formatted === "--" ? null : formatted;
+          };
           return {
             ...row.timing,
             date: row.date,
@@ -374,8 +370,9 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
               row.duration_minutes == null || row.stages_minutes.awake == null
                 ? null
                 : row.duration_minutes + row.stages_minutes.awake,
-            onset_time: onsetTime === "--" ? null : onsetTime,
-            wake_time: wakeTime === "--" ? null : wakeTime,
+            onset_time: formatSleepTime(row.timing.sleep_onset?.timestamp ?? null, "start"),
+            recording_start_time: formatSleepTime(row.timing.started_at, "start"),
+            wake_time: formatSleepTime(row.timing.ended_at, "end"),
             stages: {
               rem_minutes: row.stages_minutes.rem,
               sws_minutes: row.stages_minutes.deep,

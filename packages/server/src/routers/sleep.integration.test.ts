@@ -8,8 +8,8 @@ import { createSession } from "../auth/session.ts";
 import { createApp } from "../index.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
 import {
-  createClickHouseTestActivitySensorStore,
-  syncClickHouseTestActivitySensorStore,
+  createClickHouseTestSleepEpisodeStore,
+  syncClickHouseTestSleepEpisodeStore,
 } from "./clickhouse-integration-test-helpers.ts";
 
 const selectedSessionId = "00000000-0000-4000-8000-000000001774";
@@ -82,8 +82,7 @@ describe("sleep router integration", () => {
           )`,
     );
 
-    const sensorStore = await createClickHouseTestActivitySensorStore(testCtx);
-    await syncClickHouseTestActivitySensorStore(testCtx);
+    const sensorStore = await createClickHouseTestSleepEpisodeStore(testCtx);
     const app = createApp(testCtx.db, sensorStore);
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => {
@@ -105,10 +104,14 @@ describe("sleep router integration", () => {
     await testCtx?.cleanup();
   });
 
-  async function query<T = unknown>(path: string, input: Record<string, unknown> = {}): Promise<T> {
+  async function query<T = unknown>(
+    path: string,
+    input: Record<string, unknown> = {},
+    cookie: string = sessionCookie,
+  ): Promise<T> {
     const res = await fetch(`${baseUrl}/api/trpc/${path}?batch=1`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: sessionCookie },
+      headers: { "Content-Type": "application/json", Cookie: cookie },
       body: JSON.stringify({ "0": input }),
     });
     const data = await res.json();
@@ -232,7 +235,7 @@ describe("sleep router integration", () => {
           'sleep'
         )
     `);
-    await syncClickHouseTestActivitySensorStore(testCtx);
+    await syncClickHouseTestSleepEpisodeStore(testCtx);
     await queryCache.invalidateAll();
 
     const result = await query<{
@@ -336,7 +339,7 @@ describe("sleep router integration", () => {
             (${foreignSessionId}::uuid, 'deep', ${fixtureDate}::date - INTERVAL '2 days' + INTERVAL '23:00:00', ${fixtureDate}::date - INTERVAL '1 day' + INTERVAL '00:00:00'),
             (${foreignSessionId}::uuid, 'rem', ${fixtureDate}::date - INTERVAL '1 day' + INTERVAL '00:00:00', ${fixtureDate}::date - INTERVAL '1 day' + INTERVAL '01:00:00')`,
     );
-    await syncClickHouseTestActivitySensorStore(testCtx);
+    await syncClickHouseTestSleepEpisodeStore(testCtx);
 
     const stages =
       await query<{ stage: string; started_at: string; ended_at: string }[]>("sleep.latestStages");
@@ -350,7 +353,7 @@ describe("sleep router integration", () => {
     expectedNightEndDate.setUTCDate(expectedNightEndDate.getUTCDate() - 1);
     const expectedNightStart = `${expectedNightStartDate.toISOString().slice(0, 10)}T23:00:00Z`;
     const expectedNightEnd = `${expectedNightEndDate.toISOString().slice(0, 10)}T05:00:00Z`;
-    // daily_sleep subtracts six hours from started_at; a 23:00 start stays on this sleep date.
+    // A 23:00 UTC start stays on the same chart day after the six-hour shift.
     const expectedSleepDate = expectedNightStart.slice(0, 10);
     const nights = await query<
       Array<{
@@ -468,7 +471,7 @@ describe("sleep router integration", () => {
             'sleep'
           )`,
     );
-    await syncClickHouseTestActivitySensorStore(testCtx);
+    await syncClickHouseTestSleepEpisodeStore(testCtx);
 
     const stages =
       await query<{ stage: string; started_at: string; ended_at: string }[]>("sleep.latestStages");
@@ -540,7 +543,7 @@ describe("sleep router integration", () => {
             'sleep'
           )`,
     );
-    await syncClickHouseTestActivitySensorStore(testCtx);
+    await syncClickHouseTestSleepEpisodeStore(testCtx);
 
     const stages =
       await query<{ stage: string; started_at: string; ended_at: string }[]>("sleep.latestStages");
@@ -552,19 +555,31 @@ describe("sleep router integration", () => {
     rows.map(({ stage, stage_unspecified }) => ({ stage, stage_unspecified }));
 
   it("marks unstaged Apple Health light intervals as unspecified across session, date, and latest reads", async () => {
+    const stageUserId = "00000000-0000-4000-8000-000000001802";
     const whoopSessionId = "00000000-0000-4000-8000-000000001800";
     const appleHealthSessionId = "00000000-0000-4000-8000-000000001801";
+    // Own an isolated user and cookie so no shared fixture competes with this
+    // night's WHOOP representative, then use a previous UTC chart day so the
+    // night stays inside the canonical latest window (which stops at today).
     const night = new Date(`${fixtureDate}T00:00:00Z`);
-    night.setUTCDate(night.getUTCDate() + 2);
+    night.setUTCDate(night.getUTCDate() - 1);
     const day = night.toISOString().slice(0, 10);
     night.setUTCDate(night.getUTCDate() + 1);
     const nextDay = night.toISOString().slice(0, 10);
 
     await testCtx.db.execute(sql`
+      INSERT INTO fitness.user_profile (id, name, email)
+      VALUES (${stageUserId}::uuid, 'Stage Unspecified User', 'stage-unspecified@example.test')
+      ON CONFLICT DO NOTHING
+    `);
+    const stageSession = await createSession(testCtx.db, stageUserId);
+    const stageSessionCookie = `session=${stageSession.sessionId}`;
+
+    await testCtx.db.execute(sql`
       INSERT INTO fitness.provider (id, name, user_id)
       VALUES
-        ('apple_health', 'Apple Health', ${TEST_USER_ID}),
-        ('whoop_totals', 'WHOOP Totals', ${TEST_USER_ID})
+        ('apple_health', 'Apple Health', ${stageUserId}::uuid),
+        ('whoop_totals', 'WHOOP Totals', ${stageUserId}::uuid)
       ON CONFLICT DO NOTHING
     `);
     await testCtx.db.execute(sql`
@@ -581,12 +596,12 @@ describe("sleep router integration", () => {
         staging_available, sleep_type
       ) VALUES
         (
-          ${whoopSessionId}::uuid, 'whoop_totals', ${TEST_USER_ID},
+          ${whoopSessionId}::uuid, 'whoop_totals', ${stageUserId}::uuid,
           ${`${day}T22:30:00Z`}::timestamptz, ${`${nextDay}T05:30:00Z`}::timestamptz,
           420, 66, 184, 120, 30, true, 'sleep'
         ),
         (
-          ${appleHealthSessionId}::uuid, 'apple_health', ${TEST_USER_ID},
+          ${appleHealthSessionId}::uuid, 'apple_health', ${stageUserId}::uuid,
           ${`${day}T23:00:00Z`}::timestamptz, ${`${nextDay}T05:00:00Z`}::timestamptz,
           360, NULL, NULL, NULL, 30, false, 'sleep'
         )
@@ -597,7 +612,7 @@ describe("sleep router integration", () => {
         (${appleHealthSessionId}::uuid, 'awake', ${`${day}T23:00:00Z`}::timestamptz, ${`${day}T23:15:00Z`}::timestamptz),
         (${appleHealthSessionId}::uuid, 'light', ${`${day}T23:15:00Z`}::timestamptz, ${`${nextDay}T01:00:00Z`}::timestamptz)
     `);
-    await syncClickHouseTestActivitySensorStore(testCtx);
+    await syncClickHouseTestSleepEpisodeStore(testCtx);
 
     const expected: StageRow[] = [
       { stage: "awake", stage_unspecified: false },
@@ -606,17 +621,33 @@ describe("sleep router integration", () => {
     await queryCache.invalidateAll();
     const latest = await query<{ date: string; selected_session_id: string | null }>(
       "sleep.latest",
+      {},
+      stageSessionCookie,
     );
-    // daily_sleep dates by started_at minus six hours, not the wake date, so
-    // read the date back instead of deriving it from the session's end.
+    // Verify the selected night keeps its UTC-06 chart day.
     expect(latest?.selected_session_id).toBe(whoopSessionId);
-    expect(
-      selectedStages(await query<StageRow[]>("sleep.stages", { sessionId: appleHealthSessionId })),
-    ).toEqual(expected);
-    expect(selectedStages(await query<StageRow[]>("sleep.latestStages"))).toEqual(expected);
+    expect(latest?.date).toBe(day);
     expect(
       selectedStages(
-        (await query<{ stages: StageRow[] }>("sleep.stagesByDate", { date: latest?.date })).stages,
+        await query<StageRow[]>(
+          "sleep.stages",
+          { sessionId: appleHealthSessionId },
+          stageSessionCookie,
+        ),
+      ),
+    ).toEqual(expected);
+    expect(
+      selectedStages(await query<StageRow[]>("sleep.latestStages", {}, stageSessionCookie)),
+    ).toEqual(expected);
+    expect(
+      selectedStages(
+        (
+          await query<{ stages: StageRow[] }>(
+            "sleep.stagesByDate",
+            { date: latest?.date },
+            stageSessionCookie,
+          )
+        ).stages,
       ),
     ).toEqual(expected);
   });
