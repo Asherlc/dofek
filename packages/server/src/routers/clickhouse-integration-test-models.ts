@@ -1,4 +1,4 @@
-import { buildActivitySensorSummaryRowsTableSql } from "../../../../src/db/clickhouse-activity-sensor-summary.ts";
+import { buildActivitySensorSummaryRowsTableSql } from "../../../../src/db/clickhouse-activity-sensor-summary-test-helpers.ts";
 import { createMigration as createHealthSensorMigration } from "../../../../src/db/clickhouse-migrations/0111_daily_health_sensor.ts";
 
 export interface IsolatedClickHouseDatabases {

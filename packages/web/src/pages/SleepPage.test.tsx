@@ -22,7 +22,6 @@ const mocks = vi.hoisted(() => ({
   latestStages: vi.fn(),
   stagesByDate: vi.fn(),
   insights: vi.fn(),
-  recorded: vi.fn(),
   processing: vi.fn(),
 }));
 
@@ -34,7 +33,6 @@ vi.mock("../lib/trpc.ts", () => ({
       latestStages: { useQuery: mocks.latestStages },
       stagesByDate: { useQuery: mocks.stagesByDate },
     },
-    dailyMetrics: { recorded: { useQuery: mocks.recorded } },
     insights: { compute: { useQuery: mocks.insights } },
     processing: { status: { useQuery: mocks.processing } },
   },
@@ -71,9 +69,6 @@ vi.mock("../components/PageSection.tsx", () => ({
       {children}
     </section>
   ),
-}));
-vi.mock("../components/QueryStatePanel.tsx", () => ({
-  QueryStatePanel: ({ error }: { error: Error | null }) => <p>{error?.message ?? "Loading"}</p>,
 }));
 vi.mock("../components/TimeRangeSelector.tsx", () => ({
   TimeRangeSelector: ({ days }: { days: number }) => (
@@ -131,7 +126,6 @@ describe("SleepPage", () => {
     );
     mocks.lateWorkouts.mockReturnValue(queryResult(undefined));
     mocks.insights.mockReturnValue(queryResult([]));
-    mocks.recorded.mockReturnValue(queryResult([]));
     mocks.processing.mockReturnValue(queryResult(undefined));
   });
 
@@ -389,33 +383,6 @@ describe("SleepPage", () => {
     }
   });
 
-  it("shows reported sleep duration and an error only when the optional query has no data", async () => {
-    mocks.recorded.mockReturnValue(
-      queryResult([
-        {
-          date: "2026-03-01",
-          metric: "sleep_duration_reported",
-          value: 27000,
-          unit: "s",
-          providerId: "intervals.icu",
-          sourceName: null,
-        },
-      ]),
-    );
-    const { SleepPage } = await import("./SleepPage.tsx");
-    const { unmount } = render(<SleepPage />);
-    expect(screen.getByText("7h 30m")).toBeTruthy();
-    unmount();
-
-    mocks.recorded.mockReturnValue({
-      ...queryResult(undefined),
-      error: new Error("Reported sleep unavailable"),
-      isError: true,
-    });
-    render(<SleepPage />);
-    expect(screen.getByText("Reported sleep unavailable")).toBeTruthy();
-  });
-
   it("keeps cached results visible during background refresh errors", async () => {
     mocks.sleepList.mockReturnValue({
       ...queryResult([sleepRow]),
@@ -447,9 +414,11 @@ describe("SleepPage", () => {
     expect(screen.getByText("Hypnogram")).toBeTruthy();
     expect(screen.getByText("Refresh failed: Latest stages refresh failed")).toBeTruthy();
     expect(screen.getByText("Insight: sleep-effect")).toBeTruthy();
-    expect(screen.queryByText("Sleep history refresh failed")).toBeNull();
+    expect(screen.getByText("Could not refresh sleep history")).toBeTruthy();
+    expect(screen.getByText("Sleep history refresh failed")).toBeTruthy();
+    expect(screen.getByText("Could not refresh sleep insights")).toBeTruthy();
+    expect(screen.getByText("Sleep insights refresh failed")).toBeTruthy();
     expect(screen.queryByText("Latest stages refresh failed")).toBeNull();
-    expect(screen.queryByText("Sleep insights refresh failed")).toBeNull();
   });
 
   it("uses the latest response date independently of trend range and orders the timeline above sources", async () => {

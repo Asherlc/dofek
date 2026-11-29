@@ -10,6 +10,7 @@ interface SleepStage {
   started_at: string;
   ended_at: string;
   duration_seconds: number;
+  stage_unspecified?: boolean;
 }
 
 interface HypnogramProps {
@@ -24,21 +25,44 @@ const STAGES = [
   { key: "deep", label: "Deep", color: sleepStageColors.deep },
 ];
 
+// Unstaged Apple Health asleep intervals keep their wire "light" value but
+// carry stage_unspecified. They belong in an Asleep lane, not a Light one.
+const UNSTAGED_LANES = [
+  { key: "awake", label: "Awake", color: sleepStageColors.awake },
+  { key: "asleep", label: "Asleep", color: sleepStageColors.light },
+];
+
+function intervalLabel(interval: SleepStage) {
+  if (interval.stage_unspecified) return "Asleep";
+  return STAGES.find((stage) => stage.key === interval.stage)?.label ?? interval.stage;
+}
+
 export function Hypnogram({ data, loading }: HypnogramProps) {
   const [selection, setSelection] = useState<SleepStage | null>(null);
   const selected = selection && data.includes(selection) ? selection : null;
-  const selectedStage = STAGES.find((stage) => stage.key === selected?.stage);
+  const stagesUnavailable =
+    data.some((interval) => interval.stage_unspecified === true) &&
+    data.every((interval) => interval.stage === "awake" || interval.stage_unspecified === true);
+  const lanes = stagesUnavailable ? UNSTAGED_LANES : STAGES;
+  const laneIndex = (interval: SleepStage) =>
+    stagesUnavailable
+      ? interval.stage === "awake"
+        ? 0
+        : 1
+      : STAGES.findIndex((stage) => stage.key === interval.stage);
+  const selectedLane = selected ? lanes[laneIndex(selected)] : undefined;
   const renderItem: CustomSeriesRenderItem = (params, api) => {
     const interval = data[params.dataIndex];
-    const stage = STAGES.find((stage) => stage.key === interval?.stage);
-    if (!stage) return;
+    if (!interval) return;
+    const lane = lanes[laneIndex(interval)];
+    if (!lane) return;
     const [startX = 0, centerY = 0] = api.coord([api.value(1), api.value(0)]);
     const [endX = 0] = api.coord([api.value(2), api.value(0)]);
     return {
       type: "rect",
       shape: { x: startX, y: centerY - 12, width: endX - startX, height: 24, r: 3 },
       style: {
-        fill: stage.color,
+        fill: lane.color,
         opacity: 1,
         stroke: selected === interval ? chartThemeColors.tooltipText : undefined,
         lineWidth: selected === interval ? 2 : 0,
@@ -64,7 +88,7 @@ export function Hypnogram({ data, loading }: HypnogramProps) {
     yAxis: {
       type: "category",
       inverse: true,
-      data: STAGES.map((stage) => stage.label),
+      data: lanes.map((lane) => lane.label),
       axisLabel: { color: chartThemeColors.axisLabel, fontSize: 11 },
       axisTick: { show: false },
       axisLine: { show: false },
@@ -77,7 +101,7 @@ export function Hypnogram({ data, loading }: HypnogramProps) {
         renderItem,
         encode: { x: [1, 2], y: 0 },
         data: data.map((interval) => [
-          STAGES.findIndex((stage) => stage.key === interval.stage),
+          laneIndex(interval),
           Date.parse(interval.started_at),
           Date.parse(interval.ended_at),
         ]),
@@ -128,9 +152,9 @@ export function Hypnogram({ data, loading }: HypnogramProps) {
                           className="rounded underline underline-offset-2 focus-visible:outline-2"
                           onClick={() => setSelection(interval)}
                           aria-pressed={selected === interval}
-                          aria-label={`Select ${STAGES.find((stage) => stage.key === interval.stage)?.label} interval starting ${formatTimeOnly(interval.started_at, { seconds: true })}`}
+                          aria-label={`Select ${intervalLabel(interval)} interval starting ${formatTimeOnly(interval.started_at, { seconds: true })}`}
                         >
-                          {STAGES.find((stage) => stage.key === interval.stage)?.label}
+                          {intervalLabel(interval)}
                         </button>
                       </th>
                       <td className="px-3 py-2 whitespace-nowrap">
@@ -150,19 +174,22 @@ export function Hypnogram({ data, loading }: HypnogramProps) {
           </details>
         }
       />
+      {stagesUnavailable && (
+        <p className="mt-2 text-xs text-muted">Sleep stages were unavailable for this timeline.</p>
+      )}
       {!loading && data.length > 0 && (
         <div
           role="status"
           className="mt-3 flex min-h-16 items-center gap-3 rounded-lg border border-border px-4 py-3 text-sm"
         >
-          {selected && selectedStage ? (
+          {selected && selectedLane ? (
             <>
               <span
                 className="h-8 w-1 rounded-full"
-                style={{ backgroundColor: selectedStage.color }}
+                style={{ backgroundColor: selectedLane.color }}
               />
               <div>
-                <div className="font-medium">{selectedStage.label}</div>
+                <div className="font-medium">{intervalLabel(selected)}</div>
                 <div className="text-xs text-muted">
                   {formatTimeOnly(selected.started_at, { seconds: true })} –{" "}
                   {formatTimeOnly(selected.ended_at, { seconds: true })}

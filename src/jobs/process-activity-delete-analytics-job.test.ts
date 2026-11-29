@@ -8,7 +8,6 @@ vi.mock("@sentry/node", () => ({
 const mockWaitForPeerDbActivityDeletes = vi.fn().mockResolvedValue(undefined);
 const mockWaitForPeerDbActivityRestores = vi.fn().mockResolvedValue(undefined);
 const mockRunActivityReadModelBuild = vi.fn().mockResolvedValue(undefined);
-const mockWaitForMetricStreamDeleteAcknowledgement = vi.fn().mockResolvedValue(undefined);
 const mockWaitForPeerDbProviderDeletes = vi.fn().mockResolvedValue(undefined);
 const mockInvalidateByPrefix = vi.fn().mockResolvedValue(undefined);
 const mockClose = vi.fn().mockResolvedValue(undefined);
@@ -26,8 +25,6 @@ vi.mock("../logger.ts", () => ({
 vi.mock("../analytics/activity-read-model-build.ts", () => ({
   waitForPeerDbActivityDeletes: (...args: unknown[]) => mockWaitForPeerDbActivityDeletes(...args),
   waitForPeerDbActivityRestores: (...args: unknown[]) => mockWaitForPeerDbActivityRestores(...args),
-  waitForMetricStreamDeleteAcknowledgement: (...args: unknown[]) =>
-    mockWaitForMetricStreamDeleteAcknowledgement(...args),
   waitForPeerDbProviderDeletes: (...args: unknown[]) => mockWaitForPeerDbProviderDeletes(...args),
 }));
 
@@ -106,7 +103,6 @@ describe("processActivityDeleteAnalyticsJob", () => {
     mockWaitForPeerDbActivityRestores.mockResolvedValue(undefined);
     mockRunActivityReadModelBuild.mockResolvedValue(undefined);
     mockCaptureException.mockClear();
-    mockWaitForMetricStreamDeleteAcknowledgement.mockClear();
     mockWaitForPeerDbProviderDeletes.mockClear();
     mockAccountErasureAllowsQueuedUserWork.mockResolvedValue(true);
   });
@@ -187,7 +183,6 @@ describe("processActivityDeleteAnalyticsJob", () => {
       percentage: 100,
       message: "Provider analytics refresh complete.",
     });
-    expect(mockWaitForMetricStreamDeleteAcknowledgement).not.toHaveBeenCalled();
     expect(mockWaitForPeerDbProviderDeletes).toHaveBeenCalledWith(
       expect.anything(),
       "user-1",

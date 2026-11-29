@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { findAccountErasureStatus, initiateAccountErasure } from "../db/account-erasure.ts";
 import { setupTestDatabase, type TestContext } from "../db/test-helpers.ts";
-import { createAccountErasureUserHash } from "./identity.ts";
+import { createAccountErasureUserIdentity } from "./identity.ts";
 import type { AccountErasureRestoreIntent, AccountErasureRestoreLedger } from "./restore-ledger.ts";
 import {
   reconcileAccountErasureRestoreIntents,
@@ -128,7 +128,7 @@ describe("account erasure restore reconciliation (integration)", () => {
       requestId: restoredRequestId,
       requestedAt: "2026-07-26T12:00:00.000Z",
       statusToken: "r".repeat(43),
-      userHash: createAccountErasureUserHash(restoredUserId),
+      userHash: createAccountErasureUserIdentity(restoredUserId).userHash,
     });
     await ledger.recordIntent({
       keyId: "test-v1",
@@ -293,7 +293,7 @@ describe("account erasure restore reconciliation (integration)", () => {
       requestId: concurrentRestoreRequestId,
       requestedAt: "2026-07-26T12:00:00.000Z",
       statusToken: "c".repeat(43),
-      userHash: createAccountErasureUserHash(concurrentRestoreUserId),
+      userHash: createAccountErasureUserIdentity(concurrentRestoreUserId).userHash,
     });
     let snapshots = 0;
     const reconcile = () =>

@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { Database, SchemaExecutionDatabase } from "./typed-sql.ts";
-import { dateStringSchema, executeWithSchema, timestampStringSchema } from "./typed-sql.ts";
+import { executeWithSchema, timestampStringSchema } from "./typed-sql.ts";
 
 function createMockDb(rows: Record<string, unknown>[] = []): Database {
   return {
@@ -113,25 +113,6 @@ describe("executeWithSchema", () => {
 
     // The .map() will throw on the second row
     await expect(executeWithSchema(db, rowSchema, sql`SELECT 1`)).rejects.toThrow();
-  });
-});
-
-// --- dateStringSchema ---
-
-describe("dateStringSchema", () => {
-  it("passes through a YYYY-MM-DD string as-is", () => {
-    expect(dateStringSchema.parse("2026-03-20")).toBe("2026-03-20");
-  });
-
-  it("converts a Date object to YYYY-MM-DD string", () => {
-    const date = new Date("2026-03-20T15:30:00.000Z");
-    expect(dateStringSchema.parse(date)).toBe("2026-03-20");
-  });
-
-  it("rejects non-string, non-date values", () => {
-    expect(() => dateStringSchema.parse(12345)).toThrow();
-    expect(() => dateStringSchema.parse(null)).toThrow();
-    expect(() => dateStringSchema.parse(undefined)).toThrow();
   });
 });
 

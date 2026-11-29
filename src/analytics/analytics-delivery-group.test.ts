@@ -1,121 +1,23 @@
 import { describe, expect, it } from "vitest";
-import type { MetricStreamPosition } from "../metric-stream/transport-position.ts";
 import {
   analyticsDeliveryGroupIngestionTimes,
   analyticsDeliveryGroupIntentId,
-  describeAnalyticsDeliveryGroup,
 } from "./analytics-delivery-group.ts";
-
-const first = {
-  transport: "kafka" as const,
-  epoch: "capture-one",
-  topic: "sensor",
-  partition: 0,
-  offset: "9007199254740993",
-};
-const last = { ...first, offset: "9007199254741011" };
+import { analyticsDeliveryGroupFixture } from "./analytics-delivery-group-test-helpers.ts";
 
 describe("analytics delivery group identity", () => {
-  it("linksTheQueryOwnerIntentToCanonicalGroupMembership", () => {
-    const group = describeAnalyticsDeliveryGroup([first, last], 500);
+  it("links the query owner intent to the group membership digest", () => {
+    const first = {
+      transport: "kafka" as const,
+      epoch: "capture-one",
+      topic: "sensor",
+      partition: 0,
+      offset: "9007199254740993",
+    };
+    const group = analyticsDeliveryGroupFixture([first, { ...first, offset: "9007199254741011" }]);
     expect(analyticsDeliveryGroupIntentId(group)).toBe(
       "source-group:f2dd2ccf3255716225a42d924e10a8983ab478acadae5542a8b3251006359976",
     );
-  });
-  it("preservesLosslessSparsePositionsAndCommitsTheirOrderedIdentity", () => {
-    expect(describeAnalyticsDeliveryGroup([first, last], 500)).toEqual({
-      stream: { transport: "kafka", epoch: "capture-one", topic: "sensor", partition: 0 },
-      first,
-      last,
-      memberCount: 2,
-      positionsDigest: "f2dd2ccf3255716225a42d924e10a8983ab478acadae5542a8b3251006359976",
-    });
-  });
-
-  it("acceptsExactlyTheConfiguredMaximumWithoutChangingMembershipIdentity", () => {
-    const positions = Array.from({ length: 500 }, (_, index) => ({
-      ...first,
-      offset: String(9007199254740993n + BigInt(index)),
-    }));
-    expect(describeAnalyticsDeliveryGroup(positions, 500).memberCount).toBe(500);
-    expect(describeAnalyticsDeliveryGroup([first], 1)).toEqual(
-      describeAnalyticsDeliveryGroup([first], 500),
-    );
-  });
-
-  it.each([0, 501, 1.5, Number.NaN])("rejectsInvalidMaximum: %s", (maximum) => {
-    expect(() => describeAnalyticsDeliveryGroup([first], maximum)).toThrow(/maximum/i);
-  });
-
-  it("rejectsEmptyAndOversizedGroups", () => {
-    expect(() => describeAnalyticsDeliveryGroup([], 500)).toThrow(/member|position|empty/i);
-    expect(() => describeAnalyticsDeliveryGroup([first, last], 1)).toThrow(
-      /maximum|member|position/i,
-    );
-  });
-
-  it.each(["epoch", "topic", "partition"] as const)("rejectsMixedStreamMembership: %s", (field) => {
-    const other: MetricStreamPosition = {
-      ...last,
-      [field]: field === "partition" ? 1 : "other",
-    };
-    expect(() => describeAnalyticsDeliveryGroup([first, other], 500)).toThrow(/stream/i);
-  });
-
-  it.each([
-    { name: "duplicate", positions: [first, first] },
-    { name: "reverse", positions: [last, first] },
-    {
-      name: "interior reversal",
-      positions: [first, last, { ...first, offset: "9007199254741000" }],
-    },
-  ])("rejectsNonIncreasingNativeOrder: $name", ({ positions }) => {
-    expect(() => describeAnalyticsDeliveryGroup(positions, 500)).toThrow(/order/i);
-  });
-
-  it("detectsChangedInteriorMembershipWithIdenticalEndpoints", () => {
-    const original = describeAnalyticsDeliveryGroup(
-      [first, { ...first, offset: "9007199254740994" }, last],
-      500,
-    );
-    const changed = describeAnalyticsDeliveryGroup(
-      [first, { ...first, offset: "9007199254740995" }, last],
-      500,
-    );
-    expect(original.positionsDigest).not.toBe(changed.positionsDigest);
-    expect(original.first).toEqual(changed.first);
-    expect(original.last).toEqual(changed.last);
-  });
-
-  it("canonicalizesFieldOrderAndDoesNotRetainMutableInputObjects", () => {
-    const input = { ...first };
-    const group = describeAnalyticsDeliveryGroup([input, last], 500);
-    const reordered = {
-      offset: first.offset,
-      partition: first.partition,
-      topic: first.topic,
-      epoch: first.epoch,
-      transport: first.transport,
-    };
-    expect(describeAnalyticsDeliveryGroup([reordered, last], 500).positionsDigest).toBe(
-      group.positionsDigest,
-    );
-    input.offset = "1";
-    expect(group.first).toMatchObject({ offset: "9007199254740993" });
-  });
-
-  it("rejectsDuplicateOffsetsOnTheSameStream", () => {
-    expect(() => describeAnalyticsDeliveryGroup([first, { ...first }], 500)).toThrow(
-      /identity|duplicate|order/i,
-    );
-  });
-
-  it("rejectsMalformedPositionAndUnknownTransportFields", () => {
-    expect(() =>
-      describeAnalyticsDeliveryGroup([{ ...first, offset: "9007199254740993.1" }], 500),
-    ).toThrow();
-    const unknownField = { ...first, unexpected: true };
-    expect(() => describeAnalyticsDeliveryGroup([unknownField], 500)).toThrow();
   });
 });
 

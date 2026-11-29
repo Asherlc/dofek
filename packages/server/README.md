@@ -21,6 +21,22 @@ no additional duration is stored.
 The stage endpoints apply the same response schema to cache hits, so retained
 responses also include duration seconds after deployment.
 
+The web `sleep.list` and mobile `recovery.sleepAnalytics` charts show one
+canonical episode per chart day, calculated by shifting the UTC start six hours
+earlier. Each row includes the selected session, contributing session IDs,
+nullable sleep onset evidence, and overlapping source records for Source Review.
+The account's chart-day access bounds apply before reconciliation. Requested
+dates filter the resulting episodes so a shorter range retains the same
+episode identity and onset evidence.
+[Episode reader](src/repositories/sleep-episode-analysis.ts) ·
+[Chart projection](src/repositories/clickhouse-sleep-repository.ts)
+
+`sleep.latest`, `sleep.latestStages`, and `sleep.stagesByDate` use the same
+nightly projection and cache results within the account's access window. Stage
+detail can draw recorded intervals from an authorized overlapping source.
+[Sleep repository](src/repositories/sleep-repository.ts) ·
+[Sleep router](src/routers/sleep.ts)
+
 The [climbing](src/routers/climbing.ts) and [strength](src/routers/strength.ts)
 weekly volume queries provide the charts with attempt counts, working sets,
 weight multiplied by repetitions, and recorded activity duration. The
@@ -247,13 +263,21 @@ and [mobile training screen](../mobile/app/strain.tsx).
 
 ### Late workouts and sleep
 
-The protected Sleep procedure compares workout finishes with verified Polar
-sleep onset and a local-time reference for the same month and day type. The
-account's access window applies to the displayed nights, reference nights,
-preceding wakes, and workouts. Timing stays available when heart-rate load is
-unavailable. Load requires a complete, current one-second FIT recording for
-each workout in the bout and uses a profile maximum heart rate or a labeled
-age estimate. Web and iOS receive the same evidence and chart positions.
+The protected Sleep procedure and MCP sleep tools use the same episode reader
+as the charts. Completed Polar records can supply a provider-detected onset.
+Any source with a recorded asleep stage inside the session can supply an onset
+estimate, including WHOOP and Apple Health. Onset evidence identifies its source
+session and method. A bare session start remains available as recording context.
+[Polar sleep API](https://www.polar.com/accesslink-api/#schemasleep) ·
+[Apple HealthKit sleep categories](https://developer.apple.com/documentation/healthkit/hkcategoryvaluesleepanalysis) ·
+[WHOOP stage importer](../../src/providers/whoop/sync-sleep.ts)
+
+The workout matcher compares finish times with the night's onset and a
+local-time reference for the same month and day type. The account's access
+window applies to the displayed nights, reference nights, preceding wakes, and
+workouts. Timing stays available when heart-rate load is unavailable. Load
+requires a complete, current one-second FIT recording for each workout in the
+bout and uses a profile maximum heart rate or a labeled age estimate.
 [Design and study rules](../../docs/superpowers/specs/2026-11-21-late-workouts-and-sleep-design.md)
 
 - **Activity hardware**: `activity.hardware` resolves owned, visible activity

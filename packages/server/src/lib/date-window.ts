@@ -313,18 +313,6 @@ export function timestampWindowStart(endDate: string, days: number): SQL {
   return sql`(${endDate}::date - ${days}::int)::timestamp`;
 }
 
-export function timestampWindowStartPredicate(
-  column: SQL,
-  endDate: string,
-  days: RangeDays,
-  operator: RangeOperator = ">",
-): SQL {
-  if (days === null) return sql``;
-  return operator === ">="
-    ? sql`AND ${column} >= ${timestampWindowStart(endDate, days)}`
-    : sql`AND ${column} > ${timestampWindowStart(endDate, days)}`;
-}
-
 export function currentDateRangePredicate(
   column: SQL,
   days: RangeDays,

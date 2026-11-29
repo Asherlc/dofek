@@ -175,7 +175,12 @@ async function readWakeWindows<Row extends ActivityRow>(
   );
   const windows = chronological.flatMap(({ timing }, index): WakeWindow[] => {
     const previous = chronological[index - 1]?.timing;
-    if (!previous?.ended_at || Date.parse(previous.ended_at) >= Date.parse(timing.started_at)) {
+    // Workout callers bound activities by the onset they will actually compare against; the
+    // legacy summary callers keep the recorded session start.
+    const accessTimezone = access?.timezone;
+    const onset = accessTimezone ? timing.sleep_onset : null;
+    const cutoff = onset ? onset.timestamp : timing.started_at;
+    if (!previous?.ended_at || Date.parse(previous.ended_at) >= Date.parse(cutoff)) {
       return [];
     }
     if (access) {
@@ -183,9 +188,12 @@ async function readWakeWindows<Row extends ActivityRow>(
       const wakeDate = analysisLocalClock(previous.ended_at, access.timezone).date;
       if (wakeDate < access.startDate || wakeDate > access.endDate) return [];
     }
+    const cutoffDate =
+      onset && accessTimezone
+        ? analysisLocalClock(cutoff, accessTimezone).date
+        : timing.local_start_date;
     const calendarDays =
-      (Date.parse(timing.local_start_date) -
-        Date.parse(previous.local_wake_date ?? previous.local_start_date)) /
+      (Date.parse(cutoffDate) - Date.parse(previous.local_wake_date ?? previous.local_start_date)) /
       86_400_000;
     if (calendarDays > 2) return [];
     return [
@@ -193,7 +201,7 @@ async function readWakeWindows<Row extends ActivityRow>(
         sleep_id: timing.selected_session_id,
         previous_id: previous.selected_session_id,
         wake_at: previous.ended_at,
-        sleep_start: timing.started_at,
+        sleep_start: cutoff,
       },
     ];
   });

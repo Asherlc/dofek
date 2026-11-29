@@ -3,7 +3,11 @@
 The [sleep-stage chart](components/charts/Hypnogram.tsx) presents four labeled
 lanes with solid recorded intervals and blank gaps, matching the web chart. Tap
 a block or an interval in View chart data to inspect its stage, start, end, and
-server-computed duration. The persisted-query contract invalidates older sleep
+server-computed duration. When the server marks every asleep interval
+`stage_unspecified` (timings recorded without stage detail), the chart shows
+Awake and Asleep lanes, explains that stages were unavailable, and labels those
+intervals Asleep in the data disclosure and selection detail without changing
+their recorded times. The persisted-query contract invalidates older sleep
 responses that lack interval durations.
 
 The mobile app for Dofek. Built with Expo and React Native, with native Swift modules for HealthKit and WHOOP BLE synchronization.
@@ -888,8 +892,8 @@ metadata to `null`, using a [Zod default](https://zod.dev/api#defaults) while
 retaining a required nullable field in parsed records. Older responses during
 rolling deployments can therefore use the representative activity type for an
 unnamed activity. Supplied primary titles and types keep precedence in the
-[activity card](components/ActivityCard.tsx); unrelated required response fields
-remain validated.
+[completed activity card](components/CompletedActivityCard.tsx); unrelated required
+response fields remain validated.
 
 Cycling activities resolve dated manual FTP from `activity.powerZones`. When
 power is present and no FTP applies, **Set FTP for this date** opens Models &

@@ -76,17 +76,31 @@ describe("recoveryRouter", () => {
     const today = new Date().toISOString().slice(0, 10);
     return rows.map((row) => {
       const durationMinutes = Number(row.duration_minutes ?? 480);
+      const providerId = String(row.provider_id ?? "apple_health");
+      const sessionId = `session-${String(row.date ?? today)}-${providerId}`;
+      // The canonical sleep reader consumes reconciled episode rows, not daily_sleep rows.
+      const episodeFields = {
+        selected_session_id: sessionId,
+        source_session_ids: [sessionId],
+        source_providers: [providerId],
+        is_nap: false,
+        sleep_kind_recorded: true,
+        sleep_onset: null,
+        source_members: [],
+        provider_id: providerId,
+        timezone: null,
+        start_utc_offset_minutes: 0,
+        end_utc_offset_minutes: 0,
+        local_time_source: "device_offset",
+        staging_available: Boolean(row.staging_available ?? true),
+      };
       if ("bedtime_hour" in row || "waketime_hour" in row) {
         const bedtimeHour = Number(row.bedtime_hour ?? 22);
         const waketimeHour = Number(row.waketime_hour ?? 6);
         const rowDate = String(row.date ?? today);
         return {
+          ...episodeFields,
           date: rowDate,
-          provider_id: String(row.provider_id ?? "apple_health"),
-          timezone: null,
-          start_utc_offset_minutes: 0,
-          end_utc_offset_minutes: 0,
-          local_time_source: "device_offset",
           started_at: hourTimestamp(rowDate, bedtimeHour),
           ended_at: hourTimestamp(rowDate, waketimeHour),
           duration_minutes: durationMinutes,
@@ -95,7 +109,6 @@ describe("recoveryRouter", () => {
           light_minutes: durationMinutes,
           awake_minutes: 0,
           efficiency_pct: null,
-          staging_available: Boolean(row.staging_available ?? true),
         };
       }
 
@@ -109,12 +122,8 @@ describe("recoveryRouter", () => {
           : sleepMinutes;
       const awakeMinutes = Math.max(0, durationMinutes - sleepMinutes);
       return {
+        ...episodeFields,
         date: String(row.date ?? today),
-        provider_id: String(row.provider_id ?? "apple_health"),
-        timezone: null,
-        start_utc_offset_minutes: 0,
-        end_utc_offset_minutes: 0,
-        local_time_source: "device_offset",
         started_at: `${String(row.date ?? today)}T04:00:00Z`,
         ended_at: `${String(row.date ?? today)}T12:00:00Z`,
         duration_minutes: durationMinutes,
@@ -123,7 +132,6 @@ describe("recoveryRouter", () => {
         light_minutes: lightMinutes,
         awake_minutes: awakeMinutes,
         efficiency_pct: row.efficiency ?? row.efficiency_pct ?? null,
-        staging_available: Boolean(row.staging_available ?? true),
       };
     });
   }
@@ -132,7 +140,12 @@ describe("recoveryRouter", () => {
     return {
       ...makeMockSensorStore([]),
       query: vi.fn(async (_schema: unknown, query: string) => {
-        if (query.includes("analytics.daily_sleep")) return toSleepRows(rows);
+        if (
+          query.includes("analytics.daily_sleep") ||
+          query.includes("postgres_fitness.sleep_session")
+        ) {
+          return toSleepRows(rows);
+        }
         if (query.includes("analytics.daily_strain")) {
           if (rows.some((row) => "daily_load" in row || "acute_load" in row)) return rows;
           return [{ load: rows[0]?.yesterday_load ?? 0 }];
@@ -311,7 +324,7 @@ describe("recoveryRouter", () => {
         rolling_avg_duration: 420,
       }));
       const caller = makeCaller(rows);
-      const result = await caller.sleepAnalytics({ days: 90 });
+      const result = await caller.sleepAnalytics({ days: 90, endDate: "2024-01-31" });
 
       expect(result.nightly).toHaveLength(14);
       expect(result.nightly[0]?.durationMinutes).toBe(480);
@@ -333,7 +346,7 @@ describe("recoveryRouter", () => {
         },
       ];
       const caller = makeCaller(rows);
-      const result = await caller.sleepAnalytics({ days: 90 });
+      const result = await caller.sleepAnalytics({ days: 90, endDate: "2024-01-31" });
 
       expect(result.nightly[0]?.deepPct).toBe(15.5);
       expect(result.nightly[0]?.remPct).toBe(20.8);
@@ -357,7 +370,7 @@ describe("recoveryRouter", () => {
         },
       ];
       const caller = makeCaller(rows);
-      const result = await caller.sleepAnalytics({ days: 90 });
+      const result = await caller.sleepAnalytics({ days: 90, endDate: "2024-01-31" });
 
       expect(result.nightly[0]?.rollingAvgDuration).toBe(420);
     });
@@ -377,14 +390,14 @@ describe("recoveryRouter", () => {
         },
       ];
       const caller = makeCaller(rows);
-      const result = await caller.sleepAnalytics({ days: 90 });
+      const result = await caller.sleepAnalytics({ days: 90, endDate: "2024-01-31" });
 
       expect(result.nightly[0]?.rollingAvgDuration).toBe(420);
     });
 
     it("returns empty analytics when no data", async () => {
       const caller = makeCaller([]);
-      const result = await caller.sleepAnalytics({ days: 90 });
+      const result = await caller.sleepAnalytics({ days: 90, endDate: "2024-01-31" });
       expect(result.nightly).toEqual([]);
       expect(result.averageSleepMinutes).toBeNull();
       expect(result.averageEfficiencyPercent).toBeNull();

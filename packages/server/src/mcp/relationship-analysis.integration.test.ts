@@ -230,7 +230,9 @@ describe("read-only relationship analysis through MCP", () => {
         selected_session_id: night,
         started_at: "2026-11-19T06:51:43Z",
         local_start_date: "2026-11-18",
-        onset_time: "10:51 PM",
+        onset_time: null,
+        recording_start_time: "10:51 PM",
+        sleep_onset: null,
         local_wake_date: "2026-11-19",
         display_timezone: zone,
         timezone_source: "caller",
@@ -249,7 +251,8 @@ describe("read-only relationship analysis through MCP", () => {
     const dst = { start_date: "2026-11-01", end_date: "2026-11-01" };
     expect(await call("get_sleep_summary", { ...dst, timezone: zone })).toMatchObject([
       {
-        onset_time: "10:30 PM",
+        onset_time: null,
+        recording_start_time: "10:30 PM",
         wake_time: "6:30 AM",
         local_start_date: "2026-10-31",
         timezone_source: "caller",
@@ -257,7 +260,8 @@ describe("read-only relationship analysis through MCP", () => {
     ]);
     expect(await call("get_sleep_summary", dst)).toMatchObject([
       {
-        onset_time: "1:30 AM",
+        onset_time: null,
+        recording_start_time: "1:30 AM",
         wake_time: "9:30 AM",
         display_timezone: "America/New_York",
         timezone_source: "source",

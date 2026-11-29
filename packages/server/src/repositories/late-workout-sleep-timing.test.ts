@@ -1,3 +1,4 @@
+import type { SleepOnset } from "@dofek/training/sleep-onset";
 import { describe, expect, it } from "vitest";
 import { buildLateWorkoutSleepTiming } from "./late-workout-sleep-timing.ts";
 import type { WorkoutWindow } from "./pre-sleep-activity-repository.ts";
@@ -12,9 +13,22 @@ function episode(
   end: string,
   timezone = "UTC",
   provider = "polar",
+  onset?: SleepOnset | null,
 ): SleepEpisode {
-  const onset = analysisLocalClock(start, timezone);
+  const startClock = analysisLocalClock(start, timezone);
   const wake = analysisLocalClock(end, timezone);
+  const resolvedOnset =
+    onset === undefined
+      ? provider === "polar" && Date.parse(end) > Date.parse(start)
+        ? {
+            timestamp: start,
+            method: "provider_detected" as const,
+            source_session_id: id,
+            source_provider: provider,
+            duration_minutes: (Date.parse(end) - Date.parse(start)) / 60_000,
+          }
+        : null
+      : onset;
   return {
     date: wake.date,
     timing: {
@@ -25,8 +39,8 @@ function episode(
       source_name: null,
       started_at: start,
       ended_at: end,
-      local_start_date: onset.date,
-      local_start_time: onset.time,
+      local_start_date: startClock.date,
+      local_start_time: startClock.time,
       local_wake_date: wake.date,
       local_wake_time: wake.time,
       display_timezone: timezone,
@@ -40,8 +54,10 @@ function episode(
       is_nap: false,
       sleep_kind_recorded: true,
       elapsed_minutes: (Date.parse(end) - Date.parse(start)) / 60_000,
+      sleep_onset: resolvedOnset,
     },
     duration_minutes: 410,
+    knownTimeAsleepMinutes: provider === "oura" || provider === "polar" ? 410 : null,
     efficiency_pct: null,
     staging_available: false,
     stages_minutes: { deep: null, rem: null, light: null, awake: null },
@@ -337,6 +353,56 @@ describe("late workout sleep timing", () => {
       durationMinutes: 410,
       durationReason: null,
       habitualOnset: { referenceNights: [{ episodeId: "reference" }] },
+    });
+  });
+
+  it("does not infer onset from the Polar provider without shared evidence", () => {
+    const polar = episode(
+      "target",
+      target.timing.started_at,
+      "2026-03-10T07:00:00Z",
+      "UTC",
+      "polar",
+      null,
+    );
+
+    expect(timing([], [polar, reference])).toMatchObject({
+      status: "onset_unavailable",
+      actualOnset: null,
+      durationMinutes: 410,
+      durationReason: null,
+    });
+  });
+
+  it("uses staged onset evidence from any provider and exposes its provenance", () => {
+    const staged = episode(
+      "target",
+      target.timing.started_at,
+      "2026-03-10T07:00:00Z",
+      "UTC",
+      "whoop",
+      {
+        timestamp: "2026-03-10T00:30:00Z",
+        method: "first_asleep_stage",
+        source_session_id: "stage-source",
+        source_provider: "whoop",
+        duration_minutes: null,
+      },
+    );
+
+    expect(timing([workout("21:00", "22:00")], [staged, reference])).toMatchObject({
+      status: "matched",
+      actualOnset: "2026-03-10T00:30:00Z",
+      durationMinutes: null,
+      minutesFromFinishToSleep: 150,
+      sleepProvider: "whoop",
+      sleepOnset: {
+        timestamp: "2026-03-10T00:30:00Z",
+        method: "first_asleep_stage",
+        source_session_id: "stage-source",
+        source_provider: "whoop",
+        duration_minutes: null,
+      },
     });
   });
 });

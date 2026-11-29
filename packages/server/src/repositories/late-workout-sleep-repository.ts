@@ -138,6 +138,7 @@ function presentNight(
     sourceSessionIds: night.selectedEpisode.timing.source_session_ids,
     sourceProviders: night.selectedEpisode.timing.source_providers,
     previousWake: night.previousWake,
+    sleepOnset: night.sleepOnset,
     status: ambiguousDate ? "ambiguous_sleep_date" : night.status,
     reason,
     workouts: night.workouts.map(
@@ -237,7 +238,7 @@ export class LateWorkoutSleepRepository {
       startDate: contextStart,
       endDate: permittedEnd,
       profileTimezone: this.#timezone,
-      detectedOnsetAccess: {
+      access: {
         startDate: this.#access.kind === "limited" ? this.#access.startDate : contextStart,
         endDate:
           this.#access.kind === "limited"

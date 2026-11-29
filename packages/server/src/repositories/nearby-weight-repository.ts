@@ -5,13 +5,7 @@ import {
   clickHouseAccessPredicate,
 } from "../billing/entitlement.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
-import {
-  type DirectWeightObservation,
-  MAX_NEARBY_WEIGHT_DAYS,
-  selectNearbyWeight,
-  type UnavailableWeightEvidence,
-  type WeightEvidence,
-} from "./nearby-weight.ts";
+import { type DirectWeightObservation, MAX_NEARBY_WEIGHT_DAYS } from "./nearby-weight.ts";
 
 const weightRowSchema = z.object({
   date: z.string(),
@@ -68,27 +62,4 @@ export async function loadDirectWeightObservations(
     sourceRecordId: row.external_id,
     ...(row.record_id ? { recordId: row.record_id } : {}),
   }));
-}
-
-export class NearbyWeightRepository {
-  readonly #store: Pick<ActivitySensorStore, "query">;
-  readonly #userId: string;
-  readonly #timezone: string;
-
-  constructor(store: Pick<ActivitySensorStore, "query">, userId: string, timezone: string) {
-    this.#store = store;
-    this.#userId = userId;
-    this.#timezone = timezone;
-  }
-
-  async getForDate(date: string): Promise<WeightEvidence | UnavailableWeightEvidence> {
-    const observations = await loadDirectWeightObservations(
-      this.#store,
-      this.#userId,
-      this.#timezone,
-      date,
-      date,
-    );
-    return selectNearbyWeight(date, observations);
-  }
 }

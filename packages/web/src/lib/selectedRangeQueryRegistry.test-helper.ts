@@ -3,7 +3,6 @@ export const SELECTED_RANGE_QUERY_REGISTRY = {
     "dailyMetrics.trends",
     "dailyMetrics.list",
     "dailyMetrics.hrvBaseline",
-    "dailyMetrics.recorded",
     "stress.scores",
     "bodyAnalytics.weightOverview",
     "insights.compute",
@@ -36,7 +35,7 @@ export const SELECTED_RANGE_QUERY_REGISTRY = {
     "recovery.workloadRatio",
     "recovery.sleepAnalytics",
   ],
-  sleep: ["sleep.list", "sleep.lateWorkouts", "dailyMetrics.recorded", "insights.compute"],
+  sleep: ["sleep.list", "sleep.lateWorkouts", "insights.compute"],
   strength: [
     "strength.loggedSetComparison",
     "strength.volumeOverTime",

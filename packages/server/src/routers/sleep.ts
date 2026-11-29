@@ -23,7 +23,11 @@ export const sleepRouter = router({
         ctx.accessWindow,
         ctx.sensorStore,
       ).list(input),
-    { outputSchema: lateWorkoutSleepSchema, scopeByAccessWindow: true },
+    {
+      outputSchema: lateWorkoutSleepSchema,
+      scopeByAccessWindow: true,
+      keyVersion: "v2",
+    },
   ),
 
   list: selectedChartDateRangeQuery(
@@ -39,11 +43,18 @@ export const sleepRouter = router({
       );
       return repo.list(range.days, input.endDate);
     },
+    {
+      scopeByAccessWindow: true,
+      keyVersion: "v2",
+    },
   ),
 
+  // Bump the cache keys with the new required stage_unspecified output field so
+  // pre-change payloads are not read (and reported to Sentry) during rollout.
   stages: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
     outputSchema: z.array(sleepStageRowSchema),
+    keyVersion: "sleep-stage-unspecified-v2",
   })
     .input(z.object({ sessionId: z.guid() }))
     .query(({ ctx, input }) => {
@@ -60,6 +71,8 @@ export const sleepRouter = router({
   latestStages: cachedProtectedQuery({
     maxAge: CacheTTL.SHORT,
     outputSchema: z.array(sleepStageRowSchema),
+    scopeByAccessWindow: true,
+    keyVersion: "sleep-stage-unspecified-v2",
   }).query(({ ctx }) => {
     const repo = new SleepRepository(
       ctx.db,
@@ -71,7 +84,12 @@ export const sleepRouter = router({
     return repo.getLatestStages();
   }),
 
-  stagesByDate: cachedProtectedQuery({ maxAge: CacheTTL.SHORT, outputSchema: stagesByDateSchema })
+  stagesByDate: cachedProtectedQuery({
+    maxAge: CacheTTL.SHORT,
+    outputSchema: stagesByDateSchema,
+    scopeByAccessWindow: true,
+    keyVersion: "sleep-stage-unspecified-v2",
+  })
     .input(z.object({ date: z.iso.date().optional() }).optional())
     .output(stagesByDateSchema)
     .query(({ ctx, input }) => {
@@ -85,7 +103,11 @@ export const sleepRouter = router({
       return repo.getStagesByDate(input?.date);
     }),
 
-  latest: cachedProtectedQuery({ maxAge: CacheTTL.SHORT }).query(async ({ ctx }) => {
+  latest: cachedProtectedQuery({
+    maxAge: CacheTTL.SHORT,
+    scopeByAccessWindow: true,
+    keyVersion: "v2",
+  }).query(async ({ ctx }) => {
     const repo = new SleepRepository(
       ctx.db,
       ctx.userId,
