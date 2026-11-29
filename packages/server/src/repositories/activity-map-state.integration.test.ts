@@ -110,7 +110,8 @@ describe("activity map readiness", () => {
       buildActivitySummaryViewSql(),
       `CREATE TABLE analytics.activity_location_sample
        (activity_id UUID,user_id UUID,recorded_at DateTime64(9,'UTC'),source_metric_stream_id UUID,
-        lat Nullable(Float64),lng Nullable(Float64),is_deleted UInt8,source_refreshed_at DateTime64(9,'UTC'),refresh_version UInt64)
+        member_activity_id Nullable(UUID),lat Nullable(Float64),lng Nullable(Float64),is_deleted UInt8,
+        source_refreshed_at DateTime64(9,'UTC'),refresh_version UInt64)
        ENGINE=ReplacingMergeTree(refresh_version) ORDER BY (user_id,activity_id,source_metric_stream_id)`,
     ])
       await client.command({ query: rewrite(query) });
@@ -131,6 +132,7 @@ describe("activity map readiness", () => {
           started_at: row.startedAt.toISOString(),
           ended_at: row.endedAt?.toISOString(),
           member_activity_ids: [row.id],
+          active_member_activity_ids: [row.id],
           refreshed_at: "2026-10-02 16:00:00",
           source_synced_at: "2026-10-02 16:00:00",
         })),

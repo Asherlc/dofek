@@ -6,7 +6,8 @@ import { z } from "zod";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
-import { ActivityRepository } from "./activity-repository.ts";
+import { createClickHouseTestActivitySensorStore } from "../routers/clickhouse-integration-test-helpers.ts";
+import { ActivityRepository, type ActivitySensorStore } from "./activity-repository.ts";
 import { StrengthRepository } from "./strength-repository.ts";
 
 const idRowSchema = z.object({ id: z.string().uuid() });
@@ -18,6 +19,7 @@ const primaryMemberRowSchema = z.object({ representative_activity_id: z.string()
 
 describe("StrengthRepository activity scope", () => {
   let testContext: TestContext;
+  let sensorStore: ActivitySensorStore;
   const gapExerciseName = "Progressive Overload Gap Test";
 
   beforeAll(async () => {
@@ -105,6 +107,7 @@ describe("StrengthRepository activity scope", () => {
             ) VALUES (${activityId}, ${gapExerciseId}, 0, 0, 'working', ${weightKg}, 10)`,
       );
     }
+    sensorStore = await createClickHouseTestActivitySensorStore(testContext);
   }, 60_000);
 
   afterAll(async () => {
@@ -113,7 +116,13 @@ describe("StrengthRepository activity scope", () => {
 
   it("matches selected-window analytics to the activity-list strength scope", async () => {
     const strengthRepository = new StrengthRepository(testContext.db, TEST_USER_ID, "UTC");
-    const activityRepository = new ActivityRepository(testContext.db, TEST_USER_ID, "UTC");
+    const activityRepository = new ActivityRepository(
+      testContext.db,
+      TEST_USER_ID,
+      "UTC",
+      undefined,
+      sensorStore,
+    );
 
     const volume = await strengthRepository.getVolumeOverTime(30);
     const activities = await activityRepository.list({
