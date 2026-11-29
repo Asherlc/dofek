@@ -356,7 +356,7 @@ export class ActivityListRepository extends BaseRepository {
     const canonicalTypeFilter = canonicalType
       ? "AND activity.canonical_type = {canonicalType:String}"
       : "";
-    // ClickHouse inlines CTEs, so the outer alias must differ from the inner table alias.
+    // ClickHouse expands CTEs inline, so the outer alias must differ from the inner table alias.
     const cursorFilter = normalizedCursor
       ? `WHERE (sort_started_at, id) < (
            SELECT tuple(sort_started_at, id) FROM filtered_activities
