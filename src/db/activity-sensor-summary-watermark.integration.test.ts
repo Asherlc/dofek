@@ -521,11 +521,12 @@ ORDER BY (user_id, activity_id, recorded_date, channel, recorded_at)`;
 }
 
 function insertCurrentActivitiesSql(targetSchema: string): string {
-  return `INSERT INTO ${targetSchema}.source_activity (activity_id, user_id, started_at, is_deleted) VALUES
-  ('${historicalActivityId}', '${testUserId}', toDateTime64('2019-07-16 14:56:37', 6, 'UTC'), 0),
-  ('${unrelatedActivityId}', '${testUserId}', toDateTime64('2026-07-04 01:00:00', 6, 'UTC'), 0),
-  ('${tombstonedActivityId}', '${testUserId}', toDateTime64('2026-07-05 01:00:00', 6, 'UTC'), 0),
-  ('${singleAltitudeActivityId}', '${testUserId}', toDateTime64('2026-07-06 01:00:00', 6, 'UTC'), 0)`;
+  return `INSERT INTO ${targetSchema}.source_activity
+    (activity_id, user_id, started_at, active_member_activity_ids, is_deleted) VALUES
+  ('${historicalActivityId}', '${testUserId}', toDateTime64('2019-07-16 14:56:37', 6, 'UTC'), ['00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000012'], 0),
+  ('${unrelatedActivityId}', '${testUserId}', toDateTime64('2026-07-04 01:00:00', 6, 'UTC'), [], 0),
+  ('${tombstonedActivityId}', '${testUserId}', toDateTime64('2026-07-05 01:00:00', 6, 'UTC'), [], 0),
+  ('${singleAltitudeActivityId}', '${testUserId}', toDateTime64('2026-07-06 01:00:00', 6, 'UTC'), [], 0)`;
 }
 
 function insertHistoricalPowerSamplesSql(targetSchema: string): string {
@@ -554,6 +555,7 @@ function insertExistingHistoricalSummarySql(targetSchema: string): string {
     avg_power,
     power_sample_count,
     source_refresh_version,
+    activity_source_refresh_version,
     refresh_version,
     is_deleted,
     refreshed_at
@@ -563,6 +565,7 @@ function insertExistingHistoricalSummarySql(targetSchema: string): string {
     100.0,
     1,
     50,
+    1,
     150,
     0,
     toDateTime64('2026-07-10 05:00:00', 9, 'UTC')
@@ -575,6 +578,7 @@ function insertUnrelatedFreshSummarySql(targetSchema: string): string {
     user_id,
     sample_count,
     source_refresh_version,
+    activity_source_refresh_version,
     refresh_version,
     is_deleted,
     refreshed_at
@@ -583,6 +587,7 @@ function insertUnrelatedFreshSummarySql(targetSchema: string): string {
     '${testUserId}',
     1,
     200,
+    1,
     200,
     0,
     toDateTime64('2026-07-10 15:00:00', 9, 'UTC')
@@ -595,6 +600,7 @@ function insertExistingTombstoneSql(targetSchema: string): string {
     user_id,
     sample_count,
     source_refresh_version,
+    activity_source_refresh_version,
     refresh_version,
     is_deleted,
     refreshed_at
@@ -603,6 +609,7 @@ function insertExistingTombstoneSql(targetSchema: string): string {
     '${testUserId}',
     0,
     100,
+    1,
     200,
     1,
     toDateTime64('2026-07-10 15:00:00', 9, 'UTC')
