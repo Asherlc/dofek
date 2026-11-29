@@ -302,6 +302,7 @@ SELECT
   distance_per_activity.total_distance AS total_distance,
   centroid_per_activity.centroid_lat AS centroid_lat,
   centroid_per_activity.centroid_lng AS centroid_lng,
+  toUInt64(0) AS activity_source_refresh_version,
   toUInt64(toUnixTimestamp64Nano(now64(9))) AS refresh_version,
   toUInt8(0) AS is_deleted,
   now64(9) AS refreshed_at

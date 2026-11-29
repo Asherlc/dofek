@@ -175,7 +175,7 @@ describe("running step cadence read model", () => {
       buildActivityStepCadenceRowsTableSql().replaceAll("analytics.", `${database}.`),
       buildActivitySummaryRowsTableSql().replaceAll("analytics.", `${database}.`),
       buildActivitySensorSummaryRowsTableSql().replaceAll("analytics.", `${database}.`),
-      `CREATE TABLE ${database}.activity_location_summary_rows(activity_id UUID,user_id UUID,total_distance Nullable(Float64),centroid_lat Nullable(Float64),centroid_lng Nullable(Float64),refresh_version UInt64,is_deleted UInt8,refreshed_at DateTime64(9,'UTC')) ENGINE=ReplacingMergeTree(refresh_version) ORDER BY (user_id,activity_id)`,
+      `CREATE TABLE ${database}.activity_location_summary_rows(activity_id UUID,user_id UUID,total_distance Nullable(Float64),centroid_lat Nullable(Float64),centroid_lng Nullable(Float64),activity_source_refresh_version UInt64 DEFAULT 0,refresh_version UInt64,is_deleted UInt8,refreshed_at DateTime64(9,'UTC')) ENGINE=ReplacingMergeTree(refresh_version) ORDER BY (user_id,activity_id)`,
     ];
     for (const query of statements) await client.command({ query });
   });
