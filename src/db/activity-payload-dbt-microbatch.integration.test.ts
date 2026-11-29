@@ -1020,6 +1020,7 @@ describe("activity payload dbt batch reconciliation", () => {
       })
         .replaceAll("{{ ref('deduped_sensor') }}", `${database}.deduped_sensor`)
         .replaceAll("{{ ref('deduped_activities') }}", `${database}.deduped_activities`)
+        .replaceAll("{{ ref('sensor_scalar_sample') }}", `${database}.sensor_scalar_sample`)
         .concat("\nSETTINGS max_threads = 1, join_use_nulls = 1");
     const rebuildActivitySamples = async () => {
       await client.command({
@@ -1170,7 +1171,8 @@ describe("activity payload dbt batch reconciliation", () => {
       { source_id: bEvent, source_activity_id: bMember, scalar: 180 },
     ]);
 
-    // Intended RED: the same group must now expose A's surviving sample.
+    // The global winner is unchanged, but the group must now expose A's
+    // surviving same-timestamp sample through the per-group fallback.
     await rebuildActivitySamples();
     expect(await readSample()).toMatchObject({
       activity_id_text: group,

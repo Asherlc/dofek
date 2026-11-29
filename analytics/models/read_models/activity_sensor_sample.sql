@@ -40,6 +40,42 @@ batch_samples AS (
     LIMIT 1 BY user_id, channel, recorded_date, recorded_at
 ),
 
+-- deduped_sensor keeps a single global winner per timestamp. When that winner's
+-- provenance member leaves a group's active set, the group must still see the
+-- next eligible candidate captured at the same timestamp. Candidates use the
+-- same ranking as deduped_sensor and are resolved per group below.
+fallback_candidates AS (
+    SELECT
+        samples.user_id AS user_id,
+        samples.recorded_date AS recorded_date,
+        samples.recorded_at AS recorded_at,
+        samples.channel AS channel,
+        arraySort(
+            candidate -> (candidate.10, candidate.2, candidate.11, candidate.8),
+            groupArrayIf(
+                tuple(
+                    samples.scalar,
+                    samples.provider_id,
+                    samples.member_activity_id,
+                    samples.device_id,
+                    samples.source_external_id,
+                    samples.source_type,
+                    samples.measurement_kind,
+                    samples.id,
+                    samples.activity_id,
+                    samples.provider_priority,
+                    samples.channel = 'heart_rate' AND samples.measurement_kind = 'estimated'
+                ),
+                samples._peerdb_is_deleted = 0
+            )
+        ) AS candidates
+    FROM {{ ref('sensor_scalar_sample') }} AS samples
+    WHERE (samples.user_id, samples.channel, samples.recorded_date, samples.recorded_at) IN (
+        SELECT user_id, channel, recorded_date, recorded_at FROM batch_samples
+    )
+    GROUP BY samples.user_id, samples.recorded_date, samples.recorded_at, samples.channel
+),
+
 activity_group_state AS (
     SELECT
         deduped.activity_id AS group_activity_id,
@@ -98,7 +134,7 @@ activity_days AS (
     FROM current_activity
 ),
 
-activity_samples AS (
+resolved_samples AS (
     SELECT
         activity_days.activity_id AS activity_id,
         samples.user_id AS user_id,
@@ -113,19 +149,88 @@ activity_samples AS (
         samples.source_type AS source_type,
         samples.source_metric_stream_id AS source_metric_stream_id,
         samples.measurement_kind AS measurement_kind,
+        samples.source_activity_id AS source_activity_id,
         samples.is_deleted AS is_deleted,
-        greatest(samples.refreshed_at, activity_days.source_synced_at) AS source_refreshed_at
+        samples.refreshed_at AS refreshed_at,
+        activity_days.source_synced_at AS group_source_synced_at,
+        samples.source_activity_id IS null
+            OR has(activity_days.active_member_activity_ids, assumeNotNull(samples.source_activity_id))
+            AS winner_eligible,
+        arrayExists(
+            candidate -> candidate.9 IS null
+                OR has(activity_days.active_member_activity_ids, assumeNotNull(candidate.9)),
+            fallback.candidates
+        ) AS has_fallback,
+        arrayFirst(
+            candidate -> candidate.9 IS null
+                OR has(activity_days.active_member_activity_ids, assumeNotNull(candidate.9)),
+            fallback.candidates
+        ) AS fallback_sample
     FROM batch_samples AS samples
     INNER JOIN activity_days
         ON activity_days.user_id = samples.user_id
         AND activity_days.recorded_date = samples.recorded_date
         AND samples.recorded_at >= activity_days.started_at
         AND samples.recorded_at <= activity_days.effective_ended_at
-        AND (
-            samples.source_activity_id IS null
-            OR has(activity_days.active_member_activity_ids, assumeNotNull(samples.source_activity_id))
-        )
+    LEFT JOIN fallback_candidates AS fallback
+        ON fallback.user_id = samples.user_id
+        AND fallback.channel = samples.channel
+        AND fallback.recorded_date = samples.recorded_date
+        AND fallback.recorded_at = samples.recorded_at
     WHERE samples.is_deleted = 0
+),
+
+activity_samples AS (
+    SELECT
+        resolved.activity_id AS activity_id,
+        resolved.user_id AS user_id,
+        resolved.recorded_at AS recorded_at,
+        resolved.recorded_date AS recorded_date,
+        resolved.channel AS channel,
+        if(
+            resolved.winner_eligible,
+            resolved.scalar,
+            tupleElement(resolved.fallback_sample, 1)
+        ) AS scalar,
+        if(
+            resolved.winner_eligible,
+            resolved.provider_id,
+            tupleElement(resolved.fallback_sample, 2)
+        ) AS provider_id,
+        if(
+            resolved.winner_eligible,
+            resolved.member_activity_id,
+            tupleElement(resolved.fallback_sample, 3)
+        ) AS member_activity_id,
+        if(
+            resolved.winner_eligible,
+            resolved.device_id,
+            tupleElement(resolved.fallback_sample, 4)
+        ) AS device_id,
+        if(
+            resolved.winner_eligible,
+            resolved.source_external_id,
+            tupleElement(resolved.fallback_sample, 5)
+        ) AS source_external_id,
+        if(
+            resolved.winner_eligible,
+            resolved.source_type,
+            tupleElement(resolved.fallback_sample, 6)
+        ) AS source_type,
+        if(
+            resolved.winner_eligible,
+            resolved.source_metric_stream_id,
+            tupleElement(resolved.fallback_sample, 8)
+        ) AS source_metric_stream_id,
+        if(
+            resolved.winner_eligible,
+            resolved.measurement_kind,
+            tupleElement(resolved.fallback_sample, 7)
+        ) AS measurement_kind,
+        resolved.is_deleted AS is_deleted,
+        greatest(resolved.refreshed_at, resolved.group_source_synced_at) AS source_refreshed_at
+    FROM resolved_samples AS resolved
+    WHERE resolved.winner_eligible OR resolved.has_fallback
 ),
 
 {% if is_incremental() %}
@@ -172,6 +277,11 @@ stale_activity_samples AS (
     INNER JOIN activity_group_state
         ON activity_group_state.group_activity_id = existing_samples.activity_id
         AND activity_group_state.user_id = existing_samples.user_id
+    LEFT JOIN fallback_candidates AS fallback
+        ON fallback.user_id = existing_samples.user_id
+        AND fallback.channel = existing_samples.channel
+        AND fallback.recorded_date = existing_samples.recorded_date
+        AND fallback.recorded_at = existing_samples.recorded_at
     WHERE existing_samples.is_deleted = 0
       AND (
           samples.is_deleted = 1
@@ -184,6 +294,14 @@ stale_activity_samples AS (
               AND NOT has(
                   activity_group_state.active_member_activity_ids,
                   assumeNotNull(samples.source_activity_id)
+              )
+              AND NOT arrayExists(
+                  candidate -> candidate.9 IS null
+                      OR has(
+                          activity_group_state.active_member_activity_ids,
+                          assumeNotNull(candidate.9)
+                      ),
+                  fallback.candidates
               )
           )
       )

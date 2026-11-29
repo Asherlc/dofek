@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { rm } from "node:fs/promises";
-import type { createClient } from "@clickhouse/client";
+import { createClient } from "@clickhouse/client";
 import { expect } from "vitest";
 import { z } from "zod";
 import {
   createActivitySourceRecordsSql,
   createProducerDedupedSensorSql,
+  createSensorScalarSampleSql,
   createSourceActivitySql,
 } from "./activity-payload-dbt-source-test-helpers.ts";
 import { encodeActivityRefreshScope } from "./activity-refresh-scope.ts";
@@ -715,6 +716,15 @@ export async function runDbtBatch(
   activityRefreshUserId = userId,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const url = new URL(requireClickHouseUrl());
+  // activity_sensor_sample resolves raw candidates from sensor_scalar_sample for
+  // members whose global winner is no longer active. Fixtures that do not seed
+  // raw scalars still need the relation to exist for the dbt ref to compile.
+  const client = createClient({ url: url.toString(), request_timeout: 120_000 });
+  try {
+    await client.command({ query: createSensorScalarSampleSql(database) });
+  } finally {
+    await client.close();
+  }
   await rm(artifactDirectory, { recursive: true, force: true });
   const result = await withActivityScopeDbtProject(
     {

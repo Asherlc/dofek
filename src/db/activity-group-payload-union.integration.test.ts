@@ -10,6 +10,7 @@ import {
   createActivityLocationMemberChangeViewSql,
   runDbtBatch,
 } from "./activity-payload-dbt-microbatch-test-helpers.ts";
+import { createSensorScalarSampleSql } from "./activity-payload-dbt-source-test-helpers.ts";
 import { buildActivitySensorSummaryRowsTableSql } from "./clickhouse-activity-sensor-summary-test-helpers.ts";
 import { buildActivityStepCadenceRowsTableSql } from "./clickhouse-activity-step-cadence.ts";
 import { buildActivitySummaryRowsTableSql } from "./clickhouse-activity-summary.ts";
@@ -597,6 +598,7 @@ async function seedFixture(
     createDedupedActivitiesSql(database),
     createDedupedActivityMembersSql(database),
     createDedupedSensorSql(database),
+    createSensorScalarSampleSql(database),
     createMetricStreamSql(database),
     createActivityLocationMemberChangeSql(database),
     createActivityLocationMemberChangeViewSql(database, "metric_stream_freshness"),

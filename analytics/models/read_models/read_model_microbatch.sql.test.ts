@@ -549,7 +549,7 @@ describe("production analytics read-model build", () => {
     expect(dedupedSensorSql).toContain("max(samples._peerdb_synced_at) AS source_refreshed_at");
     expect(dedupedSensorSql).toContain("source_refreshed_at AS refreshed_at");
     expect(activitySensorSampleSql).toContain(
-      "greatest(samples.refreshed_at, activity_days.source_synced_at) AS source_refreshed_at",
+      "greatest(resolved.refreshed_at, resolved.group_source_synced_at) AS source_refreshed_at",
     );
     expect(activitySensorSampleSql).toContain("source_refreshed_at AS refreshed_at");
     expect(activityLocationSampleSql).toContain("affected_group_refresh.source_refreshed_at");

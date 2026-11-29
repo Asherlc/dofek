@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createClient } from "@clickhouse/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { createSensorScalarSampleSql } from "./activity-payload-dbt-source-test-helpers.ts";
 import { readModelSql, renderDbtModelSql } from "./read-model-sql-test-helpers.ts";
 
 type ClickHouseClient = ReturnType<typeof createClient>;
@@ -76,7 +77,9 @@ describe("activity_sensor_sample read model", () => {
     const profileRows = z.tuple([queryProfileRowSchema]).parse(await profileResult.json());
 
     expect(profileRows).toHaveLength(1);
-    expect(Number(profileRows[0].joinResultRows)).toBe(expectedJoinResultCount);
+    // The fallback-candidate lookup adds one more single-match join leg over
+    // the same rows; the row assertions above still prove no day amplification.
+    expect(Number(profileRows[0].joinResultRows)).toBe(expectedJoinResultCount * 2);
   }, 120_000);
 
   it("reconciles stale rows from key-scoped current versions without full-table FINAL", async () => {
@@ -342,6 +345,7 @@ function renderActivitySensorSampleSql(targetSchema: string): string {
   })
     .replaceAll("{{ ref('deduped_activities') }}", `${targetSchema}.deduped_activities`)
     .replaceAll("{{ ref('deduped_sensor') }}", `${targetSchema}.deduped_sensor`)
+    .replaceAll("{{ ref('sensor_scalar_sample') }}", `${targetSchema}.sensor_scalar_sample`)
     .concat("\nSETTINGS max_threads = 1");
 }
 
@@ -352,6 +356,7 @@ function renderIncrementalActivitySensorSampleSql(targetSchema: string): string 
   })
     .replaceAll("{{ ref('deduped_activities') }}", `${targetSchema}.deduped_activities`)
     .replaceAll("{{ ref('deduped_sensor') }}", `${targetSchema}.deduped_sensor`)
+    .replaceAll("{{ ref('sensor_scalar_sample') }}", `${targetSchema}.sensor_scalar_sample`)
     .replaceAll("{{ this }}", `${targetSchema}.activity_sensor_sample`)
     .concat("\nSETTINGS max_threads = 1, join_use_nulls = 1");
 }
@@ -359,6 +364,7 @@ function renderIncrementalActivitySensorSampleSql(targetSchema: string): string 
 async function seedFixture(client: ClickHouseClient, targetSchema: string): Promise<void> {
   await client.command({ query: `DROP DATABASE IF EXISTS ${targetSchema} SYNC` });
   await client.command({ query: `CREATE DATABASE ${targetSchema}` });
+  await client.command({ query: createSensorScalarSampleSql(targetSchema) });
   await client.command({
     query: `CREATE TABLE ${targetSchema}.deduped_activities (
       activity_id UUID,
