@@ -27,6 +27,7 @@ export function ProviderAbsentBanner({ activity }: { activity: ProviderAbsentAct
       trpcUtils.calendar.weekListV2.invalidate(),
       trpcUtils.calendar.activityOverview.invalidate(),
       trpcUtils.calendar.calendarData.invalidate(),
+      trpcUtils.insights.findings.invalidate(),
     ]);
   }, [trpcUtils]);
   const restore = trpc.activity.restoreProviderAbsent.useMutation({

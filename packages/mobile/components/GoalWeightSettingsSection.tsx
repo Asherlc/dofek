@@ -15,6 +15,7 @@ export function GoalWeightSettingsSection({ unitSystem }: { unitSystem: UnitSyst
     onSuccess: () => {
       void goalWeightSetting.refetch();
       void trpcUtils.bodyAnalytics.weightPrediction.invalidate();
+      void trpcUtils.insights.findings.invalidate();
     },
   });
   const currentGoalKg =

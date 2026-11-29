@@ -21,6 +21,7 @@ import { climbingAttachmentActivities } from "../../components/climbing-log-atta
 import { climbingProgressionFixture } from "../../components/climbing-progression-test-helpers.ts";
 import { climbingStrengthsFixture } from "../../components/climbing-strengths-fixtures.ts";
 import { climbingRecordDetailStoryData } from "../../components/fixtures/climbing-best-onsight-story-helpers.ts";
+import { climbingVolumeFinding } from "../../components/insights-findings-fixture.ts";
 import { trpc } from "../../lib/trpc.ts";
 import { ClimbingTab } from "./climbing.tsx";
 
@@ -104,21 +105,13 @@ const mockLink: TRPCLink<AppRouter> = () => {
         observer.next?.({
           result: {
             data:
-              op.path === "climbing.volumeIncrease"
+              op.path === "insights.findings"
                 ? {
-                    status: "increase",
-                    recentMinutes: 300,
-                    baselineMinutes: 210,
-                    increasePercent: 42.86,
+                    evaluatedAt: "2026-10-26T12:00:00.000Z",
+                    timezone: "UTC",
+                    findings: [climbingVolumeFinding],
                   }
-                : op.path === "climbing.attemptIncrease"
-                  ? {
-                      status: "increase",
-                      recentAttempts: 50,
-                      baselineAttempts: 40,
-                      increasePercent: 25,
-                    }
-                  : data,
+                : data,
           },
         });
         observer.complete?.();

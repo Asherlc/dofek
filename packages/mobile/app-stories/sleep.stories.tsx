@@ -8,6 +8,7 @@ import {
   createProcessingStatusStoryLink,
   seedReadyProcessingStatus,
 } from "../app-fixtures/(tabs)/processing-status-story-fixture";
+import { sleepDurationFinding } from "../components/insights-findings-fixture";
 import { matchedLateWorkoutSleep } from "../components/late-workout-sleep-fixtures";
 import { trpc } from "../lib/trpc";
 import { colors } from "../theme";
@@ -100,6 +101,11 @@ function MockProviders({ children }: { children: React.ReactNode }) {
     const stableNightly = createStableNightly(dates);
     const stableConsistency = createStableConsistency(dates);
     const processingStatus = seedReadyProcessingStatus(seededQueryClient, ["sleep"]);
+    const findingsResponse = {
+      evaluatedAt: new Date().toISOString(),
+      timezone: "UTC",
+      findings: [sleepDurationFinding],
+    };
 
     seededQueryClient.setQueryData(
       [["recovery", "sleepAnalytics"], { input: { days }, type: "query" }],
@@ -117,12 +123,17 @@ function MockProviders({ children }: { children: React.ReactNode }) {
       [["sleep", "stagesByDate"], { input: undefined, type: "query" }],
       { date: dates.date(0), stages: createStages(dates.date(0)) },
     );
+    seededQueryClient.setQueryData(
+      [["insights", "findings"], { input: { category: "sleep" }, type: "query" }],
+      findingsResponse,
+    );
 
     return {
       queryClient: seededQueryClient,
       trpcClient: trpc.createClient({
         links: [
           createProcessingStatusStoryLink(processingStatus, {
+            "insights.findings": findingsResponse,
             "sleep.lateWorkouts": () => matchedLateWorkoutSleep,
             "sleep.stagesByDate": (input) => {
               const date = readString(input, "date") ?? dates.date(0);

@@ -3,6 +3,10 @@ import { UnitConverter } from "@dofek/format/units";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  insightsFindingsFixture,
+  strengthFinding,
+} from "../components/insights-findings-fixture.ts";
 import { PageLoadProvider } from "../lib/page-load-context.tsx";
 
 type MockInsightsQueryResult = {
@@ -21,8 +25,6 @@ type MockQueryResult<TData> = {
 };
 
 const mockTodayQueryDate = vi.hoisted(() => ({ current: "2026-05-27" }));
-const mockStrengthProgressionRefetch = vi.hoisted(() => vi.fn(() => Promise.resolve()));
-
 const mockTrendsQuery = vi.hoisted(() =>
   vi.fn<() => MockQueryResult<unknown>>(() => ({ data: undefined, isLoading: false, error: null })),
 );
@@ -37,6 +39,11 @@ const mockInsightsQuery = vi.hoisted(() =>
     error: null,
   })),
 );
+const mockFindingsQuery = vi.hoisted(() =>
+  vi.fn<() => MockQueryResult<unknown>>(() => ({ data: undefined, isLoading: false, error: null })),
+);
+
+const findings = insightsFindingsFixture;
 const mockDataHealthQuery = vi.hoisted(() =>
   vi.fn<() => MockQueryResult<unknown>>(() => ({ data: undefined, isLoading: false, error: null })),
 );
@@ -99,6 +106,7 @@ vi.mock("../lib/trpc.ts", () => ({
     },
     insights: {
       compute: { useQuery: mockInsightsQuery },
+      findings: { useQuery: mockFindingsQuery },
     },
     processing: {
       status: { useQuery: mockDataHealthQuery },
@@ -112,10 +120,6 @@ vi.mock("../lib/unitContext.ts", () => ({
   useUnitConverter: () => new UnitConverter("metric"),
 }));
 
-import {
-  repImprovementRow,
-  repImprovementWithoutBadge,
-} from "../components/training-progression-fixture.ts";
 import { Dashboard } from "./Dashboard";
 
 afterEach(cleanup);
@@ -182,82 +186,86 @@ describe("Dashboard", () => {
       error: null,
     });
     mockDataHealthQuery.mockReturnValue({ data: undefined, isLoading: false, error: null });
+    mockFindingsQuery.mockReturnValue({ data: undefined, isLoading: false, error: null });
     mockTrainingProgressionStrengthQuery.mockReturnValue({
       data: undefined,
       isLoading: false,
       error: null,
-      refetch: mockStrengthProgressionRefetch,
     });
-    mockStrengthProgressionRefetch.mockClear();
     mockTodayQueryDate.current = "2026-05-27";
     mockDashboardEvidenceOverview.mockClear();
   });
 
-  it("shows one latest eligible strength status with a link that opens Strength", () => {
-    mockTrainingProgressionStrengthQuery.mockReturnValue({
-      data: [repImprovementWithoutBadge, repImprovementRow],
+  it("renders every current finding with one shared metric card", () => {
+    mockFindingsQuery.mockReturnValue({
+      data: { evaluatedAt: "2026-05-27T12:00:00.000Z", timezone: "UTC", findings },
       isLoading: false,
       error: null,
     });
     render(<Dashboard />);
-    const status = screen.getByRole("region", { name: "Training progression status" });
-    expect(within(status).getByText("Ready to progress")).toBeTruthy();
-    expect(within(status).getByText("Bench press · Barbell")).toBeTruthy();
-    expect(within(status).getByRole("link", { name: "Open Strength" })).toBeTruthy();
-    expect(within(status).getByText("See recorded sets")).toBeTruthy();
+    const feed = screen.getByRole("region", { name: "Current findings" });
+    expect(within(feed).getByRole("heading", { name: "Sleep duration changed" })).toBeTruthy();
+    expect(within(feed).getByRole("article", { name: "Heart rate variability" })).toBeTruthy();
+    expect(within(feed).getByRole("region", { name: "Training progression status" })).toBeTruthy();
+    expect(mockTrainingProgressionStrengthQuery).not.toHaveBeenCalled();
   });
 
-  it("discloses dated strength evidence on Home without leaving the summary", () => {
-    mockTrainingProgressionStrengthQuery.mockReturnValue({
-      data: [repImprovementRow],
+  it("keeps dated recorded sets available through the findings feed", () => {
+    mockFindingsQuery.mockReturnValue({
+      data: {
+        evaluatedAt: "2026-05-27T12:00:00.000Z",
+        timezone: "UTC",
+        findings: [
+          ...findings.filter((finding) => finding.kind !== "strength_progression"),
+          strengthFinding,
+        ],
+      },
       isLoading: false,
       error: null,
     });
     render(<Dashboard />);
     const status = screen.getByRole("region", { name: "Training progression status" });
+    expect(within(status).getByText("More reps at the same weight")).toBeTruthy();
     expect(within(status).queryByText(/Nov 20, 2026/)).toBeNull();
     fireEvent.click(within(status).getByText("See recorded sets"));
     expect(within(status).getByText(/Nov 20, 2026 · 10 reps at/)).toBeTruthy();
   });
 
-  it("shows a strength refresh error while keeping the cached status visible", () => {
-    mockTrainingProgressionStrengthQuery.mockReturnValue({
-      data: [repImprovementRow],
-      isLoading: false,
-      error: new Error("Could not refresh strength progression"),
-    });
+  it("schedules findings refresh by account timezone and keeps focus refetch", () => {
     render(<Dashboard />);
-    expect(screen.getByText("Could not refresh strength progression")).toBeTruthy();
-    expect(screen.getByRole("region", { name: "Training progression status" })).toBeTruthy();
+    expect(mockFindingsQuery).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({
+        refetchOnWindowFocus: true,
+        refetchInterval: expect.any(Function),
+      }),
+    );
   });
 
-  it("keeps dashboard content usable when no strength status is available", () => {
-    mockTrainingProgressionStrengthQuery.mockReturnValue({
-      data: [],
+  it("keeps cached findings visible when the refresh fails independently", () => {
+    mockFindingsQuery.mockReturnValue({
+      data: { evaluatedAt: "2026-05-27T12:00:00.000Z", timezone: "UTC", findings },
+      isLoading: false,
+      error: new Error("Could not refresh current findings"),
+    });
+    render(<Dashboard />);
+    expect(screen.getByText("Could not refresh current findings")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Current findings" })).toBeTruthy();
+  });
+
+  it("omits the findings feed when nothing qualifies or data is unavailable", () => {
+    mockFindingsQuery.mockReturnValue({
+      data: { evaluatedAt: "2026-05-27T12:00:00.000Z", timezone: "UTC", findings: [] },
       isLoading: false,
       error: null,
     });
+    const { unmount } = render(<Dashboard />);
+    expect(screen.queryByRole("region", { name: "Current findings" })).toBeNull();
+    unmount();
+
+    mockFindingsQuery.mockReturnValue({ data: undefined, isLoading: true, error: null });
     render(<Dashboard />);
-    expect(screen.queryByRole("region", { name: "Training progression status" })).toBeNull();
-    expect(screen.getByRole("region", { name: "Dashboard overview" })).toBeTruthy();
-  });
-
-  it("refetches strength progression when the query date advances without an extra initial fetch", () => {
-    mockTrainingProgressionStrengthQuery.mockReturnValue({
-      data: [repImprovementRow],
-      isLoading: false,
-      error: null,
-      refetch: mockStrengthProgressionRefetch,
-    });
-    const { rerender } = render(<Dashboard />);
-    expect(mockStrengthProgressionRefetch).not.toHaveBeenCalled();
-    expect(screen.getByRole("region", { name: "Training progression status" })).toBeTruthy();
-
-    mockTodayQueryDate.current = "2026-05-28";
-    rerender(<Dashboard />);
-
-    expect(mockStrengthProgressionRefetch).toHaveBeenCalledOnce();
-    expect(screen.getByRole("region", { name: "Training progression status" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Current findings" })).toBeNull();
   });
 
   it("shows one notice when dashboard and processing status queries fail from the same offline condition", () => {
@@ -278,6 +286,11 @@ describe("Dashboard", () => {
       isLoading: false,
       error: new Error(message),
     });
+    mockFindingsQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error(message),
+    });
 
     render(<Dashboard />);
 
@@ -291,6 +304,30 @@ describe("Dashboard", () => {
         hideHealthMonitor: true,
       }),
     );
+  });
+
+  it("keeps a distinct findings failure visible beside the grouped connection notice", () => {
+    const message = "We couldn't reach the server. Check your connection and try again.";
+    mockTrendsQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error(message),
+    });
+    mockDataHealthQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error(message),
+    });
+    mockFindingsQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error("Current findings unavailable"),
+    });
+
+    render(<Dashboard />);
+
+    expect(screen.getByText("Current findings unavailable")).toBeTruthy();
+    expect(screen.getAllByText(message)).toHaveLength(1);
   });
 
   it("keeps a distinct resting heart rate failure visible when other queries share an offline failure", () => {

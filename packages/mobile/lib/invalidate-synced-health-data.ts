@@ -9,6 +9,7 @@ const HEALTH_SYNC_INITIAL_FETCH_PATHS = new Set([
   "trainingProgression.strength",
   "trainingProgression.cycling",
   "insights.compute",
+  "insights.findings",
 ]);
 
 const SYNCED_HEALTH_DATA_QUERY_PATHS = new Set([

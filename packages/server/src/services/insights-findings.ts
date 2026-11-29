@@ -25,7 +25,10 @@ import {
 } from "../repositories/climbing-volume-increase.ts";
 import { ClimbingVolumeRepository } from "../repositories/climbing-volume-repository.ts";
 import { DailyMetricsRepository } from "../repositories/daily-metrics-repository.ts";
-import { RecoveryBaselineRepository } from "../repositories/recovery-baseline-repository.ts";
+import {
+  latestRecoveryBaselineMetrics,
+  RecoveryBaselineRepository,
+} from "../repositories/recovery-baseline-repository.ts";
 import {
   fetchRestingHeartRateRows,
   restingHeartRateValuesCte,
@@ -76,6 +79,7 @@ export interface LoadInsightsFindingsInput {
 function baselineDeviationFinding(
   status: HealthStatusMetric,
   category: "sleep" | "recovery" | "body",
+  measuredOn: string | null = null,
 ): InsightFinding {
   return insightFindingSchema.parse({
     id: `baseline_deviation:${status.metric}`,
@@ -83,7 +87,7 @@ function baselineDeviationFinding(
     kind: "baseline_deviation",
     evidence: {
       metric: status.metric,
-      observedOn: status.provenance?.latestDate ?? null,
+      observedOn: measuredOn ?? status.provenance?.latestDate ?? null,
       value: status.value,
       baselineMean: status.baseline,
       baselineStddev: status.sampleDeviation,
@@ -325,13 +329,34 @@ async function loadHealthStatusFindings(
 ): Promise<InsightFinding[]> {
   // Processing status only changes insufficient-data states, which never enter
   // this feed, so evaluators receive null and no status query is issued.
-  const baseMetrics = input.fullBaselineAccess
+  const baselineRows = input.fullBaselineAccess
     ? await new RecoveryBaselineRepository(
         input.userId,
         input.sensorStore,
         input.accessWindow,
-      ).latestMetrics(input.endDate)
+      ).listRange(
+        dateWindowStartString(input.endDate, HEALTH_STATUS_RHR_LOOKBACK_DAYS - 1),
+        input.endDate,
+      )
     : [];
+  const baseMetrics = latestRecoveryBaselineMetrics(baselineRows);
+  const measuredDates = new Map<HealthMetricKey, string | null>(
+    baseMetrics.map((metric) => {
+      let measuredOn: string | null = null;
+      for (let index = baselineRows.length - 1; index >= 0; index -= 1) {
+        const row = baselineRows[index];
+        if (
+          row?.metrics.some(
+            (candidate) => candidate.metric === metric.metric && candidate.value != null,
+          )
+        ) {
+          measuredOn = row.date;
+          break;
+        }
+      }
+      return [metric.metric, measuredOn] as const;
+    }),
+  );
   const notable = new Map<HealthMetricKey, HealthStatusMetric>();
 
   if (input.wantsRecovery) {
@@ -362,10 +387,11 @@ async function loadHealthStatusFindings(
   }
 
   return [...notable].flatMap(([metric, status]) => {
+    const measuredOn = measuredDates.get(metric) ?? null;
     if (metric === "sleep_efficiency") {
-      return input.wantsSleep ? [baselineDeviationFinding(status, "sleep")] : [];
+      return input.wantsSleep ? [baselineDeviationFinding(status, "sleep", measuredOn)] : [];
     }
-    return input.wantsRecovery ? [baselineDeviationFinding(status, "recovery")] : [];
+    return input.wantsRecovery ? [baselineDeviationFinding(status, "recovery", measuredOn)] : [];
   });
 }
 
@@ -398,9 +424,19 @@ async function loadBodyFindings(
       processingStatus: null,
     }),
   ];
+  const weightMeasuredOn =
+    [...smoothedWeight].reverse().find((row) => Number.isFinite(row.smoothedWeight))?.date ?? null;
+  const bodyFatMeasuredOn =
+    [...recomposition].reverse().find((row) => row.bodyFatPct != null)?.date ?? null;
   return statuses
     .filter((status) => NOTABLE_TOKENS.has(status.statusToken))
-    .map((status) => baselineDeviationFinding(status, "body"));
+    .map((status) =>
+      baselineDeviationFinding(
+        status,
+        "body",
+        status.metric === "trend_weight" ? weightMeasuredOn : bodyFatMeasuredOn,
+      ),
+    );
 }
 
 async function loadStrengthFindings(input: LoadInsightsFindingsInput): Promise<InsightFinding[]> {

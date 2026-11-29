@@ -1,5 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
+import { loadUserHomeTimezone } from "../../../../src/db/home-timezone.ts";
+import { getAccessWindowForUser } from "../billing/access-window-repository.ts";
 import {
   findingsCategorySchema,
   insightsFindingsResponseSchema,
@@ -33,7 +35,7 @@ export const insightsRouter = router({
       z.object({ category: findingsCategorySchema.optional() }).strict().optional().default({}),
     )
     .output(insightsFindingsResponseSchema)
-    .query(({ ctx, input }) => {
+    .query(async ({ ctx, input }) => {
       const requiresClickHouse =
         input.category === undefined ||
         input.category === "sleep" ||
@@ -46,13 +48,20 @@ export const insightsRouter = router({
             "insights.findings requires the ClickHouse activity analytics store for the requested categories. Set CLICKHOUSE_URL and retry.",
         });
       }
+      const homeTimezone = await loadUserHomeTimezone(ctx.db, ctx.userId);
+      const timezone = homeTimezone ?? ctx.timezone;
+      const accessWindow =
+        ctx.accessWindow.kind === "limited" && timezone !== ctx.timezone
+          ? await getAccessWindowForUser(ctx.db, ctx.userId, timezone)
+          : ctx.accessWindow;
+      const now = new Date();
       return loadInsightsFindings({
         db: ctx.db,
         sensorStore: ctx.sensorStore,
         userId: ctx.userId,
-        timezone: ctx.timezone,
-        accessWindow: ctx.accessWindow,
-        now: new Date(),
+        timezone,
+        accessWindow,
+        now,
         category: input.category,
       });
     }),

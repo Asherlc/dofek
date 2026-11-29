@@ -43,7 +43,8 @@ export function createMobileTrpcLinks(
           (operation.path === "mobileDashboard.dashboard" ||
             operation.path === "mobileDashboard.dashboardV2" ||
             operation.path === "mobileDashboard.recovery" ||
-            operation.path === "mobileDashboard.trainingV2")),
+            operation.path === "mobileDashboard.trainingV2" ||
+            operation.path === "insights.findings")),
       true: individualLink,
       false: batchLink,
     }),

@@ -10,6 +10,10 @@ import {
   createProcessingStatusStoryLink,
   seedReadyProcessingStatus,
 } from "../../app-fixtures/(tabs)/processing-status-story-fixture";
+import {
+  readyStrengthFinding,
+  sleepDurationFinding,
+} from "../../components/insights-findings-fixture";
 import { overviewDays } from "../../components/OverviewEvidence";
 import { trpc } from "../../lib/trpc";
 import { colors } from "../../theme";
@@ -24,6 +28,11 @@ function createSeededProviders(sleepDataUnavailable: boolean) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
+  const findingsResponse = {
+    evaluatedAt: new Date().toISOString(),
+    timezone: "UTC",
+    findings: [sleepDurationFinding, readyStrengthFinding],
+  };
 
   const todayDate = localDateString();
 
@@ -109,6 +118,7 @@ function createSeededProviders(sleepDataUnavailable: boolean) {
     [["insights", "compute"], { input: overviewInput, type: "query" }],
     overviewEvidenceFixture.insights.data,
   );
+  queryClient.setQueryData([["insights", "findings"], { type: "query" }], findingsResponse);
 
   queryClient.setQueryData(
     [["anomalyDetection", "check"], { input: { endDate: todayDate }, type: "query" }],
@@ -144,7 +154,7 @@ function createSeededProviders(sleepDataUnavailable: boolean) {
     { key: PROVIDER_GUIDE_SETTINGS_KEY, value: true },
   );
 
-  return { processingStatus, queryClient };
+  return { processingStatus, queryClient, findingsResponse };
 }
 
 function MockProviders({
@@ -159,7 +169,11 @@ function MockProviders({
     return {
       ...seededProviders,
       trpcClient: trpc.createClient({
-        links: [createProcessingStatusStoryLink(seededProviders.processingStatus)],
+        links: [
+          createProcessingStatusStoryLink(seededProviders.processingStatus, {
+            "insights.findings": seededProviders.findingsResponse,
+          }),
+        ],
       }),
     };
   }, [sleepDataUnavailable]);

@@ -94,6 +94,7 @@ let invalidateWeekList: CallableVitestMock;
 let invalidateActivityOverview: CallableVitestMock;
 let invalidateCalendarData: CallableVitestMock;
 let invalidateActivityList: CallableVitestMock;
+let invalidateFindings: CallableVitestMock;
 let mockBulkDeleteShouldFail: boolean;
 let mockDataHealthQuery: {
   data: unknown;
@@ -304,6 +305,7 @@ vi.mock("../lib/trpc.ts", () => ({
       activity: {
         list: { invalidate: invalidateActivityList },
       },
+      insights: { findings: { invalidate: invalidateFindings } },
       processing: {
         status: { invalidate: vi.fn() },
       },
@@ -526,6 +528,7 @@ describe("ActivitiesPage", () => {
     invalidateActivityOverview = vi.fn();
     invalidateCalendarData = vi.fn();
     invalidateActivityList = vi.fn();
+    invalidateFindings = vi.fn();
     mockBulkDeleteShouldFail = false;
     mockDataHealthQuery = { data: undefined, isLoading: false, error: null };
     processingStatusInput = undefined;
@@ -1397,6 +1400,7 @@ describe("ActivitiesPage", () => {
       expect(invalidateWeekList).toHaveBeenCalled();
       expect(invalidateActivityOverview).toHaveBeenCalled();
       expect(invalidateActivityList).toHaveBeenCalled();
+      expect(invalidateFindings).toHaveBeenCalled();
     });
   });
 
@@ -1425,6 +1429,7 @@ describe("ActivitiesPage", () => {
       expect(invalidateActivityOverview).toHaveBeenCalled();
       expect(invalidateCalendarData).toHaveBeenCalled();
       expect(invalidateActivityList).toHaveBeenCalled();
+      expect(invalidateFindings).toHaveBeenCalled();
     });
   });
 
@@ -1679,6 +1684,7 @@ describe("ActivitiesPage", () => {
       expect(invalidateWeekList).toHaveBeenCalled();
       expect(invalidateActivityOverview).toHaveBeenCalled();
       expect(invalidateActivityList).toHaveBeenCalled();
+      expect(invalidateFindings).toHaveBeenCalled();
     });
   });
 

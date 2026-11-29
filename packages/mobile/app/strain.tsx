@@ -1,15 +1,10 @@
 import {
-  climbingAttemptIncreaseTitle,
-  climbingVolumeIncreaseTitle,
-  formatClimbingAttemptIncrease,
-  formatClimbingVolumeIncrease,
-} from "@dofek/format/climbing-volume";
-import {
   formatDateShort,
   formatDurationMinutes,
   formatNumber,
   formatTrainingLoad,
 } from "@dofek/format/format";
+import { nextFindingsRefreshMs } from "@dofek/format/insights-findings";
 import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { shouldShowBlockingLoading } from "@dofek/scoring/loading-policy";
 import { aggregateWeeklyVolume } from "@dofek/scoring/scoring";
@@ -35,9 +30,10 @@ import { CyclingDecouplingChart } from "../components/charts/CyclingDecouplingCh
 import { VerticalAscentChart } from "../components/charts/VerticalAscentChart";
 import { DaySelector } from "../components/DaySelector";
 import { EstimatedStrengthCard } from "../components/EstimatedStrengthCard";
+import { InsightsFindingsFeed } from "../components/InsightsFindingsFeed";
 import { ProcessingStatusWidget } from "../components/ProcessingStatusWidget";
 import { ProgressiveOverloadCards } from "../components/ProgressiveOverloadCards";
-import { QueryStatePanel } from "../components/QueryStatePanel";
+import { getQueryErrorMessage, QueryStatePanel } from "../components/QueryStatePanel";
 import { RouteComparisonCard } from "../components/RouteComparisonCard";
 import { RunningTrainingCard } from "../components/RunningTrainingCard";
 import { SportVolumeChart } from "../components/SportVolumeChart";
@@ -180,27 +176,28 @@ export function TrainingAnalysis({
       placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
     },
   );
-  const climbingIncreaseQueryOptions = {
-    enabled: isHydrated && isFocused && show("climbing"),
+  const climbingFindingsQuery = trpc.insights.findings.useQuery(
+    { category: "climbing" },
+    {
+      enabled: isHydrated && isFocused && show("climbing"),
+      meta: { persist: false },
+      staleTime: 0,
+      refetchOnMount: true,
+      refetchOnWindowFocus: true,
+      refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
+    },
+  );
+  useReportQueryError(climbingFindingsQuery);
+  const bestOnsightEnabled = isHydrated && isFocused && show("climbing");
+  const bestOnsight = trpc.climbing.bestOnsight.useQuery(undefined, {
+    enabled: bestOnsightEnabled,
     staleTime: 0,
     refetchOnMount: true,
     refetchOnWindowFocus: true,
-  };
-  const climbingVolumeIncrease = trpc.climbing.volumeIncrease.useQuery(
-    undefined,
-    climbingIncreaseQueryOptions,
-  );
-  const climbingAttemptIncrease = trpc.climbing.attemptIncrease.useQuery(
-    undefined,
-    climbingIncreaseQueryOptions,
-  );
-  const bestOnsight = trpc.climbing.bestOnsight.useQuery(undefined, {
-    ...climbingIncreaseQueryOptions,
     placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
   });
   const previousBestOnsightDate = useRef(endDate);
   const { refetch: refetchBestOnsight } = bestOnsight;
-  const bestOnsightEnabled = climbingIncreaseQueryOptions.enabled;
   useEffect(() => {
     const dateChanged = previousBestOnsightDate.current !== endDate;
     previousBestOnsightDate.current = endDate;
@@ -234,8 +231,6 @@ export function TrainingAnalysis({
       placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
     },
   );
-  useReportQueryError(climbingVolumeIncrease);
-  useReportQueryError(climbingAttemptIncrease);
   useReportQueryError(climbingVolumeQuery);
   const strengthHistoryQuery = trpc.strength.exerciseHistory.useQuery(
     { days },
@@ -323,8 +318,7 @@ export function TrainingAnalysis({
         utils.climbing.locationMap.invalidate(),
         utils.climbing.demonstratedGrade.invalidate(),
         utils.climbing.strengths.invalidate(),
-        utils.climbing.volumeIncrease.invalidate(),
-        utils.climbing.attemptIncrease.invalidate(),
+        utils.insights.findings.invalidate(),
         utils.climbing.bestOnsight.invalidate(),
         utils.climbing.volumeOverTime.invalidate(),
         utils.strength.volumeOverTime.invalidate(),
@@ -481,20 +475,17 @@ export function TrainingAnalysis({
       {show("climbing") ? (
         <>
           <ClimbingFilters value={climbingFilters} onChange={setClimbingFilters} />
-          {climbingVolumeIncrease.error ? (
-            <QueryStatePanel variant="error" message={climbingVolumeIncrease.error.message} />
-          ) : climbingVolumeIncrease.data?.status === "increase" ? (
-            <ClimbingIncreaseCallout
-              title={climbingVolumeIncreaseTitle}
-              message={formatClimbingVolumeIncrease(climbingVolumeIncrease.data)}
+          {climbingFindingsQuery.error ? (
+            <QueryStatePanel
+              variant="error"
+              message={getQueryErrorMessage(climbingFindingsQuery.error)}
             />
           ) : null}
-          {climbingAttemptIncrease.error ? (
-            <QueryStatePanel variant="error" message={climbingAttemptIncrease.error.message} />
-          ) : climbingAttemptIncrease.data?.status === "increase" ? (
-            <ClimbingIncreaseCallout
-              title={climbingAttemptIncreaseTitle}
-              message={formatClimbingAttemptIncrease(climbingAttemptIncrease.data)}
+          {climbingFindingsQuery.data?.findings != null ? (
+            <InsightsFindingsFeed
+              findings={climbingFindingsQuery.data.findings}
+              units={units}
+              showEmpty={false}
             />
           ) : null}
           {climbingVolumeQuery.error ? (
@@ -711,17 +702,6 @@ export function TrainingAnalysis({
   );
 }
 
-function ClimbingIncreaseCallout({ title, message }: { title: string; message: string }) {
-  return (
-    <View style={styles.volumeIncrease}>
-      <Text accessibilityRole="header" style={styles.volumeIncreaseTitle}>
-        {title}
-      </Text>
-      <Text style={styles.volumeIncreaseMessage}>{message}</Text>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   container: {
     flex: 1,
@@ -744,23 +724,6 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     textTransform: "uppercase",
     letterSpacing: 0.5,
-  },
-  volumeIncrease: {
-    backgroundColor: colors.surface,
-    borderColor: colors.accent,
-    borderLeftWidth: 3,
-    borderRadius: 12,
-    padding: 12,
-    gap: 4,
-  },
-  volumeIncreaseTitle: {
-    color: colors.text,
-    fontSize: 14,
-    fontWeight: "600",
-  },
-  volumeIncreaseMessage: {
-    color: colors.textSecondary,
-    fontSize: 14,
   },
   loadGrid: {
     flexDirection: "row",

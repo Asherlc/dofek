@@ -12,6 +12,7 @@ export function DeleteActivityButton({ activityId }: { activityId: string }) {
         trpcUtils.activity.list.invalidate(),
         trpcUtils.calendar.weekListV2.invalidate(),
         trpcUtils.calendar.activityOverview.invalidate(),
+        trpcUtils.insights.findings.invalidate(),
       ]);
       navigate({ to: "/dashboard" });
     },

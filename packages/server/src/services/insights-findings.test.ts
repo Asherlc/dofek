@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   getIncrease: vi.fn(),
   getAttemptIncrease: vi.fn(),
   getTrends: vi.fn(),
-  latestMetrics: vi.fn(),
+  listRange: vi.fn(),
   getSmoothedWeight: vi.fn(),
   getRecomposition: vi.fn(),
   getStrengthProgression: vi.fn(),
@@ -51,11 +51,16 @@ vi.mock("../repositories/daily-metrics-repository.ts", () => ({
   },
 }));
 
-vi.mock("../repositories/recovery-baseline-repository.ts", () => ({
-  RecoveryBaselineRepository: class {
-    latestMetrics = mocks.latestMetrics;
-  },
-}));
+vi.mock("../repositories/recovery-baseline-repository.ts", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../repositories/recovery-baseline-repository.ts")>();
+  return {
+    ...original,
+    RecoveryBaselineRepository: class {
+      listRange = mocks.listRange;
+    },
+  };
+});
 
 vi.mock("../repositories/body-analytics-repository.ts", () => ({
   BodyAnalyticsRepository: class {
@@ -149,6 +154,10 @@ function baselineMetric(metric: string, value: number, mean: number, standardDev
   });
 }
 
+function baselineRow(date: string, metrics: ReturnType<typeof baselineMetric>[]) {
+  return { date, metrics };
+}
+
 function anomaly(metric: string) {
   return {
     date: endDate,
@@ -172,7 +181,7 @@ beforeEach(() => {
   mocks.getIncrease.mockResolvedValue({ status: "insufficient_data" });
   mocks.getAttemptIncrease.mockResolvedValue({ status: "insufficient_data" });
   mocks.getTrends.mockResolvedValue(baseTrends());
-  mocks.latestMetrics.mockResolvedValue([]);
+  mocks.listRange.mockResolvedValue([]);
   mocks.getSmoothedWeight.mockResolvedValue([]);
   mocks.getRecomposition.mockResolvedValue([]);
   mocks.getStrengthProgression.mockResolvedValue([]);
@@ -323,14 +332,15 @@ describe("loadInsightsFindings", () => {
     );
   });
 
-  it("maps sleep-efficiency status to sleep with intent and comparison", async () => {
-    mocks.latestMetrics.mockResolvedValue([
-      baselineMetric("sleep_efficiency", 72, 85, 4),
-      baselineMetric("hrv", 60, 60, 10),
+  it("maps sleep-efficiency status to sleep with intent, comparison, and its recorded date", async () => {
+    mocks.listRange.mockResolvedValue([
+      baselineRow("2026-11-27", [baselineMetric("sleep_efficiency", 72, 85, 4)]),
+      baselineRow("2026-11-28", [baselineMetric("hrv", 60, 60, 10)]),
     ]);
 
     const result = await loadInsightsFindings(baseInput({ category: "sleep" }));
 
+    expect(mocks.listRange).toHaveBeenCalledWith("2026-09-01", endDate);
     expect(result.findings).toEqual([
       expect.objectContaining({
         id: "baseline_deviation:sleep_efficiency",
@@ -338,7 +348,7 @@ describe("loadInsightsFindings", () => {
         kind: "baseline_deviation",
         evidence: expect.objectContaining({
           metric: "sleep_efficiency",
-          observedOn: null,
+          observedOn: "2026-11-27",
           value: 72,
           baselineMean: 85,
           baselineStddev: 4,
@@ -351,12 +361,32 @@ describe("loadInsightsFindings", () => {
     ]);
   });
 
-  it("maps body statuses to the body category", async () => {
+  it("uses the last non-null precomputed row as the observation date", async () => {
+    mocks.listRange.mockResolvedValue([
+      baselineRow(endDate, []),
+      baselineRow("2026-11-20", [baselineMetric("sleep_efficiency", 72, 85, 4)]),
+    ]);
+
+    const result = await loadInsightsFindings(baseInput({ category: "sleep" }));
+
+    expect(result.findings[0]).toMatchObject({
+      id: "baseline_deviation:sleep_efficiency",
+      evidence: { observedOn: "2026-11-20" },
+    });
+  });
+
+  it("maps body statuses to the body category with precise observation dates", async () => {
     mocks.getSmoothedWeight.mockResolvedValue(
-      [80, 80, 80, 80, 80, 80, 80, 95].map((smoothedWeight) => ({ smoothedWeight })),
+      [80, 80, 80, 80, 80, 80, 80, 95].map((smoothedWeight, index) => ({
+        date: index === 7 ? endDate : `2026-11-${String(21 + index).padStart(2, "0")}`,
+        smoothedWeight,
+      })),
     );
     mocks.getRecomposition.mockResolvedValue(
-      [20, 20, 20, 20, 20, 20, 20, 28].map((bodyFatPct) => ({ bodyFatPct })),
+      [20, 20, 20, 20, 20, 20, 20, 28].map((bodyFatPct, index) => ({
+        date: index === 7 ? endDate : `2026-11-${String(21 + index).padStart(2, "0")}`,
+        bodyFatPct,
+      })),
     );
 
     const result = await loadInsightsFindings(baseInput({ category: "body" }));
@@ -366,8 +396,39 @@ describe("loadInsightsFindings", () => {
       "baseline_deviation:body_fat_percentage",
     ]);
     expect(result.findings.every((finding) => finding.category === "body")).toBe(true);
+    expect(result.findings).toEqual([
+      expect.objectContaining({
+        id: "baseline_deviation:trend_weight",
+        evidence: expect.objectContaining({ observedOn: endDate }),
+      }),
+      expect.objectContaining({
+        id: "baseline_deviation:body_fat_percentage",
+        evidence: expect.objectContaining({ observedOn: endDate }),
+      }),
+    ]);
     expect(mocks.getSmoothedWeight).toHaveBeenCalledWith(90, endDate);
     expect(mocks.getRecomposition).toHaveBeenCalledWith(90, endDate);
+  });
+
+  it("dates body evidence from the last usable row when the newest row is null", async () => {
+    mocks.getSmoothedWeight.mockResolvedValue([]);
+    mocks.getRecomposition.mockResolvedValue([
+      ...[20, 20, 20, 20, 20, 20].map((bodyFatPct, index) => ({
+        date: `2026-11-${String(21 + index).padStart(2, "0")}`,
+        bodyFatPct,
+      })),
+      { date: "2026-11-27", bodyFatPct: 28 },
+      { date: endDate, bodyFatPct: null },
+    ]);
+
+    const result = await loadInsightsFindings(baseInput({ category: "body" }));
+
+    expect(result.findings).toEqual([
+      expect.objectContaining({
+        id: "baseline_deviation:body_fat_percentage",
+        evidence: expect.objectContaining({ observedOn: "2026-11-27" }),
+      }),
+    ]);
   });
 
   it("keeps only qualified strength rows with identity-based ids", async () => {
@@ -433,7 +494,7 @@ describe("loadInsightsFindings", () => {
     await loadInsightsFindings(baseInput({ accessWindow: limited }));
 
     expect(mocks.checkAnomalies).not.toHaveBeenCalled();
-    expect(mocks.latestMetrics).not.toHaveBeenCalled();
+    expect(mocks.listRange).not.toHaveBeenCalled();
     expect(mocks.getTrends).toHaveBeenCalled();
   });
 

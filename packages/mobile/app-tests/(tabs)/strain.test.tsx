@@ -18,7 +18,6 @@ import { loggedSetFixture } from "../../components/strength-logged-set-fixture";
 import { repImprovementRow } from "../../components/training-progression-fixture";
 import { trainingSections } from "../../lib/training-sections";
 import {
-  mockAttemptIncreaseQuery,
   mockBestOnsightInvalidate,
   mockBestOnsightQuery,
   mockBestOnsightRefetch,
@@ -28,6 +27,7 @@ import {
   mockDecouplingQuery,
   mockDemonstratedGradeInvalidate,
   mockDemonstratedGradeQuery,
+  mockFindingsQuery,
   mockHrZonesInvalidate,
   mockHrZonesState,
   mockLocationMapInvalidate,
@@ -44,7 +44,6 @@ import {
   mockStrengthsState,
   mockTrainingInvalidate,
   mockTrainingState,
-  mockVolumeIncreaseQuery,
   resetStrainMocks,
 } from "./strain-test-helpers";
 
@@ -212,8 +211,7 @@ describe("StrainScreen", () => {
         .filter(([, calls]) => calls.at(-1)?.options.enabled)
         .map(([name]) => name);
       expect(enabled.sort()).toEqual([...queries].sort());
-      expect(mockVolumeIncreaseQuery.mock.lastCall?.[1]?.enabled).toBe(section === "climbing");
-      expect(mockAttemptIncreaseQuery.mock.lastCall?.[1]?.enabled).toBe(section === "climbing");
+      expect(mockFindingsQuery.mock.lastCall?.[1]?.enabled).toBe(section === "climbing");
       expect(mockBestOnsightQuery.mock.lastCall?.[1]?.enabled).toBe(section === "climbing");
       if (section === "hiking") {
         expect(mockRouteComparisonQuery).toHaveBeenCalledWith(

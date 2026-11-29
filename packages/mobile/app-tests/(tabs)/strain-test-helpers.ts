@@ -36,6 +36,8 @@ export const mockRouteComparisonInvalidate = vi.fn();
 export const mockRouteComparisonQuery = vi.fn();
 export const mockVolumeIncreaseQuery = vi.fn();
 export const mockVolumeIncreaseInvalidate = vi.fn();
+export const mockFindingsQuery = vi.fn(() => ({ data: { findings: [] }, error: null }));
+export const mockFindingsInvalidate = vi.fn();
 export const mockDemonstratedGradeQuery = vi.fn();
 export const mockDemonstratedGradeInvalidate = vi.fn();
 export const mockAttemptIncreaseQuery = vi.fn();
@@ -219,6 +221,7 @@ vi.mock("../../components/providers/provider-record-detail", () => ({
 
 vi.mock("../../lib/trpc", () => ({
   trpc: {
+    insights: { findings: { useQuery: mockFindingsQuery } },
     cycling: {
       decoupling: { useQuery: mockDecouplingQuery },
       durability: {
@@ -345,6 +348,7 @@ vi.mock("../../lib/trpc", () => ({
       },
     },
     useUtils: () => ({
+      insights: { findings: { invalidate: mockFindingsInvalidate } },
       cycling: {
         decoupling: { invalidate: mockDecouplingInvalidate },
         powerProfile: { invalidate: vi.fn() },
@@ -423,6 +427,8 @@ export function resetStrainMocks() {
   mockDecouplingQuery.mockReset();
   mockCyclingPowerProfileQuery.mockReset().mockReturnValue(emptyCyclingPowerProfileQuery);
   mockQueryState.focused = true;
+  mockFindingsQuery.mockReset().mockReturnValue({ data: { findings: [] }, error: null });
+  mockFindingsInvalidate.mockReset().mockResolvedValue(undefined);
   mockVolumeIncreaseQuery.mockReset().mockReturnValue({ data: undefined, error: null });
   mockVolumeIncreaseInvalidate.mockReset().mockResolvedValue(undefined);
   mockDemonstratedGradeQuery.mockReset().mockReturnValue({

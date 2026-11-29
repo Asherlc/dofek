@@ -1,0 +1,62 @@
+/** @vitest-environment jsdom */
+import { UnitConverter } from "@dofek/format/units";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { InsightsFindingsFeed } from "./InsightsFindingsFeed";
+import {
+  hrvAnomalyFinding,
+  hrvDeviationFinding,
+  readyStrengthFinding,
+  sleepDurationFinding,
+} from "./insights-findings-fixture";
+
+const units = new UnitConverter("metric");
+
+afterEach(cleanup);
+
+describe("InsightsFindingsFeed", () => {
+  it("renders one heading and preserves server order", () => {
+    render(
+      <InsightsFindingsFeed findings={[sleepDurationFinding, hrvAnomalyFinding]} units={units} />,
+    );
+    expect(screen.getByRole("header", { name: "Current findings" })).toBeTruthy();
+    expect(screen.getAllByRole("header")).toHaveLength(1);
+    expect(screen.getByText("Sleep duration changed")).toBeTruthy();
+    expect(screen.getByText(/Typically/)).toBeTruthy();
+    expect(screen.queryByText(/Daily check/)).toBeNull();
+  });
+
+  it("groups both status signals for one metric with separate method labels", () => {
+    render(
+      <InsightsFindingsFeed findings={[hrvAnomalyFinding, hrvDeviationFinding]} units={units} />,
+    );
+    expect(screen.getAllByText("Heart rate variability")).toHaveLength(1);
+    expect(screen.getByText(/Daily check/)).toBeTruthy();
+    expect(screen.getByText(/Health status/)).toBeTruthy();
+  });
+
+  it("reuses the qualified strength status card, evidence, and navigation", () => {
+    const onOpenStrength = vi.fn();
+    render(
+      <InsightsFindingsFeed
+        findings={[readyStrengthFinding]}
+        units={units}
+        onOpenStrength={onOpenStrength}
+      />,
+    );
+    expect(screen.getByLabelText("Training status: Ready to progress")).toBeTruthy();
+    expect(screen.getByText("Bench press · Barbell")).toBeTruthy();
+    expect(screen.getByText("See recorded sets")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open Strength" }));
+    expect(onOpenStrength).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByText("See recorded sets"));
+    expect(screen.getByText(/10 reps/)).toBeTruthy();
+  });
+
+  it("suppresses the empty state on detail surfaces", () => {
+    const { rerender } = render(<InsightsFindingsFeed findings={[]} units={units} />);
+    expect(screen.getByText("No current findings.")).toBeTruthy();
+    rerender(<InsightsFindingsFeed findings={[]} units={units} showEmpty={false} />);
+    expect(screen.queryByText("No current findings.")).toBeNull();
+  });
+});
