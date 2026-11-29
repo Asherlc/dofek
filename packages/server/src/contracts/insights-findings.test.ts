@@ -16,14 +16,14 @@ const strengthEvidence = {
   kind: "rep_improvement" as const,
   slot: 1,
   weightKg: 60,
-  effort: { provider: "fitnotes", rpeSpread: 0.5, comparable: true },
+  effort: { provider: "strong", rpeSpread: 0.5, comparable: true },
   observations: [
     {
       date: "2026-11-20",
       activityId: "00000000-0000-4000-8000-000000000001",
       sourceActivityId: "00000000-0000-4000-8000-000000000002",
       sourceSetId: "00000000-0000-4000-8000-000000000003",
-      provider: "fitnotes",
+      provider: "strong",
       setIndex: 1,
       weightKg: 60,
       reps: 10,
