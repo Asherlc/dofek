@@ -9,7 +9,11 @@ import {
   shouldReportProviderError,
 } from "../lib/provider-error-reporting.ts";
 import { logger } from "../logger.ts";
-import { ProviderAccessDeniedError, ProviderInvalidCredentialsError } from "./auth-errors.ts";
+import {
+  authFailureReasonFromError,
+  ProviderInvalidCredentialsError,
+  RefreshTokenRevokedError,
+} from "./auth-errors.ts";
 import {
   ascent,
   database,
@@ -1479,11 +1483,12 @@ describe("KayaSyncProvider", () => {
       errors: [
         {
           message: "Kaya refresh token was revoked or expired.",
-          cause: expect.any(ProviderAccessDeniedError),
+          cause: expect.any(RefreshTokenRevokedError),
         },
       ],
     });
     expect(shouldReportProviderError(result.errors[0]?.cause)).toBe(false);
+    expect(authFailureReasonFromError(result.errors[0]?.cause)).toBe("refresh_token_revoked");
     expect(mocks.captureException).not.toHaveBeenCalled();
   });
 
@@ -1506,11 +1511,12 @@ describe("KayaSyncProvider", () => {
       errors: [
         {
           message: "Kaya refresh token was revoked or expired.",
-          cause: expect.any(ProviderAccessDeniedError),
+          cause: expect.any(RefreshTokenRevokedError),
         },
       ],
     });
     expect(shouldReportProviderError(result.errors[0]?.cause)).toBe(false);
+    expect(authFailureReasonFromError(result.errors[0]?.cause)).toBe("refresh_token_revoked");
     expect(mocks.listSessions).toHaveBeenCalledTimes(1);
     expect(mocks.captureException).not.toHaveBeenCalled();
   });

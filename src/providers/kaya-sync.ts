@@ -444,7 +444,7 @@ export class KayaSyncProvider implements SyncProvider {
           typeof error.message === "string"
         ) {
           const result: SyncError = { message: error.message };
-          if (error instanceof ProviderAuthError) {
+          if (error instanceof ProviderAuthError && !(error instanceof RefreshTokenRevokedError)) {
             result.cause = new ProviderAccessDeniedError(error.message);
           } else if (
             error instanceof ProviderServiceUnavailableError ||

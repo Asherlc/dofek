@@ -209,6 +209,13 @@ later. A failed attempt appears in `sync.errors.total` with
 [Withings API reference](https://developer.withings.com/api-reference/)
 · [Withings adapter](../src/providers/withings.ts).
 
+When Kaya rejects the refresh credential, the sync records
+`refresh_token_revoked` and uses the existing reconnect notification policy.
+A Withings measurement `401` after a successful token refresh stays visible
+as a failed sync with retry guidance. A rejection from the Withings refresh
+endpoint is handled separately. [Kaya adapter](../src/providers/kaya-sync.ts)
+· [Withings adapter](../src/providers/withings.ts).
+
 ## Access failures
 
 - `403`: the token does not have read permissions for issues/events.

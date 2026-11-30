@@ -1,17 +1,21 @@
 import {
+  createRateLimitAwareFetch,
   ProviderRateLimitError,
   ProviderRequestTimeoutError,
   ProviderServiceUnavailableError,
 } from "@dofek/provider-http/rate-limit";
+import { HttpResponseError } from "@dofek/telemetry/handled-failure";
 import { describe, expect, it } from "vitest";
 import {
   AccessTokenExpiredError,
   ProviderAccessDeniedError,
   ProviderConnectionError,
   ProviderStoredIdentityInvalidError,
+  RefreshTokenRevokedError,
 } from "../providers/auth-errors.ts";
 import {
   isKnownProviderHttp5xxError,
+  isProviderTimeoutOnly,
   providerSyncFailureKind,
   shouldReportProviderError,
 } from "./provider-error-reporting.ts";
@@ -95,6 +99,117 @@ describe("provider exception reporting", () => {
     const timeout = new ProviderRequestTimeoutError({ providerId: "withings", timeoutMs: 1000 });
     expect(providerSyncFailureKind(new AggregateError([timeout, timeout]))).toBe("timeout");
   });
+
+  it.each([
+    {
+      error: new ProviderAccessDeniedError("Access denied"),
+      kind: "access_denied",
+    },
+    {
+      error: new ProviderRateLimitError({
+        message: "Rate limited",
+        providerId: "withings",
+        statusCode: 429,
+        responseBody: "limited",
+        scope: "provider",
+      }),
+      kind: "rate_limited",
+    },
+    { error: new HttpResponseError("Rate limited", 429), kind: "rate_limited" },
+    {
+      error: new ProviderServiceUnavailableError({
+        message: "Provider unavailable",
+        providerId: "withings",
+        statusCode: 503,
+        responseBody: "maintenance",
+      }),
+      kind: "service_unavailable",
+    },
+  ])("counts wrapped and grouped $kind failures without reporting them", ({ error, kind }) => {
+    const wrapped = new Error("Sync failed", { cause: error });
+    const grouped = new AggregateError([error, wrapped], "Multiple requests failed", {
+      cause: error,
+    });
+    expect(providerSyncFailureKind(wrapped)).toBe(kind);
+    expect(providerSyncFailureKind(grouped)).toBe(kind);
+    expect(shouldReportProviderError(wrapped)).toBe(false);
+    expect(shouldReportProviderError(grouped)).toBe(false);
+  });
+
+  it("suppresses a group of different operational failures without attributing it to one kind", () => {
+    const failure = new AggregateError([
+      new ProviderAccessDeniedError("Access denied"),
+      new AggregateError([new HttpResponseError("Rate limited", 429)]),
+    ]);
+    const wrapped = new Error("Provider connection timed out", { cause: failure });
+
+    expect(shouldReportProviderError(wrapped)).toBe(false);
+    expect(providerSyncFailureKind(wrapped)).toBe("unknown");
+  });
+
+  it("reports operational members alongside an unexpected explicit cause", () => {
+    const error = new AggregateError([new HttpResponseError("Rate limited", 429)], "Sync failed", {
+      cause: new SyntaxError("Invalid response JSON"),
+    });
+
+    expect(shouldReportProviderError(error)).toBe(true);
+    expect(providerSyncFailureKind(error)).toBe("unknown");
+  });
+
+  it("reports an empty aggregate even when its cause is operational", () => {
+    const error = new AggregateError([], "Sync failed", {
+      cause: new HttpResponseError("Rate limited", 429),
+    });
+    expect(shouldReportProviderError(error)).toBe(true);
+  });
+
+  it("reports an aggregate that contains itself", () => {
+    const error = new AggregateError([new HttpResponseError("Rate limited", 429)]);
+    error.errors.push(error);
+    expect(shouldReportProviderError(error)).toBe(true);
+  });
+
+  it("reports unexpected aggregate members behind a typed authorization wrapper", () => {
+    const aggregate = new AggregateError([new SyntaxError("Invalid response JSON")]);
+    const outer = new RefreshTokenRevokedError("Kaya", {
+      cause: new Error("Refresh failed", { cause: aggregate }),
+    });
+    expect(shouldReportProviderError(outer)).toBe(true);
+  });
+
+  it("reports a cycle through a typed timeout's cause", () => {
+    const timeout = new ProviderRequestTimeoutError({ providerId: "withings", timeoutMs: 1000 });
+    const aggregate = new AggregateError([timeout]);
+    timeout.cause = aggregate;
+    expect(shouldReportProviderError(aggregate)).toBe(true);
+  });
+
+  it.each([
+    { member: Object.assign(new Error("connect ETIMEDOUT"), { code: "ETIMEDOUT" }), known: true },
+    { member: new SyntaxError("Invalid response JSON"), known: false },
+  ])(
+    "classifies the HTTP timeout with grouped connection diagnostics ($known)",
+    async ({ member, known }) => {
+      const connectTimeout = Object.assign(new Error("connect ETIMEDOUT"), { code: "ETIMEDOUT" });
+      const networkFailure = Object.assign(new AggregateError([connectTimeout, member]), {
+        code: "ETIMEDOUT",
+      });
+      const fetchProvider = createRateLimitAwareFetch(
+        async () => {
+          throw new TypeError("fetch failed", { cause: networkFailure });
+        },
+        { providerId: "withings" },
+      );
+
+      const failure = await fetchProvider("https://example.com/measurements").catch(
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ProviderRequestTimeoutError);
+      expect(isProviderTimeoutOnly(failure)).toBe(known);
+      expect(shouldReportProviderError(failure)).toBe(!known);
+      expect(providerSyncFailureKind(failure)).toBe(known ? "timeout" : "infrastructure");
+    },
+  );
 
   it.each([500, 503, 521, 599])(
     "keeps a typed HTTP %i response in sync status and metrics without a Sentry alert",
