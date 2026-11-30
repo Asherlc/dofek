@@ -87,8 +87,8 @@ importers:
         specifier: 3.1154.0
         version: 3.1154.0
       '@clickhouse/client':
-        specifier: 1.23.1
-        version: 1.23.1
+        specifier: 1.25.0
+        version: 1.25.0
       '@dofek/climbing-catalogue':
         specifier: workspace:*
         version: link:packages/climbing-catalogue
@@ -2536,8 +2536,8 @@ packages:
     resolution: {integrity: sha512-y7/yvZ2TPAnR9+jnc00klvNNLkJiXFFrQA/hlLCcxA9a2A4zQIOimyFQ9XfwYKiGD1fb5GY8vbKIIgO8d5Tb2A==}
     engines: {node: '>= 20.12.0'}
 
-  '@clickhouse/client@1.23.1':
-    resolution: {integrity: sha512-vs3/Zc1dHvT171btW5nMoPsPCJ6QVJ5pp7obxzO5sjqwFx/jjz9wwCAqcFOdc2DhprugDBaVn+4dVY8hG3A9nw==}
+  '@clickhouse/client@1.25.0':
+    resolution: {integrity: sha512-sxoCDlA8iOEGpGrJzl9SeNvG7II6e5kSeo0JI4Mru2QhwhjydWuDEE55ryZg3vIJ0CSJ1bhn9+Xtnuvf1BZT/w==}
     engines: {node: '>=20'}
 
   '@colors/colors@1.6.0':
@@ -19693,7 +19693,7 @@ snapshots:
       fast-wrap-ansi: 0.2.2
       sisteransi: 1.0.5
 
-  '@clickhouse/client@1.23.1': {}
+  '@clickhouse/client@1.25.0': {}
 
   '@colors/colors@1.6.0': {}
 
