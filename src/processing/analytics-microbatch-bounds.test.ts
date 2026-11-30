@@ -6,14 +6,14 @@ import {
 
 function clickHouseWithRows(
   rows: readonly { scalar_begin: string | null }[],
-  activityBegin: string | null = null,
+  sampleBegin: string | null = null,
 ): AnalyticsMicrobatchQueryClient {
   return {
     query: vi.fn(async ({ query }: { query: string }) => ({
       json: async () =>
         query.includes("ingest.metric_stream")
           ? structuredClone(rows)
-          : [{ activity_begin: activityBegin }],
+          : [{ sample_begin: sampleBegin }],
     })),
   };
 }
@@ -40,7 +40,7 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
       format: "JSONEachRow",
     });
     expect(clickHouse.query).toHaveBeenCalledWith({
-      query: expect.stringContaining("analytics.activity_summary_rows"),
+      query: expect.stringContaining("analytics.activity_sensor_sample"),
       format: "JSONEachRow",
     });
   });

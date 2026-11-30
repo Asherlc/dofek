@@ -41,9 +41,9 @@ const sourceBoundsRowsSchema = z.tuple([
   }),
 ]);
 
-const pendingActivityBoundsRowsSchema = z.tuple([
+const replaySampleBoundsRowsSchema = z.tuple([
   z.object({
-    activity_begin: z.string().date().nullable(),
+    sample_begin: z.string().date().nullable(),
   }),
 ]);
 
@@ -73,38 +73,36 @@ FROM ingest.metric_stream`,
     format: "JSONEachRow",
   });
   const [sourceBounds] = sourceBoundsRowsSchema.parse(await result.json());
-  // Membership and activity-bound changes add no sensor timestamps. Replay from
-  // the earliest activity whose canonical version has not been published into
-  // the summary yet, so its samples are rechecked for fallbacks and tombstones.
-  const pendingActivityResult = await clickHouse.query({
-    query: `SELECT toString(minIfOrNull(toDate(started_at), pending)) AS activity_begin
+  // Membership and activity-bound changes add no sensor timestamps. Replay only
+  // published sample keys that no longer match the canonical active set or
+  // window, so their fallback/tombstone logic runs without rescanning history
+  // that has never produced a sample.
+  const replayResult = await clickHouse.query({
+    query: `SELECT toString(minIfOrNull(toDate(recorded_at), needs_replay)) AS sample_begin
 FROM (
   SELECT
-    deduped.started_at AS started_at,
-    deduped.refresh_version > coalesce(published.activity_source_refresh_version, toUInt64(0)) AS pending
-  FROM analytics.deduped_activities AS deduped FINAL
-  LEFT JOIN (
-    SELECT
-      activity_id,
-      user_id,
-      max(activity_source_refresh_version) AS activity_source_refresh_version
-    FROM analytics.activity_summary_rows FINAL
-    GROUP BY activity_id, user_id
-  ) AS published
-    ON published.activity_id = deduped.activity_id
-   AND published.user_id = deduped.user_id
-  WHERE deduped.is_deleted = 0
+    published.recorded_at AS recorded_at,
+    (published.member_activity_id IS NOT NULL
+      AND NOT has(canonical.active_member_activity_ids, published.member_activity_id))
+    OR published.recorded_at < canonical.started_at
+    OR published.recorded_at > greatest(
+      coalesce(canonical.ended_at, canonical.started_at + INTERVAL 12 HOUR),
+      canonical.started_at
+    ) AS needs_replay
+  FROM analytics.activity_sensor_sample AS published FINAL
+  INNER JOIN analytics.deduped_activities AS canonical FINAL
+    ON canonical.activity_id = published.activity_id
+   AND canonical.user_id = published.user_id
+  WHERE published.is_deleted = 0 AND canonical.is_deleted = 0
 )`,
     format: "JSONEachRow",
   });
-  const [pendingActivityBounds] = pendingActivityBoundsRowsSchema.parse(
-    await pendingActivityResult.json(),
-  );
+  const [replayBounds] = replaySampleBoundsRowsSchema.parse(await replayResult.json());
   const currentUtcDay = now.toISOString().slice(0, 10);
   const scalarBegin = sourceBounds.scalar_begin ?? currentUtcDay;
-  const activityBegin = pendingActivityBounds.activity_begin;
+  const sampleBegin = replayBounds.sample_begin;
   const activitySensorBegin =
-    activityBegin && activityBegin < scalarBegin ? activityBegin : scalarBegin;
+    sampleBegin && sampleBegin < scalarBegin ? sampleBegin : scalarBegin;
 
   return {
     sensor_scalar_sample_begin: scalarBegin,

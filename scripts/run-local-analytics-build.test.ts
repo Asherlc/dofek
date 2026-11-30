@@ -68,7 +68,7 @@ describe("runLocalAnalyticsBuild", () => {
         json: async () =>
           query.includes("ingest.metric_stream")
             ? [{ scalar_begin: "2025-02-03" }]
-            : [{ activity_begin: null }],
+            : [{ sample_begin: null }],
       })),
     };
     const runDbt = vi.fn(async () => 0);
@@ -109,7 +109,7 @@ describe("runLocalAnalyticsBuild", () => {
         json: async () =>
           query.includes("ingest.metric_stream")
             ? [{ scalar_begin: null }]
-            : [{ activity_begin: null }],
+            : [{ sample_begin: null }],
       })),
     };
 
