@@ -274,7 +274,7 @@
     "check:mobile-app-routes": "pnpm tsx scripts/check-mobile-app-route-files.ts"
   },
   "dependencies": {
-    "@ai-sdk/otel": "1.0.142",
+    "@ai-sdk/otel": "1.0.180",
     "@aws-crypto/client-node": "5.0.0",
     "@aws-sdk/client-s3": "3.1154.0",
     "@aws-sdk/lib-storage": "3.1154.0",
