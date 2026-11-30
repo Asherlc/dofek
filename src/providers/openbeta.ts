@@ -13,6 +13,7 @@ import {
 import { withSyncLog } from "../db/sync-log.ts";
 import { ensureProvider, loadTokens } from "../db/tokens.ts";
 import { captureException } from "../lib/error-reporting.ts";
+import { shouldReportProviderError } from "../lib/provider-error-reporting.ts";
 import { createProviderRateLimitFetch } from "../lib/provider-rate-limit-fetch.ts";
 import { findProviderTransportError } from "../lib/provider-transport-error.ts";
 import { type FetchProviderPagesResult, fetchProviderPages } from "../sync/pagination.ts";
@@ -576,7 +577,9 @@ export class OpenBetaProvider implements SyncProvider {
       });
     } catch (error) {
       if (findProviderTransportError(error)) throw error;
-      captureException(error, { tags: { provider: this.id, phase: "tick_export" } });
+      if (shouldReportProviderError(error)) {
+        captureException(error, { tags: { provider: this.id, phase: "tick_export" } });
+      }
       return {
         provider: this.id,
         recordsSynced,

@@ -3,8 +3,13 @@ import { HttpResponse, http } from "msw";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { setupTestDatabase, type TestContext } from "../db/test-helpers.ts";
 import { ensureProvider, saveTokens } from "../db/tokens.ts";
+import {
+  providerSyncFailureKind,
+  shouldReportProviderError,
+} from "../lib/provider-error-reporting.ts";
 import { createIntegrationMswFixture } from "../test/early-msw-lifecycle.ts";
 import { failOnUnhandledExternalRequest } from "../test/msw.ts";
+import { ProviderAccessDeniedError } from "./auth-errors.ts";
 import { SyncRun } from "./sync-run.ts";
 import { SyncWindow } from "./sync-window.ts";
 import { createCapturingMetricStreamPublisher } from "./test-helpers.ts";
@@ -276,6 +281,113 @@ describe("WithingsProvider.sync() (integration)", () => {
         metricStreamPublisher: metricStreamCapture.publisher,
       }),
     );
+
+    const { loadTokens } = await import("../db/tokens.ts");
+    const tokens = await loadTokens(ctx.db, "withings");
+    expect(tokens?.accessToken).toBe("refreshed-withings-token");
+  });
+
+  it("reports measurement status 2555 as an access denial without refreshing", async () => {
+    await saveTokens(ctx.db, "withings", {
+      accessToken: "valid-token",
+      refreshToken: "valid-refresh",
+      expiresAt: new Date(Date.now() + 3_600_000),
+      scopes: "user.metrics",
+    });
+
+    let measureCalls = 0;
+    let refreshCalls = 0;
+    server.use(
+      http.post("https://wbsapi.withings.net/measure", () => {
+        measureCalls++;
+        return HttpResponse.json({ status: 2555, body: {} });
+      }),
+      http.post("https://wbsapi.withings.net/v2/oauth2", () => {
+        refreshCalls++;
+        return HttpResponse.json({
+          status: 0,
+          body: {
+            access_token: "refreshed-withings-token",
+            refresh_token: "new-withings-refresh",
+            expires_in: 10800,
+            scope: "user.metrics",
+          },
+        });
+      }),
+    );
+
+    const provider = new WithingsProvider();
+    const result = await provider.sync(
+      new SyncRun({
+        db: ctx.db,
+        window: SyncWindow.fromSince({ since: new Date("2026-02-01T00:00:00Z") }),
+        metricStreamPublisher: metricStreamCapture.publisher,
+      }),
+    );
+
+    expect(result.recordsSynced).toBe(0);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]?.message).toContain("2555");
+    const cause = result.errors[0]?.cause;
+    expect(cause).toBeInstanceOf(ProviderAccessDeniedError);
+    expect(cause).toMatchObject({ message: expect.stringContaining("2555") });
+    expect(measureCalls).toBe(1);
+    expect(refreshCalls).toBe(0);
+    expect(providerSyncFailureKind(cause)).toBe("access_denied");
+    expect(shouldReportProviderError(cause)).toBe(false);
+  });
+
+  it("maps a repeatedly rejected access token to an operational denial after one refresh", async () => {
+    await saveTokens(ctx.db, "withings", {
+      accessToken: "valid-token",
+      refreshToken: "valid-refresh",
+      expiresAt: new Date(Date.now() + 3_600_000),
+      scopes: "user.metrics",
+    });
+
+    let measureCalls = 0;
+    let refreshCalls = 0;
+    server.use(
+      http.post("https://wbsapi.withings.net/measure", () => {
+        measureCalls++;
+        return HttpResponse.json({ status: 401, body: {} });
+      }),
+      http.post("https://wbsapi.withings.net/v2/oauth2", () => {
+        refreshCalls++;
+        return HttpResponse.json({
+          status: 0,
+          body: {
+            access_token: "refreshed-withings-token",
+            refresh_token: "new-withings-refresh",
+            expires_in: 10800,
+            scope: "user.metrics",
+          },
+        });
+      }),
+    );
+
+    const provider = new WithingsProvider();
+    const result = await provider.sync(
+      new SyncRun({
+        db: ctx.db,
+        window: SyncWindow.fromSince({ since: new Date("2026-02-01T00:00:00Z") }),
+        metricStreamPublisher: metricStreamCapture.publisher,
+      }),
+    );
+
+    expect(measureCalls).toBe(2);
+    expect(refreshCalls).toBe(1);
+    expect(result.recordsSynced).toBe(0);
+    expect(result.errors).toHaveLength(1);
+
+    const cause = result.errors[0]?.cause;
+    expect(cause).toBeInstanceOf(ProviderAccessDeniedError);
+    if (!(cause instanceof Error)) throw new Error("Expected an Error cause");
+    expect(cause.message).toContain("status 401");
+    expect(cause.message).toContain("Try again later.");
+    expect(cause.message).not.toContain("Reconnect");
+    expect(providerSyncFailureKind(cause)).toBe("access_denied");
+    expect(shouldReportProviderError(cause)).toBe(false);
 
     const { loadTokens } = await import("../db/tokens.ts");
     const tokens = await loadTokens(ctx.db, "withings");

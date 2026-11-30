@@ -3,6 +3,7 @@ import { Job, UnrecoverableError, type Worker } from "bullmq";
 import type { createDatabaseFromEnv } from "../db/index.ts";
 import { markProviderDataDeletionFailed } from "../db/provider-data-deletion.ts";
 import { captureException } from "../lib/error-reporting.ts";
+import { shouldReportProviderError } from "../lib/provider-error-reporting.ts";
 import {
   isRetryingOpenBetaTransportFailure,
   isRetryingZeppHttp500ServiceUnavailableError,
@@ -15,6 +16,8 @@ import {
   IMPORT_QUEUE,
   POST_SYNC_QUEUE,
   type ProviderDataDeletionJobData,
+  SYNC_QUEUE,
+  SYNC_QUEUE_PREFIX,
 } from "./queues.ts";
 
 export function attachWorkerEvents(
@@ -109,12 +112,18 @@ export function attachWorkerEvents(
         isCatalogueSearchFailure &&
         !(err instanceof UnrecoverableError) &&
         job.attemptsMade < (job.opts.attempts ?? 1);
+      // Provider sync queues already record exhausted operational failures as
+      // metrics and user-facing status; only unexpected failures need an alert.
+      const isSyncQueue =
+        worker.name === SYNC_QUEUE || worker.name.startsWith(`${SYNC_QUEUE_PREFIX}-`);
+      const isKnownSyncProviderFailure = isSyncQueue && !shouldReportProviderError(err);
       if (
         !isFitBatchChildFailure &&
         !isImportValidationFailure &&
         !isZeppRetry &&
         !isOpenBetaRetry &&
-        !isCatalogueSearchFailure
+        !isCatalogueSearchFailure &&
+        !isKnownSyncProviderFailure
       ) {
         captureException(err);
       }

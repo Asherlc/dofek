@@ -12,7 +12,11 @@ import { createProviderRateLimitFetch } from "../lib/provider-rate-limit-fetch.t
 import { isRetryableInfraError } from "../lib/retryable-infra-error.ts";
 import { logger } from "../logger.ts";
 import { fetchProviderPages } from "../sync/pagination.ts";
-import { ProviderAuthenticationFailedError, RefreshTokenRevokedError } from "./auth-errors.ts";
+import {
+  ProviderAccessDeniedError,
+  ProviderAuthenticationFailedError,
+  RefreshTokenRevokedError,
+} from "./auth-errors.ts";
 import type { SyncRun } from "./sync-run.ts";
 import type {
   ProviderAuthSetup,
@@ -160,6 +164,8 @@ class WithingsApiError extends Error {
   }
 }
 
+const WITHINGS_ACCESS_DENIED_STATUS = 2555;
+
 function isWithingsAccessTokenRejected(error: unknown): boolean {
   return error instanceof WithingsApiError && error.status === 401;
 }
@@ -299,6 +305,11 @@ export class WithingsClient {
     }
 
     const json: { status: number; body: T } = await response.json();
+    if (json.status === WITHINGS_ACCESS_DENIED_STATUS) {
+      throw new ProviderAccessDeniedError(
+        `Withings denied access to measurements (status ${WITHINGS_ACCESS_DENIED_STATUS}). Try again later.`,
+      );
+    }
     if (json.status !== 0) {
       throw new WithingsApiError(json.status);
     }
@@ -581,9 +592,14 @@ export class WithingsProvider implements WebhookProvider {
     } catch (err) {
       throwIfProviderSyncAbortError(err);
       recordsSynced += metricStreamRecordsSynced;
+      const cause = isWithingsAccessTokenRejected(err)
+        ? new ProviderAccessDeniedError(
+            "Withings could not authenticate the measurement request (status 401). Try again later.",
+          )
+        : err;
       errors.push({
-        message: `metric_stream: ${err instanceof Error ? err.message : String(err)}`,
-        cause: err,
+        message: `metric_stream: ${cause instanceof Error ? cause.message : String(cause)}`,
+        cause,
       });
     }
 
