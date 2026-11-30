@@ -10,6 +10,7 @@ import { R2ImportUploadStorage } from "../file-upload-storage.ts";
 import { R2ProviderArtifactStorage } from "../provider-artifact-storage.ts";
 import { createR2Client, requiredR2EnvironmentVariable } from "../r2-storage.ts";
 import type { AccountErasureWorkPurger } from "./account-erasure-runtime.ts";
+import { createWhoopAlarmQueue } from "./enqueue-whoop-alarm.ts";
 import { deleteStagedProviderFitFiles } from "./provider-fit-staging.ts";
 import { getConfiguredProviderIds } from "./provider-queue-config.ts";
 import {
@@ -105,6 +106,7 @@ export function createAccountErasureWorkPurgerFromEnv(): AccountErasureWorkPurge
   addQueue(createActivityImageQueue(connection));
   addQueue(createImportQueue(connection));
   addQueue(createFitFileImportQueue(connection));
+  addQueue(createWhoopAlarmQueue(connection));
   addQueue(createFitFileImportBatchQueue(connection));
   addQueue(createZipEntryExtractQueue(connection));
   addQueue(createExportQueue(connection));

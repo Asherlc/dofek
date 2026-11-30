@@ -49,6 +49,7 @@ describe("worker queues", () => {
     // Legacy sync worker
     expect(Worker).toHaveBeenCalledWith("sync-queue", expect.any(Function), expect.any(Object));
     // Standard workers
+    expect(Worker).toHaveBeenCalledWith("whoop-alarm", expect.any(Function), expect.any(Object));
     expect(Worker).toHaveBeenCalledWith("import-queue", expect.any(Function), expect.any(Object));
     expect(Worker).toHaveBeenCalledWith(
       "fit-file-import-queue",

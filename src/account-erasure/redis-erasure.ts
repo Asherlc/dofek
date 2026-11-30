@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { whoopAlarmSkipKey } from "../providers/whoop/alarm-schedule.ts";
 
 const SCAN_COUNT = "500";
 const DEFAULT_MAX_SCAN_PASSES = 10;
@@ -297,7 +298,10 @@ async function collectOwnedKeys(
   keys: Set<string>;
   streamEntries: Map<string, string[]>;
 }> {
-  const keys = new Set<string>([`companion-pairing-claim-attempts:${identifiers.userId}`]);
+  const keys = new Set<string>([
+    `companion-pairing-claim-attempts:${identifiers.userId}`,
+    whoopAlarmSkipKey(identifiers.userId),
+  ]);
   for (const uploadId of identifiers.uploadIds) {
     for (const key of uploadStateKeys(uploadId)) keys.add(key);
   }

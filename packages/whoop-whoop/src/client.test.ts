@@ -1696,3 +1696,329 @@ describe("cognitoCall error handling", () => {
     );
   });
 });
+
+// ============================================================
+// Smart alarm schedule contracts (MSW)
+// ============================================================
+
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll } from "vitest";
+
+const smartAlarmServer = setupServer();
+
+beforeAll(() => smartAlarmServer.listen({ onUnhandledRequest: "error" }));
+afterEach(() => smartAlarmServer.resetHandlers());
+afterAll(() => smartAlarmServer.close());
+
+describe("WhoopClient.getSmartAlarmSchedules", () => {
+  it("GETs schedule/all and decodes only semantically needed fields", async () => {
+    let observedAuth: string | null = null;
+    let observedUrl: string | null = null;
+    smartAlarmServer.use(
+      http.get("https://api.prod.whoop.com/smart-alarm-bff/v1/schedule/all", ({ request }) => {
+        observedAuth = request.headers.get("authorization");
+        observedUrl = request.url;
+        return HttpResponse.json({
+          schedule_enabled: true,
+          alarm_schedule_list: [
+            {
+              schedule_id: "sched-1",
+              alarm_mode: "EXACT_TIME",
+              latest_wake_time: "07:30",
+              alarm_on: true,
+              scheduled_days: ["MONDAY", "WEDNESDAY"],
+              extra_display_field: "ignored",
+            },
+          ],
+          all_alarm_schedule_label_display: "ignored",
+          unexpected_top_level: { nested: true },
+        });
+      }),
+    );
+
+    const client = new WhoopClient(makeToken({ accessToken: "sched-token" }), globalThis.fetch);
+    const result = await client.getSmartAlarmSchedules();
+
+    expect(observedAuth).toBe("Bearer sched-token");
+    expect(observedUrl).toContain("apiVersion=7");
+    expect(result).toEqual({
+      schedule_enabled: true,
+      alarm_schedule_list: [
+        {
+          schedule_id: "sched-1",
+          alarm_mode: "EXACT_TIME",
+          latest_wake_time: "07:30",
+          alarm_on: true,
+          scheduled_days: ["MONDAY", "WEDNESDAY"],
+        },
+      ],
+    });
+  });
+
+  it("rejects malformed schedule payloads", async () => {
+    smartAlarmServer.use(
+      http.get("https://api.prod.whoop.com/smart-alarm-bff/v1/schedule/all", () =>
+        HttpResponse.json({ schedule_enabled: true, alarm_schedule_list: [{ schedule_id: 1 }] }),
+      ),
+    );
+
+    const client = new WhoopClient(makeToken(), globalThis.fetch);
+    await expect(client.getSmartAlarmSchedules()).rejects.toThrow();
+  });
+});
+
+describe("WhoopClient.overrideSmartAlarm", () => {
+  it("PUTs override with disable_until and triggered_at null", async () => {
+    let observedMethod: string | null = null;
+    let observedAuth: string | null = null;
+    let observedBody: unknown = null;
+    let observedUrl: string | null = null;
+    smartAlarmServer.use(
+      http.put(
+        "https://api.prod.whoop.com/smart-alarm-service/v1/smartalarm/override",
+        async ({ request }) => {
+          observedMethod = request.method;
+          observedAuth = request.headers.get("authorization");
+          observedBody = await request.json();
+          observedUrl = request.url;
+          return new HttpResponse(null, { status: 204 });
+        },
+      ),
+    );
+
+    const client = new WhoopClient(makeToken({ accessToken: "override-token" }), globalThis.fetch);
+    await expect(client.overrideSmartAlarm("2026-05-16T11:30:00.000Z")).resolves.toBeUndefined();
+
+    expect(observedMethod).toBe("PUT");
+    expect(observedAuth).toBe("Bearer override-token");
+    expect(observedBody).toEqual({
+      disable_until: "2026-05-16T11:30:00.000Z",
+      triggered_at: null,
+    });
+    expect(observedUrl).toContain("apiVersion=7");
+  });
+
+  it("throws without leaking response body on non-success", async () => {
+    smartAlarmServer.use(
+      http.put("https://api.prod.whoop.com/smart-alarm-service/v1/smartalarm/override", () =>
+        HttpResponse.text("secret-server-detail", { status: 500 }),
+      ),
+    );
+
+    const client = new WhoopClient(makeToken(), globalThis.fetch);
+    const error = await client
+      .overrideSmartAlarm("2026-05-16T11:30:00.000Z")
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toSatisfy(
+      (value: unknown) =>
+        value instanceof Error &&
+        value.message.includes("500") &&
+        !value.message.includes("secret-server-detail"),
+    );
+  });
+});
+
+describe("WhoopClient.saveSmartAlarmSchedule", () => {
+  it("POSTs a new schedule with exact-time payload", async () => {
+    let observedMethod: string | null = null;
+    let observedAuth: string | null = null;
+    let observedBody: unknown = null;
+    let observedUrl: string | null = null;
+    smartAlarmServer.use(
+      http.post("https://api.prod.whoop.com/smart-alarm-bff/v1/schedule", async ({ request }) => {
+        observedMethod = request.method;
+        observedAuth = request.headers.get("authorization");
+        observedBody = await request.json();
+        observedUrl = request.url;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const client = new WhoopClient(makeToken({ accessToken: "save-token" }), globalThis.fetch);
+    await expect(
+      client.saveSmartAlarmSchedule({
+        wakeTime: "07:30:00",
+        days: ["MONDAY", "WEDNESDAY"],
+        enabled: true,
+        timezoneOffset: "+0100",
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(observedMethod).toBe("POST");
+    expect(observedAuth).toBe("Bearer save-token");
+    expect(observedUrl).toContain("apiVersion=7");
+    expect(observedBody).toEqual({
+      latest_wake_time: "07:30:00",
+      alarm_mode: "EXACT_TIME",
+      enabled: true,
+      day_of_week_list: ["MONDAY", "WEDNESDAY"],
+      sleep_goal: "",
+      time_zone_offset: "+0100",
+    });
+  });
+
+  it("PUTs an existing schedule with encoded id", async () => {
+    let observedMethod: string | null = null;
+    let observedBody: unknown = null;
+    let observedUrl: string | null = null;
+    smartAlarmServer.use(
+      http.put(
+        "https://api.prod.whoop.com/smart-alarm-bff/v1/schedule/sched%2F123",
+        async ({ request }) => {
+          observedMethod = request.method;
+          observedBody = await request.json();
+          observedUrl = request.url;
+          return HttpResponse.json({ ignored: true }, { status: 200 });
+        },
+      ),
+    );
+
+    const client = new WhoopClient(makeToken(), globalThis.fetch);
+    await expect(
+      client.saveSmartAlarmSchedule({
+        id: "sched/123",
+        wakeTime: "06:15:00",
+        days: ["TUESDAY"],
+        enabled: false,
+        timezoneOffset: "-0500",
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(observedMethod).toBe("PUT");
+    expect(observedUrl).toContain("/smart-alarm-bff/v1/schedule/sched%2F123");
+    expect(observedUrl).toContain("apiVersion=7");
+    expect(observedBody).toEqual({
+      latest_wake_time: "06:15:00",
+      alarm_mode: "EXACT_TIME",
+      enabled: false,
+      day_of_week_list: ["TUESDAY"],
+      sleep_goal: "",
+      time_zone_offset: "-0500",
+    });
+  });
+
+  it("throws without leaking response body on non-success", async () => {
+    smartAlarmServer.use(
+      http.post("https://api.prod.whoop.com/smart-alarm-bff/v1/schedule", () =>
+        HttpResponse.text("secret-save-detail", { status: 500 }),
+      ),
+    );
+
+    const client = new WhoopClient(makeToken(), globalThis.fetch);
+    const error = await client
+      .saveSmartAlarmSchedule({
+        wakeTime: "07:30:00",
+        days: ["MONDAY"],
+        enabled: true,
+        timezoneOffset: "+0000",
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toSatisfy(
+      (value: unknown) =>
+        value instanceof Error &&
+        value.message.includes("500") &&
+        !value.message.includes("secret-save-detail"),
+    );
+  });
+});
+
+describe("WhoopClient.setSmartAlarmSchedulesEnabled", () => {
+  it("PUTs enable with no body and accepts 2xx without reading JSON", async () => {
+    let observedMethod: string | null = null;
+    let observedAuth: string | null = null;
+    let observedBody: string | undefined;
+    let observedUrl: string | null = null;
+    smartAlarmServer.use(
+      http.put(
+        "https://api.prod.whoop.com/smart-alarm-service/v1/alarm-schedule/enable",
+        async ({ request }) => {
+          observedMethod = request.method;
+          observedAuth = request.headers.get("authorization");
+          observedBody = await request.text();
+          observedUrl = request.url;
+          return HttpResponse.text("not-json", { status: 200 });
+        },
+      ),
+    );
+
+    const client = new WhoopClient(makeToken({ accessToken: "enable-token" }), globalThis.fetch);
+    await expect(client.setSmartAlarmSchedulesEnabled(true)).resolves.toBeUndefined();
+
+    expect(observedMethod).toBe("PUT");
+    expect(observedAuth).toBe("Bearer enable-token");
+    expect(observedUrl).toContain("apiVersion=7");
+    expect(observedBody).toBe("");
+  });
+
+  it("PUTs disable with no body", async () => {
+    let observedUrl: string | null = null;
+    let observedBody: string | undefined;
+    smartAlarmServer.use(
+      http.put(
+        "https://api.prod.whoop.com/smart-alarm-service/v1/alarm-schedule/disable",
+        async ({ request }) => {
+          observedUrl = request.url;
+          observedBody = await request.text();
+          return new HttpResponse(null, { status: 204 });
+        },
+      ),
+    );
+
+    const client = new WhoopClient(makeToken(), globalThis.fetch);
+    await expect(client.setSmartAlarmSchedulesEnabled(false)).resolves.toBeUndefined();
+
+    expect(observedUrl).toContain("/smart-alarm-service/v1/alarm-schedule/disable");
+    expect(observedBody).toBe("");
+  });
+
+  it("throws without leaking response body on 429", async () => {
+    smartAlarmServer.use(
+      http.put("https://api.prod.whoop.com/smart-alarm-service/v1/alarm-schedule/enable", () =>
+        HttpResponse.text("secret-rate-limit-detail", {
+          status: 429,
+          headers: { "Retry-After": "7" },
+        }),
+      ),
+    );
+
+    const client = new WhoopClient(makeToken(), globalThis.fetch);
+    const error = await client
+      .setSmartAlarmSchedulesEnabled(true)
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(WhoopRateLimitError);
+    expect(error).toSatisfy(
+      (value: unknown) =>
+        value instanceof WhoopRateLimitError &&
+        !value.message.includes("secret-rate-limit-detail") &&
+        value.responseBody === "" &&
+        value.retryAfterSeconds === 7,
+    );
+  });
+
+  it("throws without leaking response body on service unavailable", async () => {
+    smartAlarmServer.use(
+      http.put("https://api.prod.whoop.com/smart-alarm-service/v1/alarm-schedule/disable", () =>
+        HttpResponse.text("secret-503-detail", { status: 503 }),
+      ),
+    );
+
+    const client = new WhoopClient(makeToken(), globalThis.fetch);
+    const error = await client
+      .setSmartAlarmSchedulesEnabled(false)
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ProviderServiceUnavailableError);
+    expect(error).toSatisfy(
+      (value: unknown) =>
+        value instanceof ProviderServiceUnavailableError &&
+        !value.message.includes("secret-503-detail") &&
+        value.responseBody === "",
+    );
+  });
+});

@@ -232,6 +232,23 @@ export interface WhoopCycle {
 }
 
 // ============================================================
+// Smart alarm schedule types
+// ============================================================
+
+export interface WhoopSmartAlarmSchedule {
+  schedule_id: string;
+  alarm_mode: string;
+  latest_wake_time: string;
+  alarm_on: boolean;
+  scheduled_days: string[];
+}
+
+export interface WhoopSmartAlarmScheduleResponse {
+  schedule_enabled: boolean;
+  alarm_schedule_list: WhoopSmartAlarmSchedule[];
+}
+
+// ============================================================
 // Auth types
 // ============================================================
 

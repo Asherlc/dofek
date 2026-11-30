@@ -16,6 +16,7 @@ import {
   runQueuedUserWorkUnlessAccountErasing,
 } from "./account-erasure-work-guard.ts";
 import { createAccountErasureWorker } from "./account-erasure-worker.ts";
+import { WHOOP_ALARM_QUEUE } from "./enqueue-whoop-alarm.ts";
 import { createPortableSyncSlot, yieldSyncToPortableWorker } from "./portable-sync-slot.ts";
 import { processActivityDeleteAnalyticsJob } from "./process-activity-delete-analytics-job.ts";
 import {
@@ -36,6 +37,11 @@ import { processPostSyncJob } from "./process-post-sync-job.ts";
 import { processProviderDataDeletionJob } from "./process-provider-data-deletion-job.ts";
 import { processScheduledSyncJob } from "./process-scheduled-sync-job.ts";
 import { processSyncJob } from "./process-sync-job.ts";
+import {
+  processWhoopAlarmJob,
+  type WhoopAlarmJobData,
+  type WhoopAlarmJobResult,
+} from "./process-whoop-alarm-job.ts";
 import { processZipEntryExtractJob } from "./process-zip-entry-extract-job.ts";
 import { createProviderDataDeletionDependencies } from "./provider-data-deletion-dependencies.ts";
 import {
@@ -360,6 +366,22 @@ export function createWorkerQueues({
     },
     { autorun: false, connection, concurrency: 4 },
   );
+  const whoopAlarmWorker = new Worker<WhoopAlarmJobData, WhoopAlarmJobResult>(
+    WHOOP_ALARM_QUEUE,
+    (job) =>
+      jobContext.run(job, async (): Promise<WhoopAlarmJobResult> => {
+        const result = await runQueuedUserWorkUnlessAccountErasing(
+          accountErasureWorkLockPool,
+          db,
+          job.data.userId,
+          "WHOOP alarm changes",
+          () => processWhoopAlarmJob(job.data, db),
+          "whoop",
+        );
+        return result ?? { error: "accountUnavailable" };
+      }),
+    { autorun: false, connection },
+  );
   const allWorkers: Worker[] = [
     ...providerWorkers.values(),
     sharedSyncWorker,
@@ -374,6 +396,7 @@ export function createWorkerQueues({
     providerDataDeletionWorker,
     accountErasureWorker,
     imageWorker,
+    whoopAlarmWorker,
   ];
   return { allWorkers, fitFileImportWorker, providerDataDeletionWorker };
 }

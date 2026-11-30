@@ -517,7 +517,7 @@ export async function processorArity(queueName: string): Promise<number> {
   }
   return processor.length;
 }
-export const EXPECTED_WORKER_COUNT = 15;
+export const EXPECTED_WORKER_COUNT = 16;
 
 export async function workerQueueDependencies() {
   const { createDatabaseFromEnv } = await import("../../db/index.ts");
