@@ -4,6 +4,7 @@ import {
   recordLocalTimeContextSchema,
 } from "@dofek/format/record-local-time";
 import { computeSleepConsistencyScore } from "@dofek/recovery/sleep-consistency";
+import { type SleepOnset, sleepOnsetSchema } from "@dofek/training/sleep-onset";
 import { TRPCError } from "@trpc/server";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -16,7 +17,8 @@ import {
 } from "../lib/date-window.ts";
 import { dateStringSchema, executeWithSchema } from "../lib/typed-sql.ts";
 import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
-import { fetchSleepNights } from "../repositories/clickhouse-sleep-repository.ts";
+import { SleepRepository } from "../repositories/sleep-repository.ts";
+import { asleepMinutes, hasValidSleepStages } from "../services/sleep-minutes.ts";
 import {
   buildWorkloadRatioResult,
   type WorkloadRatioResult,
@@ -86,7 +88,9 @@ export interface SleepNightlyRow {
   providerId: string | null;
   sourceName: string | null;
   sourceProviders: string[];
+  source_session_ids: string[];
   selectedSessionId: string | null;
+  sleep_onset: SleepOnset | null;
   overlappingSessions: SleepOverlappingSession[];
 }
 
@@ -95,6 +99,8 @@ export interface SleepOverlappingSession {
   providerId: string;
   sourceName: string | null;
   sourceProviders: string[];
+  source_session_ids: string[];
+  sleep_onset: SleepOnset | null;
   localTimeContext: RecordLocalTimeContext;
   startedAt: string;
   endedAt: string | null;
@@ -121,6 +127,8 @@ const sleepOverlappingSessionSchema = z.object({
   providerId: z.string(),
   sourceName: z.string().nullable(),
   sourceProviders: z.array(z.string()),
+  source_session_ids: z.array(z.string()),
+  sleep_onset: sleepOnsetSchema.nullable(),
   localTimeContext: recordLocalTimeContextSchema,
   startedAt: z.string(),
   endedAt: z.string().nullable(),
@@ -147,7 +155,9 @@ const sleepNightlyRowSchema = z.object({
   providerId: z.string().nullable(),
   sourceName: z.string().nullable(),
   sourceProviders: z.array(z.string()),
+  source_session_ids: z.array(z.string()),
   selectedSessionId: z.string().nullable(),
+  sleep_onset: sleepOnsetSchema.nullable(),
   overlappingSessions: z.array(sleepOverlappingSessionSchema),
 });
 
@@ -172,22 +182,24 @@ export const recoveryRouter = router({
    * Lower stddev = more consistent schedule. Consistency score 0-100 based on how
    * tight the schedule is (< 30 min stddev = 100, > 90 min = 0).
    */
-  sleepConsistency: cachedProtectedQuery({ maxAge: CacheTTL.MEDIUM })
+  sleepConsistency: cachedProtectedQuery({
+    maxAge: CacheTTL.MEDIUM,
+    scopeByAccessWindow: true,
+    keyVersion: "v2",
+  })
     .input(z.object({ days: z.number().default(90) }))
     .query(async ({ ctx, input }): Promise<SleepConsistencyRow[]> => {
       const queryDays = input.days + 14;
       const sensorStore = requireSensorStore(ctx.sensorStore, "recovery.sleepConsistency");
       const today = new Date().toISOString().slice(0, 10);
       const rows = (
-        await fetchSleepNights({
+        await new SleepRepository(
+          ctx.db,
+          ctx.userId,
+          ctx.timezone,
+          ctx.accessWindow,
           sensorStore,
-          userId: ctx.userId,
-          timezone: ctx.timezone,
-          endDate: today,
-          days: queryDays,
-          accessWindow: ctx.accessWindow,
-          order: "asc",
-        })
+        ).list(queryDays, today)
       ).flatMap((row) => {
         const endedAt = row.ended_at;
         const localTimeContext = {
@@ -370,19 +382,14 @@ export const recoveryRouter = router({
     async ({ ctx, input, range }): Promise<SleepAnalyticsResult> => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "recovery.sleepAnalytics");
       const endDate = input.endDate;
-      const rows = await fetchSleepNights({
+      const rows = await new SleepRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        ctx.accessWindow,
         sensorStore,
-        userId: ctx.userId,
-        timezone: ctx.timezone,
-        endDate,
-        days: range.days,
-        accessWindow: ctx.accessWindow,
-        order: "asc",
-      });
+      ).list(range.days, endDate);
 
-      // Apple Health reports duration as in-bed time, so derive actual sleep
-      // from stage minutes. Other providers already exclude awake time from
-      // duration_minutes, so use duration directly to preserve their accounting.
       const availableState: SleepAnalyticsDataState = { status: "available" };
       const missingDurationState: SleepAnalyticsDataState = {
         status: "missing",
@@ -394,34 +401,25 @@ export const recoveryRouter = router({
         reason: "Sleep stages were not reported for this night.",
         nextAction: "Sync sleep data from a source that reports sleep stages.",
       };
-      const hasStageMinutes = (
-        row: (typeof rows)[number],
-      ): row is (typeof rows)[number] & {
-        deep_minutes: number;
-        rem_minutes: number;
-        light_minutes: number;
-        awake_minutes: number;
-      } =>
-        row.staging_available &&
-        row.deep_minutes != null &&
-        row.rem_minutes != null &&
-        row.light_minutes != null &&
-        row.awake_minutes != null;
-      const computeSleepMinutes = (row: (typeof rows)[number]): number | null => {
-        if (row.provider_id !== "apple_health") {
-          return row.duration_minutes;
-        }
-        if (!hasStageMinutes(row)) {
-          return null;
-        }
-        return row.deep_minutes + row.rem_minutes + row.light_minutes;
-      };
+      const sleepEvidenceFor = (row: (typeof rows)[number]) => ({
+        providerId: row.provider_id,
+        durationMinutes: row.duration_minutes,
+        stagingAvailable: row.staging_available,
+        stagesMinutes: {
+          deep: row.deep_minutes,
+          rem: row.rem_minutes,
+          light: row.light_minutes,
+          awake: row.awake_minutes,
+        },
+      });
+      const sleepMinutesFor = (row: (typeof rows)[number]) => asleepMinutes(sleepEvidenceFor(row));
 
       const nightly = rows.map((row, rowIndex) => {
+        const evidence = sleepEvidenceFor(row);
         const durationMinutes = row.duration_minutes;
-        const sleepMinutes = computeSleepMinutes(row);
+        const sleepMinutes = asleepMinutes(evidence);
         const durationState = durationMinutes == null ? missingDurationState : availableState;
-        const stageState = hasStageMinutes(row) ? availableState : missingStagesState;
+        const stageState = hasValidSleepStages(evidence) ? availableState : missingStagesState;
         const sleepState =
           sleepMinutes != null
             ? availableState
@@ -430,7 +428,7 @@ export const recoveryRouter = router({
               : missingStagesState;
         const windowRows = rows.slice(Math.max(0, rowIndex - 6), rowIndex + 1);
         const rollingDurations = windowRows
-          .map(computeSleepMinutes)
+          .map(sleepMinutesFor)
           .filter((duration): duration is number => duration != null);
         const rollingAvgDuration =
           rollingDurations.length > 0
@@ -438,7 +436,10 @@ export const recoveryRouter = router({
               rollingDurations.length
             : null;
         const stagePercent = (minutes: number | null): number | null =>
-          hasStageMinutes(row) && durationMinutes != null && durationMinutes > 0 && minutes != null
+          hasValidSleepStages(evidence) &&
+          durationMinutes != null &&
+          durationMinutes > 0 &&
+          minutes != null
             ? Math.round((minutes / durationMinutes) * 1000) / 10
             : null;
         return {
@@ -454,12 +455,16 @@ export const recoveryRouter = router({
           providerId: row.provider_id,
           sourceName: row.source_name,
           sourceProviders: row.source_providers,
+          source_session_ids: row.source_session_ids,
           selectedSessionId: row.selected_session_id,
+          sleep_onset: row.sleep_onset,
           overlappingSessions: row.overlapping_sessions.map((session) => ({
             sessionId: session.session_id,
             providerId: session.provider_id,
             sourceName: session.source_name,
             sourceProviders: session.source_providers,
+            source_session_ids: session.source_session_ids,
+            sleep_onset: session.sleep_onset,
             localTimeContext: {
               timezone: session.timezone,
               startUtcOffsetMinutes: session.start_utc_offset_minutes,
@@ -515,6 +520,10 @@ export const recoveryRouter = router({
         averageEfficiencyPercent,
       };
     },
-    { outputSchema: sleepAnalyticsOutputSchema },
+    {
+      outputSchema: sleepAnalyticsOutputSchema,
+      scopeByAccessWindow: true,
+      keyVersion: "v2",
+    },
   ),
 });

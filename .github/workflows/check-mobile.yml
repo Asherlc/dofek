@@ -118,6 +118,9 @@ jobs:
       - name: Run WHOOP BLE Swift tests
         working-directory: packages/mobile/modules/whoop-ble
         run: swift test
+      - name: Run Oura BLE Swift tests
+        working-directory: packages/oura-ble
+        run: swift test
       - name: Run Swift tests with coverage
         id: healthkit-coverage
         run: pnpm tsx scripts/check-health-kit-coverage.ts
@@ -126,6 +129,16 @@ jobs:
           swift test \
             --package-path packages/mobile/targets/DofekWatch \
             --scratch-path "$RUNNER_TEMP/dofek-watch-transfer-core"
+      - name: Run Sleep widget snapshot tests
+        run: |
+          swift test \
+            --package-path packages/mobile/targets/DofekSleepWidget \
+            --scratch-path "$RUNNER_TEMP/dofek-sleep-widget-core"
+      - name: Run Sleep widget writer tests
+        run: |
+          swift test \
+            --package-path packages/mobile/modules/sleep-widget \
+            --scratch-path "$RUNNER_TEMP/dofek-sleep-widget-lib"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.healthkit-coverage.outputs.coverage-directory != ''
         with:
@@ -146,7 +159,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: ./.github/actions/setup-node-pnpm
-      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+      - uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
         with:
           version: 2026.10.23
           install_args: github:juntaki/mutantkit
@@ -190,7 +203,7 @@ jobs:
             packages/mobile/targets/*/.build
           key: swift-mutation-build-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/mobile/modules/*/Package.swift', 'packages/mobile/targets/*/Package.swift') }}
           restore-keys: swift-mutation-build-v3-${{ runner.os }}-${{ runner.arch }}-
-      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+      - uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
         with:
           version: 2026.10.23
           install_args: github:juntaki/mutantkit
@@ -240,7 +253,7 @@ jobs:
           path: reports/swift-mutation/
           merge-multiple: true
       - name: Install pinned MutantKit
-        uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
         with:
           version: 2026.10.23
           install_args: github:juntaki/mutantkit

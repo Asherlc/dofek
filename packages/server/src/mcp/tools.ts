@@ -1,7 +1,12 @@
 import { formatRecordLocalTime } from "@dofek/format/record-local-time";
+import { CANONICAL_ACTIVITY_TYPES } from "@dofek/training/activity-types";
 import { McpServer } from "@modelcontextprotocol/server";
 import { withAccountErasureUserWriteFence } from "dofek/db/account-erasure";
 import { enqueueSyncJob } from "dofek/jobs/enqueue-sync-job";
+import {
+  providerRateLimitCooldownStore,
+  providerSyncDeferralMessage,
+} from "dofek/jobs/provider-rate-limit-cooldown";
 import { providerSyncQueueName } from "dofek/jobs/queues";
 import { syncJobDataFromTriggerInput } from "dofek/jobs/sync-window";
 import { providerRequiresStoredTokens } from "dofek/lib/custom-auth-providers";
@@ -16,7 +21,10 @@ import { DailyMetricsRepository } from "../repositories/daily-metrics-repository
 import { DataCoverageRepository } from "../repositories/data-coverage-repository.ts";
 import { FoodRepository } from "../repositories/food-repository.ts";
 import { localDateString } from "../repositories/resting-heart-rate-query.ts";
-import { SleepRepository } from "../repositories/sleep-repository.ts";
+import {
+  analysisTimezoneSchema,
+  listSleepEpisodes,
+} from "../repositories/sleep-episode-analysis.ts";
 import { SyncRepository } from "../repositories/sync-repository.ts";
 import { ensureProvidersRegistered, toJobId } from "../routers/sync-helpers.ts";
 import { registerActivityDetailsTool } from "./activity-details-tool.ts";
@@ -30,6 +38,7 @@ import { registerClimbingSessionsTool } from "./climbing-sessions-tool.ts";
 import type { DofekMcpContext } from "./context.ts";
 import { registerCyclingPerformanceTool } from "./cycling-performance-tool.ts";
 import { registerCyclingPowerCurveTool } from "./cycling-power-curve-tool.ts";
+import { registerCyclingPowerProfileTool } from "./cycling-power-profile-tool.ts";
 import { registerCyclingTrainingMetricsTool } from "./cycling-training-metrics-tool.ts";
 import { registerEffortTrendTool } from "./effort-trend-tool.ts";
 import { registerFingerLoadingProgressionTool } from "./finger-loading-progression-tool.ts";
@@ -39,10 +48,12 @@ import {
   assertNutritionSummaryDateRange,
   toNutritionSummaryOutput,
 } from "./nutrition-summary-output.ts";
+import { registerOverviewInsightsTool } from "./overview-insights-tool.ts";
 import { registerPerformanceComparisonTool } from "./performance-comparison-tool.ts";
 import { listProviderStatuses } from "./provider-status.ts";
 import { registerRecoveryTrainingSeriesTool } from "./recovery-training-series-tool.ts";
 import { registerRepeatedEffortsTool } from "./repeated-efforts-tool.ts";
+import { registerRunningRaceForecastTool } from "./running-race-forecast-tool.ts";
 import { registerStrengthProgressionTool } from "./strength-progression-tool.ts";
 import { registerStrengthSessionsTool } from "./strength-sessions-tool.ts";
 import { requireMcpScope } from "./token-repository.ts";
@@ -264,12 +275,15 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
     },
   );
   registerTrainingLoadTool(server, context);
+  registerOverviewInsightsTool(server, context);
   registerRecoveryTrainingSeriesTool(server, context);
   registerRepeatedEffortsTool(server, context);
   registerPerformanceComparisonTool(server, context);
   registerEffortTrendTool(server, context);
   registerCyclingPerformanceTool(server, context);
   registerCyclingPowerCurveTool(server, context);
+  registerCyclingPowerProfileTool(server, context);
+  registerRunningRaceForecastTool(server, context);
   registerCyclingTrainingMetricsTool(server, context);
   registerActivityStreamsTool(server, context);
   registerActivityTimeseriesTool(server, context);
@@ -288,29 +302,24 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
     {
       title: "Get Sleep Summary",
       description:
-        "Summarize sleep by night, including duration, efficiency, stages, and timing, for an exact date range.",
+        "Summarize sleep episodes by local wake date, with original UTC times, stages, and source records. An explicit timezone uses that IANA zone for both endpoints.",
       annotations: { readOnlyHint: true, openWorldHint: false, destructiveHint: false },
       inputSchema: z.object({
         start_date: dateSchema,
         end_date: dateSchema,
-        timezone: z.string().optional(),
+        timezone: analysisTimezoneSchema.optional(),
+        providers: z.array(z.string().min(1)).max(20).optional(),
+        include_naps: z.boolean().optional(),
       }),
       outputSchema: mcpOutputSchemas.sleepSummary,
     },
-    async ({ start_date, end_date, timezone }) => {
+    async ({ start_date, end_date, timezone, providers, include_naps }) => {
       requireMcpScope(context.scopes, "health:read");
       assertDateRange(start_date, end_date);
       const requestedTimezone = timezone ?? context.timezone;
       if (!context.sensorStore) {
         throw new Error("get_sleep_summary requires the ClickHouse analytics store");
       }
-      const repository = new SleepRepository(
-        context.db,
-        context.userId,
-        requestedTimezone,
-        { kind: "full", paid: true, reason: "paid_grant" },
-        context.sensorStore,
-      );
       const metricsRepository = new DailyMetricsRepository(
         context.db,
         context.userId,
@@ -318,7 +327,15 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
         context.sensorStore,
       );
       const [rows, dailyMetrics] = await Promise.all([
-        repository.listRange(start_date, end_date),
+        listSleepEpisodes(context.sensorStore, {
+          userId: context.userId,
+          startDate: start_date,
+          endDate: end_date,
+          profileTimezone: context.timezone,
+          analysisTimezone: timezone,
+          providers,
+          includeNaps: include_naps,
+        }),
         metricsRepository.listRange(start_date, end_date),
       ]);
       const respiratoryRateByDate = new Map(
@@ -327,47 +344,43 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
       return jsonToolResult(
         rows.map((row) => {
           const localTimeContext = {
-            timezone: row.timezone,
-            startUtcOffsetMinutes: row.start_utc_offset_minutes,
-            endUtcOffsetMinutes: row.end_utc_offset_minutes,
-            source: row.local_time_source,
+            ...row.timing.local_time_context,
+            timezone: row.timing.display_timezone,
           };
-          const onsetTime = formatRecordLocalTime(
-            row.started_at,
-            localTimeContext,
-            "start",
-            undefined,
-            requestedTimezone,
-          );
-          const wakeTime =
-            row.ended_at == null
-              ? "--"
-              : formatRecordLocalTime(
-                  row.ended_at,
-                  localTimeContext,
-                  "end",
-                  undefined,
-                  requestedTimezone,
-                );
+          const formatSleepTime = (timestamp: string | null, boundary: "start" | "end") => {
+            const formatted =
+              timestamp === null
+                ? "--"
+                : formatRecordLocalTime(
+                    timestamp,
+                    localTimeContext,
+                    boundary,
+                    undefined,
+                    requestedTimezone,
+                  );
+            return formatted === "--" ? null : formatted;
+          };
           return {
+            ...row.timing,
             date: row.date,
             staging_available: row.staging_available,
             total_duration_minutes: row.duration_minutes,
             sleep_efficiency_pct: row.efficiency_pct,
             time_in_bed_minutes:
-              row.duration_minutes == null ? null : row.duration_minutes + (row.awake_minutes ?? 0),
-            onset_time: onsetTime === "--" ? null : onsetTime,
-            wake_time: wakeTime === "--" ? null : wakeTime,
-            local_time_context: localTimeContext,
+              row.duration_minutes == null || row.stages_minutes.awake == null
+                ? null
+                : row.duration_minutes + row.stages_minutes.awake,
+            onset_time: formatSleepTime(row.timing.sleep_onset?.timestamp ?? null, "start"),
+            recording_start_time: formatSleepTime(row.timing.started_at, "start"),
+            wake_time: formatSleepTime(row.timing.ended_at, "end"),
             stages: {
-              rem_minutes: row.rem_minutes,
-              sws_minutes: row.deep_minutes,
-              light_minutes: row.light_minutes,
-              awake_minutes: row.awake_minutes,
+              rem_minutes: row.stages_minutes.rem,
+              sws_minutes: row.stages_minutes.deep,
+              light_minutes: row.stages_minutes.light,
+              awake_minutes: row.stages_minutes.awake,
             },
             sleep_consistency_pct: null,
             respiratory_rate_avg: respiratoryRateByDate.get(row.date) ?? null,
-            source_provider: row.provider_id,
           };
         }),
       );
@@ -380,30 +393,48 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
     {
       title: "Search Activities",
       description:
-        "Show authenticated user activities in an optional date range (defaulting to the last 30 days), optionally filtered by text.",
+        "Page through authenticated user activities in an optional date range (defaulting to the last 30 days), with text, provider and type filters.",
       annotations: { readOnlyHint: true, openWorldHint: false, destructiveHint: false },
       inputSchema: z.object({
         from: dateSchema.optional(),
         to: dateSchema.optional(),
+        timezone: analysisTimezoneSchema.optional(),
         query: z.string().max(200).optional(),
         include: z.array(z.literal("mapPreview")).optional(),
         limit: z.number().int().min(1).max(25).optional(),
+        cursor: z.string().uuid().optional(),
+        detail: z.literal("compact").optional(),
+        provider: z.string().min(1).max(200).optional(),
+        canonical_type: z.enum(CANONICAL_ACTIVITY_TYPES).optional(),
       }),
       outputSchema: mcpOutputSchemas.searchActivities,
     },
-    async ({ from, to, query, include, limit }) => {
+    async ({
+      from,
+      to,
+      timezone,
+      query,
+      include,
+      limit,
+      cursor,
+      detail,
+      provider,
+      canonical_type,
+    }) => {
       requireMcpScope(context.scopes, "activity:read");
-      const endDate = to ?? localDateString(new Date(), context.timezone);
+      const analysisZone = timezone ?? context.timezone;
+      const endDate = to ?? localDateString(new Date(), analysisZone);
       const startDate = from ?? dateDaysBefore(endDate, 29);
       assertDateRange(startDate, endDate);
       const repository = new ActivityRepository(
         context.db,
         context.userId,
-        context.timezone,
+        analysisZone,
         { kind: "full", paid: true, reason: "paid_grant" },
         context.sensorStore,
       );
       const resultLimit = limit ?? 10;
+      const compact = detail === "compact";
       let result: Awaited<ReturnType<ActivityRepository["search"]>>;
       try {
         result = await repository.search({
@@ -411,17 +442,47 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
           endDate,
           query,
           limit: resultLimit,
+          ...(cursor && { cursor }),
+          ...(compact && { compact }),
+          ...(provider && { provider }),
+          ...(canonical_type && { canonicalType: canonical_type }),
         });
       } catch (error: unknown) {
         captureException(error, {
           tags: { mcp_tool: "search_activities" },
-          extra: { startDate, endDate, hasQuery: query !== undefined, limit: resultLimit },
+          extra: {
+            startDate,
+            endDate,
+            hasQuery: query !== undefined,
+            limit: resultLimit,
+          },
         });
         throw error;
       }
-      if (include?.includes("mapPreview")) return jsonToolResult(result);
+      const nextCursor = result.nextCursor ?? null;
+      if (compact) {
+        return jsonToolResult({
+          items: result.items.map((item) => ({
+            id: item.id,
+            canonical_type: item.canonical_type,
+            started_at: item.started_at,
+            ended_at: item.ended_at,
+            source_providers: item.source_providers,
+          })),
+          totalCount: result.totalCount,
+          next_cursor: nextCursor,
+        });
+      }
+      if (include?.includes("mapPreview")) {
+        return jsonToolResult({
+          items: result.items,
+          totalCount: result.totalCount,
+          next_cursor: nextCursor,
+        });
+      }
       return jsonToolResult({
-        ...result,
+        totalCount: result.totalCount,
+        next_cursor: nextCursor,
         items: result.items.map((item) => {
           const location = item.location;
           if (typeof location !== "object" || location === null || !("mapPreview" in location)) {
@@ -453,7 +514,7 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
             "canonical_type_and_purpose",
           ])
           .optional(),
-        canonical_types: z.array(z.string()).optional(),
+        canonical_types: z.array(z.enum(CANONICAL_ACTIVITY_TYPES)).optional(),
       }),
       outputSchema: mcpOutputSchemas.activitySummary,
     },
@@ -694,7 +755,11 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
         ),
       );
       if (!job) {
-        throw new Error(`Provider ${providerId} sync skipped: rate-limit cooldown active`);
+        throw new Error(
+          providerSyncDeferralMessage(
+            await providerRateLimitCooldownStore.getActive(providerId, context.userId),
+          ),
+        );
       }
       return jsonToolResult({
         providerId,

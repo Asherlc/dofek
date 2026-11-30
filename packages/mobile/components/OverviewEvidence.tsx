@@ -1,7 +1,8 @@
 import { formatDateShort, shiftDateYmd } from "@dofek/format/format";
 import type { UnitConverter } from "@dofek/format/units";
+import { isConnectionFailure } from "@dofek/format/user-facing-error";
 import type { AppRouterOutputs } from "dofek-server/router";
-import { useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Line } from "react-native-svg";
 import {
@@ -40,6 +41,8 @@ interface QueryResult<Data> {
   data?: Data;
   isLoading: boolean;
   isPaused?: boolean;
+  isPlaceholderData?: boolean;
+  isFetchedAfterMount?: boolean;
   error?: unknown;
 }
 
@@ -49,6 +52,7 @@ interface OverviewEvidenceProps {
   trends: QueryResult<Trends>;
   heartRate: QueryResult<HeartRate>;
   units: UnitConverter;
+  hideConnectionErrors?: boolean;
   openHeartRate: () => void;
   openBody: () => void;
   openCorrelation: () => void;
@@ -67,8 +71,21 @@ function LinkButton({ label, onPress }: { label: string; onPress: () => void }) 
   );
 }
 
-function SectionState({ query, empty }: { query: QueryResult<unknown>; empty?: string }) {
+function isGroupedNoData(hideConnectionErrors: boolean, query: QueryResult<unknown>): boolean {
+  return hideConnectionErrors && query.data == null && isConnectionFailure(query.error);
+}
+
+function renderSectionState({
+  query,
+  empty,
+  hideConnectionError = false,
+}: {
+  query: QueryResult<unknown>;
+  empty?: string;
+  hideConnectionError?: boolean;
+}): ReactNode {
   if (query.error) {
+    if (hideConnectionError && isConnectionFailure(query.error)) return null;
     return (
       <QueryStatePanel variant="error" message={getQueryErrorMessage(query.error)} minHeight={62} />
     );
@@ -124,11 +141,13 @@ export function OverviewEvidence({
   trends,
   heartRate,
   units,
+  hideConnectionErrors = false,
   openHeartRate,
   openBody,
   openCorrelation,
 }: OverviewEvidenceProps) {
   const [calculationOpen, setCalculationOpen] = useState(false);
+  const [verifiedSleepEndDate, setVerifiedSleepEndDate] = useState<string | null>(null);
   const topInsight = insights.data
     ?.filter((insight) => insight.confidence !== "insufficient")
     .sort((first, second) => Math.abs(second.effectSize) - Math.abs(first.effectSize))[0];
@@ -140,117 +159,166 @@ export function OverviewEvidence({
   );
   const hasTrend = heartRateTrend.filter((value) => value != null).length > 1;
   const latest = trends.data?.latest_resting_hr;
-  const healthStatus = trends.data?.healthStatus ?? [];
+  // Last night's sleep must come from a successful fetch made for this mounted
+  // date: never from a previous date's placeholder, a restored paid-history
+  // baseline, or a first-load failure. A later background error keeps a reading
+  // already verified for this date; other health cards always keep cached data.
+  const hasFreshSleepReading =
+    trends.data != null &&
+    !trends.isPlaceholderData &&
+    trends.isFetchedAfterMount !== false &&
+    trends.error == null;
+  const sleepReadingVerified =
+    !trends.isPlaceholderData && (hasFreshSleepReading || verifiedSleepEndDate === endDate);
+  useEffect(() => {
+    if (hasFreshSleepReading) {
+      setVerifiedSleepEndDate(endDate);
+    }
+  }, [endDate, hasFreshSleepReading]);
+  const healthStatus = (trends.data?.healthStatus ?? []).filter(
+    (metric) => !(metric.metric === "sleep_duration" && !sleepReadingVerified),
+  );
   const baselineProgress = healthStatus.find(
     (metric) => metric.metric === "resting_heart_rate",
   )?.baselineProgress;
   const startDate = shiftDateYmd(endDate, 1 - overviewDays);
   const dateOptions = { timeZone: "UTC" };
+  const insightStatus = renderSectionState({
+    query: insights,
+    hideConnectionError: hideConnectionErrors,
+  });
+  // A distinct heart rate failure still owns the trend card even when the
+  // grouped trend query has no data — keep the card so its error stays visible.
+  const hasDistinctHeartRateError =
+    heartRate.error != null && !isConnectionFailure(heartRate.error);
+  const hideTrendCard =
+    isGroupedNoData(hideConnectionErrors, trends) &&
+    heartRate.data == null &&
+    !hasDistinctHeartRateError;
+  const hideHealthMonitor = isGroupedNoData(hideConnectionErrors, trends);
   return (
     <View style={styles.content}>
       <Text style={styles.date}>
         {formatDateShort(startDate, dateOptions)} – {formatDateShort(endDate, dateOptions)}
       </Text>
-      <View style={styles.card}>
-        <Text style={styles.eyebrow}>{association ? "Key association" : "Key correlation"}</Text>
-        {topInsight ? (
-          <>
-            <Text style={styles.title} accessibilityRole="header">
-              {topInsight.message}
-            </Text>
-            <View style={styles.split}>
-              <View style={styles.readout}>
-                <Text style={styles.value}>
-                  {association
-                    ? (topInsight.evidence?.estimateLabel ?? "—")
-                    : topInsight.effectSize.toFixed(2)}
-                </Text>
-                <Text style={styles.description}>
-                  {topInsight.evidence?.label ??
-                    (association ? "Descriptive association" : "Descriptive correlation")}
-                </Text>
+      {topInsight || insightStatus ? (
+        <View style={styles.card}>
+          <Text style={styles.eyebrow}>{association ? "Key association" : "Key correlation"}</Text>
+          {topInsight ? (
+            <>
+              <Text style={styles.title} accessibilityRole="header">
+                {topInsight.message}
+              </Text>
+              <View style={styles.split}>
+                <View style={styles.readout}>
+                  <Text style={styles.value}>
+                    {association
+                      ? (topInsight.evidence?.estimateLabel ?? "—")
+                      : topInsight.effectSize.toFixed(2)}
+                  </Text>
+                  <Text style={styles.description}>
+                    {topInsight.evidence?.label ??
+                      (association ? "Descriptive association" : "Descriptive correlation")}
+                  </Text>
+                </View>
+                <InsightScatter insight={topInsight} />
               </View>
-              <InsightScatter insight={topInsight} />
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ expanded: calculationOpen }}
-              onPress={() => setCalculationOpen((open) => !open)}
-              style={styles.link}
-            >
-              <Text style={styles.linkText}>Calculation details {calculationOpen ? "⌃" : "⌄"}</Text>
-            </Pressable>
-            {calculationOpen ? (
-              <>
-                <Text style={styles.description}>
-                  {topInsight.evidence?.method ?? topInsight.detail}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: calculationOpen }}
+                onPress={() => setCalculationOpen((open) => !open)}
+                style={styles.link}
+              >
+                <Text style={styles.linkText}>
+                  Calculation details {calculationOpen ? "⌃" : "⌄"}
                 </Text>
-                <LinkButton label="Open Correlation" onPress={openCorrelation} />
-              </>
-            ) : null}
-            <SectionState query={insights} />
-          </>
-        ) : (
-          <SectionState query={insights} empty="No insights to display" />
-        )}
-      </View>
-      <View style={styles.card}>
-        <Text style={styles.eyebrow}>Recent trend</Text>
-        <Text style={styles.title} accessibilityRole="header">
-          Resting heart rate
-        </Text>
-        <View style={styles.split}>
-          <View style={styles.readout}>
-            <Text style={styles.value}>{latest == null ? "—" : Math.round(latest)}</Text>
-            <Text style={styles.description}>bpm</Text>
-            <Text style={styles.description}>
-              {trends.data?.restingHeartRateTrendLabel ?? "Waiting for baseline"}
-            </Text>
-          </View>
-          <View style={styles.figure}>
-            <Text style={styles.description}>7-day average</Text>
-            {hasTrend ? (
-              <SparkLine data={heartRateTrend} height={51} color={colors.accent} />
-            ) : (
-              <SectionState query={heartRate} empty="No trend available" />
-            )}
-          </View>
+              </Pressable>
+              {calculationOpen ? (
+                <>
+                  <Text style={styles.description}>
+                    {topInsight.evidence?.method ?? topInsight.detail}
+                  </Text>
+                  <LinkButton label="Open Correlation" onPress={openCorrelation} />
+                </>
+              ) : null}
+            </>
+          ) : null}
+          {insightStatus}
         </View>
-        {hasTrend ? <SectionState query={heartRate} /> : null}
-        <LinkButton label="View heart rate data" onPress={openHeartRate} />
-        {baselineProgress && baselineProgress.blocker !== null ? (
-          <View style={styles.baseline}>
-            <Text style={styles.description}>{baselineProgress.requirement}</Text>
-            <Text style={styles.description}>{baselineProgress.summary}</Text>
-            {baselineProgress.blocker !== "syncing" ? (
-              <Text style={styles.description}>{baselineProgress.action}</Text>
-            ) : null}
-          </View>
-        ) : null}
-      </View>
-      <View style={styles.monitorHeading}>
-        <Text style={styles.title} accessibilityRole="header">
-          Health monitor
-        </Text>
-        <LinkButton label="View Body" onPress={openBody} />
-      </View>
-      {healthStatus.length > 0 ? (
-        <HealthStatusCards
-          compact
-          metrics={healthStatus}
-          formatValue={(metric) => formatHealthCardValue(metric, units)}
-          formatComparisonValue={(metric, value) =>
-            formatHealthCardComparison(metric, value, units)
-          }
-          formatComparisonDelta={(metric, value) =>
-            formatHealthCardComparisonDelta(metric, value, units)
-          }
-        />
       ) : null}
-      <SectionState
-        query={trends}
-        empty={healthStatus.length === 0 ? "No health measurements to display" : undefined}
-      />
+      {hideTrendCard ? null : (
+        <View style={styles.card}>
+          <Text style={styles.eyebrow}>Recent trend</Text>
+          <Text style={styles.title} accessibilityRole="header">
+            Resting heart rate
+          </Text>
+          <View style={styles.split}>
+            <View style={styles.readout}>
+              <Text style={styles.value}>{latest == null ? "—" : Math.round(latest)}</Text>
+              <Text style={styles.description}>bpm</Text>
+              <Text style={styles.description}>
+                {trends.data?.restingHeartRateTrendLabel ?? "Waiting for baseline"}
+              </Text>
+            </View>
+            <View style={styles.figure}>
+              <Text style={styles.description}>7-day average</Text>
+              {hasTrend ? (
+                <SparkLine data={heartRateTrend} height={51} color={colors.accent} />
+              ) : (
+                renderSectionState({
+                  query: heartRate,
+                  empty: "No trend available",
+                  hideConnectionError: hideConnectionErrors,
+                })
+              )}
+            </View>
+          </View>
+          {hasTrend
+            ? renderSectionState({
+                query: heartRate,
+                hideConnectionError: hideConnectionErrors,
+              })
+            : null}
+          <LinkButton label="View heart rate data" onPress={openHeartRate} />
+          {baselineProgress && baselineProgress.blocker !== null ? (
+            <View style={styles.baseline}>
+              <Text style={styles.description}>{baselineProgress.requirement}</Text>
+              <Text style={styles.description}>{baselineProgress.summary}</Text>
+              {baselineProgress.blocker !== "syncing" ? (
+                <Text style={styles.description}>{baselineProgress.action}</Text>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      )}
+      {hideHealthMonitor ? null : (
+        <>
+          <View style={styles.monitorHeading}>
+            <Text style={styles.title} accessibilityRole="header">
+              Health monitor
+            </Text>
+            <LinkButton label="View Body" onPress={openBody} />
+          </View>
+          {healthStatus.length > 0 ? (
+            <HealthStatusCards
+              compact
+              metrics={healthStatus}
+              formatValue={(metric) => formatHealthCardValue(metric, units)}
+              formatComparisonValue={(metric, value) =>
+                formatHealthCardComparison(metric, value, units)
+              }
+              formatComparisonDelta={(metric, value) =>
+                formatHealthCardComparisonDelta(metric, value, units)
+              }
+            />
+          ) : null}
+          {renderSectionState({
+            query: trends,
+            empty: healthStatus.length === 0 ? "No health measurements to display" : undefined,
+            hideConnectionError: hideConnectionErrors,
+          })}
+        </>
+      )}
     </View>
   );
 }

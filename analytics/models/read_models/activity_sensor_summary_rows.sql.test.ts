@@ -1,10 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import {
-  buildActivitySensorSummaryRowsTableSql,
-  extractClickHouseTableColumnNames,
-  extractDbtFinalSelectColumnNames,
-} from "../../../src/db/clickhouse-activity-sensor-summary.ts";
+import { extractClickHouseTableColumnNames } from "../../../src/db/clickhouse-activity-sensor-summary.ts";
+import { buildActivitySensorSummaryRowsTableSql, extractDbtFinalSelectColumnNames } from "../../../src/db/clickhouse-activity-sensor-summary-test-helpers.ts";
 import { renderDbtModelSql } from "../../../src/db/read-model-sql-test-helpers.ts";
 
 const modelSql = readFileSync(

@@ -5,6 +5,7 @@ const cachedQueryOptions = vi.hoisted(
     maxAge: number;
     expiresAt?: string;
     keyVersion?: string;
+    scopeByAccessWindow?: boolean;
   }> => [],
 );
 
@@ -25,15 +26,18 @@ vi.mock("../trpc.ts", async () => {
       maxAge: number;
       expiresAt?: string;
       keyVersion?: string;
+      scopeByAccessWindow?: boolean;
     }) => {
       cachedQueryOptions.push(options);
-      return trpc.procedure;
+      return trpc.procedure.meta(options);
     },
     CacheTTL: { LONG: 3_600_000 },
   };
 });
 
 import { CyclingAnalyticsRepository } from "../repositories/cycling-analytics-repository.ts";
+import { CyclingDecouplingRepository } from "../repositories/cycling-decoupling-repository.ts";
+import { CyclingDurabilityRepository } from "../repositories/cycling-durability-repository.ts";
 import { cyclingRouter } from "./cycling.ts";
 import { createTestCallerFactory, makeMockSensorStore } from "./test-helpers.ts";
 
@@ -51,6 +55,90 @@ function makeContext() {
 }
 
 describe("cyclingRouter", () => {
+  it("passes the selected decoupling range to the repository", async () => {
+    const getTrend = vi
+      .spyOn(CyclingDecouplingRepository.prototype, "getTrend")
+      .mockResolvedValue({ workoutName: null, rides: [] });
+    try {
+      const caller = createCaller(makeContext());
+      await expect(caller.decoupling({ days: 30 })).resolves.toEqual({
+        workoutName: null,
+        rides: [],
+      });
+      expect(getTrend.mock.calls[0]?.[0].days).toBe(30);
+    } finally {
+      getTrend.mockRestore();
+    }
+  });
+
+  it("uses the selected number of local dates for the power profile", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-01T00:30:00Z"));
+    try {
+      const caller = createCaller(makeContext());
+      await expect(caller.powerProfile({ days: 7 })).resolves.toMatchObject({
+        range: {
+          start_date: "2026-10-25",
+          end_date: "2026-10-31",
+          timezone: "America/Los_Angeles",
+        },
+        efforts: [
+          { duration_seconds: 5, effort: null },
+          { duration_seconds: 60, effort: null },
+          { duration_seconds: 300, effort: null },
+        ],
+        threshold: { watts: null },
+      });
+      await expect(caller.powerProfile({ days: null })).resolves.toMatchObject({
+        range: { start_date: null, end_date: "2026-10-31" },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("scopes the power profile cache to the access window", () => {
+    expect(cyclingRouter._def.procedures.powerProfile._def.meta).toEqual({
+      maxAge: 3_600_000,
+      expiresAt: "localDayBoundary",
+      scopeByAccessWindow: true,
+    });
+  });
+
+  it("serves the approved selections on the selected chart range", async () => {
+    const comparison = {
+      status: "no_eligible_power_and_weight" as const,
+      range: { startDate: "2026-10-19", endDate: "2026-11-15" },
+      selection: { durationSeconds: 300, minimumWorkKilojoulesPerKg: 30 } as const,
+      presentation: { unit: "watts" as const, difference: 0, absoluteWorkCutoffKilojoules: null },
+      baseline: null,
+      afterWork: null,
+      sameEffort: false,
+    };
+    const getComparison = vi
+      .spyOn(CyclingDurabilityRepository.prototype, "getComparison")
+      .mockResolvedValue(comparison);
+    try {
+      const caller = createCaller(makeContext());
+      await expect(caller.durability({ days: 28, ...comparison.selection })).resolves.toEqual(
+        comparison,
+      );
+      expect(getComparison.mock.calls[0]?.[0].days).toBe(28);
+      expect(getComparison.mock.calls[0]?.[1]).toMatchObject(comparison.selection);
+      expect(getComparison.mock.calls[0]?.[2]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    } finally {
+      getComparison.mockRestore();
+    }
+  });
+
+  it("scopes the decoupling cache by the caller's access window", () => {
+    expect(cyclingRouter._def.procedures.decoupling._def.meta).toEqual({
+      maxAge: 3_600_000,
+      expiresAt: "localDayBoundary",
+      scopeByAccessWindow: true,
+    });
+  });
+
   it("versions the performance cache contract", () => {
     expect(cachedQueryOptions).toContainEqual({
       maxAge: 3_600_000,

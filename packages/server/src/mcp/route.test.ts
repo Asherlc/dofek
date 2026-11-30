@@ -26,6 +26,8 @@ import { createDofekMcpServer } from "./tools.ts";
 
 const routeLoggerMocks = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock("../logger.ts", () => ({ logger: routeLoggerMocks }));
+const accessWindowMocks = vi.hoisted(() => ({ getAccessWindowForUser: vi.fn() }));
+vi.mock("../billing/access-window-repository.ts", () => accessWindowMocks);
 
 const toolTestMocks = vi.hoisted(() => {
   const mocks = {
@@ -130,7 +132,8 @@ vi.mock("../repositories/cycling-performance-repository.ts", () => ({
   }),
 }));
 
-vi.mock("../repositories/cycling-power-curve-repository.ts", () => ({
+vi.mock("../repositories/cycling-power-curve-repository.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../repositories/cycling-power-curve-repository.ts")>()),
   CyclingPowerCurveRepository: vi.fn(function vitestConstructor() {
     return { listRange: toolTestMocks.cyclingPowerCurveListRange };
   }),
@@ -154,10 +157,9 @@ vi.mock("../repositories/food-repository.ts", () => ({
   }),
 }));
 
-vi.mock("../repositories/sleep-repository.ts", () => ({
-  SleepRepository: vi.fn(function vitestConstructor() {
-    return { listRange: toolTestMocks.sleepListRange };
-  }),
+vi.mock("../repositories/sleep-episode-analysis.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../repositories/sleep-episode-analysis.ts")>()),
+  listSleepEpisodes: toolTestMocks.sleepListRange,
 }));
 
 vi.mock("../repositories/body-repository.ts", () => ({
@@ -220,7 +222,8 @@ vi.mock("dofek/providers/registry", () => ({
   registerProvider: vi.fn(),
 }));
 
-vi.mock("dofek/jobs/provider-rate-limit-cooldown", () => ({
+vi.mock("dofek/jobs/provider-rate-limit-cooldown", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("dofek/jobs/provider-rate-limit-cooldown")>()),
   providerRateLimitCooldownStore: {
     getActive: toolTestMocks.getProviderRateLimitCooldown,
   },
@@ -964,6 +967,7 @@ describe("createMcpRouter", () => {
         "get_cycling_training_metrics",
         "find_repeated_efforts",
         "get_cycling_power_curve",
+        "get_running_race_forecast",
         "get_activity_details",
         "get_climbing_sessions",
       ],
@@ -989,10 +993,16 @@ describe("createMcpRouter", () => {
     ]) {
       expectedSchemes[name] = [{ type: "oauth2", scopes: ["nutrition:read", "nutrition:write"] }];
     }
+    expectedSchemes.get_cycling_power_profile = [
+      { type: "oauth2", scopes: ["activity:read", "health:read"] },
+    ];
     expectedSchemes.get_training_load = [
       { type: "oauth2", scopes: ["activity:read", "nutrition:read"] },
     ];
     expectedSchemes.get_recovery_training_series = [
+      { type: "oauth2", scopes: ["health:read", "activity:read", "nutrition:read"] },
+    ];
+    expectedSchemes.get_overview_insights = [
       { type: "oauth2", scopes: ["health:read", "activity:read", "nutrition:read"] },
     ];
     expect(
@@ -1179,7 +1189,10 @@ describe("createMcpRouter", () => {
     });
     expect(findListedTool(tools, "get_activity_summary").inputSchema).toMatchObject({
       properties: {
-        canonical_types: { type: "array" },
+        canonical_types: {
+          type: "array",
+          items: { enum: expect.arrayContaining(["yoga", "stretching", "other"]), type: "string" },
+        },
         group_by: {
           enum: [
             "canonical_type",
@@ -1296,6 +1309,8 @@ describe("createMcpRouter", () => {
       "get_effort_trend",
       "get_cycling_performance",
       "get_cycling_power_curve",
+      "get_cycling_power_profile",
+      "get_running_race_forecast",
       "get_cycling_training_metrics",
       "get_sleep_summary",
       "search_activities",
@@ -1311,6 +1326,7 @@ describe("createMcpRouter", () => {
       "get_strength_sessions",
       "get_strength_progression",
       "get_nutrition_summary",
+      "get_overview_insights",
       "get_body_metrics",
       "list_providers",
       "render_health_explorer",
@@ -1384,9 +1400,14 @@ describe("createMcpRouter", () => {
         path: ["result", "bests", "[]", "quality", "median_sample_interval_seconds"],
       },
       {
+        name: "get_cycling_power_profile",
+        path: ["result", "threshold", "effective_from"],
+      },
+      {
         name: "get_cycling_training_metrics",
         path: ["result", "activities", "[]", "metrics", "coverage", "power", "missing_seconds"],
       },
+      { name: "get_running_race_forecast", path: ["result", "source", "distance_meters"] },
       { name: "render_health_explorer", path: ["coverage", "by_metric"] },
       {
         name: "get_sleep_summary",
@@ -1411,6 +1432,10 @@ describe("createMcpRouter", () => {
       {
         name: "get_nutrition_summary",
         path: ["result", "[]", "excluded_providers"],
+      },
+      {
+        name: "get_overview_insights",
+        path: ["result", "insights", "[]", "effect_size"],
       },
       {
         name: "get_body_metrics",
@@ -2024,6 +2049,51 @@ describe("createMcpRouter", () => {
     });
   });
 
+  it("returns compact canonical activity evidence and forwards its page and filters", async () => {
+    authorizeMcpToken();
+    const cursor = "00000000-0000-4000-8000-000000000011";
+    const item = makeActivitySearchItem({ source_providers: ["apple_health", "garmin"] });
+    toolTestMocks.activitySearch.mockResolvedValue({
+      items: [item],
+      nextCursor: item.id,
+      totalCount: 26,
+    });
+
+    const response = await request(createTestApp(), {
+      authorization: "Bearer good-token",
+      body: createToolCallRequest("search_activities", {
+        from: "2026-05-10",
+        to: "2026-05-18",
+        detail: "compact",
+        canonical_type: "cycling",
+        cursor,
+        provider: "garmin",
+      }),
+    });
+
+    expect(parseToolCallText(response.text)).toEqual({
+      items: [
+        {
+          id: item.id,
+          canonical_type: "cycling",
+          started_at: item.started_at,
+          ended_at: null,
+          source_providers: ["apple_health", "garmin"],
+        },
+      ],
+      next_cursor: item.id,
+      totalCount: 26,
+    });
+    expect(toolTestMocks.activitySearch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        canonicalType: "cycling",
+        compact: true,
+        cursor,
+        provider: "garmin",
+      }),
+    );
+  });
+
   it("reports search activity failures with safe tool context", async () => {
     authorizeMcpToken();
     const error = new Error("database search failed");
@@ -2513,6 +2583,61 @@ describe("createMcpRouter", () => {
     });
   });
 
+  it("returns the compact power profile within the user's access window", async () => {
+    authorizeMcpToken(["activity:read", "health:read"]);
+    accessWindowMocks.getAccessWindowForUser.mockResolvedValue({
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-10-25",
+      endDateExclusive: "2026-11-01",
+    });
+    const sensorStore = makeMockSensorStore();
+    const response = await request(createTestApp(sensorStore), {
+      authorization: "Bearer good-token",
+      body: createToolCallRequest("get_cycling_power_profile", {
+        start_date: "2026-10-01",
+        end_date: "2026-10-31",
+      }),
+    });
+    const parsed = toolCallResponseSchema.parse(parseJsonRpcEvent(response.text));
+    expect(parsed.result.structuredContent).toMatchObject({
+      result: {
+        range: { start_date: "2026-10-01", end_date: "2026-10-31" },
+        maximal_test_status: "unverified",
+        efforts: [
+          { duration_seconds: 5, effort: null },
+          { duration_seconds: 60, effort: null },
+          { duration_seconds: 300, effort: null },
+        ],
+        threshold: { watts: null, method: "configured" },
+      },
+    });
+    expect(accessWindowMocks.getAccessWindowForUser).toHaveBeenCalledWith(
+      expect.anything(),
+      "user-id",
+      expect.any(String),
+    );
+    expect(vi.mocked(sensorStore.query).mock.calls[0]?.[2]).toMatchObject({
+      accessStartDate: "2026-10-25",
+      accessEndDateExclusive: "2026-11-01",
+    });
+  });
+
+  it("does not read the power profile without health:read for its body-weight evidence", async () => {
+    authorizeMcpToken(["activity:read"]);
+    const sensorStore = makeMockSensorStore();
+    const response = await request(createTestApp(sensorStore), {
+      authorization: "Bearer good-token",
+      body: createToolCallRequest("get_cycling_power_profile", {
+        start_date: "2026-10-01",
+        end_date: "2026-10-31",
+      }),
+    });
+    expect(response.text).not.toContain("maximal_test_status");
+    expect(sensorStore.query).not.toHaveBeenCalled();
+  });
+
   it("distinguishes an out-of-range metric from a metric with no recorded history", async () => {
     authorizeMcpToken();
     toolTestMocks.dailyMetricsListRange.mockResolvedValue([]);
@@ -2813,44 +2938,119 @@ describe("createMcpRouter", () => {
     );
   });
 
-  it("returns sleep summaries with stages and local sleep times", async () => {
+  function makeSleepSummaryRow(timing: Record<string, unknown> = {}) {
+    return {
+      date: "2026-05-19",
+      duration_minutes: 420,
+      efficiency_pct: 90,
+      stages_minutes: { awake: 30, deep: 80, light: 240, rem: 100 },
+      staging_available: true,
+      timing: {
+        started_at: "2026-05-19T06:00:00.000Z",
+        ended_at: "2026-05-19T14:00:00.000Z",
+        local_start_date: "2026-05-18",
+        local_start_time: "23:00:00",
+        local_wake_date: "2026-05-19",
+        local_wake_time: "07:00:00",
+        display_timezone: "America/Los_Angeles",
+        timezone_source: "source",
+        local_time_context: {
+          timezone: "America/Los_Angeles",
+          startUtcOffsetMinutes: -420,
+          endUtcOffsetMinutes: -420,
+          source: "provider_timezone",
+        },
+        selected_session_id: "sleep-fixture",
+        source_session_ids: ["sleep-fixture"],
+        source_providers: ["whoop"],
+        source_provider: "whoop",
+        source_name: null,
+        is_nap: false,
+        sleep_kind_recorded: true,
+        elapsed_minutes: 480,
+        sleep_onset: {
+          timestamp: "2026-05-19T06:20:00.000Z",
+          method: "first_asleep_stage",
+          source_session_id: "sleep-fixture",
+          source_provider: "whoop",
+          duration_minutes: null,
+        },
+        ...timing,
+      },
+    };
+  }
+
+  it("returns sleep summaries with stages, shared onset evidence and local sleep times", async () => {
     authorizeMcpToken();
     toolTestMocks.dailyMetricsListRange.mockResolvedValue([
-      { date: "2026-05-18", respiratory_rate_avg: 14.2 },
+      { date: "2026-05-19", respiratory_rate_avg: 14.2 },
     ]);
     toolTestMocks.sleepListRange.mockResolvedValue([
       {
-        awake_minutes: 30,
-        date: "2026-05-18",
-        deep_minutes: 80,
+        date: "2026-05-19",
         duration_minutes: 420,
         efficiency_pct: 90,
-        ended_at: "2026-05-19T14:00:00.000Z",
-        timezone: null,
-        start_utc_offset_minutes: -420,
-        end_utc_offset_minutes: -420,
-        local_time_source: "provider_offset",
-        light_minutes: 240,
-        provider_id: "whoop",
-        rem_minutes: 100,
+        stages_minutes: { awake: 30, deep: 80, light: 240, rem: 100 },
         staging_available: true,
-        started_at: "2026-05-19T06:00:00.000Z",
+        timing: {
+          started_at: "2026-05-19T06:00:00.000Z",
+          ended_at: "2026-05-19T14:00:00.000Z",
+          local_start_date: "2026-05-18",
+          local_start_time: "23:00:00",
+          local_wake_date: "2026-05-19",
+          local_wake_time: "07:00:00",
+          display_timezone: "America/Los_Angeles",
+          timezone_source: "caller",
+          local_time_context: {
+            timezone: null,
+            startUtcOffsetMinutes: -420,
+            endUtcOffsetMinutes: -420,
+            source: "provider_offset",
+          },
+          selected_session_id: "sleep-fixture",
+          source_session_ids: ["sleep-fixture"],
+          source_providers: ["whoop"],
+          source_provider: "whoop",
+          source_name: null,
+          is_nap: false,
+          sleep_kind_recorded: true,
+          elapsed_minutes: 480,
+          sleep_onset: {
+            timestamp: "2026-05-19T06:20:00.000Z",
+            method: "first_asleep_stage",
+            source_session_id: "sleep-fixture",
+            source_provider: "whoop",
+            duration_minutes: null,
+          },
+        },
       },
     ]);
 
     const response = await request(createTestApp(makeMockSensorStore()), {
       authorization: "Bearer good-token",
       body: createToolCallRequest("get_sleep_summary", {
-        end_date: "2026-05-18",
-        start_date: "2026-05-18",
+        end_date: "2026-05-19",
+        start_date: "2026-05-19",
         timezone: "America/Los_Angeles",
       }),
     });
 
-    expect(parseToolCallText(response.text)).toEqual([
+    expect(parseToolCallText(response.text)).toMatchObject([
       {
-        date: "2026-05-18",
-        onset_time: "11:00 PM",
+        date: "2026-05-19",
+        local_start_date: "2026-05-18",
+        local_wake_date: "2026-05-19",
+        timezone_source: "caller",
+        started_at: "2026-05-19T06:00:00.000Z",
+        recording_start_time: "11:00 PM",
+        onset_time: "11:20 PM",
+        sleep_onset: {
+          timestamp: "2026-05-19T06:20:00.000Z",
+          method: "first_asleep_stage",
+          source_session_id: "sleep-fixture",
+          source_provider: "whoop",
+          duration_minutes: null,
+        },
         respiratory_rate_avg: 14.2,
         sleep_consistency_pct: null,
         staging_available: true,
@@ -2870,26 +3070,41 @@ describe("createMcpRouter", () => {
     ]);
   });
 
-  it("uses the requested timezone for sleep clock times when record-local context is unavailable", async () => {
+  it("reports a null onset but keeps the recording start in the requested timezone when evidence is missing", async () => {
     authorizeMcpToken();
     toolTestMocks.dailyMetricsListRange.mockResolvedValue([]);
     toolTestMocks.sleepListRange.mockResolvedValue([
       {
-        awake_minutes: null,
         date: "2026-05-18",
-        deep_minutes: null,
         duration_minutes: null,
         efficiency_pct: null,
-        ended_at: null,
-        timezone: null,
-        start_utc_offset_minutes: null,
-        end_utc_offset_minutes: null,
-        local_time_source: "unknown",
-        light_minutes: null,
-        provider_id: "apple_health",
-        rem_minutes: null,
+        stages_minutes: { awake: null, deep: null, light: null, rem: null },
         staging_available: false,
-        started_at: "2026-05-19T06:00:00.000Z",
+        timing: {
+          started_at: "2026-05-19T06:00:00.000Z",
+          ended_at: null,
+          local_start_date: "2026-05-18",
+          local_start_time: "23:00:00",
+          local_wake_date: null,
+          local_wake_time: null,
+          display_timezone: "America/Los_Angeles",
+          timezone_source: "caller",
+          local_time_context: {
+            timezone: null,
+            startUtcOffsetMinutes: null,
+            endUtcOffsetMinutes: null,
+            source: "unknown",
+          },
+          selected_session_id: "apple-fixture",
+          source_session_ids: ["apple-fixture"],
+          source_providers: ["apple_health"],
+          source_provider: "apple_health",
+          source_name: null,
+          is_nap: false,
+          sleep_kind_recorded: false,
+          elapsed_minutes: null,
+          sleep_onset: null,
+        },
       },
     ]);
 
@@ -2904,10 +3119,130 @@ describe("createMcpRouter", () => {
 
     expect(parseToolCallText(response.text)).toEqual([
       expect.objectContaining({
-        onset_time: "11:00 PM",
+        started_at: "2026-05-19T06:00:00.000Z",
+        recording_start_time: "11:00 PM",
+        onset_time: null,
+        sleep_onset: null,
         time_in_bed_minutes: null,
         total_duration_minutes: null,
         wake_time: null,
+      }),
+    ]);
+  });
+
+  it("formats onset on the named source clock when it differs from the profile clock", async () => {
+    authorizeMcpToken();
+    toolTestMocks.dailyMetricsListRange.mockResolvedValue([]);
+    toolTestMocks.sleepListRange.mockResolvedValue([
+      makeSleepSummaryRow({
+        display_timezone: "Europe/Berlin",
+        timezone_source: "source",
+        local_start_date: "2026-05-19",
+        local_start_time: "08:00:00",
+        local_wake_time: "16:00:00",
+        local_time_context: {
+          timezone: "Europe/Berlin",
+          startUtcOffsetMinutes: 120,
+          endUtcOffsetMinutes: 120,
+          source: "provider_timezone",
+        },
+      }),
+    ]);
+
+    const response = await request(createTestApp(makeMockSensorStore()), {
+      authorization: "Bearer good-token",
+      body: createToolCallRequest("get_sleep_summary", {
+        end_date: "2026-05-19",
+        start_date: "2026-05-18",
+      }),
+    });
+
+    expect(parseToolCallText(response.text)).toEqual([
+      expect.objectContaining({
+        recording_start_time: "8:00 AM",
+        onset_time: "8:20 AM",
+        wake_time: "4:00 PM",
+        sleep_onset: expect.objectContaining({
+          timestamp: "2026-05-19T06:20:00.000Z",
+          method: "first_asleep_stage",
+        }),
+      }),
+    ]);
+  });
+
+  it("formats onset from the recorded offset when the source has no named zone", async () => {
+    authorizeMcpToken();
+    toolTestMocks.dailyMetricsListRange.mockResolvedValue([]);
+    toolTestMocks.sleepListRange.mockResolvedValue([
+      makeSleepSummaryRow({
+        display_timezone: null,
+        timezone_source: "source",
+        local_start_date: "2026-05-19",
+        local_start_time: "08:00:00",
+        local_wake_time: "16:00:00",
+        local_time_context: {
+          timezone: null,
+          startUtcOffsetMinutes: 120,
+          endUtcOffsetMinutes: 120,
+          source: "device_offset",
+        },
+      }),
+    ]);
+
+    const response = await request(createTestApp(makeMockSensorStore()), {
+      authorization: "Bearer good-token",
+      body: createToolCallRequest("get_sleep_summary", {
+        end_date: "2026-05-19",
+        start_date: "2026-05-18",
+      }),
+    });
+
+    expect(parseToolCallText(response.text)).toEqual([
+      expect.objectContaining({
+        recording_start_time: "8:00 AM",
+        onset_time: "8:20 AM",
+        wake_time: "4:00 PM",
+        sleep_onset: expect.objectContaining({
+          timestamp: "2026-05-19T06:20:00.000Z",
+        }),
+      }),
+    ]);
+  });
+
+  it("formats onset on an explicit timezone override rather than the recorded source zone", async () => {
+    authorizeMcpToken();
+    toolTestMocks.dailyMetricsListRange.mockResolvedValue([]);
+    toolTestMocks.sleepListRange.mockResolvedValue([
+      makeSleepSummaryRow({
+        display_timezone: "Asia/Tokyo",
+        timezone_source: "caller",
+        local_start_date: "2026-05-19",
+        local_start_time: "15:00:00",
+        local_wake_date: "2026-05-19",
+        local_wake_time: "23:00:00",
+        local_time_context: {
+          timezone: "Europe/Berlin",
+          startUtcOffsetMinutes: 120,
+          endUtcOffsetMinutes: 120,
+          source: "provider_timezone",
+        },
+      }),
+    ]);
+
+    const response = await request(createTestApp(makeMockSensorStore()), {
+      authorization: "Bearer good-token",
+      body: createToolCallRequest("get_sleep_summary", {
+        end_date: "2026-05-19",
+        start_date: "2026-05-18",
+        timezone: "Asia/Tokyo",
+      }),
+    });
+
+    expect(parseToolCallText(response.text)).toEqual([
+      expect.objectContaining({
+        recording_start_time: "3:00 PM",
+        onset_time: "3:20 PM",
+        wake_time: "11:00 PM",
       }),
     ]);
   });
@@ -3245,6 +3580,26 @@ describe("createMcpRouter", () => {
     });
   });
 
+  it("rejects unsupported activity summary filters before looking up activities", async () => {
+    authorizeMcpToken();
+
+    const response = await request(createTestApp(), {
+      authorization: "Bearer good-token",
+      body: createToolCallRequest("get_activity_summary", {
+        canonical_types: ["yoga", "flexibility", "mobility"],
+        end_date: "2026-11-28",
+        start_date: "2026-11-05",
+      }),
+    });
+
+    const { result } = toolCallResponseSchema.parse(parseJsonRpcEvent(response.text));
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toContain(
+      "Input validation error: Invalid arguments for tool get_activity_summary",
+    );
+    expect(toolTestMocks.activityListRange).not.toHaveBeenCalled();
+  });
+
   it("reports the percentage of activities that remain unclassified", async () => {
     authorizeMcpToken();
     toolTestMocks.activityListRange.mockResolvedValue([
@@ -3275,11 +3630,16 @@ describe("createMcpRouter", () => {
     const response = await request(createTestApp(), {
       authorization: "Bearer good-token",
       body: createToolCallRequest("get_activity_summary", {
+        canonical_types: ["cycling", "other"],
         end_date: "2026-08-21",
         start_date: "2026-08-02",
       }),
     });
 
+    expect(toolTestMocks.activityListRange).toHaveBeenCalledWith("2026-08-02", "2026-08-21", [
+      "cycling",
+      "other",
+    ]);
     expect(parseToolCallText(response.text)).toMatchObject({
       unclassified_pct: 10,
       summaries: expect.arrayContaining([
@@ -3365,6 +3725,14 @@ describe("createMcpRouter", () => {
 
   it("returns daily nutrition totals using the nutrition read scope", async () => {
     authorizeMcpToken(["nutrition:read"]);
+    const contributionCoverage = {
+      food_entry_count: 4,
+      recorded_meal_labels: ["dinner", "lunch"],
+      timed_food_entry_count: 0,
+      first_consumed_at: null,
+      last_consumed_at: null,
+      missing_nutrient_inputs: [],
+    };
     toolTestMocks.foodDailyTotalsRange.mockResolvedValue([
       {
         calories: 2_450,
@@ -3373,6 +3741,7 @@ describe("createMcpRouter", () => {
         fatGrams: 85,
         fiberGrams: 32,
         mealCount: 4,
+        contributionCoverage,
         loggingCompleteness: "unknown_completeness",
         loggingCompletenessReason:
           "Nutrition was logged, but no source explicitly reported whether the day was complete.",
@@ -3400,6 +3769,7 @@ describe("createMcpRouter", () => {
         fat_g: 85,
         fiber_g: 32,
         meal_count: 4,
+        ...contributionCoverage,
         logging_completeness: "unknown_completeness",
         logging_completeness_reason:
           "Nutrition was logged, but no source explicitly reported whether the day was complete.",
@@ -3425,6 +3795,14 @@ describe("createMcpRouter", () => {
         fatGrams: null,
         fiberGrams: null,
         mealCount: 4,
+        contributionCoverage: {
+          food_entry_count: 0,
+          recorded_meal_labels: [],
+          timed_food_entry_count: 0,
+          first_consumed_at: null,
+          last_consumed_at: null,
+          missing_nutrient_inputs: ["total_calories", "protein_g", "carbs_g", "fat_g", "fiber_g"],
+        },
         loggingCompleteness: "unknown_completeness",
         loggingCompletenessReason:
           "Nutrition was logged, but no source explicitly reported whether the day was complete.",
@@ -4376,26 +4754,25 @@ describe("createMcpRouter", () => {
     ]);
   });
 
-  it("explains an active provider rate-limit cooldown in MCP sync health", async () => {
+  it("explains a previously misclassified theCrag access denial in MCP sync health", async () => {
     authorizeMcpToken();
     toolTestMocks.getConnectedProviderIds.mockResolvedValue([
+      { providerId: "thecrag", updatedAt: new Date("2026-09-04T02:00:00Z"), hasTokens: true },
+    ]);
+    toolTestMocks.getLatestErrors.mockResolvedValue([
       {
-        providerId: "garmin",
-        updatedAt: new Date("2026-09-04T02:32:46.000Z"),
-        hasTokens: true,
+        authFailureReason: "authorization_failed",
+        errorMessage:
+          "theCrag requires logbook access for this key (400). Check the key's access in theCrag Settings > API Keys.",
+        providerId: "thecrag",
+        syncedAt: new Date("2026-09-04T02:30:00Z"),
       },
     ]);
-    toolTestMocks.getProviderRateLimitCooldown.mockResolvedValue({
-      providerId: "garmin",
-      scope: "user",
-      userId: "00000000-0000-0000-0000-000000000001",
-      expiresAt: new Date("2026-09-04T04:32:46.000Z"),
-    });
     toolTestMocks.getAllProviders.mockReturnValue([
       {
         authSetup: () => ({ automatedLogin: async () => ({}) }),
-        id: "garmin",
-        name: "Garmin Connect",
+        id: "thecrag",
+        name: "theCrag",
         validate: () => null,
       },
     ]);
@@ -4407,9 +4784,52 @@ describe("createMcpRouter", () => {
 
     expect(parseToolCallText(response.text)).toEqual([
       expect.objectContaining({
-        id: "garmin",
+        id: "thecrag",
+        authorized: true,
+        needsReauth: false,
+        sync_health: expect.objectContaining({
+          expected_sync_interval_minutes: 1440,
+          last_error: expect.stringContaining("https://www.thecrag.com/settings/apikey/"),
+        }),
+      }),
+    ]);
+  });
+
+  it("explains an active provider rate-limit cooldown in MCP sync health", async () => {
+    authorizeMcpToken();
+    toolTestMocks.getConnectedProviderIds.mockResolvedValue([
+      {
+        providerId: "thecrag",
+        updatedAt: new Date("2026-09-04T02:32:46.000Z"),
+        hasTokens: true,
+      },
+    ]);
+    toolTestMocks.getProviderRateLimitCooldown.mockResolvedValue({
+      providerId: "thecrag",
+      scope: "user",
+      userId: "00000000-0000-0000-0000-000000000001",
+      expiresAt: new Date("2026-09-04T04:32:46.000Z"),
+    });
+    toolTestMocks.getAllProviders.mockReturnValue([
+      {
+        authSetup: () => ({ automatedLogin: async () => ({}) }),
+        id: "thecrag",
+        name: "theCrag",
+        validate: () => null,
+      },
+    ]);
+
+    const response = await request(createTestApp(), {
+      authorization: "Bearer good-token",
+      body: createToolCallRequest("list_providers", {}),
+    });
+
+    expect(parseToolCallText(response.text)).toEqual([
+      expect.objectContaining({
+        id: "thecrag",
         authorized: true,
         sync_health: expect.objectContaining({
+          expected_sync_interval_minutes: 1440,
           last_error: "Rate limited; sync deferred until 2026-09-04T04:32:46.000Z",
         }),
       }),
@@ -4533,8 +4953,15 @@ describe("createMcpRouter", () => {
     expect(toolTestMocks.queueAdd).not.toHaveBeenCalled();
   });
 
-  it("returns a tool error when sync enqueue is skipped for rate-limit cooldown", async () => {
+  it("explains an outage cooldown when an MCP manual sync is deferred", async () => {
     authorizeMcpToken();
+    toolTestMocks.getProviderRateLimitCooldown.mockResolvedValueOnce({
+      providerId: "wahoo",
+      scope: "provider",
+      userId: null,
+      reason: "service_unavailable",
+      expiresAt: new Date("2026-11-25T12:00:00Z"),
+    });
     vi.spyOn(enqueueSyncJobModule, "enqueueSyncJob").mockResolvedValueOnce(null);
     toolTestMocks.getAllProviders.mockReturnValue([
       { id: "wahoo", name: "Wahoo", validate: () => null },
@@ -4551,7 +4978,7 @@ describe("createMcpRouter", () => {
     const parsedResponse = toolCallResponseSchema.parse(parseJsonRpcEvent(response.text));
     expect(parsedResponse.result.isError).toBe(true);
     expect(parsedResponse.result.content[0]?.text).toBe(
-      "Provider wahoo sync skipped: rate-limit cooldown active",
+      "Service unavailable; sync deferred until 2026-11-25T12:00:00.000Z",
     );
     expect(toolTestMocks.queueAdd).not.toHaveBeenCalled();
   });

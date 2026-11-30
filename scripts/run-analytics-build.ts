@@ -3,17 +3,16 @@ import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { z } from "zod";
 import type { ActivitySearchIndex } from "../src/activity-search/opensearch.ts";
 import { ACTIVITY_SEARCH_PUBLICATION_OWNER } from "../src/activity-search/publication.ts";
 import {
   listChangedActivityTitles,
   publishActivitySearchChanges,
 } from "../src/activity-search/publisher.ts";
-import {
-  ANALYTICS_PUBLICATION_RESOURCE,
-  withAnalyticsQueryOwner,
-} from "../src/analytics/analytics-query-owner.ts";
+import { withAnalyticsQueryOwner } from "../src/analytics/analytics-query-owner.ts";
 import { runOwnedDbtBuild } from "../src/analytics/dbt-build.ts";
+import { runAnalyticsWithGhostHistory } from "../src/analytics/ghost-session-history-publication.ts";
 import { withAccountErasureUserWriteFence } from "../src/db/account-erasure.ts";
 import { createClickHouseClientFromEnv } from "../src/db/clickhouse.ts";
 import { createDatabaseFromEnv } from "../src/db/index.ts";
@@ -33,6 +32,18 @@ import {
 } from "../src/processing/processing-event-store.ts";
 import { AnalyticsBuildError, createAnalyticsBuildFailure } from "./analytics-build-error.ts";
 
+/** Only these models write a bounded batch and need a drain before publication. */
+const BOUNDED_MODEL_TABLES = {
+  activity_heart_rate_coverage: "analytics.activity_heart_rate_coverage",
+  activity_polarization_zones: "analytics.activity_cycling_polarization",
+} as const;
+
+type BoundedModelName = keyof typeof BOUNDED_MODEL_TABLES;
+
+function isBoundedModel(model: string): model is BoundedModelName {
+  return Object.hasOwn(BOUNDED_MODEL_TABLES, model);
+}
+
 interface RunAnalyticsBuildInput {
   selectedModels: readonly string[];
   artifactDirectory: string;
@@ -43,12 +54,17 @@ interface RunAnalyticsBuildInput {
   projectCyclingPower(asOf: Date): Promise<{
     pendingActivities: number;
   }>;
+  /** Fingerprint of the rows written by `model`; required when a bounded model is selected. */
+  readBoundedModelFingerprint?(model: BoundedModelName): Promise<string>;
   recordRun(input: {
     runId: string;
     pendingDatasets: readonly ProcessingOperationDataset[];
     modelResults: ReturnType<typeof parseDbtRunArtifacts>["models"];
   }): Promise<{ datasets: number; failed: number }>;
 }
+
+const boundedModelFingerprintSchema = z.object({ row_count: z.string(), checksum: z.string() });
+const MAX_BOUNDED_MODEL_DRAIN_PASSES = 1_000;
 
 function isMissingArtifactError(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
@@ -84,6 +100,7 @@ export async function runAnalyticsBuild({
   readArtifact,
   recordRun,
   projectCyclingPower,
+  readBoundedModelFingerprint,
 }: RunAnalyticsBuildInput): Promise<{ datasets: number; failed: number }> {
   if (selectedModels.length === 0) {
     throw new Error("Analytics build requires at least one selected model");
@@ -93,6 +110,7 @@ export async function runAnalyticsBuild({
   const downstream = selectedModels.filter((model) => downstreamModels.has(model));
   const pendingDatasets = await loadPendingDatasets();
   const modelResults: ReturnType<typeof parseDbtRunArtifacts>["models"] = [];
+  const convergedBoundedModels = new Set<BoundedModelName>();
   let runId = "";
   let exitCode = 0;
   let succeeded = true;
@@ -100,22 +118,23 @@ export async function runAnalyticsBuild({
     metadata: { dbt_schema_version: "https://schemas.getdbt.com/dbt/sources/v3.json" },
     results: [],
   };
+  const dbtArguments = (models: readonly string[]) => [
+    "build",
+    "--project-dir",
+    "analytics",
+    "--profiles-dir",
+    "analytics",
+    "--threads",
+    "1",
+    "--target-path",
+    artifactDirectory,
+    "--vars",
+    JSON.stringify(microbatchBounds),
+    "--select",
+    models.join(" "),
+  ];
   const runPhase = async (models: readonly string[]) => {
-    const code = await runDbt([
-      "build",
-      "--project-dir",
-      "analytics",
-      "--profiles-dir",
-      "analytics",
-      "--threads",
-      "1",
-      "--target-path",
-      artifactDirectory,
-      "--vars",
-      JSON.stringify(microbatchBounds),
-      "--select",
-      models.join(" "),
-    ]);
+    const code = await runDbt(dbtArguments(models));
     const manifest = await readDbtArtifact(readArtifact, "manifest.json", code);
     const runResults = await readDbtArtifact(readArtifact, "run_results.json", code);
     const phase = parseDbtRunArtifacts({
@@ -143,6 +162,50 @@ export async function runAnalyticsBuild({
     }
   }
   if (exitCode === 0 && succeeded) {
+    for (const model of inputs) {
+      if (!succeeded) break;
+      if (!isBoundedModel(model)) continue;
+      if (!readBoundedModelFingerprint) {
+        throw new Error(`${model} is selected but no fingerprint reader was provided`);
+      }
+      // Each model processes a bounded batch per run; repeat until a run writes nothing new.
+      let fingerprint = await readBoundedModelFingerprint(model);
+      for (let pass = 0; ; pass += 1) {
+        if (pass >= MAX_BOUNDED_MODEL_DRAIN_PASSES) {
+          throw new Error(
+            `${model} still had pending activities after ${MAX_BOUNDED_MODEL_DRAIN_PASSES} extra passes`,
+          );
+        }
+        const code = await runDbt(dbtArguments([model]));
+        if (code !== 0) {
+          // Record this pass's failure like any other phase so affected imports show failed.
+          const failed = parseDbtRunArtifacts({
+            manifest: await readDbtArtifact(readArtifact, "manifest.json", code),
+            runResults: await readDbtArtifact(readArtifact, "run_results.json", code),
+            sources: sourceArtifact,
+            selectedModels: [model],
+          });
+          modelResults.splice(
+            0,
+            modelResults.length,
+            ...modelResults.filter((result) => result.name !== model),
+            ...failed.models,
+          );
+          runId = failed.invocationId;
+          exitCode = code;
+          succeeded = false;
+          break;
+        }
+        const next = await readBoundedModelFingerprint(model);
+        if (next === fingerprint) {
+          convergedBoundedModels.add(model);
+          break;
+        }
+        fingerprint = next;
+      }
+    }
+  }
+  if (exitCode === 0 && succeeded) {
     const asOf = new Date();
     let previousPending = Number.POSITIVE_INFINITY;
     while (true) {
@@ -157,6 +220,21 @@ export async function runAnalyticsBuild({
       previousPending = pending;
     }
     if (downstream.length > 0) await runPhase(downstream);
+  }
+  // The initial phase can report a bounded model as succeeded even when no drain ran (e.g. an
+  // unrelated input failed, or an earlier drain failed). Never publish that result as complete.
+  for (const [index, result] of modelResults.entries()) {
+    if (
+      result.status === "succeeded" &&
+      isBoundedModel(result.name) &&
+      !convergedBoundedModels.has(result.name)
+    ) {
+      modelResults[index] = {
+        ...result,
+        status: "skipped",
+        message: "Bounded refresh did not finish",
+      };
+    }
   }
   const artifacts = { invocationId: runId, succeeded, models: modelResults };
   const processingResult = await recordRun({
@@ -213,10 +291,10 @@ export async function runAnalyticsBuildFromEnvironment(
     try {
       const clickHouse = createClickHouseClientFromEnv();
       try {
-        await withAnalyticsQueryOwner(
+        await runAnalyticsWithGhostHistory(
           database,
           clickHouse,
-          { resourceId: ANALYTICS_PUBLICATION_RESOURCE, intentId: "analytics-build" },
+          "analytics-build",
           async (owner) => {
             const pendingDatasets = await listProcessingDatasetsAwaitingAnalytics(database);
             const microbatchBounds = await resolveAnalyticsMicrobatchBounds(owner.client);
@@ -245,6 +323,19 @@ export async function runAnalyticsBuildFromEnvironment(
                   "../src/analytics/cycling-power-policy.ts"
                 );
                 return projectCyclingPower(owner, cyclingPowerPolicy, asOf);
+              },
+              readBoundedModelFingerprint: async (model) => {
+                // A clock-independent fingerprint of every written row version. FINAL folds
+                // background replacement merges so only new writes change the fingerprint.
+                const result = await owner.client.query({
+                  query: `SELECT
+                      toString(count()) AS row_count,
+                      toString(sum(cityHash64(user_id, activity_id, refresh_version))) AS checksum
+                    FROM ${BOUNDED_MODEL_TABLES[model]} FINAL`,
+                  format: "JSONEachRow",
+                });
+                const fingerprint = boundedModelFingerprintSchema.parse((await result.json())[0]);
+                return `${fingerprint.row_count}:${fingerprint.checksum}`;
               },
               recordRun: (run) => recordProcessingAnalyticsRun(database, run),
             });

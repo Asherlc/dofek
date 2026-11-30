@@ -14,6 +14,7 @@ const mockProviders = {
   peloton: { id: "peloton" },
   fatsecret: { id: "fatsecret" },
   ziva: { id: "ziva" },
+  trailforks: { id: "trailforks" },
   whoop: { id: "whoop" },
   kaya: { id: "kaya" },
   "ride-with-gps": { id: "ride-with-gps" },
@@ -29,6 +30,7 @@ const mockProviders = {
   "eight-sleep": { id: "eight-sleep" },
   zwift: { id: "zwift" },
   trainerroad: { id: "trainerroad" },
+  runalyze: { id: "runalyze" },
   ultrahuman: { id: "ultrahuman" },
   concept2: { id: "concept2" },
   xert: { id: "xert" },
@@ -40,6 +42,7 @@ const mockProviders = {
   "kaya-export": { id: "kaya-export" },
   "zos-app": { id: "zos-app" },
   boardsesh: { id: "boardsesh" },
+  "intervals.icu": { id: "intervals.icu" },
 };
 
 function mockProviderConstructor(provider: { id: string }) {
@@ -62,6 +65,9 @@ vi.mock("../providers/fatsecret/provider.ts", () => ({
 }));
 vi.mock("../providers/ziva/provider.ts", () => ({
   ZivaProvider: mockProviderConstructor(mockProviders.ziva),
+}));
+vi.mock("../providers/trailforks/provider.ts", () => ({
+  TrailforksProvider: mockProviderConstructor(mockProviders.trailforks),
 }));
 vi.mock("../providers/whoop/provider.ts", () => ({
   WhoopProvider: mockProviderConstructor(mockProviders.whoop),
@@ -108,6 +114,9 @@ vi.mock("../providers/zwift.ts", () => ({
 vi.mock("../providers/trainerroad.ts", () => ({
   TrainerRoadProvider: mockProviderConstructor(mockProviders.trainerroad),
 }));
+vi.mock("../providers/runalyze.ts", () => ({
+  RunalyzeProvider: mockProviderConstructor(mockProviders.runalyze),
+}));
 vi.mock("../providers/ultrahuman.ts", () => ({
   UltrahumanProvider: mockProviderConstructor(mockProviders.ultrahuman),
 }));
@@ -141,6 +150,9 @@ vi.mock("../providers/zos-app/provider.ts", () => ({
 vi.mock("../providers/boardsesh.ts", () => ({
   BoardSeshProvider: mockProviderConstructor(mockProviders.boardsesh),
 }));
+vi.mock("../providers/intervals-icu/provider.ts", () => ({
+  IntervalsIcuProvider: mockProviderConstructor(mockProviders["intervals.icu"]),
+}));
 
 // The real constructor verifies theCrag exposes its per-user auth contract.
 const PROVIDER_COUNT = Object.keys(mockProviders).length + 11;
@@ -162,6 +174,7 @@ describe("provider-registration", () => {
 
     expect(mockRegisterProvider).toHaveBeenCalledTimes(PROVIDER_COUNT);
     expect(mockRegisterProvider).toHaveBeenCalledWith(mockProviders.ziva);
+    expect(mockRegisterProvider).toHaveBeenCalledWith(mockProviders.trailforks);
   });
 
   it("loads account-connected boards and climbing file providers", async () => {
@@ -183,6 +196,14 @@ describe("provider-registration", () => {
         "boardsesh",
       ]),
     );
+  });
+
+  it("registers Intervals.icu for worker sync discovery", async () => {
+    const { ensureProvidersRegistered } = await import("./provider-registration.ts");
+    await ensureProvidersRegistered();
+
+    const ids = mockRegisterProvider.mock.calls.map(([provider]) => provider.id);
+    expect(ids).toContain("intervals.icu");
   });
 
   it("registers theCrag with a personal API key connection", async () => {

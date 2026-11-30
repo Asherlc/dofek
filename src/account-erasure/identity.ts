@@ -159,10 +159,3 @@ export function createAccountErasureUserIdentities(
     .map(([keyId, encodedKey]) => hashUserId(userId, keyId, encodedKey))
     .sort((left, right) => left.keyId.localeCompare(right.keyId));
 }
-
-export function createAccountErasureUserHash(
-  userId: string,
-  keyring?: AccountErasureLedgerKeyring,
-): string {
-  return createAccountErasureUserIdentity(userId, keyring).userHash;
-}

@@ -1,33 +1,33 @@
 import {
   STABLE_OBSERVATION,
-  serializeScenario,
-  runDeployConsumers as runDeployConsumersFixture,
-  type ConsumerScenarios,
-  type DeployConsumerOptions,
-  type DeployQuiescedOptions,
-  type ServiceObservation,
   currentKafkaImage,
+  deployedStackServices,
   requestedKafkaImage,
+  runClickHouseReadinessFixture,
+  runDeployQuiesced,
+  runFlyDrainFixture,
+  runKafkaBackendFixture,
   runKafkaImageFixture,
   runKafkaInstallerFixture,
-  MOCK_DOCKER,
-  runKafkaBackendFixture,
-  runTopicPolicyFixture,
+  runMigrationHistorySelectionFixture,
   runPeerdbMigrationFixture,
   runPipedashVerificationFixture,
-  runClickHouseReadinessFixture,
+  runPreMigrationWebConvergence,
+  runPreMigrationWebLsFailureFixture,
+  runTopicPolicyFixture,
+  runWebEnvSelectionFixture,
+  runWorkflowDeployConsumers,
+  webStackSteps,
+  workflowRunScript,
+  workflowStackServiceFilter,
+  workflowText,
 } from "./deploy-web-stack-test-helpers.ts";
 import { deployTestDigest, deployTestOldImage, deployTestRepository, runDeployImageFixture } from "../../scripts/deploy-image-test-helpers.ts";
-import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parse, parseDocument } from "yaml";
-import { z } from "zod";
 
-const workflowText = readFileSync(".github/workflows/deploy-web-stack.yml", "utf8");
 const otaImage = `${deployTestRepository}-ota@${deployTestDigest}`;
+const CHECKOUT_ACTION = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+const CONTROL_CHECKOUT_PATH = "control-checkout";
 
 describe("Pipedash production access verification", () => {
   const execute = (statuses: number[], password?: string, rule?: string) =>
@@ -246,148 +246,6 @@ describe("deploy-owned Kafka topic policy", () => {
   });
 });
 
-function deployConsumersRunScript(): string {
-  const workflow = z.object({
-    jobs: z.object({
-      "web-stack": z.object({
-        steps: z.array(z.object({ id: z.string().optional(), run: z.string().optional() })),
-      }),
-    }),
-  }).parse(parse(workflowText));
-  const script = workflow.jobs["web-stack"].steps.find((step) => step.id === "deploy_stack_full")?.run;
-  if (!script) throw new Error("Could not find deploy_stack_full run script");
-  return script;
-}
-
-function workflowRunScript(name: string): string {
-  const workflow = z.object({ jobs: z.object({ "web-stack": z.object({
-    steps: z.array(z.object({ name: z.string().optional(), run: z.string().optional() })),
-  }) }) }).parse(parse(workflowText));
-  const script = workflow.jobs["web-stack"].steps.find((step) => step.name === name)?.run;
-  if (!script) throw new Error(`Could not find the workflow step: ${name}`);
-  return script;
-}
-
-function workflowStackWebFilter(): string {
-  return z.string().optional().parse(parseDocument(workflowText).getIn(["jobs", "web-stack", "env", "STACK_WEB_FILTER"])) ?? "";
-}
-
-function deployedStackServices(stdout: string): unknown {
-  const config = z.string().parse(stdout.match(/^STACK_CONFIG=(.+)$/m)?.[1]);
-  return z.object({ services: z.unknown() }).parse(parse(z.string().parse(JSON.parse(config)))).services;
-}
-
-function deployQuiescedRunScript(): string {
-  const stepStart = workflowText.indexOf("      - name: Deploy stack without ClickHouse consumers");
-  const runStart = workflowText.indexOf("        run: |\n", stepStart);
-  const stepEnd = workflowText.indexOf("\n      - ", runStart);
-
-  if (stepStart === -1 || runStart === -1 || stepEnd === -1) {
-    throw new Error("Could not find the quiesced stack deploy step");
-  }
-
-  return workflowText
-    .slice(runStart + "        run: |\n".length, stepEnd)
-    .split("\n")
-    .map((line) => line.slice(10))
-    .join("\n");
-}
-
-function runDeployConsumers(scenarios: ConsumerScenarios, options: DeployConsumerOptions = {}) {
-  return runDeployConsumersFixture(deployConsumersRunScript(), scenarios, options);
-}
-
-function runDeployQuiesced(
-  processingReconciliation: readonly ServiceObservation[],
-  options: DeployQuiescedOptions = {},
-) {
-  const temporaryDirectory = mkdtempSync(join(tmpdir(), "dofek-deploy-quiesced-"));
-  const scenarioDirectory = join(temporaryDirectory, "scenarios");
-  const stateDirectory = join(temporaryDirectory, "state");
-  const dockerPath = join(temporaryDirectory, "docker");
-  const nodePath = join(temporaryDirectory, "node");
-  const stackDeployCapturePath = join(temporaryDirectory, "stack-deploy-args");
-
-  try {
-    mkdirSync(scenarioDirectory);
-    mkdirSync(stateDirectory);
-    writeFileSync(dockerPath, MOCK_DOCKER);
-    writeFileSync(
-      nodePath,
-      "#!/usr/bin/env bash\nif [ \"$2\" = docker ] || [ \"$2\" = env ]; then shift; exec \"$@\"; fi\nexit 0\n",
-    );
-    chmodSync(dockerPath, 0o755);
-    chmodSync(nodePath, 0o755);
-    const pnpmPath = join(temporaryDirectory, "pnpm");
-    writeFileSync(pnpmPath, "#!/usr/bin/env bash\n[ \"$1\" = tsx ] && [ \"$2\" = scripts/verify-deploy-image.ts ]\n");
-    chmodSync(pnpmPath, 0o755);
-    const defaultServiceNames = [
-      "dofek_kafka",
-      "dofek_web",
-      "dofek_worker",
-      "dofek_cdc-health",
-      "dofek_analytics-worker",
-      "dofek_metric-stream-clickhouse-sink",
-      "dofek_metric-stream-live-clickhouse-sink",
-      "dofek_metric-stream-history-clickhouse-sink",
-      "dofek_metric-stream-r2-archive",
-      "dofek_metric-stream-live-r2-archive",
-      "dofek_metric-stream-history-r2-archive",
-      "dofek_clickhouse",
-      "dofek_databasus",
-      "dofek_pipedash",
-    ];
-    for (const serviceName of defaultServiceNames) {
-      writeFileSync(
-        join(scenarioDirectory, serviceName),
-        serializeScenario(options.serviceObservations?.[serviceName] ?? [STABLE_OBSERVATION]),
-      );
-    }
-    writeFileSync(
-      join(scenarioDirectory, "dofek_processing-reconciliation"),
-      serializeScenario(processingReconciliation),
-    );
-
-    const shellScript = [
-      `docker() (\n${MOCK_DOCKER}\n)`,
-      "SECONDS=0",
-      "simulated_seconds=0",
-      'echo() { builtin echo "[${simulated_seconds}s] $*"; }',
-      "sleep() { SECONDS=$((SECONDS + MOCK_SLEEP_SECONDS)); simulated_seconds=$((simulated_seconds + MOCK_SLEEP_SECONDS)); }",
-      deployQuiescedRunScript(),
-    ].join("\n");
-    const githubOutputPath = join(temporaryDirectory, "github-output");
-    const result = spawnSync("bash", ["-c", shellScript], {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        FAIL_TASK_INSPECTION: options.failTaskInspection ? "1" : "0",
-        APP_IMAGE: deployTestRepository + "@" + deployTestDigest,
-        STACK_DEPLOY_STATUS: (options.stackDeployStatus ?? 0).toString(),
-        MIGRATION_DEPLOYMENT_MODE: options.deploymentMode ?? "rolling",
-        STACK_DEPLOY_CAPTURE: stackDeployCapturePath,
-        ADVANCE_ON_SERVICE_LS: "1",
-        MOCK_SLEEP_SECONDS: (options.sleepSeconds ?? 10).toString(),
-        PATH: `${temporaryDirectory}:${process.env.PATH ?? ""}`,
-        RUNNER_TEMP: temporaryDirectory,
-        SCENARIO_DIR: scenarioDirectory,
-        STACK_NAME: "dofek",
-        STATE_DIR: stateDirectory,
-        GITHUB_OUTPUT: githubOutputPath,
-      },
-    });
-
-    return {
-      ...result,
-      githubOutput: readFileSync(githubOutputPath, "utf8"),
-      stackDeployArgs: readFileSync(stackDeployCapturePath, "utf8"),
-    };
-  } finally {
-    rmSync(temporaryDirectory, { force: true, recursive: true });
-  }
-}
-
-
 describe("deploy-web-stack workflow contract", () => {
   it("converges dependencies and pre-migration web before migrating and restoring consumers", () => {
     const orderedSteps = [
@@ -412,6 +270,76 @@ describe("deploy-web-stack workflow contract", () => {
       "steps.verify_peerdb_cdc_contract.conclusion == 'success'",
     );
     expect(workflowRunScript("Wait for pre-migration web convergence")).toContain("UpdateStatus.State");
+  });
+
+  it("matches pre-migration web replicas by exact name despite web-maintenance", () => {
+    const result = runPreMigrationWebConvergence(
+      workflowRunScript("Wait for pre-migration web convergence"),
+    );
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("dofek_web replicas=2/2 update_state=completed");
+    expect(result.stdout).toContain(
+      `tsx scripts/verify-deploy-image.ts ${deployTestRepository}@${deployTestDigest} dofek_web`,
+    );
+  });
+
+  it("drains deployed publishers before the dependency apply and rechecks quiescence afterward", () => {
+    const drainStep = "Drain deployed migration publishers before dependency stack apply";
+    const applyStep = "Apply dependency stack before migrations";
+    const checkStep = "Wait for migration readers and writers to stop";
+    const positions = [drainStep, applyStep, checkStep].map((name) =>
+      workflowText.indexOf(`      - name: ${name}\n`),
+    );
+
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((left, right) => left - right));
+    expect(workflowRunScript(drainStep)).toBe(
+      `pnpm tsx ${CONTROL_CHECKOUT_PATH}/scripts/wait-migration-quiescence.ts --drain "$STACK_NAME" "$MIGRATION_DEPLOYMENT_MODE"`,
+    );
+    expect(workflowRunScript(checkStep)).toBe(
+      'pnpm tsx scripts/wait-migration-quiescence.ts "$STACK_NAME" "$MIGRATION_DEPLOYMENT_MODE"',
+    );
+
+    const drain = webStackSteps().find((step) => step.name === drainStep);
+    expect(drain?.id).toBe("drain_migration_publishers");
+  });
+
+  it("reports an interrupted deploy only after the publisher drain has started", () => {
+    const report = webStackSteps().find(
+      (step) => step.name === "Report interrupted deployment after publisher drain starts",
+    );
+    expect(report?.if).toContain("failure()");
+    expect(report?.if).toContain(
+      "(steps.drain_migration_publishers.conclusion == 'failure' || steps.drain_migration_publishers.conclusion == 'success')",
+    );
+    expect(report?.if).toContain("steps.deploy_stack_quiesced.conclusion != 'success'");
+    expect(report?.if).toContain("steps.deploy_stack_full.conclusion != 'success'");
+    expect(report?.run).toContain("Migration publisher replicas may still be at zero");
+    expect(report?.run).toContain("Inspect the failed step before restarting the deployment.");
+  });
+
+  it("pins candidate and control checkout identities for the migration guard", () => {
+    const checkouts = webStackSteps().filter((step) => step.uses?.startsWith("actions/checkout@"));
+    expect(checkouts).toHaveLength(2);
+    expect(checkouts.map((step) => step.uses)).toEqual([CHECKOUT_ACTION, CHECKOUT_ACTION]);
+
+    const candidate = checkouts[0]?.with ?? {};
+    expect(candidate).toMatchObject({
+      ref: "${{ inputs.commit_sha != '' && inputs.commit_sha || github.sha }}",
+      "persist-credentials": false,
+    });
+    expect(candidate).not.toHaveProperty("path");
+    expect(candidate).not.toHaveProperty("sparse-checkout");
+
+    const control = checkouts[1]?.with ?? {};
+    expect(control).toMatchObject({
+      ref: "${{ github.workflow_sha }}",
+      "persist-credentials": false,
+      "sparse-checkout": "scripts/wait-migration-quiescence.ts",
+      "sparse-checkout-cone-mode": false,
+      path: CONTROL_CHECKOUT_PATH,
+    });
   });
 
   it.each(["image", "config", "lifecycle", "updating", "no-op"] as const)("waits for ClickHouse readiness for %s", (change) => {
@@ -460,39 +388,91 @@ describe("deploy-web-stack workflow contract", () => {
     },
   );
 
+  it("polls the staged Fly Machine version for started state and provider-sync-ready after start --wait", () => {
+    const step = "Start the verified production worker image on Fly";
+    const script = workflowRunScript(step);
+    const startAt = script.indexOf('flyctl machine start --app "$FLY_SYNC_APP_NAME" --wait "$MACHINE_ID"');
+    expect(script).toContain('flyctl machine update "$MACHINE_ID" --app "$FLY_SYNC_APP_NAME"');
+    expect(script).toContain("--skip-start --yes");
+    expect(startAt).toBeGreaterThan(script.indexOf("flyctl machine update"));
+    const afterStart = script.slice(startAt);
+    expect(afterStart).toContain('flyctl machines list --app "$FLY_SYNC_APP_NAME" --json');
+    expect(afterStart).toContain('.[0].state == "started"');
+    expect(afterStart).toContain('.name == "provider-sync-ready" and .status == "passing"');
+    expect(afterStart).toMatch(/\.version == \$version|\.version == \$staged_version/);
+    expect(afterStart).toContain("deadline=$((SECONDS +");
+    expect(afterStart).toContain('echo "Fly production runner ${MACHINE_ID} version ${staged_version} started"');
+    expect(afterStart).toContain('"provider-sync-ready": ([.checks[]? | select(.name == "provider-sync-ready") | .status] | first // null)');
+    expect(afterStart).toMatch(/map\(\{\s*id,\s*version,\s*state,/);
+    expect(afterStart).not.toContain(".config");
+    expect(afterStart).not.toContain(".output");
+  });
+
+  describe("Drain Fly provider sync before database migrations", () => {
+    const drain = () => workflowRunScript("Drain Fly provider sync before database migrations");
+
+    it("starts the deadline before the first lookup and stops only on the initial observation", () => {
+      const script = drain();
+      expect(workflowText).toMatch(
+        /- name: Drain Fly provider sync before database migrations\n {8}if: .+\n {8}timeout-minutes: 6\n/,
+      );
+      expect(script).toContain("deadline=$((SECONDS + 360))");
+      expect(script).toContain("initial_observation=true");
+      expect(script.indexOf("deadline=$((SECONDS + 360))")).toBeLessThan(script.indexOf('state="$(fly_machine_state)"'));
+      expect(script.indexOf('state="$(fly_machine_state)"')).toBeLessThan(script.indexOf('flyctl machine stop "$MACHINE_ID"'));
+    });
+
+    it("issues one graceful stop after listing started, then polls to stopped", () => {
+      const result = runFlyDrainFixture(drain(), { states: ["started", "stopping", "stopped"] });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.calls[0]).toEqual(["machines", "list", "--app", result.appName, "--json"]);
+      expect(result.calls[1]).toEqual([
+        "machine", "stop", result.machineId, "--app", result.appName, "--signal", "SIGTERM", "--timeout", "300",
+      ]);
+      expect(result.calls[1]).not.toContain("--wait-timeout");
+      expect(result.calls.slice(2).every((call) => call[0] === "machines" && call[1] === "list")).toBe(true);
+      expect(result.calls.filter((call) => call[1] === "stop")).toHaveLength(1);
+    });
+
+    it("skips stop when already stopped and observes stopping without stop", () => {
+      const stopped = runFlyDrainFixture(drain(), { states: ["stopped"] });
+      expect(stopped.status, stopped.stderr).toBe(0);
+      expect(stopped.calls).toEqual([["machines", "list", "--app", stopped.appName, "--json"]]);
+      const stopping = runFlyDrainFixture(drain(), { states: ["stopping", "stopped"] });
+      expect(stopping.status, stopping.stderr).toBe(0);
+      expect(stopping.calls.every((call) => call[1] === "list")).toBe(true);
+      expect(stopping.calls.length).toBeGreaterThan(1);
+    });
+
+    it("exits 124 when stopped arrives after the deadline", () => {
+      const result = runFlyDrainFixture(drain(), { states: ["stopping", "stopped"], sleepSeconds: 361 });
+      expect(result.status).toBe(124);
+      expect(result.calls.every((call) => call[1] === "list")).toBe(true);
+      expect(result.calls.filter((call) => call[1] === "stop")).toHaveLength(0);
+    });
+
+    it("fails immediately on list errors, missing IDs, unexpected states, and stop failures", () => {
+      for (const options of [
+        { listFails: true }, { missingMachine: true }, { wrongId: true }, { states: ["destroyed"] },
+      ] as const) {
+        const result = runFlyDrainFixture(drain(), { states: ["started"], ...options });
+        expect(result.status).not.toBe(0);
+        expect(result.calls.filter((call) => call[1] === "stop")).toHaveLength(0);
+      }
+      const stopFailure = runFlyDrainFixture(drain(), { states: ["started"], stopFails: true });
+      expect(stopFailure.status).not.toBe(0);
+      expect(stopFailure.calls.some((call) => call[1] === "stop")).toBe(true);
+    });
+  });
+
   it.each([
-    ["Deploy stack without ClickHouse consumers", "web.env", deployTestRepository + "@" + deployTestDigest],
-    ["Deploy and verify remaining services", "web.env", deployTestRepository + "@" + deployTestDigest],
-  ])("selects the correct web environment in %s", (step, expectedFile, expectedImage) => {
-    const result = spawnSync(
-      "bash",
-      [
-        "-c",
-        `node() {
-  printf 'selected-web-env=%s image=%s\\n' "$WEB_ENV_FILE" "$APP_IMAGE"
-  return 23
-}
-timeout() { shift; "$@"; }
-${workflowRunScript(step)}
-`,
-      ],
-      {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          APP_IMAGE: expectedImage,
-          MIGRATION_DEPLOYMENT_MODE: "rolling",
-          WEB_ENV_FILE: "/synthetic/web.env",
-          WEB_PRE_MIGRATION_ENV_FILE: "/synthetic/web-pre-migration.env",
-          RUNNER_TEMP: "/synthetic",
-          STACK_NAME: "dofek",
-          STACK_FILE_FLAGS: "-c deploy/docker-compose.yml",
-        },
-      },
-    );
+    "Deploy stack without ClickHouse consumers",
+    "Deploy and verify remaining services",
+  ])("selects the correct web environment in %s", (step) => {
+    const result = runWebEnvSelectionFixture(workflowRunScript(step));
     expect(result.status).toBe(23);
     expect(result.stdout).toContain(
-      `selected-web-env=/synthetic/${expectedFile} image=${expectedImage}`,
+      `selected-web-env=/synthetic/web.env image=${deployTestRepository}@${deployTestDigest}`,
     );
   });
 
@@ -601,6 +581,40 @@ ${workflowRunScript(step)}
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("waiting for the rolled-back web replicas to converge");
     expect(result.githubOutput).toContain("web_convergence_failed=true");
+  });
+
+  it("matches quiesced web replicas by exact name despite web-maintenance", () => {
+    const result = runDeployQuiesced([STABLE_OBSERVATION], {
+      serviceObservations: {
+        dofek_web: [{ ...STABLE_OBSERVATION, replicas: "2/2", desiredReplicas: "2" }],
+        "dofek_web-maintenance": [{ ...STABLE_OBSERVATION, replicas: "1/1" }],
+      },
+    });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(
+      `dofek_web image=${deployTestRepository}@${deployTestDigest} replicas=2/2 update_state=completed`,
+    );
+    expect(result.githubOutput).toContain("web_convergence_failed=false");
+  });
+
+  it.each(["Wait for pre-migration web convergence", "Deploy stack without ClickHouse consumers"])(
+    "preserves Docker failures in the exact-name replica pipeline of %s",
+    (stepName) => {
+      const script = workflowRunScript(stepName);
+      const pipelineIndex = script.indexOf("| awk -v name=");
+      expect(pipelineIndex).toBeGreaterThan(-1);
+      expect(script.indexOf("set -o pipefail")).toBeGreaterThan(-1);
+      expect(script.indexOf("set -o pipefail")).toBeLessThan(pipelineIndex);
+    },
+  );
+
+  it("fails immediately when the pre-migration web replica lookup loses its Docker CLI", () => {
+    const result = runPreMigrationWebLsFailureFixture(
+      workflowRunScript("Wait for pre-migration web convergence"),
+    );
+    expect(result.status).toBe(42);
+    expect(result.stderr).toContain("mock docker service ls failure");
   });
 
   it("waits for an in-progress web rollback to settle before deferring it", () => {
@@ -722,7 +736,7 @@ ${workflowRunScript(step)}
   });
 
   it("verifies the canonical OTA image before declaring rollout complete", () => {
-    const result = runDeployConsumers({
+    const result = runWorkflowDeployConsumers({
       analyticsWorker: [STABLE_OBSERVATION],
       metricStreamClickhouseSink: [STABLE_OBSERVATION],
     });
@@ -732,7 +746,7 @@ ${workflowRunScript(step)}
   });
 
   it("fails rollout when the OTA running-image verifier rejects a converged task", () => {
-    const result = runDeployConsumers(
+    const result = runWorkflowDeployConsumers(
       { analyticsWorker: [STABLE_OBSERVATION], metricStreamClickhouseSink: [STABLE_OBSERVATION] },
       { failOtaImageVerification: true },
     );
@@ -742,7 +756,7 @@ ${workflowRunScript(step)}
   });
 
   it("requires the same running task to remain converged for 60 seconds", () => {
-    const result = runDeployConsumers({
+    const result = runWorkflowDeployConsumers({
       analyticsWorker: [STABLE_OBSERVATION],
       metricStreamClickhouseSink: [STABLE_OBSERVATION],
     });
@@ -757,7 +771,7 @@ ${workflowRunScript(step)}
   });
 
   it("restores processing services without changing the rolled-back web service", () => {
-    const result = runDeployConsumers(
+    const result = runWorkflowDeployConsumers(
       {
         analyticsWorker: [STABLE_OBSERVATION],
         metricStreamClickhouseSink: [STABLE_OBSERVATION],
@@ -774,7 +788,7 @@ ${workflowRunScript(step)}
   });
 
   it("does not add the web rollback override to a normal full-stack deploy", () => {
-    const result = runDeployConsumers({
+    const result = runWorkflowDeployConsumers({
       analyticsWorker: [STABLE_OBSERVATION],
       metricStreamClickhouseSink: [STABLE_OBSERVATION],
     });
@@ -784,7 +798,7 @@ ${workflowRunScript(step)}
   });
 
   it("restarts the stability window when Swarm replaces the task", () => {
-    const result = runDeployConsumers({
+    const result = runWorkflowDeployConsumers({
       analyticsWorker: [
         { ...STABLE_OBSERVATION, taskId: "replaced-task" },
         { ...STABLE_OBSERVATION, taskId: "replacement-task" },
@@ -802,7 +816,7 @@ ${workflowRunScript(step)}
   });
 
   it("restarts the stability window after a transient zero-replica state", () => {
-    const result = runDeployConsumers({
+    const result = runWorkflowDeployConsumers({
       analyticsWorker: [
         STABLE_OBSERVATION,
         { ...STABLE_OBSERVATION, replicas: "0/1" },
@@ -823,7 +837,7 @@ ${workflowRunScript(step)}
   it.each(["rollback_started", "paused"])(
     "fails when the service update state is %s",
     (updateState) => {
-      const result = runDeployConsumers({
+      const result = runWorkflowDeployConsumers({
         analyticsWorker: [{ ...STABLE_OBSERVATION, updateState }],
         metricStreamClickhouseSink: [STABLE_OBSERVATION],
       });
@@ -838,7 +852,7 @@ ${workflowRunScript(step)}
   );
 
   it("fails when the service does not converge before the 20-minute deadline", () => {
-    const result = runDeployConsumers(
+    const result = runWorkflowDeployConsumers(
       {
         analyticsWorker: [{ replicas: "0/1", taskId: "starting-task", updateState: "updating" }],
         metricStreamClickhouseSink: [STABLE_OBSERVATION],
@@ -851,7 +865,7 @@ ${workflowRunScript(step)}
   });
 
   it("fails immediately when Swarm task inspection fails", () => {
-    const result = runDeployConsumers(
+    const result = runWorkflowDeployConsumers(
       {
         analyticsWorker: [STABLE_OBSERVATION],
         metricStreamClickhouseSink: [STABLE_OBSERVATION],
@@ -873,24 +887,8 @@ function runImageSelection() {
 describe("deploy workflow image selection", () => {
   it("passes both pinned images to migration history selection", () => {
     const requested = `${deployTestRepository}@${deployTestDigest}`;
-    const result = spawnSync(
-      "bash",
-      [
-        "-e", "-o", "pipefail", "-c",
-        `
-pnpm() { printf '%s\\n' "$@"; }
-${workflowRunScript("Select migration deployment mode from image histories")}
-`,
-      ],
-      {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          APP_IMAGE: requested,
-          PRE_MIGRATION_APP_IMAGE: deployTestOldImage,
-          STACK_NAME: "dofek",
-        },
-      },
+    const result = runMigrationHistorySelectionFixture(
+      workflowRunScript("Select migration deployment mode from image histories"),
     );
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.trim().split("\n")).toEqual([
@@ -909,7 +907,7 @@ ${workflowRunScript("Select migration deployment mode from image histories")}
           APP_IMAGE: deployTestOldImage,
           MIGRATION_DEPLOYMENT_MODE: mode,
           MIGRATION_MAINTENANCE_BOUNDARY: "0148_compute_climbing_attempt_outcome",
-          STACK_WEB_FILTER: workflowStackWebFilter(),
+          STACK_SERVICE_FILTER: workflowStackServiceFilter(),
         },
       });
       expect(result.status, result.stderr).toBe(0);
@@ -932,7 +930,7 @@ ${workflowRunScript("Select migration deployment mode from image histories")}
   it("applies only the old web service with its pre-migration environment", () => {
     const result = runDeployImageFixture({
       script: ["Create dotenv command runner", "Apply pre-migration web configuration"].map(workflowRunScript).join("\n"),
-      environment: { APP_IMAGE: deployTestOldImage, STACK_WEB_FILTER: workflowStackWebFilter() },
+      environment: { APP_IMAGE: deployTestOldImage, STACK_SERVICE_FILTER: workflowStackServiceFilter() },
     });
     expect(result.status, result.stderr).toBe(0);
     expect(deployedStackServices(result.stdout)).toEqual({

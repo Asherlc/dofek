@@ -66,6 +66,27 @@ infrastructure has been retired.
     through the active collector/Axiom path or direct diagnostics.
 - **Secrets**: Managed via **Infisical**. CI logs in with OIDC machine identity, renders `.github/templates/infisical-dotenv.tmpl` via `infisical export --template`, and writes a temporary environment-specific `.env.<env>` file on the runner for `docker stack deploy`. The server never stores secrets on disk.
 
+## AWS capacity options
+
+Pricing and limits checked November 23, 2026.
+
+- **EC2 Graviton** can run the existing [ARM64 production image](../.github/workflows/build-docker.yml).
+  The `t4g.small` has 2 vCPUs, 2 GiB RAM, and credit-based CPU bursts. AWS includes up to
+  750 instance hours per month through December 31, 2026, across eligible
+  regions including Frankfurt. Budget separately for EBS, public IPv4, and
+  surplus CPU credits. A pilot with one Kafka-to-R2 archive consumer can
+  measure consumer lag, CPU credits, and transfer before committing to a host
+  at its post-trial price. [T4g specs](https://aws.amazon.com/ec2/instance-types/t4/),
+  [trial terms](https://aws.amazon.com/ec2/faqs/), [EBS pricing](https://aws.amazon.com/ebs/pricing/),
+  [IPv4 pricing](https://aws.amazon.com/vpc/pricing/#Public_IP_Address).
+- **Lambda Event Functions with EventBridge Scheduler** fit external checks
+  and bounded jobs that can finish within the 30-minute on-demand invocation
+  limit. Lambda's recurring free tier includes 1 million requests and 400,000
+  GB-seconds per month. EventBridge Scheduler includes 14 million invocations
+  per month. [Lambda pricing](https://aws.amazon.com/lambda/pricing/),
+  [invocation timeout](https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html),
+  [Scheduler pricing](https://aws.amazon.com/eventbridge/pricing/).
+
 ## Implementation Details
 
 ### Terraform (`*.tf`)
@@ -218,6 +239,22 @@ infrastructure has been retired.
   headers default to `drop`; path, query, client identity, and headers are not
   exported. See the [Axiom runbook](../docs/axiom-observability-runbook.md#traefik-server-error-access-logs)
   for fields, types, and queries.
+- Traefik returns HTTP 503 from the fallback router when Swarm has no web
+  tasks to route. Both routers use the same Compose rule. Bump the immutable
+  Swarm config key `traefik_web_unavailable_v1` when the fallback file changes.
+  [Traefik fallback routing](https://doc.traefik.io/traefik/getting-started/faq/#xxx-instead-of-404)
+  · [Axiom request metrics](../docs/axiom-observability-runbook.md#traefik-request-counts).
+- During a scheduled schema change, the release enables the
+  `web-maintenance@swarm` router and verifies its HTTP 503 response before
+  draining web. It uses the same web host rule with higher priority. The
+  responder serves HTML for page requests, a tRPC error envelope under
+  `/api/trpc`, and a plain JSON error for other `/api/` paths.
+  It sends `Cache-Control: no-store`, `Retry-After`, and
+  `X-Dofek-Maintenance: 1`. Bump `web_maintenance_v2` when the response config
+  changes. [Traefik router priorities](https://doc.traefik.io/traefik/v3.6/reference/routing-configuration/http/routing/rules-and-priority/)
+  · [Swarm configs](https://docs.docker.com/engine/swarm/configs/)
+  · [Nginx response headers](https://nginx.org/en/docs/http/ngx_http_headers_module.html)
+  · [tRPC error codes](https://github.com/trpc/trpc/blob/v11.18.0/packages/server/src/unstable-core-do-not-import/rpc/codes.ts).
 
 ## Deployment
 
@@ -405,6 +442,11 @@ The scheduled analytics worker starts the history backfill on its next
 publication. Search becomes available after the initial backfill completes.
 Keep both erasure credentials configured while the service holds activity data,
 including periods when search and publishing are paused.
+
+Public place lookup on Activities uses `GEOAPIFY_API_KEY` in Infisical
+production. The environment renderer passes it to the web service. Verify
+setup by looking up a qualified place such as Oakland, California and selecting
+the matching result. [Geoapify API key setup](https://apidocs.geoapify.com/docs/geocoding/#getting-an-api-key)
 
 ### Flow Diagram
 
@@ -711,10 +753,32 @@ and image digest. The run's control SHA may differ from the selected image
 source when `image_tag` is used; admission checks that control SHA consistently
 across the run, attempt, and job, while the deployment payload binds the selected
 image source and digest. The replacement candidate must be a strict descendant
-of both the failed source and the latest verified success. The workflow then
-runs its ordinary Terraform, migration, CDC, API, health, and stack verification
-gates without skipping phases. It records the new receipt as pending and links
-the old deployment ID in its payload.
+of both the failed source and the latest verified success. The `web-stack`
+target runs the migration, CDC, API, health, and stack verification gates. It
+records the new receipt as pending and links the old deployment ID in its
+payload. [Manual deploy workflow](../.github/workflows/deploy.yml).
+
+When a release stops migration readers and writers but its pre-migration web
+convergence check fails, GitHub skips migrations and the final stack apply. The
+processing services stay at zero replicas while web still serves the last
+verified image. Use the same `web-stack` dispatch with
+`recover_failed_deployment_id` set to that failed release's sole pending receipt.
+The stopped-worker path requires all of the following evidence before it writes
+a new deployment status.
+
+- The original job shows success for `Wait for migration readers and writers
+  to stop`, failure for `Wait for pre-migration web convergence`, and a skip
+  for `Run migrations`. [GitHub workflow job steps](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt).
+- All running web tasks report the last successful receipt's source and digest.
+  Both the web and worker service specs name that exact image. The worker has
+  zero desired replicas, zero running containers, and zero tasks with a
+  desired state of running. Admission collects this evidence over read-only
+  SSH. [Docker service inspection](https://docs.docker.com/reference/cli/docker/service/inspect/)
+  · [Docker service tasks](https://docs.docker.com/reference/cli/docker/service/ps/)
+  · [Docker containers](https://docs.docker.com/reference/cli/docker/container/ls/).
+
+The replacement release's final stack apply restores the processing services
+after the required deployment checks pass.
 
 Only after all stack gates pass and both live web and worker images match the
 new immutable candidate does the finalizer mark the new receipt successful and
@@ -1033,6 +1097,12 @@ and [status reporting](https://docs.github.com/en/rest/deployments/statuses#crea
       configuration alone using its existing immutable image and wait for both
       replicas to converge before migrations.
       See [Docker stack deploy](https://docs.docker.com/reference/cli/docker/stack/deploy/).
+      Before the dependency apply, the workflow scales deployed migration
+      consumers to zero and waits for their tasks to stop. Rolling deployments
+      keep web running during the drain. Maintenance deployments include web.
+      After the apply, the workflow checks quiescence again before migrations.
+      [Deployment workflow](../.github/workflows/deploy-web-stack.yml) and
+      [Docker service scaling](https://docs.docker.com/reference/cli/docker/service/scale/).
       The overlays keep `analytics-worker`, all three metric-stream ClickHouse sinks,
       `processing-reconciliation`, and the migration-running `worker` at zero
       replicas during the migration window; see the
@@ -1330,6 +1400,12 @@ references selected by the [image resolver](../scripts/resolve-deploy-image.ts):
   final stack deploy.
 - For a pending maintenance-marked schema boundary, the pre-migration apply
   additionally stops web and verifies that all quiesced tasks actually exit.
+  When public web is already deployed, the workflow activates the notice
+  before the drain starts. It clears the route after the requested web image
+  converges and checks the public `/healthz` response. If a rollout fails while
+  the notice is active, rerun the canonical release with the requested image
+  and a source revision that supports the notice. The retry preserves the
+  route until the compatible web replicas are healthy.
   Selection uses the deployed image journal, including when the database already
   committed the migration during an earlier failed deployment. The web service's
   maintenance-target label rejects older release requests until a matching image

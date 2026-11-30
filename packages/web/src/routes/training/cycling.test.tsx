@@ -56,6 +56,10 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@dofek/training/training", () => ({
   CYCLING_ACTIVITY_TYPES: ["cycling"],
 }));
+vi.mock("../../components/DofekChart.tsx", () => ({
+  ChartRangeProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
+  DofekChart: ({ dataDisclosure }: { dataDisclosure: ReactNode }) => <>{dataDisclosure}</>,
+}));
 vi.mock("../../components/AerobicEfficiencyChart.tsx", () => ({
   AerobicEfficiencyChart: ({ activities }: { activities: unknown[] }) => {
     state.capturedAerobicEfficiencyActivities = activities;
@@ -99,6 +103,18 @@ const emptyQuery = { data: [], isLoading: false, error: null };
 vi.mock("../../lib/trpc.ts", () => ({
   trpc: {
     cycling: {
+      decoupling: {
+        useQuery: (input: unknown) => ({
+          ...recordQuery("cycling.decoupling")(input),
+          data: { workoutName: null, rides: [] },
+        }),
+      },
+      powerProfile: {
+        useQuery: (input: unknown) => ({
+          ...recordQuery("cycling.powerProfile")(input),
+          data: undefined,
+        }),
+      },
       performance: {
         useQuery: (input: { days: number | null }) => {
           const period = (watts: number, cp: number) => ({
@@ -210,6 +226,12 @@ vi.mock("../../lib/trpc.ts", () => ({
                 aerobicEfficiency: { activities: state.efficiencyActivities, maxHr: null },
               }
             : undefined,
+        }),
+      },
+      durability: {
+        useQuery: (input: unknown) => ({
+          ...recordQuery("cycling.durability")(input),
+          data: undefined,
         }),
       },
     },
@@ -388,12 +410,18 @@ describe("CyclingTab", () => {
     await renderCyclingTab();
 
     expect(state.queryCalls).toEqual([
+      { name: "cycling.decoupling", input: { days: 365 } },
+      { name: "cycling.powerProfile", input: { days: 365 } },
       { name: "cycling.performance", input: { days: 365 } },
       {
         name: "cycling.activities",
         input: {
           days: 365,
         },
+      },
+      {
+        name: "cycling.durability",
+        input: { days: 365, durationSeconds: 300, minimumWorkKilojoulesPerKg: 30 },
       },
     ]);
   });
@@ -404,12 +432,18 @@ describe("CyclingTab", () => {
     await renderCyclingTab();
 
     expect(state.queryCalls).toEqual([
+      { name: "cycling.decoupling", input: { days: null } },
+      { name: "cycling.powerProfile", input: { days: null } },
       { name: "cycling.performance", input: { days: null } },
       {
         name: "cycling.activities",
         input: {
           days: null,
         },
+      },
+      {
+        name: "cycling.durability",
+        input: { days: null, durationSeconds: 300, minimumWorkKilojoulesPerKg: 30 },
       },
     ]);
   });
@@ -421,12 +455,18 @@ describe("CyclingTab", () => {
     fireEvent.click(screen.getByRole("radio", { name: "All" }));
 
     expect(state.queryCalls).toEqual([
+      { name: "cycling.decoupling", input: { days: null } },
+      { name: "cycling.powerProfile", input: { days: null } },
       { name: "cycling.performance", input: { days: null } },
       {
         name: "cycling.activities",
         input: {
           days: null,
         },
+      },
+      {
+        name: "cycling.durability",
+        input: { days: null, durationSeconds: 300, minimumWorkKilojoulesPerKg: 30 },
       },
     ]);
   });

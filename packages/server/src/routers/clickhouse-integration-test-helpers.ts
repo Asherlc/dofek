@@ -13,8 +13,9 @@ import { buildActivityVo2MaxEstimateTableSql } from "../../../../src/db/clickhou
 import {
   buildDedupedSensorBackfillSql,
   buildSensorScalarSampleBackfillSql,
-} from "../../../../src/db/clickhouse-deduped-sensor.ts";
+} from "../../../../src/db/clickhouse-deduped-sensor-test-helpers.ts";
 import { createMigration as createActivityLocationMemberChangeMigration } from "../../../../src/db/clickhouse-migrations/0086_activity_location_member_change.ts";
+import { buildPostgresFitnessRawTableStatements } from "../../../../src/db/clickhouse-raw-tables.ts";
 import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
 import { ClickHouseActivitySensorStore } from "../repositories/clickhouse-activity-sensor-store.ts";
 import { rebuildTestActivityPowerCurve } from "./activity-power-curve-test-helpers.ts";
@@ -152,6 +153,7 @@ const rawTableSyncs: RawTableSync[] = [
       "efficiency_pct",
       "staging_available",
       "sleep_type",
+      "is_nap",
       "source_name",
       "timezone",
       "start_utc_offset_minutes",
@@ -528,6 +530,7 @@ async function acquireClickHouseTestSetupSlot(): Promise<() => Promise<void>> {
 async function createClickHouseTestStore(
   testContext: ClickHouseSyncTestContext,
   syncStore: ClickHouseTestStoreSync,
+  bootstrap = bootstrapClickHouseTestSchema,
 ): Promise<ActivitySensorStore> {
   const suffix = randomBytes(6).toString("hex");
   const databases = {
@@ -550,7 +553,7 @@ async function createClickHouseTestStore(
 
   const releaseSlot = await acquireClickHouseTestSetupSlot();
   try {
-    await bootstrapClickHouseTestSchema(setupClient, testContext.connectionString);
+    await bootstrap(setupClient, testContext.connectionString);
     await syncStore(setupClient, testContext.connectionString);
   } finally {
     await releaseSlot();
@@ -570,6 +573,62 @@ export async function createClickHouseTestActivitySensorReaderStore(
   testContext: ClickHouseSyncTestContext,
 ): Promise<ActivitySensorStore> {
   return createClickHouseTestStore(testContext, async () => {});
+}
+
+export async function createClickHouseTestRawSensorStore(
+  testContext: ClickHouseSyncTestContext,
+): Promise<ActivitySensorStore> {
+  return createClickHouseTestStore(testContext, syncClickHouseRawTablesWithClient);
+}
+
+const sleepEpisodeRawTableNames = [
+  "sleep_session",
+  "sleep_stage",
+  "provider_priority",
+  "device_priority",
+] as const;
+
+/** Mirrors the raw inputs used by episode reconciliation. The caller seeds its serving tables. */
+export async function createClickHouseTestSleepEpisodeStore(
+  testContext: ClickHouseSyncTestContext,
+): Promise<ActivitySensorStore> {
+  return createClickHouseTestStore(
+    testContext,
+    (client, connectionString) =>
+      syncClickHouseRawTablesWithClient(client, connectionString, sleepEpisodeRawTableNames),
+    async (client) => {
+      await client.command({ query: "CREATE DATABASE IF NOT EXISTS analytics" });
+      await client.command({ query: "CREATE DATABASE IF NOT EXISTS postgres_fitness" });
+      const statements = buildPostgresFitnessRawTableStatements();
+      for (const tableName of sleepEpisodeRawTableNames) {
+        const statement = statements.find((query) =>
+          query.startsWith(`CREATE TABLE IF NOT EXISTS postgres_fitness.${tableName} (`),
+        );
+        if (!statement)
+          throw new Error(`Missing ClickHouse raw fixture definition for ${tableName}`);
+        await client.command({ query: statement });
+      }
+    },
+  );
+}
+
+export async function syncClickHouseTestSleepEpisodeStore(
+  testContext: ClickHouseSyncTestContext,
+): Promise<void> {
+  const releaseSlot = await acquireClickHouseTestSetupSlot();
+  try {
+    const handle = handlesByContext.get(testContext);
+    if (!handle) {
+      throw new Error("ClickHouse test activity sensor store has not been created");
+    }
+    await syncClickHouseRawTablesWithClient(
+      handle.setupClient,
+      testContext.connectionString,
+      sleepEpisodeRawTableNames,
+    );
+  } finally {
+    await releaseSlot();
+  }
 }
 
 export async function createClickHouseTestActivityPowerCurveStore(
@@ -594,15 +653,15 @@ export async function seedClickHouseActivityPolarizationZone(
   row: ClickHouseActivityPolarizationZoneSeedRow,
 ): Promise<void> {
   await getClickHouseTestClient(testContext).command({
-    query: `INSERT INTO analytics.activity_polarization_zones (
+    query: `INSERT INTO analytics.activity_cycling_polarization (
         activity_id,
         user_id,
         canonical_type,
         started_at,
         max_hr,
-        z1_seconds,
-        z2_seconds,
-        z3_seconds,
+        z1_microseconds,
+        z2_microseconds,
+        z3_microseconds,
         is_deleted,
         refresh_version,
         refreshed_at
@@ -613,9 +672,9 @@ export async function seedClickHouseActivityPolarizationZone(
         'cycling',
         parseDateTime64BestEffort({startedAt:String}, 6),
         toNullable(toInt16({maxHr:Int16})),
-        toInt32({z1Seconds:Int32}),
-        toInt32({z2Seconds:Int32}),
-        toInt32({z3Seconds:Int32}),
+        toUInt64(round({z1Seconds:Float64} * 1000000.0)),
+        toUInt64(round({z2Seconds:Float64} * 1000000.0)),
+        toUInt64(round({z3Seconds:Float64} * 1000000.0)),
         toUInt8(0),
         toUInt64(1),
         now64(9)`,
@@ -749,7 +808,7 @@ ${buildTestDailyBodyMeasurementSelectSql(defaultTestDatabases)}`,
     query: buildTestAnalyticsTableStatement("analytics.activity_aerobic_efficiency"),
   });
   await client.command({
-    query: buildTestAnalyticsTableStatement("analytics.activity_polarization_zones"),
+    query: buildTestAnalyticsTableStatement("analytics.activity_cycling_polarization"),
   });
   await client.command({
     query: buildTestAnalyticsTableStatement("analytics.cycling_activity"),
@@ -821,8 +880,12 @@ async function syncClickHouseTestActivityPowerCurveStoreWithClient(
 async function syncClickHouseRawTablesWithClient(
   client: ClickHouseClient,
   connectionString: string,
+  tableNames?: readonly string[],
 ): Promise<void> {
-  for (const rawTableSync of rawTableSyncs) {
+  const syncs = tableNames
+    ? rawTableSyncs.filter((sync) => tableNames.includes(sync.tableName))
+    : rawTableSyncs;
+  for (const rawTableSync of syncs) {
     await client.command({
       query: `TRUNCATE TABLE postgres_fitness.${rawTableSync.tableName}`,
     });

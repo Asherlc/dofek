@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { UnitConverter } from "@dofek/format/units";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { HealthStatusBar } from "./HealthStatusBar.tsx";
 
@@ -213,6 +213,9 @@ describe("HealthStatusBar", () => {
       ),
     ).toBeDefined();
     expect(screen.getByText(summary)).toBeVisible();
+    expect(
+      screen.getAllByText("Needs a current value, baseline, and measurable day-to-day variation"),
+    ).toHaveLength(1);
   });
 
   it("renders server-authored HRV and steps text instead of recomputing raw values", () => {
@@ -475,5 +478,227 @@ describe("HealthStatusBar", () => {
     render(<HealthStatusBar metrics={[]} />);
 
     expect(screen.getByText("No health status data for this period.")).toBeDefined();
+  });
+
+  it("groups each metric in one full-width disclosure containing its status, value and interpretation", () => {
+    const groupedMetrics = [
+      {
+        ...serverMetric,
+        metric: "hrv" as const,
+        label: "Heart Rate Variability (HRV)",
+        valueText: "52 ms",
+      },
+      { ...serverMetric, metric: "steps" as const, label: "Steps", valueText: "7,640" },
+    ];
+    render(<HealthStatusBar grouped metrics={groupedMetrics} />);
+
+    expect(screen.getAllByRole("button", { name: /details$/ })).toHaveLength(2);
+    for (const metric of groupedMetrics) {
+      const row = screen.getByRole("button", {
+        name: `${metric.label}, ${metric.valueText}, Near baseline. Show details`,
+      });
+      expect(row.getAttribute("aria-expanded")).toBe("false");
+      expect(row.getAttribute("aria-label")).toContain(metric.label);
+      expect(row.getAttribute("aria-label")).toContain(metric.valueText);
+      expect(row.getAttribute("aria-label")).toContain("Near baseline");
+      expect(within(row).getByText(metric.label)).toBeTruthy();
+      expect(within(row).getByText(metric.valueText)).toBeTruthy();
+      expect(within(row).getByText(/Near baseline/)).toBeTruthy();
+
+      const renderedOrder = row.textContent ?? "";
+      expect(renderedOrder.indexOf(metric.label)).toBeLessThan(
+        renderedOrder.indexOf(metric.valueText),
+      );
+      expect(renderedOrder.indexOf(metric.valueText)).toBeLessThan(
+        renderedOrder.indexOf("Near baseline"),
+      );
+    }
+  });
+
+  it("keeps one grouped tile open at a time while preserving each tile's details", () => {
+    const hrvExplanation = "HRV is close to your usual range.";
+    const stepsExplanation = "Steps is close to your usual range.";
+    render(
+      <HealthStatusBar
+        grouped
+        metrics={[
+          {
+            ...serverMetric,
+            metric: "hrv",
+            label: "Heart Rate Variability (HRV)",
+            valueText: "52 ms",
+            explanation: hrvExplanation,
+          },
+          {
+            ...serverMetric,
+            metric: "steps",
+            label: "Steps",
+            valueText: "7,640",
+            explanation: stepsExplanation,
+          },
+        ]}
+      />,
+    );
+
+    const hrv = screen.getByRole("button", {
+      name: "Heart Rate Variability (HRV), 52 ms, Near baseline. Show details",
+    });
+    const steps = screen.getByRole("button", {
+      name: "Steps, 7,640, Near baseline. Show details",
+    });
+
+    fireEvent.click(hrv);
+    expect(hrv.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText(hrvExplanation)).toBeTruthy();
+    expect(screen.queryByText(stepsExplanation)).toBeNull();
+
+    fireEvent.click(steps);
+    expect(hrv.getAttribute("aria-expanded")).toBe("false");
+    expect(steps.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByText(hrvExplanation)).toBeNull();
+    expect(screen.getByText(stepsExplanation)).toBeTruthy();
+
+    fireEvent.click(hrv);
+    expect(hrv.getAttribute("aria-expanded")).toBe("true");
+    expect(steps.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByText(hrvExplanation)).toBeTruthy();
+    expect(screen.queryByText(stepsExplanation)).toBeNull();
+  });
+
+  it("keeps the grouped blocked action outside the disclosure and reuses expanded details", () => {
+    const action = "Sync steps data again to record a step count for this day.";
+    render(
+      <HealthStatusBar
+        grouped
+        metrics={[
+          {
+            ...serverMetric,
+            metric: "steps",
+            label: "Steps",
+            valueText: null,
+            value: null,
+            statusToken: "insufficient_data",
+            statusLabel: "Steps missing for this day",
+            baselineProgress: {
+              ...serverMetric.baselineProgress,
+              blocker: "missing_source_data",
+              action,
+            },
+          },
+        ]}
+      />,
+    );
+
+    const row = screen.getByRole("button", {
+      name: /^Steps, —, Steps missing for this day\. Show details$/,
+    });
+    expect(screen.getByText(action)).toBeTruthy();
+    expect(within(row).queryByText(action)).toBeNull();
+
+    fireEvent.click(row);
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText(serverMetric.explanation)).toBeTruthy();
+    expect(screen.getByText(serverMetric.evaluationRule)).toBeTruthy();
+  });
+
+  it("shows the exact baseline in grouped expanded details without baselineRelative context", () => {
+    render(
+      <HealthStatusBar
+        grouped
+        metrics={[
+          {
+            ...serverMetric,
+            metric: "steps",
+            label: "Steps",
+            value: 7640,
+            valueText: "7,640",
+            baseline: 6055,
+            baselineText: "6,055",
+            comparison: {
+              recentDays: 7,
+              baselineDays: 28,
+              recentMean: 6100,
+              baselineMean: 6055,
+              delta: 45,
+              direction: "increasing",
+            },
+          },
+        ]}
+      />,
+    );
+
+    const row = screen.getByRole("button", { name: /^Steps, 7,640, .*Show details$/ });
+    fireEvent.click(row);
+
+    expect(screen.getByText("6,055")).toBeTruthy();
+    expect(screen.getByText("7d avg 6100.0 vs prior 28d avg 6055.0 · +45.0")).toBeTruthy();
+  });
+
+  it("renders a recorded sleep duration as a compact duration rather than raw minutes", () => {
+    const sleepStatus = {
+      ...serverMetric,
+      metric: "sleep_duration" as const,
+      label: "Sleep Duration",
+      value: 465,
+      valueText: "7h 45m",
+      baseline: 415,
+      baselineText: "6h 55m",
+      statusLabel: "Notably above baseline",
+      provenance: {
+        latestDate: "2024-01-16",
+        sourceProviders: ["whoop"],
+        observedDays: 4,
+        windowDays: 30,
+      },
+    };
+    render(<HealthStatusBar metrics={[sleepStatus]} />);
+
+    expect(screen.getByText("7h 45m")).toBeTruthy();
+    expect(screen.queryByText("465")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show details for Sleep Duration" }));
+    expect(screen.getByText("6h 55m average over 4 of the previous 30 nights")).toBeTruthy();
+    expect(screen.queryByText("415")).toBeNull();
+  });
+
+  it("does not invent a night count when sleep provenance is missing", () => {
+    render(
+      <HealthStatusBar
+        metrics={[
+          {
+            ...serverMetric,
+            metric: "sleep_duration",
+            label: "Sleep Duration",
+            value: 465,
+            valueText: "7h 45m",
+            baseline: 415,
+            baselineText: "6h 55m",
+          },
+        ]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Show details for Sleep Duration" }));
+    expect(screen.getByText("6h 55m average")).toBeTruthy();
+    expect(screen.queryByText(/previous 30 nights/)).toBeNull();
+  });
+
+  it("renders the approved missing sleep label without stale reading text", () => {
+    const missingSleep = {
+      ...serverMetric,
+      metric: "sleep_duration" as const,
+      label: "Sleep Duration",
+      value: null,
+      valueText: null,
+      baseline: 425,
+      baselineText: "7h 5m",
+      statusToken: "insufficient_data" as const,
+      statusColor: "muted" as const,
+      statusLabel: "No sleep recorded for last night",
+    };
+    render(<HealthStatusBar metrics={[missingSleep]} />);
+
+    expect(screen.getByText("Sleep Duration")).toBeTruthy();
+    expect(screen.getByText(/No sleep recorded for last night/)).toBeTruthy();
+    expect(screen.queryByText("7h 45m")).toBeNull();
   });
 });

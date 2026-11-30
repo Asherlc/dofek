@@ -3,11 +3,21 @@ import { describe, expect, it, vi } from "vitest";
 import { invalidateSyncedHealthData } from "./invalidate-synced-health-data";
 
 describe("invalidateSyncedHealthData", () => {
-  it.each(["volumeIncrease", "attemptIncrease"])(
-    "refreshes %s when its first fetch overlaps a completed sync",
-    async (procedure) => {
+  it.each([
+    ["climbing", "volumeIncrease"],
+    ["climbing", "attemptIncrease"],
+    ["climbing", "bestOnsight"],
+    ["trainingProgression", "strength"],
+    ["trainingProgression", "cycling"],
+    ["activity", "byId"],
+    ["cycling", "decoupling"],
+    ["insights", "compute"],
+    ["insights", "findings"],
+  ])(
+    "refreshes %s.%s when its first fetch overlaps a completed sync",
+    async (router, procedure) => {
       const queryClient = new QueryClient();
-      const queryKey = [["climbing", procedure], { type: "query" }];
+      const queryKey = [[router, procedure], { type: "query" }];
       const initial = Promise.withResolvers<string>();
       const queryFn = vi.fn().mockReturnValueOnce(initial.promise).mockResolvedValue("after sync");
       const observer = new QueryObserver(queryClient, { queryKey, queryFn });
@@ -34,16 +44,24 @@ describe("invalidateSyncedHealthData", () => {
       [["mobileDashboard", "dashboardV2"], { type: "query" }],
       [["mobileDashboard", "recovery"], { type: "query" }],
       [["mobileDashboard", "trainingV2"], { type: "query" }],
+      [["cycling", "decoupling"], { type: "query" }],
       [["climbing", "volumeIncrease"], { type: "query" }],
       [["climbing", "attemptIncrease"], { type: "query" }],
+      [["climbing", "bestOnsight"], { type: "query" }],
+      [["trainingProgression", "strength"], { type: "query" }],
+      [["trainingProgression", "cycling"], { type: "query" }],
       [["calendar", "weekListV2"], { type: "query" }],
       [["calendar", "activityOverview"], { type: "query" }],
       [["activity", "list"], { type: "query" }],
+      [["activity", "byId"], { input: { id: "ride" }, type: "query" }],
       [["food", "byDateV2"], { type: "query" }],
       [["processing", "status"], { type: "query" }],
+      [["dailyMetrics", "recorded"], { type: "query" }],
       [["nutritionAnalytics", "adaptiveTdee"], { type: "query" }],
       [["nutritionAnalytics", "macroRatios"], { type: "query" }],
       [["nutritionAnalytics", "micronutrientAdequacyV2"], { type: "query" }],
+      [["insights", "compute"], { type: "query" }],
+      [["insights", "findings"], { type: "query" }],
     ];
     const unrelatedKey = [["settings", "get"], { type: "query" }];
 

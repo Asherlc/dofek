@@ -1,5 +1,7 @@
 import { formatDateYmdInTimeZone, shiftDateYmd } from "@dofek/format/format";
+import { nextFindingsRefreshMs } from "@dofek/format/insights-findings";
 import { localTimeSourceSchema } from "@dofek/format/record-local-time";
+import { isConnectionFailure } from "@dofek/format/user-facing-error";
 import { useMemo, useState } from "react";
 import { z } from "zod";
 import {
@@ -9,6 +11,8 @@ import {
 } from "../components/CorrelationCard.tsx";
 import { ChartRangeProvider } from "../components/DofekChart.tsx";
 import { Hypnogram } from "../components/Hypnogram.tsx";
+import { InsightsFindingsFeed } from "../components/InsightsFindingsFeed.tsx";
+import { LateWorkoutSleepCard } from "../components/LateWorkoutSleepCard.tsx";
 import { PageLayout } from "../components/PageLayout.tsx";
 import { PageSection } from "../components/PageSection.tsx";
 import { ProcessingStatusWidget } from "../components/ProcessingStatusWidget.tsx";
@@ -21,6 +25,7 @@ import { useTimeRangePreference } from "../hooks/useTimeRangePreference.ts";
 import { useTodayQueryDate } from "../hooks/useTodayQueryDate.ts";
 import { minimumSelectedRangeQueryInput, selectedRangeQueryInput } from "../lib/timeRange.ts";
 import { trpc } from "../lib/trpc.ts";
+import { useUnitConverter } from "../lib/unitContext.ts";
 import { assertRows } from "../lib/utils.ts";
 
 const sleepRowSchema = z.object({
@@ -67,11 +72,25 @@ function isSleepInsight(metric: string): boolean {
 }
 
 export function SleepPage() {
+  const units = useUnitConverter();
   const { days, setDays } = useTimeRangePreference("sleep");
   const endDate = useTodayQueryDate();
   const [selectedDate, setSelectedDate] = useState<string>();
 
-  const sleepData = trpc.sleep.list.useQuery({ ...selectedRangeQueryInput(days), endDate });
+  const range = { ...selectedRangeQueryInput(days), endDate };
+  const sleepData = trpc.sleep.list.useQuery(range);
+  const lateWorkouts = trpc.sleep.lateWorkouts.useQuery(range, {
+    meta: { persist: false },
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+    refetchOnReconnect: "always",
+  });
+  // Entitlement and history bounds can change between fetches for the same account.
+  const canShowLateWorkouts =
+    lateWorkouts.isFetchedAfterMount &&
+    lateWorkouts.isSuccess &&
+    lateWorkouts.fetchStatus === "idle";
   const stagesByDate = trpc.sleep.stagesByDate.useQuery(
     selectedDate ? { date: selectedDate } : undefined,
   );
@@ -79,6 +98,14 @@ export function SleepPage() {
     ...minimumSelectedRangeQueryInput(days, 90),
     endDate,
   });
+  const findingsQuery = trpc.insights.findings.useQuery(
+    { category: "sleep" },
+    {
+      placeholderData: (previous) => previous,
+      refetchOnWindowFocus: true,
+      refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
+    },
+  );
   const processingStatus = useProcessingStatus({ datasets: ["sleep"] });
 
   const sleepInsights = useMemo(() => {
@@ -94,6 +121,24 @@ export function SleepPage() {
     selectedDate === undefined || stagesByDate.data?.date === selectedDate
       ? stagesByDate.data?.stages
       : undefined;
+  // Night stages, the trend, insights, and processing status can all fail from
+  // the same offline condition. Group only visible failures so one notice is
+  // shown and every matching copy is suppressed.
+  const connectionFailures = [
+    stagesByDate,
+    sleepData,
+    insightsQuery,
+    findingsQuery,
+    processingStatus,
+  ].filter((query) => query.error != null && isConnectionFailure(query.error));
+  const sharedConnectionFailure = connectionFailures.length > 1;
+  const isSharedConnectionFailure = (error: unknown) =>
+    sharedConnectionFailure && isConnectionFailure(error);
+  // A grouped offline failure on the list query leaves no rows to chart or
+  // attribute. Omit only those empty views while keeping the range controls,
+  // the grouped notice, and any cached nonempty list data. A cached empty
+  // payload is still empty here.
+  const omitEmptySleepList = isSharedConnectionFailure(sleepData.error) && sleepRows.length === 0;
   const sourceRows = useMemo(
     () =>
       sleepRows.map((row) => ({
@@ -133,23 +178,27 @@ export function SleepPage() {
 
   return (
     <ChartRangeProvider days={days}>
-      <PageLayout
-        headerChildren={<TimeRangeSelector days={days} onChange={setDays} />}
-        title="Sleep"
-        subtitle="Sleep stages and patterns over time"
-      >
+      <PageLayout title="Sleep" subtitle="Sleep stages and patterns over time">
+        {sharedConnectionFailure ? (
+          <QueryStatePanel error={connectionFailures[0]?.error} height={72} />
+        ) : null}
         <ProcessingStatusWidget
           data={processingStatus.data}
-          error={processingStatus.error}
+          error={
+            isSharedConnectionFailure(processingStatus.error) ? undefined : processingStatus.error
+          }
           loading={processingStatus.isLoading}
         />
-        {/* Sleep Stage Chart */}
-        <PageSection title="Sleep Stages">
-          {sleepData.isError && !sleepData.data && (
-            <QueryStatePanel error={sleepData.error} height={72} />
-          )}
-          <SleepChart data={sleepRows} loading={sleepData.isLoading} />
-        </PageSection>
+        {findingsQuery.error && !isSharedConnectionFailure(findingsQuery.error) ? (
+          <QueryStatePanel error={findingsQuery.error} height={72} />
+        ) : null}
+        {findingsQuery.data?.findings ? (
+          <InsightsFindingsFeed
+            findings={findingsQuery.data.findings}
+            units={units}
+            showEmpty={false}
+          />
+        ) : null}
 
         <PageSection title="Night’s Stages">
           <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -191,14 +240,18 @@ export function SleepPage() {
               Next
             </button>
           </div>
-          {stagesByDate.isError && !selectedStages && (
-            <QueryStatePanel error={stagesByDate.error} height={72} />
-          )}
-          {stagesByDate.isError && selectedStages && (
-            <p role="status" className="mb-2 text-sm text-warning">
-              Refresh failed: {stagesByDate.error.message}
-            </p>
-          )}
+          {stagesByDate.isError &&
+            !selectedStages &&
+            !isSharedConnectionFailure(stagesByDate.error) && (
+              <QueryStatePanel error={stagesByDate.error} height={72} />
+            )}
+          {stagesByDate.isError &&
+            selectedStages &&
+            !isSharedConnectionFailure(stagesByDate.error) && (
+              <p role="status" className="mb-2 text-sm text-warning">
+                Refresh failed: {stagesByDate.error.message}
+              </p>
+            )}
           {selectedStages ? (
             <Hypnogram data={selectedStages} loading={false} />
           ) : stagesByDate.isLoading ? (
@@ -208,43 +261,65 @@ export function SleepPage() {
           ) : null}
         </PageSection>
 
-        {/* Data Sources */}
-        <PageSection
-          id="sleep-data-sources"
-          title="Data Sources"
-          subtitle="See which sleep record is used for each night and compare overlapping records"
-        >
-          <SleepDataSourcesTable
-            key={days ?? "all"}
-            rows={sourceRows}
-            loading={sleepData.isLoading}
-          />
+        {/* Trend range grouped with the trend chart, below the independently browsed night. */}
+        <PageSection title="Sleep Stages">
+          <div className="mb-3 flex justify-end">
+            <TimeRangeSelector days={days} onChange={setDays} />
+          </div>
+          {sleepData.isError && !isSharedConnectionFailure(sleepData.error) && (
+            <QueryStatePanel
+              error={sleepData.error}
+              title={sleepData.data ? "Could not refresh sleep history" : undefined}
+              height={72}
+            />
+          )}
+          {!omitEmptySleepList && <SleepChart data={sleepRows} loading={sleepData.isLoading} />}
         </PageSection>
 
-        {/* Sleep Insights */}
-        {insightsQuery.isError && !insightsQuery.data && (
-          <PageSection title="Sleep Insights" card={false}>
-            <QueryStatePanel error={insightsQuery.error} height={72} />
-          </PageSection>
-        )}
+        <PageSection title="Sleep Insights" card={false}>
+          <div className="space-y-3">
+            <LateWorkoutSleepCard
+              data={canShowLateWorkouts ? lateWorkouts.data : undefined}
+              error={lateWorkouts.error}
+              isLoading={lateWorkouts.isPending}
+              isFetching={!canShowLateWorkouts && lateWorkouts.data !== undefined}
+            />
+            {insightsQuery.isError && !isSharedConnectionFailure(insightsQuery.error) && (
+              <QueryStatePanel
+                error={insightsQuery.error}
+                title={insightsQuery.data ? "Could not refresh sleep insights" : undefined}
+                height={72}
+              />
+            )}
+            {insightsQuery.isLoading && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {["s1", "s2"].map((id) => (
+                  <CorrelationCardSkeleton key={id} />
+                ))}
+              </div>
+            )}
+            {!insightsQuery.isLoading && sleepInsights.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {sleepInsights.map((insight) => (
+                  <CorrelationCard key={insight.id} insight={insight} />
+                ))}
+              </div>
+            )}
+          </div>
+        </PageSection>
 
-        {insightsQuery.isLoading && (
-          <PageSection title="Sleep Insights" card={false}>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {["s1", "s2"].map((id) => (
-                <CorrelationCardSkeleton key={id} />
-              ))}
-            </div>
-          </PageSection>
-        )}
-
-        {!insightsQuery.isLoading && sleepInsights.length > 0 && (
-          <PageSection title="Sleep Insights" card={false}>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {sleepInsights.map((insight) => (
-                <CorrelationCard key={insight.id} insight={insight} />
-              ))}
-            </div>
+        {/* Data Sources */}
+        {!omitEmptySleepList && (
+          <PageSection
+            id="sleep-data-sources"
+            title="Data Sources"
+            subtitle="See which sleep record is used for each night and compare overlapping records"
+          >
+            <SleepDataSourcesTable
+              key={days ?? "all"}
+              rows={sourceRows}
+              loading={sleepData.isLoading}
+            />
           </PageSection>
         )}
       </PageLayout>

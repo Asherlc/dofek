@@ -1,3 +1,11 @@
+vi.mock("../../components/StrengthLoggedSetComparison", () => ({
+  StrengthLoggedSetComparison: ({
+    progressionRows,
+  }: {
+    progressionRows?: Array<{ identityKey: string }>;
+  }) => <div data-testid="progression-rows-count">{progressionRows?.length ?? 0}</div>,
+}));
+
 /** @vitest-environment jsdom */
 
 import { render } from "@testing-library/react";
@@ -21,10 +29,12 @@ const state: {
     error: Error | null;
   };
   dailyMetricsQuery: { data: unknown; isLoading: boolean; error: Error | null };
+  trainingProgressionStrengthQuery: { data: unknown; isLoading: boolean; error: Error | null };
 } = {
   days: 90,
   queryCalls: [],
   routeComponents: {},
+  trainingProgressionStrengthQuery: { data: [], isLoading: false, error: null },
   trainingVolumeQuery: { data: [], isLoading: false, error: null },
   trainingHrZonesQuery: {
     data: {
@@ -155,8 +165,18 @@ vi.mock("../../lib/trpc.ts", () => ({
         },
       },
     },
+    trainingProgression: {
+      strength: {
+        useQuery: (input: unknown, options?: unknown) => {
+          state.queryCalls.push({ name: "trainingProgression.strength", input, options });
+          return state.trainingProgressionStrengthQuery;
+        },
+      },
+    },
     strength: {
+      loggedSetComparison: { useQuery: recordQuery("strength.loggedSetComparison") },
       estimatedOneRepMax: { useQuery: recordQuery("strength.estimatedOneRepMax") },
+      exerciseHistory: { useQuery: recordQuery("strength.exerciseHistory") },
       muscleGroupVolume: { useQuery: recordQuery("strength.muscleGroupVolume") },
       progressiveOverload: { useQuery: recordQuery("strength.progressiveOverload") },
       volumeOverTime: { useQuery: recordQuery("strength.volumeOverTime") },
@@ -202,6 +222,7 @@ export function expectRegistryInputs(
 export function resetRangePlumbingState() {
   state.days = 90;
   state.queryCalls.length = 0;
+  state.trainingProgressionStrengthQuery = { data: [], isLoading: false, error: null };
   state.trainingVolumeQuery = { data: [], isLoading: false, error: null };
   state.dailyMetricsQuery = { data: [], isLoading: false, error: null };
   state.trainingHrZonesQuery = {

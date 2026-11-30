@@ -9,10 +9,12 @@ import {
   isYesterday,
   shiftDateYmd,
 } from "@dofek/format/format";
+import { nextFindingsRefreshMs } from "@dofek/format/insights-findings";
 import { formatRecordLocalTime } from "@dofek/format/record-local-time";
 import { getMissingSleepStates } from "@dofek/format/sleep-data-state";
-import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
+import { isConnectionFailure, userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { shouldShowBlockingLoading } from "@dofek/scoring/loading-policy";
+import { Ionicons } from "@expo/vector-icons";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { useRef, useState } from "react";
 import {
@@ -22,17 +24,21 @@ import {
   type ScrollViewInstance,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { Hypnogram } from "../components/charts/Hypnogram";
 import { SleepBar } from "../components/charts/SleepBar";
 import { SparkLine } from "../components/charts/SparkLine";
 import { DaySelector } from "../components/DaySelector";
+import { InsightsFindingsFeed } from "../components/InsightsFindingsFeed";
+import { LateWorkoutSleepCard } from "../components/LateWorkoutSleepCard";
 import { MetricCard } from "../components/MetricCard";
 import { ProcessingStatusWidget } from "../components/ProcessingStatusWidget";
-import { QueryStatePanel } from "../components/QueryStatePanel";
+import { getQueryErrorMessage, QueryStatePanel } from "../components/QueryStatePanel";
 import { SleepSourceReview } from "../components/SleepSourceReview";
 import { trpc } from "../lib/trpc";
+import { useUnitConverter } from "../lib/units";
 import { useProcessingStatus } from "../lib/useProcessingStatus";
 import { useRefresh } from "../lib/useRefresh";
 import { useTimeRangePreference } from "../lib/useTimeRangePreference";
@@ -125,6 +131,8 @@ function renderStageContent(night: SleepNightlyRow, compact = false) {
 export default function SleepScreen() {
   const scrollViewRef = useRef<ScrollViewInstance>(null);
   const sleepSourcesYRef = useRef(0);
+  const { fontScale } = useWindowDimensions();
+  const largeDateControls = fontScale > 1;
   const { days, setDays } = useTimeRangePreference("sleep");
   const [selectedDate, setSelectedDate] = useState<string>();
   const sleepQuery = trpc.recovery.sleepAnalytics.useQuery({ days });
@@ -132,16 +140,57 @@ export default function SleepScreen() {
     selectedDate ? { date: selectedDate } : undefined,
   );
   const consistencyQuery = trpc.recovery.sleepConsistency.useQuery({ days });
+  const findingsQuery = trpc.insights.findings.useQuery(
+    { category: "sleep" },
+    {
+      meta: { persist: false },
+      staleTime: 0,
+      refetchOnMount: "always",
+      refetchOnWindowFocus: "always",
+      refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
+    },
+  );
+  const units = useUnitConverter();
   const processingStatus = useProcessingStatus({ datasets: ["sleep"] });
   const today = formatDateYmd(new Date());
+  const lateWorkouts = trpc.sleep.lateWorkouts.useQuery(
+    { days, endDate: today },
+    {
+      meta: { persist: false },
+      staleTime: 0,
+      refetchOnMount: "always",
+      refetchOnWindowFocus: "always",
+      refetchOnReconnect: "always",
+    },
+  );
+  // Entitlement and history bounds can change between fetches for the same account.
+  const canShowLateWorkouts =
+    lateWorkouts.isFetchedAfterMount &&
+    lateWorkouts.isSuccess &&
+    lateWorkouts.fetchStatus === "idle";
   const displayDate = selectedDate ?? stagesByDateQuery.data?.date ?? today;
   const selectedStages =
     selectedDate === undefined || stagesByDateQuery.data?.date === selectedDate
       ? stagesByDateQuery.data?.stages
       : undefined;
-
+  // Night stages, the trend, and processing status can all fail from the same
+  // offline condition. Group only visible failures; the consistency query has
+  // no error UI on this screen, so it must not affect the grouping.
+  const connectionFailures = [
+    stagesByDateQuery,
+    sleepQuery,
+    processingStatus,
+    findingsQuery,
+  ].filter((query) => query.error != null && isConnectionFailure(query.error));
+  const sharedConnectionFailure = connectionFailures.length > 1;
+  const isSharedConnectionFailure = (error: unknown) =>
+    sharedConnectionFailure && isConnectionFailure(error);
   const sleepResult = sleepQuery.data;
   const nightly = sleepResult?.nightly ?? [];
+  const showSleepError =
+    sleepQuery.isError && !sleepQuery.data && !isSharedConnectionFailure(sleepQuery.error);
+  const showEmptySleep = nightly.length === 0 && !isSharedConnectionFailure(sleepQuery.error);
+  const omitEmptySleepSources = nightly.length === 0 && isSharedConnectionFailure(sleepQuery.error);
   const averageSleepMinutes = sleepResult?.averageSleepMinutes;
   const averageEfficiencyPercent = sleepResult?.averageEfficiencyPercent;
   const mostRecentNight = nightly[nightly.length - 1];
@@ -179,6 +228,55 @@ export default function SleepScreen() {
     });
   };
 
+  const previousButton = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Previous day"
+      style={styles.stageDateButton}
+      onPress={() => {
+        const previousDate = shiftDateYmd(displayDate, -1);
+        if (previousDate <= today) setSelectedDate(previousDate);
+      }}
+    >
+      <Ionicons name="chevron-back" size={20} color={colors.blue} accessible={false} />
+    </Pressable>
+  );
+  const datePicker = (
+    <DateTimePicker
+      accessibilityLabel="Night date"
+      display="compact"
+      maximumDate={new Date(`${today}T23:59:59`)}
+      mode="date"
+      onChange={(event, date) => {
+        if (event.type !== "dismissed" && date) {
+          const pickedDate = formatDateYmd(date);
+          if (pickedDate <= today) setSelectedDate(pickedDate);
+        }
+      }}
+      style={
+        largeDateControls
+          ? [styles.stageDatePicker, styles.stageDatePickerOwnLine]
+          : styles.stageDatePicker
+      }
+      value={new Date(`${displayDate}T12:00:00`)}
+    />
+  );
+  const nextButton = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Next day"
+      accessibilityState={{ disabled: displayDate >= today }}
+      disabled={displayDate >= today}
+      style={[styles.stageDateButton, displayDate >= today && styles.stageDateButtonDisabled]}
+      onPress={() => {
+        const nextDate = shiftDateYmd(displayDate, 1);
+        if (nextDate <= today) setSelectedDate(nextDate);
+      }}
+    >
+      <Ionicons name="chevron-forward" size={20} color={colors.blue} accessible={false} />
+    </Pressable>
+  );
+
   return (
     <ScrollView
       ref={scrollViewRef}
@@ -192,63 +290,66 @@ export default function SleepScreen() {
         />
       }
     >
-      <DaySelector days={days} onChange={setDays} />
+      {sharedConnectionFailure ? (
+        <QueryStatePanel
+          variant="error"
+          message={userFacingErrorMessage(connectionFailures[0]?.error)}
+          minHeight={72}
+        />
+      ) : null}
 
       <ProcessingStatusWidget
         data={processingStatus.data}
-        error={processingStatus.error}
+        error={
+          isSharedConnectionFailure(processingStatus.error) ? undefined : processingStatus.error
+        }
         loading={processingStatus.isLoading}
       />
 
+      {findingsQuery.error && !isSharedConnectionFailure(findingsQuery.error) ? (
+        <QueryStatePanel
+          variant="error"
+          message={getQueryErrorMessage(findingsQuery.error)}
+          minHeight={72}
+        />
+      ) : null}
+      {findingsQuery.data?.findings != null ? (
+        <InsightsFindingsFeed
+          findings={findingsQuery.data.findings}
+          units={units}
+          showEmpty={false}
+        />
+      ) : null}
+
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Night’s Stages</Text>
-        <View style={styles.stageDateControls}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Previous day"
-            style={styles.stageDateButton}
-            onPress={() => {
-              const previousDate = shiftDateYmd(displayDate, -1);
-              if (previousDate <= today) setSelectedDate(previousDate);
-            }}
-          >
-            <Text style={styles.stageDateButtonText}>Previous</Text>
-          </Pressable>
-          <DateTimePicker
-            accessibilityLabel="Night date"
-            display="compact"
-            maximumDate={new Date(`${today}T23:59:59`)}
-            mode="date"
-            onChange={(event, date) => {
-              if (event.type !== "dismissed" && date) {
-                const pickedDate = formatDateYmd(date);
-                if (pickedDate <= today) setSelectedDate(pickedDate);
-              }
-            }}
-            value={new Date(`${displayDate}T12:00:00`)}
-          />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Next day"
-            accessibilityState={{ disabled: displayDate >= today }}
-            disabled={displayDate >= today}
-            style={[styles.stageDateButton, displayDate >= today && styles.stageDateButtonDisabled]}
-            onPress={() => {
-              const nextDate = shiftDateYmd(displayDate, 1);
-              if (nextDate <= today) setSelectedDate(nextDate);
-            }}
-          >
-            <Text style={styles.stageDateButtonText}>Next</Text>
-          </Pressable>
+        <View testID="night-date-controls" style={styles.stageDateControls}>
+          {largeDateControls ? (
+            <>
+              {datePicker}
+              <View style={styles.stageDateNav}>
+                {previousButton}
+                {nextButton}
+              </View>
+            </>
+          ) : (
+            <>
+              {previousButton}
+              {datePicker}
+              {nextButton}
+            </>
+          )}
         </View>
-        {stagesByDateQuery.isError && !selectedStages ? (
+        {stagesByDateQuery.isError &&
+        !selectedStages &&
+        !isSharedConnectionFailure(stagesByDateQuery.error) ? (
           <QueryStatePanel
             variant="error"
             message={userFacingErrorMessage(stagesByDateQuery.error)}
           />
         ) : selectedStages ? (
           <>
-            {stagesByDateQuery.isError && (
+            {stagesByDateQuery.isError && !isSharedConnectionFailure(stagesByDateQuery.error) && (
               <Text accessibilityRole="alert" style={styles.stageUnavailable}>
                 Refresh failed: {userFacingErrorMessage(stagesByDateQuery.error)}
               </Text>
@@ -264,13 +365,27 @@ export default function SleepScreen() {
         ) : null}
       </View>
 
+      {/* Trend range, grouped with the trend content below the independently browsed night. */}
+      <DaySelector days={days} onChange={setDays} />
+
+      {sleepQuery.isError &&
+        sleepQuery.data != null &&
+        !isSharedConnectionFailure(sleepQuery.error) && (
+          <QueryStatePanel
+            variant="error"
+            title="Could not refresh sleep history"
+            message={userFacingErrorMessage(sleepQuery.error)}
+            minHeight={72}
+          />
+        )}
+
       {isLoading ? (
         <View style={styles.loadingContainer}>
           <Text style={styles.loadingText}>Loading sleep data...</Text>
         </View>
-      ) : sleepQuery.isError && !sleepQuery.data ? (
+      ) : showSleepError ? (
         <QueryStatePanel variant="error" message={userFacingErrorMessage(sleepQuery.error)} />
-      ) : nightly.length === 0 ? (
+      ) : showEmptySleep ? (
         <QueryStatePanel
           variant="empty"
           title="No sleep records in this period"
@@ -415,15 +530,22 @@ export default function SleepScreen() {
               </View>
             </View>
           )}
-
-          <View
-            onLayout={(event) => {
-              sleepSourcesYRef.current = event.nativeEvent.layout.y;
-            }}
-          >
-            <SleepSourceReview nights={[...nightly].slice(-7).reverse()} />
-          </View>
         </>
+      )}
+      <LateWorkoutSleepCard
+        data={canShowLateWorkouts ? lateWorkouts.data : undefined}
+        error={lateWorkouts.error}
+        isLoading={lateWorkouts.isPending}
+        isFetching={!canShowLateWorkouts && lateWorkouts.data !== undefined}
+      />
+      {!isLoading && !showSleepError && !showEmptySleep && !omitEmptySleepSources && (
+        <View
+          onLayout={(event) => {
+            sleepSourcesYRef.current = event.nativeEvent.layout.y;
+          }}
+        >
+          <SleepSourceReview nights={[...nightly].slice(-7).reverse()} />
+        </View>
       )}
     </ScrollView>
   );
@@ -458,21 +580,30 @@ const styles = StyleSheet.create({
   stageDateControls: {
     flexDirection: "row",
     alignItems: "center",
+    flexWrap: "wrap",
     justifyContent: "space-between",
+    gap: 8,
+  },
+  stageDateNav: {
+    flexDirection: "row",
+    alignItems: "center",
     gap: 8,
   },
   stageDateButton: {
     minHeight: 44,
+    minWidth: 44,
+    alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 8,
+  },
+  stageDatePicker: {
+    flexShrink: 1,
+    maxWidth: "100%",
+  },
+  stageDatePickerOwnLine: {
+    width: "100%",
   },
   stageDateButtonDisabled: {
     opacity: 0.45,
-  },
-  stageDateButtonText: {
-    color: colors.blue,
-    fontSize: 13,
-    fontWeight: "600",
   },
   cardTitle: {
     fontSize: 13,
@@ -529,10 +660,14 @@ const styles = StyleSheet.create({
   },
   consistencyRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     justifyContent: "space-around",
+    gap: 8,
   },
   consistencyStat: {
     alignItems: "center",
+    flexShrink: 1,
+    minWidth: 0,
     gap: 4,
   },
   consistencyValue: {

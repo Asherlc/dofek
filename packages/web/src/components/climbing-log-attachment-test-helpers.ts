@@ -1,10 +1,11 @@
 import { type OperationResultObservable, TRPCClientError, type TRPCLink } from "@trpc/client";
-import type { AppRouter } from "dofek-server/router";
+import type { AppRouter, AppRouterOutputs } from "dofek-server/router";
 import { z } from "zod";
-import type { ClimbingAttachmentActivity } from "../../../server/src/contracts/climbing-log-contracts.ts";
 import { createAppQueryClient } from "../lib/query-client.ts";
 import { trpc } from "../lib/trpc.ts";
 import { climbingLocationMapFixture } from "./climbing-location-map-test-helpers.ts";
+
+type ClimbingAttachmentActivity = AppRouterOutputs["climbing"]["attachmentActivities"][number];
 
 export const climbingAttachmentActivities: ClimbingAttachmentActivity[] = [
   {

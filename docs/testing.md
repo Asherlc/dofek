@@ -63,6 +63,17 @@ The inventory below preserves the original job IDs and check names from before
 extraction, so reviewers can map the historical combined workflow to its new
 owners. The protected merge contexts remain listed above.
 
+### Knip
+
+The Knip job runs two required checks against the same candidate commit.
+`pnpm knip` examines the full workspace, including tests, stories and development
+dependencies. `pnpm knip --production` traces runtime imports from the
+production entry points, including the server, workers, migrations and Expo
+routes. In [knip.json](../knip.json), suffix custom production entry and project
+patterns with `!`. Keep test fixtures in test support paths so production mode
+can identify source code that has lost its runtime callers.
+[Knip production mode](https://knip.dev/features/production-mode)
+
 ### Historical job inventory
 
 Before extraction, `test.yml` owned most test, lint, and policy jobs. This
@@ -874,7 +885,9 @@ Paseo teardown and Conductor archive share the
 [workspace archive command](../scripts/workspace-archive.ts). It shuts down
 the default `<workspace>`, isolated `<workspace>-e2e`, and
 `<workspace>-peerdb-integration` projects from the archived workspace's physical
-directory, including all profiles and PeerDB's declared volumes. See the
+directory, including all profiles and PeerDB's declared volumes, then any
+additional wrapper suffix projects discovered from containers labeled with that
+exact working directory. See the
 [workspace lifecycle and verification procedure](development-environment.md#workspace-setup-and-archive)
 and Docker Compose's documented
 [`down --volumes` behavior](https://docs.docker.com/reference/cli/docker/compose/down/).

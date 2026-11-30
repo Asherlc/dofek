@@ -7,6 +7,7 @@ import {
   formatDashboardRange,
   trendPositionLabel,
 } from "./DashboardEvidenceOverview.tsx";
+import { QueryStatePanel } from "./QueryStatePanel.tsx";
 
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ children, to, ...props }: HTMLAttributes<HTMLAnchorElement> & { to: string }) => (
@@ -17,6 +18,10 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 
 describe("DashboardEvidenceOverview helpers", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   it("formats the dashboard date range inclusively", () => {
     expect(formatDashboardRange("2026-05-27", 30)).toBe("Apr 28 - May 27");
   });
@@ -161,6 +166,7 @@ describe("DashboardEvidenceOverview", () => {
     );
     expect(screen.getByText("Recent trend")).toBeTruthy();
     expect(screen.getByText("7-day average")).toBeTruthy();
+    expect(document.querySelector(".lg\\:grid-cols-2")).not.toBeNull();
     expect(screen.queryByText("Compare sources")).toBeNull();
     expect(screen.queryByText("Connected source coverage")).toBeNull();
     expect(screen.getByText("Health monitor")).toBeTruthy();
@@ -169,6 +175,45 @@ describe("DashboardEvidenceOverview", () => {
     expect(
       screen.getByRole("link", { name: "View resting heart rate data" }).getAttribute("href"),
     ).toBe("/body/heart-rate");
+  });
+
+  it("hides evidence cards with no data during a grouped connection failure", () => {
+    render(
+      <DashboardEvidenceOverview
+        days={30}
+        endDate="2026-05-27"
+        trend={{ latestRestingHeartRate: null, averageRestingHeartRate: null }}
+        hideTrendCard
+        hideHealthMonitor
+        healthMonitor={<div>Health monitor values</div>}
+      />,
+    );
+
+    expect(screen.queryByText("Key relationship")).toBeNull();
+    expect(screen.queryByText("Sleep consistency + Heart Rate Variability")).toBeNull();
+    expect(screen.queryByText("Recent trend")).toBeNull();
+    expect(screen.queryByText("Health monitor")).toBeNull();
+    expect(screen.queryByText("Health monitor values")).toBeNull();
+    expect(screen.getByRole("region", { name: "Dashboard overview" })).toBeTruthy();
+  });
+
+  it("omits the relationship card when there is no qualifying insight or loading/error panel", () => {
+    const { container } = render(
+      <DashboardEvidenceOverview
+        days={30}
+        endDate="2026-05-27"
+        trend={{ latestRestingHeartRate: 52, averageRestingHeartRate: 56 }}
+        healthMonitor={<div>Latest values vs. rolling average</div>}
+      />,
+    );
+
+    expect(screen.queryByText("Key relationship")).toBeNull();
+    expect(screen.queryByText("Key correlation")).toBeNull();
+    expect(screen.queryByText("Sleep consistency + Heart Rate Variability")).toBeNull();
+    expect(screen.getByText("Recent trend")).toBeTruthy();
+    expect(container.querySelector(".lg\\:grid-cols-2")).toBeNull();
+    expect(screen.getByText("Health monitor")).toBeTruthy();
+    expect(screen.getByText("Latest values vs. rolling average")).toBeTruthy();
   });
 
   it("derives the dashboard relationship heading and value from conditional evidence", () => {
@@ -375,7 +420,9 @@ describe("DashboardEvidenceOverview", () => {
     );
 
     expect(loadingResult.container.querySelector(".animate-spin")).not.toBeNull();
-    expect(screen.getAllByText("No chart data to display.")).toHaveLength(1);
+    expect(screen.getByTestId("chart-loading-skeleton")).toBeTruthy();
+    expect(screen.queryByText("No chart data to display.")).toBeNull();
+    expect(screen.queryByText("Key relationship")).toBeNull();
 
     loadingResult.unmount();
 
@@ -390,7 +437,8 @@ describe("DashboardEvidenceOverview", () => {
     );
 
     expect(screen.getByText("Resting heart rate chart failed.")).toBeTruthy();
-    expect(screen.getAllByText("No chart data to display.")).toHaveLength(1);
+    expect(screen.queryByText("No chart data to display.")).toBeNull();
+    expect(screen.queryByText("Key relationship")).toBeNull();
   });
 
   it("labels resting heart rate axes with observed values instead of padded domains", () => {
@@ -459,6 +507,39 @@ describe("DashboardEvidenceOverview", () => {
     expect(higherResult.container.innerHTML).toContain('stroke="var(--color-danger)"');
   });
 
+  it("shows a compact server error panel above a cached relationship", () => {
+    render(
+      <DashboardEvidenceOverview
+        days={90}
+        endDate="2026-05-27"
+        trend={{ latestRestingHeartRate: 52, averageRestingHeartRate: 56 }}
+        topInsight={{
+          id: "cached-insight",
+          type: "correlation",
+          confidence: "strong",
+          metric: "Heart Rate Variability",
+          action: "Sleep consistency",
+          message: "Cached sleep consistency relationship",
+          detail: "90-day correlation",
+          whenTrue: { mean: 1, n: 90 },
+          whenFalse: { mean: 0, n: 90 },
+          effectSize: 0.72,
+          pValue: 0.01,
+        }}
+        insightError={
+          <QueryStatePanel error={new Error("Insight service unavailable")} height={72} />
+        }
+        healthMonitor={<div>Latest values vs. rolling average</div>}
+      />,
+    );
+
+    expect(screen.getByText("Insight service unavailable")).toBeTruthy();
+    expect(screen.getByText("Cached sleep consistency relationship")).toBeTruthy();
+    expect(screen.getByTestId("query-state-error").nextElementSibling?.textContent).toContain(
+      "Cached sleep consistency relationship",
+    );
+  });
+
   it("shows insight errors instead of falling back to a fake empty correlation", () => {
     render(
       <DashboardEvidenceOverview
@@ -472,5 +553,6 @@ describe("DashboardEvidenceOverview", () => {
 
     expect(screen.getByText("Could not load insights.")).toBeTruthy();
     expect(screen.queryByText("Sleep consistency + Heart Rate Variability")).toBeNull();
+    expect(screen.getByText("Key relationship")).toBeTruthy();
   });
 });

@@ -1,8 +1,14 @@
 import { formatDateYmdInTimeZone } from "@dofek/format/format";
+import { climbingBestOnsightSchema } from "@dofek/training/climbing-best-onsight";
 import { climbingCatalogueContextSchema } from "@dofek/training/climbing-catalogue";
+import {
+  climbingDemonstratedGradeSchema,
+  demonstratedGradeInputSchema,
+} from "@dofek/training/climbing-demonstrated-grade";
 import { climbingFiltersSchema } from "@dofek/training/climbing-filters";
 import { climbingLocationMapSchema } from "@dofek/training/climbing-location-map";
 import { climbingResponseVersionSchema } from "@dofek/training/climbing-log-response";
+import { climbingProjectHistorySchema } from "@dofek/training/climbing-project-history";
 import { climbingStrengthsSchema } from "@dofek/training/climbing-strengths";
 import { TRPCError } from "@trpc/server";
 import { createActivityImageUrl, readActivityImageObject } from "dofek/activity-images/storage";
@@ -19,9 +25,12 @@ import { dateWindowStartString } from "../lib/date-window.ts";
 import { activityImagesOutputSchema } from "../repositories/activity-images-repository.ts";
 import { ActivityRepository } from "../repositories/activity-repository.ts";
 import { climbingAttemptIncreaseSchema } from "../repositories/climbing-attempt-increase.ts";
+import { ClimbingBestOnsightRepository } from "../repositories/climbing-best-onsight-repository.ts";
 import { ClimbingCatalogueRepository } from "../repositories/climbing-catalogue-repository.ts";
+import { ClimbingDemonstratedGradeRepository } from "../repositories/climbing-demonstrated-grade-repository.ts";
 import { ClimbingImagesRepository } from "../repositories/climbing-images-repository.ts";
 import { ClimbingLogEntryAssociator } from "../repositories/climbing-log-entry-associator.ts";
+import { ClimbingProjectHistoryRepository } from "../repositories/climbing-project-history-repository.ts";
 import {
   type ClimbingGradeProgressionRow,
   type ClimbingGradeProgressionV2Row,
@@ -107,6 +116,25 @@ async function runClimbingQuery<T>(query: () => Promise<T>): Promise<T> {
 }
 
 export const climbingRouter = router({
+  projectHistory: protectedProcedure
+    .input(z.object({ logEntryId: z.guid() }))
+    .output(climbingProjectHistorySchema.nullable())
+    .query(({ ctx, input }) =>
+      runClimbingQuery(async () => {
+        const repository = new ClimbingProjectHistoryRepository(
+          ctx.db,
+          ctx.userId,
+          ctx.timezone,
+          ctx.accessWindow,
+        );
+        const history = await repository.getProjectHistory(input.logEntryId);
+        if (history === undefined) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Climbing log not found" });
+        }
+        return history;
+      }),
+    ),
+
   catalogueContext: protectedProcedure
     .input(z.object({ id: z.guid() }))
     .output(climbingCatalogueContextSchema)
@@ -218,7 +246,7 @@ export const climbingRouter = router({
   activityLogEntries: cachedProtectedQuery({
     maxAge: CacheTTL.LONG,
     outputSchema: climbingLogEntriesSchema,
-    keyVersion: "climbing-activity-log-model-v7",
+    keyVersion: "climbing-activity-log-model-v8",
   })
     .input(z.object({ activityId: z.guid(), responseVersion: climbingResponseVersionSchema }))
     .output(climbingLogEntriesSchema)
@@ -244,7 +272,7 @@ export const climbingRouter = router({
   unattachedClimbingLogEntries: cachedProtectedQuery({
     maxAge: CacheTTL.SHORT,
     outputSchema: climbingLogEntriesSchema,
-    keyVersion: "climbing-log-suggestions-v7",
+    keyVersion: "climbing-log-suggestions-v8",
   })
     .input(z.object({ activityId: z.guid(), responseVersion: climbingResponseVersionSchema }))
     .output(climbingLogEntriesSchema)
@@ -303,6 +331,41 @@ export const climbingRouter = router({
           queryCache.invalidateByPrefix(`${ctx.userId}:calendar.weekListV2:`),
         ]);
         return { attached: true as const };
+      }),
+    ),
+
+  bestOnsight: protectedProcedure
+    .input(z.void())
+    .output(climbingBestOnsightSchema)
+    .query(({ ctx }) =>
+      runClimbingQuery(() =>
+        new ClimbingBestOnsightRepository(
+          ctx.db,
+          ctx.userId,
+          ctx.timezone,
+          ctx.accessWindow,
+        ).getBestOnsight(),
+      ),
+    ),
+
+  demonstratedGrade: cachedProtectedQuery({
+    maxAge: CacheTTL.LONG,
+    outputSchema: climbingDemonstratedGradeSchema,
+    keyVersion: "climbing-demonstrated-grade-v2",
+    scopeByAccessWindow: true,
+  })
+    .input(demonstratedGradeInputSchema)
+    .output(climbingDemonstratedGradeSchema)
+    .query(({ ctx, input }) =>
+      runClimbingQuery(async () => {
+        const preference = await loadClimbingGradePreference(ctx.db, ctx.userId);
+        return new ClimbingDemonstratedGradeRepository(
+          ctx.db,
+          ctx.userId,
+          ctx.timezone,
+          ctx.accessWindow,
+          preference,
+        ).getDemonstratedGrade(input);
       }),
     ),
 

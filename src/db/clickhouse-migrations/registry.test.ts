@@ -15,17 +15,68 @@ describe("clickHouseMigrations", () => {
     expect(migrations.at(0)?.id).toBe("0001_clickhouse_analytics_schema_cleanup");
     const migrationIds = migrations.map((migration) => migration.id);
     expect(new Set(migrationIds).size).toBe(migrationIds.length);
-    expect(migrationIds.slice(-7)).toEqual([
-      "0109_remove_heart_rate_tss",
-      "0110_remove_daily_scores",
-      "0111_daily_health_sensor",
+    expect(migrationIds.slice(-13)).toEqual([
       "0112_remove_healthspan",
       "0113_activity_fit_recovery_error",
       "0114_normalized_power_projection",
       "0115_restore_user_profile_ftp_mirror_column",
+      "0116_exclude_catalog_only_daily_metrics",
+      "0117_cycling_polarization_elapsed_seconds",
+      "0118_daily_sleep_wake_date_index",
+      "0119_heart_rate_changed_at",
+      "0120_ghost_track_index",
+      "0121_ghost_session_results",
+      "0122_ghost_session_history",
+      "0123_ghost_session_scalar_audit",
+      "0124_activity_heart_rate_coverage",
     ]);
+    expect(migrations.at(-5)).toMatchObject({
+      id: "0120_ghost_track_index",
+      statements: expect.arrayContaining([
+        expect.stringContaining("CREATE TABLE IF NOT EXISTS analytics.ghost_track"),
+        expect.stringContaining("ORDER BY (user_id, activity_id)"),
+      ]),
+    });
+    expect(migrations.at(-4)).toMatchObject({
+      id: "0121_ghost_session_results",
+      statements: expect.arrayContaining([
+        expect.stringContaining("CREATE TABLE IF NOT EXISTS analytics.ghost_session_page"),
+        expect.stringContaining(
+          "ORDER BY (user_id, activity_id, anchor_generation, history_generation, request_cursor)",
+        ),
+      ]),
+    });
+    expect(migrations.at(-3)).toMatchObject({
+      id: "0122_ghost_session_history",
+      statements: expect.arrayContaining([
+        expect.stringContaining("CREATE TABLE IF NOT EXISTS analytics.ghost_session_history"),
+        expect.stringContaining("ORDER BY (user_id, activity_id)"),
+      ]),
+    });
+    expect(migrations.at(-2)).toMatchObject({
+      id: "0123_ghost_session_scalar_audit",
+      statements: [
+        expect.stringContaining("ADD COLUMN IF NOT EXISTS audit_cursor Nullable(String)"),
+      ],
+    });
     expect(migrations.at(-1)).toMatchObject({
-      id: "0115_restore_user_profile_ftp_mirror_column",
+      id: "0124_activity_heart_rate_coverage",
+      statements: [
+        expect.stringContaining(
+          "CREATE TABLE IF NOT EXISTS analytics.activity_heart_rate_coverage",
+        ),
+      ],
+    });
+    expect(
+      migrations.find((migration) => migration.id === "0119_heart_rate_changed_at"),
+    ).toMatchObject({
+      id: "0119_heart_rate_changed_at",
+      statements: expect.arrayContaining([
+        expect.stringContaining("ADD COLUMN IF NOT EXISTS heart_rate_changed_at"),
+        expect.stringContaining("ALTER TABLE analytics.heart_rate_day_change_ingest"),
+        expect.stringContaining("MODIFY QUERY"),
+        expect.stringContaining("max(heart_rate_changed_at) AS changed_at"),
+      ]),
     });
     const migrationNumbers = migrationIds.map((migrationId) => Number(migrationId.slice(0, 4)));
     expect(migrationNumbers).toEqual(

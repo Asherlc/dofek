@@ -36,6 +36,14 @@ observations before building the activity-power view and recording processing
 success. Deletion and recomputation jobs await the same serialized analytics
 writer via [`analytics-refresh-queue.ts`](../analytics-refresh-queue.ts).
 
+`activity_heart_rate_coverage` handles a bounded batch of activities per dbt run.
+The build repeats the model until a run writes no new rows, then refreshes the
+Late workouts and sleep cache. The rollout retains the existing
+`analytics.activity_fit_heart_rate` table during rollout so the previous
+analytics image can still write its original schema. Retire that table after
+the first production release that completes the new coverage build and its
+rollback window closes.
+
 [`activity-read-model-build.ts`](activity-read-model-build.ts) contains the CDC
 barriers used before dispatching serialized analytics maintenance.
 

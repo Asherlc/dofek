@@ -7,6 +7,7 @@ import type { createDatabaseFromEnv } from "../db/index.ts";
 import { runWithProviderUserIngestContext } from "../db/provider-ingest-context.ts";
 import type { createRefitSensorStore } from "../db/refit-sensor-store.ts";
 import type { createImportUploadStorageFromEnv } from "../file-upload-storage.ts";
+import { queryCache } from "../lib/cache.ts";
 import { jobContext, logger } from "../logger.ts";
 import type { createAccountErasureRuntime } from "./account-erasure-runtime.ts";
 import {
@@ -15,6 +16,7 @@ import {
   runQueuedUserWorkUnlessAccountErasing,
 } from "./account-erasure-work-guard.ts";
 import { createAccountErasureWorker } from "./account-erasure-worker.ts";
+import { createPortableSyncSlot, yieldSyncToPortableWorker } from "./portable-sync-slot.ts";
 import { processActivityDeleteAnalyticsJob } from "./process-activity-delete-analytics-job.ts";
 import {
   loadActivityImageBackfillProvider,
@@ -25,18 +27,29 @@ import { processExportJob } from "./process-export-job.ts";
 import { processFileUploadImportJob } from "./process-file-upload-import-job.ts";
 import { processFitFileImportBatchJob } from "./process-fit-file-import-batch-job.ts";
 import { processFitFileImportJob } from "./process-fit-file-import-job.ts";
+import {
+  type GhostRouteLabelsJobConfig,
+  processGhostRouteClimbsJob,
+  processGhostRouteLabelsJob,
+} from "./process-ghost-route-labels-job.ts";
 import { processPostSyncJob } from "./process-post-sync-job.ts";
 import { processProviderDataDeletionJob } from "./process-provider-data-deletion-job.ts";
 import { processScheduledSyncJob } from "./process-scheduled-sync-job.ts";
 import { processSyncJob } from "./process-sync-job.ts";
 import { processZipEntryExtractJob } from "./process-zip-entry-extract-job.ts";
 import { createProviderDataDeletionDependencies } from "./provider-data-deletion-dependencies.ts";
-import { getConfiguredProviderIds, getProviderQueueConfig } from "./provider-queue-config.ts";
+import {
+  getConfiguredProviderIds,
+  getProviderQueueConfig,
+  parseSyncWorkerProviders,
+} from "./provider-queue-config.ts";
+import { createProviderSyncProcessor } from "./provider-sync-processor.ts";
 import {
   ACTIVITY_DELETE_ANALYTICS_QUEUE,
   ACTIVITY_IMAGE_QUEUE,
   type ActivityAnalyticsJobData,
   type ActivityImageJobData,
+  DAILY_SCHEDULED_SYNC_QUEUE,
   EXPORT_QUEUE,
   type ExportJobData,
   FIT_FILE_IMPORT_BATCH_QUEUE,
@@ -44,6 +57,7 @@ import {
   type FitFileImportBatchJobData,
   type FitFileImportJobData,
   type getRedisConnection,
+  getSharedRedisConnection,
   IMPORT_QUEUE,
   type ImportJobData,
   POST_SYNC_QUEUE,
@@ -70,6 +84,7 @@ export function createWorkerQueues({
   refreshPostSyncBodyMeasurements,
   accountErasureLeaseOwner,
   accountErasureRuntime,
+  ghostRouteLabelsConfig,
 }: {
   db: ReturnType<typeof createDatabaseFromEnv>;
   connection: ReturnType<typeof getRedisConnection>;
@@ -80,26 +95,30 @@ export function createWorkerQueues({
   refreshPostSyncBodyMeasurements: () => Promise<void>;
   accountErasureLeaseOwner: string;
   accountErasureRuntime: Awaited<ReturnType<typeof createAccountErasureRuntime>>;
+  ghostRouteLabelsConfig?: GhostRouteLabelsJobConfig;
 }) {
   // ── Per-provider sync workers ──
 
   const providerWorkers = new Map<string, Worker<SyncJobData>>();
+  const providerSyncProcessor = createProviderSyncProcessor(db, accountErasureWorkLockPool);
+  const portableProviders = parseSyncWorkerProviders(process.env.SYNC_WORKER_PROVIDERS);
 
   for (const providerId of getConfiguredProviderIds()) {
     const config = getProviderQueueConfig(providerId);
-    const worker = new Worker<SyncJobData>(
+    const worker: Worker<SyncJobData> = new Worker<SyncJobData>(
       providerSyncQueueName(providerId),
-      (job, _token, signal) =>
-        jobContext.run(job, () =>
-          runQueuedUserWorkUnlessAccountErasing(
-            accountErasureWorkLockPool,
-            db,
-            job.data.userId,
-            "provider sync",
-            () => processSyncJob(job, db, signal),
-            job.data.providerId,
-          ),
-        ),
+      async (job, token, signal) => {
+        if (portableProviders.has(providerId) && !config.limiter) {
+          await yieldSyncToPortableWorker(
+            async () => createPortableSyncSlot(await getSharedRedisConnection().client),
+            worker,
+            providerId,
+            job,
+            token,
+          );
+        }
+        return providerSyncProcessor(job, token, signal);
+      },
       {
         autorun: false,
         connection,
@@ -211,14 +230,17 @@ export function createWorkerQueues({
       ),
     { autorun: false, connection, concurrency: 2 },
   );
-  const scheduledSyncWorker = new Worker<ScheduledSyncJobData>(
-    SCHEDULED_SYNC_QUEUE,
-    (job) => jobContext.run(job, () => processScheduledSyncJob(job, db)),
-    { autorun: false, connection },
+  const scheduledSyncWorkers = [SCHEDULED_SYNC_QUEUE, DAILY_SCHEDULED_SYNC_QUEUE].map(
+    (queueName) =>
+      new Worker<ScheduledSyncJobData>(
+        queueName,
+        (job) => jobContext.run(job, () => processScheduledSyncJob(job, db)),
+        { autorun: false, connection },
+      ),
   );
   const postSyncWorker = new Worker<PostSyncJobData>(
     POST_SYNC_QUEUE,
-    (job) =>
+    (job, _token, signal) =>
       jobContext.run(job, async () => {
         if (job.data.type === "global-maintenance") {
           return processPostSyncJob(job, db, getRefitSensorStore, refreshPostSyncBodyMeasurements);
@@ -228,8 +250,35 @@ export function createWorkerQueues({
             accountErasureWorkLockPool,
             db,
             job.data.userId,
-            "post-sync refit",
-            () => processPostSyncJob(job, db, getRefitSensorStore, refreshPostSyncBodyMeasurements),
+            job.data.type === "ghost-route-labels" || job.data.type === "ghost-route-climbs"
+              ? job.data.type
+              : "post-sync refit",
+            () => {
+              const dependencies = [
+                job,
+                db,
+                getRefitSensorStore,
+                refreshPostSyncBodyMeasurements,
+              ] as const;
+              if (job.data.type !== "ghost-route-labels" && job.data.type !== "ghost-route-climbs")
+                return processPostSyncJob(...dependencies);
+              return processPostSyncJob(...dependencies, async (data) => {
+                if (data.type === "ghost-route-labels" && !ghostRouteLabelsConfig) return;
+                const route = {
+                  db,
+                  clickhouse: getClickHouseClient(),
+                  cache: queryCache,
+                  signal,
+                };
+                if (data.type === "ghost-route-climbs")
+                  await processGhostRouteClimbsJob(data, route);
+                else if (ghostRouteLabelsConfig)
+                  await processGhostRouteLabelsJob(data, {
+                    ...route,
+                    config: ghostRouteLabelsConfig,
+                  });
+              });
+            },
           );
         } catch (error) {
           if (job.data.type !== "climbing-catalogue" || isRetryableCatalogueSearchError(error))
@@ -319,7 +368,7 @@ export function createWorkerQueues({
     fitFileImportWorker,
     fitFileImportBatchWorker,
     zipEntryExtractWorker,
-    scheduledSyncWorker,
+    ...scheduledSyncWorkers,
     postSyncWorker,
     activityDeleteAnalyticsWorker,
     providerDataDeletionWorker,

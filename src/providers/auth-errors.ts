@@ -26,6 +26,14 @@ export class ProviderAuthError extends Error {
   }
 }
 
+/** The provider denied access without identifying a rejected credential. */
+export class ProviderAccessDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ProviderAccessDeniedError";
+  }
+}
+
 export class AccessTokenExpiredError extends ProviderAuthError {
   constructor(providerName: string, options?: ErrorOptions) {
     super("access_token_expired", `${providerName} access token expired.`, options);
@@ -98,9 +106,11 @@ export class ProviderAuthorizationAlreadyOwnedError extends Error {
 }
 
 export class ProviderAuthorizationAccountMismatchError extends Error {
-  constructor(providerName: string) {
+  constructor(providerName: string, recovery?: string) {
     super(
-      `Reconnect using the currently connected ${providerName} account. Disconnect ${providerName} first to connect a different account.`,
+      `Reconnect using the currently connected ${providerName} account. ${
+        recovery ?? `Disconnect ${providerName} first to connect a different account.`
+      }`,
     );
     this.name = "ProviderAuthorizationAccountMismatchError";
   }
@@ -135,4 +145,14 @@ export function authFailureReasonFromError(error: unknown): ProviderAuthFailureR
   }
 
   return undefined;
+}
+
+/** The provider granted fewer permissions than required. Scope names are trusted constants. */
+export class ProviderPartialGrantError extends Error {
+  constructor(providerName: string, missingScopes: readonly string[]) {
+    super(
+      `${providerName} did not grant all required permissions. Missing: ${missingScopes.join(", ")}. Authorize ${providerName} again and grant every requested permission.`,
+    );
+    this.name = "ProviderPartialGrantError";
+  }
 }

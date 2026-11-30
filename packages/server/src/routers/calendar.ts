@@ -1,11 +1,6 @@
-import {
-  activityDataStateSchema,
-  activityDataStateUnavailableStatusSchema,
-} from "@dofek/format/activity-data-state";
+import { activityDataStateSchema } from "@dofek/format/activity-data-state";
 import { activityOverviewComparisonSchema } from "@dofek/format/activity-overview";
-import { recordLocalTimeContextSchema } from "@dofek/format/record-local-time";
-import { activityOriginSchema } from "@dofek/providers/activity-origin";
-import { activitySourceTreeSchema } from "@dofek/providers/activity-source-tree";
+import { formatDateYmdInTimeZone } from "@dofek/format/format";
 import {
   ACTIVITY_HEATMAP_BAND_IDS,
   type ActivityHeatmapBandId,
@@ -15,19 +10,51 @@ import { TRPCError } from "@trpc/server";
 import { createActivitySearchIndexFromEnv } from "dofek/activity-search/config";
 import { captureException } from "dofek/lib/error-reporting";
 import { z } from "zod";
-import { activityLocationSchema } from "../contracts/activity-location.ts";
+import {
+  calendarActivityEntrySchema,
+  datedCalendarActivityEntrySchema,
+} from "../contracts/calendar-activity-entry.ts";
 import { selectedChartRangeQuery } from "../lib/chart-range.ts";
 import { endDateSchema } from "../lib/date-window.ts";
-import { dateStringSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import { dateStringSchema } from "../lib/typed-sql.ts";
 import { ActivitiesCalendarRepository } from "../repositories/activities-calendar-repository.ts";
 import { ActivityOverviewRepository } from "../repositories/activity-overview-repository.ts";
-import {
-  activityTitleCursorSchema,
-  searchActivityTitles,
-} from "../repositories/activity-title-search.ts";
+import { activitySearchCursorSchema } from "../repositories/activity-search-pagination.ts";
+import { searchActivityTitles } from "../repositories/activity-title-search.ts";
 import { CalendarRepository } from "../repositories/calendar-repository.ts";
+import {
+  PlannedWorkoutRepository,
+  plannedWorkoutDaySchema,
+} from "../repositories/planned-workout-repository.ts";
 import { CacheTTL, cachedProtectedQuery, protectedProcedure, router } from "../trpc.ts";
 import { ensureProvidersRegistered } from "./sync-helpers.ts";
+
+const MAX_PLANNED_RANGE_INCLUSIVE_DAYS = 90;
+const MS_PER_DAY = 86_400_000;
+
+/** Shared inverted/too-long check for explicit agenda and planned date ranges. */
+function inclusiveExplicitRangeError(startDate: string, endDate: string): string | null {
+  if (startDate > endDate) {
+    return "startDate must be on or before endDate.";
+  }
+  const startMs = Date.parse(`${startDate}T00:00:00.000Z`);
+  const endMs = Date.parse(`${endDate}T00:00:00.000Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+    return "startDate and endDate must be valid calendar dates.";
+  }
+  const inclusiveDays = Math.round((endMs - startMs) / MS_PER_DAY) + 1;
+  if (inclusiveDays > MAX_PLANNED_RANGE_INCLUSIVE_DAYS) {
+    return `Date range may span at most ${MAX_PLANNED_RANGE_INCLUSIVE_DAYS} inclusive calendar days.`;
+  }
+  return null;
+}
+
+function assertInclusivePlannedDateRange(dateRange: { startDate: string; endDate: string }) {
+  const message = inclusiveExplicitRangeError(dateRange.startDate, dateRange.endDate);
+  if (message) {
+    throw new TRPCError({ code: "BAD_REQUEST", message });
+  }
+}
 
 export interface CalendarDay {
   date: string;
@@ -37,60 +64,6 @@ export interface CalendarDay {
   trainingTimeBand: ActivityHeatmapBandId;
   trainingTimeMeaning: string;
 }
-
-const activityStatSchema = z.discriminatedUnion("status", [
-  z.object({
-    status: z.literal("available"),
-    label: z.string(),
-    value: z.string(),
-  }),
-  z.object({
-    status: activityDataStateUnavailableStatusSchema,
-    label: z.string(),
-    reason: z.string().trim().min(1),
-  }),
-]);
-
-const activityListSourceSchema = z.object({
-  origin: activityOriginSchema,
-  primarySourceLabel: z.string().nullable(),
-  sourceCount: z.number().int().positive(),
-  overlapSummary: z.string().nullable(),
-  tree: activitySourceTreeSchema,
-});
-
-const calendarActivityEntrySchema = z.object({
-  id: z.string(),
-  name: z.string().nullable(),
-  activityType: z.string(),
-  primaryActivityType: z.string().nullable(),
-  modality: z.string().nullable(),
-  startedAt: timestampStringSchema,
-  endedAt: timestampStringSchema.nullable(),
-  localTimeContext: recordLocalTimeContextSchema,
-  durationMin: z.number().nullable(),
-  source: activityListSourceSchema,
-  lastProcessedAt: timestampStringSchema.nullable(),
-  distanceMeters: z.number().nullable(),
-  distanceState: activityDataStateSchema,
-  elevationGainM: z.number().nullable(),
-  elevationState: activityDataStateSchema,
-  location: activityLocationSchema.nullable(),
-  tss: z.number().nullable(),
-  stats: z.array(activityStatSchema),
-  isProviderAbsent: z.boolean().optional(),
-  providerId: z.string().optional(),
-  providerAbsentAt: timestampStringSchema.nullable().optional(),
-  partialAbsentSources: z
-    .array(
-      z.object({
-        providerId: z.string(),
-        providerAbsentAt: timestampStringSchema.nullable(),
-        subsource: z.string().nullable().optional(),
-      }),
-    )
-    .optional(),
-});
 
 const calendarDayActivitiesSchema = z.object({
   date: dateStringSchema,
@@ -150,7 +123,7 @@ export const calendarRouter = router({
 
   weekList: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
-    keyVersion: "activity-calendar-power-stress-v12",
+    keyVersion: "activity-calendar-list-v14",
   })
     .input(activityListInputSchema)
     .output(z.array(calendarDayActivitiesSchema))
@@ -174,13 +147,27 @@ export const calendarRouter = router({
 
   weekListV2: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
-    keyVersion: "activity-calendar-page-power-stress-v3",
+    keyVersion: "activity-calendar-page-v6",
+    scopeByAccessWindow: true,
   })
     .input(
-      activityListInputSchema.extend({
-        page: z.number().int().nonnegative().default(0),
-        pageSize: z.number().int().min(1).max(100).default(20),
-      }),
+      activityListInputSchema
+        .extend({
+          startDate: z.iso.date().optional(),
+          dateOrder: z.enum(["oldest", "newest"]).optional(),
+          page: z.number().int().nonnegative().default(0),
+          pageSize: z.number().int().min(1).max(100).default(20),
+        })
+        .superRefine((value, context) => {
+          if (!value.startDate) return;
+          const message = inclusiveExplicitRangeError(value.startDate, value.endDate);
+          if (!message) return;
+          context.addIssue({
+            code: "custom",
+            message,
+            path: message.includes("on or before") ? ["startDate"] : ["endDate"],
+          });
+        }),
     )
     .output(
       z.object({
@@ -188,6 +175,10 @@ export const calendarRouter = router({
         totalCount: z.number().int().nonnegative(),
         page: z.number().int().nonnegative(),
         pageSize: z.number().int().positive(),
+        plannedWindow: z
+          .object({ startDate: dateStringSchema, endDate: dateStringSchema })
+          .nullable()
+          .optional(),
       }),
     )
     .query(async ({ ctx, input }) => {
@@ -209,19 +200,52 @@ export const calendarRouter = router({
       return repo.getPage(input);
     }),
 
+  upcomingWorkouts: protectedProcedure
+    .input(
+      z
+        .object({
+          providerId: z.string().min(1).optional(),
+          dateRange: z
+            .object({
+              startDate: z.iso.date(),
+              endDate: z.iso.date(),
+            })
+            .optional(),
+          activityType: z.string().min(1).optional(),
+        })
+        .optional(),
+    )
+    .output(z.array(plannedWorkoutDaySchema))
+    .query(({ ctx, input }) => {
+      if (input?.dateRange) {
+        assertInclusivePlannedDateRange(input.dateRange);
+      }
+      const today = formatDateYmdInTimeZone(new Date(), ctx.timezone);
+      return new PlannedWorkoutRepository(
+        ctx.db,
+        ctx.userId,
+        today,
+        input?.providerId,
+        ctx.accessWindow,
+      ).upcoming({
+        dateRange: input?.dateRange,
+        activityType: input?.activityType,
+      });
+    }),
+
   searchActivities: protectedProcedure
     .input(
       z.object({
         title: z.string().trim().min(1).max(200),
         activityType: z.string().min(1).optional(),
-        cursor: activityTitleCursorSchema.nullish(),
+        cursor: activitySearchCursorSchema.nullish(),
         pageSize: z.number().int().min(1).max(50).default(20),
       }),
     )
     .output(
       z.object({
-        activities: z.array(calendarActivityEntrySchema.extend({ date: dateStringSchema })),
-        next: activityTitleCursorSchema.nullable(),
+        activities: z.array(datedCalendarActivityEntrySchema),
+        next: activitySearchCursorSchema.nullable(),
       }),
     )
     .query(async ({ ctx, input }) => {
@@ -264,6 +288,7 @@ export const calendarRouter = router({
   activityOverview: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
     keyVersion: "activity-calendar-primary-type-v4",
+    scopeByAccessWindow: true,
   })
     .input(activityListInputSchema)
     .output(activityOverviewSchema)

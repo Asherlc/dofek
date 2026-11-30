@@ -1,4 +1,5 @@
-import { formatDateYmd } from "@dofek/format/format";
+import { activityAgendaRange, upcomingActivityAgendaRange } from "@dofek/format/activity-agenda";
+import { formatDateYmd, shiftDateYmd } from "@dofek/format/format";
 import type { ActivitySourceTree } from "@dofek/providers/activity-source-tree";
 import { providerLabel } from "@dofek/providers/providers";
 import type { Meta, StoryObj } from "@storybook/react-native";
@@ -63,8 +64,14 @@ function createStoryData(
   unknownDuration = false,
 ) {
   const today = formatDateYmd();
-  const yesterday = formatDateYmd(new Date(Date.now() - 86_400_000));
-  const queryInput = { weeks: 4, endDate: today };
+  const yesterday = shiftDateYmd(today, -1);
+  const agendaRange = activityAgendaRange("this-week", today);
+  const queryInput = {
+    weeks: agendaRange.weeks,
+    startDate: agendaRange.startDate,
+    endDate: agendaRange.endDate,
+    dateOrder: "newest" as const,
+  };
   const hangboarding =
     originProvider === "apple_health" && originSourceName === "Hang Ten Training";
   const primaryActivityType = climbingActivity
@@ -338,6 +345,46 @@ function createStoryData(
     coverage: [],
     acquisition: [],
   };
+  const upcomingWorkouts: AppRouterOutputs["calendar"]["upcomingWorkouts"] = [
+    {
+      date: today,
+      workouts: [
+        {
+          id: "story-plan-today",
+          providerId: "intervals.icu",
+          title: "Tempo intervals",
+          description: null,
+          sportType: "cycling",
+          startTime: "07:00",
+          steps: [
+            {
+              kind: "step",
+              text: "Warm-up",
+              durationSeconds: 600,
+              distanceMeters: null,
+              targets: [],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      date: shiftDateYmd(today, 2),
+      workouts: [
+        {
+          id: "story-plan-snapshot",
+          providerId: "intervals.icu",
+          title: "Easy endurance",
+          description: null,
+          sportType: "cycling",
+          startTime: null,
+          steps: [],
+          snapshotImportedAt: `${shiftDateYmd(today, -4)}T12:00:00.000Z`,
+        },
+      ],
+    },
+  ];
+
   return {
     today,
     queryInput,
@@ -351,6 +398,7 @@ function createStoryData(
     calendarData,
     processingStatus,
     activityImages,
+    upcomingWorkouts,
   };
 }
 
@@ -372,10 +420,42 @@ function createMockObservable(
         observer.next?.({ result: { data: storyData.activityOverview } });
       } else if (path === "calendar.calendarData") {
         observer.next?.({ result: { data: storyData.calendarData } });
+      } else if (path === "calendar.upcomingWorkouts") {
+        observer.next?.({ result: { data: storyData.upcomingWorkouts } });
       } else if (path === "processing.status") {
         observer.next?.({ result: { data: storyData.processingStatus } });
       } else if (path === "activity.images") {
         observer.next?.({ result: { data: storyData.activityImages } });
+      } else if (path === "activityLocation.search") {
+        observer.next?.({
+          result: {
+            data: {
+              activities: storyData.weekListV2.days.flatMap(({ date, activities }) =>
+                activities.map((activity) => ({ ...activity, date })),
+              ),
+              next: null,
+            },
+          },
+        });
+      } else if (path === "activityLocation.places") {
+        observer.next?.({
+          result: {
+            data: [
+              {
+                id: "oakland-ca",
+                label: "Oakland, CA, United States",
+                latitude: 37.8,
+                longitude: -122.3,
+              },
+              {
+                id: "oakland-or",
+                label: "Oakland, OR, United States",
+                latitude: 43.4,
+                longitude: -123.3,
+              },
+            ],
+          },
+        });
       } else {
         throw new Error(`Unhandled activities story tRPC operation: ${path}`);
       }
@@ -437,12 +517,36 @@ function MockProviders({
       storyData.weekListV2,
     );
     client.setQueryData(
-      [["calendar", "activityOverview"], { input: storyData.queryInput, type: "query" }],
+      [
+        ["calendar", "activityOverview"],
+        {
+          input: {
+            weeks: storyData.queryInput.weeks,
+            endDate: storyData.queryInput.endDate,
+          },
+          type: "query",
+        },
+      ],
       storyData.activityOverview,
     );
     client.setQueryData(
-      [["calendar", "calendarData"], { input: { days: 28 }, type: "query" }],
+      [
+        ["calendar", "calendarData"],
+        { input: { days: storyData.queryInput.weeks * 7 }, type: "query" },
+      ],
       storyData.calendarData,
+    );
+    client.setQueryData(
+      [
+        ["calendar", "upcomingWorkouts"],
+        {
+          input: {
+            dateRange: upcomingActivityAgendaRange(storyData.today),
+          },
+          type: "query",
+        },
+      ],
+      storyData.upcomingWorkouts,
     );
     client.setQueryData(
       [["processing", "status"], { input: { datasets: ["activity"] }, type: "query" }],
@@ -511,6 +615,28 @@ async function checkFullWidthMap(canvasElement: HTMLElement, activityName: strin
 
 export const Default: Story = {
   play: async ({ canvasElement }) => checkFullWidthMap(canvasElement, "Morning Ride"),
+};
+
+export const Upcoming: Story = {
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(canvas.getByRole("tab", { name: "Upcoming" }));
+    await expect(canvas.getByText("Tempo intervals")).toBeVisible();
+    await expect(canvas.getByText("Easy endurance")).toBeVisible();
+  },
+};
+
+export const LocationSearch: Story = {
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(canvas.getByRole("button", { name: "Location" }));
+    await userEvent.type(canvas.getByLabelText("Search activity locations"), "Oakland");
+    await userEvent.click(canvas.getByRole("button", { name: "Look up a place" }));
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Oakland, CA, United States" }),
+    );
+    await expect(canvas.getByText("Near Oakland, CA, United States")).toBeVisible();
+  },
 };
 
 export const TrainingTimeExpanded: Story = {

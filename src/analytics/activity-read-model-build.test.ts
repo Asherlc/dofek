@@ -6,7 +6,6 @@ import {
   countActivePeerDbActivities,
   countActivePeerDbProviderRows,
   countProviderAbsentPeerDbActivities,
-  waitForMetricStreamDeleteAcknowledgement,
   waitForPeerDbActivityDeletes,
   waitForPeerDbActivityRestores,
   waitForPeerDbProviderDeletes,
@@ -220,90 +219,6 @@ describe("activity-read-model-build", () => {
     await expect(
       waitForPeerDbActivityRestores(client, ["id-1"], { pollIntervalMs: 0, timeoutMs: 1 }),
     ).rejects.toThrow("Timed out waiting for PeerDB to reflect restoration of 1 activities");
-  });
-
-  it("waits until the metric-stream delete event is acknowledged by the ClickHouse sink", async () => {
-    const query = vi
-      .fn()
-      .mockResolvedValueOnce({ json: vi.fn().mockResolvedValue([{ acknowledgement_count: 0 }]) })
-      .mockResolvedValueOnce({ json: vi.fn().mockResolvedValue([{ acknowledgement_count: 1 }]) });
-    const client = createMockClickHouseClient(query);
-
-    await waitForMetricStreamDeleteAcknowledgement(client, "30000000-0000-4000-8000-000000000001", {
-      pollIntervalMs: 0,
-      timeoutMs: 100,
-    });
-
-    expect(query).toHaveBeenCalledTimes(2);
-    expect(query.mock.calls[0]?.[0]).toEqual(
-      expect.objectContaining({
-        query_params: { eventId: "30000000-0000-4000-8000-000000000001" },
-      }),
-    );
-  });
-
-  it("treats a missing metric-stream acknowledgement row as zero", async () => {
-    const query = vi
-      .fn()
-      .mockResolvedValueOnce({ json: vi.fn().mockResolvedValue([]) })
-      .mockResolvedValueOnce({ json: vi.fn().mockResolvedValue([{ acknowledgement_count: 1 }]) });
-    const client = createMockClickHouseClient(query);
-
-    await waitForMetricStreamDeleteAcknowledgement(client, "event-1", {
-      pollIntervalMs: 0,
-      timeoutMs: 100,
-    });
-
-    expect(query).toHaveBeenCalledTimes(2);
-  });
-
-  it("rejects malformed metric-stream acknowledgement counts", async () => {
-    const client = createMockClickHouseClient(
-      vi.fn().mockResolvedValue({
-        json: vi.fn().mockResolvedValue([{ acknowledgement_count: "invalid" }]),
-      }),
-    );
-
-    await expect(
-      waitForMetricStreamDeleteAcknowledgement(client, "event-1", {
-        pollIntervalMs: 0,
-        timeoutMs: 100,
-      }),
-    ).rejects.toThrow("acknowledgement_count");
-  });
-
-  it("honors the metric-stream deletion timeout boundary", async () => {
-    const query = vi.fn();
-    const client = createMockClickHouseClient(query);
-    vi.spyOn(Date, "now").mockReturnValueOnce(0).mockReturnValue(10);
-
-    await expect(
-      waitForMetricStreamDeleteAcknowledgement(client, "event-1", {
-        pollIntervalMs: 0,
-        timeoutMs: 10,
-      }),
-    ).rejects.toThrow("Timed out waiting for ClickHouse");
-    expect(query).not.toHaveBeenCalled();
-  });
-
-  it("waits for the configured interval before polling metric-stream deletes again", async () => {
-    vi.useFakeTimers();
-    const query = vi
-      .fn()
-      .mockResolvedValueOnce({ json: vi.fn().mockResolvedValue([{ acknowledgement_count: 0 }]) })
-      .mockResolvedValueOnce({ json: vi.fn().mockResolvedValue([{ acknowledgement_count: 1 }]) });
-    const client = createMockClickHouseClient(query);
-
-    const waitPromise = waitForMetricStreamDeleteAcknowledgement(client, "event-1", {
-      pollIntervalMs: 25,
-      timeoutMs: 100,
-    });
-    await vi.advanceTimersByTimeAsync(24);
-    expect(query).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-
-    await expect(waitPromise).resolves.toBeUndefined();
-    expect(query).toHaveBeenCalledTimes(2);
   });
 
   it("waits until every provider-scoped Postgres source is deleted in ClickHouse", async () => {

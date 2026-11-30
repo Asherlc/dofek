@@ -3,6 +3,15 @@ import { CatalogueSearchError } from "@dofek/climbing-catalogue";
 import { KayaCatalogueUnavailableError } from "@dofek/climbing-catalogue/kaya";
 import { ProviderServiceUnavailableError } from "@dofek/provider-http/rate-limit";
 import { describe, expect, it, vi } from "vitest";
+import { queryCache } from "../lib/cache.ts";
+import { runQueuedUserWorkUnlessAccountErasing } from "./account-erasure-work-guard.ts";
+import { createPortableSyncSlot, yieldSyncToPortableWorker } from "./portable-sync-slot.ts";
+import {
+  processGhostRouteClimbsJob,
+  processGhostRouteLabelsJob,
+} from "./process-ghost-route-labels-job.ts";
+import { processSyncJob } from "./process-sync-job.ts";
+import { getConfiguredProviderIds, getProviderQueueConfig } from "./provider-queue-config.ts";
 import { createWorkerQueues } from "./worker-queues.ts";
 import {
   EXPECTED_WORKER_COUNT,
@@ -18,9 +27,21 @@ import {
 
 const dependencies = await workerQueueDependencies();
 createWorkerQueues(dependencies);
+
+vi.mock("./portable-sync-slot.ts", () => ({
+  createPortableSyncSlot: vi.fn(),
+  yieldSyncToPortableWorker: vi.fn(),
+}));
+vi.mock("./process-ghost-route-labels-job.ts", () => ({
+  processGhostRouteClimbsJob: vi.fn(),
+  processGhostRouteLabelsJob: vi.fn(),
+}));
+
 describe("worker queues", () => {
   it("creates per-provider workers plus standard workers", async () => {
     const { Worker } = await import("bullmq");
+    vi.mocked(Worker).mockClear();
+    createWorkerQueues(dependencies);
     expect(Worker).toHaveBeenCalledTimes(EXPECTED_WORKER_COUNT);
     // Per-provider workers
     expect(Worker).toHaveBeenCalledWith("sync-strava", expect.any(Function), expect.any(Object));
@@ -47,6 +68,11 @@ describe("worker queues", () => {
     expect(Worker).toHaveBeenCalledWith("export-queue", expect.any(Function), expect.any(Object));
     expect(Worker).toHaveBeenCalledWith(
       "scheduled-sync-queue",
+      expect.any(Function),
+      expect.any(Object),
+    );
+    expect(Worker).toHaveBeenCalledWith(
+      "daily-scheduled-sync-queue",
       expect.any(Function),
       expect.any(Object),
     );
@@ -125,6 +151,65 @@ describe("worker queues", () => {
 
     expect(processSyncJob).toHaveBeenCalledWith(expect.any(Object), mockDatabase, signal);
   });
+
+  it.each([
+    { configured: "kilter", limited: false, yielded: true },
+    { configured: "tension, kilter, ", limited: false, yielded: true },
+    { configured: "tension", limited: false, yielded: false },
+    { configured: "kilter", limited: true, yielded: false },
+  ])(
+    "offers only configured queues without a limiter ($configured, limited=$limited)",
+    async ({ configured, limited, yielded }) => {
+      const { Worker } = await import("bullmq");
+      vi.mocked(Worker).mockClear();
+      vi.mocked(processSyncJob).mockClear();
+      vi.mocked(createPortableSyncSlot).mockClear();
+      vi.mocked(yieldSyncToPortableWorker).mockClear();
+      vi.stubEnv("SYNC_WORKER_PROVIDERS", configured);
+      vi.mocked(getConfiguredProviderIds).mockReturnValueOnce(["kilter"]);
+      vi.mocked(getProviderQueueConfig).mockReturnValueOnce({
+        concurrency: 1,
+        syncTier: "daily",
+        limiter: limited ? { max: 1, duration: 1000 } : undefined,
+      });
+      const handoff = new Error("job returned to the queue");
+      if (yielded) {
+        vi.mocked(yieldSyncToPortableWorker).mockImplementationOnce(async (getSlot) => {
+          await getSlot();
+          throw handoff;
+        });
+      }
+
+      try {
+        createWorkerQueues(dependencies);
+        const job = invokeProcessor(
+          "sync-kilter",
+          { providerId: "kilter", userId: "fixture" },
+          "claim",
+        );
+        if (yielded) {
+          await expect(job).rejects.toBe(handoff);
+          expect(createPortableSyncSlot).toHaveBeenCalledOnce();
+          expect(yieldSyncToPortableWorker).toHaveBeenCalledWith(
+            expect.any(Function),
+            expect.objectContaining({ name: "sync-kilter" }),
+            "kilter",
+            expect.objectContaining({ data: { providerId: "kilter", userId: "fixture" } }),
+            "claim",
+          );
+          expect(processSyncJob).not.toHaveBeenCalled();
+        } else {
+          await job;
+          expect(yieldSyncToPortableWorker).not.toHaveBeenCalled();
+          expect(processSyncJob).toHaveBeenCalledOnce();
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        vi.mocked(Worker).mockClear();
+        createWorkerQueues(dependencies);
+      }
+    },
+  );
 
   it("shared sync processor delegates to processSyncJob with cancellation", async () => {
     const { processSyncJob } = await import("./process-sync-job.ts");
@@ -478,7 +563,96 @@ describe("worker queues", () => {
     await invokeProcessor("post-sync-queue", { type: "user-refit", userId: "u" });
 
     expect(processPostSyncJob).toHaveBeenCalled();
+    expect(runQueuedUserWorkUnlessAccountErasing).toHaveBeenLastCalledWith(
+      dependencies.accountErasureWorkLockPool,
+      mockDatabase,
+      "u",
+      "post-sync refit",
+      expect.any(Function),
+    );
   });
+
+  it.each([
+    { type: "ghost-route-labels", labelsEnabled: true },
+    { type: "ghost-route-labels", labelsEnabled: false },
+    { type: "ghost-route-climbs", labelsEnabled: false },
+  ] as const)(
+    "routes $type with optional label configuration $labelsEnabled",
+    async ({ type, labelsEnabled }) => {
+      const { Worker } = await import("bullmq");
+      const { processPostSyncJob } = await import("./process-post-sync-job.ts");
+      const signal = new AbortController().signal;
+      const getClickHouseClient = vi.fn(dependencies.getClickHouseClient);
+      const config = {
+        provider: { apiKey: "fixture", region: "global" },
+        resultTtlMs: 60_000,
+      } as const;
+      const identity = {
+        userId: "00000000-0000-4000-8000-000000000001",
+        activityId: "00000000-0000-4000-8000-000000000002",
+        sourceVersion: "a".repeat(64),
+      };
+      const data =
+        type === "ghost-route-labels"
+          ? { type, ...identity, consentRevision: "2026-11-24T12:00:00.123456Z" }
+          : { type, ...identity };
+      const route = {
+        db: mockDatabase,
+        clickhouse: mockClickHouseClient,
+        cache: queryCache,
+        signal,
+      };
+
+      vi.mocked(processGhostRouteLabelsJob).mockClear();
+      vi.mocked(processGhostRouteClimbsJob).mockClear();
+      vi.mocked(Worker).mockClear();
+      createWorkerQueues({
+        ...dependencies,
+        getClickHouseClient,
+        ghostRouteLabelsConfig: labelsEnabled ? config : undefined,
+      });
+      try {
+        expect(await processorArity("post-sync-queue")).toBeGreaterThanOrEqual(3);
+        await vi.mocked(processPostSyncJob).withImplementation(
+          async (_job, _database, _getSensorStore, _refresh, prepare) => {
+            if (!prepare) throw new Error("Ghost preparation callback was not registered");
+            await prepare(data);
+          },
+          async () => {
+            await invokeProcessor("post-sync-queue", data, undefined, undefined, signal);
+          },
+        );
+      } finally {
+        vi.mocked(processPostSyncJob).mockReset();
+        vi.mocked(Worker).mockClear();
+        createWorkerQueues(dependencies);
+      }
+
+      expect(runQueuedUserWorkUnlessAccountErasing).toHaveBeenLastCalledWith(
+        dependencies.accountErasureWorkLockPool,
+        mockDatabase,
+        data.userId,
+        type,
+        expect.any(Function),
+      );
+      if (type === "ghost-route-climbs") {
+        expect(processGhostRouteClimbsJob).toHaveBeenCalledExactlyOnceWith(data, route);
+      } else {
+        expect(processGhostRouteClimbsJob).not.toHaveBeenCalled();
+      }
+      if (labelsEnabled) {
+        expect(processGhostRouteLabelsJob).toHaveBeenCalledExactlyOnceWith(data, {
+          ...route,
+          config,
+        });
+      } else {
+        expect(processGhostRouteLabelsJob).not.toHaveBeenCalled();
+      }
+      expect(getClickHouseClient).toHaveBeenCalledTimes(
+        type === "ghost-route-climbs" || labelsEnabled ? 1 : 0,
+      );
+    },
+  );
 
   it("runs global maintenance without a per-user work lock", async () => {
     const { runQueuedUserWorkUnlessAccountErasing } = await import(

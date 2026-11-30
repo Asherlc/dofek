@@ -7,6 +7,15 @@ import {
   enableCollectionNotifications,
 } from "../modules/background-refresh";
 
+// Suite-local, hoisted so the mock factory keeps one mutable object across
+// vi.resetModules(); tests flip isDevice to exercise the simulator path.
+const deviceMock = vi.hoisted(() => ({ isDevice: true }));
+vi.mock("expo-device", () => ({
+  get isDevice() {
+    return deviceMock.isDevice;
+  },
+}));
+
 const { mockRegisterQueryLifecycle, mockCleanupQueryLifecycle } = vi.hoisted(() => {
   const cleanup = vi.fn();
   return { mockRegisterQueryLifecycle: vi.fn(() => cleanup), mockCleanupQueryLifecycle: cleanup };
@@ -59,9 +68,15 @@ vi.mock("../lib/background-refresh-diagnostics", () => ({
 const mockLoadStatusCapability = vi.fn();
 const mockLoadPreparation = vi.fn();
 let rootAppStateCallback: ((state: AppStateStatus) => void) | null = null;
-const { mockPathname, mockRouterReplace } = vi.hoisted(() => ({
+interface StackScreenRegistration {
+  name: string;
+  options?: { title?: string; headerShown?: boolean };
+}
+
+const { mockPathname, mockRouterReplace, mockStackScreen } = vi.hoisted(() => ({
   mockPathname: { value: "/" },
   mockRouterReplace: vi.fn(),
+  mockStackScreen: vi.fn<(props: StackScreenRegistration) => void>(),
 }));
 const {
   mockFinishStartupPhase,
@@ -79,6 +94,7 @@ const {
 interface MockAuthStateValue {
   accountErasureCleanupInProgress?: boolean;
   accountSessionOwnerNonce?: string | null;
+  isCurrentSessionOwner?: (nonce: string | null) => boolean;
   user: { id: string; name?: string } | null;
   serverUrl: string;
   isLoading: boolean;
@@ -91,9 +107,11 @@ interface MockAuthStateValue {
 const { mockAuthState, mockLogout, mockRetryBootstrap } = vi.hoisted(() => {
   const logout = vi.fn(async () => undefined);
   const retryBootstrap = vi.fn(async () => undefined);
+  const ownerNonce = "11111111-1111-4111-8111-111111111111";
   const authState: { value: MockAuthStateValue } = {
     value: {
-      accountSessionOwnerNonce: "11111111-1111-4111-8111-111111111111",
+      accountSessionOwnerNonce: ownerNonce,
+      isCurrentSessionOwner: (nonce) => nonce !== null && nonce === ownerNonce,
       user: { id: "user-1" },
       serverUrl: "https://dofek.test",
       isLoading: false,
@@ -131,7 +149,10 @@ vi.mock("expo-router", async () => {
 
   const Stack = ({ children }: { children: ReactNode }) =>
     React.createElement("Stack", { "data-testid": "app-navigation" }, children);
-  Stack.Screen = () => null;
+  Stack.Screen = (props: StackScreenRegistration) => {
+    mockStackScreen(props);
+    return null;
+  };
 
   return {
     Stack,
@@ -147,7 +168,11 @@ vi.mock("expo-splash-screen", () => ({
 
 vi.mock("../lib/auth-context", () => ({
   AuthProvider: ({ children }: { children: ReactNode }) => children,
-  useAuth: () => mockAuthState.value,
+  useAuth: () => ({
+    isCurrentSessionOwner: (nonce: string | null) =>
+      nonce !== null && nonce === mockAuthState.value.accountSessionOwnerNonce,
+    ...mockAuthState.value,
+  }),
 }));
 
 vi.mock("../lib/account-erasure-storage", () => ({
@@ -355,14 +380,18 @@ mockCreateClient.mockImplementation(() => ({
   },
 }));
 
-async function importRootLayout() {
+async function importRootLayout(platformOS: "ios" | "android" | "web" = "ios") {
   vi.resetModules();
+  const { Platform } = await import("react-native");
+  Platform.OS = platformOS;
   return (await import("../app/_layout")).default;
 }
 
 describe("RootLayout background cleanup", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubGlobal("__DEV__", true);
+    deviceMock.isDevice = true;
     mockManualSyncControllers.length = 0;
     mockUseWhoopBleSync.mockReset();
     mockGetRequestStatus.mockResolvedValue("shouldRequest");
@@ -371,6 +400,8 @@ describe("RootLayout background cleanup", () => {
     mockRequestPermissions.mockResolvedValue(true);
     mockAuthState.value = {
       accountSessionOwnerNonce: "11111111-1111-4111-8111-111111111111",
+      isCurrentSessionOwner: (nonce) =>
+        nonce !== null && nonce === "11111111-1111-4111-8111-111111111111",
       user: { id: "user-1" },
       serverUrl: "https://dofek.test",
       isLoading: false,
@@ -411,6 +442,37 @@ describe("RootLayout background cleanup", () => {
     );
     rendered.unmount();
   });
+
+  it.each([true, false])(
+    "does not start automatic WHOOP BLE sync on a simulator (__DEV__=%s)",
+    async (isDev) => {
+      vi.stubGlobal("__DEV__", isDev);
+      deviceMock.isDevice = false;
+      const RootLayout = await importRootLayout();
+      const rendered = render(<RootLayout />);
+
+      await waitFor(() => expect(mockInitBackgroundHealthKitSync).toHaveBeenCalledOnce());
+      expect(mockUseWhoopBleSync).not.toHaveBeenCalled();
+      // Unrelated startup remains active on the simulator.
+      expect(mockUseBleHeartRateSync).toHaveBeenCalled();
+      expect(mockCreateRefreshDiagnostics).toHaveBeenCalledOnce();
+      rendered.unmount();
+    },
+  );
+
+  it.each(["android", "web"] as const)(
+    "starts automatic WHOOP BLE sync on %s even when the device reports an emulator",
+    async (platformOS) => {
+      deviceMock.isDevice = false;
+      const RootLayout = await importRootLayout(platformOS);
+      const rendered = render(<RootLayout />);
+
+      await waitFor(() => expect(mockUseWhoopBleSync).toHaveBeenCalled());
+      // Simulator-only suppression must not change Android/Web behavior.
+      expect(mockUseBleHeartRateSync).toHaveBeenCalled();
+      rendered.unmount();
+    },
+  );
 
   it("keeps WHOOP owned by its mounted hook when the auth cleanup nonce changes", async () => {
     const { useWhoopBleSync } =
@@ -781,6 +843,28 @@ describe("RootLayout background cleanup", () => {
     expect(enableCollectionNotifications).not.toHaveBeenCalled();
   });
 
+  it("preserves native alerts while stale global erasure cleanup retains a replacement user", async () => {
+    const replacementOwner = "22222222-2222-4222-8222-222222222222";
+    mockAuthState.value = {
+      accountErasureCleanupInProgress: true,
+      accountSessionOwnerNonce: replacementOwner,
+      isCurrentSessionOwner: (nonce) => nonce === replacementOwner,
+      user: { id: "user-2" },
+      serverUrl: "https://dofek.test",
+      isLoading: false,
+      sessionToken: "replacement-session",
+      bootstrapError: null,
+      logout: mockLogout,
+      retryBootstrap: mockRetryBootstrap,
+    };
+    const RootLayout = await importRootLayout();
+    const rendered = render(<RootLayout />);
+
+    expect(await rendered.findByText("Finishing account deletion cleanup…")).toBeTruthy();
+    expect(disableCollectionNotifications).not.toHaveBeenCalled();
+    expect(enableCollectionNotifications).not.toHaveBeenCalled();
+  });
+
   it("blocks a later authenticated account and all producers while cleanup is pending", async () => {
     mockLoadStatusCapability.mockResolvedValue({
       cleanupOwnerNonce: "11111111-1111-4111-8111-111111111111",
@@ -1009,5 +1093,20 @@ describe("RootLayout background cleanup", () => {
       type: "single",
       options: expect.anything(),
     });
+  });
+
+  it("registers the Data Sources list and detail in the root stack with native headers", async () => {
+    const RootLayout = await importRootLayout();
+    const rendered = render(<RootLayout />);
+    await waitFor(() => expect(rendered.getByTestId("app-navigation")).toBeTruthy());
+
+    const screens = mockStackScreen.mock.calls.map(([props]) => props);
+    const listScreen = screens.find((screen) => screen.name === "providers/index");
+    const detailScreen = screens.find((screen) => screen.name === "providers/[id]");
+    expect(listScreen?.options?.title).toBe("Data Sources");
+    expect(listScreen?.options?.headerShown).not.toBe(false);
+    expect(detailScreen?.options?.title).toBe("Provider Detail");
+    expect(detailScreen?.options?.headerShown).not.toBe(false);
+    rendered.unmount();
   });
 });

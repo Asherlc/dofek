@@ -1,14 +1,25 @@
 import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { QueryStatePanel } from "../../components/QueryStatePanel";
+import { WhoopBatteryStatus } from "../../components/WhoopBatteryStatus";
 import {
   type BluetoothDevice,
   getBluetoothDevices,
   subscribeBluetoothDevices,
 } from "../../lib/bluetooth-device-catalog";
+import { bluetoothDeviceStatusLabel } from "../../lib/bluetooth-device-status-label";
 import { captureException } from "../../lib/telemetry";
+import { isUnsupportedWhoopDevice } from "../../lib/whoop-ble-errors";
 import {
   connect as connectHeartRate,
   disconnect as disconnectHeartRate,
@@ -18,12 +29,19 @@ import {
   connect as connectWhoop,
   disconnect as disconnectWhoop,
   findWhoop,
+  setManagedHistoryEnabled,
   startImuStreaming,
   stopImuStreaming,
 } from "../../modules/whoop-ble";
 import { colors, fontSize, fontWeight, radius, spacing } from "../../theme";
 
-type DeviceAction = "connect" | "disconnect" | "forget" | "start-streaming" | "stop-streaming";
+type DeviceAction =
+  | "connect"
+  | "disconnect"
+  | "forget"
+  | "start-streaming"
+  | "stop-streaming"
+  | "toggle-managed-history";
 
 function errorMessage(error: unknown): string {
   return userFacingErrorMessage(
@@ -117,17 +135,31 @@ export default function BluetoothDeviceDetailScreen() {
             return;
           }
         } else if (action === "connect") {
-          const peripheralId = device.peripheralId ?? (await findWhoop())?.id;
+          // Unsupported NO_SERVICE identity must not be reused; rescan for a supported strap.
+          const peripheralId = device.unsupportedDevice
+            ? (await findWhoop())?.id
+            : (device.peripheralId ?? (await findWhoop())?.id);
           if (!peripheralId) {
             throw new Error("WHOOP strap not found");
           }
-          await connectWhoop(peripheralId);
+          try {
+            await connectWhoop(peripheralId);
+          } catch (connectionError: unknown) {
+            if (!isUnsupportedWhoopDevice(connectionError)) throw connectionError;
+          }
         } else if (action === "disconnect") {
           disconnectWhoop();
         } else if (action === "start-streaming") {
           await startImuStreaming();
         } else if (action === "stop-streaming") {
           await stopImuStreaming();
+        } else if (action === "toggle-managed-history") {
+          const peripheralId = device.peripheralId;
+          if (!peripheralId) {
+            throw new Error("Cannot toggle managed history without a peripheral ID");
+          }
+          const currentState = device.managedHistoryEnabled ?? false;
+          await setManagedHistoryEnabled(peripheralId, !currentState);
         }
         await loadDevice();
       } catch (actionError: unknown) {
@@ -146,6 +178,35 @@ export default function BluetoothDeviceDetailScreen() {
     },
     [device, loadDevice, pendingAction, router],
   );
+
+  const handleManagedHistoryPress = () => {
+    if (
+      pendingAction ||
+      !device ||
+      device.kind !== "whoop" ||
+      !device.peripheralId ||
+      device.managedHistoryEnabled === undefined
+    ) {
+      return;
+    }
+    const currentState = device.managedHistoryEnabled;
+    if (currentState) {
+      void runAction("toggle-managed-history");
+      return;
+    }
+    Alert.alert(
+      "Enable Dofek-managed history",
+      "WHOOP Bluetooth access must be off to enable Dofek-managed history. WHOOP may miss samples if both apps sync. Dofek starts on the next connection.",
+      [
+        {
+          text: "Enable",
+          style: "default",
+          onPress: () => void runAction("toggle-managed-history"),
+        },
+        { text: "Cancel", style: "cancel" },
+      ],
+    );
+  };
 
   if (loading && devices.length === 0) {
     return (
@@ -169,13 +230,31 @@ export default function BluetoothDeviceDetailScreen() {
   }
 
   const connected = isConnected(device.connectionState);
+  const hasCurrentBattery =
+    device.connectionState === "ready" || device.connectionState === "streaming";
+  const battery =
+    device.kind === "whoop" && device.battery
+      ? hasCurrentBattery
+        ? device.battery
+        : { percentage: null, isCharging: null }
+      : undefined;
   const connectionAction: DeviceAction = connected ? "disconnect" : "connect";
   const connectionLabel = connected ? `Disconnect ${device.name}` : `Connect ${device.name}`;
+  const statusLabel = bluetoothDeviceStatusLabel(device);
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <Text style={styles.title}>{device.name}</Text>
-      <Text style={styles.connectionState}>{device.connectionState}</Text>
+      <Text style={styles.connectionState}>{statusLabel}</Text>
+
+      {battery ? (
+        <View style={[styles.card, styles.batteryCard]}>
+          <Text accessibilityRole="header" style={styles.cardTitle}>
+            Battery
+          </Text>
+          <WhoopBatteryStatus {...battery} style={styles.batteryReadout} />
+        </View>
+      ) : null}
 
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Native diagnostics</Text>
@@ -279,6 +358,29 @@ export default function BluetoothDeviceDetailScreen() {
           </Text>
         </Pressable>
       ) : null}
+      {device.kind === "whoop" &&
+        device.peripheralId &&
+        device.managedHistoryEnabled !== undefined && (
+          <Pressable
+            accessibilityRole="switch"
+            accessibilityLabel="Dofek-managed history"
+            accessibilityState={{
+              busy: pendingAction === "toggle-managed-history",
+              disabled: pendingAction !== null,
+              checked: device.managedHistoryEnabled,
+            }}
+            disabled={pendingAction !== null}
+            onPress={handleManagedHistoryPress}
+            style={[
+              styles.secondaryButton,
+              pendingAction === "toggle-managed-history" ? styles.disabledButton : null,
+            ]}
+          >
+            <Text style={styles.streamingButtonText}>
+              {device.managedHistoryEnabled ? "Disable" : "Enable"} Dofek-managed history
+            </Text>
+          </Pressable>
+        )}
     </ScrollView>
   );
 }
@@ -321,6 +423,15 @@ const styles = StyleSheet.create({
     fontSize: fontSize.xs,
     fontWeight: fontWeight.bold,
     textTransform: "uppercase",
+  },
+  batteryCard: {
+    alignItems: "center",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+  },
+  batteryReadout: {
+    maxWidth: "100%",
   },
   primaryDiagnostic: {
     color: colors.text,

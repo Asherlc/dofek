@@ -73,6 +73,40 @@ and [loading runbook](performance/loading-performance-runbook.md) for performanc
 investigation. Run monitor queries against the live datasets before creating
 monitors; their configuration is not automatically applied.
 
+## Production latency dashboard
+
+In Axiom, open **Dofek Production Latency** to rank provider sync attempts,
+provider API hosts, tRPC query procedures, and Postgres statement fingerprints.
+The default range is seven days. Read the sample count alongside p95 and use
+total time to identify operations that accumulate latency through repeated
+calls. The tRPC, Postgres, and ClickHouse tables include the trace ID of the
+slowest observation in each group.
+
+The [provider worker](../src/jobs/sync-provider-execution.ts) emits one
+`provider.sync_attempt` log for each executed attempt, with `provider` and
+`duration_ms` in `attributes.custom`. Retries and continuations are measured
+individually. The timer covers worker execution and result handling. Queue
+wait, cooldown before execution, and downstream analytics jobs fall outside
+that interval. The provider API table uses outbound HTTP spans grouped by
+host. The ClickHouse HTTP and queue panels report client request duration and
+instrumented queue wait.
+
+The **ClickHouse model runtimes (dbt)** table ranks completed model runs such
+as `daily_sleep` and `resting_heart_rate_sleep_window`. After an owned dbt
+invocation validates its artifacts and completes, the runner logs
+`analytics.dbt_model` with the model name and dbt's `execution_time` converted
+to milliseconds.
+Repeated bounded passes each contribute a sample.
+[Dofek dbt runner](../src/analytics/dbt-build.ts) ·
+[dbt run results](https://docs.getdbt.com/reference/artifacts/run-results-json).
+
+After deploying the worker, confirm that a completed sync attempt appears in
+the provider table under its provider ID. After the analytics worker completes
+a successful build, confirm that the dbt table lists its model runtimes. Use the
+[Axiom table](https://axiom.co/docs/dashboard-elements/table)
+and [custom log fields](https://axiom.co/docs/apl/data-types/map-fields)
+documentation when editing the panel.
+
 ## Traefik server-error access logs
 
 Traefik sends only `500`–`599` access-log records as OTLP logs to `dofek-logs`
@@ -111,6 +145,26 @@ backend. Zero means no upstream HTTP response was recorded and does not identify
 a specific cause. Service fields can be absent when no backend was selected.
 See the [Traefik 3.6.25 field middleware](https://raw.githubusercontent.com/traefik/traefik/v3.6.25/pkg/middlewares/accesslog/field_middleware.go)
 and [proxy error handler](https://raw.githubusercontent.com/traefik/traefik/v3.6.25/pkg/proxy/httputil/proxy.go).
+
+## Traefik request counts
+
+Traefik exports native OTLP metrics over HTTP to
+`http://collector:4318/v1/metrics`. The collector forwards
+`traefik_router_requests_total` to `dofek-host-metrics`. Its Traefik filter
+keeps only that counter, which avoids creating metric series from incoming
+Host headers used by the HTTP duration histogram.
+[Traefik metric labels](https://doc.traefik.io/traefik/v3.6/reference/install-configuration/observability/metrics/#router-metrics)
+· [HTTP duration source](https://github.com/traefik/traefik/blob/v3.6.25/pkg/middlewares/observability/semconv.go#L59-L74)
+· [Collector filter](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.165.0/processor/filterprocessor/README.md).
+
+In Axiom Metrics Builder, select `dofek-host-metrics` and
+`traefik_router_requests_total`. Use `align` with `prom::rate` to see how fast
+the cumulative counter changes over the selected window. Filter by
+`router="web-unavailable@file"` and `code="503"` for outage responses.
+`router="web@swarm"` shows requests handled by the regular web router. These
+counters measure traffic that reaches Traefik. An outage without matching
+requests can leave no series for that window.
+[Axiom Metrics Builder](https://axiom.co/docs/query-data/explore#query-metrics).
 
 ## Post-deploy acceptance
 

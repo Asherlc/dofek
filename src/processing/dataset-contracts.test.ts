@@ -130,6 +130,41 @@ describe("dataset contracts", () => {
     expect(training?.analyticsModels).toContain("activity_heart_rate_distribution");
   });
 
+  it.each([
+    ["activity", "apple_health"],
+    ["metric_stream", "whoop_ble"],
+  ])(
+    "rebuilds heart-rate coverage and refreshes Sleep after %s changes from %s",
+    (dataType, provider) => {
+      const activity = datasetsForProvider(provider, [dataType]).find(
+        (contract) => contract.key === "activity",
+      );
+      expect(activity?.analyticsModels).toContain("activity_heart_rate_coverage");
+      expect(
+        buildProcessingCacheEvents({
+          runId: "coverage-rebuild",
+          targets: [
+            { operationId: "coverage-import", datasetKey: "activity", userId: "coverage-user" },
+          ],
+          outcomes: [
+            {
+              userId: "coverage-user",
+              path: "sleep.lateWorkouts",
+              status: "succeeded",
+              errorMessage: null,
+            },
+            {
+              userId: "coverage-user",
+              path: "sleep.list",
+              status: "failed",
+              errorMessage: "unrelated",
+            },
+          ],
+        }),
+      ).toMatchObject([{ status: "succeeded" }]);
+    },
+  );
+
   it("keeps training incomplete until exact heart-rate distribution processing finishes", () => {
     const training = DATASET_CONTRACTS.find((contract) => contract.key === "training");
     if (!training) throw new Error("Missing training dataset contract");
@@ -271,6 +306,14 @@ describe("dataset contracts", () => {
     );
     expect(processingDatasetKeysForProvider("bodyspec", [])).toEqual(["body", "providers"]);
     expect(processingDatasetKeysForProvider("ziva")).toEqual(["nutrition", "providers"]);
+    expect(processingDatasetKeysForProvider("trailforks")).toEqual([
+      "activity",
+      "hiking",
+      "cycling",
+      "recovery",
+      "training",
+      "providers",
+    ]);
   });
 
   it("maps imports to bounded scopes and selects only emitted output paths", () => {
@@ -306,6 +349,31 @@ describe("dataset contracts", () => {
     ]);
     expect(requiredCdcEvidence(providers, ["metric_stream"])).toEqual([
       { kind: "clickhouse_sink_ack", sinkName: "metric_stream_clickhouse_sink" },
+    ]);
+  });
+
+  it("keeps Intervals.icu calendar data in the existing relational provider scope", () => {
+    expect(processingDatasetKeysForProvider("intervals.icu")).toEqual([
+      "activity",
+      "hiking",
+      "cycling",
+      "recovery",
+      "training",
+      "body",
+      "providers",
+    ]);
+    expect(processingDatasetKeysForProvider("intervals.icu")).not.toContain("calendar");
+    expect(PRODUCTION_DBT_MODELS).not.toContain("planned_workout");
+    const activity = DATASET_CONTRACTS.find((contract) => contract.key === "activity");
+    expect(activity?.cacheQueryFamilies).toEqual([
+      "activity",
+      "running",
+      "dashboard",
+      "providerDetail",
+      "sleep.lateWorkouts",
+    ]);
+    expect(requiredCdcEvidence(activity ?? DATASET_CONTRACTS[0], ["relational"])).toEqual([
+      { kind: "peerdb_marker", flowName: "dofek_fitness_raw_analytics" },
     ]);
   });
 

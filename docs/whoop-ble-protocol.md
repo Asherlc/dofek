@@ -24,6 +24,52 @@ All generations use the same suffix pattern — replace the `0001` in the servic
 | `0005` | DATA_FROM_STRAP | Strap → Phone | Notify |
 | `0007` | MEMFAULT | Strap → Phone | Notify |
 
+## Battery status
+
+Battery percentage and charging are local connection facts, not health samples.
+The native module discovers the optional standard Battery Service (`180F`),
+reads Battery Level (`2A19`), and subscribes when the characteristic supports
+notifications. Accept exactly one byte in the range 0–100. The Bluetooth SIG
+defines the [Battery Level characteristic's behavior](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/BAS_v1.1/out/en/index-en.html).
+A [WHOOP MG service capture](https://github.com/megablocks/openwhoop/blob/main/whoop-mg-protocol-analysis.md#1-gatt-service-map)
+observed this characteristic with read/notify properties; its absence on another
+device does not prevent sensor capture.
+
+Only use the standard level after this connection's WHOOP service has identified
+the family. Harvard/WHOOP 4 is excluded: the pinned upstream
+[battery-source evidence](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/android/app/src/main/java/com/noop/ble/BatterySource.kt#L17-L30)
+records its standard characteristic reporting 81% while the vendor report showed
+39.2%. The current acquisition does not add the Harvard-specific command or
+frame decoder, so unsupported Harvard battery readings remain unavailable.
+
+The standard level does not establish charging. Subscribe separately to the
+WHOOP event characteristic (suffix `0004`) and decode supported, CRC-validated
+`EVENT` (`0x30`) frames. In the eight-byte Maverick/Puffin envelope:
+
+| Field | Offset within inner payload | Meaning |
+|---|---|---|
+| Event number | 2 | 3 = battery level; 7/8 = charging on/off |
+| Event body length | 10–11 | Little-endian length of the body beginning at byte 12 |
+| Battery level in event 3 | 13–14 | Little-endian decipercent; divide by 10, valid 0–1000 |
+| Charging in event 3 | 22 | Bit 0; set means charging |
+
+These offsets refer to the packet payload, excluding the eight-byte frame
+header. The existing native frame object retains the four-byte CRC32 trailer,
+so length checks must exclude that trailer before accessing event fields.
+The pinned upstream [WHOOP 5 event evidence](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/Packages/WhoopProtocol/Tests/WhoopProtocolTests/Whoop5EventTests.swift)
+includes a real packet reporting 49.9%, not charging; its
+[protocol reference](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL.md)
+documents the charging bit and on/off event numbers. Regression mutations that
+set the bit or change an event number are synthetic test inputs, not additional
+hardware captures. This addition does not add Harvard frame transport support.
+
+Standard level updates preserve an observed charging state, and charging-only
+events preserve an observed percentage. Charging remains unknown until reported.
+Malformed packets cannot introduce new values. The connection manager clears
+both facts and event fragments on disconnect or peripheral replacement, and
+optional battery channels do not participate in required sensor readiness.
+No battery history, battery-pack estimate, command polling, or upload is added.
+
 ## Frame Format
 
 ### Maverick/Puffin (8-byte header, confirmed)
@@ -171,6 +217,62 @@ The WHOOP app performs this sequence on connection:
 8. Strap streams `HISTORICAL_DATA (0x2F)` + `REALTIME_RAW_DATA (0x2B)` + `CONSOLE_LOGS (0x32)` packets
 9. App sends `HISTORICAL_DATA_RESULT (0x17)` ACKs for each chunk
 10. Concurrent: strap streams `REALTIME_DATA (0x28)` with HR + orientation quaternion at ~1 Hz
+
+### Historical offload checkpoint
+
+The March 29, 2026 WHOOP iOS PacketLogger capture shows the app reading the
+strap's `GET_DATA_RANGE (0x22)` and starting an offload with
+`SEND_HISTORICAL_DATA (0x16)`. Both requests carry a single `00` command-data
+byte. The strap brackets historical records with `METADATA (0x31)` subtypes
+`HISTORY_START (0x01)` and `HISTORY_END (0x02)`. With the captured eight-byte
+header, `HISTORY_END` carries an eight-byte token at frame offsets 21–28
+(payload offsets 13–20). The app echoes `01` followed by that exact token in
+`HISTORICAL_DATA_RESULT (0x17)` using an ATT Write Request. The strap returns
+a command response and advances to the next chunk. See the [retained ATT
+fixture](../packages/mobile/modules/whoop-ble/Tests/fixtures/imu-activation-capture.tsv#L347-L620)
+and the [independent WHOOP 5.0 offload experiments](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/BLE_REVERSE_ENGINEERING.md#whoop-50-historical-offload).
+
+Reassembling captured ATT values by characteristic and checking the WHOOP
+payload CRC32 yielded five acknowledged chunks containing 71 `0x2F` R18
+records. The first little-endian word of the token advanced from `116403`
+through `116405`, `116406`, `116407`, and `116408`. The strap then emitted
+`HISTORY_COMPLETE (0x03)`. The next `GET_DATA_RANGE` response reported
+`116408` in all three range fields where the earlier response carried
+`116402`, `116407`, and `116402`. The app sent `0x16` with `00` again. The strap
+returned a `HISTORY_END` token of eight `FF` bytes with zero historical
+records, and the app sent `ABORT_HISTORICAL_TRANSMITS (0x14)`.
+[Packet decoder reference](https://www.wireshark.org/docs/man-pages/tshark.html).
+
+The range change and identical requests support a strap-owned checkpoint.
+The capture spans one uninterrupted WHOOP link. The expected behavior on
+reconnect is a fresh offload request that starts at the strap's unacknowledged
+history. To verify that, capture a disconnect before a chunk acknowledgment
+and another after the strap confirms one. Compare the first returned chunk
+with the last acknowledged token, and use source timestamps to establish
+whether records cover the time the link was down. This capture establishes
+stored R18 replay. Availability of samples from the separate high-rate IMU
+stream during a disconnect remains unverified.
+
+Dofek saves replayed samples from WHOOP sync by default. The optional
+**Dofek-managed history** setting appears in the iPhone's Bluetooth device
+details for a supported strap. Enable it when Dofek is the strap's sole sync
+client. You can revoke WHOOP's Bluetooth permission on this iPhone in
+**Settings → Privacy & Security → Bluetooth**. Enabling takes effect when
+capture starts on the next connection. Disabling stops future Dofek history
+requests and acknowledgments on the current connection. The setting is bound
+to the strap and local upload account. Sign-out and account erasure clear it.
+[Apple Bluetooth permissions](https://support.apple.com/en-us/102267).
+
+The [reconnect handler](../packages/mobile/modules/whoop-ble/ios/WhoopBleModule+ConnectionManagerDelegate.swift)
+restores live stream activation and starts the optional offload after
+notification readiness. The offload accepts the captured format-1 response
+and R18 history layout. The chunk count at `HISTORY_END` payload bytes 9–12
+matched the number of history records, event frames and console frames in all
+five captured chunks. Dofek checks that count and waits for the notification's
+SQLite commit before sending a trim acknowledgment. Ambiguous, missing or
+unsupported historical records leave the chunk unacknowledged. The active
+mode has fixture and simulator coverage. Physical reconnect behavior and
+coverage of an actual outage still require a hardware trace.
 
 ## Authentication / Bonding
 

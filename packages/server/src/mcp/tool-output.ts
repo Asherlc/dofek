@@ -1,4 +1,7 @@
-import { recordLocalTimeContextSchema } from "@dofek/format/record-local-time";
+import {
+  localTimeSourceSchema,
+  recordLocalTimeContextSchema,
+} from "@dofek/format/record-local-time";
 import { healthMetricSchema } from "@dofek/mcp-contracts/health-explorer";
 import { FREE_ROCK_GRADE_SYSTEMS } from "@dofek/training/climbing-grades";
 import { z } from "zod";
@@ -10,12 +13,14 @@ import {
 } from "../contracts/activity-location.ts";
 import { baselineRelativeMetricSchema } from "../contracts/baseline-relative-metrics.ts";
 import { climbingLogEntryDetailResponseSchema } from "../contracts/climbing-log-contracts.ts";
+import { cyclingPowerCurveEffortSchema } from "../contracts/cycling-power-profile.ts";
 import { activityOriginColumnsSchema } from "../models/activity-origin.ts";
 import {
   fingerLoadingExerciseSchema,
   fingerLoadingGripPositionSchema,
   fingerLoadingLateralitySchema,
 } from "../repositories/climbing-training-log-repository.ts";
+import { sleepEpisodeTimingSchema } from "../repositories/sleep-episode-analysis.ts";
 import { sourceReferenceSchema } from "./analytical-evidence.ts";
 import { analyticalTrainingLoadOutputSchema } from "./analytical-training-load-output.ts";
 import { cyclingTrainingMetricsOutputSchema } from "./cycling-training-metrics-output.ts";
@@ -111,30 +116,17 @@ export const dataCoverageOutputSchema = jsonResult(
   ),
 );
 
-const localTimeContextSchema = z.object({
-  timezone: nullableString,
-  startUtcOffsetMinutes: z.number().nullable(),
-  endUtcOffsetMinutes: z.number().nullable(),
-  source: z.enum([
-    "provider_timezone",
-    "provider_offset",
-    "device_timezone",
-    "device_offset",
-    "user_home_timezone",
-    "unknown",
-  ]),
-});
 export const sleepSummaryOutputSchema = jsonResult(
   z.array(
-    z.object({
+    sleepEpisodeTimingSchema.extend({
       date: z.string(),
       staging_available: z.boolean(),
       total_duration_minutes: nullableNumber,
       sleep_efficiency_pct: nullableNumber,
       time_in_bed_minutes: nullableNumber,
       onset_time: nullableString,
+      recording_start_time: nullableString,
       wake_time: nullableString,
-      local_time_context: localTimeContextSchema,
       stages: z.object({
         rem_minutes: nullableNumber,
         sws_minutes: nullableNumber,
@@ -143,7 +135,6 @@ export const sleepSummaryOutputSchema = jsonResult(
       }),
       sleep_consistency_pct: z.null(),
       respiratory_rate_avg: nullableNumber,
-      source_provider: nullableString,
     }),
   ),
 );
@@ -166,7 +157,7 @@ const activityListItemSchema = z.object({
   timezone: nullableString,
   start_utc_offset_minutes: nullableNumber,
   end_utc_offset_minutes: nullableNumber,
-  local_time_source: localTimeContextSchema.shape.source,
+  local_time_source: localTimeSourceSchema,
   source_providers: z.array(z.string()),
   avg_hr: nullableNumber,
   max_hr: nullableNumber,
@@ -184,8 +175,19 @@ const activityListItemSchema = z.object({
   sample_count: nullableNumber.optional(),
   location: activitySearchLocationSchema.nullable().optional(),
 });
+const compactActivityListItemSchema = z.strictObject({
+  id: z.string(),
+  canonical_type: z.string(),
+  started_at: z.string(),
+  ended_at: nullableString,
+  source_providers: z.array(z.string()),
+});
 export const searchActivitiesOutputSchema = jsonResult(
-  z.object({ items: z.array(activityListItemSchema), totalCount: z.number().int().nonnegative() }),
+  z.object({
+    items: z.array(z.union([activityListItemSchema, compactActivityListItemSchema])),
+    totalCount: z.number().int().nonnegative(),
+    next_cursor: nullableString,
+  }),
 );
 
 const activityPowerSummarySchema = z.object({
@@ -543,58 +545,6 @@ export const cyclingPerformanceOutputSchema = jsonResult(
   }),
 );
 
-const cyclingPowerCurveWeightSourceSchema = z
-  .object({
-    date: z.string(),
-    recorded_at: z.string(),
-    value_kg: z.number().positive(),
-    provider: z.string().min(1),
-    source_record_id: nullableString,
-    measurement_kind: z.literal("direct"),
-  })
-  .strict();
-const cyclingPowerCurveWeightSchema = z.union([
-  z
-    .object({
-      value_kg: z.number().positive(),
-      kind: z.enum(["measured", "interpolated", "nearest"]),
-      method: z.enum(["same_day", "linear_interpolation", "nearest_within_30_days"]),
-      quality: z.enum(["high", "medium", "low"]),
-      distance_days: z.number().nonnegative(),
-      sources: z.array(cyclingPowerCurveWeightSourceSchema).min(1),
-    })
-    .strict(),
-  z.object({ value_kg: z.null(), reason: z.string().min(1) }).strict(),
-]);
-const cyclingPowerCurveEffortSchema = z
-  .object({
-    duration_seconds: z.number().int().positive(),
-    watts: z.number().nonnegative(),
-    watts_per_kg: z.number().nonnegative().nullable(),
-    watts_per_kg_reason: nullableString,
-    weight: cyclingPowerCurveWeightSchema,
-    activity_id: z.uuid(),
-    date: z.string(),
-    started_at: z.string(),
-    start_offset_seconds: z.number().nonnegative().nullable(),
-    canonical_type: z.string(),
-    power_kind: z.enum(["direct", "estimated", "unknown"]),
-    source_providers: z.array(z.string()),
-    source_devices: z.array(z.string()),
-    member_activity_ids: z.array(z.uuid()),
-    quality: z
-      .object({
-        status: z.enum(["high", "moderate", "limited"]),
-        reasons: z.array(z.string()),
-        observed_samples: z.number().int().nonnegative().nullable(),
-        coverage_pct: z.number().min(0).max(100).nullable(),
-        continuity_tolerance_seconds: z.number().positive().nullable(),
-        median_sample_interval_seconds: z.number().positive().nullable(),
-        largest_gap_seconds: z.number().nonnegative().nullable(),
-      })
-      .strict(),
-  })
-  .strict();
 export const cyclingPowerCurveOutputSchema = z
   .object({
     result: z
@@ -626,7 +576,7 @@ const activityDetailSchema = z.object({
   timezone: nullableString,
   start_utc_offset_minutes: nullableNumber,
   end_utc_offset_minutes: nullableNumber,
-  local_time_source: localTimeContextSchema.shape.source,
+  local_time_source: localTimeSourceSchema,
   subsource: nullableString,
   source_providers: z.array(z.string()),
   source_external_ids: z

@@ -29,9 +29,20 @@ final class WhoopBleConnectionManager {
     var centralManager: (any WhoopBleCentralManaging)?
     var cmdResponseCharacteristic: CBCharacteristic?
     var dataCharacteristic: CBCharacteristic?
+    var whoopService: CBService?
+    var batteryService: CBService?
+    var batteryLevelCharacteristic: CBCharacteristic?
+    var batteryEventCharacteristic: CBCharacteristic?
+    let batteryEventParser = WhoopBleFrameParser()
+    private(set) var batteryStatus = WhoopBleBatteryStatus()
     var notificationSubscriptionTracker: WhoopBleNotificationSubscriptionTracker?
     var autoReconnect = false
     var wasStreaming = false
+    /// Identity of a strap rejected with NO_SERVICE; cleared on the next real attempt
+    /// or intentional disconnect. Survives cleanup so summaries do not fall back to
+    /// a previously successful strap.
+    private(set) var rejectedUnsupportedPeripheral: (id: UUID, name: String?)?
+    var unsupportedDevice: Bool { rejectedUnsupportedPeripheral != nil }
     var deviceInfo: [String: String] = [:]
 
     @discardableResult
@@ -48,6 +59,14 @@ final class WhoopBleConnectionManager {
     var pendingPoweredOnCompletion: (([String: Any?]?) -> Void)?
     var handshakeTimeoutWorkItem: DispatchWorkItem?
     let connectTimeoutSeconds: TimeInterval
+
+    private struct JoinedConnectWaiter {
+        let timeout: DispatchWorkItem
+        let completion: (Result<Bool, WhoopBleConnectionError>) -> Void
+    }
+
+    // Confined to the BLE queue and scoped to the currently owned attempt.
+    private var joinedConnectWaiters: [UUID: JoinedConnectWaiter] = [:]
     private var collectionActivityObserver: NSObjectProtocol?
 
     /// Last write error for diagnostics.
@@ -158,6 +177,28 @@ final class WhoopBleConnectionManager {
                 return
             }
 
+            guard self.state != .disconnecting else {
+                if self.connectedPeripheral?.identifier == uuid, self.autoReconnect {
+                    self.addJoinedConnectWaiter(completion)
+                } else {
+                    completion(.failure(.disconnected(nil)))
+                }
+                return
+            }
+
+            if self.connectedPeripheral?.identifier == uuid {
+                switch self.state {
+                case .connecting, .discoveringServices, .subscribing:
+                    self.addJoinedConnectWaiter(completion)
+                    return
+                case .ready, .streaming:
+                    completion(.success(true))
+                    return
+                default:
+                    break
+                }
+            }
+
             let peripherals = centralManager.retrievePeripherals(withIdentifiers: [uuid])
             guard let nativePeripheral = peripherals.first else {
                 completion(.failure(.peripheralNotFound(peripheralId)))
@@ -175,6 +216,32 @@ final class WhoopBleConnectionManager {
         }
     }
 
+    private func addJoinedConnectWaiter(_ completion: @escaping (Result<Bool, WhoopBleConnectionError>) -> Void) {
+        let token = UUID()
+        let timeout = DispatchWorkItem { [weak self] in
+            let waiter = self?.joinedConnectWaiters.removeValue(forKey: token)
+            waiter?.completion(.failure(.timeout))
+        }
+        joinedConnectWaiters[token] = JoinedConnectWaiter(timeout: timeout, completion: completion)
+        bleQueue.asyncAfter(deadline: .now() + connectTimeoutSeconds, execute: timeout)
+    }
+
+    /// Settle the attempt's owner and all remaining callers at most once.
+    func finishConnect(_ result: Result<Bool, WhoopBleConnectionError>) {
+        handshakeTimeoutWorkItem?.cancel()
+        handshakeTimeoutWorkItem = nil
+        let completion = connectCompletion
+        connectCompletion = nil
+        let waiters = joinedConnectWaiters.values
+        joinedConnectWaiters.removeAll()
+
+        completion?(result)
+        for waiter in waiters {
+            waiter.timeout.cancel()
+            waiter.completion(result)
+        }
+    }
+
     // MARK: - Retry
 
     func retryConnection(completion: @escaping (Bool) -> Void) {
@@ -183,7 +250,7 @@ final class WhoopBleConnectionManager {
         bleQueue.async {
             self.recordConnectionEvent("retry_requested", reason: "explicit_retry")
             if let peripheral = self.connectedPeripheral,
-               peripheral.state == .connected || self.state == .connecting {
+               peripheral.state == .connected || self.state == .connecting || self.state == .disconnecting {
                 NSLog("[WhoopBLE] retryConnection: existing connection owns recovery")
                 completion(true)
                 return
@@ -243,6 +310,7 @@ final class WhoopBleConnectionManager {
                 peripheral.cancelConnection()
             }
             self.cleanup()
+            self.clearRejectedUnsupportedPeripheral()
             self.finishConnect(.failure(.disconnected(nil)))
             WhoopBleConnectionEvent.intentionallyDisconnected.post()
             completion?()
@@ -325,7 +393,39 @@ final class WhoopBleConnectionManager {
     }
 
     func setConnectedPeripheral(_ peripheral: (any WhoopBlePeripheralConnection)?) {
+        if let peripheral, let previous = connectedPeripheral,
+           previous.notificationSource !== peripheral.notificationSource {
+            let cancellationPending = state == .disconnecting
+            recordConnectionEvent("disconnected", reason: "peripheral_replaced")
+            cleanup()
+            if !cancellationPending {
+                previous.cancelConnection()
+            }
+            publishDisconnection(peripheralId: previous.identifier.uuidString, error: nil)
+            finishConnect(.failure(.disconnected(nil)))
+        }
         connectedPeripheral = peripheral
+        if peripheral != nil {
+            clearRejectedUnsupportedPeripheral()
+            delegate?.connectionManagerDidSelectPeripheral(self)
+        }
+    }
+
+    func retainRejectedUnsupportedPeripheral(id: UUID, name: String?) {
+        rejectedUnsupportedPeripheral = (id: id, name: name)
+        delegate?.connectionManager(self, didUpdateUnsupportedDevice: true)
+    }
+
+    private func clearRejectedUnsupportedPeripheral() {
+        guard rejectedUnsupportedPeripheral != nil else { return }
+        rejectedUnsupportedPeripheral = nil
+        delegate?.connectionManager(self, didUpdateUnsupportedDevice: false)
+    }
+
+    func setBatteryStatus(_ status: WhoopBleBatteryStatus) {
+        guard status != batteryStatus else { return }
+        batteryStatus = status
+        delegate?.connectionManager(self, didUpdateBatteryStatus: status)
     }
 
     func setDiscoveredCharacteristics(
@@ -344,8 +444,14 @@ final class WhoopBleConnectionManager {
         cmdCharacteristic = nil
         cmdResponseCharacteristic = nil
         dataCharacteristic = nil
+        whoopService = nil
+        batteryService = nil
+        batteryLevelCharacteristic = nil
+        batteryEventCharacteristic = nil
+        batteryEventParser.reset()
         notificationSubscriptionTracker = nil
         deviceInfo = [:]
+        setBatteryStatus(WhoopBleBatteryStatus())
     }
 
     /// Applies the asynchronous notification-subscription result to the

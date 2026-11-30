@@ -1,3 +1,5 @@
+import type { AppRouterOutputs } from "dofek-server/router";
+import { createElement } from "react";
 import { vi } from "vitest";
 import { defaultMockTrainingData } from "../../app-fixtures/(tabs)/strain-test-helpers";
 import { climbingStrengthsFixture } from "../../components/climbing-strengths-fixtures";
@@ -17,13 +19,46 @@ export const mockLocationMapInvalidate = vi.fn();
 export const mockHrZonesInvalidate = vi.fn();
 export const mockPolarizationInvalidate = vi.fn();
 export const mockProcessingStatusInvalidate = vi.fn();
+export const mockDecouplingInvalidate = vi.fn();
+const emptyDecoupling = () => ({
+  data: { workoutName: null, rides: [] },
+  isLoading: false,
+  isError: false,
+  error: null,
+});
+export const mockDecouplingQuery = vi.fn<(...args: unknown[]) => unknown>(emptyDecoupling);
 export const mockRunningInvalidate = vi.fn();
+const emptyCyclingPowerProfileQuery = { data: undefined, isLoading: false, error: null };
+export const mockCyclingPowerProfileQuery = vi
+  .fn<() => { data: unknown; isLoading: boolean; error: null }>()
+  .mockReturnValue(emptyCyclingPowerProfileQuery);
 export const mockRouteComparisonInvalidate = vi.fn();
 export const mockRouteComparisonQuery = vi.fn();
 export const mockVolumeIncreaseQuery = vi.fn();
 export const mockVolumeIncreaseInvalidate = vi.fn();
+export const mockFindingsQuery = vi.fn(() => ({ data: { findings: [] }, error: null }));
+export const mockFindingsInvalidate = vi.fn();
+export const mockDemonstratedGradeQuery = vi.fn();
+export const mockDemonstratedGradeInvalidate = vi.fn();
 export const mockAttemptIncreaseQuery = vi.fn();
 export const mockAttemptIncreaseInvalidate = vi.fn();
+export const mockBestOnsightQuery = vi.fn();
+export const mockBestOnsightRefetch = vi.fn();
+export const mockBestOnsightInvalidate = vi.fn();
+export const mockStrengthProgressionRefetch = vi.fn();
+export const mockStrengthProgressionQuery = vi.fn(
+  (): {
+    data: AppRouterOutputs["trainingProgression"]["strength"] | undefined;
+    isLoading: boolean;
+    error: unknown;
+    refetch: () => Promise<unknown>;
+  } => ({
+    data: [],
+    isLoading: false,
+    error: null,
+    refetch: mockStrengthProgressionRefetch,
+  }),
+);
 type MockRangeQueryOptions = {
   enabled?: boolean;
   refetchInterval?: (query: {
@@ -39,7 +74,10 @@ type MockRangeQueryName =
   | "locationMap"
   | "strengths"
   | "climbingVolume"
+  | "loggedSets"
   | "strengthVolume"
+  | "strengthHistory"
+  | "durability"
   | "sportVolume";
 
 type MockRangeQueryCalls = Record<
@@ -50,13 +88,16 @@ type MockRangeQueryCalls = Record<
 function emptyRangeQueryCalls(): MockRangeQueryCalls {
   return {
     running: [],
+    durability: [],
     training: [],
     locationMap: [],
     strengths: [],
     hrZones: [],
     polarization: [],
     climbingVolume: [],
+    loggedSets: [],
     strengthVolume: [],
+    strengthHistory: [],
     sportVolume: [],
   };
 }
@@ -69,6 +110,7 @@ export const mockQueryState: {
   focused: boolean;
   refreshInvalidate: (() => Promise<void> | void) | null | undefined;
   trainingDataDays: number;
+  loggedSets: AppRouterOutputs["strength"]["loggedSetComparison"] | undefined;
   rangeQueryCalls: MockRangeQueryCalls;
   timeRangePreference: { days: number; isHydrated: boolean; setDays: ReturnType<typeof vi.fn> };
 } = {
@@ -79,6 +121,7 @@ export const mockQueryState: {
   focused: true,
   refreshInvalidate: undefined,
   trainingDataDays: 90,
+  loggedSets: undefined,
   rangeQueryCalls: emptyRangeQueryCalls(),
   timeRangePreference: { days: 90, isHydrated: true, setDays: vi.fn() },
 };
@@ -160,8 +203,35 @@ vi.mock("expo-router", () => ({
   useRouter: () => ({ push: mockRouterPush }),
 }));
 
+vi.mock("../../components/providers/provider-record-detail", () => ({
+  ProviderRecordDetail: ({
+    input,
+    onClose,
+  }: {
+    input: { providerId: string; dataType: string; recordId: string };
+    onClose: () => void;
+  }) =>
+    createElement(
+      "div",
+      { role: "dialog", "aria-label": "Climb detail" },
+      createElement("span", { "data-testid": "record-detail-input" }, JSON.stringify(input)),
+      createElement("button", { type: "button", onClick: onClose }, "Close detail"),
+    ),
+}));
+
 vi.mock("../../lib/trpc", () => ({
   trpc: {
+    insights: { findings: { useQuery: mockFindingsQuery } },
+    cycling: {
+      decoupling: { useQuery: mockDecouplingQuery },
+      durability: {
+        useQuery: (input: { days: number | null }, options: MockRangeQueryOptions) => {
+          mockQueryState.rangeQueryCalls.durability.push({ input, options });
+          return { data: undefined, isLoading: true, error: null };
+        },
+      },
+      powerProfile: { useQuery: mockCyclingPowerProfileQuery },
+    },
     running: {
       dynamicsV2: {
         useQuery: (input: { days: number }, options: MockRangeQueryOptions) => {
@@ -180,6 +250,7 @@ vi.mock("../../lib/trpc", () => ({
     climbing: {
       attemptIncrease: { useQuery: mockAttemptIncreaseQuery },
       volumeIncrease: { useQuery: mockVolumeIncreaseQuery },
+      bestOnsight: { useQuery: mockBestOnsightQuery },
       volumeOverTime: {
         useQuery: (input: { days: number }, options: MockRangeQueryOptions) => {
           mockQueryState.rangeQueryCalls.climbingVolume.push({ input, options });
@@ -198,11 +269,33 @@ vi.mock("../../lib/trpc", () => ({
           return { ...mockLocationMapState };
         },
       },
+      demonstratedGrade: { useQuery: mockDemonstratedGradeQuery },
+    },
+    trainingProgression: {
+      strength: { useQuery: mockStrengthProgressionQuery },
     },
     strength: {
+      loggedSetComparison: {
+        useQuery: (input: { days: number | null }, options: MockRangeQueryOptions) => {
+          mockQueryState.rangeQueryCalls.loggedSets.push({ input, options });
+          return {
+            data: mockQueryState.loggedSets,
+            isLoading: false,
+            isFetching: false,
+            isError: false,
+            error: null,
+          };
+        },
+      },
       volumeOverTime: {
         useQuery: (input: { days: number }, options: MockRangeQueryOptions) => {
           mockQueryState.rangeQueryCalls.strengthVolume.push({ input, options });
+          return { data: [], isLoading: false, isFetching: false, isError: false, error: null };
+        },
+      },
+      exerciseHistory: {
+        useQuery: (input: { days: number }, options: MockRangeQueryOptions) => {
+          mockQueryState.rangeQueryCalls.strengthHistory.push({ input, options });
           return { data: [], isLoading: false, isFetching: false, isError: false, error: null };
         },
       },
@@ -255,16 +348,27 @@ vi.mock("../../lib/trpc", () => ({
       },
     },
     useUtils: () => ({
+      insights: { findings: { invalidate: mockFindingsInvalidate } },
+      cycling: {
+        decoupling: { invalidate: mockDecouplingInvalidate },
+        powerProfile: { invalidate: vi.fn() },
+      },
       running: { dynamicsV2: { invalidate: mockRunningInvalidate } },
       hiking: { activityComparison: { invalidate: mockRouteComparisonInvalidate } },
       climbing: {
         attemptIncrease: { invalidate: mockAttemptIncreaseInvalidate },
         volumeIncrease: { invalidate: mockVolumeIncreaseInvalidate },
+        bestOnsight: { invalidate: mockBestOnsightInvalidate },
         volumeOverTime: { invalidate: vi.fn() },
         locationMap: { invalidate: mockLocationMapInvalidate },
+        demonstratedGrade: { invalidate: mockDemonstratedGradeInvalidate },
         strengths: { invalidate: vi.fn().mockResolvedValue(undefined) },
       },
-      strength: { volumeOverTime: { invalidate: vi.fn() } },
+      strength: {
+        loggedSetComparison: { invalidate: vi.fn() },
+        volumeOverTime: { invalidate: vi.fn() },
+        exerciseHistory: { invalidate: vi.fn() },
+      },
       mobileDashboard: {
         trainingV2: { invalidate: mockTrainingInvalidate },
       },
@@ -320,11 +424,36 @@ vi.mock("../../lib/units", () => ({
 }));
 
 export function resetStrainMocks() {
+  mockDecouplingQuery.mockReset();
+  mockCyclingPowerProfileQuery.mockReset().mockReturnValue(emptyCyclingPowerProfileQuery);
   mockQueryState.focused = true;
+  mockFindingsQuery.mockReset().mockReturnValue({ data: { findings: [] }, error: null });
+  mockFindingsInvalidate.mockReset().mockResolvedValue(undefined);
   mockVolumeIncreaseQuery.mockReset().mockReturnValue({ data: undefined, error: null });
   mockVolumeIncreaseInvalidate.mockReset().mockResolvedValue(undefined);
+  mockDemonstratedGradeQuery.mockReset().mockReturnValue({
+    data: undefined,
+    isLoading: false,
+    isFetching: false,
+    error: null,
+  });
+  mockDemonstratedGradeInvalidate.mockReset().mockResolvedValue(undefined);
   mockAttemptIncreaseQuery.mockReset().mockReturnValue({ data: undefined, error: null });
   mockAttemptIncreaseInvalidate.mockReset().mockResolvedValue(undefined);
+  mockBestOnsightQuery.mockReset().mockReturnValue({
+    data: undefined,
+    error: null,
+    refetch: mockBestOnsightRefetch,
+  });
+  mockBestOnsightRefetch.mockReset().mockResolvedValue(undefined);
+  mockBestOnsightInvalidate.mockReset().mockResolvedValue(undefined);
+  mockStrengthProgressionRefetch.mockReset().mockResolvedValue(undefined);
+  mockStrengthProgressionQuery.mockReset().mockReturnValue({
+    data: [],
+    isLoading: false,
+    error: null,
+    refetch: mockStrengthProgressionRefetch,
+  });
   mockQueryState.runningData = { ...runningData, data: [] };
   mockQueryState.runningLoading = false;
   mockQueryState.runningError = null;
@@ -353,6 +482,7 @@ export function resetStrainMocks() {
   mockPolarizationInvalidate.mockResolvedValue(undefined);
   mockQueryState.refreshInvalidate = undefined;
   mockQueryState.trainingDataDays = 90;
+  mockQueryState.loggedSets = undefined;
   mockQueryState.rangeQueryCalls = emptyRangeQueryCalls();
   mockQueryState.timeRangePreference = {
     days: 90,

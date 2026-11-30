@@ -1,6 +1,8 @@
+import type { PlannedIntervalInput } from "@dofek/format/planned-interval";
 import type { UnitSystem } from "@dofek/format/units";
 import type { ActivityHardware } from "@dofek/providers/activity-hardware";
 import { render } from "@testing-library/react";
+import type { AppRouterOutputs } from "dofek-server/router";
 import type { ReactNode } from "react";
 import { vi } from "vitest";
 import type {
@@ -137,6 +139,7 @@ export const mockActivityByIdUseQuery = vi.fn<
   isError: false,
   isLoading: false,
 }));
+export const mockGhostSessionsGet = vi.fn(() => ({ data: { availability: "unavailable" } }));
 export const mockStrengthExercisesUseQuery = vi.fn(
   (_input?: unknown, _options?: { enabled?: boolean }): MockQueryResult<unknown[]> => ({
     data: [],
@@ -214,6 +217,7 @@ interface MockPowerZone {
 interface MockPowerZonesResult {
   activityDate: string;
   ftp: number | null;
+  trainingStressScore: number | null;
   thresholdEvidence: CyclingThresholdEvidence;
   zones: MockPowerZone[];
 }
@@ -308,6 +312,27 @@ export const mockPowerWorkUseQuery = vi.fn(
     coverage: { coveredSeconds: number; coveragePct: number };
   }> => ({ data: undefined, error: null, isError: false, isLoading: false }),
 );
+export const mockPlannedIntervalsUseQuery = vi.fn(
+  (_input?: unknown, _options?: unknown): MockQueryResult<PlannedIntervalInput[]> => ({
+    data: [],
+    error: null,
+    isError: false,
+    isLoading: false,
+  }),
+);
+
+type CyclingProgression = AppRouterOutputs["trainingProgression"]["cycling"];
+export const mockTrainingProgressionCyclingUseQuery = vi.fn(
+  (
+    _input?: { activityId: string },
+    _options?: { enabled?: boolean },
+  ): MockQueryResult<CyclingProgression> => ({
+    data: null,
+    error: null,
+    isError: false,
+    isLoading: false,
+  }),
+);
 export const mockMetricSourcesUseQuery = vi.fn(
   (): MockQueryResult<ActivityMetricSources> => ({
     data: [],
@@ -351,6 +376,11 @@ export const mockCalendarActivityOverviewInvalidate = vi.fn().mockResolvedValue(
 
 vi.mock("../lib/trpc.ts", () => ({
   trpc: {
+    ghostSessions: {
+      get: { useQuery: mockGhostSessionsGet },
+    },
+    intervals: { plannedByActivity: { useQuery: mockPlannedIntervalsUseQuery } },
+    trainingProgression: { cycling: { useQuery: mockTrainingProgressionCyclingUseQuery } },
     activity: {
       images: { useQuery: mockImagesUseQuery },
       byId: { useQuery: mockActivityByIdUseQuery },
@@ -417,6 +447,7 @@ vi.mock("../lib/trpc.ts", () => ({
       },
     },
     useUtils: () => ({
+      insights: { findings: { invalidate: vi.fn().mockResolvedValue(undefined) } },
       activity: {
         invalidate: mockActivityInvalidate,
         images: { invalidate: mockActivityImagesInvalidate },
@@ -460,6 +491,7 @@ export function resetActivityDetailPageMocks() {
   activityRouteParams.id = "test-123";
   Object.assign(mockActivity, structuredClone(detailPageActivity));
   mockRestoreProviderAbsentMutate.mockClear();
+  mockGhostSessionsGet.mockClear();
   mockRestoreResult.mockReturnValue(undefined);
   mockRestoreStatus.mockReturnValue({ data: undefined, error: null });
   mockHardwareUseQuery.mockReset();
@@ -545,6 +577,20 @@ export function resetActivityDetailPageMocks() {
     isLoading: false,
   });
   mockPowerZonesUseQuery.mockReset();
+  mockPlannedIntervalsUseQuery.mockReset();
+  mockPlannedIntervalsUseQuery.mockReturnValue({
+    data: [],
+    error: null,
+    isError: false,
+    isLoading: false,
+  });
+  mockTrainingProgressionCyclingUseQuery.mockReset();
+  mockTrainingProgressionCyclingUseQuery.mockReturnValue({
+    data: null,
+    error: null,
+    isError: false,
+    isLoading: false,
+  });
   mockPowerWorkUseQuery.mockReset();
   mockPowerWorkUseQuery.mockReturnValue({
     data: undefined,

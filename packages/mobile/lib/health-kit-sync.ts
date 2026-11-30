@@ -1,12 +1,8 @@
-import type {
-  ClinicalRecordSample,
-  DailyStatistic,
-  HealthKitSample,
-  WorkoutSample,
-} from "../modules/health-kit";
+import type { DailyStatistic, HealthKitSample, WorkoutSample } from "../modules/health-kit";
 import { isAfterDeviceErasureCutoff } from "./device-erasure-cutoff";
 import {
   isBackgroundHealthKitTransientNetworkError,
+  isHealthKitAuthorizationNotDetermined,
   isHealthKitDatabaseInaccessible,
 } from "./health-kit-errors";
 import { syncRunningSteps } from "./health-kit-running-steps-sync";
@@ -62,18 +58,6 @@ export const MENSTRUAL_FLOW_TYPE_IDENTIFIER = "HKCategoryTypeIdentifierMenstrual
 export const WORKOUT_TYPE_IDENTIFIER = "HKWorkoutTypeIdentifier";
 export const WORKOUT_ROUTE_TYPE_IDENTIFIER = "HKWorkoutRouteTypeIdentifier";
 
-const CLINICAL_RECORD_TYPES = [
-  ["HKClinicalTypeIdentifierAllergyRecord", "Allergy"],
-  ["HKClinicalTypeIdentifierConditionRecord", "Condition"],
-  ["HKClinicalTypeIdentifierCoverageRecord", "Coverage"],
-  ["HKClinicalTypeIdentifierImmunizationRecord", "Immunization"],
-  ["HKClinicalTypeIdentifierLabResultRecord", "Lab Result"],
-  ["HKClinicalTypeIdentifierMedicationRecord", "Medication"],
-  ["HKClinicalTypeIdentifierProcedureRecord", "Procedure"],
-  ["HKClinicalTypeIdentifierVitalSignRecord", "Vital Sign"],
-  ["HKClinicalTypeIdentifierClinicalNoteRecord", "Clinical Note"],
-] as const;
-
 const ANCHORED_SAMPLE_TYPES = new Set([
   "HKQuantityTypeIdentifierBodyMass",
   "HKQuantityTypeIdentifierBodyFatPercentage",
@@ -102,9 +86,6 @@ const MANUAL_STAGE_IDS: readonly ManualHealthKitSyncStage[] = [
   ),
   "workouts",
   "sleep",
-  ...CLINICAL_RECORD_TYPES.map(
-    ([typeIdentifier]): ManualHealthKitSyncStage => `clinical:${typeIdentifier}`,
-  ),
   "running-steps",
 ];
 
@@ -128,7 +109,6 @@ export const BACKGROUND_HEALTH_KIT_TYPES = [
 ];
 
 const BATCH_SIZE = 500;
-const CLINICAL_RECORD_BATCH_SIZE = 100;
 
 function syncWindowStart(syncRangeDays: number | null, minimumSampleDate: string | null): string {
   let rangeStart: string;
@@ -193,13 +173,6 @@ function handleWorkoutRouteError(
   }
   const message = error instanceof Error ? error.message : String(error);
   context.errors.push(`${context.errorLabel}: ${message}`);
-}
-
-function isAuthorizationNotDetermined(error: unknown): boolean {
-  if (typeof error !== "object" || error === null || !("code" in error)) {
-    return false;
-  }
-  return error.code === "HEALTHKIT_AUTHORIZATION_NOT_DETERMINED";
 }
 
 async function pushQuantitySampleBatches(
@@ -305,7 +278,7 @@ export async function syncHealthKitToServer(options: SyncOptions): Promise<SyncR
       try {
         dailyStats = await healthKit.queryDailyStatistics(typeId, startDate, endDate);
       } catch (error) {
-        if (!isAuthorizationNotDetermined(error)) {
+        if (!isHealthKitAuthorizationNotDetermined(error)) {
           throw error;
         }
         dailyStats = [];
@@ -341,7 +314,7 @@ export async function syncHealthKitToServer(options: SyncOptions): Promise<SyncR
         endDate,
       );
     } catch (error) {
-      if (!isAuthorizationNotDetermined(error)) {
+      if (!isHealthKitAuthorizationNotDetermined(error)) {
         if (!isHealthKitDatabaseInaccessible(error)) {
           captureException(error, {
             source: "health-kit-category-query",
@@ -524,46 +497,6 @@ export async function syncHealthKitToServer(options: SyncOptions): Promise<SyncR
     }
   });
 
-  for (const [typeIdentifier, typeLabel] of CLINICAL_RECORD_TYPES) {
-    const stageIdentifier: ManualHealthKitSyncStage = `clinical:${typeIdentifier}`;
-    await runStage(stageIdentifier, async () => {
-      onProgress?.(`Querying clinical ${typeLabel} records...`);
-      onStage?.({ operation: "queryClinicalRecords", typeIdentifier });
-      await manualExecution?.assertCanContinue();
-      let clinicalRecords: ClinicalRecordSample[];
-      try {
-        clinicalRecords = await healthKit.queryClinicalRecords(typeIdentifier, startDate, endDate);
-      } catch (error) {
-        if (!isAuthorizationNotDetermined(error)) {
-          throw error;
-        }
-        clinicalRecords = [];
-      }
-      const batchCount = Math.ceil(clinicalRecords.length / CLINICAL_RECORD_BATCH_SIZE);
-      for (
-        let batchOffset = 0;
-        batchOffset < clinicalRecords.length;
-        batchOffset += CLINICAL_RECORD_BATCH_SIZE
-      ) {
-        const batch = clinicalRecords.slice(batchOffset, batchOffset + CLINICAL_RECORD_BATCH_SIZE);
-        const recordLabel = batch.length === 1 ? "record" : "records";
-        onProgress?.(`Pushing ${batch.length} clinical ${typeLabel} ${recordLabel}...`);
-        await manualExecution?.assertCanContinue();
-        onStage?.({
-          operation: "pushClinicalRecords",
-          typeIdentifier,
-          batchIndex: batchOffset / CLINICAL_RECORD_BATCH_SIZE + 1,
-          batchCount,
-          itemCount: batch.length,
-        });
-        const result = await trpcClient.clinicalRecords.push.mutate({
-          records: batch.map(({ uuid, ...record }) => ({ ...record, externalId: uuid })),
-        });
-        totalInserted += result.upserted;
-      }
-    });
-  }
-
   await runStage("running-steps", async () => {
     const runningSteps = await syncRunningSteps(
       { trpcClient, healthKit, minimumSampleDate, onStage },
@@ -573,6 +506,11 @@ export async function syncHealthKitToServer(options: SyncOptions): Promise<SyncR
     );
     totalInserted += runningSteps.inserted;
     totalDeleted = runningSteps.deleted;
+    if (runningSteps.runningStepAuthorizationPending) {
+      errors.push(
+        "Review Dofek's permissions in Apple Health, then resume sync to import running steps.",
+      );
+    }
   });
 
   return { deleted: totalDeleted, inserted: totalInserted, errors };
@@ -605,7 +543,7 @@ async function syncAnchoredSampleType(
   const changes = await healthKit
     .queryAnchoredSamples(typeIdentifier, initialStartDate)
     .catch((error: unknown) => {
-      if (!isAuthorizationNotDetermined(error)) {
+      if (!isHealthKitAuthorizationNotDetermined(error)) {
         throw error;
       }
       return null;
@@ -773,8 +711,14 @@ async function syncObserverWorkouts(
 export async function syncHealthKitObserverChanges(
   options: ObserverSyncOptions,
 ): Promise<SyncResult> {
-  const { healthKit, minimumSampleDate = null, onStage, trpcClient } = options;
+  const { healthKit, minimumSampleDate = null, onStage, onTypeComplete, trpcClient } = options;
   const typeIdentifiers = new Set(options.typeIdentifiers);
+  const workoutTypes = [WORKOUT_TYPE_IDENTIFIER, WORKOUT_ROUTE_TYPE_IDENTIFIER].filter((type) =>
+    typeIdentifiers.has(type),
+  );
+  const stepCountType = "HKQuantityTypeIdentifierStepCount";
+  // These types also depend on the shared running-step query at the end.
+  const completedBeforeRunningSteps: string[] = [];
   // A reset native anchor must replay every sample after the device cutoff so
   // the next account does not miss HealthKit history that belongs after the
   // previous account was erased. Once the anchor is persisted, native code
@@ -790,6 +734,12 @@ export async function syncHealthKitObserverChanges(
   let inserted = 0;
   const errors: string[] = [];
 
+  function accumulate(result: SyncResult) {
+    deleted += result.deleted;
+    inserted += result.inserted;
+    errors.push(...result.errors);
+  }
+
   for (const typeIdentifier of ADDITIVE_QUANTITY_TYPES) {
     if (!typeIdentifiers.has(typeIdentifier)) {
       continue;
@@ -800,7 +750,7 @@ export async function syncHealthKitObserverChanges(
     try {
       statistics = await healthKit.queryDailyStatistics(typeIdentifier, startDate, endDate);
     } catch (error) {
-      if (!isAuthorizationNotDetermined(error)) {
+      if (!isHealthKitAuthorizationNotDetermined(error)) {
         throw error;
       }
       statistics = [];
@@ -817,8 +767,14 @@ export async function syncHealthKitObserverChanges(
       undefined,
       options.assertCanContinue,
     );
-    inserted += result.inserted;
-    errors.push(...result.errors);
+    accumulate(result);
+    if (result.errors.length === 0) {
+      if (typeIdentifier === stepCountType) {
+        completedBeforeRunningSteps.push(typeIdentifier);
+      } else {
+        onTypeComplete?.(typeIdentifier);
+      }
+    }
   }
 
   for (const typeIdentifier of NON_ADDITIVE_QUANTITY_TYPES) {
@@ -827,9 +783,8 @@ export async function syncHealthKitObserverChanges(
     }
     if (ANCHORED_SAMPLE_TYPES.has(typeIdentifier)) {
       const result = await syncAnchoredSampleType(options, typeIdentifier, startDate);
-      deleted += result.deleted;
-      inserted += result.inserted;
-      errors.push(...result.errors);
+      accumulate(result);
+      if (result.errors.length === 0) onTypeComplete?.(typeIdentifier);
       continue;
     }
 
@@ -849,24 +804,20 @@ export async function syncHealthKitObserverChanges(
       undefined,
       options.assertCanContinue,
     );
-    inserted += result.inserted;
-    errors.push(...result.errors);
+    accumulate(result);
+    if (result.errors.length === 0) onTypeComplete?.(typeIdentifier);
   }
 
   if (typeIdentifiers.has(MENSTRUAL_FLOW_TYPE_IDENTIFIER)) {
     const result = await syncAnchoredSampleType(options, MENSTRUAL_FLOW_TYPE_IDENTIFIER, startDate);
-    deleted += result.deleted;
-    inserted += result.inserted;
-    errors.push(...result.errors);
+    accumulate(result);
+    if (result.errors.length === 0) onTypeComplete?.(MENSTRUAL_FLOW_TYPE_IDENTIFIER);
   }
 
-  if (
-    typeIdentifiers.has(WORKOUT_TYPE_IDENTIFIER) ||
-    typeIdentifiers.has(WORKOUT_ROUTE_TYPE_IDENTIFIER)
-  ) {
+  if (workoutTypes.length > 0) {
     const result = await syncObserverWorkouts(options, startDate, endDate);
-    inserted += result.inserted;
-    errors.push(...result.errors);
+    accumulate(result);
+    if (result.errors.length === 0) completedBeforeRunningSteps.push(...workoutTypes);
   }
 
   if (typeIdentifiers.has(SLEEP_TYPE_IDENTIFIER)) {
@@ -883,17 +834,26 @@ export async function syncHealthKitObserverChanges(
       const result = await trpcClient.healthKitSync.pushSleepSamples.mutate({ samples });
       inserted += result.inserted;
     }
+    onTypeComplete?.(SLEEP_TYPE_IDENTIFIER);
   }
 
-  if (
-    typeIdentifiers.has("HKQuantityTypeIdentifierStepCount") ||
-    typeIdentifiers.has(WORKOUT_TYPE_IDENTIFIER) ||
-    typeIdentifiers.has(WORKOUT_ROUTE_TYPE_IDENTIFIER)
-  ) {
+  if (typeIdentifiers.has(stepCountType) || workoutTypes.length > 0) {
     await options.assertCanContinue?.();
     const result = await syncRunningSteps(options, startDate, endDate);
-    inserted += result.inserted;
-    deleted += result.deleted;
+    accumulate(result);
+    if (result.runningStepAuthorizationPending) {
+      return {
+        deleted,
+        inserted,
+        errors,
+        runningStepAuthorizationPending: true,
+      };
+    }
+    if (result.errors.length === 0) {
+      for (const typeIdentifier of completedBeforeRunningSteps) {
+        onTypeComplete?.(typeIdentifier);
+      }
+    }
   }
 
   return { deleted, inserted, errors };

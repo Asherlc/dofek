@@ -1,15 +1,10 @@
 import {
-  climbingAttemptIncreaseTitle,
-  climbingVolumeIncreaseTitle,
-  formatClimbingAttemptIncrease,
-  formatClimbingVolumeIncrease,
-} from "@dofek/format/climbing-volume";
-import {
   formatDateShort,
   formatDurationMinutes,
   formatNumber,
   formatTrainingLoad,
 } from "@dofek/format/format";
+import { nextFindingsRefreshMs } from "@dofek/format/insights-findings";
 import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { shouldShowBlockingLoading } from "@dofek/scoring/loading-policy";
 import { aggregateWeeklyVolume } from "@dofek/scoring/scoring";
@@ -20,7 +15,8 @@ import {
   collapseWeeklyVolumeActivityTypes,
   formatActivityTypeLabel,
 } from "@dofek/training/training";
-import { useIsFocused, useRouter } from "expo-router";
+import { cyclingPowerProfileSchema } from "dofek-server/cycling-power-profile";
+import { useIsFocused } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { ChartTitleWithTooltip } from "../components/ChartTitleWithTooltip";
@@ -28,14 +24,20 @@ import { ClimbingFilters } from "../components/ClimbingFilters";
 import { ClimbingLocationMapCard } from "../components/ClimbingLocationMapCard";
 import { ClimbingStrengths } from "../components/ClimbingStrengths";
 import { ClimbingTrainingCard } from "../components/ClimbingTrainingCard";
+import { CyclingDurability } from "../components/CyclingDurability";
+import { CyclingPowerProfile } from "../components/CyclingPowerProfile";
+import { CyclingDecouplingChart } from "../components/charts/CyclingDecouplingChart";
 import { VerticalAscentChart } from "../components/charts/VerticalAscentChart";
 import { DaySelector } from "../components/DaySelector";
+import { EstimatedStrengthCard } from "../components/EstimatedStrengthCard";
+import { InsightsFindingsFeed } from "../components/InsightsFindingsFeed";
 import { ProcessingStatusWidget } from "../components/ProcessingStatusWidget";
 import { ProgressiveOverloadCards } from "../components/ProgressiveOverloadCards";
-import { QueryStatePanel } from "../components/QueryStatePanel";
+import { getQueryErrorMessage, QueryStatePanel } from "../components/QueryStatePanel";
 import { RouteComparisonCard } from "../components/RouteComparisonCard";
 import { RunningTrainingCard } from "../components/RunningTrainingCard";
 import { SportVolumeChart } from "../components/SportVolumeChart";
+import { StrengthLoggedSetComparison } from "../components/StrengthLoggedSetComparison";
 import { TrainingChartEmptyState } from "../components/TrainingChartEmptyState";
 import { TrainingDistributionCards } from "../components/TrainingDistributionCards";
 import { TrainingVolumeChart } from "../components/TrainingVolumeChart";
@@ -86,7 +88,6 @@ export function TrainingAnalysis({
   const [climbingFilters, setClimbingFilters] = useState<ClimbingFilterValues>({});
   const [strengthsAllTime, setStrengthsAllTime] = useState(false);
   const [includeAreaMetadata, setIncludeAreaMetadata] = useState(true);
-  const router = useRouter();
   const utils = trpc.useUtils();
   const { days, isHydrated, setDays } = useTimeRangePreference("training");
   const units = useUnitConverter();
@@ -96,6 +97,15 @@ export function TrainingAnalysis({
   useEffect(() => {
     hasCommittedHydratedRange.current = isHydrated;
   }, [isHydrated]);
+
+  const decouplingQuery = trpc.cycling.decoupling.useQuery(
+    { days },
+    {
+      enabled: isHydrated && show("cycling"),
+      placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
+    },
+  );
+  useReportQueryError(decouplingQuery);
 
   const trainingQuery = trpc.mobileDashboard.trainingV2.useQuery(
     { days, endDate, ...(Object.keys(climbingFilters).length ? { climbingFilters } : {}) },
@@ -112,6 +122,25 @@ export function TrainingAnalysis({
     },
   );
   useReportQueryError(runningQuery);
+  const cyclingPowerProfile = trpc.cycling.powerProfile.useQuery(
+    { days },
+    {
+      enabled: isHydrated && section === "cycling",
+      placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
+    },
+  );
+  useReportQueryError(cyclingPowerProfile);
+  const parsedCyclingPowerProfile = useMemo(
+    () =>
+      cyclingPowerProfile.data === undefined
+        ? { data: undefined, error: null }
+        : safeParseData(
+            cyclingPowerProfileSchema,
+            cyclingPowerProfile.data,
+            "Cycling power profile",
+          ),
+    [cyclingPowerProfile.data],
+  );
   const climbingStrengthsQuery = trpc.climbing.strengths.useQuery(
     {
       days: strengthsAllTime ? null : days,
@@ -140,20 +169,42 @@ export function TrainingAnalysis({
       placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
     },
   );
-  const climbingIncreaseQueryOptions = {
-    enabled: isHydrated && isFocused && show("climbing"),
+  const climbingDemonstratedGradeQuery = trpc.climbing.demonstratedGrade.useQuery(
+    { endDate, filters: climbingFilters },
+    {
+      enabled: isHydrated && show("climbing"),
+      placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
+    },
+  );
+  const climbingFindingsQuery = trpc.insights.findings.useQuery(
+    { category: "climbing" },
+    {
+      enabled: isHydrated && isFocused && show("climbing"),
+      meta: { persist: false },
+      staleTime: 0,
+      refetchOnMount: true,
+      refetchOnWindowFocus: true,
+      refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
+    },
+  );
+  useReportQueryError(climbingFindingsQuery);
+  const bestOnsightEnabled = isHydrated && isFocused && show("climbing");
+  const bestOnsight = trpc.climbing.bestOnsight.useQuery(undefined, {
+    enabled: bestOnsightEnabled,
     staleTime: 0,
     refetchOnMount: true,
     refetchOnWindowFocus: true,
-  };
-  const climbingVolumeIncrease = trpc.climbing.volumeIncrease.useQuery(
-    undefined,
-    climbingIncreaseQueryOptions,
-  );
-  const climbingAttemptIncrease = trpc.climbing.attemptIncrease.useQuery(
-    undefined,
-    climbingIncreaseQueryOptions,
-  );
+    placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
+  });
+  const previousBestOnsightDate = useRef(endDate);
+  const { refetch: refetchBestOnsight } = bestOnsight;
+  useEffect(() => {
+    const dateChanged = previousBestOnsightDate.current !== endDate;
+    previousBestOnsightDate.current = endDate;
+    if (!dateChanged || !bestOnsightEnabled) return;
+    void refetchBestOnsight();
+  }, [endDate, refetchBestOnsight, bestOnsightEnabled]);
+  useReportQueryError(bestOnsight);
   const climbingVolumeQuery = trpc.climbing.volumeOverTime.useQuery(
     { days, ...climbingFilters },
     {
@@ -161,6 +212,18 @@ export function TrainingAnalysis({
       placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
     },
   );
+  const loggedSetsQuery = trpc.strength.loggedSetComparison.useQuery(
+    { days },
+    {
+      enabled: isHydrated && show("strength"),
+      placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
+    },
+  );
+  const strengthProgressionQuery = trpc.trainingProgression.strength.useQuery(undefined, {
+    enabled: isHydrated && show("strength"),
+    placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
+  });
+  useReportQueryError(loggedSetsQuery);
   const strengthVolumeQuery = trpc.strength.volumeOverTime.useQuery(
     { days },
     {
@@ -168,10 +231,16 @@ export function TrainingAnalysis({
       placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
     },
   );
-  useReportQueryError(climbingVolumeIncrease);
-  useReportQueryError(climbingAttemptIncrease);
   useReportQueryError(climbingVolumeQuery);
+  const strengthHistoryQuery = trpc.strength.exerciseHistory.useQuery(
+    { days },
+    {
+      enabled: isHydrated && show("strength"),
+      placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
+    },
+  );
   useReportQueryError(strengthVolumeQuery);
+  useReportQueryError(strengthHistoryQuery);
   const hrZonesQuery = trpc.training.hrZones.useQuery(
     { days },
     {
@@ -190,6 +259,7 @@ export function TrainingAnalysis({
 
   useReportQueryError(trainingQuery);
   useReportQueryError(climbingLocationMapQuery);
+  useReportQueryError(climbingDemonstratedGradeQuery);
   useReportQueryError(climbingStrengthsQuery);
   useReportQueryError(hrZonesQuery);
   useReportQueryError(polarizationQuery);
@@ -243,15 +313,21 @@ export function TrainingAnalysis({
     invalidate: () =>
       Promise.all([
         utils.mobileDashboard.trainingV2.invalidate(),
+        utils.cycling.decoupling.invalidate(),
         utils.running.dynamicsV2.invalidate(),
         utils.climbing.locationMap.invalidate(),
+        utils.climbing.demonstratedGrade.invalidate(),
         utils.climbing.strengths.invalidate(),
-        utils.climbing.volumeIncrease.invalidate(),
-        utils.climbing.attemptIncrease.invalidate(),
+        utils.insights.findings.invalidate(),
+        utils.climbing.bestOnsight.invalidate(),
         utils.climbing.volumeOverTime.invalidate(),
         utils.strength.volumeOverTime.invalidate(),
+        utils.strength.exerciseHistory.invalidate(),
+        utils.strength.loggedSetComparison.invalidate(),
         utils.training.hrZones.invalidate(),
         utils.training.sportVolume.invalidate(),
+        ...(section === "cycling" ? [utils.cycling.powerProfile.invalidate()] : []),
+        ...(show("strength") ? [strengthProgressionQuery.refetch()] : []),
         utils.hiking.activityComparison.invalidate(),
         utils.efficiency.polarizationTrend.invalidate(),
         utils.processing.status.invalidate(),
@@ -266,6 +342,7 @@ export function TrainingAnalysis({
     <ScrollView
       style={styles.container}
       contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
@@ -360,6 +437,10 @@ export function TrainingAnalysis({
           </>
         ))}
 
+      {section === "cycling" ? (
+        <CyclingDurability days={days} enabled={isHydrated} units={units} />
+      ) : null}
+
       {show("overview") ||
       show("endurance") ||
       show("cycling") ||
@@ -375,24 +456,36 @@ export function TrainingAnalysis({
           }
         />
       ) : null}
+      {section === "cycling" ? (
+        <CyclingPowerProfile
+          units={units}
+          profile={parsedCyclingPowerProfile.data}
+          error={cyclingPowerProfile.error ?? parsedCyclingPowerProfile.error}
+          loading={cyclingPowerProfile.isLoading}
+        />
+      ) : null}
+      {show("cycling") ? (
+        <CyclingDecouplingChart
+          data={decouplingQuery.data}
+          loading={decouplingQuery.isLoading}
+          error={decouplingQuery.error}
+        />
+      ) : null}
       {show("hiking") ? <RouteComparisonCard days={days} enabled={isHydrated} /> : null}
       {show("climbing") ? (
         <>
           <ClimbingFilters value={climbingFilters} onChange={setClimbingFilters} />
-          {climbingVolumeIncrease.error ? (
-            <QueryStatePanel variant="error" message={climbingVolumeIncrease.error.message} />
-          ) : climbingVolumeIncrease.data?.status === "increase" ? (
-            <ClimbingIncreaseCallout
-              title={climbingVolumeIncreaseTitle}
-              message={formatClimbingVolumeIncrease(climbingVolumeIncrease.data)}
+          {climbingFindingsQuery.error ? (
+            <QueryStatePanel
+              variant="error"
+              message={getQueryErrorMessage(climbingFindingsQuery.error)}
             />
           ) : null}
-          {climbingAttemptIncrease.error ? (
-            <QueryStatePanel variant="error" message={climbingAttemptIncrease.error.message} />
-          ) : climbingAttemptIncrease.data?.status === "increase" ? (
-            <ClimbingIncreaseCallout
-              title={climbingAttemptIncreaseTitle}
-              message={formatClimbingAttemptIncrease(climbingAttemptIncrease.data)}
+          {climbingFindingsQuery.data?.findings != null ? (
+            <InsightsFindingsFeed
+              findings={climbingFindingsQuery.data.findings}
+              units={units}
+              showEmpty={false}
             />
           ) : null}
           {climbingVolumeQuery.error ? (
@@ -408,6 +501,19 @@ export function TrainingAnalysis({
       ) : null}
       {show("strength") ? (
         <>
+          {strengthProgressionQuery.error ? (
+            <QueryStatePanel variant="error" message={strengthProgressionQuery.error.message} />
+          ) : null}
+          {strengthProgressionQuery.isLoading && !strengthProgressionQuery.data ? (
+            <QueryStatePanel variant="loading" minHeight={72} />
+          ) : null}
+          <StrengthLoggedSetComparison
+            data={loggedSetsQuery.data}
+            loading={loggedSetsQuery.isLoading}
+            error={loggedSetsQuery.error}
+            units={units}
+            progressionRows={strengthProgressionQuery.data}
+          />
           {strengthVolumeQuery.error ? (
             <QueryStatePanel variant="error" message={strengthVolumeQuery.error.message} />
           ) : null}
@@ -417,20 +523,20 @@ export function TrainingAnalysis({
           {strengthVolumeQuery.data ? (
             <TrainingVolumeChart sport="strength" data={strengthVolumeQuery.data} />
           ) : null}
+          <EstimatedStrengthCard
+            rows={strengthHistoryQuery.data ?? []}
+            loading={strengthHistoryQuery.isLoading}
+            error={strengthHistoryQuery.error?.message ?? null}
+          />
         </>
       ) : null}
       {show("climbing") ? (
         <>
-          <Text
-            accessibilityLiveRegion="polite"
-            style={[styles.emptyChartText, { minHeight: 50, lineHeight: 18 }]}
-          >
-            {climbingStrengths.data && climbingStrengthsQuery.isFetching
-              ? "Updating climbing strengths…"
-              : null}
-          </Text>
           <ClimbingStrengths
             data={climbingStrengths.data}
+            refreshing={
+              climbingStrengths.data != null && climbingStrengthsQuery.isFetching && isFocused
+            }
             includeAreaMetadata={includeAreaMetadata}
             onIncludeAreaMetadataChange={setIncludeAreaMetadata}
             rangeControl={
@@ -495,20 +601,27 @@ export function TrainingAnalysis({
       ) : null}
       {show("running") ? (
         <RunningTrainingCard
-          units={units}
           data={isHydrated ? runningQuery.data : undefined}
           loading={!isHydrated || runningQuery.isLoading}
           error={runningQuery.error}
           onRetry={() => {
             void runningQuery.refetch();
           }}
-          onOpenActivity={(id) => router.push(`/activity/${id}`)}
         />
       ) : null}
-      {show("climbing") && shouldShowClimbingSection && !isLoading ? (
+      {show("climbing") ? (
         <ClimbingTrainingCard
-          data={trainingData?.climbing}
+          mode={isLoading ? "onsight" : shouldShowClimbingSection ? "full" : "insights"}
+          data={shouldShowClimbingSection ? trainingData?.climbing : undefined}
           loading={trainingQuery.isLoading && trainingData == null}
+          bestOnsight={{
+            data: bestOnsight.data,
+            error: bestOnsight.error,
+            loading: bestOnsight.isLoading,
+          }}
+          demonstratedGrade={climbingDemonstratedGradeQuery.data}
+          demonstratedGradeLoading={climbingDemonstratedGradeQuery.isLoading}
+          demonstratedGradeError={climbingDemonstratedGradeQuery.error}
         />
       ) : null}
 
@@ -589,17 +702,6 @@ export function TrainingAnalysis({
   );
 }
 
-function ClimbingIncreaseCallout({ title, message }: { title: string; message: string }) {
-  return (
-    <View style={styles.volumeIncrease}>
-      <Text accessibilityRole="header" style={styles.volumeIncreaseTitle}>
-        {title}
-      </Text>
-      <Text style={styles.volumeIncreaseMessage}>{message}</Text>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   container: {
     flex: 1,
@@ -622,23 +724,6 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     textTransform: "uppercase",
     letterSpacing: 0.5,
-  },
-  volumeIncrease: {
-    backgroundColor: colors.surface,
-    borderColor: colors.accent,
-    borderLeftWidth: 3,
-    borderRadius: 12,
-    padding: 12,
-    gap: 4,
-  },
-  volumeIncreaseTitle: {
-    color: colors.text,
-    fontSize: 14,
-    fontWeight: "600",
-  },
-  volumeIncreaseMessage: {
-    color: colors.textSecondary,
-    fontSize: 14,
   },
   loadGrid: {
     flexDirection: "row",

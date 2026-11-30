@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestCallerFactory } from "./test-helpers.ts";
 
 const repositoryResultMock = vi.hoisted(() => vi.fn());
@@ -10,6 +10,8 @@ const searchIndexMock = vi.hoisted(() => vi.fn());
 const titleSearchMock = vi.hoisted(() => vi.fn());
 const searchHydrationMock = vi.hoisted(() => vi.fn());
 const captureSearchErrorMock = vi.hoisted(() => vi.fn());
+const plannedRepoMock = vi.hoisted(() => vi.fn());
+const plannedUpcomingMock = vi.hoisted(() => vi.fn());
 
 vi.mock("dofek/activity-search/config", () => ({
   createActivitySearchIndexFromEnv: searchIndexMock,
@@ -57,7 +59,7 @@ vi.mock("../repositories/activities-calendar-repository.ts", () => ({
       repositoryInputMock(input);
       return repositoryResultMock();
     }
-    async getPage(input: { page: number; pageSize: number }) {
+    async getPage(input: { page: number; pageSize: number; startDate?: string; endDate?: string }) {
       repositoryInputMock(input);
       const days = await repositoryResultMock();
       return {
@@ -65,6 +67,14 @@ vi.mock("../repositories/activities-calendar-repository.ts", () => ({
         totalCount: days.flatMap((day: { activities: unknown[] }) => day.activities).length,
         page: input.page,
         pageSize: input.pageSize,
+        ...(input.startDate
+          ? {
+              plannedWindow: {
+                startDate: input.startDate,
+                endDate: input.endDate ?? "2026-03-20",
+              },
+            }
+          : {}),
       };
     }
   },
@@ -75,6 +85,18 @@ vi.mock("../repositories/activity-overview-repository.ts", () => ({
     getActivityOverview(input: unknown) {
       repositoryInputMock(input);
       return repositoryResultMock();
+    }
+  },
+}));
+
+vi.mock("../repositories/planned-workout-repository.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../repositories/planned-workout-repository.ts")>()),
+  PlannedWorkoutRepository: class {
+    constructor(...args: unknown[]) {
+      plannedRepoMock(...args);
+    }
+    upcoming(...args: unknown[]) {
+      return plannedUpcomingMock(...args);
     }
   },
 }));
@@ -92,6 +114,92 @@ describe("calendarRouter", () => {
     titleSearchMock.mockReset();
     searchHydrationMock.mockReset();
     captureSearchErrorMock.mockReset();
+    plannedRepoMock.mockReset();
+    plannedUpcomingMock.mockReset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe("upcomingWorkouts", () => {
+    const context = {
+      db: {},
+      userId: "user-1",
+      timezone: "America/Los_Angeles",
+      accessWindow: {
+        kind: "limited" as const,
+        startDate: "2026-03-01",
+        endDateExclusive: "2026-03-08",
+      },
+    };
+
+    it("passes the timezone-derived day, access window and optional provider filter", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-03-08T05:30:00.000Z")); // 2026-03-07 in Los Angeles
+      plannedUpcomingMock.mockResolvedValueOnce([]);
+      await expect(
+        createCaller(context).upcomingWorkouts({ providerId: "intervals.icu" }),
+      ).resolves.toEqual([]);
+      expect(plannedRepoMock).toHaveBeenCalledWith(
+        context.db,
+        "user-1",
+        "2026-03-07",
+        "intervals.icu",
+        context.accessWindow,
+      );
+    });
+
+    it("allows an omitted input and leaves the provider filter unset", async () => {
+      plannedUpcomingMock.mockResolvedValueOnce([]);
+      await expect(createCaller(context).upcomingWorkouts()).resolves.toEqual([]);
+      expect(plannedRepoMock).toHaveBeenCalledWith(
+        context.db,
+        "user-1",
+        expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+        undefined,
+        context.accessWindow,
+      );
+    });
+
+    it("forwards an explicit date range and activity type to the repository", async () => {
+      plannedUpcomingMock.mockResolvedValueOnce([]);
+      await expect(
+        createCaller(context).upcomingWorkouts({
+          dateRange: { startDate: "2026-03-10", endDate: "2026-03-20" },
+          activityType: "cycling",
+        }),
+      ).resolves.toEqual([]);
+      expect(plannedUpcomingMock).toHaveBeenCalledWith({
+        dateRange: { startDate: "2026-03-10", endDate: "2026-03-20" },
+        activityType: "cycling",
+      });
+    });
+
+    it.each([
+      { startDate: "2026-03-20", endDate: "2026-03-10" },
+      { startDate: "2026-01-01", endDate: "2026-04-02" },
+      { startDate: "2026-02-30", endDate: "2026-03-01" },
+      { startDate: "9999-10-01", endDate: "9999-12-30" },
+    ])("rejects an invalid planned date range %j", async (dateRange) => {
+      await expect(createCaller(context).upcomingWorkouts({ dateRange })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+      expect(plannedUpcomingMock).not.toHaveBeenCalled();
+    });
+
+    it("accepts a short year-end range that would overflow a +89 day shift", async () => {
+      plannedUpcomingMock.mockResolvedValueOnce([]);
+      await expect(
+        createCaller(context).upcomingWorkouts({
+          dateRange: { startDate: "9999-12-01", endDate: "9999-12-20" },
+        }),
+      ).resolves.toEqual([]);
+      expect(plannedUpcomingMock).toHaveBeenCalledWith({
+        dateRange: { startDate: "9999-12-01", endDate: "9999-12-20" },
+        activityType: undefined,
+      });
+    });
   });
 
   describe("searchActivities", () => {
@@ -205,6 +313,74 @@ describe("calendarRouter", () => {
     });
   });
 
+  it("forwards startDate and returns plannedWindow only for explicit ranges", async () => {
+    const caller = createCaller({
+      db: {},
+      userId: "user-1",
+      timezone: "UTC",
+      sensorStore: { query: vi.fn() },
+    });
+    repositoryResultMock.mockResolvedValueOnce([]);
+    await expect(
+      caller.weekListV2({
+        weeks: 4,
+        startDate: "2026-03-01",
+        endDate: "2026-03-20",
+        page: 0,
+        pageSize: 10,
+      }),
+    ).resolves.toEqual({
+      days: [],
+      totalCount: 0,
+      page: 0,
+      pageSize: 10,
+      plannedWindow: { startDate: "2026-03-01", endDate: "2026-03-20" },
+    });
+    expect(repositoryInputMock).toHaveBeenLastCalledWith({
+      weeks: 4,
+      startDate: "2026-03-01",
+      endDate: "2026-03-20",
+      includeProviderAbsent: false,
+      page: 0,
+      pageSize: 10,
+    });
+  });
+
+  it("forwards dateOrder for explicit agenda ranges", async () => {
+    const caller = createCaller({
+      db: {},
+      userId: "user-1",
+      timezone: "UTC",
+      sensorStore: { query: vi.fn() },
+    });
+    repositoryResultMock.mockResolvedValueOnce([]);
+    await expect(
+      caller.weekListV2({
+        weeks: 1,
+        startDate: "2026-03-01",
+        endDate: "2026-03-07",
+        dateOrder: "oldest",
+        page: 0,
+        pageSize: 10,
+      }),
+    ).resolves.toEqual({
+      days: [],
+      totalCount: 0,
+      page: 0,
+      pageSize: 10,
+      plannedWindow: { startDate: "2026-03-01", endDate: "2026-03-07" },
+    });
+    expect(repositoryInputMock).toHaveBeenLastCalledWith({
+      weeks: 1,
+      startDate: "2026-03-01",
+      endDate: "2026-03-07",
+      dateOrder: "oldest",
+      includeProviderAbsent: false,
+      page: 0,
+      pageSize: 10,
+    });
+  });
+
   it.each([{ page: -1 }, { page: 0.5 }, { pageSize: 0 }, { pageSize: 101 }])(
     "rejects invalid pagination %j",
     async (pagination) => {
@@ -221,14 +397,63 @@ describe("calendarRouter", () => {
     },
   );
 
+  it.each([
+    { startDate: "2026-02-30", endDate: "2026-03-01" },
+    { startDate: "9999-10-01", endDate: "9999-12-30" },
+  ])("rejects an invalid explicit weekListV2 range %j", async (range) => {
+    const caller = createCaller({
+      db: {},
+      userId: "user-1",
+      timezone: "UTC",
+      sensorStore: { query: vi.fn() },
+    });
+    await expect(
+      caller.weekListV2({
+        weeks: 4,
+        ...range,
+        page: 0,
+        pageSize: 10,
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(repositoryInputMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts a short year-end weekListV2 range that would overflow a +89 day shift", async () => {
+    const caller = createCaller({
+      db: {},
+      userId: "user-1",
+      timezone: "UTC",
+      sensorStore: { query: vi.fn() },
+    });
+    repositoryResultMock.mockResolvedValueOnce([]);
+    await expect(
+      caller.weekListV2({
+        weeks: 4,
+        startDate: "9999-12-01",
+        endDate: "9999-12-20",
+        page: 0,
+        pageSize: 10,
+      }),
+    ).resolves.toMatchObject({
+      plannedWindow: { startDate: "9999-12-01", endDate: "9999-12-20" },
+    });
+    expect(repositoryInputMock).toHaveBeenCalled();
+  });
+
   it("versions the activity state cache contract", () => {
     expect(cachedQueryOptions).toHaveBeenCalledWith({
       maxAge: 600_000,
-      keyVersion: "activity-calendar-page-power-stress-v3",
+      keyVersion: "activity-calendar-list-v14",
+    });
+    expect(cachedQueryOptions).toHaveBeenCalledWith({
+      maxAge: 600_000,
+      keyVersion: "activity-calendar-page-v6",
+      scopeByAccessWindow: true,
     });
     expect(cachedQueryOptions).toHaveBeenCalledWith({
       maxAge: 600_000,
       keyVersion: "activity-calendar-primary-type-v4",
+      scopeByAccessWindow: true,
     });
     expect(cachedQueryOptions).toHaveBeenCalledWith({
       maxAge: 3_600_000,

@@ -8,13 +8,22 @@ export interface WhoopDevice {
   name: string | null;
 }
 
-/** A read-only snapshot of the current WHOOP connection and buffer state. */
+/** A read-only snapshot of the current WHOOP connection, battery, and buffer state. */
 export const WhoopDeviceSummarySchema = z.object({
   id: z.string().nullable(),
   name: z.string().nullable(),
   connectionState: z.string().min(1),
   imuBufferedSamples: z.number().int().nonnegative(),
   realtimeBufferedSamples: z.number().int().nonnegative(),
+  battery: z
+    .object({
+      percentage: z.number().min(0).max(100).nullable(),
+      isCharging: z.boolean().nullable(),
+    })
+    .default({ percentage: null, isCharging: null }),
+  managedHistoryEnabled: z.boolean().optional(),
+  /** Present on current native builds; older payloads omit the field. */
+  unsupportedDevice: z.boolean().optional(),
 });
 
 export type WhoopDeviceSummary = z.infer<typeof WhoopDeviceSummarySchema>;
@@ -106,9 +115,26 @@ export function getBufferedSampleCount(): number {
   return WhoopBleModule.getBufferedSampleCount();
 }
 
-/** Get the current WHOOP identity, connection state, and buffer counts without scanning or connecting. */
+/** Get the current WHOOP identity, connection, battery, and buffer state without scanning or connecting. */
 export async function getDeviceSummary(): Promise<WhoopDeviceSummary> {
   return WhoopDeviceSummarySchema.parse(await WhoopBleModule.getDeviceSummary());
+}
+
+/**
+ * Set whether Dofek manages WHOOP strap history for the identified peripheral.
+ *
+ * Enabling requires the user to confirm that WHOOP no longer has Bluetooth
+ * access to the strap; the setting applies on the next connection. Disabling
+ * is immediate. Older native builds omit the setting from the summary.
+ *
+ * @param peripheralId — UUID string from `findWhoop()`.
+ * @param enabled — true to opt in to Dofek-managed history.
+ */
+export async function setManagedHistoryEnabled(
+  peripheralId: string,
+  enabled: boolean,
+): Promise<void> {
+  await WhoopBleModule.setManagedHistoryEnabled(peripheralId, enabled);
 }
 
 const DiagnosticCountSchema = z.number().int().nonnegative();
@@ -220,6 +246,8 @@ const WhoopDataPathStatsSchema = z.object({
     lastUploadError: z.string().nullable(),
     lastUploadOutcome: WhoopUploadOutcomeSchema.nullable().optional(),
     http5xxResponseCount: DiagnosticCountSchema.optional(),
+    http408ResponseCount: DiagnosticCountSchema.optional(),
+    http408RecoveredBatchCount: DiagnosticCountSchema.optional(),
   }),
 });
 
@@ -274,7 +302,7 @@ export function addConnectionStateListener(
   return WhoopBleModule.addListener("onConnectionStateChanged", callback);
 }
 
-/** Subscribe to WHOOP identity, connection, streaming, and buffer snapshot changes. */
+/** Subscribe to WHOOP identity, connection, streaming, battery, and buffer snapshot changes. */
 export function addDeviceStateListener(
   callback: (summary: WhoopDeviceSummary) => void,
 ): EventSubscription {

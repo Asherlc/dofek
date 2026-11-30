@@ -1,3 +1,4 @@
+import { formatRunningFormMeasurements } from "@dofek/format/running-form";
 import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { processingPollInterval } from "@dofek/providers/processing-status";
 import { ACTIVITY_IMAGES_QUERY_OPTIONS } from "@dofek/training/activity-images";
@@ -12,13 +13,16 @@ import { ActivityExportDropdown } from "../components/ActivityExportDropdown.tsx
 import { ActivityMetricSourcePicker } from "../components/ActivityMetricSourcePicker.tsx";
 import { ActivityPerceivedExertion } from "../components/ActivityPerceivedExertion.tsx";
 import { ActivityRouteMap } from "../components/ActivityRouteMap.tsx";
+import { CyclingProgressionEvidence } from "../components/CyclingProgressionEvidence.tsx";
 import { CyclingThresholdDetails } from "../components/CyclingThresholdDetails.tsx";
+import { GhostSessions } from "../components/GhostSessions.tsx";
 import { HangboardingDetail } from "../components/HangboardingDetail.tsx";
 import { HrZonesChart, PowerZonesChart } from "../components/HeartRateZonesChart.tsx";
 import { ChartLoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { MapProcessingIndicator } from "../components/MapProcessingIndicator.tsx";
 import { PageLayout } from "../components/PageLayout.tsx";
 import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
+import { TrainingProgressionStatusCard } from "../components/TrainingProgressionStatusCard.tsx";
 import { trpc } from "../lib/trpc.ts";
 import { useUnitConverter } from "../lib/unitContext.ts";
 import { ActivityClimbingPanel } from "./activity-detail/components/ActivityClimbingPanel.tsx";
@@ -26,6 +30,7 @@ import { MetricsChart } from "./activity-detail/components/ActivityDetailCharts.
 import { ActivityHeader } from "./activity-detail/components/ActivityDetailHeader.tsx";
 import { DeleteActivityButton } from "./activity-detail/components/DeleteActivityButton.tsx";
 import { ElevationChart } from "./activity-detail/components/ElevationChart.tsx";
+import { PlannedIntervalComparison } from "./activity-detail/components/PlannedIntervalComparison.tsx";
 import { RecomputeActivityButton } from "./activity-detail/components/RecomputeActivityButton.tsx";
 import { StrengthExerciseBreakdown } from "./activity-detail/components/StrengthExerciseBreakdown.tsx";
 import { UnattachedClimbingLogEntries } from "./activity-detail/components/UnattachedClimbingLogEntries.tsx";
@@ -46,7 +51,13 @@ export function ActivityDetailPage() {
   const isCycling = detail.data != null && isCyclingActivity(detail.data.activityType);
   const isClimbingActivity =
     detail.data != null && isActivityDetailType(detail.data.activityType, "climbing");
-  const metrics = useActivityMetrics(id, { isCycling, isClimbing: isClimbingActivity });
+  const hasRecordedPower =
+    detail.data != null && (detail.data.avgPower != null || detail.data.maxPower != null);
+  const metrics = useActivityMetrics(id, {
+    isCycling,
+    isClimbing: isClimbingActivity,
+    hasRecordedPower,
+  });
   const {
     metricSources,
     sources,
@@ -58,7 +69,22 @@ export function ActivityDetailPage() {
     powerWork,
     powerZones,
     heartRateContext,
+    initialChartPending,
   } = metrics;
+  const metricsUpdating =
+    stream.isFetching ||
+    heartRateContext.isFetching ||
+    hrZones.isFetching ||
+    powerZones.isFetching ||
+    powerWork.isFetching;
+  const plannedIntervals = trpc.intervals.plannedByActivity.useQuery(
+    { activityId: id },
+    { enabled: isCycling },
+  );
+  const cyclingProgression = trpc.trainingProgression.cycling.useQuery(
+    { activityId: id },
+    { enabled: isCycling && !!id },
+  );
   const route = trpc.activity.route.useQuery(
     { id, maxPoints: 500 },
     {
@@ -139,6 +165,9 @@ export function ActivityDetailPage() {
   }
 
   const activity = detail.data;
+  const runningFormReadings = activity.runningForm
+    ? formatRunningFormMeasurements(activity.runningForm)
+    : [];
   const zones = hrZones.data ?? [];
   const exercises = strengthExercises.data ?? [];
   const routePoints = route.data?.status === "ready" ? route.data.points : EMPTY_ROUTE_POINTS;
@@ -150,6 +179,14 @@ export function ActivityDetailPage() {
   const hasSpeed = points.some((p) => p.speed != null);
   const hasCadence = points.some((p) => p.cadence != null);
   const hasAltitude = points.some((p) => p.altitude != null);
+  const hasPerformanceChart =
+    hasHr ||
+    hasPower ||
+    hasSpeed ||
+    hasCadence ||
+    sourceControls.some((metric) => metric.key !== "altitude");
+  const showPerformance =
+    hasPerformanceChart || runningFormReadings.length > 0 || initialChartPending;
   const showHrZones = hrZones.error != null || hasHr || zones.length > 0;
   const hrZonesHaveCachedData = zones.length > 0;
   const strengthExercisesHaveCachedData = exercises.length > 0;
@@ -188,6 +225,7 @@ export function ActivityDetailPage() {
         }}
         powerWork={isCycling ? powerWork.data : undefined}
         powerWorkSourceHint={metrics.attributionHints.powerWork}
+        trainingStressScore={isCycling ? powerZones.data?.trainingStressScore : undefined}
         units={units}
         hardware={hardware.data}
         hardwareLoading={hardware.isLoading}
@@ -197,19 +235,26 @@ export function ActivityDetailPage() {
       {isCycling && powerWork.error ? (
         <QueryStatePanel error={powerWork.error} height={72} />
       ) : null}
+      {isCycling && !hasPower && powerZonesError ? (
+        <QueryStatePanel error={powerZonesError} height={72} />
+      ) : null}
       <ActivityPerceivedExertion value={activity.perceivedExertion} />
+      {isCycling && cyclingProgression.error ? (
+        <QueryStatePanel error={cyclingProgression.error} height={72} />
+      ) : null}
+      {isCycling && cyclingProgression.isLoading && !cyclingProgression.data ? (
+        <QueryStatePanel variant="loading" height={72} contextLabel="Cycling progression" />
+      ) : null}
+      {isCycling && cyclingProgression.data ? (
+        <TrainingProgressionStatusCard
+          status={cyclingProgression.data.status}
+          headline="Cycling progression"
+          summary="Two rides had similar interval duration and power at moderate whole-ride effort."
+          details={<CyclingProgressionEvidence result={cyclingProgression.data} />}
+        />
+      ) : null}
 
       {detail.error ? <QueryStatePanel error={detail.error} height={72} /> : null}
-
-      {metricSources.error && <QueryStatePanel error={metricSources.error} height={72} />}
-      {isClimbingActivity && heartRateContext.error && (
-        <QueryStatePanel error={heartRateContext.error} height={72} />
-      )}
-      {stream.error ? (
-        <Section title="Sensor Data">
-          <QueryStatePanel error={stream.error} height={72} />
-        </Section>
-      ) : null}
 
       {!(
         isClimbingActivity &&
@@ -243,55 +288,85 @@ export function ActivityDetailPage() {
           </Section>
         )}
 
-      {(hasHr ||
-        hasPower ||
-        hasSpeed ||
-        hasCadence ||
-        sourceControls.some((metric) => metric.key !== "altitude")) && (
+      {showPerformance && (
         <Section title="Performance">
-          {sourceControls.length > 0 && (
-            <p role="status" className="mb-2 min-h-4 text-xs text-muted">
-              {stream.isFetching ||
-              heartRateContext.isFetching ||
-              hrZones.isFetching ||
-              powerZones.isFetching ||
-              powerWork.isFetching
-                ? "Updating metrics…"
-                : null}
-            </p>
+          {initialChartPending ? (
+            <QueryStatePanel variant="loading" contextLabel="Performance chart" height={380} />
+          ) : hasPerformanceChart ? (
+            <MetricsChart
+              heartRateContext={isClimbingActivity ? heartRateContext.data : undefined}
+              activityWindow={activity}
+              highlightedClimbId={highlightedClimbId ?? activeClimbId}
+              selectedClimbId={activeClimbId}
+              onSelectClimb={setActiveClimbId}
+              climbAnnotations={
+                isClimbingActivity
+                  ? climbingEntries.data?.flatMap((entry) => entry.chartAnnotations ?? [])
+                  : undefined
+              }
+              points={points}
+              activityType={activity.activityType}
+              hasHr={hasHr}
+              hasPower={hasPower}
+              hasSpeed={hasSpeed}
+              hasCadence={hasCadence}
+              loading={stream.isLoading}
+              error={stream.error}
+              metricSources={sourceControls.filter((metric) => metric.key !== "altitude")}
+              sourceAttribution={{
+                ...metrics.attributionHints.stream,
+                heartRate:
+                  isClimbingActivity && heartRateContext.data !== undefined
+                    ? metrics.attributionHints.heartRateContext
+                    : metrics.attributionHints.stream.heartRate,
+              }}
+              units={units}
+              onHoverPosition={hasGps ? handleChartHover : undefined}
+            />
+          ) : null}
+          {hasPerformanceChart &&
+            sourceControls.length > 0 &&
+            metricsUpdating &&
+            !initialChartPending && (
+              <p role="status" className="mt-2 text-xs text-muted">
+                Updating metrics…
+              </p>
+            )}
+          {runningFormReadings.length > 0 && (
+            <div
+              className={hasPerformanceChart ? "mt-4 border-t border-border/60 pt-4" : undefined}
+            >
+              <h3 className="mb-2 text-xs font-medium text-muted uppercase tracking-wider">
+                Running Form
+              </h3>
+              <div className="flex flex-wrap gap-x-8 gap-y-4">
+                {runningFormReadings.map(({ label, value, qualifier }) => (
+                  <div key={label}>
+                    <div className="text-xs text-subtle">{label}</div>
+                    <div className="text-xl font-semibold tracking-tight tabular-nums">{value}</div>
+                    {qualifier ? <div className="text-xs text-subtle">{qualifier}</div> : null}
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
-          <MetricsChart
-            heartRateContext={isClimbingActivity ? heartRateContext.data : undefined}
-            activityWindow={activity}
-            highlightedClimbId={highlightedClimbId ?? activeClimbId}
-            selectedClimbId={activeClimbId}
-            onSelectClimb={setActiveClimbId}
-            climbAnnotations={
-              isClimbingActivity
-                ? climbingEntries.data?.flatMap((entry) => entry.chartAnnotations ?? [])
-                : undefined
-            }
-            points={points}
-            activityType={activity.activityType}
-            hasHr={hasHr}
-            hasPower={hasPower}
-            hasSpeed={hasSpeed}
-            hasCadence={hasCadence}
-            loading={stream.isLoading}
-            error={stream.error}
-            metricSources={sourceControls.filter((metric) => metric.key !== "altitude")}
-            sourceAttribution={{
-              ...metrics.attributionHints.stream,
-              heartRate:
-                isClimbingActivity && heartRateContext.data !== undefined
-                  ? metrics.attributionHints.heartRateContext
-                  : metrics.attributionHints.stream.heartRate,
-            }}
-            units={units}
-            onHoverPosition={hasGps ? handleChartHover : undefined}
-          />
         </Section>
       )}
+
+      {metricSources.error && <QueryStatePanel error={metricSources.error} height={72} />}
+      {isClimbingActivity && heartRateContext.error && (
+        <QueryStatePanel error={heartRateContext.error} height={72} />
+      )}
+      {stream.error ? (
+        <Section title="Sensor Data">
+          <QueryStatePanel error={stream.error} height={72} />
+        </Section>
+      ) : null}
+
+      {isCycling && plannedIntervals.error && !plannedIntervals.data ? (
+        <QueryStatePanel error={plannedIntervals.error} height={72} />
+      ) : null}
+      {isCycling ? <PlannedIntervalComparison rows={plannedIntervals.data ?? []} /> : null}
 
       {isStrengthActivity &&
         (strengthExercises.isLoading || strengthExercises.error || exercises.length > 0) && (
@@ -487,6 +562,7 @@ export function ActivityDetailPage() {
           </Section>
         )}
       </div>
+      <GhostSessions key={`ghost-${activity.id}`} activityId={activity.id} />
     </PageLayout>
   );
 }

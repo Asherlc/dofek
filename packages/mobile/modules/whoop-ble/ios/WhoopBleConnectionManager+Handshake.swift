@@ -29,15 +29,6 @@ extension WhoopBleConnectionManager {
         }
     }
 
-    /// Settle the JavaScript connect completion at most once.
-    func finishConnect(_ result: Result<Bool, WhoopBleConnectionError>) {
-        handshakeTimeoutWorkItem?.cancel()
-        handshakeTimeoutWorkItem = nil
-        let completion = connectCompletion
-        connectCompletion = nil
-        completion?(result)
-    }
-
     /// Cancel and clean up a connection that failed before becoming ready.
     func abortHandshake(
         with error: WhoopBleConnectionError,
@@ -58,9 +49,26 @@ extension WhoopBleConnectionManager {
             cancelPeripheral()
             return
         }
+        // Snapshot before cleanup so the rejected strap is not replaced by a prior
+        // successful lastKnown identity when the module publishes device state.
+        let rejectedUnsupported: (id: UUID, name: String?)?
+        if case .serviceNotFound = error, let peripheral = connectedPeripheral {
+            rejectedUnsupported = (id: peripheral.identifier, name: peripheral.name)
+        } else {
+            rejectedUnsupported = nil
+        }
         autoReconnect = false
         cancelPeripheral()
         cleanup()
+        // Publish after cleanup so device-state listeners see idle with no selected
+        // peripheral. Passive NO_SERVICE paths have no connect promise to correct a
+        // stale discoveringServices summary.
+        if let rejectedUnsupported {
+            retainRejectedUnsupportedPeripheral(
+                id: rejectedUnsupported.id,
+                name: rejectedUnsupported.name
+            )
+        }
         finishConnect(.failure(error))
     }
 
@@ -70,7 +78,7 @@ extension WhoopBleConnectionManager {
         error: Error,
         cancelPeripheral: () -> Void
     ) {
-        if serviceUUID == CBUUID(string: "180A") {
+        if serviceUUID == WhoopBleConstants.deviceInformationServiceUUID {
             recordConnectionEvent("device_information_discovery_failed", error: error)
             return
         }
@@ -87,7 +95,7 @@ extension WhoopBleConnectionManager {
         with error: WhoopBleConnectionError,
         underlyingError: Error? = nil
     ) {
-        guard connectedPeripheral?.identifier == peripheral.identifier else { return }
+        guard connectedPeripheral?.notificationSource === peripheral.notificationSource else { return }
         abortHandshake(with: error, underlyingError: underlyingError) {
             peripheral.cancelConnection()
         }

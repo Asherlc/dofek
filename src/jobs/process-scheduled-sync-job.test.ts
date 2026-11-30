@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database, SyncDatabase } from "../db/index.ts";
+import type { ScheduledSyncJobData } from "./queues.ts";
 
 /** Per-provider mock queues keyed by provider ID */
 const providerQueues = new Map<
@@ -64,13 +65,17 @@ vi.mock("../logger.ts", () => ({
 
 vi.mock("../providers/index.ts", () => ({
   getProvider: (providerId: string) => {
+    const configuredProvider = { id: providerId, validate: () => null };
     if (providerId === "strong-csv") return { id: providerId, importOnly: true as const };
-    if (providerId === "whoop") return { id: providerId, scheduledSyncLookbackDays: 30 };
+    if (providerId === "whoop") return { ...configuredProvider, scheduledSyncLookbackDays: 30 };
     if (providerId === "unknown-provider") return undefined;
-    if (["strava", "wahoo", "whoop", "ziva"].includes(providerId)) {
-      return { id: providerId, authSetup: () => ({}) };
+    if (providerId === "intervals.icu") {
+      return { id: providerId, validate: () => "Missing Intervals.icu client credentials" };
     }
-    return { id: providerId };
+    if (["strava", "wahoo", "whoop", "ziva"].includes(providerId)) {
+      return { ...configuredProvider, authSetup: () => ({}) };
+    }
+    return configuredProvider;
   },
   isSyncEligibleProvider: (provider: { importOnly?: boolean }) => !provider.importOnly,
 }));
@@ -107,9 +112,9 @@ function createScheduledSyncDatabase(rows: ScheduledSyncRow[]): ScheduledSyncDat
   };
 }
 
-function createScheduledSyncJob() {
+function createScheduledSyncJob(cadence?: "regular" | "daily") {
   return {
-    data: { type: "scheduled-sync-all" as const },
+    data: { type: "scheduled-sync-all", cadence } satisfies ScheduledSyncJobData,
     updateProgress: vi.fn().mockResolvedValue(undefined),
   };
 }
@@ -129,6 +134,40 @@ describe("processScheduledSyncJob", () => {
         operation: (database: ScheduledSyncDatabase) => Promise<unknown>,
       ) => operation(database),
     );
+  });
+
+  it.each([
+    { cadence: undefined, expected: ["strava", "whoop"] },
+    { cadence: "regular" as const, expected: ["strava", "whoop"] },
+    { cadence: "daily" as const, expected: ["thecrag", "fatsecret"] },
+  ])("dispatches only providers due on the $cadence schedule", async ({ cadence, expected }) => {
+    const db = createScheduledSyncDatabase(
+      ["strava", "whoop", "thecrag", "fatsecret", "bodyspec"].map((provider_id) => ({
+        user_id: "user-1",
+        provider_id,
+        has_tokens: true,
+      })),
+    );
+
+    await processScheduledSyncJob(createScheduledSyncJob(cadence), db);
+
+    expect([...providerQueues.keys()]).toEqual(expected);
+  });
+
+  it("skips an unconfigured provider with a saved connection and token", async () => {
+    const db = createScheduledSyncDatabase([
+      { user_id: "user-1", provider_id: "intervals.icu", has_tokens: true },
+      { user_id: "user-1", provider_id: "strava", has_tokens: true },
+    ]);
+    const job = createScheduledSyncJob();
+
+    await processScheduledSyncJob(job, db);
+
+    expect([...providerQueues.keys()]).toEqual(["strava"]);
+    expect(job.updateProgress).toHaveBeenLastCalledWith({
+      percentage: 100,
+      message: "Scheduled 1 sync jobs, skipped 1, for 1 users.",
+    });
   });
 
   it("enqueues sync jobs into per-provider queues for non-CSV providers only", async () => {

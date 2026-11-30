@@ -21,6 +21,22 @@ no additional duration is stored.
 The stage endpoints apply the same response schema to cache hits, so retained
 responses also include duration seconds after deployment.
 
+The web `sleep.list` and mobile `recovery.sleepAnalytics` charts show one
+canonical episode per chart day, calculated by shifting the UTC start six hours
+earlier. Each row includes the selected session, contributing session IDs,
+nullable sleep onset evidence, and overlapping source records for Source Review.
+The account's chart-day access bounds apply before reconciliation. Requested
+dates filter the resulting episodes so a shorter range retains the same
+episode identity and onset evidence.
+[Episode reader](src/repositories/sleep-episode-analysis.ts) ·
+[Chart projection](src/repositories/clickhouse-sleep-repository.ts)
+
+`sleep.latest`, `sleep.latestStages`, and `sleep.stagesByDate` use the same
+nightly projection and cache results within the account's access window. Stage
+detail can draw recorded intervals from an authorized overlapping source.
+[Sleep repository](src/repositories/sleep-repository.ts) ·
+[Sleep router](src/routers/sleep.ts)
+
 The [climbing](src/routers/climbing.ts) and [strength](src/routers/strength.ts)
 weekly volume queries provide the charts with attempt counts, working sets,
 weight multiplied by repetitions, and recorded activity duration. The
@@ -32,17 +48,16 @@ other recorded attempts; weeks with no known counts stay null, following
 [strength repository](src/repositories/strength-repository.ts) reports unknown
 set or weight totals when a workout or a working set lacks the required data.
 
-The [`climbing.volumeIncrease` query](src/routers/climbing.ts) powers the
-callout next to Climbing Volume on web and iOS. The
-[repository](src/repositories/climbing-volume-repository.ts) counts each
+The Climbing callouts on web and iOS use [`insights.findings`](#current-insights-findings).
+The existing [`climbing.volumeIncrease` and `climbing.attemptIncrease` queries](src/routers/climbing.ts)
+share their detectors. The [repository](src/repositories/climbing-volume-repository.ts) counts each
 canonical group with recorded workout bounds once. It compares the last seven
 account-local dates with the weekly average of the previous 28 dates. An
 increase of at least 25 percent and 60 minutes triggers the callout when the
 account has access to the full window and timed workouts in at least two
 baseline weeks. See the [design and evidence](../../docs/superpowers/specs/2026-11-17-climbing-volume-alert-design.md).
 
-The same surfaces use [`climbing.attemptIncrease`](src/routers/climbing.ts) for
-recorded whole-climb attempts. A 25 percent and 10-attempt increase triggers
+The attempt detector uses recorded whole-climb attempts. A 25 percent and 10-attempt increase triggers
 its own callout. The comparison requires attempt counts on at least 70 percent
 of recorded climbing days in each period, with coverage within 15 percentage
 points. Dated climb logs can contribute attempts without a timed workout.
@@ -59,8 +74,8 @@ with incomplete power coverage withheld from weekly totals.
 
 ## Architecture
 
-Activity cards and training-load consumers resolve the user's dated manual
-cycling FTP in Postgres and combine it in bulk with normalized power from the
+Ride detail and training-load consumers resolve the user's dated manual cycling
+FTP in Postgres and combine it with normalized power from the
 [cycling power analytics](../../src/analytics/README.md). Missing FTP or NP
 keeps cycling stress unavailable while preserving the ride in load totals;
 FTP remains available to power zones when NP is missing. `power.ftpSuggestions`
@@ -91,8 +106,9 @@ and [mobile training screen](../mobile/app/strain.tsx).
   the nearest coordinate-bearing Area in the selected source graph; consolidation
   retains that graph's map ownership. See the [map contract](../training/src/climbing-map.ts).
   The [location resolver](src/services/climbing-location-resolution.ts) groups
-  indoor gym Areas using corroborating names and coordinates and fills missing
-  log locations only from an unambiguous exact source session. It computes the
+  indoor gyms using names and coordinates and outdoor Areas using local
+  ancestry and available coordinates. It fills missing indoor log locations
+  only from an unambiguous exact source session. It computes the
   existing response grouping, path and map fields without writing source facts
   or adding a display label; see [location rules](../../docs/climbing-context.md#ownership-and-location).
   Both use the same [grade display conversion](./src/repositories/climbing-grade-display.ts).
@@ -244,6 +260,32 @@ and [mobile training screen](../mobile/app/strain.tsx).
 
 ## Key Implementation Details
 
+### Late workouts and sleep
+
+The protected Sleep procedure and MCP sleep tools use the same episode reader
+as the charts. Completed Polar records can supply a provider-detected onset.
+Any source with a recorded asleep stage inside the session can supply an onset
+estimate, including WHOOP and Apple Health. Onset evidence identifies its source
+session and method. A bare session start remains available as recording context.
+[Polar sleep API](https://www.polar.com/accesslink-api/#schemasleep) ·
+[Apple HealthKit sleep categories](https://developer.apple.com/documentation/healthkit/hkcategoryvaluesleepanalysis) ·
+[WHOOP stage importer](../../src/providers/whoop/sync-sleep.ts)
+
+The workout matcher compares finish times with the night's onset and a
+local-time reference for the same month and day type. The account's access
+window applies to the displayed nights, reference nights, preceding wakes, and
+workouts. Timing stays available when heart-rate load is unavailable. Workout
+bounds come from one owned, live group member with a finished positive interval.
+The canonical primary member takes precedence. When it has no usable bounds,
+the complete member bounds must agree. Load requires a
+complete, current one-second heart-rate recording for each workout in the bout,
+irrespective of provider or device. The response retains generic sensor provider,
+device and member provenance; legacy FIT-only rows without that provenance are
+withheld. Missing, partial, stale, deleted, or conflicting evidence produces an
+actionable reason rather than a zero score. The score uses a profile maximum
+heart rate or a labeled age estimate.
+[Design and study rules](../../docs/superpowers/specs/2026-11-21-late-workouts-and-sleep-design.md)
+
 - **Activity hardware**: `activity.hardware` resolves owned, visible activity
   members through the [activity repository](src/repositories/activity-repository.ts)
   and reads raw provider payloads and FIT observations from Postgres through the
@@ -290,6 +332,15 @@ the resolved primary activity type, falling back to the representative type when
 primary identity is unresolved. This matches web and mobile card icons while
 preserving the representative's sensor and metric responsibilities.
 
+The Activities [location router](src/routers/activity-location.ts) searches the
+recorded climbing area path in PostgreSQL or finds route centroids within
+25 km of the selected public place. It applies the selected sport and
+entitlement window, then rechecks visibility when loading the activity cards.
+Public place lookup sends the submitted place name to Geoapify. Recorded
+activity locations stay in Dofek.
+[ClickHouse geographic distance](https://clickhouse.com/docs/reference/functions/regular-functions/geo/coordinates#geodistance) ·
+[Geoapify forward geocoding](https://apidocs.geoapify.com/docs/geocoding/)
+
 ### Activity map readiness contract
 
 `calendar.weekList` and activity lists use the shared
@@ -316,17 +367,14 @@ MapLibre documents its [camera coordinate and zoom conventions](https://maplibre
 
 ### Activity training-stress availability contract
 
-`calendar.weekList` owns both Training Stress Score calculation and availability explanations.
-Each activity stat is discriminated by `status`: an `available` stat contains its display-ready
-`value`, while a `missing` stat contains an actionable `reason` naming the missing duration
-or cycling power/eFTP prerequisite. Web and mobile
-render this contract without deriving metric availability. The numeric activity `tss` field remains
-nullable for consumers that need the score rather than its compact-card presentation.
+Ride detail shows the ride-wide power Training Stress Score, including zero,
+from [`activity.powerZones`](src/routers/activity.ts). All power-zone sources for
+the same ride return its canonical score. [Activity list responses](src/routers/calendar.ts)
+retain `tss: null` and `stats: []` for released clients.
 
-The retirement advances the [activity-list](src/routers/calendar.ts) and
-[personalization-status](src/routers/personalization.ts) server cache versions,
-plus the [mobile persisted-query contract](../mobile/lib/mobile-query-persistence.ts),
-so pre-retirement responses cannot restore HR-derived scores or calibration cards.
+The retirement of heart-rate-derived scores and calibration cards advanced the
+[personalization-status](src/routers/personalization.ts) cache version and the
+[mobile persisted-query contract](../mobile/lib/mobile-query-persistence.ts).
 
 ### Exercise-volume trend evidence contract
 
@@ -343,6 +391,18 @@ it reports a specific reason that uncertainty is unavailable. This reflects fixe
 block-bootstrap methods for weakly dependent time-series errors
 ([Lahiri et al.](https://doi.org/10.1080/01621459.2011.646929)). Clients only render and
 unit-format this evidence; they do not calculate slopes, intervals, or interpretations.
+
+The shared web and mobile `strength.loggedSetComparison` query compares observed loads at matching
+rep counts within the selected timestamp range and request access window. It counts canonical,
+deduplicated sets with positive normalized load and reps that pass the existing working-volume
+quality checks, excluding warm-ups, rests, missing values, and ambiguous or conflicting observations.
+The [comparison repository](src/repositories/strength-progression-repository.ts) groups confirmed
+exercise aliases before consolidating mirrored sets. It matches explicitly recorded equipment and
+preserves movement qualifiers such as seated. Session and set evidence retain provider attribution,
+and first/latest comparisons require distinct local dates. The response includes context from the
+[Schoenfeld et al. trial](https://pmc.ncbi.nlm.nih.gov/articles/pmid/30153194/), which used supervised
+sets to failure and tested squat and bench-press strength, without prescribing set targets or
+inferring personal causation.
 
 ### Health-status evidence contract
 
@@ -366,6 +426,51 @@ that date so an older daily total does not appear as current progress. See the
 [status builder](./src/services/health-status.ts),
 [baseline requirements](./src/services/baseline-progress.ts), and
 [selected-date database regression](./src/routers/daily-metrics.integration.test.ts).
+
+The dashboard's optional `includeSleepDuration` input on `dailyMetrics.trends` adds a
+`sleep_duration` health status. The
+[reader](./src/services/sleep-duration-status.ts) attributes sleep episodes to their local wake
+date, excludes naps and unfinished nights, and keeps the longest recorded duration per date.
+Apple Health and Fitbit readings use recorded asleep-stage minutes. The card shows the reading for
+the current wake date. The prior 30 nights provide the mean and sample deviation, with at least
+three varied prior nights required to classify the status. The response uses the neutral status
+rules and the shared compact duration formatter. Cached responses are scoped by billing access
+window. When the reading is missing and a sleep sync is active or failed, the card shows
+`Sleep duration sync in progress` or `Sleep duration sync failed`. In other missing-reading cases,
+it shows "No sleep recorded for last night". See the
+[real-engine regression](./src/routers/daily-metrics-sleep-duration.integration.test.ts).
+
+### Current insights findings
+
+`insights.findings` returns current findings and their typed evidence for the
+authenticated account. Call it without input for the dashboard, or pass
+`{ category }` with `sleep`, `climbing`, `recovery`, `body`, or `strength`.
+Findings use the configured home timezone when available and fall back to the
+validated request timezone. The response includes the evaluation time and zone.
+[Insights router](src/routers/insights.ts) · [Response contract](src/contracts/insights-findings.ts)
+
+Sleep compares medians from the latest seven wake dates with the preceding
+28. A change needs five recent observations and 20 baseline observations for
+that metric, access to the full window, and a shift of at least 30 minutes.
+The sleep reader uses completed canonical main episodes and observed time
+asleep, onset, and wake evidence. Climbing increases, daily anomalies,
+notable baseline deviations, and qualified strength statuses reuse their
+existing detection rules. [Sleep evaluator](src/repositories/sleep-change-findings.ts) ·
+[Findings service](src/services/insights-findings.ts)
+
+### Overview relationship evidence
+
+[Overview Insights](src/routers/insights.ts) joins data in the selected date
+window and evaluates predefined group comparisons, predefined correlations, and
+exploratory correlations. Each of these test families applies the
+Benjamini–Hochberg correction to every test with enough samples and a defined
+p-value. Effect size, confidence, and duplicate suppression govern which
+corrected results the engine returns. A comparison's observed effect can
+therefore change its own display eligibility without changing how many tests
+enter the correction. The web and iOS Overview omit the relationship card
+when a completed calculation has no qualifying relationship. [Insight engine](src/insights/engine.ts) ·
+[Exploratory correlations](src/insights/discovery.ts) ·
+[Research on filtering before correction](https://pmc.ncbi.nlm.nih.gov/articles/PMC2906865/).
 
 ### Correlation evidence contract
 
@@ -397,6 +502,33 @@ exact date bounds for each exercise. Web clients may convert the kilogram values
 display unit and format dates, but they render the supplied direction and summary without inferring
 a trend from the observations. The responsive chart selects one exercise at a time so long exercise
 lists stay readable without hiding the time axis.
+
+### Strength exercise order evidence
+
+`strength.exerciseHistory` pairs each exercise's estimated-strength observations with optional Crimpd order evidence in one selected-range response, and keeps order-only lifts when no estimate exists. The repository reads only active, user-scoped Crimpd member workouts, verifies the raw `ACTIVITY_ORDER`, `SET_ORDER`, and `LOG_ID` positions, and requires completed sets with finite recorded `RESISTANCE` and `WEIGHT_UNIT` (`KG` or `LBS`) values. Loads stay in their recorded unit. The contract is defined in [strength-exercise-history.ts](src/contracts/strength-exercise-history.ts); source fields follow the [Crimpd set export](https://crimpd.com/docs/data-export/#setscsv).
+
+### Training progression status
+
+The web and iOS home screens show qualifying strength results through
+[current findings](#current-insights-findings). Strength and cycling Activity
+Detail read results from the [training progression router](src/routers/training-progression.ts).
+Strength compares canonical sets from the last 56 days. Repeated same-load rep
+improvements at comparable recorded effort can show **Ready to progress**.
+When effort is unavailable, completed-set evidence can still show the rep
+improvement. A flat set of comparable strength estimates can show **Stagnating**
+when it covers at least six dates and spans at least 28 days. The 2.5% range
+limit is an application rule for the recorded benchmark.
+
+Cycling compares two authorized rides with comparable provider-recorded work
+intervals, directly measured power, and imported whole-ride Session effort.
+It searches the previous 56 days in batches from newest to oldest and leaves
+the status empty when evidence is incomplete. The iOS HealthKit lookup was
+rolled back in [#3459](https://github.com/Asherlc/dofek/pull/3459), and saved
+ratings are still eligible. Each progression request reads the current data,
+so completed activity edits and removals are reflected on the next request.
+The [strength](src/contracts/training-progression-strength.ts) and
+[cycling](src/contracts/training-progression-cycling.ts) contracts include the
+dated observations that support each result.
 
 ### MCP activity and cycling analytics
 
@@ -431,6 +563,15 @@ Standard durations read the deduplicated `analytics.activity_power_curve` model.
 are calculated in one bounded ClickHouse query over deduplicated activity sensor samples, rather than
 returning raw samples to the model. Formula and historical-refresh details are documented in
 [`analytics/README.md`](../../analytics/README.md#cycling-power-duration-semantics-and-refresh).
+
+`get_cycling_power_profile` uses the same inclusive date inputs and `activity:read` scope.
+It returns the best demonstrated 5-second, 1-minute, and 5-minute efforts plus cycling FTP
+configured as of the selected end date. The profile uses
+[Coggan's four inputs](https://www.trainingpeaks.com/blog/power-profiling/) and reports
+maximal test status as unverified. It prefers directly measured power, uses recorded
+power with unknown measurement method when needed, and excludes known estimates.
+It ranks the existing per-ride curve winners and exposes supporting ride and weight
+record IDs. The `cycling.powerProfile` query serves the same profile to the apps.
 
 `get_threshold_history` requires `activity:read`, a date range and cursor pagination.
 It returns the canonical computed eFTP history, including the supporting effort,
@@ -467,6 +608,28 @@ power, work, variability index, aerobic efficiency, cardiac drift, TSS, and inte
 coverage prerequisites are documented in
 [`@dofek/training`](../training/README.md#cycling-workout-metrics). Normalized power follows the
 [TrainingPeaks calculation](https://help.trainingpeaks.com/hc/en-us/articles/204071804-Normalized-Power).
+
+For a cycling lap explicitly linked to a timed Workout Step in the same FIT Activity file,
+`get_cycling_training_metrics` can return a `planned_comparison`. The comparison preserves a
+point or range in watts, planned duration, recorded lap timer duration, and the gap-aware average
+of available power samples. The activity detail clients read the same evidence through
+`intervals.plannedByActivity`. Conflicting plans are omitted from the comparison and retained
+in the source evidence. See the [FIT import requirements](../../src/fit/README.md#structured-cycling-intervals).
+
+Set `test_protocol` to `lamberts_submaximal_cycle_test` to compare recorded Lamberts tests
+in the selected dates. Eligibility requires a named FIT cycling workout whose prescribed stages
+and linked laps match the original protocol, including calibration and recovery. The range uses
+the date of the recorded test start in the analysis timezone. The comparison uses the earliest
+and latest eligible tests across the entire range, even when they are on different pages.
+[Original LSCT study](https://pubmed.ncbi.nlm.nih.gov/19622525/),
+[Garmin FIT activity files](https://developer.garmin.com/fit/file-types/activity/).
+
+Stage means omit the first minute of each stage. Heart-rate recovery uses the final 16 seconds
+of stage 3 and seconds 44–60 after it, with cadence evidence of no pedaling during that first
+recovery minute. Incomplete sensor evidence leaves the corresponding measure `null`.
+Maximum heart rate is reported as a FIT configuration value when available, with measurement
+method `unknown`. Trainer, sensor source, and indoor/outdoor details are context. Eligible rides
+can be compared across trainers. [LSCT recovery method](https://doi.org/10.1007/s00421-023-05385-z).
 
 `get_training_load` preserves its original response when `detail` is omitted. With
 `detail: "analytical"`, it returns a complete daily date spine with six independent load channels:
@@ -506,31 +669,12 @@ rather than infinity. These series expose formulas and evidence for analysis; th
 "risk zones" or diagnose injury. ACWR has substantial conceptual and causal limitations
 ([Impellizzeri et al. 2020](https://pubmed.ncbi.nlm.nih.gov/32502973/)).
 
-`get_recovery_training_series` provides a compact, selected date spine for recovery-response
-analysis. Available streams are daily HRV/calculated resting HR/respiratory rate/steps, deduplicated sleep and
-stages, reconciled body weight, the six independent analytical load channels, relevant canonical activities, and optional canonical nutrition. Missing values
-remain null with explicit state. Health source attribution is labeled at daily-row scope; sleep,
-weight, load, activity, and nutrition retain their more specific provenance and quality fields.
-Sleep includes onset/wake timestamps. Weight distinguishes direct daily observations from nearby
-measured/interpolated/nearest evidence and includes 7/28-day rolling context. Activity exposure is
-a compact canonical daily aggregate with authoritative-versus-assumed date-attribution counts.
-Daily activity-ID evidence is capped at 100 with explicit total/truncation metadata. Missing or
-invalid activity intervals make duration partial/unavailable rather than zero. Exposure and load
-share one source-offset-first calendar projection with an explicit analysis-timezone fallback.
-
-For each response date, `previous_day_training_load` is selected by the preceding local calendar
-date, not by subtracting 24 hours, which preserves next-day alignment across daylight-saving changes.
-Stream selection keeps payloads focused and responses are capped at 366 inclusive days. The
-endpoint exposes aligned observations only and explicitly does not claim causal relationships from
-correlations.
-Provider and modality filters apply to activity exposure and all load channels. Authorization and
-ClickHouse requirements are evaluated from the selected streams, so Postgres-only
-nutrition requests do not acquire unrelated health/activity dependencies.
-Recovery explicitly selects source-context activity dates and every load channel reports
-authoritative-versus-analysis-timezone activity counts. The latter identifies activities grouped
-by the configured analysis timezone rather than provider/device-local source context. The
-standalone analytical training-load tool retains its prior analysis-timezone date policy and
-labels it in the returned range.
+`get_recovery_training_series` pages through selected fields by local day or by reconciled main
+sleep. The daily series aligns health, sleep, weight, analytical load, activity exposure, and
+canonical nutrition. The main-sleep series can join canonical workouts from the preceding main
+wake to sleep onset and aggregate overlapping elapsed time. Activity coverage distinguishes
+missing records, incomplete intervals, and zero recorded exposure for the requested filter. Scope and
+storage dependencies follow the requested fields and filters. See the [MCP contract and examples](../../docs/mcp.md#relationship-analysis-examples).
 
 `compare_performances` requires `activity:read` and performs server-side, equivalence-constrained
 longitudinal comparisons. Supply a canonical `reference_activity_id` or an explicit identity:
@@ -676,10 +820,12 @@ source set/activity/provider records remain listed. Conflicting overlapping sets
 are flagged, and are excluded from aggregates rather than silently reconciled.
 
 Set volume is `weight_kg × repetitions`. Estimated 1RM uses the named Epley formula
-`weight_kg × (1 + repetitions / 30)`, one of the prediction equations evaluated by
-[LeSuer et al. (1997)](https://doi.org/10.1519/00124278-199711000-00001). Dofek applies it only to
-unflagged working sets of 1–12 repetitions. Warm-ups,
-rests, missing load/repetitions, and suspicious records do not contribute to volume/e1RM/PRs.
+`weight_kg × (1 + 0.0333 × repetitions)`, one of the prediction equations evaluated by
+[LeSuer et al. (1997)](https://doi.org/10.1519/00124278-199711000-00001). Eligible sets have
+2–10 completed reps of barbell bench press, squat, back squat, or deadlift, verified units,
+and a Strong text-share Failure tag. RPE does not establish fatigue. Recorded singles
+remain in workout history. Warm-ups, rests, missing load/repetitions, and suspicious
+records do not contribute to volume, estimates, or PRs.
 Records with negative values, more than 100 repetitions, load above 500 kg, RPE outside 0–10, or a
 high-repetition/low-load pattern consistent with reversed fields or import corruption remain
 unchanged in detail with quality flags. These bounds are validation policy, not silent corrections
@@ -701,6 +847,8 @@ weight policy: same-day direct weight, bounded 14-day interpolation, or nearest 
 partial observation; no-log days are `no_logging`. Energy and macros remain null on no-log days, so a sparse day cannot be mistaken for a
 known deficit and a 150-calorie day is not silently classified as partial. Nutrition source resolution
 is reported independently through the canonical `fitness.v_nutrition_daily` contribution set.
+The [MCP nutrition contract](../../docs/mcp.md#relationship-analysis-examples) also reports contributing
+entry counts, recorded meal labels, consumption time coverage, and missing nutrient inputs.
 Dense nutrition
 responses are capped at 366 inclusive days. `get_training_load` with `detail: "analytical"` and
 `include_nutrition: true` returns this canonical nutrition spine beside, rather than collapsed into,
@@ -799,3 +947,24 @@ timestamp and priority in the shared web/mobile chart and zone path; the
 covers a reported-heart-rate stream across a gap in beat intervals. WHOOP
 describes independent heart-rate and interval availability in its
 [research FAQ, page 4](https://sensorlab.arizona.edu/sites/default/files/2023-05/WHOOP%20Unite%20Research%20FAQs_0.pdf#page=4).
+
+### Repeated cycling workout decoupling
+
+The in-app repeat-ride view adapts the published power-to-heart-rate
+decoupling equation for imported workouts. A matching workout identity
+establishes that the workout was repeated. Steady effort and test conditions
+are unverified. See the [training calculation](../training/README.md#cycling-power-to-heart-rate-decoupling)
+for the equation source and coverage rules.
+
+The protected `cycling.decoupling` query uses the selected Cycling date range
+and the user's activity entitlement. It reads up to 25 recent canonical cycling
+ride candidates from exact provider workout identities associated with current
+activity members. It evaluates canonical power and heart-rate samples inside
+each ride's recorded elapsed interval. The query excludes known estimated
+signals, including Strava power explicitly flagged as estimated on the
+contributing member, and retains unknown measurement provenance.
+
+The result contains the most recent qualifying workout series with at least
+two rides and reports each ride's local date, modality, elapsed duration,
+decoupling, paired means, and coverage. Sparse or missing signals, insufficient
+repeats, and the candidate limit can leave the result empty.

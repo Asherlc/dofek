@@ -1,15 +1,29 @@
 import { formatDurationMinutes } from "@dofek/format/format";
+import { nextFindingsRefreshMs } from "@dofek/format/insights-findings";
 import { formatSummaryDateContext } from "@dofek/format/summary-date-context";
+import { isConnectionFailure, userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { shouldShowBlockingLoading } from "@dofek/scoring/loading-policy";
-import { useRouter } from "expo-router";
-import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { useQueryClient } from "@tanstack/react-query";
+import { getQueryKey } from "@trpc/react-query";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useEffect } from "react";
+import {
+  AppState,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+} from "react-native";
 import Animated, { Easing, FadeInUp } from "react-native-reanimated";
 import { Card } from "../../components/Card";
 import { SleepBar } from "../../components/charts/SleepBar";
+import { InsightsFindingsFeed } from "../../components/InsightsFindingsFeed";
 import { OverviewEvidence, overviewDays } from "../../components/OverviewEvidence";
 import { ProcessingStatusWidget } from "../../components/ProcessingStatusWidget";
 import { ProviderGuide } from "../../components/ProviderGuide";
 import { getQueryErrorMessage, QueryStatePanel } from "../../components/QueryStatePanel";
+import { refetchStaleDashboardV2 } from "../../lib/sleep-widget";
 import { trpc } from "../../lib/trpc";
 import { useUnitConverter } from "../../lib/units";
 import { useProcessingStatus } from "../../lib/useProcessingStatus";
@@ -25,8 +39,59 @@ export default function OverviewScreen() {
   const endDate = useTodayQueryDate();
   const overviewInput = { days: overviewDays, endDate };
   const overviewOptions = { placeholderData: <Data,>(previous: Data | undefined) => previous };
-  const insightsQuery = trpc.insights.compute.useQuery(overviewInput, overviewOptions);
-  const trendsQuery = trpc.dailyMetrics.trends.useQuery(overviewInput, overviewOptions);
+  const insightsQuery = trpc.insights.compute.useQuery(overviewInput, {
+    ...overviewOptions,
+    refetchOnWindowFocus: "always",
+    refetchOnMount: true,
+  });
+  const trendsQuery = trpc.dailyMetrics.trends.useQuery(
+    { ...overviewInput, includeSleepDuration: true },
+    {
+      ...overviewOptions,
+      // The sleep tile only reflects a fresh, entitlement-bounded fetch. The
+      // opted-in snapshot stays out of persistence; a successful fetch copies
+      // only ordinary trends into the date-keyed cache.
+      meta: { persist: false },
+      refetchOnMount: "always",
+    },
+  );
+  const utils = trpc.useUtils();
+  const cachedTrends = utils.dailyMetrics.trends.getData(overviewInput);
+  const trends =
+    trendsQuery.data === undefined && cachedTrends !== undefined
+      ? { ...trendsQuery, data: cachedTrends, isPlaceholderData: true }
+      : trendsQuery;
+  const trendsData = trendsQuery.data;
+  useEffect(() => {
+    if (
+      trendsQuery.isFetchedAfterMount !== true ||
+      trendsQuery.error != null ||
+      trendsQuery.isPlaceholderData === true ||
+      trendsData === undefined
+    ) {
+      return;
+    }
+    utils.dailyMetrics.trends.setData(
+      { days: overviewDays, endDate },
+      trendsData === null
+        ? null
+        : {
+            ...trendsData,
+            healthStatus: trendsData.healthStatus.filter(
+              (metric) => metric.metric !== "sleep_duration",
+            ),
+          },
+      { updatedAt: trendsQuery.dataUpdatedAt },
+    );
+  }, [
+    endDate,
+    trendsData,
+    trendsQuery.isFetchedAfterMount,
+    trendsQuery.error,
+    trendsQuery.isPlaceholderData,
+    trendsQuery.dataUpdatedAt,
+    utils,
+  ]);
   const heartRateQuery = trpc.dailyMetrics.hrvBaseline.useQuery(overviewInput, overviewOptions);
 
   // Consolidated dashboard data fetch
@@ -38,13 +103,40 @@ export default function OverviewScreen() {
     datasets: ["activity", "sleep", "recovery", "training", "body"],
   });
   const dashboardData = dashboardQuery.data;
-  const anomalyQuery = trpc.anomalyDetection.check.useQuery(
-    { endDate },
-    { staleTime: 10 * 60 * 1000, enabled: dashboardData != null },
+  const findingsQuery = trpc.insights.findings.useQuery(undefined, {
+    meta: { persist: false },
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+    refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
+  });
+
+  const queryClient = useQueryClient();
+  useFocusEffect(
+    useCallback(() => {
+      const insightsKey = getQueryKey(
+        trpc.insights.compute,
+        { days: overviewDays, endDate },
+        "query",
+      );
+      void queryClient.refetchQueries(
+        { queryKey: insightsKey, exact: true, type: "active", stale: true },
+        { cancelRefetch: false },
+      );
+      void refetchStaleDashboardV2(queryClient, endDate);
+
+      // Foreground refetch only while Overview is focused; insights already uses refetchOnWindowFocus.
+      const subscription = AppState.addEventListener("change", (nextState) => {
+        if (nextState === "active") {
+          void refetchStaleDashboardV2(queryClient, endDate);
+        }
+      });
+      return () => subscription.remove();
+    }, [queryClient, endDate]),
   );
 
   const lastNight = dashboardData?.sleep?.lastNight;
-  const anomalies = anomalyQuery.data ?? dashboardData?.anomalies;
+  const findings = findingsQuery.data?.findings;
 
   const isLoading = shouldShowBlockingLoading({
     data: dashboardData,
@@ -53,6 +145,16 @@ export default function OverviewScreen() {
   });
   const isError = dashboardQuery.isError && dashboardData == null;
   const hasBackgroundError = dashboardQuery.isError && dashboardData != null;
+  const connectionFailures = [
+    providerGuide.error,
+    dashboardQuery.error,
+    insightsQuery.error,
+    trendsQuery.error,
+    heartRateQuery.error,
+    processingStatusQuery.error,
+    findingsQuery.error,
+  ].filter((error) => error != null && isConnectionFailure(error));
+  const sharedConnectionFailure = connectionFailures.length > 1;
 
   const { refreshing, onRefresh } = useRefresh({
     refresh: async () => {
@@ -61,7 +163,7 @@ export default function OverviewScreen() {
         insightsQuery.refetch(),
         trendsQuery.refetch(),
         heartRateQuery.refetch(),
-        anomalyQuery.refetch(),
+        findingsQuery.refetch(),
         processingStatusQuery.refetch(),
       ]);
     },
@@ -88,7 +190,16 @@ export default function OverviewScreen() {
         <ProviderGuide onDismiss={providerGuide.dismiss} providers={providerGuide.providers} />
       )}
 
-      {providerGuide.error ? (
+      {sharedConnectionFailure ? (
+        <QueryStatePanel
+          variant="error"
+          message={userFacingErrorMessage(connectionFailures[0])}
+          minHeight={72}
+        />
+      ) : null}
+
+      {providerGuide.error &&
+      !(sharedConnectionFailure && isConnectionFailure(providerGuide.error)) ? (
         <QueryStatePanel
           variant="error"
           title="Could not refresh provider setup"
@@ -99,46 +210,60 @@ export default function OverviewScreen() {
 
       <ProcessingStatusWidget
         data={processingStatusQuery.data}
-        error={processingStatusQuery.error}
+        error={
+          sharedConnectionFailure && isConnectionFailure(processingStatusQuery.error)
+            ? undefined
+            : processingStatusQuery.error
+        }
         loading={processingStatusQuery.isLoading}
       />
+
+      {findingsQuery.error &&
+      !(sharedConnectionFailure && isConnectionFailure(findingsQuery.error)) ? (
+        <QueryStatePanel
+          variant="error"
+          message={getQueryErrorMessage(findingsQuery.error)}
+          minHeight={72}
+        />
+      ) : null}
+      {findings != null ? (
+        <InsightsFindingsFeed
+          findings={findings}
+          units={units}
+          showEmpty={false}
+          onOpenStrength={() =>
+            router.push({ pathname: "/training/[section]", params: { section: "strength" } })
+          }
+        />
+      ) : null}
 
       <OverviewEvidence
         endDate={endDate}
         insights={insightsQuery}
-        trends={trendsQuery}
+        trends={trends}
         heartRate={heartRateQuery}
         units={units}
+        hideConnectionErrors={sharedConnectionFailure}
         openBody={() => router.push("/body")}
         openHeartRate={() => router.push({ pathname: "/body", params: { section: "heart-rate" } })}
         openCorrelation={() => router.push("/correlation")}
       />
 
-      {isError ? (
+      {isError && !(sharedConnectionFailure && isConnectionFailure(dashboardQuery.error)) ? (
         <QueryStatePanel
           variant="error"
           message={getQueryErrorMessage(dashboardQuery.error, "Failed to load dashboard.")}
         />
       ) : null}
 
-      {hasBackgroundError ? (
+      {hasBackgroundError &&
+      !(sharedConnectionFailure && isConnectionFailure(dashboardQuery.error)) ? (
         <QueryStatePanel
           variant="error"
           message={getQueryErrorMessage(dashboardQuery.error, "Failed to refresh dashboard.")}
           minHeight={72}
         />
       ) : null}
-
-      {/* Anomaly Alert Banner */}
-      {anomalies != null && anomalies.anomalies.length > 0 && (
-        <View style={styles.anomalyBanner}>
-          <Text style={styles.anomalyIcon}>{"\u26A0\uFE0F"}</Text>
-          <Text style={styles.anomalyText}>
-            {anomalies.anomalies[0]?.metric}: {anomalies.anomalies[0]?.value} (baseline{" "}
-            {anomalies.anomalies[0]?.baselineMean} ± {anomalies.anomalies[0]?.baselineStddev})
-          </Text>
-        </View>
-      )}
 
       {dashboardData?.summaryDateContext ? (
         <Text style={styles.date}>
@@ -225,25 +350,5 @@ const styles = StyleSheet.create({
   noDataText: {
     fontSize: 15,
     color: colors.textTertiary,
-  },
-  // Anomaly banner
-  anomalyBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: colors.surface,
-    borderRadius: 12,
-    padding: 12,
-    gap: 10,
-    borderWidth: 1,
-    borderColor: colors.warning,
-  },
-  anomalyIcon: {
-    fontSize: 20,
-  },
-  anomalyText: {
-    flex: 1,
-    fontSize: 13,
-    color: colors.text,
-    fontWeight: "500",
   },
 });

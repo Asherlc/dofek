@@ -69,6 +69,10 @@ async function doRegisterProviders() {
     ["peloton", () => import("dofek/providers/peloton").then((m) => new m.PelotonProvider())],
     ["fatsecret", () => import("dofek/providers/fatsecret").then((m) => new m.FatSecretProvider())],
     ["ziva", () => import("dofek/providers/ziva").then((m) => new m.ZivaProvider())],
+    [
+      "trailforks",
+      () => import("dofek/providers/trailforks").then((m) => new m.TrailforksProvider()),
+    ],
     ["whoop", () => import("dofek/providers/whoop").then((m) => new m.WhoopProvider())],
     ["kaya", () => import("dofek/providers/kaya-sync").then((m) => new m.KayaSyncProvider())],
     [
@@ -101,6 +105,10 @@ async function doRegisterProviders() {
     [
       "trainerroad",
       () => import("dofek/providers/trainerroad").then((m) => new m.TrainerRoadProvider()),
+    ],
+    [
+      "runalyze",
+      () => import("dofek/providers/runalyze").then((module) => new module.RunalyzeProvider()),
     ],
     [
       "ultrahuman",
@@ -140,6 +148,11 @@ async function doRegisterProviders() {
     [
       "zos-app",
       () => import("dofek/providers/zos-app/provider").then((m) => new m.ZosAppProvider()),
+    ],
+    [
+      "intervals.icu",
+      () =>
+        import("dofek/providers/intervals-icu/provider").then((m) => new m.IntervalsIcuProvider()),
     ],
   ] as const;
 

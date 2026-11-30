@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import React from "react";
 import { Alert, Linking } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ghostNamesReady } from "../app-fixtures/ghost-sessions";
 
 const mockFileWrite = vi.fn();
 const mockFileDelete = vi.fn();
@@ -138,6 +139,17 @@ const mockSettingsGetData = vi.fn();
 const mockSettingsSetData = vi.fn();
 const mockSettingsInvalidate = vi.fn();
 const mockSettingsSetMutate = vi.fn();
+const mockGhostSettings: { data: { key: string; value: boolean | null }; error: Error | null } = {
+  data: { key: "ghostMapLabels", value: null },
+  error: null,
+};
+const mockGhostInvalidate = vi.fn();
+const mockGhostCancel = vi.fn();
+const mockSetQueriesData = vi.fn();
+vi.mock("@tanstack/react-query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-query")>()),
+  useQueryClient: () => ({ setQueriesData: mockSetQueriesData }),
+}));
 const mockUnitSettingRefetch = vi.fn();
 const mockUnitSettingQuery: {
   data: { key: string; value: unknown } | undefined;
@@ -193,22 +205,27 @@ const mockProvidersQuery: {
   isLoading: false,
 };
 
+// Stable identity matches createTRPCReact useUtils memoization for the same context.
+const mockTrpcUtils = {
+  invalidate: vi.fn(),
+  client: {},
+  auth: { passwordCredentialStatus: { invalidate: vi.fn() } },
+  billing: { status: { invalidate: mockBillingStatusInvalidate } },
+  bodyAnalytics: { weightPrediction: { invalidate: vi.fn() } },
+  ghostSessions: { invalidate: mockGhostInvalidate, get: { cancel: mockGhostCancel } },
+  settings: {
+    get: {
+      getData: mockSettingsGetData,
+      setData: mockSettingsSetData,
+      invalidate: mockSettingsInvalidate,
+    },
+  },
+};
+
 vi.mock("../lib/trpc", () => ({
   trpc: {
-    useUtils: () => ({
-      invalidate: vi.fn(),
-      client: {},
-      auth: { passwordCredentialStatus: { invalidate: vi.fn() } },
-      billing: { status: { invalidate: mockBillingStatusInvalidate } },
-      bodyAnalytics: { weightPrediction: { invalidate: vi.fn() } },
-      settings: {
-        get: {
-          getData: mockSettingsGetData,
-          setData: mockSettingsSetData,
-          invalidate: mockSettingsInvalidate,
-        },
-      },
-    }),
+    ghostSessions: { get: { _def: () => ({ path: ["ghostSessions", "get"] }) } },
+    useUtils: () => mockTrpcUtils,
     sync: {
       providers: {
         useQuery: () => mockProvidersQuery,
@@ -310,8 +327,10 @@ vi.mock("../lib/trpc", () => ({
     },
     settings: {
       get: {
-        useQuery: (input: { key: string }) =>
-          input.key === "unitSystem" ? mockUnitSettingQuery : mockClimbingGradeSettingQuery,
+        useQuery: (input: { key: string }) => {
+          if (input.key === "ghostMapLabels") return mockGhostSettings;
+          return input.key === "unitSystem" ? mockUnitSettingQuery : mockClimbingGradeSettingQuery;
+        },
       },
       set: {
         useMutation: () => ({ mutate: mockSettingsSetMutate, isPending: false }),
@@ -353,6 +372,7 @@ beforeEach(() => {
   mockUnitSettingQuery.error = null;
   mockClimbingGradeSettingQuery.data = null;
   mockClimbingGradeSettingQuery.error = null;
+  mockGhostSettings.data.value = null;
   vi.clearAllMocks();
   mockAppStoreBilling.loadProduct.mockResolvedValue({
     productID: "com.dofek.premium.monthly",
@@ -363,6 +383,42 @@ beforeEach(() => {
 });
 
 describe("SettingsScreen categories", () => {
+  it("starts map names off and retains recorded comparisons when names are withdrawn", async () => {
+    mockSearchParams = { tab: "privacy-export" };
+    const { default: SettingsScreen } = await import("../app/settings");
+    const view = render(<SettingsScreen />);
+    const toggle = screen.getByRole("switch", { name: "Road and trail names" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText(/GPS coordinates and travel mode to Geoapify/)).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(mockSettingsSetMutate.mock.lastCall?.[0]).toEqual({
+      key: "ghostMapLabels",
+      value: true,
+    });
+
+    mockGhostSettings.data.value = true;
+    view.rerender(<SettingsScreen />);
+    fireEvent.click(toggle);
+    expect(mockSettingsSetData).toHaveBeenCalledWith(
+      { key: "ghostMapLabels" },
+      { key: "ghostMapLabels", value: false },
+    );
+    expect(mockGhostCancel).toHaveBeenCalled();
+    expect(mockSettingsSetMutate.mock.lastCall?.[0]).toEqual({
+      key: "ghostMapLabels",
+      value: false,
+    });
+    const update = mockSetQueriesData.mock.lastCall?.[1];
+    expect(update(ghostNamesReady)).toEqual({
+      ...ghostNamesReady,
+      nameStatus: "disabled",
+      mapCoverage: undefined,
+      sections: [ghostNamesReady.sections[0]],
+    });
+    act(() => mockSettingsSetMutate.mock.lastCall?.[1].onSuccess());
+    expect(mockGhostInvalidate).toHaveBeenCalled();
+  });
+
   it("shows searchable categories with Account selected by default", async () => {
     const { default: SettingsScreen } = await import("../app/settings");
     render(<SettingsScreen />);
@@ -912,8 +968,56 @@ describe("SettingsScreen billing", () => {
 
     expect(screen.getAllByText("Billing").length).toBeGreaterThan(1);
     expect(screen.getByText(/Access limited to your most recent 7 days/)).toBeTruthy();
-    expect(screen.getByText("Subscribe for Premium/month")).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Subscribe for $4.99/month" })).toBeTruthy(),
+    );
     expect(screen.getByText("Restore Purchases")).toBeTruthy();
+  });
+
+  it("shows StoreKit purchase disclosures and opens legal destinations", async () => {
+    const WebBrowser = await import("expo-web-browser");
+    const { default: SettingsScreen } = await import("../app/settings");
+
+    render(<SettingsScreen />);
+
+    await waitFor(() => expect(screen.getByText("Dofek Premium")).toBeTruthy());
+    expect(screen.getByRole("button", { name: "Subscribe for $4.99/month" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Terms of Use (EULA)" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Privacy Policy" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("link", { name: "Terms of Use (EULA)" }));
+    await waitFor(() =>
+      expect(WebBrowser.openBrowserAsync).toHaveBeenCalledWith(
+        "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/",
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("link", { name: "Privacy Policy" }));
+    await waitFor(() =>
+      expect(WebBrowser.openBrowserAsync).toHaveBeenCalledWith("https://test.example.com/privacy"),
+    );
+  });
+
+  it("keeps Subscribe disabled when StoreKit price is unavailable", async () => {
+    mockAppStoreBilling.loadProduct.mockResolvedValueOnce(null);
+    const { default: SettingsScreen } = await import("../app/settings");
+
+    const view = render(<SettingsScreen />);
+
+    await waitFor(() =>
+      expect(screen.getByText("App Store price is unavailable. Try again later.")).toBeTruthy(),
+    );
+    expect(screen.getByRole("button", { name: "Subscribe" })).toHaveProperty("disabled", true);
+    expect(mockAppStoreBilling.subscribe).not.toHaveBeenCalled();
+
+    view.rerender(<SettingsScreen />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockAppStoreBilling.loadProduct).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Subscribe" })).toHaveProperty("disabled", true);
+    expect(mockAppStoreBilling.subscribe).not.toHaveBeenCalled();
   });
 
   it("starts a StoreKit subscription instead of opening Stripe Checkout on iOS", async () => {
@@ -921,7 +1025,10 @@ describe("SettingsScreen billing", () => {
 
     render(<SettingsScreen />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Subscribe for Premium/month" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Subscribe for $4.99/month" })).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Subscribe for $4.99/month" }));
 
     await waitFor(() => expect(mockAppStoreBilling.subscribe).toHaveBeenCalledOnce());
     expect(Linking.openURL).not.toHaveBeenCalled();
@@ -960,6 +1067,29 @@ describe("SettingsScreen billing", () => {
     await waitFor(() => expect(mockAppStoreBilling.showManageSubscriptions).toHaveBeenCalledOnce());
   });
 
+  it("keeps Terms of Use and Privacy Policy visible for a full-access account", async () => {
+    mockBillingStatus = {
+      hasFullAccess: true,
+      access: {
+        kind: "full",
+        paid: true,
+        reason: "app_store_subscription",
+      },
+      stripeSubscriptionStatus: null,
+      canManageBilling: false,
+      appStoreSubscriptionStatus: "active",
+      canManageAppStoreSubscription: true,
+    };
+
+    const { default: SettingsScreen } = await import("../app/settings");
+
+    render(<SettingsScreen />);
+
+    expect(screen.getByRole("link", { name: "Terms of Use (EULA)" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Privacy Policy" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Subscribe/ })).toBeNull();
+  });
+
   it("shows the specific App Store error and restores the action controls", async () => {
     mockAppStoreBilling.subscribe.mockRejectedValueOnce(
       new Error("Transaction belongs to another Dofek account."),
@@ -967,7 +1097,10 @@ describe("SettingsScreen billing", () => {
     const { default: SettingsScreen } = await import("../app/settings");
 
     render(<SettingsScreen />);
-    fireEvent.click(screen.getByRole("button", { name: "Subscribe for Premium/month" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Subscribe for $4.99/month" })).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Subscribe for $4.99/month" }));
 
     await waitFor(() =>
       expect(screen.getByText("Transaction belongs to another Dofek account.")).toBeTruthy(),
@@ -983,7 +1116,10 @@ describe("SettingsScreen billing", () => {
     const { default: SettingsScreen } = await import("../app/settings");
 
     render(<SettingsScreen />);
-    fireEvent.click(screen.getByRole("button", { name: "Subscribe for Premium/month" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Subscribe for $4.99/month" })).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Subscribe for $4.99/month" }));
 
     expect(screen.getByRole("button", { name: "Subscribing..." })).toHaveProperty("disabled", true);
     expect(screen.getByRole("button", { name: "Restore Purchases" })).toHaveProperty(
