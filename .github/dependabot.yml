@@ -6,6 +6,10 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    ignore:
+      - dependency-name: "@react-native-community/datetimepicker"
+        versions: ["9.3.0"]
+        # The current Expo SDK expects date picker 9.2.1.
   - package-ecosystem: "uv"
     directories:
       - "/analytics"
@@ -14,6 +18,10 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    ignore:
+      - dependency-name: "btrees"
+        versions: ["==6.5"]
+        # BTrees 6.5 removed IFBucket.byValue(), which dedupe 3.0.3 calls.
   - package-ecosystem: "swift"
     directories:
       - "/packages/ble-probe"
