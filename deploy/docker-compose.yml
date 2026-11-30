@@ -735,7 +735,7 @@ services:
           memory: 2G
 
   peerdb:
-    image: ghcr.io/peerdb-io/peerdb-server:stable-v0.37.15
+    image: ghcr.io/peerdb-io/peerdb-server:stable-v0.37.17
     stop_signal: SIGINT
     environment:
       PEERDB_CATALOG_HOST: peerdb-catalog
