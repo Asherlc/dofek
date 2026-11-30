@@ -21,6 +21,11 @@ describe("Review stack canonical activity routes", () => {
     cy.url().should("include", "/activities");
     cy.contains("h1", "Activities").should("be.visible");
 
+    // The seed intentionally skips day 0, so "This week" is empty on Mondays.
+    // Use a four-week range, which always contains seeded completed activities.
+    cy.contains("label", "Date range").find("select").select("4-weeks");
+    cy.wait("@activityCalendar").its("response.statusCode").should("eq", 200);
+
     cy.get('a[href^="/activity/"]')
       .should("have.length.greaterThan", 0)
       .then(($links) => {
