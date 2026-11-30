@@ -300,6 +300,7 @@ extension WhoopBleConnectionManager {
         if handleBatteryValue(characteristic: characteristic, data: data) { return }
         if recordDeviceInformation(uuid: characteristic.uuid.uuidString, data: data) { return }
         if characteristic.uuid == cmdResponseCharacteristic?.uuid {
+            guard characteristic === cmdResponseCharacteristic else { return }
             delegate?.connectionManager(self, didReceiveCommandResponse: data)
         } else {
             delegate?.connectionManager(self, didReceiveData: data)

@@ -430,6 +430,7 @@ final class WhoopBleFrameParser {
 
     /// Sequence counter for command frames (increments per command sent).
     private static var commandSequence: UInt8 = 0x01
+    private static let commandSequenceLock = NSLock()
 
     /// Build a complete Maverick command frame to write to CMD_TO_STRAP.
     ///
@@ -444,8 +445,11 @@ final class WhoopBleFrameParser {
     /// - Header CRC16: CRC16-MODBUS of the first 6 header bytes
     /// - Payload CRC32: IEEE 802.3 CRC32 of the command bytes (excluding the CRC32 itself)
     static func buildCommandData(command: UInt8, arguments: Data = Data([0x01, 0x01, 0x00, 0x00, 0x00])) -> Data {
-        let seq = commandSequence
-        commandSequence &+= 1
+        let seq = commandSequenceLock.withLock {
+            let sequence = commandSequence
+            commandSequence &+= 1
+            return sequence
+        }
 
         // Command bytes (before CRC32)
         let commandBytes = Data([WhoopBleConstants.packetTypeCommand, seq, command]) + arguments

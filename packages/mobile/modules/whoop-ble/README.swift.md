@@ -87,6 +87,33 @@ let sampleTask = Task {
 try await client.startImuStreaming()
 ```
 
+### Haptic alarms
+
+On WHOOP 5.0 and MG straps that expose the `fd4b0001` Bluetooth service,
+the Swift client can program one wake time, read it back, clear it, and stop
+a vibration in progress. Connect to an already bonded strap with a current
+strap clock. The wake time is stored as an absolute Unix timestamp at
+whole-second precision. [Alarm protocol and capture provenance](https://github.com/Asherlc/dofek/blob/main/docs/whoop-ble-protocol.md#haptic-alarms)
+
+```swift
+try await client.setAlarm(at: wakeTime)
+let programmedWakeTime = try await client.scheduledAlarm()
+
+let events = client.alarmEvents()
+let eventTask = Task {
+    for await event in events where event.kind == .doubleTap {
+        print("Strap tapped at \(event.timestamp)")
+    }
+}
+```
+
+`clearScheduledAlarm()` clears the client's slot. `stopAlarmVibration()`
+stops the active haptic. The event stream delivers live strap reports,
+including double taps, alarm execution, and haptic termination. A client can
+associate those events by strap and timestamp when it needs to infer a tap
+dismissal. Keep recurrence and any one-day skip in the calling application's
+schedule. [Alarm lifecycle](https://github.com/Asherlc/dofek/blob/main/docs/whoop-ble-protocol.md#haptic-alarms)
+
 ## Public API
 
 - `WhoopBleClient` — discovery, connection, state, streaming, and disconnection.
