@@ -43,6 +43,10 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
       query: expect.stringContaining("analytics.activity_sensor_sample"),
       format: "JSONEachRow",
     });
+    expect(clickHouse.query).toHaveBeenCalledWith({
+      query: expect.stringContaining("system.tables"),
+      format: "JSONEachRow",
+    });
   });
 
   it("uses the current UTC day for empty source groups", async () => {
