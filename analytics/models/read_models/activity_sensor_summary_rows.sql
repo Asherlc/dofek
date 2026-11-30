@@ -40,6 +40,10 @@ current_activity AS (
         activity_id,
         user_id,
         started_at,
+        greatest(
+            coalesce(ended_at, started_at + INTERVAL 12 HOUR),
+            started_at
+        ) AS effective_ended_at,
         refresh_version,
         active_member_activity_ids
     FROM {{ ref('deduped_activities') }} FINAL
@@ -336,6 +340,8 @@ latest_sensor_samples AS MATERIALIZED (
         ON current_activity.activity_id = latest.activity_id
         AND current_activity.user_id = latest.user_id
     WHERE latest.is_deleted = 0
+        AND latest.recorded_at >= current_activity.started_at
+        AND latest.recorded_at <= current_activity.effective_ended_at
         AND (
             latest.member_activity_id IS null
             OR has(current_activity.active_member_activity_ids, latest.member_activity_id)

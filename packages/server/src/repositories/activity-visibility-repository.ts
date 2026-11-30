@@ -101,7 +101,7 @@ export class ActivityVisibilityRepository extends BaseRepository {
             encode(
               sha256(
                 convert_to(
-                  lower(a.id::text) || ':' || (
+                  lower(a.id::text) || ':' || coalesce((
                     SELECT string_agg(member::text, ',' ORDER BY member::text)
                     FROM unnest(a.member_activity_ids) AS member
                     INNER JOIN fitness.activity AS live
@@ -109,7 +109,7 @@ export class ActivityVisibilityRepository extends BaseRepository {
                      AND live.user_id = a.user_id
                     WHERE live.deleted_at IS NULL
                       AND live.provider_absent_at IS NULL
-                  ),
+                  ), ''),
                   'UTF8'
                 )
               ),

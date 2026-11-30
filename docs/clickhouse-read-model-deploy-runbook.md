@@ -644,17 +644,20 @@ and [incremental model behavior](https://docs.getdbt.com/docs/build/incremental-
 
 ## Activity history cutover
 
-Keep the reader change unmerged while preparation is outstanding and use the
-same [build-only candidate image](../.github/workflows/build-docker.yml) pattern
-as the [daily health sensor preparation](#overview-oxygen-and-temperature-cutover):
-stage the candidate's dbt project in the approved production operator runtime,
-without rolling the API.
+The canonical reader ships in the same release as the schema and dbt changes.
+Staged dbt runs still use the
+[build-only candidate image](../.github/workflows/build-docker.yml) pattern from
+the [daily health sensor preparation](#overview-oxygen-and-temperature-cutover),
+but do not roll the API until every serving gate below passes.
 
 1. Drain the incompatible activity analytics worker before the schema change;
    coordinate quiescence through the [release procedure](../deploy/README.md#deployment).
-2. Apply schema-only migration `0124_active_member_activity_ids`. It adds
-   `active_member_activity_ids Array(UUID) DEFAULT []` and performs no backfill;
-   historical rows keep the empty set and fail closed until dbt publishes them.
+2. Apply all four schema-only migrations in order: `0128_active_member_activity_ids`
+   adds `active_member_activity_ids Array(UUID) DEFAULT []` to `deduped_activities`;
+   `0129` adds the activity-location summary source version, `0130` adds the
+   sensor summary source version, and `0131` adds the final summary source version
+   and recreates the compatibility view. None backfills; historical rows keep
+   empty member sets and version `0`, and fail closed until dbt publishes them.
 3. After CDC catch-up, run the candidate image's normal dbt command for
    `deduped_activities` with the existing scoped activity refresh variables.
    Repeat bounded runs for the affected users; do not run unrestricted history.
@@ -671,13 +674,10 @@ WHERE is_deleted = 0 AND user_id IN {user_ids:Array(UUID)}
 ORDER BY user_id, group_id;
 ```
 
-Apply all four schema changes in order: `0124` adds active member IDs to
-`deduped_activities`, `0125` adds the location summary source version, `0126`
-adds the scalar summary source version, and `0127` adds the final summary source
-version and recreates the compatibility view. After CDC catch-up, refresh the
-matching projections in dependency order with bounded scopes: canonical activity
-membership, then scalar and location summaries, then the final activity summary.
-Do not start a later step while an earlier one still has uninitialized live rows.
+After the schema migrations and CDC catch-up, refresh the matching projections in
+dependency order with bounded scopes: canonical activity membership, then scalar
+and location summaries, then the final activity summary. Do not start a later
+step while an earlier one still has uninitialized live rows.
 
 Require zero unexplained mismatches between the PostgreSQL and ClickHouse
 active-member sets, and a valid source version for every covered group with a

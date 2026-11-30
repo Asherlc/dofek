@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createClient } from "@clickhouse/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { requireClickHouseUrl, requireClient } from "./deduped-activities-test-helpers.ts";
 import { readModelSql, renderDbtModelSql } from "./read-model-sql-test-helpers.ts";
 
@@ -39,7 +40,16 @@ async function canonicalRow(refreshVersion: number, activeMembers: string[]): Pr
   });
 }
 
-async function readSummary(): Promise<Array<Record<string, unknown>>> {
+const summaryRowSchema = z.object({
+  avg_hr: z.number().nullable(),
+  avg_power: z.number().nullable(),
+  sample_count: z.number().nullable(),
+  activity_source_refresh_version: z.number(),
+  refresh_version: z.number(),
+  is_deleted: z.number(),
+});
+
+async function readSummary(): Promise<z.infer<typeof summaryRowSchema>[]> {
   const result = await requireClient(client).query({
     query: `SELECT avg_hr, avg_power, sample_count, activity_source_refresh_version,
       refresh_version, is_deleted
@@ -47,7 +57,7 @@ async function readSummary(): Promise<Array<Record<string, unknown>>> {
       WHERE activity_id = toUUID('${group}') ORDER BY refresh_version`,
     format: "JSONEachRow",
   });
-  return result.json();
+  return z.array(summaryRowSchema).parse(await result.json());
 }
 
 describe("activity sensor summary active membership", () => {

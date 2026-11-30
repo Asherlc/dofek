@@ -537,17 +537,39 @@ describe("activityRouter", () => {
           member_activity_ids: ["a1"],
           active_member_activity_ids: ["a1"],
           history_refresh_version: "1",
-          avg_hr: 142,
-          max_hr: 165,
+          avg_hr: null,
+          max_hr: null,
           avg_power: null,
-          total_distance: 5200,
-          distance_meters: 5200,
+          total_distance: null,
+          distance_meters: null,
           total_count: 1,
         },
       ];
-      const caller = makeCaller(rows);
+      const sensorStore = makeCanonicalSensorStoreStub(rows);
+      vi.mocked(sensorStore.getActivitySummaries).mockResolvedValue([
+        {
+          activity_id: "a1",
+          avg_hr: 142,
+          max_hr: 165,
+          avg_power: null,
+          max_power: null,
+          avg_speed: null,
+          max_speed: null,
+          avg_cadence: null,
+          total_distance: 5200,
+          elevation_gain_m: null,
+          elevation_loss_m: null,
+          sample_count: 100,
+          centroid_lat: null,
+          centroid_lng: null,
+        },
+      ]);
+      const caller = makeCaller(rows, sensorStore);
       const result = await caller.list({ days: 30, limit: 20, offset: 0 });
       const item = result.items[0];
+      expect(sensorStore.getActivitySummaries).toHaveBeenCalledWith(["a1"], {
+        history: { userId: "user-1", entries: [{ id: "a1", refreshVersion: "1" }] },
+      });
       expect(item).toMatchObject({
         avg_hr: 142,
         max_hr: 165,

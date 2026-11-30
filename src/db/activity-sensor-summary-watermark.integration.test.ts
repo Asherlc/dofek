@@ -87,6 +87,46 @@ describe("activity_sensor_summary_rows historical dirty keys", () => {
     });
   });
 
+  it("excludes samples outside the current activity window from the stamped summary", async () => {
+    const activeClient = requireClient(client);
+    await seedHistoricalBackfillFixture(activeClient, targetSchema);
+    await activeClient.command({
+      query: `ALTER TABLE ${targetSchema}.source_activity
+        UPDATE ended_at = toDateTime64('2019-07-16 14:56:38', 6, 'UTC')
+        WHERE activity_id = '${historicalActivityId}' SETTINGS mutations_sync=1`,
+    });
+    await activeClient.insert({
+      table: `${targetSchema}.activity_sensor_sample`,
+      format: "JSONEachRow",
+      values: [
+        {
+          activity_id: historicalActivityId,
+          user_id: testUserId,
+          recorded_at: "2019-07-16 14:56:39",
+          recorded_date: "2019-07-16",
+          channel: "power",
+          scalar: 999,
+          refresh_version: 300,
+          is_deleted: 0,
+          refreshed_at: "2026-07-10 05:31:41",
+        },
+      ],
+    });
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.activity_sensor_summary_rows
+ ${renderActivitySensorSummaryRowsSelectSql(targetSchema)}`,
+    });
+    const result = await activeClient.query({
+      query: `SELECT avg_power, toUInt32(ifNull(power_sample_count, 0)) AS power_sample_count
+        FROM ${targetSchema}.activity_sensor_summary_rows FINAL
+        WHERE activity_id = '${historicalActivityId}' AND is_deleted = 0`,
+      format: "JSONEachRow",
+    });
+    expect(await result.json<SensorSummaryResultRow>()).toEqual([
+      { avg_power: 210, power_sample_count: 2 },
+    ]);
+  });
+
   it("summarizes historical samples even after an unrelated row advanced the table watermark", async () => {
     const activeClient = requireClient(client);
     await seedHistoricalBackfillFixture(activeClient, targetSchema);
@@ -492,6 +532,7 @@ function createSourceActivityTableSql(targetSchema: string): string {
   activity_id UUID,
   user_id UUID,
   started_at DateTime64(6, 'UTC'),
+  ended_at Nullable(DateTime64(6, 'UTC')),
   refresh_version UInt64 DEFAULT 1,
   member_activity_ids Array(UUID) DEFAULT [],
   active_member_activity_ids Array(UUID) DEFAULT [],

@@ -2,6 +2,35 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it, vi } from "vitest";
 import { routeMapPreview } from "../lib/map-preview.ts";
 import { ActivityListRepository } from "./activity-list-repository.ts";
+import { historyActivityListRowSchema } from "./activity-repository-schemas.ts";
+
+function canonicalRow(row: Record<string, unknown>) {
+  return {
+    ...row,
+    ...historyActivityListRowSchema.parse({
+      canonical_type: "cycling",
+      provider_type: "cycling",
+      started_at: "2024-01-15T10:00:00.000Z",
+      ended_at: null,
+      name: null,
+      provider_id: "test_provider",
+      source_providers: [],
+      avg_hr: null,
+      max_hr: null,
+      avg_power: null,
+      distance_meters: null,
+      total_count: 0,
+      primary_canonical_type: null,
+      timezone: null,
+      start_utc_offset_minutes: null,
+      end_utc_offset_minutes: null,
+      local_time_source: "unknown",
+      history_refresh_version: "1",
+      active_member_activity_ids: [],
+      ...row,
+    }),
+  };
+}
 
 const loggerMocks = vi.hoisted(() => ({ info: vi.fn() }));
 vi.mock("../logger.ts", () => ({ logger: { info: loggerMocks.info } }));
@@ -86,23 +115,11 @@ describe("ActivityListRepository", () => {
         if (sqlText.includes("count() AS activity_count")) {
           return Promise.resolve([{ activity_count: overrides.count ?? rows.length }]);
         }
-        return Promise.resolve(
-          rows.map((row) => ({
-            history_refresh_version: "1",
-            active_member_activity_ids: [],
-            ...row,
-          })),
-        );
+        return Promise.resolve(rows.map(canonicalRow));
       },
     );
     for (const result of overrides.queryResults ?? []) {
-      query.mockResolvedValueOnce(
-        result.map((row) => ({
-          history_refresh_version: "1",
-          active_member_activity_ids: [],
-          ...row,
-        })),
-      );
+      query.mockResolvedValueOnce(result.map(canonicalRow));
     }
     const sensorStore = {
       query,

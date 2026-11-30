@@ -6,10 +6,14 @@ import {
 
 function clickHouseWithRows(
   rows: readonly { scalar_begin: string | null }[],
+  activityBegin: string | null = null,
 ): AnalyticsMicrobatchQueryClient {
   return {
-    query: vi.fn(async () => ({
-      json: async () => structuredClone(rows),
+    query: vi.fn(async ({ query }: { query: string }) => ({
+      json: async () =>
+        query.includes("ingest.metric_stream")
+          ? structuredClone(rows)
+          : [{ activity_begin: activityBegin }],
     })),
   };
 }
@@ -30,9 +34,13 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
       activity_sensor_sample_begin: "2025-02-03",
     });
 
-    expect(clickHouse.query).toHaveBeenCalledOnce();
+    expect(clickHouse.query).toHaveBeenCalledTimes(2);
     expect(clickHouse.query).toHaveBeenCalledWith({
       query: expect.stringContaining("FROM ingest.metric_stream"),
+      format: "JSONEachRow",
+    });
+    expect(clickHouse.query).toHaveBeenCalledWith({
+      query: expect.stringContaining("analytics.activity_summary_rows"),
       format: "JSONEachRow",
     });
   });
@@ -66,6 +74,18 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
       sensor_scalar_sample_begin: "2025-06-07",
       deduped_sensor_begin: "2025-06-07",
       activity_sensor_sample_begin: "2025-06-07",
+    });
+  });
+
+  it("replays from the earliest activity whose canonical version is not published", async () => {
+    const clickHouse = clickHouseWithRows([{ scalar_begin: "2025-06-07" }], "2024-03-01");
+
+    await expect(
+      resolveAnalyticsMicrobatchBounds(clickHouse, new Date("2026-07-24T00:00:00.000Z")),
+    ).resolves.toEqual({
+      sensor_scalar_sample_begin: "2025-06-07",
+      deduped_sensor_begin: "2025-06-07",
+      activity_sensor_sample_begin: "2024-03-01",
     });
   });
 });

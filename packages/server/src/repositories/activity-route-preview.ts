@@ -41,10 +41,15 @@ export async function getActivityMapReadiness(
     id: string;
     routeActivityId: string;
     memberActivityIds: readonly string[];
+    activeMemberActivityIds?: readonly string[];
   }>,
 ): Promise<Map<string, ActivityMapReadinessStatus>> {
+  // Canonical history reads only serve points from still-live members, so their
+  // readiness must use the same active set. Record-level reads keep provenance
+  // members because they can still surface an absent member's pending state.
+  const historyScope = activities[0]?.activeMemberActivityIds !== undefined;
   const members = activities.flatMap((activity) =>
-    activity.memberActivityIds.map((memberActivityId) => ({
+    (activity.activeMemberActivityIds ?? activity.memberActivityIds).map((memberActivityId) => ({
       activityId: activity.id,
       routeActivityId: activity.routeActivityId,
       memberActivityId,
@@ -77,6 +82,7 @@ export async function getActivityMapReadiness(
           countIf(is_deleted = 0 AND lat IS NOT NULL AND lng IS NOT NULL) AS gps_count
         FROM analytics.activity_location_sample FINAL
         WHERE user_id = {userId:UUID} AND activity_id IN {routeActivityIds:Array(UUID)}
+          ${historyScope ? "AND member_activity_id IN {memberActivityIds:Array(UUID)}" : ""}
         GROUP BY activity_id
       )
       SELECT toString(source_state.activity_id) AS activity_id,

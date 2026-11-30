@@ -9,7 +9,7 @@ const rebuildView = buildActivitySummaryViewSql();
 
 export function createMigration(): ClickHouseMigration {
   return {
-    id: "0127_activity_summary_source_version",
+    id: "0131_activity_summary_source_version",
     statements: [addSourceVersion, rebuildView],
     run: async (client) => {
       if (await clickHouseTableExists(client, "activity_summary_rows")) {

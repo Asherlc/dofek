@@ -363,12 +363,12 @@ describe("canonical activity lifecycle fencing", () => {
         activity_id, user_id, canonical_type, provider_type, started_at, ended_at,
         avg_hr, max_hr, total_distance, centroid_lat, centroid_lng,
         elevation_gain_m, elevation_loss_m, sample_count,
-        refresh_version, is_deleted, refreshed_at
+        activity_source_refresh_version, refresh_version, is_deleted, refreshed_at
       ) VALUES (
         toUUID('${REVIEW_GROUP_ID}'), toUUID('${USER_ID}'), 'running', 'running',
         toDateTime64('2026-04-02 10:00:00', 6, 'UTC'), toDateTime64('2026-04-02 11:00:00', 6, 'UTC'),
         188, 201, 12345, 1.25, 2.5, 100, 20, 3600,
-        1, 0, now64(9))`,
+        1, 1, 0, now64(9))`,
     );
     await executeClickHouseTestCommand(
       testContext,
@@ -383,6 +383,11 @@ describe("canonical activity lifecycle fencing", () => {
         '${REVIEW_SECONDARY_PROVIDER}', '', '', '', 'recorded', 1.25, 2.5,
         1, 0, now64(9), now64(9))`,
     );
+
+    const beforeRemoval = (await repository().search(range)).items.find(
+      (item) => item.id === REVIEW_GROUP_ID,
+    );
+    expect(beforeRemoval).toMatchObject({ id: REVIEW_GROUP_ID, avg_hr: 188 });
 
     await testContext.db.execute(
       sql`UPDATE fitness.activity SET provider_absent_at = '2026-04-03T00:00:00Z'
@@ -408,8 +413,9 @@ describe("canonical activity lifecycle fencing", () => {
       name: "Current Primary Run",
       avg_hr: null,
       distance_meters: null,
-      // The stale group-keyed route is withheld; only processing state remains.
-      location: { kind: "processing" },
+      // The stale route and its provider-absent GPS are both withheld: history
+      // readiness uses only live members, so no map work is pending here.
+      location: null,
     });
 
     // Compatible projections refresh with the remaining source's measurements.
@@ -437,6 +443,16 @@ describe("canonical activity lifecycle fencing", () => {
         toDateTime64('2026-04-02 10:00:00', 9, 'UTC'), toDate('2026-04-02'),
         toUUID('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'), toUUID('${REVIEW_PRIMARY_ID}'),
         '${REVIEW_PRIMARY_PROVIDER}', '', '', '', 'recorded', 3.5, 4.5,
+        2, 0, now64(9), now64(9)),
+        (toUUID('${REVIEW_GROUP_ID}'), toUUID('${USER_ID}'),
+        toDateTime64('2026-04-02 10:20:00', 9, 'UTC'), toDate('2026-04-02'),
+        toUUID('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'), toUUID('${REVIEW_PRIMARY_ID}'),
+        '${REVIEW_PRIMARY_PROVIDER}', '', '', '', 'recorded', 3.6, 4.6,
+        2, 0, now64(9), now64(9)),
+        (toUUID('${REVIEW_GROUP_ID}'), toUUID('${USER_ID}'),
+        toDateTime64('2026-04-02 10:30:00', 9, 'UTC'), toDate('2026-04-02'),
+        toUUID('cccccccc-cccc-4ccc-8ccc-cccccccccccc'), toUUID('${REVIEW_SECONDARY_ID}'),
+        '${REVIEW_SECONDARY_PROVIDER}', '', '', '', 'recorded', 9.9, 9.9,
         2, 0, now64(9), now64(9))`,
     );
 
@@ -451,9 +467,13 @@ describe("canonical activity lifecycle fencing", () => {
     });
     expect(refreshed?.location).toMatchObject({
       mapPreview: {
-        center: [expect.closeTo(4.5, 5), expect.closeTo(3.5, 5)],
-        routePath: null,
+        center: [expect.closeTo(4.55, 5), expect.closeTo(3.55, 5)],
       },
     });
+    // Two live-member points produce a real path; the provider-absent member's
+    // point is excluded, otherwise the path would contain three points.
+    expect(
+      refreshed?.location?.kind === "recorded_gps" && refreshed.location.mapPreview.routePath,
+    ).toHaveLength(2);
   }, 60_000);
 });

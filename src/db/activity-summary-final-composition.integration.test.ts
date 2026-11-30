@@ -158,6 +158,10 @@ describe("activity summary final composition", () => {
       ) ENGINE = ReplacingMergeTree(refresh_version) ORDER BY (user_id, activity_id)`,
     ];
     for (const query of statements) await client.command({ query });
+    // Physical row-count assertions must not race a background replacement merge.
+    await client.command({
+      query: `SYSTEM STOP MERGES ${database}.activity_summary_rows`,
+    });
   }, 120_000);
 
   afterAll(async () => {

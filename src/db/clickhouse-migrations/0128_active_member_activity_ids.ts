@@ -9,7 +9,7 @@ import type { ClickHouseMigration } from "./types.ts";
 // retain absent provenance.
 export function createMigration(): ClickHouseMigration {
   return {
-    id: "0124_active_member_activity_ids",
+    id: "0128_active_member_activity_ids",
     statements: [
       "ALTER TABLE analytics.deduped_activities ADD COLUMN IF NOT EXISTS active_member_activity_ids Array(UUID) DEFAULT [] AFTER member_activity_ids",
     ],

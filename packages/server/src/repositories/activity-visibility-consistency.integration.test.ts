@@ -9,7 +9,6 @@ import {
   createClickHouseTestActivitySensorStore,
   executeClickHouseTestCommand,
   getClickHouseTestClient,
-  rebuildClickHouseSensorAnalytics,
   seedClickHouseMetricStreamRows,
 } from "../routers/clickhouse-integration-test-helpers.ts";
 import { ActivitiesCalendarRepository } from "./activities-calendar-repository.ts";
@@ -284,10 +283,8 @@ describe("activity visibility consistency", () => {
            'ClickHouse Active Run', 'unknown', ['${CANONICAL_PROVIDER_ID}'], [toUUID('${CH_ACTIVE_ID}')], [toUUID('${CH_ACTIVE_ID}')],
            18446744073709551615, 0, now64(9))`,
       );
-    await insertCanonicalOverrides();
-    // A later fixture rebuild truncates and repopulates the canonical table with the
-    // real (lower) refresh_version. Reapply the overrides and verify they still win FINAL.
-    await rebuildClickHouseSensorAnalytics(testContext);
+    // The fixture's analytics rebuild has already run; insert the overrides once
+    // afterwards so they survive setup and still win FINAL.
     await insertCanonicalOverrides();
     const canonicalResult = await getClickHouseTestClient(testContext).query<{
       name: string;

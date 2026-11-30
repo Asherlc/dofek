@@ -7,7 +7,7 @@ const addSourceVersion =
 
 export function createMigration(): ClickHouseMigration {
   return {
-    id: "0125_activity_location_summary_source_version",
+    id: "0129_activity_location_summary_source_version",
     statements: [addSourceVersion],
     run: async (client) => {
       if (await clickHouseTableExists(client, "activity_location_summary_rows")) {

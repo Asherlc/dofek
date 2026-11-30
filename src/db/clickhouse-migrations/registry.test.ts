@@ -35,13 +35,15 @@ describe("clickHouseMigrations", () => {
       "0130_activity_sensor_summary_source_version",
       "0131_activity_summary_source_version",
     ]);
-    expect(migrations.find((migration) => migration.id === "0120_ghost_track_index")).toMatchObject({
-      id: "0120_ghost_track_index",
-      statements: expect.arrayContaining([
-        expect.stringContaining("CREATE TABLE IF NOT EXISTS analytics.ghost_track"),
-        expect.stringContaining("ORDER BY (user_id, activity_id)"),
-      ]),
-    });
+    expect(migrations.find((migration) => migration.id === "0120_ghost_track_index")).toMatchObject(
+      {
+        id: "0120_ghost_track_index",
+        statements: expect.arrayContaining([
+          expect.stringContaining("CREATE TABLE IF NOT EXISTS analytics.ghost_track"),
+          expect.stringContaining("ORDER BY (user_id, activity_id)"),
+        ]),
+      },
+    );
     expect(
       migrations.find((migration) => migration.id === "0121_ghost_session_results"),
     ).toMatchObject({

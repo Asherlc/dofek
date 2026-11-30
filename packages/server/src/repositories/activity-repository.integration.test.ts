@@ -1,11 +1,13 @@
 import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { persistClimbingLogEntries } from "../../../../src/db/climbing-log-sync.ts";
 import { activity } from "../../../../src/db/schema/activity.ts";
 import { climb, climbingAttempt, climbingLogEntry } from "../../../../src/db/schema/climbing.ts";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { ensureProvider } from "../../../../src/db/tokens.ts";
+import { executeWithSchema } from "../lib/typed-sql.ts";
 import { Activity } from "../models/activity.ts";
 import {
   createClickHouseTestActivitySensorReaderStore,
@@ -330,14 +332,16 @@ describe("ActivityRepository exact-range search", () => {
     // Exact-range serving reads canonical display facts from the final analytics
     // projection. Seed those rows directly into the reader fixture so the suite
     // exercises retrieval/pagination without rebuilding the whole model.
-    const seededActivities = await testContext.db.execute<{
-      group_id: string;
-      member_activity_ids: string[];
-      canonical_type: string;
-      name: string;
-      started_at: string;
-      ended_at: string | null;
-    }>(
+    const seededActivities = await executeWithSchema(
+      testContext.db,
+      z.object({
+        group_id: z.string(),
+        member_activity_ids: z.array(z.string()),
+        canonical_type: z.string(),
+        name: z.string().nullable(),
+        started_at: z.string(),
+        ended_at: z.string().nullable(),
+      }),
       sql`SELECT a.group_id::text AS group_id,
               g.member_activity_ids::text[] AS member_activity_ids,
               a.canonical_type AS canonical_type, a.name AS name,

@@ -49,6 +49,34 @@ describe("getActivityMapReadiness", () => {
     );
   });
 
+  it("scopes history readiness to live members and their GPS points", async () => {
+    let capturedQuery = "";
+    let capturedParams: Record<string, unknown> | undefined;
+    const sensorStore = {
+      query: async <TSchema extends z.ZodType>(
+        schema: TSchema,
+        query: string,
+        params?: Record<string, unknown>,
+      ): Promise<z.infer<TSchema>[]> => {
+        capturedQuery = query;
+        capturedParams = params;
+        return [schema.parse({ activity_id: "record-a", status: "awaiting_summary" })];
+      },
+    };
+
+    await getActivityMapReadiness(sensorStore, "requested-user", [
+      {
+        id: "record-a",
+        routeActivityId: "route-a",
+        memberActivityIds: ["member-a-live", "member-a-absent"],
+        activeMemberActivityIds: ["member-a-live"],
+      },
+    ]);
+
+    expect(capturedParams?.memberActivityIds).toEqual(["member-a-live"]);
+    expect(capturedQuery).toContain("member_activity_id IN {memberActivityIds:Array(UUID)}");
+  });
+
   it("bounds each request to 1,000 flattened member rows across large histories", async () => {
     const activities = Array.from({ length: 1_001 }, (_, index) => {
       const suffix = index + 1;

@@ -44,6 +44,16 @@ batch_samples AS (
 -- provenance member leaves a group's active set, the group must still see the
 -- next eligible candidate captured at the same timestamp. Candidates use the
 -- same ranking as deduped_sensor and are resolved per group below.
+fallback_source AS (
+    SELECT samples.*
+    FROM {{ ref('sensor_scalar_sample').render() }} AS samples
+    WHERE (samples.user_id, samples.channel, samples.recorded_date, samples.recorded_at) IN (
+        SELECT user_id, channel, recorded_date, recorded_at FROM batch_samples
+    )
+    ORDER BY _peerdb_version DESC
+    LIMIT 1 BY id
+),
+
 fallback_candidates AS (
     SELECT
         samples.user_id AS user_id,
@@ -69,10 +79,7 @@ fallback_candidates AS (
                 samples._peerdb_is_deleted = 0
             )
         ) AS candidates
-    FROM {{ ref('sensor_scalar_sample') }} AS samples
-    WHERE (samples.user_id, samples.channel, samples.recorded_date, samples.recorded_at) IN (
-        SELECT user_id, channel, recorded_date, recorded_at FROM batch_samples
-    )
+    FROM fallback_source AS samples
     GROUP BY samples.user_id, samples.recorded_date, samples.recorded_at, samples.channel
 ),
 

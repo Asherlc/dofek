@@ -1069,7 +1069,14 @@ ${renderDedupedActivitiesSelectSql(targetSchema)}`,
                 WHERE activity_id = toUUID('${groupId}') AND is_deleted = 0`,
         format: "JSONEachRow",
       });
-      return result.json<{ member_activity_ids: string[]; active_member_activity_ids: string[] }>();
+      return z
+        .array(
+          z.object({
+            member_activity_ids: z.array(z.string()),
+            active_member_activity_ids: z.array(z.string()),
+          }),
+        )
+        .parse(await result.json());
     };
     const first = (await readActiveMembers())[0];
     expect(new Set(first?.member_activity_ids)).toEqual(new Set([memberA, memberB]));

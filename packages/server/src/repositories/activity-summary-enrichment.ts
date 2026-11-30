@@ -64,6 +64,11 @@ export async function withActivitySummaries<
         id: row.id,
         routeActivityId: row.id,
         memberActivityIds: row.member_activity_ids,
+        ...(historyEntries
+          ? {
+              activeMemberActivityIds: row.active_member_activity_ids ?? row.member_activity_ids,
+            }
+          : {}),
       })),
   );
   return rows.map((row) => {

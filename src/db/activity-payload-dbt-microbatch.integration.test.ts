@@ -1033,6 +1033,17 @@ describe("activity payload dbt batch reconciliation", () => {
           AS ${renderActivitySamples()}`,
       });
     };
+    const sampleRowSchema = z.object({
+      activity_id_text: z.string(),
+      scalar: z.number(),
+      source_id: z.string(),
+      member_id: z.string(),
+    });
+    const globalWinnerRowSchema = z.object({
+      source_id: z.string(),
+      source_activity_id: z.string(),
+      scalar: z.number(),
+    });
     const readSample = async () => {
       const result = await client.query({
         query: `SELECT toString(activity_id) AS activity_id_text, scalar,
@@ -1042,14 +1053,7 @@ describe("activity payload dbt batch reconciliation", () => {
           WHERE activity_id = toUUID('${group}') AND is_deleted = 0`,
         format: "JSONEachRow",
       });
-      return (
-        await result.json<{
-          activity_id_text: string;
-          scalar: number;
-          source_id: string;
-          member_id: string;
-        }>()
-      )[0];
+      return z.array(sampleRowSchema).parse(await result.json())[0];
     };
 
     await client.command({ query: `DROP DATABASE IF EXISTS ${database} SYNC` });
@@ -1125,7 +1129,7 @@ describe("activity payload dbt batch reconciliation", () => {
           AND recorded_at = toDateTime64('${recordedAt}', 9, 'UTC') AND is_deleted = 0`,
       format: "JSONEachRow",
     });
-    expect(await globalWinner.json()).toEqual([
+    expect(z.array(globalWinnerRowSchema).parse(await globalWinner.json())).toEqual([
       { source_id: bEvent, source_activity_id: bMember, scalar: 180 },
     ]);
     expect(await readSample()).toMatchObject({
@@ -1150,7 +1154,7 @@ describe("activity payload dbt batch reconciliation", () => {
         [toUUID('${aMember}'), toUUID('${bMember}')], [toUUID('${aMember}')], 2, 0,
         toDateTime64('2026-09-07 12:00:00', 9, 'UTC'), 'running')`,
     });
-    await activityPayloadTest.runDbtBatch(
+    const batchResult = await activityPayloadTest.runDbtBatch(
       database,
       artifactDirectory,
       ["activity_sensor_sample"],
@@ -1158,6 +1162,7 @@ describe("activity payload dbt batch reconciliation", () => {
       "2026-09-07",
       [group],
     );
+    expect(batchResult.exitCode, batchResult.stderr || batchResult.stdout).toBe(0);
 
     const globalWinnerAfter = await client.query({
       query: `SELECT toString(source_metric_stream_id) AS source_id,
@@ -1167,12 +1172,20 @@ describe("activity payload dbt batch reconciliation", () => {
           AND recorded_at = toDateTime64('${recordedAt}', 9, 'UTC') AND is_deleted = 0`,
       format: "JSONEachRow",
     });
-    expect(await globalWinnerAfter.json()).toEqual([
+    expect(z.array(globalWinnerRowSchema).parse(await globalWinnerAfter.json())).toEqual([
       { source_id: bEvent, source_activity_id: bMember, scalar: 180 },
     ]);
 
-    // The global winner is unchanged, but the group must now expose A's
-    // surviving same-timestamp sample through the per-group fallback.
+    // The global winner is unchanged, but the incremental batch must already
+    // expose A's surviving same-timestamp sample through the per-group fallback.
+    expect(await readSample()).toMatchObject({
+      activity_id_text: group,
+      source_id: aEvent,
+      member_id: aMember,
+      scalar: 130,
+    });
+
+    // A full rebuild from the same inputs must agree with the incremental path.
     await rebuildActivitySamples();
     expect(await readSample()).toMatchObject({
       activity_id_text: group,
@@ -1180,5 +1193,21 @@ describe("activity payload dbt batch reconciliation", () => {
       member_id: aMember,
       scalar: 130,
     });
+
+    // A newer deleted version of A's raw sample must win during candidate
+    // resolution. The superseded active version cannot qualify as a fallback.
+    await client.command({
+      query: `INSERT INTO ${database}.sensor_scalar_sample (
+        id, activity_id, member_activity_id, user_id, recorded_at, recorded_date, channel,
+        provider_id, source_external_id, scalar, provider_priority,
+        _peerdb_synced_at, _peerdb_is_deleted, _peerdb_version
+      ) VALUES (
+        toUUID('${aEvent}'), toUUID('${aMember}'), toUUID('${aMember}'), toUUID('${userId}'),
+        toDateTime64('${recordedAt}', 9, 'UTC'), toDate('${recordedDate}'), 'heart_rate',
+        'lower', 'event-a', 130, 20,
+        toDateTime64('2026-09-08 11:00:00', 9, 'UTC'), 1, 2)`,
+    });
+    await rebuildActivitySamples();
+    expect(await readSample()).toBeUndefined();
   }, 240_000);
 });

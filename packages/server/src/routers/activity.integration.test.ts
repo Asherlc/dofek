@@ -167,14 +167,16 @@ describe("Activity router", () => {
     // Canonical list rows come from the final analytics projection. Seed them
     // directly into the reader fixture (no model rebuild) and keep the existing
     // metric stubs so the hydration assertions stay unchanged.
-    const canonicalSeedRows = await testCtx.db.execute<{
-      group_id: string;
-      member_activity_ids: string[];
-      canonical_type: string;
-      name: string;
-      started_at: string;
-      ended_at: string | null;
-    }>(
+    const canonicalSeedRows = await executeWithSchema(
+      testCtx.db,
+      z.object({
+        group_id: z.string(),
+        member_activity_ids: z.array(z.string()),
+        canonical_type: z.string(),
+        name: z.string().nullable(),
+        started_at: z.string(),
+        ended_at: z.string().nullable(),
+      }),
       sql`SELECT a.group_id::text AS group_id,
               g.member_activity_ids::text[] AS member_activity_ids,
               a.canonical_type AS canonical_type, a.name AS name,

@@ -116,6 +116,17 @@ ENGINE = ReplacingMergeTree(refresh_version)
 ORDER BY (user_id, activity_id)`,
       });
       await clickHouse.command({
+        query: `CREATE TABLE analytics.activity_summary_rows (
+  activity_id UUID,
+  user_id UUID,
+  activity_source_refresh_version UInt64 DEFAULT 0,
+  refresh_version UInt64,
+  is_deleted UInt8
+)
+ENGINE = ReplacingMergeTree(refresh_version)
+ORDER BY (user_id, activity_id)`,
+      });
+      await clickHouse.command({
         query: `CREATE TABLE analytics.deduped_activity_members (
   activity_id UUID,
   user_id UUID,

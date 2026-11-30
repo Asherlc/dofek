@@ -78,9 +78,16 @@ describe("Activity primary-source titles", () => {
          '40 min 58 sec Walking', NULL, '{}')`);
     }
 
-    // Canonical list rows are seeded directly into the reader fixture; title and
-    // original-source selection remain asserted against the real PostgreSQL
-    // v_activity projection through activity.byId below.
+    // Canonical list rows are seeded directly into the reader fixture. Take the
+    // title from PostgreSQL's v_activity so the list assertion actually checks
+    // that primary-source title selection reached the serving projection.
+    const projectedTitles = await executeWithSchema(
+      context.db,
+      z.object({ group_id: z.string(), name: z.string().nullable() }),
+      sql`SELECT id::text AS group_id, name FROM fitness.v_activity
+          WHERE user_id = ${TEST_USER_ID}::uuid`,
+    );
+    const nameByGroup = new Map(projectedTitles.map((row) => [row.group_id, row.name]));
     const sensorStore = await createClickHouseTestActivitySensorReaderStore(context);
     await getClickHouseTestClient(context).insert({
       table: "analytics.deduped_activities",
@@ -97,7 +104,7 @@ describe("Activity primary-source titles", () => {
           provider_id: "whoop",
           started_at: `${testCase.day}T22:11:00Z`,
           ended_at: `${testCase.day}T22:51:58Z`,
-          name: testCase.expectedName,
+          name: nameByGroup.get(groupId) ?? testCase.expectedName,
           timezone: "UTC",
           local_time_source: "unknown",
           source_providers: ["apple_health", "whoop"],
