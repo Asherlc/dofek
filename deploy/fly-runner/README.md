@@ -6,19 +6,42 @@ one shared vCPU in San Jose once an image digest is supplied. The
 entry point on Linux. The Machine has no public service, attached
 volume, or autoscaler. [Fly Machine restart policy](https://docs.fly.io/machines/guides-examples/machine-restart-policy)
 
-## Provision
+## Terraform state and access
 
-From this directory, copy `terraform.tfvars.example` to `terraform.tfvars` and set a globally unique app name. For an existing app, first restore its authoritative local state and matching variables to this directory. Keep a protected backup and use a single active copy of the state. State, local inputs, and saved plans belong outside version control.
+This root stores state at `fly-runner/terraform.tfstate` in the private,
+versioned `dofek-terraform-state` OCI bucket. The backend locks the state during
+Terraform operations. [OCI state storage](../oci-bootstrap/README.md) ·
+[Terraform OCI backend](https://developer.hashicorp.com/terraform/language/backend/oci).
 
-Sign in with `flyctl auth login`. Supply a short-lived organization token through `FLY_API_TOKEN` in the current shell. Use the organization configured in `terraform.tfvars` in place of `personal` if it differs. [Fly API tokens](https://docs.fly.io/security/tokens)
+For routine operations, load the OCI signing key and inputs from the
+`Dofek OCI Terraform` Infisical production environment. Use the same
+`OCI_auth=APIKey`, `OCI_tenancy_ocid`, `OCI_user_ocid`, `OCI_fingerprint`, and
+`OCI_private_key_path` settings as the
+[OCI Terraform workflow](../../.github/workflows/oci-terraform.yml).
+Supply the authorized Fly token through `FLY_API_TOKEN`. The app-scoped
+production credential is `FLY_SYNC_DEPLOY_TOKEN` in the Dofek production
+environment. Use matching local inputs for the existing app, organization,
+immutable image digest, and `production_sync` setting. Keep inputs and saved
+plans outside version control. [Fly API tokens](https://fly.io/docs/security/tokens/).
 
 ```bash
-export FLY_API_TOKEN="$(flyctl tokens create org --org personal --expiry 15m)"
 terraform init
+terraform state list
 terraform plan -out=runner.tfplan
 ```
 
-Review the plan, then run `terraform apply runner.tfplan`. The first apply can create just the app to provide a target for image publication. Publish the worker image, set `runner_image` to its immutable OCI reference, then plan and apply again. Terraform boots the Machine during creation and parks it afterward. [Push an image to the Fly registry](https://docs.fly.io/blueprints/using-the-fly-docker-registry)
+For the production runner, verify the state contains `fly_app.runner`
+and `fly_machine.runner[0]` and that the plan targets the existing singleton.
+Review the saved plan before applying it.
+
+### State recovery
+
+Check earlier versions of the remote state object first. If recovery requires
+importing resources, the Fly provider takes the app name for `fly_app.runner`
+and `<app-name>/<machine-id>` for `fly_machine.runner[0]`. Verify both identities
+and review the plan for replacements or deletions before applying any changes.
+[Terraform import](https://developer.hashicorp.com/terraform/cli/commands/import)
+· [Fly provider import ID](https://github.com/ampbase-io/terraform-provider-fly/blob/v0.3.8/internal/provider/fly/resource_machine.go#L1530).
 
 ### Production setup
 
