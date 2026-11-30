@@ -75,8 +75,8 @@ FROM ingest.metric_stream`,
   const [sourceBounds] = sourceBoundsRowsSchema.parse(await result.json());
   // Membership and activity-bound changes add no sensor timestamps. Replay only
   // published sample keys that no longer match the canonical active set or
-  // window, so their fallback/tombstone logic runs without rescanning history
-  // that has never produced a sample.
+  // window, so their fallback/tombstone logic runs without rechecking history
+  // that has never produced a sample row.
   const replayResult = await clickHouse.query({
     query: `SELECT toString(minIfOrNull(toDate(recorded_at), needs_replay)) AS sample_begin
 FROM (
@@ -101,8 +101,7 @@ FROM (
   const currentUtcDay = now.toISOString().slice(0, 10);
   const scalarBegin = sourceBounds.scalar_begin ?? currentUtcDay;
   const sampleBegin = replayBounds.sample_begin;
-  const activitySensorBegin =
-    sampleBegin && sampleBegin < scalarBegin ? sampleBegin : scalarBegin;
+  const activitySensorBegin = sampleBegin && sampleBegin < scalarBegin ? sampleBegin : scalarBegin;
 
   return {
     sensor_scalar_sample_begin: scalarBegin,

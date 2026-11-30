@@ -9,12 +9,10 @@ function clickHouseWithRows(
   sampleBegin: string | null = null,
 ): AnalyticsMicrobatchQueryClient {
   return {
-    query: vi.fn(async ({ query }: { query: string }) => ({
-      json: async () =>
-        query.includes("ingest.metric_stream")
-          ? structuredClone(rows)
-          : [{ sample_begin: sampleBegin }],
-    })),
+    query: vi
+      .fn()
+      .mockResolvedValueOnce({ json: async () => structuredClone(rows) })
+      .mockResolvedValueOnce({ json: async () => [{ sample_begin: sampleBegin }] }),
   };
 }
 
@@ -77,7 +75,7 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
     });
   });
 
-  it("replays from the earliest activity whose canonical version is not published", async () => {
+  it("replays from the earliest published sample key that is out of contract", async () => {
     const clickHouse = clickHouseWithRows([{ scalar_begin: "2025-06-07" }], "2024-03-01");
 
     await expect(
@@ -86,6 +84,18 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
       sensor_scalar_sample_begin: "2025-06-07",
       deduped_sensor_begin: "2025-06-07",
       activity_sensor_sample_begin: "2024-03-01",
+    });
+  });
+
+  it("keeps the scalar source date when published sample keys are newer", async () => {
+    const clickHouse = clickHouseWithRows([{ scalar_begin: "2025-06-07" }], "2026-01-01");
+
+    await expect(
+      resolveAnalyticsMicrobatchBounds(clickHouse, new Date("2026-07-24T00:00:00.000Z")),
+    ).resolves.toEqual({
+      sensor_scalar_sample_begin: "2025-06-07",
+      deduped_sensor_begin: "2025-06-07",
+      activity_sensor_sample_begin: "2025-06-07",
     });
   });
 });
