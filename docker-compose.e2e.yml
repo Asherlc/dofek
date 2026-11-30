@@ -22,7 +22,7 @@ services:
       retries: 15
 
   clickhouse:
-    image: mirror.gcr.io/clickhouse/clickhouse-server:26.9.19-alpine
+    image: clickhouse/clickhouse-server:26.10.4.207-alpine@sha256:4c6cdbec53caac1e8c12be4bd618039c3d46d3f7a9471d8b23b59229c3605340
     mem_limit: 2048m
     environment:
       CLICKHOUSE_DB: fitness

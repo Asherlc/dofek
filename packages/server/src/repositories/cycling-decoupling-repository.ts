@@ -211,8 +211,8 @@ export class CyclingDecouplingRepository {
       sampleSchema,
       `
       WITH indexOf({activityIds:Array(UUID)}, activity_id) AS candidateIndex,
-        parseDateTime64BestEffort({starts:Array(String)}[candidateIndex], 6, 'UTC') AS activityStart,
-        parseDateTime64BestEffort({ends:Array(String)}[candidateIndex], 6, 'UTC') AS activityEnd
+        arrayMap(timestamp -> parseDateTime64BestEffort(timestamp, 6, 'UTC'), {starts:Array(String)})[candidateIndex] AS activityStart,
+        arrayMap(timestamp -> parseDateTime64BestEffort(timestamp, 6, 'UTC'), {ends:Array(String)})[candidateIndex] AS activityEnd
       SELECT toString(activity_id) AS activityId,
         dateDiff('microsecond', activityStart, recorded_at) / 1000000 AS elapsedSeconds,
         channel, toFloat64(scalar) AS scalar, measurement_kind AS measurementKind,
