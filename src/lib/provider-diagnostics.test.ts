@@ -5,14 +5,18 @@ let reportProviderHttpDiagnostic: typeof import("./provider-diagnostics.ts").rep
 let runWithProviderTokenDiagnostics: typeof import("./provider-token-diagnostic-context.ts").runWithProviderTokenDiagnostics;
 let runTransactionEffects: typeof import("../db/transaction-effects.ts").runTransactionEffects;
 
-const { debug, warn, captureException, add, createCounter } = vi.hoisted(() => {
+const { debug, warn, captureException, add, authAdd, createCounter } = vi.hoisted(() => {
   const add = vi.fn();
+  const authAdd = vi.fn();
   return {
     debug: vi.fn(),
     warn: vi.fn(),
     captureException: vi.fn(),
     add,
-    createCounter: vi.fn(() => ({ add })),
+    authAdd,
+    createCounter: vi.fn((name: string) => ({
+      add: name === "provider.http.authorization_rejections" ? authAdd : add,
+    })),
   };
 });
 vi.mock("@opentelemetry/api", () => ({
@@ -23,6 +27,12 @@ vi.mock("./error-reporting.ts", () => ({ captureException }));
 vi.mock("../db/token-user-context.ts", () => ({
   getTokenUserId: () => "user-123",
 }));
+
+function loggedDiagnostic(): Record<string, unknown> {
+  const message = warn.mock.calls[0]?.[0];
+  if (typeof message !== "string") throw new Error("Expected a logged provider diagnostic");
+  return JSON.parse(message.replace("[provider-diagnostics] ", ""));
+}
 
 beforeEach(async () => {
   vi.resetModules();
@@ -41,9 +51,16 @@ it("registers the provider timeout counter with request units", () => {
   });
 });
 
+it("registers the authorization rejection counter with request units", () => {
+  expect(createCounter).toHaveBeenCalledWith("provider.http.authorization_rejections", {
+    description: "Provider HTTP authorization rejections",
+    unit: "{requests}",
+  });
+});
+
 describe("reportProviderHttpDiagnostic", () => {
   it.each(["peloton", "eight-sleep", "garmin"])(
-    "reports %s rejection without exposing credentials or consuming the body",
+    "counts %s rejection without exposing credentials or consuming the body",
     async (providerId) => {
       const response = new Response("private response token-secret", {
         status: 401,
@@ -60,8 +77,7 @@ describe("reportProviderHttpDiagnostic", () => {
       };
       await reportProviderHttpDiagnostic(providerId, response, url, init);
       expect(await response.text()).toBe("private response token-secret");
-      const diagnostic = JSON.parse(warn.mock.calls[0]?.[0].replace("[provider-diagnostics] ", ""));
-      expect(diagnostic).toMatchObject({
+      expect(loggedDiagnostic()).toMatchObject({
         providerId,
         userId: "user-123",
         event: "http_failed",
@@ -70,13 +86,12 @@ describe("reportProviderHttpDiagnostic", () => {
         statusCode: 401,
         category: "invalid_token",
       });
-      expect(diagnostic.endpointHash).toMatch(/^[a-f0-9]{64}$/);
-      expect(captureException).toHaveBeenCalledOnce();
-      const capturedError = captureException.mock.calls[0]?.[0];
-      expect(capturedError.message).toBe(
-        `Provider ${providerId} HTTP authorization rejected (401)`,
-      );
-      expect(capturedError.cause).toBeUndefined();
+      expect(loggedDiagnostic().endpointHash).toMatch(/^[a-f0-9]{64}$/);
+      expect(authAdd).toHaveBeenCalledExactlyOnceWith(1, {
+        provider: providerId,
+        status_code: 401,
+      });
+      expect(captureException).not.toHaveBeenCalled();
       const output = JSON.stringify([warn.mock.calls, captureException.mock.calls]);
       for (const secret of [
         "username",
@@ -101,10 +116,16 @@ describe("reportProviderHttpDiagnostic", () => {
       new Request("https://api.example.com/me"),
     );
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(`"category":"${category}"`));
-    expect(captureException).toHaveBeenCalledTimes(status === 403 ? 1 : 0);
-    expect(
-      JSON.parse(warn.mock.calls[0]?.[0].replace("[provider-diagnostics] ", "")),
-    ).not.toHaveProperty("authErrors");
+    expect(captureException).not.toHaveBeenCalled();
+    if (status === 403) {
+      expect(authAdd).toHaveBeenCalledExactlyOnceWith(1, {
+        provider: "provider",
+        status_code: 403,
+      });
+    } else {
+      expect(authAdd).not.toHaveBeenCalled();
+    }
+    expect(loggedDiagnostic()).not.toHaveProperty("authErrors");
   });
 
   it("passes successful responses through without failure telemetry", async () => {
@@ -112,6 +133,7 @@ describe("reportProviderHttpDiagnostic", () => {
     await reportProviderHttpDiagnostic("provider", response, new URL("https://api.example.com/me"));
     expect(warn).not.toHaveBeenCalled();
     expect(captureException).not.toHaveBeenCalled();
+    expect(authAdd).not.toHaveBeenCalled();
   });
 
   it.each(["strava", "wahoo", "peloton"])(
@@ -129,11 +151,13 @@ describe("reportProviderHttpDiagnostic", () => {
         { status: 401 },
       );
       await reportProviderHttpDiagnostic(providerId, response, "https://api.example.com/me");
-      expect(captureException.mock.calls[0]?.[1].extra).toMatchObject({
-        authErrors: [
-          { code: "invalid_token" },
-          { resource: "AccessToken", field: "access_token", code: "expired" },
-        ],
+      expect(loggedDiagnostic().authErrors).toMatchObject([
+        { code: "invalid_token" },
+        { resource: "AccessToken", field: "access_token", code: "expired" },
+      ]);
+      expect(authAdd).toHaveBeenCalledExactlyOnceWith(1, {
+        provider: providerId,
+        status_code: 401,
       });
       expect(await response.json()).toMatchObject({ error_description: "access-token-secret" });
       const output = JSON.stringify([warn.mock.calls, captureException.mock.calls]);
@@ -148,15 +172,19 @@ describe("reportProviderHttpDiagnostic", () => {
     },
   );
 
-  it("still reports rejection when an advertised JSON body is malformed", async () => {
+  it("still counts rejection when an advertised JSON body is malformed", async () => {
     const response = new Response("malformed private-json", {
       status: 401,
       headers: { "Content-Type": "application/json" },
     });
     await reportProviderHttpDiagnostic("provider", response, "https://api.example.com/me");
-    expect(captureException).toHaveBeenCalledOnce();
-    expect(captureException.mock.calls[0]?.[1].extra.statusCode).toBe(401);
-    expect(captureException.mock.calls[0]?.[1].extra).not.toHaveProperty("authErrors");
+    expect(authAdd).toHaveBeenCalledExactlyOnceWith(1, {
+      provider: "provider",
+      status_code: 401,
+    });
+    expect(captureException).not.toHaveBeenCalled();
+    expect(loggedDiagnostic()).toHaveProperty("statusCode", 401);
+    expect(loggedDiagnostic()).not.toHaveProperty("authErrors");
     expect(await response.text()).toBe("malformed private-json");
     expect(JSON.stringify([warn.mock.calls, captureException.mock.calls])).not.toContain(
       "private-json",
@@ -169,9 +197,11 @@ describe("reportProviderHttpDiagnostic", () => {
       Response.json({ errors: [{ code: "insufficient_scope" }] }, { status }),
       "https://api.example.com/me",
     );
-    expect(captureException.mock.calls[0]?.[1].extra.authErrors).toEqual([
-      { code: "insufficient_scope" },
-    ]);
+    expect(loggedDiagnostic().authErrors).toEqual([{ code: "insufficient_scope" }]);
+    expect(authAdd).toHaveBeenCalledExactlyOnceWith(1, {
+      provider: "provider",
+      status_code: status,
+    });
   });
 
   it.each([
@@ -182,8 +212,7 @@ describe("reportProviderHttpDiagnostic", () => {
     Response.json({ error: "invalid_token" }, { status: 500 }),
   ])("omits unverified auth evidence for response %#", async (response) => {
     await reportProviderHttpDiagnostic("provider", response.clone(), "https://api.example.com/me");
-    const diagnostic = JSON.parse(warn.mock.calls[0]?.[0].replace("[provider-diagnostics] ", ""));
-    expect(diagnostic).not.toHaveProperty("authErrors");
+    expect(loggedDiagnostic()).not.toHaveProperty("authErrors");
   });
 
   it("reports body transport errors with sanitized context", async () => {
@@ -196,14 +225,18 @@ describe("reportProviderHttpDiagnostic", () => {
       { status: 401, headers: { "Content-Type": "application/json" } },
     );
     await reportProviderHttpDiagnostic("provider", response, "https://api.example.com/me");
-    expect(captureException).toHaveBeenCalledTimes(2);
+    expect(captureException).toHaveBeenCalledOnce();
     expect(captureException.mock.calls[0]?.[0].message).toBe(
       "Unable to read provider authorization diagnostic response",
     );
     expect(captureException.mock.calls[0]?.[1]).toEqual({
       tags: { provider: "provider", operation: "provider-http-diagnostics" },
     });
-    expect(captureException.mock.calls[1]?.[1].extra).not.toHaveProperty("authErrors");
+    expect(loggedDiagnostic()).not.toHaveProperty("authErrors");
+    expect(authAdd).toHaveBeenCalledExactlyOnceWith(1, {
+      provider: "provider",
+      status_code: 401,
+    });
     expect(JSON.stringify([warn.mock.calls, captureException.mock.calls])).not.toContain(
       "private-read-secret",
     );
@@ -220,10 +253,9 @@ describe("reportProviderHttpDiagnostic", () => {
         new Response(null, { status: 401 }),
         "https://api.example.com/me",
       );
-      const diagnostic = captureException.mock.calls[0]?.[1].extra;
-      expect(diagnostic.tokenExpiresAt).toBe("2026-10-08T20:00:00.000Z");
-      expect(diagnostic).not.toHaveProperty("tokenExpiresInSecondsAtRequestStart");
-      expect(diagnostic).not.toHaveProperty("requestStartedAt");
+      expect(loggedDiagnostic().tokenExpiresAt).toBe("2026-10-08T20:00:00.000Z");
+      expect(loggedDiagnostic()).not.toHaveProperty("tokenExpiresInSecondsAtRequestStart");
+      expect(loggedDiagnostic()).not.toHaveProperty("requestStartedAt");
     });
   });
 });
@@ -243,7 +275,7 @@ describe("reportProviderAuthDiagnostic", () => {
           new Response(null, { status: 401 }),
           "https://api.example.com/me",
         );
-        expect(captureException.mock.calls[0]?.[1].extra).not.toHaveProperty("tokenExpiresAt");
+        expect(loggedDiagnostic()).not.toHaveProperty("tokenExpiresAt");
       });
     },
   );
@@ -262,9 +294,7 @@ describe("reportProviderAuthDiagnostic", () => {
           new Response(null, { status: 401 }),
           "https://api.example.com/me",
         );
-        expect(captureException.mock.calls[0]?.[1].extra.tokenExpiresAt).toBe(
-          "2026-10-08T20:00:00.000Z",
-        );
+        expect(loggedDiagnostic().tokenExpiresAt).toBe("2026-10-08T20:00:00.000Z");
       });
     },
   );

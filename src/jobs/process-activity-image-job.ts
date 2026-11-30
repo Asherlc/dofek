@@ -2,6 +2,7 @@ import { ImageDownloadError } from "../activity-images/download.ts";
 import { activityImageAcquisitions } from "../activity-images/metrics.ts";
 import type { ActivityImageWork, ProviderImageCandidate } from "../activity-images/types.ts";
 import { captureException } from "../lib/error-reporting.ts";
+import { shouldReportProviderError } from "../lib/provider-error-reporting.ts";
 
 export interface ActivityImageJobDependencies {
   load(id: string, userId: string): Promise<ActivityImageWork | null>;
@@ -46,7 +47,7 @@ export async function processActivityImageJob(
     });
   } catch (error) {
     const known = error instanceof ImageDownloadError;
-    if (!known) {
+    if (!known && shouldReportProviderError(error)) {
       // Provider transport errors may contain bearer image URLs; report the
       // failure without sending those URLs to telemetry.
       captureException(new Error("Image acquisition failed"), {
