@@ -25,6 +25,8 @@ const foreignUser = "00000000-0000-4000-8000-000000005713";
 const invalidFitId = "00000000-0000-4000-8000-000000005714";
 const stagedSession = "00000000-0000-4000-8000-000000005715";
 const stagedStage = "00000000-0000-4000-8000-000000005716";
+const bleGroupId = "00000000-0000-4000-8000-000000005717";
+const bleId = "00000000-0000-4000-8000-000000005718";
 const input = { days: 1, endDate: "2026-03-10" };
 const timingAccess = { startDate: "2026-03-09", endDate: "2026-03-12", timezone: "UTC" };
 
@@ -34,6 +36,16 @@ describe("sleep.lateWorkouts real stores", () => {
   let sensorStore: ActivitySensorStore;
 
   const clickhouse = (query: string) => executeClickHouseTestCommand(context, query);
+
+  async function rebuildCoverage() {
+    const model = renderDbtModelSql(readModelSql("activity_heart_rate_coverage.sql"), {
+      isIncremental: true,
+    })
+      .replaceAll(/\{\{ ref\('([a-z_]+)'\) \}\}/g, "analytics.$1")
+      .replaceAll("{{ this }}", "analytics.activity_heart_rate_coverage");
+    await clickhouse(`INSERT INTO analytics.activity_heart_rate_coverage ${model}
+      SETTINGS max_threads = 1, join_use_nulls = 1, enable_materialized_cte = 1`);
+  }
 
   beforeAll(async () => {
     context = await setupTestDatabase();
@@ -56,7 +68,7 @@ describe("sleep.lateWorkouts real stores", () => {
     `);
     await context.db.execute(sql`
       INSERT INTO fitness.activity_group (id, user_id, anchor_activity_id)
-      VALUES (${groupId}, ${TEST_USER_ID}, ${fitId})
+      VALUES (${groupId}, ${TEST_USER_ID}, ${fitId}), (${bleGroupId}, ${TEST_USER_ID}, ${bleId})
     `);
     await context.db.execute(sql`
       INSERT INTO fitness.activity (
@@ -74,7 +86,7 @@ describe("sleep.lateWorkouts real stores", () => {
         DEFAULT, DEFAULT, 'fit-file', ${TEST_USER_ID}, 'before-access', 'cycling', 'ride',
         '2026-03-08T20:00:00Z', '2026-03-09T07:15:00Z', null
       ), (
-        DEFAULT, DEFAULT, 'apple_health', ${TEST_USER_ID}, 'staged-late-workout', 'running', 'run',
+        ${bleId}, ${bleGroupId}, 'apple_health', ${TEST_USER_ID}, 'staged-late-workout', 'running', 'run',
         '2026-03-12T22:30:00Z', '2026-03-12T22:55:00Z', null
       ), (
         DEFAULT, DEFAULT, 'fit-file', ${foreignUser}, 'foreign-workout', 'cycling', 'ride',
@@ -110,25 +122,43 @@ describe("sleep.lateWorkouts real stores", () => {
         '2026-03-12 23:10:00', '2026-03-12 23:40:00', '2026-03-12 23:40:00', 0
       )
     `);
-    for (const table of ["analytics.deduped_activities", "analytics.activity_sensor_sample"]) {
+    for (const table of [
+      "analytics.deduped_activities",
+      "analytics.activity_sensor_sample",
+      "analytics.deduped_sensor",
+    ]) {
       await clickhouse(buildTestAnalyticsTableStatement(table));
     }
-    await clickhouse(`CREATE TABLE IF NOT EXISTS analytics.activity_fit_heart_rate (
+    await clickhouse(`CREATE TABLE IF NOT EXISTS analytics.activity_heart_rate_coverage (
       user_id UUID, activity_id UUID, member_activity_id Nullable(UUID),
       started_at Nullable(DateTime64(6, 'UTC')), ended_at Nullable(DateTime64(6, 'UTC')),
       status String, covered_seconds UInt64, bpm_seconds Array(Tuple(Float64, UInt64)),
       is_deleted UInt8, source_sensor_version UInt64, refresh_version UInt64,
-      source_activity_version UInt64, source_member_version UInt64
+      source_activity_version UInt64, source_member_version UInt64,
+      sensor_provider_id Nullable(String), sensor_device_id Nullable(String),
+      sensor_member_activity_id Nullable(UUID)
     ) ENGINE = ReplacingMergeTree(refresh_version) ORDER BY (user_id, activity_id)`);
     await clickhouse(`CREATE TABLE IF NOT EXISTS analytics.activity_source_records (
-      user_id UUID, activity_id UUID, provider_id String, source_synced_at Nullable(DateTime64(9, 'UTC')),
+      user_id UUID, activity_id UUID, provider_id String, provider_type Nullable(String),
+      source_synced_at Nullable(DateTime64(9, 'UTC')),
       raw Nullable(String),
       started_at DateTime64(6, 'UTC'), ended_at Nullable(DateTime64(6, 'UTC')),
       refresh_version UInt64, is_deleted UInt8
     ) ENGINE = ReplacingMergeTree(refresh_version) ORDER BY activity_id`);
+    await clickhouse(`CREATE TABLE IF NOT EXISTS analytics.sensor_scalar_sample (
+      id UUID, user_id UUID, recorded_at DateTime64(6, 'UTC'), channel String,
+      recorded_date Date DEFAULT toDate(recorded_at), scalar Nullable(Float64),
+      provider_id String, provider_priority Int32, member_activity_id Nullable(UUID),
+      activity_id Nullable(UUID), device_id Nullable(String), source_external_id Nullable(String),
+      source_type Nullable(String), measurement_kind Nullable(String),
+      _peerdb_is_deleted UInt8, _peerdb_synced_at DateTime64(9, 'UTC'), _peerdb_version Int64
+    ) ENGINE = ReplacingMergeTree(_peerdb_version)
+    ORDER BY (user_id, channel, recorded_date, recorded_at, provider_id, id)`);
     await clickhouse(`INSERT INTO analytics.deduped_activities
-      (user_id, activity_id, member_activity_ids, refresh_version, is_deleted)
-      VALUES ('${TEST_USER_ID}', '${groupId}', ['${fitId}', '${invalidFitId}'], 20, 0)`);
+      (user_id, activity_id, member_activity_ids, primary_activity_id, representative_activity_id, refresh_version, is_deleted)
+      VALUES
+        ('${TEST_USER_ID}', '${groupId}', ['${fitId}', '${invalidFitId}'], '${fitId}', '${fitId}', 20, 0),
+        ('${TEST_USER_ID}', '${bleGroupId}', ['${bleId}'], '${bleId}', '${bleId}', 12, 0)`);
     await clickhouse(`INSERT INTO analytics.activity_source_records
       (user_id, activity_id, provider_id, source_synced_at, raw, started_at, ended_at, refresh_version, is_deleted)
       VALUES
@@ -136,7 +166,9 @@ describe("sleep.lateWorkouts real stores", () => {
           '{"fitPath":"workout.fit","session":{"start_time":"2026-03-09T20:30:00Z","total_elapsed_time":1800}}',
           '2026-03-09 20:30:00', '2026-03-09 21:00:00', 21, 0),
         ('${TEST_USER_ID}', '${invalidFitId}', 'fit-file', '2026-03-10 21:00:01',
-          '{"fitPath":"no-session.fit","session":null}', '2026-03-09 20:30:00', '2026-03-09 21:00:00', 22, 0)`);
+          '{"fitPath":"no-session.fit","session":null}', '2026-03-09 20:30:00', '2026-03-09 21:00:00', 22, 0),
+        ('${TEST_USER_ID}', '${bleId}', 'apple_health', '2026-03-12 22:56:00', null,
+          '2026-03-12 22:30:00', '2026-03-12 22:55:00', 13, 0)`);
     await clickhouse(`CREATE TABLE IF NOT EXISTS analytics.deduped_activity_members (
       user_id UUID, activity_id UUID, member_activity_id UUID, refresh_version UInt64, is_deleted UInt8
     ) ENGINE = ReplacingMergeTree(refresh_version) ORDER BY (user_id, member_activity_id)`);
@@ -144,7 +176,8 @@ describe("sleep.lateWorkouts real stores", () => {
       (user_id, activity_id, member_activity_id, refresh_version, is_deleted)
       VALUES
         ('${TEST_USER_ID}', '${groupId}', '${fitId}', 22, 0),
-        ('${TEST_USER_ID}', '${groupId}', '${invalidFitId}', 22, 0)`);
+        ('${TEST_USER_ID}', '${groupId}', '${invalidFitId}', 22, 0),
+        ('${TEST_USER_ID}', '${bleGroupId}', '${bleId}', 13, 0)`);
     await clickhouse(`INSERT INTO analytics.activity_sensor_sample
       (user_id, activity_id, recorded_at, recorded_date, channel, scalar, provider_id,
        member_activity_id, source_type, measurement_kind, refresh_version, is_deleted)
@@ -152,13 +185,38 @@ describe("sleep.lateWorkouts real stores", () => {
         addSeconds(toDateTime64('2026-03-09 20:30:00', 6, 'UTC'), number),
         toDate('2026-03-09'), 'heart_rate', 130, 'fit-file', toUUID('${fitId}'), 'file', 'unknown', 10, 0
       FROM numbers(1800)`);
-    const model = renderDbtModelSql(readModelSql("activity_fit_heart_rate.sql"), {
-      isIncremental: true,
-    })
-      .replaceAll(/\{\{ ref\('([a-z_]+)'\) \}\}/g, "analytics.$1")
-      .replaceAll("{{ this }}", "analytics.activity_fit_heart_rate");
-    await clickhouse(`INSERT INTO analytics.activity_fit_heart_rate ${model}
-      SETTINGS max_threads = 1, join_use_nulls = 1, enable_materialized_cte = 1`);
+    await clickhouse(`INSERT INTO analytics.activity_sensor_sample
+      (user_id, activity_id, recorded_date, channel, refresh_version, is_deleted)
+      VALUES (toUUID('${TEST_USER_ID}'), toUUID('${bleGroupId}'), toDate('2026-03-12'), 'heart_rate', 10, 0)`);
+    // Provider-normalized heart-rate input for both the FIT member and the standalone BLE stream.
+    await clickhouse(`INSERT INTO analytics.sensor_scalar_sample
+      (id, user_id, recorded_at, channel, scalar, provider_id, provider_priority,
+       member_activity_id, activity_id, device_id, source_type, measurement_kind,
+       _peerdb_is_deleted, _peerdb_version)
+      SELECT
+        toUUID(concat('00000000-0000-4000-8000-', leftPad(toString(toUInt64(6000000 + number)), 12, '0'))),
+        toUUID('${TEST_USER_ID}'),
+        addSeconds(toDateTime64('2026-03-09 20:30:00', 6, 'UTC'), number),
+        'heart_rate', 130, 'fit-file', 100, toUUID('${fitId}'), toUUID('${fitId}'), null,
+        'file', 'unknown', 0, 10
+      FROM numbers(1800)`);
+    await clickhouse(`INSERT INTO analytics.sensor_scalar_sample
+      (id, user_id, recorded_at, channel, scalar, provider_id, provider_priority,
+       member_activity_id, activity_id, device_id, source_type, measurement_kind,
+       _peerdb_is_deleted, _peerdb_version)
+      SELECT
+        toUUID(concat('00000000-0000-4000-8000-', leftPad(toString(toUInt64(7000000 + number)), 12, '0'))),
+        toUUID('${TEST_USER_ID}'),
+        addSeconds(toDateTime64('2026-03-12 22:30:00', 6, 'UTC'), number),
+        'heart_rate', 130, 'whoop_ble', 500, null, null, 'whoop-ble-1', 'ble', 'unknown', 0, 10
+      FROM numbers(1500)`);
+    // UTC-day sensor watermark used by the route to decide whether coverage is current.
+    await clickhouse(`INSERT INTO analytics.deduped_sensor
+      (user_id, recorded_date, channel, refresh_version)
+      VALUES
+        (toUUID('${TEST_USER_ID}'), toDate('2026-03-09'), 'heart_rate', 10),
+        (toUUID('${TEST_USER_ID}'), toDate('2026-03-12'), 'heart_rate', 10)`);
+    await rebuildCoverage();
   });
 
   afterAll(async () => {
@@ -198,7 +256,19 @@ describe("sleep.lateWorkouts real stores", () => {
               { date: "2026-03-13" },
             ],
           },
-          load: { score: 60, category: "light", coveredSeconds: 1800 },
+          load: {
+            score: 60,
+            category: "light",
+            coveredSeconds: 1800,
+            recordings: [
+              {
+                workoutId: groupId,
+                providerId: "fit-file",
+                deviceId: null,
+                memberActivityId: fitId,
+              },
+            ],
+          },
         },
       ],
     });
@@ -228,11 +298,9 @@ describe("sleep.lateWorkouts real stores", () => {
       ],
     });
 
-    await clickhouse(`INSERT INTO analytics.activity_sensor_sample
-      SELECT * REPLACE (toUInt64(11) AS refresh_version, toUInt8(1) AS is_deleted)
-      FROM analytics.activity_sensor_sample FINAL
-      WHERE user_id = toUUID('${TEST_USER_ID}') AND activity_id = toUUID('${groupId}')
-        AND recorded_at = toDateTime64('2026-03-09 20:30:00', 6, 'UTC')`);
+    await clickhouse(`INSERT INTO analytics.deduped_sensor
+      (user_id, recorded_date, channel, refresh_version)
+      VALUES (toUUID('${TEST_USER_ID}'), toDate('2026-03-09'), 'heart_rate', 11)`);
     await expect(owner.sleep.lateWorkouts(input)).resolves.toMatchObject({
       matchedNightCount: 1,
       measuredLoadNightCount: 0,
@@ -338,5 +406,80 @@ describe("sleep.lateWorkouts real stores", () => {
     expect(night?.workouts).toEqual([
       expect.objectContaining({ canonicalType: "running", status: "eligible" }),
     ]);
+  });
+
+  it("scores an owned non-FIT workout from generic heart-rate coverage", async () => {
+    const result = await caller(TEST_USER_ID).sleep.lateWorkouts({
+      ...input,
+      endDate: "2026-03-13",
+    });
+    const night = result.nights.find(({ date }) => date === "2026-03-13");
+
+    expect(result.measuredLoadNightCount).toBe(1);
+    expect(night).toMatchObject({
+      status: "matched",
+      load: {
+        score: 50,
+        category: "light",
+        coveredSeconds: 1500,
+        reason: null,
+        recordings: [
+          {
+            workoutId: bleGroupId,
+            providerId: "whoop_ble",
+            deviceId: "whoop-ble-1",
+            memberActivityId: null,
+          },
+        ],
+      },
+    });
+    expect(night?.workouts).toEqual([
+      expect.objectContaining({ id: bleGroupId, boundsMemberId: bleId, fitMemberId: null }),
+    ]);
+  });
+
+  it("distinguishes stale coverage from a confirmed gap while preserving the timing match", async () => {
+    await clickhouse(`INSERT INTO analytics.sensor_scalar_sample
+      SELECT * REPLACE (toInt64(11) AS _peerdb_version, toUInt8(1) AS _peerdb_is_deleted)
+      FROM analytics.sensor_scalar_sample FINAL
+      WHERE user_id = toUUID('${TEST_USER_ID}') AND device_id = 'whoop-ble-1'
+        AND recorded_at = toDateTime64('2026-03-12 22:30:00', 6, 'UTC')`);
+    await clickhouse(`INSERT INTO analytics.deduped_sensor
+      (user_id, recorded_date, channel, refresh_version)
+      VALUES (toUUID('${TEST_USER_ID}'), toDate('2026-03-12'), 'heart_rate', 11)`);
+
+    await expect(
+      caller(TEST_USER_ID).sleep.lateWorkouts({ ...input, endDate: "2026-03-13" }),
+    ).resolves.toMatchObject({
+      measuredLoadNightCount: 0,
+      matchedNightCount: 1,
+      nights: [
+        {
+          status: "matched",
+          load: {
+            score: null,
+            reason: "Heart-rate coverage needs to be updated for this workout.",
+          },
+        },
+      ],
+    });
+
+    await rebuildCoverage();
+    await expect(
+      caller(TEST_USER_ID).sleep.lateWorkouts({ ...input, endDate: "2026-03-13" }),
+    ).resolves.toMatchObject({
+      measuredLoadNightCount: 0,
+      matchedNightCount: 1,
+      nights: [
+        {
+          status: "matched",
+          load: {
+            score: null,
+            reason:
+              "Scoring needs consistent heart-rate data from one recording for every whole second of the workout.",
+          },
+        },
+      ],
+    });
   });
 });

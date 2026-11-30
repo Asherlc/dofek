@@ -14,6 +14,7 @@ final class WhoopBleBackgroundUploader: NSObject {
     private let reportError: (Error) -> Void
     private let reportUploadOutcome: (WhoopUploadOutcome) -> Void
     private let removeBodyFile: (URL) throws -> Void
+    private let writeIntervalBegin: WhoopQueueWriteBegin?
     private let now: () -> Date
     private let queue = DispatchQueue(label: "app.dofek.whoop-ble.upload")
     private var token: String?
@@ -49,11 +50,13 @@ final class WhoopBleBackgroundUploader: NSObject {
          removeBodyFile: @escaping (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) },
          now: @escaping () -> Date = Date.init,
          monotonicNow: @escaping () -> ContinuousClock.Instant = { .now },
-         skipStartupInboxIndexing: Bool = false) throws {
+         skipStartupInboxIndexing: Bool = false,
+         writeIntervalBegin: WhoopQueueWriteBegin? = nil) throws {
         self.skipStartupInboxIndexing = skipStartupInboxIndexing
         self.store = store; self.directory = directory; self.transport = transport; self.reportError = reportError
         self.reportUploadOutcome = reportUploadOutcome
         self.removeBodyFile = removeBodyFile
+        self.writeIntervalBegin = writeIntervalBegin
         self.now = now
         self.metrics = WhoopUploadMetrics(now: monotonicNow)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -116,7 +119,9 @@ final class WhoopBleBackgroundUploader: NSObject {
 
     func append(deviceId: String, samplesByStream: [WhoopUploadStream: [[String: Any]]]) throws {
         try queue.sync {
-            try store.append(deviceId: deviceId, samplesByStream: samplesByStream)
+            try measureWhoopQueueWrite(.stageSamples, begin: writeIntervalBegin) {
+                try store.append(deviceId: deviceId, samplesByStream: samplesByStream)
+            }
             for (stream, samples) in samplesByStream where !samples.isEmpty && firstArrival[stream] == nil {
                 firstArrival[stream] = now()
             }
@@ -245,7 +250,13 @@ final class WhoopBleBackgroundUploader: NSObject {
                 do {
                     // Indexing is requested by startup/configure/flush and the
                     // coalesced capture trigger, never by an ACK-only callback.
-                    if index { do { try self.store.drainInbox() } catch { self.record(error) } }
+                    if index {
+                        do {
+                            _ = try measureWhoopQueueWrite(.drainInbox, begin: self.writeIntervalBegin) {
+                                try self.store.drainInbox()
+                            }
+                        } catch { self.record(error) }
+                    }
                     let known = Set(try self.store.pendingBatches().map(self.identity))
                     self.metrics.retainReservations(known)
                     for identity in identities where !known.contains(identity) {
@@ -278,8 +289,9 @@ final class WhoopBleBackgroundUploader: NSObject {
                 let count = try store.queuedCount(stream: stream, limit: stream.batchLimit, includeInbox: false)
                 let since = lastSubmission[stream] ?? firstArrival[stream] ?? now()
                 guard count >= stream.batchLimit || partial || now().timeIntervalSince(since) >= 30 else { continue }
-                guard let batch = try store.reserve(
-                    stream: stream, includeInbox: false, reportWrites: recordReservationWrites) else { continue }
+                guard let batch = try measureWhoopQueueWrite(.reserveBatch, begin: writeIntervalBegin, {
+                    try store.reserve(stream: stream, includeInbox: false, reportWrites: recordReservationWrites)
+                }) else { continue }
                 let identity = identity(batch)
                 guard !active.contains(identity) || refreshActive else { continue }
                 let route = stream.route
@@ -291,7 +303,11 @@ final class WhoopBleBackgroundUploader: NSObject {
                 for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-                let file = try writeBody(batch, identity: identity, for: &request)
+                let (file, isGzip) = try WhoopUploadBody.write(
+                    batch.body, to: directory.appendingPathComponent(identity), gzipSupported: gzipSupport[stream] == true,
+                    writeIntervalBegin: writeIntervalBegin, reportCompressionError: { record($0) }
+                )
+                if isGzip { request.setValue("gzip", forHTTPHeaderField: "Content-Encoding") }
                 submissionSequence += 1
                 guard transport.start(request: request, file: file, identity: identity, attempt: submissionSequence) else { continue }
                 active.insert(identity); lastSubmission[stream] = now()
@@ -301,31 +317,6 @@ final class WhoopBleBackgroundUploader: NSObject {
                 record(error)
             }
         }
-    }
-
-    private func writeBody(_ batch: WhoopStoredBatch, identity: String, for request: inout URLRequest) throws -> URL {
-        var body = batch.body
-        var fileExtension = "json"
-        if gzipSupport[batch.stream] == true, body.count <= WhoopUploadStream.maxCompressedBodyBytes {
-            do {
-                let encoded = try WhoopUploadGzip.encode(body)
-                if encoded.count < body.count {
-                    body = encoded
-                    fileExtension = "gz"
-                    request.setValue("gzip", forHTTPHeaderField: "Content-Encoding")
-                }
-            } catch {
-                record(error)
-            }
-        }
-        let file = directory.appendingPathComponent(identity + "." + fileExtension)
-        // Always regenerate atomically from the immutable SQLite reservation.
-        try body.write(to: file, options: .atomic)
-        #if os(iOS)
-        try FileManager.default.setAttributes(
-            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: file.path)
-        #endif
-        return file
     }
 
     private func isSuperseded(_ identity: String, attempt: Int?) -> Bool {
@@ -363,7 +354,9 @@ final class WhoopBleBackgroundUploader: NSObject {
                 batch: batch, response: response, context: context,
                 outcome: &outcome, nextPartial: &nextPartial) else { return }
             gzipSupport[batch.stream] = context.acceptsGzip && context.responseURL?.path == "/api/trpc/" + batch.stream.route
-            let retired = try store.acknowledge(id: batch.id, generation: batch.generation)
+            let retired = try measureWhoopQueueWrite(.acknowledgeBatch, begin: writeIntervalBegin) {
+                try store.acknowledge(id: batch.id, generation: batch.generation)
+            }
             outcome?.stage = retired ? "outbox_retired" : "outbox_already_absent"
             outcome?.outboxState = retired ? "retired" : "absent"
             authRetriedEpoch[identity] = nil

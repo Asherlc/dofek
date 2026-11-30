@@ -40181,6 +40181,33 @@ Local qualification and CI are separate from production throughput acceptance. T
   sustained capture and upload on a rebuilt iPhone app before closing the Sentry
   issue. The phone was locked during diagnosis.
   [Apple disk-write profiling](https://developer.apple.com/documentation/xcode/reducing-disk-writes).
+- **Recurrence and device follow-up (2026-11-28 PST).** Sentry recorded six
+  warnings for one user between November 20 and 28. The November 24 and 28
+  builds both contain the checkpoint change. The latest warning reports 17.18 GB
+  written during the MetricKit diagnostic period and shows an automatic SQLite
+  checkpoint in the background uploader. The diagnostic gives no byte count
+  for that individual checkpoint. No thread crashed, and sample loss remains
+  unverified.
+  [Latest event](https://east-bay-software.sentry.io/issues/7859388787/events/9d28a84a8b7a404fb4b66edc08f7e791/)
+  · [Checkpoint change](https://github.com/Asherlc/dofek/pull/3472)
+  · [MetricKit disk-write diagnostic](https://developer.apple.com/documentation/metrickit/mxdiskwriteexceptiondiagnostic).
+- **Profiling evidence.** The paired iPhone had the affected TestFlight build
+  `1795834130` installed. Axiom showed the strap streaming and the server
+  publishing seven distinct batches with 6,561 input samples around the capture
+  attempt. `xcrun xctrace record --template 'File Activity' --launch -- com.dofek.app`
+  reported `Permission to debug com.dofek.app was denied`. TestFlight signing
+  lacks `get-task-allow`, so the saved trace has no run data. On-device file
+  metadata showed a 5.76 GB main database and a 6.6 MB WAL. File size alone
+  does not establish write volume or how much of the queue is pending.
+- **Follow-up.** The exact Release archive exported successfully for debugging
+  with automatic signing and the project’s App Store Connect credentials. The
+  exported app has `get-task-allow` and matches the affected build number and
+  symbol UUID. In-place installation and profiling await an unlocked iPhone
+  and operator confirmation. Verify persistence of the queue and measure
+  writes to the main database, WAL, and upload bodies across a background upload
+  and acknowledgment. The cause of the remaining write volume is unresolved.
+  [Release build](https://github.com/Asherlc/dofek/actions/runs/46101353267/job/140844313834)
+  · [Apple debugging export](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices).
 
 ## 2026-11-23 — Climbing schema maintenance interrupted Dofek web access
 

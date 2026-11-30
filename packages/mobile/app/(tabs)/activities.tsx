@@ -239,6 +239,7 @@ export default function ActivitiesScreen() {
       await trpcUtils.calendar.upcomingWorkouts.invalidate();
       await trpcUtils.trainingProgression.strength.reset();
       await trpcUtils.trainingProgression.cycling.reset();
+      await trpcUtils.insights.findings.invalidate();
       setSelectedActivities(new Map());
       setSelectMode(false);
     },
@@ -254,6 +255,7 @@ export default function ActivitiesScreen() {
       await trpcUtils.calendar.upcomingWorkouts.invalidate();
       await trpcUtils.trainingProgression.strength.reset();
       await trpcUtils.trainingProgression.cycling.reset();
+      await trpcUtils.insights.findings.invalidate();
       setSelectedActivities(new Map());
       setSelectMode(false);
     },

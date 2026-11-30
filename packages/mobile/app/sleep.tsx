@@ -9,6 +9,7 @@ import {
   isYesterday,
   shiftDateYmd,
 } from "@dofek/format/format";
+import { nextFindingsRefreshMs } from "@dofek/format/insights-findings";
 import { formatRecordLocalTime } from "@dofek/format/record-local-time";
 import { getMissingSleepStates } from "@dofek/format/sleep-data-state";
 import { isConnectionFailure, userFacingErrorMessage } from "@dofek/format/user-facing-error";
@@ -30,12 +31,14 @@ import { Hypnogram } from "../components/charts/Hypnogram";
 import { SleepBar } from "../components/charts/SleepBar";
 import { SparkLine } from "../components/charts/SparkLine";
 import { DaySelector } from "../components/DaySelector";
+import { InsightsFindingsFeed } from "../components/InsightsFindingsFeed";
 import { LateWorkoutSleepCard } from "../components/LateWorkoutSleepCard";
 import { MetricCard } from "../components/MetricCard";
 import { ProcessingStatusWidget } from "../components/ProcessingStatusWidget";
-import { QueryStatePanel } from "../components/QueryStatePanel";
+import { getQueryErrorMessage, QueryStatePanel } from "../components/QueryStatePanel";
 import { SleepSourceReview } from "../components/SleepSourceReview";
 import { trpc } from "../lib/trpc";
+import { useUnitConverter } from "../lib/units";
 import { useProcessingStatus } from "../lib/useProcessingStatus";
 import { useRefresh } from "../lib/useRefresh";
 import { useTimeRangePreference } from "../lib/useTimeRangePreference";
@@ -137,6 +140,17 @@ export default function SleepScreen() {
     selectedDate ? { date: selectedDate } : undefined,
   );
   const consistencyQuery = trpc.recovery.sleepConsistency.useQuery({ days });
+  const findingsQuery = trpc.insights.findings.useQuery(
+    { category: "sleep" },
+    {
+      meta: { persist: false },
+      staleTime: 0,
+      refetchOnMount: "always",
+      refetchOnWindowFocus: "always",
+      refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
+    },
+  );
+  const units = useUnitConverter();
   const processingStatus = useProcessingStatus({ datasets: ["sleep"] });
   const today = formatDateYmd(new Date());
   const lateWorkouts = trpc.sleep.lateWorkouts.useQuery(
@@ -162,9 +176,12 @@ export default function SleepScreen() {
   // Night stages, the trend, and processing status can all fail from the same
   // offline condition. Group only visible failures; the consistency query has
   // no error UI on this screen, so it must not affect the grouping.
-  const connectionFailures = [stagesByDateQuery, sleepQuery, processingStatus].filter(
-    (query) => query.error != null && isConnectionFailure(query.error),
-  );
+  const connectionFailures = [
+    stagesByDateQuery,
+    sleepQuery,
+    processingStatus,
+    findingsQuery,
+  ].filter((query) => query.error != null && isConnectionFailure(query.error));
   const sharedConnectionFailure = connectionFailures.length > 1;
   const isSharedConnectionFailure = (error: unknown) =>
     sharedConnectionFailure && isConnectionFailure(error);
@@ -288,6 +305,21 @@ export default function SleepScreen() {
         }
         loading={processingStatus.isLoading}
       />
+
+      {findingsQuery.error && !isSharedConnectionFailure(findingsQuery.error) ? (
+        <QueryStatePanel
+          variant="error"
+          message={getQueryErrorMessage(findingsQuery.error)}
+          minHeight={72}
+        />
+      ) : null}
+      {findingsQuery.data?.findings != null ? (
+        <InsightsFindingsFeed
+          findings={findingsQuery.data.findings}
+          units={units}
+          showEmpty={false}
+        />
+      ) : null}
 
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Night’s Stages</Text>

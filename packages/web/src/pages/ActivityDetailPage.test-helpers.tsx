@@ -447,6 +447,7 @@ vi.mock("../lib/trpc.ts", () => ({
       },
     },
     useUtils: () => ({
+      insights: { findings: { invalidate: vi.fn().mockResolvedValue(undefined) } },
       activity: {
         invalidate: mockActivityInvalidate,
         images: { invalidate: mockActivityImagesInvalidate },

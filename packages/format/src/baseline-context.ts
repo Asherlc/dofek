@@ -26,6 +26,24 @@ export function formatComparisonPeriod(
   return `${comparison.recentDays}d vs prior ${comparison.baselineDays}d`;
 }
 
+/** Explains how many recorded nights produced a sleep-duration mean. */
+export function formatSleepBaselineContext(
+  durationText: string | null | undefined,
+  provenance: { observedDays: number; windowDays: number } | null | undefined,
+): string {
+  if (durationText == null || durationText === "") return "";
+  if (
+    provenance == null ||
+    !Number.isFinite(provenance.observedDays) ||
+    provenance.observedDays <= 0 ||
+    !Number.isFinite(provenance.windowDays) ||
+    provenance.windowDays <= 0
+  ) {
+    return `${durationText} average`;
+  }
+  return `${durationText} average over ${provenance.observedDays} of the previous ${provenance.windowDays} nights`;
+}
+
 type ComparisonContext = BaselineContextMetric["comparison"] & {
   recentMean: number | null;
   baselineMean: number | null;

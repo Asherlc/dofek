@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   strengthsInvalidate: vi.fn().mockResolvedValue(undefined),
   attemptsInvalidate: vi.fn().mockResolvedValue(undefined),
   suggestionsInvalidate: vi.fn().mockResolvedValue(undefined),
+  findingsInvalidate: vi.fn().mockResolvedValue(undefined),
   byIdInvalidate: vi.fn().mockResolvedValue(undefined),
   streamInvalidate: vi.fn().mockResolvedValue(undefined),
 }));
@@ -43,6 +44,7 @@ vi.mock("../../lib/trpc", () => ({
       attachClimbingLogEntry: { useMutation: mocks.useMutation },
     },
     useUtils: () => ({
+      insights: { findings: { invalidate: mocks.findingsInvalidate } },
       activity: {
         images: { invalidate: mocks.imagesInvalidate },
         byId: { invalidate: mocks.byIdInvalidate },

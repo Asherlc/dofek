@@ -3,6 +3,7 @@ import {
   formatBaselineContext,
   formatComparisonContext,
   formatComparisonPeriod,
+  formatSleepBaselineContext,
 } from "./baseline-context.ts";
 import { formatHRVMeasurement } from "./format.ts";
 import { UnitConverter } from "./units.ts";
@@ -76,6 +77,25 @@ describe("formatComparisonContext", () => {
         { formatValue: String, missingMeans: "values" },
       ),
     ).toBe(expected);
+  });
+});
+
+describe("formatSleepBaselineContext", () => {
+  it("states the recorded nights behind the previous-night mean", () => {
+    expect(formatSleepBaselineContext("6h 55m", { observedDays: 4, windowDays: 30 })).toBe(
+      "6h 55m average over 4 of the previous 30 nights",
+    );
+  });
+
+  it.each([null, undefined, { observedDays: 0, windowDays: 30 }])(
+    "guards missing provenance without inventing a count",
+    (provenance) => {
+      expect(formatSleepBaselineContext("6h 55m", provenance)).toBe("6h 55m average");
+    },
+  );
+
+  it("omits the detail when the server supplied no duration text", () => {
+    expect(formatSleepBaselineContext(null, { observedDays: 4, windowDays: 30 })).toBe("");
   });
 });
 

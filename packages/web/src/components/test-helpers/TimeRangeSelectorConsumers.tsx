@@ -140,6 +140,11 @@ vi.mock("../../lib/trpc.ts", () => {
       },
       insights: {
         compute: recordQuery("insights.compute"),
+        findings: recordQuery("insights.findings", {
+          evaluatedAt: "2026-07-08T12:00:00.000Z",
+          timezone: "UTC",
+          findings: [],
+        }),
       },
       nutritionAnalytics: {
         adaptiveTdee: recordQuery("nutritionAnalytics.adaptiveTdee"),

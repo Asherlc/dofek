@@ -73,8 +73,3 @@ export const flatBenchmarkRow: StrengthRow = {
   },
   latestEvidenceDate: "2026-11-20",
 };
-
-export const statusRowWithoutBadgeFirst: StrengthRow[] = [
-  repImprovementWithoutBadge,
-  repImprovementRow,
-];

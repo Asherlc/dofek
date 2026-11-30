@@ -6,6 +6,7 @@ import type { CSSProperties } from "react";
 import { useWindowDimensions } from "react-native";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { sleepDurationFinding } from "../components/insights-findings-fixture";
 import { matchedLateWorkoutSleep } from "../components/late-workout-sleep-fixtures";
 
 let mockSleepData: Record<string, unknown> | undefined;
@@ -15,10 +16,12 @@ let mockConsistencyData: Record<string, unknown>[] = [];
 const sleepMocks = vi.hoisted(() => ({
   stagesByDate: vi.fn(),
   lateWorkouts: vi.fn(),
+  findings: vi.fn(() => ({ data: { findings: [] }, error: null, refetch: vi.fn() })),
 }));
 
 vi.mock("../lib/trpc", () => ({
   trpc: {
+    insights: { findings: { useQuery: sleepMocks.findings } },
     recovery: {
       sleepAnalytics: {
         useQuery: () => ({
@@ -129,6 +132,7 @@ describe("SleepScreen", () => {
       fontScale: 1,
     });
     sleepMocks.lateWorkouts.mockReturnValue({});
+    sleepMocks.findings.mockReturnValue({ data: { findings: [] }, error: null, refetch: vi.fn() });
     sleepMocks.stagesByDate.mockImplementation((input?: { date?: string }) => ({
       data: { date: input?.date ?? "2026-07-20", stages: [] },
       error: null,
@@ -153,6 +157,45 @@ describe("SleepScreen", () => {
         refetchOnReconnect: "always",
       },
     );
+  });
+
+  it("shows sleep findings near the top without a successful empty callout", async () => {
+    sleepMocks.findings.mockReturnValue({
+      data: { findings: [sleepDurationFinding] },
+      error: null,
+      refetch: vi.fn(),
+    });
+    const { default: SleepScreen } = await import("../app/sleep");
+    render(<SleepScreen />);
+
+    expect(sleepMocks.findings).toHaveBeenCalledWith(
+      { category: "sleep" },
+      expect.objectContaining({ meta: { persist: false } }),
+    );
+    expect(screen.getByText("Sleep duration changed")).toBeTruthy();
+    expect(screen.queryByText("No current findings.")).toBeNull();
+
+    const options = sleepMocks.findings.mock.calls.at(-1)?.[1];
+    const interval =
+      typeof options === "object" && options !== null
+        ? Reflect.get(options, "refetchInterval")
+        : undefined;
+    expect(interval).toEqual(expect.any(Function));
+    if (typeof interval !== "function") throw new Error("Expected a findings refresh interval");
+    expect(interval({ state: { data: { timezone: "UTC" } } })).toBeGreaterThan(0);
+  });
+
+  it("keeps cached sleep findings visible while a refresh error is shown", async () => {
+    sleepMocks.findings.mockReturnValue({
+      data: { findings: [sleepDurationFinding] },
+      error: new Error("Findings refresh failed"),
+      refetch: vi.fn(),
+    });
+    const { default: SleepScreen } = await import("../app/sleep");
+    render(<SleepScreen />);
+
+    expect(screen.getByText("Findings refresh failed")).toBeTruthy();
+    expect(screen.getByText("Sleep duration changed")).toBeTruthy();
   });
 
   it("requires fresh authorization before showing late-workout evidence from the cache", async () => {
@@ -649,6 +692,11 @@ describe("SleepScreen", () => {
       isLoading: false,
       isFetching: false,
     }));
+    sleepMocks.findings.mockReturnValue({
+      data: { findings: [] },
+      error: new Error("Network request failed"),
+      refetch: vi.fn(),
+    });
 
     const { default: SleepScreen } = await import("../app/sleep");
     const view = render(<SleepScreen />);

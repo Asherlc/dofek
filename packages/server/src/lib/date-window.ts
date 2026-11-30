@@ -47,7 +47,7 @@ export const SELECTED_CHART_RANGE_ENDPOINTS = {
     input: "dateRange",
   },
   "dailyMetrics.list": { defaultDays: 30, routerFile: "daily-metrics.ts", input: "dateRange" },
-  "dailyMetrics.trends": { defaultDays: 30, routerFile: "daily-metrics.ts", input: "dateRange" },
+  "dailyMetrics.trends": { defaultDays: 30, routerFile: "daily-metrics.ts", input: "custom" },
   "durationCurves.paceCurve": {
     defaultDays: 90,
     routerFile: "duration-curves.ts",

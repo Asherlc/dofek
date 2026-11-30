@@ -5,6 +5,7 @@ import type { AppRouter } from "dofek-server/router";
 type ScreenshotProcessingDataset = "activity" | "sleep" | "recovery" | "training" | "body";
 type AppRouterClient = inferRouterClient<AppRouter>;
 type ProcessingStatusStoryCompanionResponses = {
+  "insights.findings"?: Awaited<ReturnType<AppRouterClient["insights"]["findings"]["query"]>>;
   "hiking.activityComparison"?: Awaited<
     ReturnType<AppRouterClient["hiking"]["activityComparison"]["query"]>
   >;
@@ -33,12 +34,21 @@ type ProcessingStatusStoryCompanionResponses = {
     ReturnType<AppRouterClient["strength"]["volumeOverTime"]["query"]>
   >;
   "running.dynamicsV2"?: Awaited<ReturnType<AppRouterClient["running"]["dynamicsV2"]["query"]>>;
+  "dailyMetrics.trends"?: Pick<
+    NonNullable<Awaited<ReturnType<AppRouterClient["dailyMetrics"]["trends"]["query"]>>>,
+    "latest_resting_hr" | "restingHeartRateTrendLabel" | "healthStatus"
+  >;
 
   "training.hrZones"?: Awaited<ReturnType<AppRouterClient["training"]["hrZones"]["query"]>>;
   "efficiency.polarizationTrend"?: Awaited<
     ReturnType<AppRouterClient["efficiency"]["polarizationTrend"]["query"]>
   >;
 
+  "sleep.lateWorkouts"?:
+    | Awaited<ReturnType<AppRouterClient["sleep"]["lateWorkouts"]["query"]>>
+    | ((
+        input: Record<string, unknown> | undefined,
+      ) => Awaited<ReturnType<AppRouterClient["sleep"]["lateWorkouts"]["query"]>>);
   "sleep.stagesByDate"?:
     | Awaited<ReturnType<AppRouterClient["sleep"]["stagesByDate"]["query"]>>
     | ((
@@ -58,6 +68,7 @@ type ProcessingStatusStoryCompanionResponses = {
 type ProcessingStatusStoryCompanionPath = keyof ProcessingStatusStoryCompanionResponses;
 
 const PROCESSING_STATUS_STORY_COMPANION_PATHS = [
+  "insights.findings",
   "hiking.activityComparison",
   "climbing.attachmentActivities",
   "climbing.attachClimbingLogEntry",
@@ -70,9 +81,11 @@ const PROCESSING_STATUS_STORY_COMPANION_PATHS = [
   "climbing.volumeOverTime",
   "strength.volumeOverTime",
   "running.dynamicsV2",
+  "dailyMetrics.trends",
 
   "training.hrZones",
   "efficiency.polarizationTrend",
+  "sleep.lateWorkouts",
   "sleep.stagesByDate",
   "recovery.sleepAnalytics",
   "recovery.sleepConsistency",
