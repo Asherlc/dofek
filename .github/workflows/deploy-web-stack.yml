@@ -2000,7 +2000,7 @@ jobs:
 
       - name: Record Sentry production release
         if: steps.deploy_stack_full.outcome == 'success' && steps.deploy_stack_quiesced.outputs.web_convergence_failed != 'true' && (env.DEPLOY_ENVIRONMENT == 'prod' || env.DEPLOY_ENVIRONMENT == 'production')
-        uses: getsentry/action-release@d55c8c3b7375607e972b710f12926b676d89d7d2 # v3.8.0
+        uses: getsentry/action-release@2e505a70ff06dac263413242aa3617fec90134e5 # v3.9.1
         env:
           DOCKER_HOST: unix:///var/run/docker.sock
           SENTRY_AUTH_TOKEN: ${{ env.SENTRY_AUTH_TOKEN }}
