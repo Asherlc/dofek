@@ -1245,8 +1245,8 @@ importers:
         specifier: 0.28.1
         version: 0.28.1
       module-alias:
-        specifier: 2.3.4
-        version: 2.3.4
+        specifier: 2.3.5
+        version: 2.3.5
       typescript:
         specifier: 6.0.3
         version: 6.0.3
@@ -13974,8 +13974,8 @@ packages:
   mnemonist@0.38.3:
     resolution: {integrity: sha512-2K9QYubXx/NAjv4VLq1d1Ly8pWNC5L3BrixtdkyTegXWJIqY+zLNDhhX/A+ZwWt70tB1S8H4BE8FLYEFyNoOBw==}
 
-  module-alias@2.3.4:
-    resolution: {integrity: sha512-bOclZt8hkpuGgSSoG07PKmvzTizROilUTvLNyrMqvlC9snhs7y7GzjNWAVbISIOlhCP1T14rH1PDAV9iNyBq/w==}
+  module-alias@2.3.5:
+    resolution: {integrity: sha512-hbei6S1tXkg/P+ZJTyUqqL66LOeg/40WGcZYPFzIeBltTCRm+O4IZ/KRtR9hGanXaJxuvPj9q9ldl/cmbV6Osw==}
 
   module-details-from-path@1.0.4:
     resolution: {integrity: sha512-EGWKgxALGMgzvxYF1UyGTy0HXX/2vHLkw6+NvDKW2jypWbHpjQuj4UMcqQWXHERJhVGKikolT06G3bcKe4fi7w==}
@@ -27571,7 +27571,7 @@ snapshots:
       is-wsl: 2.2.0
       lodash: 4.18.1
       mem-fs-editor: 9.7.0(mem-fs@2.3.0)
-      module-alias: 2.3.4
+      module-alias: 2.3.5
       ora: 9.4.1
       package-json: 8.1.1
       parse-gitignore: 2.0.0
@@ -32933,7 +32933,7 @@ snapshots:
     dependencies:
       obliterator: 1.6.1
 
-  module-alias@2.3.4: {}
+  module-alias@2.3.5: {}
 
   module-details-from-path@1.0.4: {}
 
