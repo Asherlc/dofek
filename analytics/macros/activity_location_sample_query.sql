@@ -120,7 +120,8 @@ location_group_freshness AS MATERIALIZED (
         AND activity_group_state.user_id = activity_members.user_id
     WHERE activity_members.is_deleted = 0
         AND activity_group_state.is_deleted = 0
-    {% if not ghost_eligible %}
+    {% if ghost_eligible %}
+    {% else %}
         AND has(
             activity_group_state.active_member_activity_ids,
             activity_members.member_activity_id
