@@ -769,6 +769,7 @@ describe("ZivaMcpClient", () => {
     expect(error).toBeInstanceOf(ZivaMcpTimeoutError);
     expect(error).toHaveProperty("name", "ZivaMcpTimeoutError");
     expect(error).toHaveProperty("message", "Ziva diary request timed out after 30000ms.");
+    expect(error).toMatchObject({ providerId: "ziva", timeoutMs: 30_000 });
     expect(error).not.toHaveProperty("cause", expect.anything());
     expect(providerSyncFailureKind(error)).toBe("timeout");
     expect(shouldReportProviderError(error)).toBe(false);

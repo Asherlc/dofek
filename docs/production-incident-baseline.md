@@ -40955,3 +40955,19 @@ Local qualification and CI are separate from production throughput acceptance. T
   repeated scheduled failures. The HTTP authorization counter also records
   rejections that a successful token refresh resolves.
   [Provider sync failure policy](sentry.md#provider-sync-failures).
+- **CI follow-up (2026-11-30 UTC).** Four `Run Stryker` jobs on PR #3540
+  failed with `Final mutation score … under breaking threshold 75`. Some
+  provider behavior was covered only in integration tests, and the unit tests
+  did not assert Crimpd's unexpected failure capture or Ziva's timeout metadata.
+  The new unit coverage killed all 12 mutants in the affected ranges with
+  the CI configuration. All 200 tests in the four focused unit suites passed.
+  [Mutation failure](https://github.com/Asherlc/dofek/actions/runs/46356048694/job/141641325406).
+- **Browser smoke test.** `pnpm e2e:web:run` also failed at
+  `cypress/e2e/review-stack.cy.ts:25` because Cypress found no
+  `a[href^="/activity/"]` links. Both the main and PR failure screenshots
+  show the Activities page on Monday with zero activities in the current
+  week and six in the preceding week. The smoke test selects the four-week
+  view before verifying seeded activity links and their canonical detail IDs.
+  The focused Cypress spec passed locally against the isolated stack in UTC.
+  [PR Cypress failure](https://github.com/Asherlc/dofek/actions/runs/46356048694/job/141640580822)
+  · [Main Cypress failure](https://github.com/Asherlc/dofek/actions/runs/46334208550/job/141570997691).

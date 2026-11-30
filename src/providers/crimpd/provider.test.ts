@@ -341,6 +341,25 @@ describe("Crimpd account connection", () => {
 
     expect(mocks.capture).not.toHaveBeenCalled();
   });
+  it("captures an unexpected sync failure through the persistence seam and returns a failed result", async () => {
+    mocks.load.mockResolvedValue(accountTokens);
+    mocks.log.mockRejectedValueOnce(new Error("unexpected sync failure"));
+    const { db } = createMockDatabase();
+
+    const result = await new CrimpdProvider().sync(
+      new SyncRun({ db, userId: "owner", window: SyncWindow.full() }),
+    );
+
+    expect(result).toMatchObject({
+      provider: "crimpd",
+      recordsSynced: 0,
+      errors: [expect.objectContaining({ message: "unexpected sync failure" })],
+    });
+    expect(mocks.capture).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "unexpected sync failure" }),
+      { tags: { provider: "crimpd", phase: "activity" } },
+    );
+  });
   it.each([new Error("archive rejected"), "archive rejected"])(
     "reports import failure and removes its private file",
     async (failure) => {

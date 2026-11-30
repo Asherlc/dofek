@@ -2,7 +2,10 @@ import {
   ProviderRateLimitError,
   ProviderRequestTimeoutError,
 } from "@dofek/provider-http/rate-limit";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ProviderAccessDeniedError } from "./auth-errors.ts";
 import { SyncRun } from "./sync-run.ts";
 import { SyncWindow } from "./sync-window.ts";
 
@@ -40,6 +43,11 @@ vi.mock("../metric-stream/redpanda-producer.ts", () => ({
     publishRows: mockMetricStreamPublishRows,
   }),
 }));
+
+const server = setupServer();
+beforeAll(() => server.listen());
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
 
 // ============================================================
 // Pure parsing unit tests
@@ -1250,5 +1258,21 @@ describe("Withings — rate-limit aware fetch wiring", () => {
         new SyncRun({ db: db, window: SyncWindow.fromSince({ since: new Date("2026-01-01") }) }),
       ),
     ).rejects.toBeInstanceOf(ProviderRequestTimeoutError);
+  });
+});
+
+describe("WithingsClient — access-denied status via the normal client", () => {
+  it("throws a typed access denial that preserves status 2555 in the message", async () => {
+    server.use(
+      http.post("https://wbsapi.withings.net/measure", () =>
+        HttpResponse.json({ status: 2555, body: {} }),
+      ),
+    );
+
+    const client = new WithingsClient("access-token");
+    const error = await client.getMeas(0, 1).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ProviderAccessDeniedError);
+    expect(error).toMatchObject({ message: expect.stringContaining("2555") });
   });
 });
