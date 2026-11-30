@@ -62,11 +62,10 @@ export class ZivaMcpInvalidDateError extends Error {
   }
 }
 
-export class ZivaMcpTimeoutError extends Error {
-  readonly timeoutMs = MCP_OPERATION_TIMEOUT_MS;
-
+export class ZivaMcpTimeoutError extends ProviderRequestTimeoutError {
   constructor() {
-    super(`Ziva diary request timed out after ${MCP_OPERATION_TIMEOUT_MS}ms.`);
+    super({ providerId: "ziva", timeoutMs: MCP_OPERATION_TIMEOUT_MS });
+    this.message = `Ziva diary request timed out after ${MCP_OPERATION_TIMEOUT_MS}ms.`;
     this.name = "ZivaMcpTimeoutError";
   }
 }
@@ -199,6 +198,7 @@ function throwClassifiedRequestError(
   const cancellation = callerCancellation(signal);
   if (cancellation !== undefined) throw cancellation;
 
+  if (error instanceof ZivaMcpTimeoutError) throw error;
   if (
     error instanceof ProviderRateLimitError ||
     error instanceof ProviderRequestTimeoutError ||
@@ -209,7 +209,6 @@ function throwClassifiedRequestError(
   if (
     error instanceof ZivaMcpAuthenticationError ||
     error instanceof ZivaMcpMalformedResponseError ||
-    error instanceof ZivaMcpTimeoutError ||
     error instanceof ZivaMcpToolError ||
     error instanceof ZivaMcpTransportError
   ) {

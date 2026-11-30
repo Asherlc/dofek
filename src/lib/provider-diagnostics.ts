@@ -20,6 +20,13 @@ const providerHttpTimeouts = meter.createCounter("provider.http.timeouts", {
   description: "Provider HTTP requests classified as timeouts",
   unit: "{requests}",
 });
+const providerHttpAuthorizationRejections = meter.createCounter(
+  "provider.http.authorization_rejections",
+  {
+    description: "Provider HTTP authorization rejections",
+    unit: "{requests}",
+  },
+);
 
 export function recordProviderHttpTimeout(providerId: string): void {
   providerHttpTimeouts.add(1, { provider: providerId });
@@ -161,14 +168,10 @@ export async function reportProviderHttpDiagnostic(
   };
   logger.warn(`[provider-diagnostics] ${JSON.stringify(diagnostic)}`);
   if (response.status === 401 || response.status === 403) {
-    captureException(
-      new Error(`Provider ${providerId} HTTP authorization rejected (${response.status})`),
-      {
-        tags: { provider: providerId, operation: "provider-http", category },
-        extra: diagnostic,
-        level: "warning",
-      },
-    );
+    providerHttpAuthorizationRejections.add(1, {
+      provider: providerId,
+      status_code: response.status,
+    });
   }
 }
 

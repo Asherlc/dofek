@@ -165,7 +165,11 @@ extension WhoopBleSampleStoreTests {
                     skipStartupInboxIndexing: true
                 )
             },
-            operation: { uploader in try uploader.purge(cutoff: cutoff) }
+            operation: { uploader in
+                try uploader.purge(cutoff: cutoff)
+                // Finish startup reconciliation before XCTest removes the temporary directory.
+                _ = try uploader.diagnostics()
+            }
         )
 
         let reopened = try WhoopBleSampleStore(directory: url)

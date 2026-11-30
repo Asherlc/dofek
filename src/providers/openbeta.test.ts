@@ -1,8 +1,11 @@
 import {
+  ProviderRateLimitError,
   ProviderRequestTimeoutError,
   ProviderServiceUnavailableError,
 } from "@dofek/provider-http/rate-limit";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import * as climbingSnapshots from "../db/climbing-log-snapshot.ts";
 import type { ClimbingLogSyncInput } from "../db/climbing-log-sync.ts";
@@ -42,6 +45,11 @@ vi.mock("../db/climbing-log-sync.ts", () => ({ persistClimbingLogEntries: mocks.
 vi.mock("../lib/error-reporting.ts", () => ({ captureException: mocks.captureException }));
 
 import { OpenBetaProvider } from "./openbeta.ts";
+
+const server = setupServer();
+beforeAll(() => server.listen());
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -562,6 +570,23 @@ describe("OpenBetaProvider", () => {
       expect(db.execute).not.toHaveBeenCalled();
     },
   );
+  it("returns a typed rate-limit error for HTTP 429 without reporting an exception", async () => {
+    server.use(
+      http.post(
+        "https://api.openbeta.io",
+        () => new HttpResponse("rate limited", { status: 429, headers: { "Retry-After": "60" } }),
+      ),
+    );
+    const { db } = makeDb();
+
+    const result = await new OpenBetaProvider().sync(makeRun(db));
+
+    expect(result).toMatchObject({ provider: "openbeta", recordsSynced: 0 });
+    const cause = result.errors[0]?.cause;
+    expect(cause).toBeInstanceOf(ProviderRateLimitError);
+    expect(cause).toMatchObject({ providerId: "openbeta", statusCode: 429 });
+    expect(mocks.captureException).not.toHaveBeenCalled();
+  });
   it("delegates request timeouts to queue retries", async () => {
     const error = new ProviderRequestTimeoutError({ providerId: "openbeta", timeoutMs: 120_000 });
     const provider = new OpenBetaProvider(vi.fn().mockRejectedValue(error));

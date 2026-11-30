@@ -29,7 +29,6 @@ import {
   ZivaMcpClient,
   ZivaMcpInvalidDateError,
   ZivaMcpMalformedResponseError,
-  ZivaMcpTimeoutError,
   ZivaMcpToolError,
   ZivaMcpTransportError,
 } from "./client.ts";
@@ -70,7 +69,6 @@ function isTerminalProviderError(error: unknown): boolean {
     error instanceof ProviderServiceUnavailableError ||
     error instanceof ZivaMcpInvalidDateError ||
     error instanceof ZivaMcpMalformedResponseError ||
-    error instanceof ZivaMcpTimeoutError ||
     error instanceof ZivaMcpToolError ||
     error instanceof ZivaMcpTransportError ||
     isAbortError(error)

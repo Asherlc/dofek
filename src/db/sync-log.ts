@@ -2,11 +2,9 @@ import { captureException } from "dofek/lib/error-reporting";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import {
-  isKnownProviderHttp5xxError,
-  ProviderStreamAbortedError,
   providerSyncFailureKind,
+  shouldReportProviderError,
 } from "../lib/provider-error-reporting.ts";
-import { isProviderTimeoutOnly } from "../lib/provider-transport-error.ts";
 import { logger } from "../logger.ts";
 import {
   authFailureReasonFromError,
@@ -154,15 +152,9 @@ export async function logSync(db: SyncDatabase, entry: SyncLogEntry): Promise<vo
   }
 
   const errorCauses = entry.errorCauses ?? [];
-  const onlyKnownProviderTransportErrors =
-    errorCauses.length > 0 &&
-    errorCauses.every(
-      (cause) =>
-        cause instanceof ProviderStreamAbortedError ||
-        isKnownProviderHttp5xxError(cause) ||
-        isProviderTimeoutOnly(cause),
-    );
-  if (consecutiveFailures === 2 && !onlyKnownProviderTransportErrors) {
+  const allCausesOperational =
+    errorCauses.length > 0 && errorCauses.every((cause) => !shouldReportProviderError(cause));
+  if (consecutiveFailures === 2 && !allCausesOperational) {
     const failureKinds = new Set(errorCauses.map(providerSyncFailureKind));
     const failureKind = entry.authFailureReason
       ? "authorization"
