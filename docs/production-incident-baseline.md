@@ -40949,3 +40949,9 @@ Local qualification and CI are separate from production throughput acceptance. T
   the denial in the evidence available to Dofek. If `2555` recurs, compare
   adjacent runs for the same account and obtain provider-side details before
   choosing a credential or retry change.
+- **Reporting follow-up.** The adapter maps `2555` to the existing
+  `access_denied` sync metric. The worker uses the same provider failure
+  policy for individual errors, webhook fallback, failed queue attempts, and
+  repeated scheduled failures. The HTTP authorization counter also records
+  rejections that a successful token refresh resolves.
+  [Provider sync failure policy](sentry.md#provider-sync-failures).

@@ -9,7 +9,7 @@ import {
   APPLE_HEALTH_IMPORT_VALIDATION_ERROR_NAME,
   STRONG_CSV_IMPORT_VALIDATION_ERROR_NAME,
 } from "./import-validation-error.ts";
-import { POST_SYNC_QUEUE } from "./queues.ts";
+import { EXPORT_QUEUE, POST_SYNC_QUEUE, providerSyncQueueName, SYNC_QUEUE } from "./queues.ts";
 import { attachWorkerEvents } from "./worker-events.ts";
 import { createWorkerQueues } from "./worker-queues.ts";
 import {
@@ -225,7 +225,7 @@ describe("worker events", () => {
     { attemptsMade: 288, opts: { attempts: 288 } },
     { attemptsMade: 1, opts: {} },
     { attemptsMade: 1, opts: { attempts: 1 } },
-  ])("reports terminal Zepp HTTP500 with job metadata %j", async (job) => {
+  ])("keeps terminal Zepp HTTP500 out of Sentry on a sync queue: %j", async (job) => {
     const Sentry = await import("@sentry/node");
     const { logger } = await import("../logger.ts");
     vi.mocked(Sentry.captureException).mockClear();
@@ -238,7 +238,7 @@ describe("worker events", () => {
       responseBody: "outage",
     });
     getWorkerHandler("failed")(job, error);
-    expect(Sentry.captureException).toHaveBeenCalledExactlyOnceWith(error);
+    expect(Sentry.captureException).not.toHaveBeenCalled();
     expect(logger.error).toHaveBeenCalledWith(`[worker] Job failed: ${error.message}`);
     expect(logger.warn).not.toHaveBeenCalled();
   });
@@ -267,9 +267,11 @@ describe("worker events", () => {
     },
   );
 
-  it("reports exhausted OpenBeta retries to Sentry", async () => {
+  it("keeps exhausted OpenBeta retries out of Sentry on a sync queue", async () => {
     const Sentry = await import("@sentry/node");
+    const { logger } = await import("../logger.ts");
     vi.mocked(Sentry.captureException).mockClear();
+    vi.mocked(logger.error).mockClear();
     const error = new ProviderServiceUnavailableError({
       providerId: "openbeta",
       statusCode: 504,
@@ -279,7 +281,8 @@ describe("worker events", () => {
 
     getWorkerHandler("failed")({ attemptsMade: 288, opts: { attempts: 288 } }, error);
 
-    expect(Sentry.captureException).toHaveBeenCalledWith(error);
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(`[worker] Job failed: ${error.message}`);
   });
 
   it.each([undefined, { attemptsMade: 1, opts: {} }, { attemptsMade: 2, opts: { attempts: 2 } }])(
@@ -296,7 +299,7 @@ describe("worker events", () => {
     },
   );
 
-  it("failed event handler reports unrelated provider service-unavailable errors", async () => {
+  it("reports unrelated provider service-unavailable errors on a non-sync worker", async () => {
     const Sentry = await import("@sentry/node");
     const { logger } = await import("../logger.ts");
     const error = new ProviderServiceUnavailableError({
@@ -308,13 +311,41 @@ describe("worker events", () => {
     vi.mocked(Sentry.captureException).mockClear();
     vi.mocked(logger.error).mockClear();
 
-    getWorkerHandler("failed")(undefined, error);
+    getQueueWorkerHandler(EXPORT_QUEUE, "failed")(undefined, error);
 
     expect(Sentry.captureException).toHaveBeenCalledWith(error);
     expect(logger.error).toHaveBeenCalledWith(
       "[worker] Job failed: Zwift API service unavailable (503): upstream outage",
     );
   });
+
+  it("reports unexpected sync job failures to Sentry", async () => {
+    const Sentry = await import("@sentry/node");
+    vi.mocked(Sentry.captureException).mockClear();
+    const error = new Error("Provider returned invalid JSON");
+
+    getWorkerHandler("failed")(undefined, error);
+
+    expect(Sentry.captureException).toHaveBeenCalledExactlyOnceWith(error);
+  });
+
+  it.each([SYNC_QUEUE, providerSyncQueueName("strava")])(
+    "scopes the sync-queue suppression to %s only",
+    async (queueName) => {
+      const Sentry = await import("@sentry/node");
+      vi.mocked(Sentry.captureException).mockClear();
+      const error = new ProviderServiceUnavailableError({
+        providerId: "zwift",
+        statusCode: 503,
+        message: "Zwift API service unavailable (503): upstream outage",
+        responseBody: "outage",
+      });
+
+      getQueueWorkerHandler(queueName, "failed")(undefined, error);
+
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([1, 2])("keeps catalogue outage attempt %s out of Sentry", async (attemptsMade) => {
     const Sentry = await import("@sentry/node");

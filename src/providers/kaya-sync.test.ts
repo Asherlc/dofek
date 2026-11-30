@@ -1,10 +1,15 @@
 import { ProviderServiceUnavailableError } from "@dofek/provider-http/rate-limit";
+import { HttpResponseError } from "@dofek/telemetry/handled-failure";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClimbingLogSyncInput } from "../db/climbing-log-sync.ts";
 import type { SyncDatabase } from "../db/index.ts";
+import {
+  providerSyncFailureKind,
+  shouldReportProviderError,
+} from "../lib/provider-error-reporting.ts";
 import { logger } from "../logger.ts";
-import { ProviderInvalidCredentialsError } from "./auth-errors.ts";
+import { ProviderAccessDeniedError, ProviderInvalidCredentialsError } from "./auth-errors.ts";
 import {
   ascent,
   database,
@@ -1468,10 +1473,17 @@ describe("KayaSyncProvider", () => {
       new KayaApiError("Kaya token refresh failed (401)", 401),
     );
 
-    await expect(new KayaSyncProvider().sync(run(database()))).resolves.toMatchObject({
+    const result = await new KayaSyncProvider().sync(run(database()));
+    expect(result).toMatchObject({
       recordsSynced: 0,
-      errors: [{ message: "Kaya refresh token was revoked or expired." }],
+      errors: [
+        {
+          message: "Kaya refresh token was revoked or expired.",
+          cause: expect.any(ProviderAccessDeniedError),
+        },
+      ],
     });
+    expect(shouldReportProviderError(result.errors[0]?.cause)).toBe(false);
     expect(mocks.captureException).not.toHaveBeenCalled();
   });
 
@@ -1488,10 +1500,17 @@ describe("KayaSyncProvider", () => {
       new KayaApiError("Kaya token refresh failed (401)", 401),
     );
 
-    await expect(new KayaSyncProvider().sync(run(database()))).resolves.toMatchObject({
+    const result = await new KayaSyncProvider().sync(run(database()));
+    expect(result).toMatchObject({
       recordsSynced: 0,
-      errors: [{ message: "Kaya refresh token was revoked or expired." }],
+      errors: [
+        {
+          message: "Kaya refresh token was revoked or expired.",
+          cause: expect.any(ProviderAccessDeniedError),
+        },
+      ],
     });
+    expect(shouldReportProviderError(result.errors[0]?.cause)).toBe(false);
     expect(mocks.listSessions).toHaveBeenCalledTimes(1);
     expect(mocks.captureException).not.toHaveBeenCalled();
   });
@@ -1557,6 +1576,23 @@ describe("KayaSyncProvider", () => {
       statusCode: 503,
       message: responseError.message,
     });
+    expect(mocks.captureException).not.toHaveBeenCalled();
+  });
+
+  it("counts a Kaya HTTP rate-limit response without reporting it as an exception", async () => {
+    mocks.loadTokens.mockResolvedValue({
+      accessToken: "access-token",
+      scopes: JSON.stringify({ kayaUserId: "42" }),
+    });
+    mocks.listSessions.mockRejectedValue(new KayaApiError("Kaya API request failed (429)", 429));
+    mocks.ascents.mockResolvedValue([]);
+
+    const result = await new KayaSyncProvider().sync(run(database()));
+    const cause = result.errors[0]?.cause;
+
+    expect(cause).toBeInstanceOf(HttpResponseError);
+    expect(providerSyncFailureKind(cause)).toBe("rate_limited");
+    expect(shouldReportProviderError(cause)).toBe(false);
     expect(mocks.captureException).not.toHaveBeenCalled();
   });
 

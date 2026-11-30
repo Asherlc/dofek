@@ -1,3 +1,4 @@
+import { ProviderServiceUnavailableError } from "@dofek/provider-http/rate-limit";
 import type { ConnectionOptions, Processor } from "bullmq";
 import { type Queue, RedisConnection, Worker } from "bullmq";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -278,37 +279,60 @@ describe("portable sync queues (integration)", () => {
     expect(processed).toEqual(["middle-user"]);
   }, 30_000);
 
-  it("leaves a failed job's retry to BullMQ and keeps selecting", async () => {
-    using reportError = vi.spyOn(errorReporting, "captureException");
-    const providerIds = ["wahoo"];
-    const queue = await freshQueue("wahoo");
+  it.each([
+    {
+      label: "an unexpected failure",
+      failure: new Error("first attempt fails"),
+      reportable: true,
+    },
+    {
+      label: "a documented HTTP 503",
+      failure: new ProviderServiceUnavailableError({
+        message: "Wahoo temporarily unavailable",
+        providerId: "wahoo",
+        statusCode: 503,
+        responseBody: "unavailable",
+      }),
+      reportable: false,
+    },
+  ])(
+    "leaves a failed job's retry to BullMQ for $label and keeps selecting",
+    async ({ failure, reportable }) => {
+      using reportError = vi.spyOn(errorReporting, "captureException");
+      const providerIds = ["wahoo"];
+      const queue = await freshQueue("wahoo");
 
-    await queue.add(
-      "sync",
-      { userId: "retry-user", providerId: "wahoo" },
-      { attempts: 2, backoff: { type: "fixed", delay: 50 } },
-    );
+      await queue.add(
+        "sync",
+        { userId: "retry-user", providerId: "wahoo" },
+        { attempts: 2, backoff: { type: "fixed", delay: 50 } },
+      );
 
-    const failure = new Error("first attempt fails");
-    const attempts: number[] = [];
-    const controller = start(providerIds, async (job) => {
-      attempts.push(job.attemptsMade);
-      if (job.attemptsMade === 0) {
-        throw failure;
+      const attempts: number[] = [];
+      const controller = start(providerIds, async (job) => {
+        attempts.push(job.attemptsMade);
+        if (job.attemptsMade === 0) {
+          throw failure;
+        }
+      });
+
+      await waitFor(() => attempts.length === 2, 8_000);
+      controller.abort();
+
+      // The worker closes after the first failed attempt; BullMQ moves the job
+      // to delayed, and the next sweep's delayed-count check opens a fresh worker
+      // that promotes and runs the retry. No selector-level retry is involved.
+      expect(attempts).toEqual([0, 1]);
+      if (reportable) {
+        expect(reportError).toHaveBeenCalledWith(failure, {
+          tags: { source: "portable-sync-worker", queue: queue.name },
+        });
+      } else {
+        expect(reportError).not.toHaveBeenCalled();
       }
-    });
-
-    await waitFor(() => attempts.length === 2, 8_000);
-    controller.abort();
-
-    // The worker closes after the first failed attempt; BullMQ moves the job
-    // to delayed, and the next sweep's delayed-count check opens a fresh worker
-    // that promotes and runs the retry. No selector-level retry is involved.
-    expect(attempts).toEqual([0, 1]);
-    expect(reportError).toHaveBeenCalledWith(failure, {
-      tags: { source: "portable-sync-worker", queue: queue.name },
-    });
-  }, 30_000);
+    },
+    30_000,
+  );
 
   it("promotes a due delayed job through a short-lived worker", async () => {
     const providerIds = ["wahoo"];

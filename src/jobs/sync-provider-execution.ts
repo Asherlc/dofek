@@ -6,7 +6,7 @@ import { ensureProvider, loadTokens } from "../db/tokens.ts";
 import { invalidateAllUserQueries } from "../lib/cache.ts";
 import { providerRequiresStoredTokens } from "../lib/custom-auth-providers.ts";
 import { captureException } from "../lib/error-reporting.ts";
-import { isKnownProviderHttp5xxError } from "../lib/provider-error-reporting.ts";
+import { shouldReportProviderError } from "../lib/provider-error-reporting.ts";
 import { logger } from "../logger.ts";
 import { ProviderAccessDeniedError } from "../providers/auth-errors.ts";
 import { isPushProvider, isWebhookProvider, type SyncProvider } from "../providers/types.ts";
@@ -125,7 +125,7 @@ export async function executeSyncProvider(
           } catch (error) {
             if (providerSyncDeferralErrors(error).length > 0) throw error;
             recordProviderSyncFailures(provider.id, job.data.origin ?? "unknown", [error]);
-            if (!isKnownProviderHttp5xxError(error)) {
+            if (shouldReportProviderError(error)) {
               captureException(error, {
                 tags: { provider: provider.id, webhookPhase: "targeted-sync" },
               });
@@ -149,6 +149,12 @@ export async function executeSyncProvider(
       await invalidateAllUserQueries(job.data.userId);
     }
     if (result.continued) {
+      reportSyncResultErrors(provider, result.errors);
+      recordProviderSyncFailures(
+        provider.id,
+        job.data.origin ?? "unknown",
+        result.errors.map((error) => error.cause ?? error.message),
+      );
       context.syncRunContinued = true;
       context.providerStatus[provider.id] = {
         status: "running",

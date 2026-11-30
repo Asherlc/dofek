@@ -1,19 +1,26 @@
 import {
   ProviderRateLimitError,
-  ProviderRequestTimeoutError,
   ProviderServiceUnavailableError,
 } from "@dofek/provider-http/rate-limit";
+import { HttpResponseError } from "@dofek/telemetry/handled-failure";
 import { authFailureReasonFromError, ProviderAccessDeniedError } from "../providers/auth-errors.ts";
-import { findProviderTransportError } from "./provider-transport-error.ts";
+import { findProviderTransportError, isProviderTimeoutOnly } from "./provider-transport-error.ts";
 import { isRetryableInfraError } from "./retryable-infra-error.ts";
+
+function isProviderRateLimit(error: unknown): boolean {
+  return (
+    error instanceof ProviderRateLimitError ||
+    (error instanceof HttpResponseError && error.status === 429)
+  );
+}
 
 export function providerSyncFailureKind(error: unknown) {
   if (error instanceof ProviderAccessDeniedError) return "access_denied";
-  if (error instanceof ProviderRateLimitError) return "rate_limited";
+  if (isProviderRateLimit(error)) return "rate_limited";
   if (error instanceof ProviderStreamAbortedError) return "stream_aborted";
   if (authFailureReasonFromError(error)) return "authorization";
+  if (isProviderTimeoutOnly(error)) return "timeout";
   const transport = findProviderTransportError(error);
-  if (transport instanceof ProviderRequestTimeoutError) return "timeout";
   if (transport instanceof ProviderServiceUnavailableError) return "service_unavailable";
   if (isRetryableInfraError(error)) return "infrastructure";
   return "unknown";
@@ -37,10 +44,20 @@ export function isKnownProviderHttp5xxError(error: unknown): boolean {
 export function shouldReportProviderError(error: unknown): boolean {
   if (error instanceof Error && error.name === "AbortError") return false;
   if (
-    error instanceof ProviderRateLimitError ||
+    isProviderRateLimit(error) ||
     error instanceof ProviderAccessDeniedError ||
-    error instanceof ProviderStreamAbortedError
+    error instanceof ProviderStreamAbortedError ||
+    isProviderTimeoutOnly(error)
   )
     return false;
-  return !findProviderTransportError(error) && !authFailureReasonFromError(error);
+
+  // An aggregate's cause does not establish the outcomes of its other errors.
+  const visited = new Set<Error>();
+  let cause = error;
+  while (cause instanceof Error && !visited.has(cause)) {
+    if (cause instanceof AggregateError) return true;
+    visited.add(cause);
+    cause = cause.cause;
+  }
+  return !isKnownProviderHttp5xxError(error) && !authFailureReasonFromError(error);
 }

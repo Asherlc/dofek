@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SyncDatabase } from "../db/index.ts";
 import { getProviderIngestContext } from "../db/provider-ingest-context.ts";
 import { ProviderStreamAbortedError } from "../lib/provider-error-reporting.ts";
-import { RefreshTokenRevokedError } from "../providers/auth-errors.ts";
+import { ProviderAccessDeniedError, RefreshTokenRevokedError } from "../providers/auth-errors.ts";
 import type { SyncResult, WebhookEvent } from "../providers/types.ts";
 
 import {
@@ -261,44 +261,57 @@ describe("sync-provider-execution", () => {
     });
   });
 
-  it("does not report a typed HTTP 5xx from targeted webhook sync before full-sync fallback", async () => {
-    const error = new ProviderServiceUnavailableError({
-      message: "Provider unavailable",
-      providerId: "strava",
-      statusCode: 503,
-      responseBody: "unavailable",
-    });
-    const event: WebhookEvent = {
-      ownerExternalId: "owner-1",
-      eventType: "create",
-      objectType: "activity",
-      objectId: "activity-1",
-    };
-    const sync = vi.fn(async () => ({
-      provider: "strava",
-      recordsSynced: 1,
-      errors: [],
-      duration: 1,
-    }));
-    const provider = Object.assign(createMockProvider({ id: "strava", sync }), {
-      registerWebhook: vi.fn(),
-      syncWebhookEvent: vi.fn().mockRejectedValue(error),
-    });
-    mockGetEnabledSyncProviders.mockReturnValue([provider]);
-    const job = createMockJob({ providerId: "strava", userId: "user-1", sinceDays: 1 });
-    Object.assign(job.data, { webhookEvent: event });
+  it.each([
+    {
+      label: "a typed HTTP 5xx",
+      error: new ProviderServiceUnavailableError({
+        message: "Provider unavailable",
+        providerId: "strava",
+        statusCode: 503,
+        responseBody: "unavailable",
+      }),
+      failureKind: "service_unavailable",
+    },
+    {
+      label: "a typed access denial",
+      error: new ProviderAccessDeniedError("Strava denied access to activities. Try again later."),
+      failureKind: "access_denied",
+    },
+  ])(
+    "does not report $label from targeted webhook sync before full-sync fallback",
+    async ({ error, failureKind }) => {
+      const event: WebhookEvent = {
+        ownerExternalId: "owner-1",
+        eventType: "create",
+        objectType: "activity",
+        objectId: "activity-1",
+      };
+      const sync = vi.fn(async () => ({
+        provider: "strava",
+        recordsSynced: 1,
+        errors: [],
+        duration: 1,
+      }));
+      const provider = Object.assign(createMockProvider({ id: "strava", sync }), {
+        registerWebhook: vi.fn(),
+        syncWebhookEvent: vi.fn().mockRejectedValue(error),
+      });
+      mockGetEnabledSyncProviders.mockReturnValue([provider]);
+      const job = createMockJob({ providerId: "strava", userId: "user-1", sinceDays: 1 });
+      Object.assign(job.data, { webhookEvent: event });
 
-    await runSyncJob(job, mockDb);
+      await runSyncJob(job, mockDb);
 
-    expect(sync).toHaveBeenCalledOnce();
-    expect(mockCaptureException).not.toHaveBeenCalled();
-    expect(mockSyncErrorsTotal.add).toHaveBeenCalledWith(1, {
-      provider: "strava",
-      data_type: "sync",
-      failure_kind: "service_unavailable",
-      origin: "unknown",
-    });
-  });
+      expect(sync).toHaveBeenCalledOnce();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(mockSyncErrorsTotal.add).toHaveBeenCalledWith(1, {
+        provider: "strava",
+        data_type: "sync",
+        failure_kind: failureKind,
+        origin: "unknown",
+      });
+    },
+  );
 
   it("invalidates user queries after a nonzero WHOOP sync", async () => {
     const provider = createMockProvider({
@@ -339,6 +352,55 @@ describe("sync-provider-execution", () => {
 
     expect(mockInvalidateAllUserQueries).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      cause: new ProviderServiceUnavailableError({
+        providerId: "whoop",
+        statusCode: 503,
+        message: "WHOOP unavailable",
+        responseBody: "",
+      }),
+      kind: "service_unavailable",
+      reportable: false,
+    },
+    {
+      cause: new SyntaxError("Invalid WHOOP response JSON"),
+      kind: "unknown",
+      reportable: true,
+    },
+  ])(
+    "observes $kind failures from an intermediate WHOOP chunk",
+    async ({ cause, kind, reportable }) => {
+      mockGetEnabledSyncProviders.mockReturnValue([
+        createMockProvider({
+          id: "whoop",
+          sync: vi.fn().mockResolvedValue({
+            provider: "whoop",
+            recordsSynced: 0,
+            errors: [{ message: cause.message, cause }],
+            duration: 100,
+            continued: true,
+          } satisfies SyncResult),
+        }),
+      ]);
+
+      await runSyncJob(createMockJob({ providerId: "whoop", origin: "scheduled" }), mockDb);
+
+      expect(mockSyncErrorsTotal.add).toHaveBeenCalledExactlyOnceWith(1, {
+        provider: "whoop",
+        data_type: "sync",
+        failure_kind: kind,
+        origin: "scheduled",
+      });
+      if (reportable) {
+        expect(mockCaptureException).toHaveBeenCalledWith(cause, { tags: { provider: "whoop" } });
+      } else {
+        expect(mockCaptureException).not.toHaveBeenCalled();
+      }
+      expect(mockLogSync).not.toHaveBeenCalled();
+    },
+  );
 
   it("reports and rethrows activity canonical commit failures without declaring sync success", async () => {
     const error = new Error("Activity grouping failed");

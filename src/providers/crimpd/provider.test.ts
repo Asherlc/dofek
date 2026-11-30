@@ -193,7 +193,7 @@ describe("Crimpd account connection", () => {
     });
   });
 
-  it("tells an unconnected owner how to connect before requesting an export", async () => {
+  it("tells an unconnected owner how to connect without reporting an exception", async () => {
     const { db } = createMockDatabase();
     const provider = new CrimpdProvider(async () => {
       throw new Error("An unconnected account must not request data");
@@ -207,6 +207,7 @@ describe("Crimpd account connection", () => {
         expect.objectContaining({ message: expect.stringMatching(/Connect.*Data Sources/) }),
       ],
     });
+    expect(mocks.capture).not.toHaveBeenCalled();
   });
   it.each([false, true])(
     "downloads and imports through private temporary storage, renewing when expired=%s",
@@ -272,7 +273,7 @@ describe("Crimpd account connection", () => {
       await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
-  it("renews rejected access once and reports a rejected replacement", async () => {
+  it("renews rejected access once and keeps a rejected replacement operational", async () => {
     mocks.load.mockResolvedValue(accountTokens);
     let renewals = 0;
     const provider = new CrimpdProvider(async (input) => {
@@ -299,9 +300,7 @@ describe("Crimpd account connection", () => {
     });
     expect(mocks.save).toHaveBeenCalledTimes(1);
     expect(mocks.archive).not.toHaveBeenCalled();
-    expect(mocks.capture).toHaveBeenCalledWith(expect.any(Error), {
-      tags: { provider: "crimpd", phase: "activity" },
-    });
+    expect(mocks.capture).not.toHaveBeenCalled();
   });
   it("propagates retryable transport failures to the queue", async () => {
     mocks.load.mockResolvedValue(accountTokens);

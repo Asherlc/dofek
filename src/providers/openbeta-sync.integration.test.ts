@@ -1,6 +1,7 @@
+import { ProviderRateLimitError } from "@dofek/provider-http/rate-limit";
 import { eq } from "drizzle-orm";
 import { HttpResponse, http } from "msw";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   area,
   climb,
@@ -14,6 +15,7 @@ import {
 import { TEST_USER_ID } from "../db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../db/test-helpers.ts";
 import { ensureProvider, saveTokens } from "../db/tokens.ts";
+import * as errorReporting from "../lib/error-reporting.ts";
 import { createIntegrationMswFixture } from "../test/early-msw-lifecycle.ts";
 import { failOnUnhandledExternalRequest } from "../test/msw.ts";
 import { OpenBetaProvider } from "./openbeta.ts";
@@ -83,6 +85,17 @@ describe("OpenBetaProvider canonical persistence", () => {
   function records() {
     return context.db.select().from(climbingLogEntry).orderBy(climbingLogEntry.externalId);
   }
+
+  it("keeps a typed HTTP 429 tick-export failure out of Sentry", async () => {
+    using reportError = vi.spyOn(errorReporting, "captureException");
+    server.use(http.post("https://api.openbeta.io", () => new HttpResponse(null, { status: 429 })));
+
+    const result = await run();
+
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]?.cause).toBeInstanceOf(ProviderRateLimitError);
+    expect(reportError).not.toHaveBeenCalled();
+  });
 
   it("retires every tick after a complete empty logbook and restores the same records", async () => {
     await expect(run()).resolves.toMatchObject({ recordsSynced: 2, errors: [] });

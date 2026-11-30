@@ -142,6 +142,16 @@ describe("Vertical-Life direct sync persistence", () => {
 
     expect(captureException).not.toHaveBeenCalled();
   });
+  it("keeps a missing per-user connection out of Sentry", async () => {
+    expect(await sync()).toMatchObject({
+      recordsSynced: 0,
+      errors: [
+        expect.objectContaining({ message: expect.stringMatching(/Connect it in Settings/) }),
+      ],
+    });
+
+    expect(captureException).not.toHaveBeenCalled();
+  });
   it("preserves projects without inventing tries and expands only positive source counts", async () => {
     rows = [
       eightANativeRow({ ascentId: 123, project: true, type: null, tries: 0 }),
@@ -344,6 +354,7 @@ describe("Vertical-Life direct sync persistence", () => {
       errors: [expect.objectContaining({ message: expect.stringMatching(/Reconnect/) })],
     });
     expect(await logs()).toHaveLength(1);
+    expect(captureException).not.toHaveBeenCalled();
   });
   it("isolates native identities and absence between users", async () => {
     const other = randomUUID();
