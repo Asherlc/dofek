@@ -151,6 +151,7 @@ function renderDbtBooleanBranches(
       ["is_incremental()", options.isIncremental],
       ["activity_step_cadence_repair_scoped", options.activityStepCadenceRepairScoped ?? false],
       ["activity_refresh_scoped", options.activityRefreshScoped],
+      ["replay_canonical_changes", false],
       ["ghost_eligible", false],
       [
         "not activity_refresh_scoped",

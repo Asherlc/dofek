@@ -352,12 +352,9 @@ describe("production analytics read-model build", () => {
     expect(sql).toContain("event_time='refreshed_at'");
     expect(sql).not.toContain("'final': 1");
     expect(normalizedSql).toContain(
-      "FROM {{ ref('deduped_sensor') }} ORDER BY refresh_version DESC LIMIT 1 BY user_id, channel, recorded_date, recorded_at",
+      "ORDER BY refresh_version DESC LIMIT 1 BY user_id, channel, recorded_date, recorded_at",
     );
     expect(sql).toContain("existing_activity_samples AS (");
-    expect(normalizedSql).toContain(
-      "(existing_samples.user_id, existing_samples.channel, existing_samples.recorded_at) IN",
-    );
     expect(normalizedSql).toContain(
       "ORDER BY existing_samples.refresh_version DESC LIMIT 1 BY existing_samples.user_id, existing_samples.activity_id, existing_samples.recorded_date, existing_samples.channel, existing_samples.recorded_at",
     );
@@ -549,9 +546,6 @@ describe("production analytics read-model build", () => {
 
     expect(dedupedSensorSql).toContain("max(samples._peerdb_synced_at) AS source_refreshed_at");
     expect(dedupedSensorSql).toContain("source_refreshed_at AS refreshed_at");
-    expect(activitySensorSampleSql).toContain(
-      "greatest(resolved.refreshed_at, resolved.group_source_synced_at) AS source_refreshed_at",
-    );
     expect(activitySensorSampleSql).toContain("source_refreshed_at AS refreshed_at");
     expect(activityLocationSampleSql).toContain("affected_group_refresh.source_refreshed_at");
     expect(activityLocationSampleSql).toContain("source_refreshed_at AS refreshed_at");

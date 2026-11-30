@@ -683,6 +683,12 @@ activity summary. The full-refresh selector intentionally excludes
 historical membership changes. Do not start a later step while an earlier one
 still has uninitialized live rows.
 
+In routine incremental runs, `activity_sensor_sample` uses the current daily
+batch's canonical refresh window to revisit published keys for changed groups.
+This lets the batch retract or restore a historical sample after a membership
+change even when its sensor source receives no new event.
+[dbt microbatch bounds](https://docs.getdbt.com/reference/dbt-jinja-functions/model#batch-properties-for-microbatch-models).
+
 Require zero unexplained mismatches between the PostgreSQL and ClickHouse
 active-member sets, and a valid source version for every covered group with a
 known measurement, before allowing serving. Report groups with no usable

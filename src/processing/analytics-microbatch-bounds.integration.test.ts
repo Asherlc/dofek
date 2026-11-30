@@ -175,10 +175,7 @@ ORDER BY (user_id, member_activity_id)`,
 
   it("schedules one current-day batch per model on an empty ClickHouse database", async () => {
     const artifactDirectory = await mkdtemp(join(tmpdir(), "dofek-empty-microbatch-"));
-    const clickHouse = createClient({
-      url: clickHouseUrl,
-      clickhouse_settings: { output_format_json_quote_64bit_integers: 1 },
-    });
+    const clickHouse = createClient({ url: clickHouseUrl });
     try {
       const microbatchBounds = await resolveAnalyticsMicrobatchBounds(clickHouse);
       const dbtResult = await runProcess(

@@ -8,6 +8,7 @@ import { z } from "zod";
 import {
   movedMemberId,
   oldGroupId,
+  retainedMemberId,
   runDbtBatch,
   seedSensorFixture,
   unrelatedGroupId,
@@ -127,5 +128,66 @@ describe("activity sensor sample append reconciliation", () => {
       { activity_id: oldGroupId, scalar: 100, is_deleted: 1 },
       { activity_id: unrelatedGroupId, scalar: 120, is_deleted: 0 },
     ]);
+  }, 120_000);
+
+  it("retracts and restores published samples after membership-only changes", async () => {
+    await seedSensorFixture(client, database);
+    const build = (start: string, end: string) =>
+      runDbtBatch(database, artifactDirectory, ["activity_sensor_sample"], start, end);
+    const sampleSchema = z.object({
+      activity_id: z.string(),
+      scalar: z.number(),
+      is_deleted: z.union([z.literal(0), z.literal(1)]),
+      version: z.string(),
+      refreshed_at: z.string(),
+    });
+    const readSamples = async () => {
+      const result = await client.query({
+        query: `SELECT toString(activity_id) AS activity_id, scalar, is_deleted,
+          toString(refresh_version) AS version, toString(refreshed_at) AS refreshed_at
+          FROM ${database}.activity_sensor_sample FINAL`,
+        format: "JSONEachRow",
+      });
+      return new Map(
+        z
+          .array(sampleSchema)
+          .parse(await result.json())
+          .map((row) => [row.activity_id, row]),
+      );
+    };
+    const updateMembers = (day: string, version: number, activeMembers: readonly string[]) =>
+      client.command({
+        query: `INSERT INTO ${database}.deduped_activities VALUES
+          ('${oldGroupId}', '${userId}', '2026-09-04 10:00:00',
+           '2026-09-04 11:00:00', '2026-09-04 12:00:00',
+           ['${movedMemberId}', '${retainedMemberId}'], {activeMembers:Array(UUID)},
+           {version:UInt64}, 0, {refreshedAt:DateTime64(9, 'UTC')}, NULL)`,
+        query_params: { activeMembers, version, refreshedAt: `${day} 12:00:00` },
+      });
+
+    await build("2026-09-04", "2026-09-06");
+    const initial = await readSamples();
+    expect(initial.get(oldGroupId)).toMatchObject({ scalar: 100, is_deleted: 0 });
+    expect(initial.get(unrelatedGroupId)).toMatchObject({ scalar: 120, is_deleted: 0 });
+
+    await updateMembers("2026-09-07", 2, [retainedMemberId]);
+    await build("2026-09-07", "2026-09-08");
+    const removed = await readSamples();
+    expect(removed.get(oldGroupId)).toMatchObject({
+      scalar: 100,
+      is_deleted: 1,
+      refreshed_at: "2026-09-07 12:00:00.000000000",
+    });
+    expect(removed.get(unrelatedGroupId)).toEqual(initial.get(unrelatedGroupId));
+
+    await updateMembers("2026-09-08", 3, [movedMemberId, retainedMemberId]);
+    await build("2026-09-08", "2026-09-09");
+    const restored = await readSamples();
+    expect(restored.get(oldGroupId)).toMatchObject({
+      scalar: 100,
+      is_deleted: 0,
+      refreshed_at: "2026-09-08 12:00:00.000000000",
+    });
+    expect(restored.get(unrelatedGroupId)).toEqual(initial.get(unrelatedGroupId));
   }, 120_000);
 });

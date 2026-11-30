@@ -64,10 +64,13 @@ describe("runLocalAnalyticsBuild", () => {
 
   it("passes source-derived microbatch bounds to dbt", async () => {
     const clickHouse: AnalyticsMicrobatchQueryClient = {
-      query: vi
-        .fn()
-        .mockResolvedValueOnce({ json: async () => [{ scalar_begin: "2025-02-03" }] })
-        .mockResolvedValueOnce({ json: async () => [{ result: 0 }] }),
+      query: vi.fn(async () => ({
+        json: async () => [
+          {
+            scalar_begin: "2025-02-03",
+          },
+        ],
+      })),
     };
     const runDbt = vi.fn(async () => 0);
 
@@ -103,10 +106,9 @@ describe("runLocalAnalyticsBuild", () => {
 
   it("fails when dbt exits unsuccessfully", async () => {
     const clickHouse: AnalyticsMicrobatchQueryClient = {
-      query: vi
-        .fn()
-        .mockResolvedValueOnce({ json: async () => [{ scalar_begin: null }] })
-        .mockResolvedValueOnce({ json: async () => [{ result: 0 }] }),
+      query: vi.fn(async () => ({
+        json: async () => [{ scalar_begin: null }],
+      })),
     };
 
     await expect(
