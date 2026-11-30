@@ -40993,3 +40993,28 @@ Local qualification and CI are separate from production throughput acceptance. T
   The focused Cypress spec passed locally against the isolated stack in UTC.
   [PR Cypress failure](https://github.com/Asherlc/dofek/actions/runs/46356048694/job/141640580822)
   · [Main Cypress failure](https://github.com/Asherlc/dofek/actions/runs/46334208550/job/141570997691).
+
+## 2026-11-30 (UTC) — ClickHouse activity sample join profile blocked CI
+
+- **Symptoms and impact.** Main and Dependabot PR #3545 failed
+  `pnpm exec vitest run --project integration --coverage --shard=1/5`.
+  The activity sensor sample integration test reported
+  `AssertionError: expected 203 to be 204` after its result-row checks passed.
+  Required server CI held the affected dependency updates.
+  [Main CI](https://github.com/Asherlc/dofek/actions/runs/46477677241/job/142057757758)
+  · [Dependency PR CI](https://github.com/Asherlc/dofek/actions/runs/46478032992/job/142068242283).
+- **Cause and fix.** The test counted both join stages at the activity-window
+  grain. The pinned ClickHouse plan joins fallback candidates for 101 distinct
+  input samples before joining activity windows. The shared midnight sample
+  belongs to two windows, so the second join contributes 102 rows. The test
+  now derives the exact profile count from those two cardinalities and retains
+  the output row and window assertions.
+  [ClickHouse EXPLAIN](https://clickhouse.com/docs/sql-reference/statements/explain).
+- **Remaining risk.** A future ClickHouse planner change can alter
+  `JoinResultRowCount` while the output rows remain correct. Check the plan
+  again when upgrading ClickHouse.
+- **Validation and follow-up.** The same assertion failed on the local pinned
+  ClickHouse before the correction. All three tests in
+  `activity-sensor-sample-read-model.integration.test.ts` passed afterward.
+  Wait for required CI on the correction, then recheck affected dependency
+  branches on the corrected base.

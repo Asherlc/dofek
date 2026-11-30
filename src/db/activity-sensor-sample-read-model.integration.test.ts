@@ -20,8 +20,9 @@ const overlapUserId = "00000000-0000-0000-0000-000000000002";
 const crossMidnightActivityId = "00000000-0000-0000-0000-000000000201";
 const overlappingActivityId = "00000000-0000-0000-0000-000000000202";
 const activityCount = 100;
+const sensorSampleCount = activityCount + 1;
 const expectedMatchCount = activityCount + 2;
-const expectedJoinResultCount = expectedMatchCount;
+const expectedJoinResultCount = sensorSampleCount + expectedMatchCount;
 
 describe("activity_sensor_sample read model", () => {
   let client: ClickHouseClient | undefined;
@@ -77,9 +78,9 @@ describe("activity_sensor_sample read model", () => {
     const profileRows = z.tuple([queryProfileRowSchema]).parse(await profileResult.json());
 
     expect(profileRows).toHaveLength(1);
-    // The fallback-candidate lookup adds one more single-match join leg over
-    // the same rows; the row assertions above still prove no day amplification.
-    expect(Number(profileRows[0].joinResultRows)).toBe(expectedJoinResultCount * 2);
+    // ClickHouse looks up fallback candidates once per sample before matching
+    // activity-day windows.
+    expect(Number(profileRows[0].joinResultRows)).toBe(expectedJoinResultCount);
   }, 120_000);
 
   it("reconciles stale rows from key-scoped current versions without full-table FINAL", async () => {
