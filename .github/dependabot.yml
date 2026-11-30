@@ -9,7 +9,7 @@ updates:
     ignore:
       - dependency-name: "@react-native-community/datetimepicker"
         versions: ["9.3.0"]
-        # Remove when this repo's Expo SDK supports date picker 9.3.0
+        # The current Expo SDK expects date picker 9.2.1.
   - package-ecosystem: "uv"
     directories:
       - "/analytics"
@@ -21,7 +21,7 @@ updates:
     ignore:
       - dependency-name: "btrees"
         versions: ["==6.5"]
-        # Remove when dedupe supports BTrees without IFBucket.byValue()
+        # BTrees 6.5 removed IFBucket.byValue(), which dedupe 3.0.3 calls.
   - package-ecosystem: "swift"
     directories:
       - "/packages/ble-probe"
