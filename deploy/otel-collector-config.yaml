@@ -50,6 +50,14 @@ processors:
     metric_conditions:
       - 'resource.attributes["service.name"] == "traefik" and metric.name != "traefik_router_requests_total"'
 
+  # Retain only the four provider metrics from app services.
+  filter/provider-metrics:
+    error_mode: propagate
+    metric_conditions:
+      - >-
+        (resource.attributes["service.name"] == "dofek-web" or resource.attributes["service.name"] == "dofek-worker")
+        and not IsMatch(metric.name, "^(sync[.]errors[.]total|provider[.]http[.]authorization_rejections|provider[.]http[.]timeouts|provider[.]auth[.]events)$")
+
   # Drop Winston console lines from Docker logs. App services already ship
   # structured logs via OTLP, so keeping both roughly doubles log ingest.
   filter/drop-app-console-logs:
@@ -144,5 +152,5 @@ service:
       exporters: [otlphttp/logs]
     metrics:
       receivers: [otlp]
-      processors: [filter/traefik-request-counts, batch]
+      processors: [filter/traefik-request-counts, filter/provider-metrics, batch]
       exporters: [otlphttp/metrics]

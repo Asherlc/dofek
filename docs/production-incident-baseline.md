@@ -1,24 +1,29 @@
 # Production Incident Baseline
 
-## 2026-11-30 — ClickHouse join order assertion blocked PR #3570
+## 2026-11-30 — Provider failure counters absent from Axiom
 
-- **Impact.** The server test gate blocked the Activities date-range fix.
-  The step `pnpm exec vitest run --project integration --coverage --shard=1/5`
-  failed with `AssertionError: expected 203 to be 204` for `JoinResultRowCount`.
-  [Failed CI job](https://github.com/Asherlc/dofek/actions/runs/46492942814/job/142114619931)
-- **Evidence and cause.** The focused test reproduced the same failure on
-  ClickHouse 26.10.4.207. `EXPLAIN` showed the optimizer ran the fallback join
-  before the activity-day join. The two joins emitted 101 and 102 rows,
-  respectively, for a total of 203. Both join orders returned the expected 102
-  final rows, while removing the activity-day predicate produced 10,104
-  intermediate rows and 103 final rows.
-  [ClickHouse join reordering](https://clickhouse.com/blog/the-new-cost-based-join-optimizer-with-reordering-support-for-non-inner-joins)
-- **Fix and follow-up.** The test caps intermediate join rows at 204 and still
-  requires 102 final rows, 102 distinct activities, and the two expected
-  activity IDs for the sample after midnight. All 10 local integration tests
-  for the sensor projection and nearby payload models passed. Verify the
-  server integration shard on the next PR run.
-  [Integration test](../src/db/activity-sensor-sample-read-model.integration.test.ts)
+- **Impact.** Operators could investigate provider errors in production logs
+  and sync status, but the replacement metrics were absent. A 29-day
+  Axiom catalog query found JVM and Kafka metrics and no `sync.*` or
+  `provider.*` series.
+- **Cause.** Production web and worker services configured signal-specific
+  log or trace export and omitted the OTLP metrics endpoint. The SDK
+  therefore had no metric reader. The [provider reporting PR](https://github.com/Asherlc/dofek/pull/3540)
+  verified counter increments with an in-memory exporter. Its checks did
+  not exercise delivery through the production collector.
+- **Fix and verification.** Configure the Oracle and Fly app exporters to
+  send the provider counters through the existing collector. Production
+  verification requires a fresh matching sample in Axiom. See the
+  [provider metrics release check](axiom-observability-runbook.md#provider-failure-metrics).
+- **Remaining risk.** The original Fly Terraform state and local backup
+  were both inside the `blue-wolf` Paseo worktree. Paseo recorded the
+  workspace as archived on November 24 at 23:51 UTC, and the directory
+  was removed. The existing app and Machine were imported into protected
+  local state outside the worktree and migrated to the private, versioned
+  OCI bucket. The Infisical-backed deploy identity acquired the Terraform
+  lock and read both matching resource IDs from a fresh directory.
+  Production collector and dashboard verification remained pending at that check.
+  [Fly state recovery runbook](../deploy/fly-runner/README.md#state-recovery).
 
 ## 2026-11-28 — MCP activity summary rejected a noncanonical type in Postgres
 
@@ -41013,3 +41018,28 @@ Local qualification and CI are separate from production throughput acceptance. T
   The focused Cypress spec passed locally against the isolated stack in UTC.
   [PR Cypress failure](https://github.com/Asherlc/dofek/actions/runs/46356048694/job/141640580822)
   · [Main Cypress failure](https://github.com/Asherlc/dofek/actions/runs/46334208550/job/141570997691).
+
+## 2026-11-30 (UTC) — ClickHouse activity sample join profile blocked CI
+
+- **Symptoms and impact.** Main and Dependabot PR #3545 failed
+  `pnpm exec vitest run --project integration --coverage --shard=1/5`.
+  The activity sensor sample integration test reported
+  `AssertionError: expected 203 to be 204` after its result-row checks passed.
+  Required server CI held the affected dependency updates.
+  [Main CI](https://github.com/Asherlc/dofek/actions/runs/46477677241/job/142057757758)
+  · [Dependency PR CI](https://github.com/Asherlc/dofek/actions/runs/46478032992/job/142068242283).
+- **Cause and fix.** The test counted both join stages at the activity-window
+  grain. The pinned ClickHouse plan joins fallback candidates for 101 distinct
+  input samples before joining activity windows. The shared midnight sample
+  belongs to two windows, so the second join contributes 102 rows. The test
+  now derives the exact profile count from those two cardinalities and retains
+  the output row and window assertions.
+  [ClickHouse EXPLAIN](https://clickhouse.com/docs/sql-reference/statements/explain).
+- **Remaining risk.** A future ClickHouse planner change can alter
+  `JoinResultRowCount` while the output rows remain correct. Check the plan
+  again when upgrading ClickHouse.
+- **Validation and follow-up.** The same assertion failed on the local pinned
+  ClickHouse before the correction. All three tests in
+  `activity-sensor-sample-read-model.integration.test.ts` passed afterward.
+  Wait for required CI on the correction, then recheck affected dependency
+  branches on the corrected base.

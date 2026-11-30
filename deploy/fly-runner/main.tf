@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.6"
+  required_version = ">= 1.16.6"
   required_providers {
     fly = {
       source  = "ampbase-io/fly"
@@ -54,14 +54,16 @@ resource "fly_machine" "runner" {
   desired_state = "stopped"
 
   env = var.production_sync ? {
-    ACCOUNT_ERASURE_LEDGER_R2_BUCKET = "dofek-account-erasure-ledger"
-    DEPLOY_ENVIRONMENT               = "production"
-    OTEL_EXPORTER_OTLP_ENDPOINT      = ""
-    OTEL_EXPORTER_OTLP_LOGS_ENDPOINT = "http://127.0.0.1:4318/v1/logs"
-    OTEL_RESOURCE_ATTRIBUTES         = "deployment.environment=production"
-    OTEL_SERVICE_NAME                = "dofek-worker"
-    REDIS_URL                        = "redis://127.0.0.1:6379"
-    SYNC_WORKER_SITE                 = "fly"
+    ACCOUNT_ERASURE_LEDGER_R2_BUCKET                  = "dofek-account-erasure-ledger"
+    DEPLOY_ENVIRONMENT                                = "production"
+    OTEL_EXPORTER_OTLP_ENDPOINT                       = ""
+    OTEL_EXPORTER_OTLP_LOGS_ENDPOINT                  = "http://127.0.0.1:4318/v1/logs"
+    OTEL_EXPORTER_OTLP_METRICS_ENDPOINT               = "http://127.0.0.1:4318/v1/metrics"
+    OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE = "delta"
+    OTEL_RESOURCE_ATTRIBUTES                          = "deployment.environment=production"
+    OTEL_SERVICE_NAME                                 = "dofek-worker"
+    REDIS_URL                                         = "redis://127.0.0.1:6379"
+    SYNC_WORKER_SITE                                  = "fly"
   } : {}
 
   guest {
