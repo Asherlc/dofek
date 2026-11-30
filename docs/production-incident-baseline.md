@@ -41010,6 +41010,9 @@ Local qualification and CI are separate from production throughput acceptance. T
   now derives the exact profile count from those two cardinalities and retains
   the output row and window assertions.
   [ClickHouse EXPLAIN](https://clickhouse.com/docs/sql-reference/statements/explain).
+- **Remaining risk.** A future ClickHouse planner change can alter
+  `JoinResultRowCount` while the output rows remain correct. Check the plan
+  again when upgrading ClickHouse.
 - **Validation and follow-up.** The same assertion failed on the local pinned
   ClickHouse before the correction. All three tests in
   `activity-sensor-sample-read-model.integration.test.ts` passed afterward.
