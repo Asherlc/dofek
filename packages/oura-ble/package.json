@@ -1,6 +1,6 @@
 {
   "name": "@dofek/oura-ble",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Bluetooth pairing and event sync client for Oura Ring",
   "type": "module",
   "license": "MIT",
