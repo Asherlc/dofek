@@ -1,5 +1,25 @@
 # Production Incident Baseline
 
+## 2026-11-30 — ClickHouse join order assertion blocked PR #3570
+
+- **Impact.** The server test gate blocked the Activities date-range fix.
+  The step `pnpm exec vitest run --project integration --coverage --shard=1/5`
+  failed with `AssertionError: expected 203 to be 204` for `JoinResultRowCount`.
+  [Failed CI job](https://github.com/Asherlc/dofek/actions/runs/46492942814/job/142114619931)
+- **Evidence and cause.** The focused test reproduced the same failure on
+  ClickHouse 26.10.4.207. `EXPLAIN` showed the optimizer ran the fallback join
+  before the activity-day join. The two joins emitted 101 and 102 rows,
+  respectively, for a total of 203. Both join orders returned the expected 102
+  final rows, while removing the activity-day predicate produced 10,104
+  intermediate rows and 103 final rows.
+  [ClickHouse join reordering](https://clickhouse.com/blog/the-new-cost-based-join-optimizer-with-reordering-support-for-non-inner-joins)
+- **Fix and follow-up.** The test caps intermediate join rows at 204 and still
+  requires 102 final rows, 102 distinct activities, and the two expected
+  activity IDs for the sample after midnight. All 10 local integration tests
+  for the sensor projection and nearby payload models passed. Verify the
+  server integration shard on the next PR run.
+  [Integration test](../src/db/activity-sensor-sample-read-model.integration.test.ts)
+
 ## 2026-11-28 — MCP activity summary rejected a noncanonical type in Postgres
 
 - **Impact.** One production `get_activity_summary` request failed at
