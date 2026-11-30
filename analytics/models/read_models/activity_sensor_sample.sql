@@ -64,19 +64,16 @@ activity_group_state AS (
 sensor_batch_samples AS (
     SELECT *
     FROM {{ ref('deduped_sensor') }}
+    ORDER BY refresh_version DESC
+    LIMIT 1 BY user_id, channel, recorded_date, recorded_at
 ),
 
 {% if replay_canonical_changes %}
 -- A canonical change can affect a published key without a new sensor event.
 -- Replay only keys already published for groups changed during this batch.
 activity_replay_keys AS (
-    SELECT DISTINCT
-        published.user_id,
-        published.activity_id,
-        published.channel,
-        published.recorded_date,
-        published.recorded_at
-    FROM {{ this }} AS published
+    SELECT published.*
+    FROM {{ this }} AS published FINAL
     WHERE (published.user_id, published.activity_id) IN (
         SELECT user_id, group_activity_id
         FROM activity_group_state
@@ -87,20 +84,23 @@ activity_replay_keys AS (
 {% endif %}
 
 batch_samples AS (
-    SELECT *
-    FROM (
-        SELECT * FROM sensor_batch_samples
-        {% if replay_canonical_changes %}
-        UNION ALL
-        SELECT source.*
-        FROM {{ ref('deduped_sensor').render() }} AS source FINAL
-        WHERE (source.user_id, source.channel, source.recorded_date, source.recorded_at) IN (
-            SELECT user_id, channel, recorded_date, recorded_at FROM activity_replay_keys
-        )
-        {% endif %}
+    SELECT
+        sensor_batch_samples.*,
+        CAST(NULL AS Nullable(UUID)) AS replay_activity_id
+    FROM sensor_batch_samples
+    {% if replay_canonical_changes %}
+    UNION ALL
+    SELECT source.*, toNullable(published.activity_id) AS replay_activity_id
+    FROM {{ ref('deduped_sensor').render() }} AS source FINAL
+    INNER JOIN activity_replay_keys AS published
+        ON published.user_id = source.user_id
+        AND published.channel = source.channel
+        AND published.recorded_date = source.recorded_date
+        AND published.recorded_at = source.recorded_at
+    WHERE (source.user_id, source.channel, source.recorded_date, source.recorded_at) IN (
+        SELECT user_id, channel, recorded_date, recorded_at FROM activity_replay_keys
     )
-    ORDER BY refresh_version DESC
-    LIMIT 1 BY user_id, channel, recorded_date, recorded_at
+    {% endif %}
 ),
 
 -- deduped_sensor keeps a single global winner per timestamp. When that winner's
@@ -213,14 +213,9 @@ resolved_samples AS (
         samples.measurement_kind AS measurement_kind,
         samples.source_activity_id AS source_activity_id,
         samples.is_deleted AS is_deleted,
-        {% if replay_canonical_changes %}
-        (samples.user_id, activity_days.activity_id, samples.channel, samples.recorded_date, samples.recorded_at) IN (
-            SELECT user_id, activity_id, channel, recorded_date, recorded_at FROM activity_replay_keys
-        ) AS replays_activity_key,
-        {% endif %}
         greatest(
             {% if replay_canonical_changes %}
-            if(replays_activity_key, activity_days.group_refreshed_at, samples.refreshed_at),
+            if(samples.replay_activity_id IS NOT null, activity_days.group_refreshed_at, samples.refreshed_at),
             {% endif %}
             samples.refreshed_at,
             activity_days.source_synced_at
@@ -252,10 +247,13 @@ resolved_samples AS (
     WHERE samples.is_deleted = 0
         {% if replay_canonical_changes %}
         AND (
-            (samples.user_id, samples.channel, samples.recorded_date, samples.recorded_at) IN (
-                SELECT user_id, channel, recorded_date, recorded_at FROM sensor_batch_samples
+            samples.replay_activity_id = activity_days.activity_id
+            OR (
+                samples.replay_activity_id IS null
+                AND (samples.user_id, activity_days.activity_id, samples.channel, samples.recorded_date, samples.recorded_at) NOT IN (
+                    SELECT user_id, activity_id, channel, recorded_date, recorded_at FROM activity_replay_keys
+                )
             )
-            OR replays_activity_key
         )
         {% endif %}
 ),
@@ -315,7 +313,18 @@ activity_samples AS (
 
 {% if is_incremental() %}
 existing_activity_samples AS (
-    SELECT existing_samples.*
+    SELECT
+        {% if replay_canonical_changes %}
+        if(
+            (existing_samples.user_id, existing_samples.activity_id, existing_samples.channel,
+                existing_samples.recorded_date, existing_samples.recorded_at) IN (
+                SELECT user_id, activity_id, channel, recorded_date, recorded_at FROM activity_replay_keys
+            ),
+            toNullable(existing_samples.activity_id),
+            CAST(NULL AS Nullable(UUID))
+        ) AS replay_activity_id,
+        {% endif %}
+        existing_samples.*
     FROM {{ this }} AS existing_samples
     WHERE (existing_samples.user_id, existing_samples.channel, existing_samples.recorded_date, existing_samples.recorded_at) IN (
         SELECT
@@ -326,10 +335,7 @@ existing_activity_samples AS (
         FROM sensor_batch_samples
     )
         {% if replay_canonical_changes %}
-        OR (existing_samples.user_id, existing_samples.activity_id, existing_samples.channel,
-            existing_samples.recorded_date, existing_samples.recorded_at) IN (
-            SELECT user_id, activity_id, channel, recorded_date, recorded_at FROM activity_replay_keys
-        )
+        OR replay_activity_id IS NOT null
         {% endif %}
     ORDER BY existing_samples.refresh_version DESC
     LIMIT 1 BY
@@ -360,7 +366,11 @@ stale_activity_samples AS (
     INNER ANY JOIN batch_samples AS samples
         ON samples.user_id = existing_samples.user_id
         AND samples.channel = existing_samples.channel
+        AND samples.recorded_date = existing_samples.recorded_date
         AND samples.recorded_at = existing_samples.recorded_at
+        {% if replay_canonical_changes %}
+        AND isNotDistinctFrom(samples.replay_activity_id, existing_samples.replay_activity_id)
+        {% endif %}
     INNER JOIN activity_group_state
         ON activity_group_state.group_activity_id = existing_samples.activity_id
         AND activity_group_state.user_id = existing_samples.user_id
@@ -413,6 +423,40 @@ SELECT
     activity_samples.is_deleted,
     activity_samples.source_refreshed_at AS refreshed_at
 FROM activity_samples
+{% if replay_canonical_changes %}
+LEFT JOIN activity_replay_keys AS published
+    ON published.user_id = activity_samples.user_id
+    AND published.activity_id = activity_samples.activity_id
+    AND published.channel = activity_samples.channel
+    AND published.recorded_date = activity_samples.recorded_date
+    AND published.recorded_at = activity_samples.recorded_at
+WHERE published.activity_id IS null OR NOT isNotDistinctFrom(
+    tuple(
+        activity_samples.scalar,
+        activity_samples.provider_id,
+        activity_samples.member_activity_id,
+        activity_samples.device_id,
+        activity_samples.source_external_id,
+        activity_samples.source_type,
+        activity_samples.source_metric_stream_id,
+        activity_samples.measurement_kind,
+        activity_samples.is_deleted,
+        activity_samples.source_refreshed_at
+    ),
+    tuple(
+        published.scalar,
+        published.provider_id,
+        published.member_activity_id,
+        published.device_id,
+        published.source_external_id,
+        published.source_type,
+        published.source_metric_stream_id,
+        published.measurement_kind,
+        published.is_deleted,
+        published.refreshed_at
+    )
+)
+{% endif %}
 
 {% if is_incremental() %}
 UNION ALL

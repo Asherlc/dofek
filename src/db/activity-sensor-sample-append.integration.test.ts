@@ -189,5 +189,51 @@ describe("activity sensor sample append reconciliation", () => {
       refreshed_at: "2026-09-08 12:00:00.000000000",
     });
     expect(restored.get(unrelatedGroupId)).toEqual(initial.get(unrelatedGroupId));
+
+    await build("2026-09-08", "2026-09-09");
+    expect(await readSamples()).toEqual(restored);
+  }, 120_000);
+
+  it("keeps the bounded sensor version for unchanged groups sharing a replay key", async () => {
+    await seedSensorFixture(client, database);
+    const build = (start: string, end: string) =>
+      runDbtBatch(database, artifactDirectory, ["activity_sensor_sample"], start, end);
+    await client.command({
+      query: `INSERT INTO ${database}.deduped_activities VALUES
+        ('${unrelatedGroupId}', '${userId}', '2026-09-04 10:00:00', '2026-09-04 11:00:00',
+         '2026-09-04 12:00:00', [], [], 2, 0, '2026-09-04 12:00:00', NULL)`,
+    });
+    // Keep historical versions in distinct parts so dbt can read the earlier event window.
+    await client.command({ query: `SYSTEM STOP MERGES ${database}.deduped_sensor` });
+    const insertAmbientSample = (day: string, version: number, scalar: number, deleted: number) =>
+      client.command({
+        query: `INSERT INTO ${database}.deduped_sensor
+          (user_id, recorded_at, recorded_date, channel, scalar, refresh_version, is_deleted, refreshed_at)
+          VALUES ('${userId}', '2026-09-04 10:45:00', '2026-09-04',
+            'power', {scalar:Float64}, {version:UInt64}, {deleted:UInt8},
+            {refreshedAt:DateTime64(9, 'UTC')})`,
+        query_params: { scalar, version, deleted, refreshedAt: `${day} 13:00:00` },
+      });
+    await insertAmbientSample("2026-09-04", 1, 100, 0);
+    await build("2026-09-04", "2026-09-05");
+    await client.command({
+      query: `INSERT INTO ${database}.deduped_activities VALUES
+        ('${oldGroupId}', '${userId}', '2026-09-04 10:00:00', '2026-09-04 11:00:00',
+         '2026-09-04 12:00:00', ['${movedMemberId}', '${retainedMemberId}'],
+         ['${movedMemberId}', '${retainedMemberId}'], 2, 0, '2026-09-07 12:00:00', NULL)`,
+    });
+    await insertAmbientSample("2026-09-07", 2, 150, 0);
+    await insertAmbientSample("2026-09-08", 3, 150, 1);
+
+    await build("2026-09-07", "2026-09-08");
+    const result = await client.query({
+      query: `SELECT toString(activity_id) AS activity_id, scalar, is_deleted
+        FROM ${database}.activity_sensor_sample FINAL WHERE channel = 'power' ORDER BY activity_id`,
+      format: "JSONEachRow",
+    });
+    expect(await result.json()).toEqual([
+      { activity_id: oldGroupId, scalar: 100, is_deleted: 1 },
+      { activity_id: unrelatedGroupId, scalar: 150, is_deleted: 0 },
+    ]);
   }, 120_000);
 });
