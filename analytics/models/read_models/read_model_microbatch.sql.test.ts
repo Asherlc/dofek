@@ -123,6 +123,7 @@ describe("production analytics read-model build", () => {
       "activity_polarization_zones",
       "activity_power_curve",
       "cycling_activity",
+      "cycling_durability_effort",
       "daily_cycling",
       "provider_metric_stream_daily",
       "provider_change_watermark",
