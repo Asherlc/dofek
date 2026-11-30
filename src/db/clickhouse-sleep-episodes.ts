@@ -17,8 +17,15 @@ export function buildSleepEpisodeAnalysisSelectSql(
   accessScoped = false,
   lowerBoundScoped = true,
   chartDateScoped = false,
+  recordedAsleepOnly = false,
 ): string {
-  return buildSleepSelectSql(true, accessScoped, lowerBoundScoped, chartDateScoped);
+  return buildSleepSelectSql(
+    true,
+    accessScoped,
+    lowerBoundScoped,
+    chartDateScoped,
+    recordedAsleepOnly,
+  );
 }
 
 function buildSleepSelectSql(
@@ -26,6 +33,7 @@ function buildSleepSelectSql(
   accessScoped = false,
   lowerBoundScoped = true,
   chartDateScoped = false,
+  recordedAsleepOnly = false,
 ): string {
   const explicitMain = "('sleep', 'long_sleep', 'main')";
   const explicitNap = "('nap', 'late_nap', 'rest')";
@@ -104,6 +112,23 @@ ${chartBounds}active_sleep AS ${materialized}(
         : ""
     }`
     }`
+      : ""
+  }
+  ${
+    recordedAsleepOnly
+      ? `AND isNotNull(ended_at) AND ended_at > started_at
+  AND (
+    (
+      provider_id IN ('apple_health', 'fitbit')
+      AND staging_available
+      AND isNotNull(deep_minutes) AND isNotNull(rem_minutes)
+      AND isNotNull(light_minutes) AND isNotNull(awake_minutes)
+    )
+    OR (
+      provider_id NOT IN ('apple_health', 'fitbit')
+      AND isNotNull(duration_minutes) AND duration_minutes >= 0
+    )
+  )`
       : ""
   }
   ${accessClause}

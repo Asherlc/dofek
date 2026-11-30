@@ -1,4 +1,7 @@
-import { formatComparisonContext } from "@dofek/format/baseline-context";
+import {
+  formatComparisonContext,
+  formatSleepBaselineContext,
+} from "@dofek/format/baseline-context";
 import { formatHealthStatusLabel } from "@dofek/format/health-status";
 import { formatHealthProvenanceSource } from "@dofek/providers/health-provenance";
 import { Ionicons } from "@expo/vector-icons";
@@ -67,7 +70,11 @@ function expandedDetails(
   return (
     <View style={styles.provenanceDetails}>
       {grouped && baseline != null ? (
-        <Text style={styles.provenance}>Baseline: {baseline}</Text>
+        <Text style={styles.provenance}>
+          {metric.metric === "sleep_duration"
+            ? formatSleepBaselineContext(baseline, metric.provenance)
+            : `Baseline: ${baseline}`}
+        </Text>
       ) : null}
       {!blocked || grouped ? <Text style={styles.rule}>{metric.evaluationRule}</Text> : null}
       <Text style={styles.explanation}>{metric.explanation}</Text>

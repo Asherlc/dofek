@@ -427,6 +427,19 @@ that date so an older daily total does not appear as current progress. See the
 [baseline requirements](./src/services/baseline-progress.ts), and
 [selected-date database regression](./src/routers/daily-metrics.integration.test.ts).
 
+The dashboard's optional `includeSleepDuration` input on `dailyMetrics.trends` adds a
+`sleep_duration` health status. The
+[reader](./src/services/sleep-duration-status.ts) attributes sleep episodes to their local wake
+date, excludes naps and unfinished nights, and keeps the longest recorded duration per date.
+Apple Health and Fitbit readings use recorded asleep-stage minutes. The card shows the reading for
+the current wake date. The prior 30 nights provide the mean and sample deviation, with at least
+three varied prior nights required to classify the status. The response uses the neutral status
+rules and the shared compact duration formatter. Cached responses are scoped by billing access
+window. When the reading is missing and a sleep sync is active or failed, the card shows
+`Sleep duration sync in progress` or `Sleep duration sync failed`. In other missing-reading cases,
+it shows "No sleep recorded for last night". See the
+[real-engine regression](./src/routers/daily-metrics-sleep-duration.integration.test.ts).
+
 ### Current insights findings
 
 `insights.findings` returns current findings and their typed evidence for the

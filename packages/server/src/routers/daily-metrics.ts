@@ -2,8 +2,12 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { baselineRelativeMetricSchema } from "../contracts/baseline-relative-metrics.ts";
 import { HEALTH_METRIC_EVIDENCE_WINDOW_DAYS } from "../contracts/mobile-dashboard-contracts.ts";
-import { selectedChartDateRangeQuery } from "../lib/chart-range.ts";
-import { dateWindowStartString, selectedDateRangeInput } from "../lib/date-window.ts";
+import { selectedChartCustomRangeQuery, selectedChartDateRangeQuery } from "../lib/chart-range.ts";
+import {
+  dateWindowStartString,
+  selectedChartDateRangeInput,
+  selectedDateRangeInput,
+} from "../lib/date-window.ts";
 import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
 import {
   DailyMetricsRecordedRepository,
@@ -24,9 +28,11 @@ import { baselineProcessingStatus } from "../services/baseline-progress.ts";
 import {
   buildDailyMetricHealthStatuses,
   buildRestingHeartRateTrendLabel,
+  buildSleepDurationHealthStatus,
   HEALTH_STATUS_CACHE_KEY_VERSION,
   healthStatusMetricSchema,
 } from "../services/health-status.ts";
+import { getSleepDurationReading } from "../services/sleep-duration-status.ts";
 import { CacheTTL, cachedProtectedQuery, router } from "../trpc.ts";
 
 export type { HrvBaselineRow } from "../repositories/daily-metrics-repository.ts";
@@ -106,9 +112,12 @@ export const dailyMetricsRouter = router({
     },
   ),
 
-  trends: selectedChartDateRangeQuery(
+  trends: selectedChartCustomRangeQuery(
     "dailyMetrics.trends",
     CacheTTL.MEDIUM,
+    selectedChartDateRangeInput("dailyMetrics.trends").extend({
+      includeSleepDuration: z.boolean().optional(),
+    }),
     async ({ ctx, input, range }) => {
       const repo = new DailyMetricsRepository(
         ctx.db,
@@ -124,25 +133,38 @@ export const dailyMetricsRouter = router({
         ctx.accessWindow,
       );
       const processingRepository = new ProcessingRepository(ctx.db, ctx.userId);
-      const [restingHeartRateCte, baselineRelative, processingSnapshot] = await Promise.all([
-        fetchRestingHeartRateValuesCte({
-          sensorStore,
-          userId: ctx.userId,
-          timezone: ctx.timezone,
-          endDate: input.endDate,
-          days: range.days,
-        }),
-        range.days === null
-          ? baselineRepository.latestMetrics(input.endDate, { priority: "dashboard" })
-          : baselineRepository
-              .listRange(
-                dateWindowStartString(input.endDate, Math.max(0, range.days - 1)),
-                input.endDate,
-                { priority: "dashboard" },
-              )
-              .then(latestRecoveryBaselineMetrics),
-        processingRepository.status({ datasets: ["recovery"] }),
-      ]);
+      const includeSleepDuration = input.includeSleepDuration === true;
+      const [restingHeartRateCte, baselineRelative, processingSnapshot, sleepDuration] =
+        await Promise.all([
+          fetchRestingHeartRateValuesCte({
+            sensorStore,
+            userId: ctx.userId,
+            timezone: ctx.timezone,
+            endDate: input.endDate,
+            days: range.days,
+          }),
+          range.days === null
+            ? baselineRepository.latestMetrics(input.endDate, { priority: "dashboard" })
+            : baselineRepository
+                .listRange(
+                  dateWindowStartString(input.endDate, Math.max(0, range.days - 1)),
+                  input.endDate,
+                  { priority: "dashboard" },
+                )
+                .then(latestRecoveryBaselineMetrics),
+          processingRepository.status({
+            datasets: includeSleepDuration ? ["recovery", "sleep"] : ["recovery"],
+          }),
+          includeSleepDuration
+            ? getSleepDurationReading({
+                sensorStore,
+                userId: ctx.userId,
+                timezone: ctx.timezone,
+                accessWindow: ctx.accessWindow,
+                endDate: input.endDate,
+              })
+            : Promise.resolve(null),
+        ]);
       const trends = await repo.getTrends(range.days, input.endDate, restingHeartRateCte);
       if (!trends) return null;
 
@@ -156,6 +178,19 @@ export const dailyMetricsRouter = router({
           HEALTH_METRIC_EVIDENCE_WINDOW_DAYS,
         ),
       );
+      const healthStatusWithSleep = sleepDuration
+        ? [
+            ...healthStatus,
+            buildSleepDurationHealthStatus({
+              value: sleepDuration.value,
+              baseline: sleepDuration.baseline,
+              sampleDeviation: sleepDuration.sampleDeviation,
+              observedDays: sleepDuration.observedDays,
+              processingStatus: baselineProcessingStatus(processingSnapshot, "sleep"),
+              provenance: sleepDuration.provenance,
+            }),
+          ]
+        : healthStatus;
       const restingHeartRateStatus = healthStatus.find(
         (metric) => metric.metric === "resting_heart_rate",
       );
@@ -176,19 +211,21 @@ export const dailyMetricsRouter = router({
           baselineProgress: restingHeartRateStatus.baselineProgress,
         }),
         baselineRelative,
-        healthStatus,
+        healthStatus: healthStatusWithSleep,
       };
     },
+    trendsRowSchema
+      .omit({ metric_evidence: true })
+      .extend({
+        baselineRelative: z.array(baselineRelativeMetricSchema),
+        healthStatus: z.array(healthStatusMetricSchema),
+        restingHeartRateTrendLabel: z.string(),
+      })
+      .nullable(),
     {
       keyVersion: HEALTH_STATUS_CACHE_KEY_VERSION,
-      outputSchema: trendsRowSchema
-        .omit({ metric_evidence: true })
-        .extend({
-          baselineRelative: z.array(baselineRelativeMetricSchema),
-          healthStatus: z.array(healthStatusMetricSchema),
-          restingHeartRateTrendLabel: z.string(),
-        })
-        .nullable(),
+      scopeByAccessWindow: true,
+      validateCachedOutput: true,
     },
   ),
 });

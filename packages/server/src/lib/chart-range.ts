@@ -201,10 +201,16 @@ export function selectedChartCustomRangeQuery<TInput extends { days: RangeDays }
     keyVersion?: string;
     expiresAt?: "localDayBoundary";
     scopeByAccessWindow?: boolean;
+    validateCachedOutput?: boolean;
   } = {},
 ) {
   assertSelectedChartInputKind(endpoint, "custom");
-  return cachedProtectedQuery({ maxAge: ttlMs, ...options })
+  const { validateCachedOutput, ...cacheOptions } = options;
+  return cachedProtectedQuery({
+    maxAge: ttlMs,
+    ...cacheOptions,
+    outputSchema: validateCachedOutput === true ? outputSchema : undefined,
+  })
     .input(inputSchema)
     .output(outputSchema)
     .query(({ ctx, input }) => {

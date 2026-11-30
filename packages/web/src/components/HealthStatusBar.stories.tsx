@@ -283,3 +283,84 @@ export const NarrowDashboardCards: Story = {
     ),
   ],
 };
+
+export const SleepDuration: Story = {
+  parameters: {
+    layout: "padded",
+  },
+  args: {
+    grouped: true,
+    baselineRelative: [],
+    metrics: [
+      hrvMetric({
+        metric: "sleep_duration",
+        label: "Sleep Duration",
+        value: 465,
+        valueText: "7h 45m",
+        baseline: 415,
+        baselineText: "6h 55m",
+        sampleDeviation: 26.5,
+        deviation: 1.89,
+        direction: "above",
+        intent: "neutral",
+        statusToken: "notable_deviation",
+        statusColor: "warning",
+        statusLabel: "Notably above baseline",
+        evaluationRule:
+          "Outside your usual range: 1 to less than 2 standard deviations from baseline",
+        explanation: "Sleep Duration is above your usual range.",
+        provenance: {
+          latestDate: "2026-11-29",
+          sourceProviders: ["whoop"],
+          observedDays: 4,
+          windowDays: 30,
+        },
+      }),
+    ],
+  },
+};
+
+export const SleepDurationMissing: Story = {
+  parameters: {
+    layout: "padded",
+  },
+  args: {
+    grouped: true,
+    baselineRelative: [],
+    metrics: [
+      hrvMetric({
+        metric: "sleep_duration",
+        label: "Sleep Duration",
+        value: null,
+        valueText: null,
+        baseline: 425,
+        baselineText: "7h 5m",
+        sampleDeviation: 26.5,
+        deviation: null,
+        direction: "unknown",
+        intent: "neutral",
+        statusToken: "insufficient_data",
+        statusColor: "muted",
+        statusLabel: "No sleep recorded for last night",
+        evaluationRule: "Needs a current value to compare with your recorded baseline",
+        explanation:
+          "No current Sleep Duration value is available; your recorded baseline is available.",
+        provenance: {
+          latestDate: "2026-11-28",
+          sourceProviders: ["whoop"],
+          observedDays: 5,
+          windowDays: 30,
+        },
+        baselineProgress: {
+          requiredObservationDays: 3,
+          observedObservationDays: 5,
+          hasMeasurableVariation: true,
+          blocker: "missing_source_data",
+          requirement: "A current value to compare with your recorded baseline.",
+          summary: "No current Sleep Duration value is available yet.",
+          action: "Sync time asleep data again to record a current value.",
+        },
+      }),
+    ],
+  },
+};
