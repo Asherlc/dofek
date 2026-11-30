@@ -20,7 +20,7 @@ training = [
 matching = [
     "btrees==6.4",
     "dedupe==3.0.3",
-    "duckdb==2.0.0",
+    "duckdb==2.0.1",
     "leuvenmapmatching==1.1.4",
     "pydantic==2.14.3",
     "rtree==1.4.1",
