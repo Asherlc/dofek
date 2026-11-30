@@ -211,9 +211,10 @@ later. A failed attempt appears in `sync.errors.total` with
 
 When Kaya rejects the refresh credential, the sync records
 `refresh_token_revoked` and uses the existing reconnect notification policy.
-A Withings measurement `401` after a successful token refresh stays visible
-as a failed sync with retry guidance. A rejection from the Withings refresh
-endpoint is handled separately. [Kaya adapter](../src/providers/kaya-sync.ts)
+A Withings measurement `401` or a Kaya data-request `401` after a successful
+token refresh stays visible as a failed sync with retry guidance. Rejection
+by a refresh endpoint is handled separately.
+[Kaya adapter](../src/providers/kaya-sync.ts)
 · [Withings adapter](../src/providers/withings.ts).
 
 ## Access failures

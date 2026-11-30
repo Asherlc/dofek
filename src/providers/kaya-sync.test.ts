@@ -11,6 +11,7 @@ import {
 import { logger } from "../logger.ts";
 import {
   authFailureReasonFromError,
+  ProviderAccessDeniedError,
   ProviderInvalidCredentialsError,
   RefreshTokenRevokedError,
 } from "./auth-errors.ts";
@@ -546,6 +547,30 @@ describe("KayaSyncProvider", () => {
       new KayaSyncProvider().discoverClimbingImages(run(database()), "kaya:ascent:1"),
     ).rejects.toThrow("Kaya refresh token was revoked or expired.");
     expect(mocks.captureException).not.toHaveBeenCalled();
+  });
+
+  it("keeps a repeated photo-request 401 as a denied-access error without reporting", async () => {
+    const db = database();
+    mocks.loadTokens.mockResolvedValue({
+      accessToken: "rejected-access-token",
+      refreshToken: "refresh-token",
+      scopes: JSON.stringify({ kayaUserId: "42" }),
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    mocks.ascents.mockRejectedValue(new KayaApiError("Kaya API request failed (401)", 401));
+    mocks.refreshAccessToken.mockResolvedValue("refreshed-access-token");
+
+    const caught = await new KayaSyncProvider()
+      .discoverClimbingImages(run(db), "kaya:ascent:10")
+      .catch((error: unknown) => error);
+    expect(caught).toBeInstanceOf(ProviderAccessDeniedError);
+    expect(caught).toMatchObject({
+      message: "Kaya rejected the data request (HTTP 401). Try again later.",
+    });
+    expect(shouldReportProviderError(caught)).toBe(false);
+    expect(authFailureReasonFromError(caught)).toBeUndefined();
+    expect(mocks.captureException).not.toHaveBeenCalled();
+    expect(mocks.refreshAccessToken).toHaveBeenCalledTimes(1);
   });
   it.each([false, true])(
     "preserves an attempted route's explicit send status %s across its counted attempts",
@@ -1464,6 +1489,36 @@ describe("KayaSyncProvider", () => {
       expect.objectContaining({ accessToken: "refreshed-access-token" }),
       userId,
     );
+  });
+
+  it("keeps a repeated data-request 401 as a denied-access error without reporting", async () => {
+    const db = database();
+    mocks.loadTokens.mockResolvedValue({
+      accessToken: "rejected-access-token",
+      refreshToken: "refresh-token",
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      scopes: JSON.stringify({ kayaUserId: "42" }),
+    });
+    mocks.refreshAccessToken.mockResolvedValue("refreshed-access-token");
+    mocks.listSessions
+      .mockRejectedValueOnce(new KayaApiError("Kaya API request failed (401)", 401))
+      .mockRejectedValueOnce(new KayaApiError("Kaya API request failed (401)", 401));
+    mocks.ascents.mockResolvedValue([]);
+
+    const result = await new KayaSyncProvider().sync(run(db));
+    expect(result).toMatchObject({
+      recordsSynced: 0,
+      errors: [
+        {
+          message: "Kaya rejected the data request (HTTP 401). Try again later.",
+          cause: expect.any(ProviderAccessDeniedError),
+        },
+      ],
+    });
+    expect(shouldReportProviderError(result.errors[0]?.cause)).toBe(false);
+    expect(authFailureReasonFromError(result.errors[0]?.cause)).toBeUndefined();
+    expect(mocks.captureException).not.toHaveBeenCalled();
+    expect(mocks.refreshAccessToken).toHaveBeenCalledTimes(1);
   });
 
   it("requires a Kaya reconnect when the stored refresh token is rejected", async () => {

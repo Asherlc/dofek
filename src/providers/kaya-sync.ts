@@ -58,6 +58,10 @@ function normalizeKayaHttpError(error: unknown): unknown {
     !Number.isInteger(error.status)
   )
     return error;
+  if (error.status === 401)
+    return new ProviderAccessDeniedError(
+      "Kaya rejected the data request (HTTP 401). Try again later.",
+    );
   if (error.status === 429) return new HttpResponseError(error.message, error.status);
   if (error.status < 500 || error.status > 599) return error;
   return new ProviderServiceUnavailableError({
