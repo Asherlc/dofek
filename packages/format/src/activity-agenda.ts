@@ -6,6 +6,8 @@ import { formatDateMedium, formatDateShort, shiftDateYmd } from "./format.ts";
 
 export type ActivityAgendaPreset = "this-week" | "4-weeks" | "8-weeks" | "12-weeks";
 
+export const DEFAULT_COMPLETED_ACTIVITY_PRESET: ActivityAgendaPreset = "4-weeks";
+
 export type ActivityAgendaDateOrder = "oldest" | "newest";
 
 /** The planned-workout endpoint accepts up to 90 inclusive calendar dates. */

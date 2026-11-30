@@ -839,7 +839,7 @@ describe("ActivitiesScreen", () => {
       screen.getByRole("button", { name: "Merge selected activities" }).hasAttribute("disabled"),
     ).toBe(true);
     expect(screen.getByText("Select activities of one type to merge.")).toBeDefined();
-    expect(activityMocks.overviewInput).toEqual({ weeks: 1, endDate: expect.any(String) });
+    expect(activityMocks.overviewInput).toEqual({ weeks: 4, endDate: expect.any(String) });
   });
 
   it("paginates the activity card history", () => {
@@ -1040,6 +1040,34 @@ describe("ActivitiesScreen", () => {
       vi.useRealTimers();
     });
 
+    it("shows Sunday activity in the default four-week range on Monday", () => {
+      vi.setSystemTime(new Date(2026, 10, 30, 12));
+      activityMocks.mockQuery = {
+        data: [
+          {
+            date: "2026-11-29",
+            activities: [activity({ name: "Sunday ride", startedAt: "2026-11-29T18:00:00.000Z" })],
+          },
+        ],
+        isLoading: false,
+        isError: false,
+        error: null,
+      };
+
+      render(<ActivitiesScreen />);
+
+      expect(activityMocks.weekListInput).toMatchObject({
+        weeks: 4,
+        startDate: "2026-11-03",
+        endDate: "2026-11-30",
+        dateOrder: "newest",
+        page: 0,
+      });
+      expect(activityMocks.overviewInput).toEqual({ weeks: 4, endDate: "2026-11-30" });
+      expect(screen.getByRole("button", { name: "Date range, 4 weeks" })).toBeDefined();
+      expect(screen.getByText("Sunday ride")).toBeDefined();
+    });
+
     it("defaults to newest completed timestamps and switches to all of today's and future plans", () => {
       activityMocks.mockQuery = {
         data: [
@@ -1212,8 +1240,6 @@ describe("ActivitiesScreen", () => {
       };
 
       const { rerender } = render(<ActivitiesScreen />);
-      fireEvent.click(screen.getByRole("button", { name: /^Date range/ }));
-      fireEvent.click(screen.getByText("4 weeks"));
       expect(activityMocks.weekListInput).toMatchObject({
         startDate: "2026-10-28",
         endDate: "2026-11-24",
@@ -1290,6 +1316,8 @@ describe("ActivitiesScreen", () => {
       };
 
       render(<ActivitiesScreen />);
+      fireEvent.click(screen.getByRole("button", { name: /^Date range/ }));
+      fireEvent.click(screen.getByRole("button", { name: "This week" }));
       expect(activityMocks.weekListInput).toMatchObject({
         startDate: "2026-11-23",
         endDate: "2026-11-29",
@@ -1366,8 +1394,6 @@ describe("ActivitiesScreen", () => {
       };
 
       const { rerender } = render(<ActivitiesScreen />);
-      fireEvent.click(screen.getByRole("button", { name: /^Date range/ }));
-      fireEvent.click(screen.getByText("4 weeks"));
       expect(screen.getByText("Historical ride")).toBeDefined();
 
       activityMocks.mockQuery = {

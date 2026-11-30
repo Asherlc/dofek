@@ -1,3 +1,4 @@
+import { DEFAULT_COMPLETED_ACTIVITY_PRESET } from "@dofek/format/activity-agenda";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { fn } from "storybook/test";
 import { ActivityControls } from "./ActivityControls.tsx";
@@ -8,7 +9,7 @@ const meta = {
   args: {
     activityTypes: ["cycling", "running"],
     activityType: "all",
-    preset: "this-week",
+    preset: DEFAULT_COMPLETED_ACTIVITY_PRESET,
     showHidden: false,
     searching: false,
     canSelect: true,
