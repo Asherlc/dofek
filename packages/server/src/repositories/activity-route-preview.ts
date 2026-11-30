@@ -48,22 +48,47 @@ export async function getActivityMapReadiness(
   // readiness must use the same active set. Record-level reads keep provenance
   // members because they can still surface an absent member's pending state.
   const historyScope = activities[0]?.activeMemberActivityIds !== undefined;
-  const members = activities.flatMap((activity) =>
-    (activity.activeMemberActivityIds ?? activity.memberActivityIds).map((memberActivityId) => ({
-      activityId: activity.id,
-      routeActivityId: activity.routeActivityId,
-      memberActivityId,
-    })),
-  );
-  if (members.length === 0) return new Map();
+  const groupedMembers = activities
+    .map((activity) => ({
+      activity,
+      memberActivityIds: activity.activeMemberActivityIds ?? activity.memberActivityIds,
+    }))
+    .filter((group) => group.memberActivityIds.length > 0);
+  if (groupedMembers.length === 0) return new Map();
+
+  // Keep every member of a canonical activity in one request so its readiness
+  // cannot depend on where a chunk boundary lands.
+  const chunks: (typeof groupedMembers)[] = [];
+  let pending: typeof groupedMembers = [];
+  let pendingMembers = 0;
+  for (const group of groupedMembers) {
+    if (
+      pendingMembers + group.memberActivityIds.length > activityMapReadinessChunkSize &&
+      pending.length > 0
+    ) {
+      chunks.push(pending);
+      pending = [];
+      pendingMembers = 0;
+    }
+    pending.push(group);
+    pendingMembers += group.memberActivityIds.length;
+  }
+  if (pending.length > 0) chunks.push(pending);
 
   const readiness = new Map<string, ActivityMapReadinessStatus>();
-  for (let index = 0; index < members.length; index += activityMapReadinessChunkSize) {
-    const chunk = members.slice(index, index + activityMapReadinessChunkSize);
+  for (const chunk of chunks) {
+    const members = chunk.flatMap(({ activity, memberActivityIds }) =>
+      memberActivityIds.map((memberActivityId) => ({
+        activityId: activity.id,
+        routeActivityId: activity.routeActivityId,
+        memberActivityId,
+      })),
+    );
     const rows = await sensorStore.query(
       activityMapReadinessRowSchema,
       `WITH activity_members AS (
-        SELECT member.1 AS activity_id, member.2 AS route_activity_id, member.3 AS member_activity_id
+        SELECT member.1 AS activity_id, member.2 AS route_activity_id, member.3 AS member_activity_id,
+          {userId:UUID} AS user_id
         FROM (
           SELECT arrayJoin(arrayZip(
             {activityIds:Array(UUID)}, {routeActivityIds:Array(UUID)}, {memberActivityIds:Array(UUID)}
@@ -78,12 +103,15 @@ export async function getActivityMapReadiness(
          AND changes.user_id = {userId:UUID}
         GROUP BY activity_members.activity_id, activity_members.route_activity_id
       ), route_state AS (
-        SELECT activity_id, max(source_refreshed_at) AS refreshed_at,
-          countIf(is_deleted = 0 AND lat IS NOT NULL AND lng IS NOT NULL) AS gps_count
-        FROM analytics.activity_location_sample FINAL
-        WHERE user_id = {userId:UUID} AND activity_id IN {routeActivityIds:Array(UUID)}
-          ${historyScope ? "AND member_activity_id IN {memberActivityIds:Array(UUID)}" : ""}
-        GROUP BY activity_id
+        SELECT activity_members.route_activity_id AS activity_id,
+          max(location.source_refreshed_at) AS refreshed_at,
+          countIf(location.is_deleted = 0 AND location.lat IS NOT NULL AND location.lng IS NOT NULL) AS gps_count
+        FROM activity_members
+        INNER JOIN analytics.activity_location_sample AS location FINAL
+          ON location.activity_id = activity_members.route_activity_id
+         AND location.user_id = activity_members.user_id
+         ${historyScope ? "AND location.member_activity_id = activity_members.member_activity_id" : ""}
+        GROUP BY activity_members.route_activity_id
       )
       SELECT toString(source_state.activity_id) AS activity_id,
         multiIf(
@@ -97,9 +125,9 @@ export async function getActivityMapReadiness(
       LEFT JOIN route_state ON route_state.activity_id = source_state.route_activity_id`,
       {
         userId,
-        activityIds: chunk.map((member) => member.activityId),
-        routeActivityIds: chunk.map((member) => member.routeActivityId),
-        memberActivityIds: chunk.map((member) => member.memberActivityId),
+        activityIds: members.map((member) => member.activityId),
+        routeActivityIds: members.map((member) => member.routeActivityId),
+        memberActivityIds: members.map((member) => member.memberActivityId),
       },
     );
     // A group can be split across requests; a later chunk must not downgrade a

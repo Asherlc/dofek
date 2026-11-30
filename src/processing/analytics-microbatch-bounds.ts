@@ -47,6 +47,12 @@ const replaySampleBoundsRowsSchema = z.tuple([
   }),
 ]);
 
+const sampleTableRowsSchema = z.tuple([
+  z.object({
+    table_count: z.number(),
+  }),
+]);
+
 export interface AnalyticsMicrobatchBounds {
   sensor_scalar_sample_begin: string;
   deduped_sensor_begin: string;
@@ -73,15 +79,29 @@ FROM ingest.metric_stream`,
     format: "JSONEachRow",
   });
   const [sourceBounds] = sourceBoundsRowsSchema.parse(await result.json());
-  // Membership and activity-bound changes add no sensor timestamps. Replay only
-  // published sample keys that no longer match the canonical active set or
-  // window, so their fallback/tombstone logic runs without rechecking history
-  // that has never produced a sample row.
-  const replayResult = await clickHouse.query({
-    query: `SELECT toString(minIfOrNull(toDate(recorded_at), needs_replay)) AS sample_begin
+  // The dbt-created sample table is absent on a first build; there is nothing to
+  // replay then and the model build will create it.
+  const [sampleTable] = sampleTableRowsSchema.parse(
+    await clickHouse
+      .query({
+        query: `SELECT count() AS table_count
+FROM system.tables
+WHERE database = 'analytics' AND name = 'activity_sensor_sample'`,
+        format: "JSONEachRow",
+      })
+      .then((response) => response.json()),
+  );
+  let sampleBegin: string | null = null;
+  if (sampleTable.table_count > 0) {
+    // Membership and activity-bound changes add no sensor timestamps. Replay
+    // published keys on the model's refresh-time axis when they no longer match
+    // the canonical active set or window. Tombstones are included: a member can
+    // become active again or an activity window can expand.
+    const replayResult = await clickHouse.query({
+      query: `SELECT toString(minIfOrNull(toDate(refreshed_at), needs_replay)) AS sample_begin
 FROM (
   SELECT
-    published.recorded_at AS recorded_at,
+    published.refreshed_at AS refreshed_at,
     (published.member_activity_id IS NOT NULL
       AND NOT has(canonical.active_member_activity_ids, published.member_activity_id))
     OR published.recorded_at < canonical.started_at
@@ -93,14 +113,15 @@ FROM (
   INNER JOIN analytics.deduped_activities AS canonical FINAL
     ON canonical.activity_id = published.activity_id
    AND canonical.user_id = published.user_id
-  WHERE published.is_deleted = 0 AND canonical.is_deleted = 0
+  WHERE canonical.is_deleted = 0
 )`,
-    format: "JSONEachRow",
-  });
-  const [replayBounds] = replaySampleBoundsRowsSchema.parse(await replayResult.json());
+      format: "JSONEachRow",
+    });
+    const [replayBounds] = replaySampleBoundsRowsSchema.parse(await replayResult.json());
+    sampleBegin = replayBounds.sample_begin;
+  }
   const currentUtcDay = now.toISOString().slice(0, 10);
   const scalarBegin = sourceBounds.scalar_begin ?? currentUtcDay;
-  const sampleBegin = replayBounds.sample_begin;
   const activitySensorBegin = sampleBegin && sampleBegin < scalarBegin ? sampleBegin : scalarBegin;
 
   return {

@@ -45,13 +45,17 @@ batch_samples AS (
 -- next eligible candidate captured at the same timestamp. Candidates use the
 -- same ranking as deduped_sensor and are resolved per group below.
 fallback_source AS (
-    SELECT samples.*
-    FROM {{ ref('sensor_scalar_sample').render() }} AS samples
-    WHERE (samples.user_id, samples.channel, samples.recorded_date, samples.recorded_at) IN (
+    SELECT current_samples.*
+    FROM (
+        SELECT samples.*
+        FROM {{ ref('sensor_scalar_sample').render() }} AS samples
+        ORDER BY _peerdb_version DESC
+        LIMIT 1 BY id
+    ) AS current_samples
+    WHERE (current_samples.user_id, current_samples.channel,
+        current_samples.recorded_date, current_samples.recorded_at) IN (
         SELECT user_id, channel, recorded_date, recorded_at FROM batch_samples
     )
-    ORDER BY _peerdb_version DESC
-    LIMIT 1 BY id
 ),
 
 fallback_candidates AS (

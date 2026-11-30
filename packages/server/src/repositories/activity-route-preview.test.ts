@@ -74,7 +74,9 @@ describe("getActivityMapReadiness", () => {
     ]);
 
     expect(capturedParams?.memberActivityIds).toEqual(["member-a-live"]);
-    expect(capturedQuery).toContain("member_activity_id IN {memberActivityIds:Array(UUID)}");
+    expect(capturedQuery).toContain(
+      "location.member_activity_id = activity_members.member_activity_id",
+    );
   });
 
   it("bounds each request to 1,000 flattened member rows across large histories", async () => {
@@ -118,34 +120,30 @@ describe("getActivityMapReadiness", () => {
     expect(allMembers.at(-1)).toBe("member-1001-4");
   });
 
-  it.each([
-    { chunkStatuses: ["unavailable", "processing"], expected: "processing" },
-    { chunkStatuses: ["processing", "unavailable"], expected: "processing" },
-    { chunkStatuses: ["unavailable", "awaiting_summary"], expected: "awaiting_summary" },
-  ] as const)(
-    "keeps $expected when a group split across chunks reports $chunkStatuses",
-    async ({ chunkStatuses, expected }) => {
-      const splitGroup = "split-group";
-      const activities = [
-        ...Array.from({ length: 249 }, (_, index) => {
-          const suffix = index + 1;
-          return {
-            id: `record-${suffix}`,
-            routeActivityId: `route-${suffix}`,
-            memberActivityIds: [
-              `member-${suffix}-1`,
-              `member-${suffix}-2`,
-              `member-${suffix}-3`,
-              `member-${suffix}-4`,
-            ],
-          };
-        }),
-        {
-          id: splitGroup,
-          routeActivityId: "split-route",
-          memberActivityIds: Array.from({ length: 8 }, (_, index) => `split-member-${index + 1}`),
-        },
-      ];
+  it("does not change a group's status based on which chunk contains it", async () => {
+    const splitGroup = "split-group";
+    const makeActivities = (placeSplitFirst: boolean) => {
+      const records = Array.from({ length: 249 }, (_, index) => {
+        const suffix = index + 1;
+        return {
+          id: `record-${suffix}`,
+          routeActivityId: `route-${suffix}`,
+          memberActivityIds: [
+            `member-${suffix}-1`,
+            `member-${suffix}-2`,
+            `member-${suffix}-3`,
+            `member-${suffix}-4`,
+          ],
+        };
+      });
+      const split = {
+        id: splitGroup,
+        routeActivityId: "split-route",
+        memberActivityIds: Array.from({ length: 8 }, (_, index) => `split-member-${index + 1}`),
+      };
+      return placeSplitFirst ? [split, ...records] : [...records, split];
+    };
+    const statusFor = (activities: ReturnType<typeof makeActivities>) => {
       const captured: Array<Record<string, unknown>> = [];
       const sensorStore = {
         query: async <TSchema extends z.ZodType>(
@@ -154,20 +152,65 @@ describe("getActivityMapReadiness", () => {
           params?: Record<string, unknown>,
         ): Promise<z.infer<TSchema>[]> => {
           captured.push(params ?? {});
-          const status = chunkStatuses[captured.length - 1] ?? "unavailable";
+          const parsed = readinessParamsSchema.parse(params);
+          const status = parsed.memberActivityIds.includes("split-member-1")
+            ? "processing"
+            : "unavailable";
           return [schema.parse({ activity_id: splitGroup, status })];
         },
       };
+      return getActivityMapReadiness(sensorStore, "requested-user", activities);
+    };
 
-      const result = await getActivityMapReadiness(sensorStore, "requested-user", activities);
+    const first = await statusFor(makeActivities(true));
+    const last = await statusFor(makeActivities(false));
+    expect(first.get(splitGroup)).toBe("processing");
+    expect(last.get(splitGroup)).toBe("processing");
+  });
 
-      expect(captured).toHaveLength(2);
-      const parsedChunks = captured.map((params) => readinessParamsSchema.parse(params));
-      expect(parsedChunks[0]?.memberActivityIds).toContain("split-member-1");
-      expect(parsedChunks[1]?.memberActivityIds).toContain("split-member-8");
-      expect(result.get(splitGroup)).toBe(expected);
-    },
-  );
+  it("keeps a canonical activity's members together when a chunk boundary falls inside it", async () => {
+    const splitGroup = "split-group";
+    const activities = [
+      ...Array.from({ length: 249 }, (_, index) => {
+        const suffix = index + 1;
+        return {
+          id: `record-${suffix}`,
+          routeActivityId: `route-${suffix}`,
+          memberActivityIds: [
+            `member-${suffix}-1`,
+            `member-${suffix}-2`,
+            `member-${suffix}-3`,
+            `member-${suffix}-4`,
+          ],
+        };
+      }),
+      {
+        id: splitGroup,
+        routeActivityId: "split-route",
+        memberActivityIds: Array.from({ length: 8 }, (_, index) => `split-member-${index + 1}`),
+      },
+    ];
+    const captured: Array<Record<string, unknown>> = [];
+    const sensorStore = {
+      query: async <TSchema extends z.ZodType>(
+        schema: TSchema,
+        _query: string,
+        params?: Record<string, unknown>,
+      ): Promise<z.infer<TSchema>[]> => {
+        captured.push(params ?? {});
+        return [schema.parse({ activity_id: splitGroup, status: "processing" })];
+      },
+    };
+
+    await getActivityMapReadiness(sensorStore, "requested-user", activities);
+
+    const parsedChunks = captured.map((params) => readinessParamsSchema.parse(params));
+    expect(parsedChunks).toHaveLength(2);
+    expect(parsedChunks[0]?.memberActivityIds).not.toContain("split-member-1");
+    expect(parsedChunks[1]?.memberActivityIds).toEqual(
+      Array.from({ length: 8 }, (_, index) => `split-member-${index + 1}`),
+    );
+  });
 
   it.each([
     { name: "no activities", activities: [] },

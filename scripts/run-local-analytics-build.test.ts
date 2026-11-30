@@ -67,7 +67,7 @@ describe("runLocalAnalyticsBuild", () => {
       query: vi
         .fn()
         .mockResolvedValueOnce({ json: async () => [{ scalar_begin: "2025-02-03" }] })
-        .mockResolvedValueOnce({ json: async () => [{ sample_begin: null }] }),
+        .mockResolvedValueOnce({ json: async () => [{ table_count: 0 }] }),
     };
     const runDbt = vi.fn(async () => 0);
 
@@ -106,7 +106,7 @@ describe("runLocalAnalyticsBuild", () => {
       query: vi
         .fn()
         .mockResolvedValueOnce({ json: async () => [{ scalar_begin: null }] })
-        .mockResolvedValueOnce({ json: async () => [{ sample_begin: null }] }),
+        .mockResolvedValueOnce({ json: async () => [{ table_count: 0 }] }),
     };
 
     await expect(

@@ -675,9 +675,13 @@ ORDER BY user_id, group_id;
 ```
 
 After the schema migrations and CDC catch-up, refresh the matching projections in
-dependency order with bounded scopes: canonical activity membership, then scalar
-and location summaries, then the final activity summary. Do not start a later
-step while an earlier one still has uninitialized live rows.
+dependency order with bounded scopes: canonical activity membership, then a
+bounded `activity_sensor_sample` replay for groups whose active members or
+activity window changed, then scalar and location summaries, then the final
+activity summary. The full-refresh selector intentionally excludes
+`activity_sensor_sample`, so this replay is a separate required stage for
+historical membership changes. Do not start a later step while an earlier one
+still has uninitialized live rows.
 
 Require zero unexplained mismatches between the PostgreSQL and ClickHouse
 active-member sets, and a valid source version for every covered group with a

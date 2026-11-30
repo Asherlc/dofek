@@ -7,11 +7,13 @@ import {
 function clickHouseWithRows(
   rows: readonly { scalar_begin: string | null }[],
   sampleBegin: string | null = null,
+  sampleTableExists = true,
 ): AnalyticsMicrobatchQueryClient {
   return {
     query: vi
       .fn()
       .mockResolvedValueOnce({ json: async () => structuredClone(rows) })
+      .mockResolvedValueOnce({ json: async () => [{ table_count: sampleTableExists ? 1 : 0 }] })
       .mockResolvedValueOnce({ json: async () => [{ sample_begin: sampleBegin }] }),
   };
 }
@@ -32,7 +34,7 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
       activity_sensor_sample_begin: "2025-02-03",
     });
 
-    expect(clickHouse.query).toHaveBeenCalledTimes(2);
+    expect(clickHouse.query).toHaveBeenCalledTimes(3);
     expect(clickHouse.query).toHaveBeenCalledWith({
       query: expect.stringContaining("FROM ingest.metric_stream"),
       format: "JSONEachRow",
@@ -85,6 +87,19 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
       deduped_sensor_begin: "2025-06-07",
       activity_sensor_sample_begin: "2024-03-01",
     });
+  });
+
+  it("uses the scalar source date when the sample table does not exist yet", async () => {
+    const clickHouse = clickHouseWithRows([{ scalar_begin: "2025-06-07" }], "2024-03-01", false);
+
+    await expect(
+      resolveAnalyticsMicrobatchBounds(clickHouse, new Date("2026-07-24T00:00:00.000Z")),
+    ).resolves.toEqual({
+      sensor_scalar_sample_begin: "2025-06-07",
+      deduped_sensor_begin: "2025-06-07",
+      activity_sensor_sample_begin: "2025-06-07",
+    });
+    expect(clickHouse.query).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the scalar source date when published sample keys are newer", async () => {
