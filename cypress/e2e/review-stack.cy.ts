@@ -21,10 +21,9 @@ describe("Review stack canonical activity routes", () => {
     cy.url().should("include", "/activities");
     cy.contains("h1", "Activities").should("be.visible");
 
-    // The current week can be empty just after the Monday rollover, so widen
-    // the range before asserting the detail links.
+    // The fixture starts yesterday and the current week is empty on Mondays.
     cy.contains("label", "Date range").find("select").select("4-weeks");
-    cy.wait("@activityCalendar");
+    cy.wait("@activityCalendar").its("response.statusCode").should("eq", 200);
 
     cy.get('a[href^="/activity/"]')
       .should("have.length.greaterThan", 0)
