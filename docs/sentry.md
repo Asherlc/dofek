@@ -163,10 +163,12 @@ scheduled two-failure warning skip this known outcome. Unexpected errors in
 the same sync can still trigger alerts. [Kilter Board adapter](../src/lib/kilter-board-directory.ts).
 
 Classification requires a known transport shape or an explicit credential
-marker from Dofek's own password-check rejection. A generic 401/403, BAD_REQUEST,
-or vendor credential error class does not establish invalid credentials: existing
-Kaya and Zepp classes also represent unexpected response failures. Unknown HTTP authorization diagnostics, malformed responses,
-storage failures, and unhandled exceptions remain reportable. Browser console
+marker from Dofek's own password-check rejection. Determining whether a generic
+401/403, BAD_REQUEST, or vendor credential error means invalid credentials
+requires provider-specific evidence. Kaya and Zepp credential error classes can
+also represent unexpected response failures. Unexplained authorization failures,
+malformed responses, storage failures, and unhandled exceptions remain
+reportable. Browser console
 messages do not independently create PostHog exception issues; explicit reports
 and genuine unhandled errors/rejections still do. See PostHog's
 [exception capture options](https://posthog.com/docs/error-tracking/installation/web).
@@ -179,23 +181,41 @@ cancellation. See the [shared classifier](../packages/telemetry/src/handled-fail
 
 ## Provider sync failures
 
-Users receive failed-sync status and reconnect/retry guidance through the shared
-sync API and the web/mobile history presentation. Per-attempt exception reporting
-uses the [provider reporting predicate](../src/lib/provider-error-reporting.ts):
-recognized typed auth failures, transport outages/timeouts, rate limits, and
-direct cancellation remain in operational status, logs, and metrics. Unexpected
-schema, parsing, database, and unexplained authorization failures remain
-reportable. A generic HTTP 401/403 alone does not establish an expected account
-failure. This preserves Sentry's role for actionable exceptions; see its
-[capture API](https://docs.sentry.io/platforms/javascript/guides/node/usage/#capturing-errors).
+The [provider reporting predicate](../src/lib/provider-error-reporting.ts)
+classifies per-attempt failures, targeted webhook fallback, and failed provider
+queue attempts. Recognized access denials, credential failures, HTTP 5xx
+responses, timeouts, and rate limits remain visible in sync status, logs,
+and metrics such as `sync.errors.total`. Unexpected parsing, schema, and database
+failures still reach Sentry. A generic HTTP 401/403 requires provider-specific
+evidence before Dofek can classify it as an expected account outcome.
+The [HTTP diagnostics wrapper](../src/lib/provider-diagnostics.ts) records raw
+`401` and `403` responses in structured logs and in
+`provider.http.authorization_rejections`, labeled by provider and HTTP status.
+The provider's final outcome determines whether to capture an exception.
+[Sentry capture API](https://docs.sentry.io/platforms/javascript/guides/node/usage/#capturing-errors).
 
-The [sync-log policy](../src/db/sync-log.ts) checks for a warning at exactly two
-consecutive scheduled overall-sync failures. If every cause is a typed provider
-HTTP `500`–`599` response or a typed provider timeout, the failure is recorded in
-sync status, logs, and metrics. Unclassified transport failures and mixed results
-containing an unexpected cause still raise the warning. The
-[user notification policy](../src/db/provider-issue-notification.ts) deduplicates
-authorization notifications until recovery.
+At exactly two consecutive scheduled overall-sync failures, the
+[sync-log policy](../src/db/sync-log.ts) raises a Sentry warning when the
+current attempt has an unexpected or unclassified cause, or lacks cause data.
+The shared sync API continues to show failed status and retry or reconnect
+guidance in web and mobile history. The
+[user notification policy](../src/db/provider-issue-notification.ts)
+deduplicates authorization notifications until recovery.
+
+Withings measurement status `2555` is a documented access denial. The
+Withings adapter classifies it as `access_denied` and suggests trying again
+later. A failed attempt appears in `sync.errors.total` with
+`provider=withings` and `failure_kind=access_denied`.
+[Withings API reference](https://developer.withings.com/api-reference/)
+· [Withings adapter](../src/providers/withings.ts).
+
+When Kaya rejects the refresh credential, the sync records
+`refresh_token_revoked` and uses the existing reconnect notification policy.
+A Withings measurement `401` or a Kaya data-request `401` after a successful
+token refresh stays visible as a failed sync with retry guidance. Rejection
+by a refresh endpoint is handled separately.
+[Kaya adapter](../src/providers/kaya-sync.ts)
+· [Withings adapter](../src/providers/withings.ts).
 
 ## Access failures
 

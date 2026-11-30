@@ -87,12 +87,19 @@ describe("captureException dual reporting", () => {
     const invalidResponse = new SyntaxError("Invalid catalogue response");
     const cycle = new Error("Cyclic cause");
     cycle.cause = cycle;
+    const cyclicTimeout = new ProviderRequestTimeoutError({
+      providerId: "kaya",
+      timeoutMs: 120_000,
+    });
+    const cyclicAggregate = new AggregateError([cyclicTimeout]);
+    cyclicTimeout.cause = cyclicAggregate;
     const failures = [
       new AggregateError([timeout, invalidResponse]),
       new AggregateError([timeout], "another failure", { cause: invalidResponse }),
       new AggregateError([]),
       new Error("provider request timed out"),
       cycle,
+      cyclicAggregate,
     ];
 
     for (const failure of failures) captureException(failure);

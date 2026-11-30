@@ -40923,3 +40923,51 @@ Local qualification and CI are separate from production throughput acceptance. T
 - **Retrospective.** The native stack identified the blocking API directly. If
   the hang recurs, correlating its timestamp with the lifecycle events that request
   cancellation would help identify the initiating path.
+
+## 2026-11-30 (UTC) — Withings denied one scheduled measurement fetch
+
+- **Symptoms and impact.** The 01:00 UTC scheduled Withings sync for one
+  account imported zero records. The first fatal worker log line for the
+  provider attempt was `[worker] Withings sync error: metric_stream: Withings API error (status 2555)`.
+  The production `fitness.sync_log` recorded 665 successful Withings syncs
+  and one failure over the preceding 14 days.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7873833598/events/5668ed0f98cc4803be554fc87fbb1d00/).
+- **Cause.** Withings returned JSON status `2555` (Unauthorized) for
+  `/measure` with `action=getmeas`. Dofek had refreshed the access token and
+  synced successfully for the same account at 00:30 UTC. The token's stored
+  expiration was 03:30 UTC. Dofek's immediate refresh-and-retry path handles
+  JSON status `401` (Authentication failed). Withings publishes an error
+  category for `2555`, and the captured event does not identify the reason
+  for the denial. [Withings API reference](https://developer.withings.com/api-reference/)
+  · [Deployed refresh predicate](https://github.com/Asherlc/dofek/blob/cb59c8a8ed597c69a14655f2334dca446197e89f/src/providers/withings.ts#L163).
+- **Recovery.** The same account's next scheduled run succeeded at
+  01:30:02 UTC using the saved token. The worker loaded the same expiration
+  timestamp and did not refresh the token. The successful run imported zero
+  records, which confirms the fetch recovered. Sentry still showed a single
+  occurrence when checked after the successful run.
+- **Remaining risk and follow-up.** Withings did not disclose the reason for
+  the denial in the evidence available to Dofek. If `2555` recurs, compare
+  adjacent runs for the same account and obtain provider-side details before
+  choosing a credential or retry change.
+- **Reporting follow-up.** The adapter maps `2555` to the existing
+  `access_denied` sync metric. The worker uses the same provider failure
+  policy for individual errors, webhook fallback, failed queue attempts, and
+  repeated scheduled failures. The HTTP authorization counter also records
+  rejections that a successful token refresh resolves.
+  [Provider sync failure policy](sentry.md#provider-sync-failures).
+- **CI follow-up (2026-11-30 UTC).** Four `Run Stryker` jobs on PR #3540
+  failed with `Final mutation score … under breaking threshold 75`. Some
+  provider behavior was covered only in integration tests, and the unit tests
+  did not assert Crimpd's unexpected failure capture or Ziva's timeout metadata.
+  The new unit coverage killed all 12 mutants in the affected ranges with
+  the CI configuration. All 200 tests in the four focused unit suites passed.
+  [Mutation failure](https://github.com/Asherlc/dofek/actions/runs/46356048694/job/141641325406).
+- **Browser smoke test.** `pnpm e2e:web:run` also failed at
+  `cypress/e2e/review-stack.cy.ts:25` because Cypress found no
+  `a[href^="/activity/"]` links. Both the main and PR failure screenshots
+  show the Activities page on Monday with zero activities in the current
+  week and six in the preceding week. The smoke test selects the four-week
+  view before verifying seeded activity links and their canonical detail IDs.
+  The focused Cypress spec passed locally against the isolated stack in UTC.
+  [PR Cypress failure](https://github.com/Asherlc/dofek/actions/runs/46356048694/job/141640580822)
+  · [Main Cypress failure](https://github.com/Asherlc/dofek/actions/runs/46334208550/job/141570997691).

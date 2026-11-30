@@ -4,8 +4,11 @@ import {
 } from "@dofek/provider-http/rate-limit";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ProviderStreamAbortedError } from "../lib/provider-error-reporting.ts";
-import { ProviderAccessDeniedError } from "../providers/auth-errors.ts";
+import {
+  ProviderStreamAbortedError,
+  providerSyncFailureKind,
+} from "../lib/provider-error-reporting.ts";
+import { AccessTokenExpiredError, ProviderAccessDeniedError } from "../providers/auth-errors.ts";
 import { createMockDatabase } from "../providers/test-helpers.ts";
 import { AccountErasureUserFencedError } from "./account-erasure.ts";
 import type { SyncLogEntry } from "./sync-log.ts";
@@ -155,14 +158,14 @@ describe("logSync", () => {
     });
   });
 
-  it("fingerprints a repeated typed access denial as access_denied", async () => {
+  it("keeps a repeated typed access denial operational without a Sentry warning", async () => {
     db = createMockDatabase({ executeResult: [{ consecutive_failures: "2" }] });
     const denial = new ProviderAccessDeniedError(
-      "theCrag denied logbook access (403). Check your API key.",
+      "Withings denied access to measurements (status 2555). Try again later.",
     );
 
     await logSync(db.db, {
-      providerId: "thecrag",
+      providerId: "withings",
       dataType: "sync",
       status: "error",
       errorMessage: denial.message,
@@ -171,17 +174,72 @@ describe("logSync", () => {
       origin: "scheduled",
     });
 
-    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
-      level: "warning",
-      fingerprint: ["scheduled-provider-sync", "thecrag", "access_denied"],
-      tags: {
-        provider: "thecrag",
-        operation: "scheduled-provider-sync",
-        consecutive_failures: "2",
-        failure_kind: "access_denied",
-      },
-      extra: { user_id: "user-123", error_message: denial.message },
+    expect(db.spies.values).toHaveBeenCalledWith(
+      expect.objectContaining({ errorMessage: denial.message, status: "error" }),
+    );
+    expect(providerSyncFailureKind(denial)).toBe("access_denied");
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it("keeps a repeated typed auth failure operational without a Sentry warning", async () => {
+    db = createMockDatabase({ executeResult: [{ consecutive_failures: "2" }] });
+    const authError = new AccessTokenExpiredError("Whoop");
+
+    await logSync(db.db, {
+      providerId: "whoop",
+      dataType: "sync",
+      status: "error",
+      errorMessage: authError.message,
+      errorCauses: [authError],
+      authFailureReason: "access_token_expired",
+      userId: "user-123",
+      origin: "scheduled",
     });
+
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it("keeps a repeated timeout-only aggregate operational without a Sentry warning", async () => {
+    db = createMockDatabase({ executeResult: [{ consecutive_failures: "2" }] });
+    const timeout = new ProviderRequestTimeoutError({ providerId: "provider", timeoutMs: 1000 });
+    const aggregate = new AggregateError([timeout, timeout], "All requests timed out");
+
+    await logSync(db.db, {
+      providerId: "provider",
+      dataType: "sync",
+      status: "error",
+      errorMessage: aggregate.message,
+      errorCauses: [aggregate],
+      userId: "user-123",
+      origin: "scheduled",
+    });
+
+    expect(captureException).not.toHaveBeenCalled();
+    expect(providerSyncFailureKind(aggregate)).toBe("timeout");
+  });
+
+  it("keeps a mixed timeout aggregate reportable at two scheduled failures", async () => {
+    db = createMockDatabase({ executeResult: [{ consecutive_failures: "2" }] });
+    const timeout = new ProviderRequestTimeoutError({ providerId: "provider", timeoutMs: 1000 });
+    const aggregate = new AggregateError([timeout, new SyntaxError("Invalid JSON")], "mixed");
+
+    await logSync(db.db, {
+      providerId: "provider",
+      dataType: "sync",
+      status: "error",
+      errorMessage: aggregate.message,
+      errorCauses: [aggregate],
+      userId: "user-123",
+      origin: "scheduled",
+    });
+
+    expect(captureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        level: "warning",
+        tags: expect.objectContaining({ operation: "scheduled-provider-sync" }),
+      }),
+    );
   });
 
   it("fingerprints repeated distinct causes as mixed", async () => {

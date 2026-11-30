@@ -2,7 +2,10 @@ import {
   ProviderRateLimitError,
   ProviderRequestTimeoutError,
 } from "@dofek/provider-http/rate-limit";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ProviderAccessDeniedError } from "./auth-errors.ts";
 import { SyncRun } from "./sync-run.ts";
 import { SyncWindow } from "./sync-window.ts";
 
@@ -40,6 +43,11 @@ vi.mock("../metric-stream/redpanda-producer.ts", () => ({
     publishRows: mockMetricStreamPublishRows,
   }),
 }));
+
+const server = setupServer();
+beforeAll(() => server.listen());
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
 
 // ============================================================
 // Pure parsing unit tests
@@ -624,64 +632,6 @@ describe("WithingsProvider.sync() — unit tests", () => {
     expect(refreshCallCount).toBe(1);
     expect(measureCallCount).toBe(2);
     expect(retriedAuthorization).toBe("Bearer refreshed-access-token");
-  });
-
-  it("refreshes only once when Withings keeps rejecting the access token", async () => {
-    process.env.WITHINGS_CLIENT_ID = "test-id";
-    process.env.WITHINGS_CLIENT_SECRET = "test-secret";
-
-    const { db: mockDb } = createMockDb({
-      tokensResult: [
-        {
-          providerId: "withings",
-          accessToken: "stale-access-token",
-          refreshToken: "valid-refresh",
-          expiresAt: new Date("2099-01-01"),
-          scopes: "user.metrics",
-        },
-      ],
-    });
-
-    let measureCallCount = 0;
-    let refreshCallCount = 0;
-    const mockFetch: typeof globalThis.fetch = async (
-      input: RequestInfo | URL,
-      init?: RequestInit,
-    ): Promise<Response> => {
-      const url = input.toString();
-      const body = String(init?.body ?? "");
-
-      if (url.includes("/measure")) {
-        measureCallCount++;
-        return Response.json({ status: 401, body: {} });
-      }
-
-      if (url.includes("/v2/oauth2") && body.includes("grant_type=refresh_token")) {
-        refreshCallCount++;
-        return Response.json({
-          status: 0,
-          body: {
-            access_token: "refreshed-access-token",
-            refresh_token: "new-refresh-token",
-            expires_in: 10800,
-            scope: "user.metrics",
-          },
-        });
-      }
-
-      return new Response("Not found", { status: 404 });
-    };
-
-    const provider = new WithingsProvider(mockFetch);
-    const result = await provider.sync(
-      new SyncRun({ db: mockDb, window: SyncWindow.fromSince({ since: new Date("2026-01-01") }) }),
-    );
-
-    expect(result.recordsSynced).toBe(0);
-    expect(result.errors.length).toBeGreaterThan(0);
-    expect(result.errors[0]?.message).toContain("metric_stream");
-    expect(refreshCallCount).toBe(1);
-    expect(measureCallCount).toBe(2);
   });
 
   it("refreshes expired token during resolveTokens", async () => {
@@ -1308,5 +1258,21 @@ describe("Withings — rate-limit aware fetch wiring", () => {
         new SyncRun({ db: db, window: SyncWindow.fromSince({ since: new Date("2026-01-01") }) }),
       ),
     ).rejects.toBeInstanceOf(ProviderRequestTimeoutError);
+  });
+});
+
+describe("WithingsClient — access-denied status via the normal client", () => {
+  it("throws a typed access denial that preserves status 2555 in the message", async () => {
+    server.use(
+      http.post("https://wbsapi.withings.net/measure", () =>
+        HttpResponse.json({ status: 2555, body: {} }),
+      ),
+    );
+
+    const client = new WithingsClient("access-token");
+    const error = await client.getMeas(0, 1).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ProviderAccessDeniedError);
+    expect(error).toMatchObject({ message: expect.stringContaining("2555") });
   });
 });

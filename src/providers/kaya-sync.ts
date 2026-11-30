@@ -14,6 +14,7 @@ import {
   signInToKaya,
 } from "@dofek/kaya-client";
 import { ProviderServiceUnavailableError } from "@dofek/provider-http/rate-limit";
+import { HttpResponseError } from "@dofek/telemetry/handled-failure";
 import { resolveProviderActivityType } from "@dofek/training/activity-types";
 import { isValidClimbingGrade } from "@dofek/training/climbing-grades";
 import { sql } from "drizzle-orm";
@@ -35,9 +36,11 @@ import {
 import { ensureProvider, loadTokens, saveTokens } from "../db/tokens.ts";
 import { executeWithSchema } from "../db/typed-sql.ts";
 import { captureException } from "../lib/error-reporting.ts";
-import { isKnownProviderHttp5xxError } from "../lib/provider-error-reporting.ts";
+import { shouldReportProviderError } from "../lib/provider-error-reporting.ts";
 import { logger } from "../logger.ts";
 import {
+  ProviderAccessDeniedError,
+  ProviderAuthError,
   ProviderInvalidCredentialsError,
   ProviderStoredIdentityMissingError,
   RefreshTokenRevokedError,
@@ -48,9 +51,19 @@ import type { ProviderAuthSetup, SyncError, SyncProvider, SyncResult, TokenSet }
 const scopesSchema = z.object({ kayaUserId: z.string() });
 const KAYA_ACCESS_TOKEN_REFRESH_INTERVAL_MS = 25 * 60_000;
 
-function normalizeKayaHttp5xxError(error: unknown): unknown {
-  if (!(error instanceof KayaApiError) || !Number.isInteger(error.status)) return error;
-  if (error.status === undefined || error.status < 500 || error.status > 599) return error;
+function normalizeKayaHttpError(error: unknown): unknown {
+  if (
+    !(error instanceof KayaApiError) ||
+    error.status === undefined ||
+    !Number.isInteger(error.status)
+  )
+    return error;
+  if (error.status === 401)
+    return new ProviderAccessDeniedError(
+      "Kaya rejected the data request (HTTP 401). Try again later.",
+    );
+  if (error.status === 429) return new HttpResponseError(error.message, error.status);
+  if (error.status < 500 || error.status > 599) return error;
   return new ProviderServiceUnavailableError({
     message: error.message,
     providerId: "kaya",
@@ -158,11 +171,8 @@ export class KayaSyncProvider implements SyncProvider {
             images: [],
           };
     } catch (error) {
-      const normalizedError = normalizeKayaHttp5xxError(error);
-      if (
-        !(normalizedError instanceof RefreshTokenRevokedError) &&
-        !isKnownProviderHttp5xxError(normalizedError)
-      ) {
+      const normalizedError = normalizeKayaHttpError(error);
+      if (shouldReportProviderError(normalizedError)) {
         captureException(error);
       }
       throw normalizedError;
@@ -194,11 +204,8 @@ export class KayaSyncProvider implements SyncProvider {
       try {
         activeTokens = await this.#refreshTokens(run.db, userId, tokens);
       } catch (error) {
-        const normalizedError = normalizeKayaHttp5xxError(error);
-        if (
-          !(normalizedError instanceof RefreshTokenRevokedError) &&
-          !isKnownProviderHttp5xxError(normalizedError)
-        ) {
+        const normalizedError = normalizeKayaHttpError(error);
+        if (shouldReportProviderError(normalizedError)) {
           captureException(error);
         }
         return this.#result(startedAt, 0, [normalizedError]);
@@ -421,11 +428,8 @@ export class KayaSyncProvider implements SyncProvider {
       });
       return this.#result(startedAt, recordsSynced, []);
     } catch (error) {
-      const normalizedError = normalizeKayaHttp5xxError(error);
-      if (
-        !(normalizedError instanceof RefreshTokenRevokedError) &&
-        !isKnownProviderHttp5xxError(normalizedError)
-      ) {
+      const normalizedError = normalizeKayaHttpError(error);
+      if (shouldReportProviderError(normalizedError)) {
         captureException(error);
       }
       return this.#result(startedAt, recordsSynced, [normalizedError]);
@@ -444,7 +448,14 @@ export class KayaSyncProvider implements SyncProvider {
           typeof error.message === "string"
         ) {
           const result: SyncError = { message: error.message };
-          if (error instanceof ProviderServiceUnavailableError) result.cause = error;
+          if (error instanceof ProviderAuthError && !(error instanceof RefreshTokenRevokedError)) {
+            result.cause = new ProviderAccessDeniedError(error.message);
+          } else if (
+            error instanceof ProviderServiceUnavailableError ||
+            (error instanceof Error && !shouldReportProviderError(error))
+          ) {
+            result.cause = error;
+          }
           if ("externalId" in error && typeof error.externalId === "string") {
             result.externalId = error.externalId;
           }
