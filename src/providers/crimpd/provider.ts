@@ -12,7 +12,7 @@ import { climbingLogEntry } from "../../db/schema/climbing.ts";
 import { withSyncLog } from "../../db/sync-log.ts";
 import { ensureProvider, loadTokens, saveTokens } from "../../db/tokens.ts";
 import { captureException } from "../../lib/error-reporting.ts";
-import { isKnownProviderHttp5xxError } from "../../lib/provider-error-reporting.ts";
+import { shouldReportProviderError } from "../../lib/provider-error-reporting.ts";
 import { createProviderRateLimitFetch } from "../../lib/provider-rate-limit-fetch.ts";
 import { findProviderTransportError } from "../../lib/provider-transport-error.ts";
 import { ProviderAuthError } from "../auth-errors.ts";
@@ -89,7 +89,7 @@ export class CrimpdProvider implements SyncProvider {
       );
     } catch (error) {
       run.options.signal?.throwIfAborted();
-      if (!isKnownProviderHttp5xxError(error)) {
+      if (shouldReportProviderError(error)) {
         captureException(error, { tags: { provider: this.id, phase: "activity" } });
       }
       if (findProviderTransportError(error)) throw error;

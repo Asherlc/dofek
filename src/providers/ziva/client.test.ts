@@ -5,6 +5,10 @@ import {
 } from "@dofek/provider-http/rate-limit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  providerSyncFailureKind,
+  shouldReportProviderError,
+} from "../../lib/provider-error-reporting.ts";
+import {
   ZivaMcpAuthenticationError,
   ZivaMcpClient,
   ZivaMcpInvalidDateError,
@@ -396,11 +400,7 @@ describe("ZivaMcpClient", () => {
     expect(error).toBeInstanceOf(ZivaMcpAuthenticationError);
     expect(error).not.toHaveProperty("cause");
     expect(error).not.toHaveProperty("message", expect.stringContaining(privateBody));
-    expect(telemetryMocks.captureException).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "Provider ziva HTTP authorization rejected (401)" }),
-      expect.objectContaining({ tags: expect.objectContaining({ operation: "provider-http" }) }),
-    );
-    expect(JSON.stringify(telemetryMocks.captureException.mock.calls)).not.toContain(privateBody);
+    expect(telemetryMocks.captureException).not.toHaveBeenCalled();
   });
 
   it("preserves typed rate-limit metadata without exposing the response body", async () => {
@@ -767,7 +767,12 @@ describe("ZivaMcpClient", () => {
     ).catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(ZivaMcpTimeoutError);
-    expect(error).not.toHaveProperty("cause");
+    expect(error).toHaveProperty("name", "ZivaMcpTimeoutError");
+    expect(error).toHaveProperty("message", "Ziva diary request timed out after 30000ms.");
+    expect(error).toMatchObject({ providerId: "ziva", timeoutMs: 30_000 });
+    expect(error).not.toHaveProperty("cause", expect.anything());
+    expect(providerSyncFailureKind(error)).toBe("timeout");
+    expect(shouldReportProviderError(error)).toBe(false);
     expect(JSON.stringify(error)).not.toContain(privateMessage);
     expect(telemetryMocks.captureException).not.toHaveBeenCalled();
   });

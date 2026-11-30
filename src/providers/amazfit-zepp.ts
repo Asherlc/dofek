@@ -21,6 +21,7 @@ import { withSyncLog } from "../db/sync-log.ts";
 import { getTokenUserId } from "../db/token-user-context.ts";
 import { deleteTokens, ensureProvider, loadTokens } from "../db/tokens.ts";
 import { captureException } from "../lib/error-reporting.ts";
+import { shouldReportProviderError } from "../lib/provider-error-reporting.ts";
 import { createProviderRateLimitFetch } from "../lib/provider-rate-limit-fetch.ts";
 import { fetchProviderPages } from "../sync/pagination.ts";
 import type { SyncDegradation } from "../sync/sync-degradation.ts";
@@ -681,7 +682,7 @@ export class AmazfitZeppProvider implements SyncProvider {
         throw error;
       }
       const bandDataAuthFailure = authFailureReasonFromError(error);
-      if (!bandDataAuthFailure) {
+      if (shouldReportProviderError(error)) {
         captureException(error, {
           tags: { provider: this.id, dataType: "band_data", phase: "sync" },
         });
@@ -781,7 +782,7 @@ export class AmazfitZeppProvider implements SyncProvider {
       if (error instanceof ProviderRateLimitError || isZeppHttp500ServiceUnavailable(error)) {
         throw error;
       }
-      if (!authFailureReasonFromError(error)) {
+      if (shouldReportProviderError(error)) {
         captureException(error, {
           tags: { provider: this.id, dataType: "workouts", phase: "sync" },
         });

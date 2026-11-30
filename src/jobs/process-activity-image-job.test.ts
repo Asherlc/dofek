@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ImageDownloadError } from "../activity-images/download.ts";
 import type { ActivityImageWork, ProviderImageCandidate } from "../activity-images/types.ts";
 import { captureException } from "../lib/error-reporting.ts";
+import { ProviderAccessDeniedError } from "../providers/auth-errors.ts";
 import { processActivityImageJob } from "./process-activity-image-job.ts";
 
 vi.mock("../lib/error-reporting.ts", () => ({ captureException: vi.fn() }));
@@ -85,6 +86,17 @@ describe("durable image acquisition", () => {
       expect.objectContaining({ message: "Image acquisition failed" }),
       { tags: { provider: work.providerId, context: "image-acquisition" } },
     );
+  });
+  it("does not report a provider access-denied error during refresh", async () => {
+    vi.mocked(captureException).mockClear();
+    const deps = dependencies();
+    deps.acquire.mockRejectedValueOnce(new ImageDownloadError("image_http_401"));
+    deps.refresh.mockRejectedValueOnce(
+      new ProviderAccessDeniedError("Kaya rejected the data request (HTTP 401). Try again later."),
+    );
+    await processActivityImageJob({ workId: "work", userId: "owner" }, deps);
+    expect(deps.fail).toHaveBeenCalledWith(work, true, "image_acquisition_failed", 30);
+    expect(captureException).not.toHaveBeenCalled();
   });
   it("retires stale completion rather than leaving a processing lease", async () => {
     const deps = dependencies();

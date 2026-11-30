@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ConnectionOptions, Processor, Queue } from "bullmq";
 import { Worker } from "bullmq";
 import { captureException } from "../lib/error-reporting.ts";
+import { shouldReportProviderError } from "../lib/provider-error-reporting.ts";
 import type { createPortableSyncSlot } from "./portable-sync-slot.ts";
 import { getProviderQueueConfig, type ProviderQueueConfig } from "./provider-queue-config.ts";
 import { createProviderSyncQueue, type SyncJobData } from "./queues.ts";
@@ -95,9 +96,11 @@ async function claimOne(
     });
   });
   worker.on("failed", (_job, error) => {
-    captureException(error, {
-      tags: { source: "portable-sync-worker", queue: queue.name },
-    });
+    if (shouldReportProviderError(error)) {
+      captureException(error, {
+        tags: { source: "portable-sync-worker", queue: queue.name },
+      });
+    }
   });
 
   // If another worker drains the queue first, close as soon as BullMQ reports

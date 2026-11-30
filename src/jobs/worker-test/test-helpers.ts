@@ -383,6 +383,7 @@ vi.mock("../queues.ts", () => ({
   FIT_FILE_IMPORT_BATCH_QUEUE: "fit-file-import-batch-queue",
   ZIP_ENTRY_EXTRACT_QUEUE: "zip-entry-extract-queue",
   SYNC_QUEUE: "sync-queue",
+  SYNC_QUEUE_PREFIX: "sync",
   EXPORT_QUEUE: "export-queue",
   SCHEDULED_SYNC_QUEUE: "scheduled-sync-queue",
   DAILY_SCHEDULED_SYNC_QUEUE: "daily-scheduled-sync-queue",
