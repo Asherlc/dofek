@@ -1,5 +1,30 @@
 # Production Incident Baseline
 
+## 2026-11-30 — Provider failure counters absent from Axiom
+
+- **Impact.** Operators could investigate provider errors in production logs
+  and sync status, but the replacement metrics were absent. A 29-day
+  Axiom catalog query found JVM and Kafka metrics and no `sync.*` or
+  `provider.*` series.
+- **Cause.** Production web and worker services configured signal-specific
+  log or trace export and omitted the OTLP metrics endpoint. The SDK
+  therefore had no metric reader. The [provider reporting PR](https://github.com/Asherlc/dofek/pull/3540)
+  verified counter increments with an in-memory exporter. Its checks did
+  not exercise delivery through the production collector.
+- **Fix and verification.** Configure the Oracle and Fly app exporters to
+  send the provider counters through the existing collector. Production
+  verification requires a fresh matching sample in Axiom. See the
+  [provider metrics release check](axiom-observability-runbook.md#provider-failure-metrics).
+- **Remaining risk.** The original Fly Terraform state and local backup
+  were both inside the `blue-wolf` Paseo worktree. Paseo recorded the
+  workspace as archived on November 24 at 23:51 UTC, and the directory
+  was removed. The existing app and Machine were imported into protected
+  local state outside the worktree and migrated to the private, versioned
+  OCI bucket. The Infisical-backed deploy identity acquired the Terraform
+  lock and read both matching resource IDs from a fresh directory.
+  Production collector and dashboard verification remained pending at that check.
+  [Fly state recovery runbook](../deploy/fly-runner/README.md#state-recovery).
+
 ## 2026-11-28 — MCP activity summary rejected a noncanonical type in Postgres
 
 - **Impact.** One production `get_activity_summary` request failed at
