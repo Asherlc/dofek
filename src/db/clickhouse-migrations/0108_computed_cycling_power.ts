@@ -9,7 +9,7 @@ import type { ClickHouseMigration } from "./types.ts";
 export function createMigration(): ClickHouseMigration {
   const statements = [
     ...cyclingPowerSchemaStatementsBefore0114(),
-    buildActivitySummaryViewSql(),
+    buildActivitySummaryViewSql({ includeActivitySourceRefreshVersion: false }),
     buildUserProfileCurrentViewSql(),
     "ALTER TABLE postgres_fitness.user_profile DROP COLUMN IF EXISTS ftp",
     ...["activity_sensor_summary_rows", "activity_summary_rows", "cycling_activity"].map(

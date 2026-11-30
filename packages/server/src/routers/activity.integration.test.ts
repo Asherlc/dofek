@@ -7,7 +7,11 @@ import { createSession } from "../auth/session.ts";
 import { createApp } from "../index.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
 import { activityRouter } from "./activity.ts";
-import { createTestCallerFactory, makeMockSensorStore } from "./test-helpers.ts";
+import {
+  createClickHouseTestActivitySensorReaderStore,
+  getClickHouseTestClient,
+} from "./clickhouse-integration-test-helpers.ts";
+import { createTestCallerFactory } from "./test-helpers.ts";
 
 const createActivityCaller = createTestCallerFactory(activityRouter);
 
@@ -160,7 +164,52 @@ describe("Activity router", () => {
     cyclingActivityGroupId = cyclingActivity.group_id;
     walkingActivityGroupId = walkingActivity.group_id;
 
-    const sensorStore = makeMockSensorStore();
+    // Canonical list rows come from the final analytics projection. Seed them
+    // directly into the reader fixture (no model rebuild) and keep the existing
+    // metric stubs so the hydration assertions stay unchanged.
+    const canonicalSeedRows = await executeWithSchema(
+      testCtx.db,
+      z.object({
+        group_id: z.string(),
+        member_activity_ids: z.array(z.string()),
+        canonical_type: z.string(),
+        name: z.string().nullable(),
+        started_at: z.string(),
+        ended_at: z.string().nullable(),
+      }),
+      sql`SELECT a.group_id::text AS group_id,
+              g.member_activity_ids::text[] AS member_activity_ids,
+              a.canonical_type AS canonical_type, a.name AS name,
+              a.started_at::text AS started_at, a.ended_at::text AS ended_at
+          FROM fitness.activity a
+          JOIN fitness.v_activity_group g
+            ON g.id = a.group_id AND g.user_id = a.user_id
+          WHERE a.external_id IN (
+            'metric-stream-only-activity', 'form-only-activity',
+            'filtered-cycling-activity', 'filtered-walking-activity'
+          )`,
+    );
+    const sensorStore = await createClickHouseTestActivitySensorReaderStore(testCtx);
+    await getClickHouseTestClient(testCtx).insert({
+      table: "analytics.deduped_activities",
+      format: "JSONEachRow",
+      clickhouse_settings: { date_time_input_format: "best_effort" },
+      values: canonicalSeedRows.map((row) => ({
+        activity_id: row.group_id,
+        user_id: TEST_USER_ID,
+        canonical_type: row.canonical_type,
+        provider_type: row.canonical_type,
+        provider_id: "test_provider",
+        started_at: row.started_at,
+        ended_at: row.ended_at,
+        name: row.name,
+        timezone: "UTC",
+        local_time_source: "unknown",
+        source_providers: ["test_provider"],
+        member_activity_ids: row.member_activity_ids,
+        active_member_activity_ids: row.member_activity_ids,
+      })),
+    });
     sensorStore.getActivitySummaries = async (activityIds) => {
       const summaries = [];
       if (activityIds.includes(metricOnlyActivityGroupId)) {

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
@@ -10,6 +10,8 @@ describe("activity visibility query work", () => {
   let context: TestContext;
   const visibleGroupId = randomUUID();
   const removedGroupId = randomUUID();
+  const providerAbsentGroupId = randomUUID();
+  const liveMemberId = randomUUID();
   const otherUserGroupId = randomUUID();
   const otherUserId = randomUUID();
 
@@ -21,16 +23,21 @@ describe("activity visibility query work", () => {
       VALUES (${otherUserId}, 'Other user')`);
     await context.db.execute(sql`INSERT INTO fitness.activity
       (id, group_id, user_id, provider_id, external_id, canonical_type, provider_type,
-        started_at, ended_at, local_time_source, start_utc_offset_minutes, deleted_at)
+        started_at, ended_at, local_time_source, start_utc_offset_minutes, deleted_at, provider_absent_at)
       VALUES
         (${randomUUID()}, ${visibleGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'first',
-          'climbing', 'climbing', '2026-11-16T05:00:00Z', '2026-11-16T06:00:00Z', 'provider_offset', -420, NULL),
+          'climbing', 'climbing', '2026-11-16T05:00:00Z', '2026-11-16T06:00:00Z', 'provider_offset', -420, NULL, NULL),
         (${randomUUID()}, ${visibleGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'second',
-          'climbing', 'climbing', '2026-11-16T05:10:00Z', '2026-11-16T05:50:00Z', 'provider_offset', -420, NULL),
+          'climbing', 'climbing', '2026-11-16T05:10:00Z', '2026-11-16T05:50:00Z', 'provider_offset', -420, NULL, NULL),
         (${randomUUID()}, ${removedGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'removed',
-          'climbing', 'climbing', '2026-11-15T05:00:00Z', '2026-11-15T06:00:00Z', 'unknown', NULL, now()),
+          'climbing', 'climbing', '2026-11-15T05:00:00Z', '2026-11-15T06:00:00Z', 'unknown', NULL, now(), NULL),
+        (${liveMemberId}, ${providerAbsentGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'live',
+          'climbing', 'climbing', '2026-11-14T05:00:00Z', '2026-11-14T06:00:00Z', 'unknown', NULL, NULL, NULL),
+        (${randomUUID()}, ${providerAbsentGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'absent',
+          'climbing', 'climbing', '2026-11-14T05:00:00Z', '2026-11-14T06:00:00Z', 'unknown', NULL, NULL,
+          '2026-11-15T00:00:00Z'),
         (${randomUUID()}, ${otherUserGroupId}, ${otherUserId}, 'activity-query-test', 'other',
-          'climbing', 'climbing', '2026-11-15T05:00:00Z', '2026-11-15T06:00:00Z', 'unknown', NULL, NULL)`);
+          'climbing', 'climbing', '2026-11-15T05:00:00Z', '2026-11-15T06:00:00Z', 'unknown', NULL, NULL, NULL)`);
   });
   afterAll(async () => {
     await context.cleanup();
@@ -76,5 +83,14 @@ describe("activity visibility query work", () => {
     );
     expect(result).toEqual([visibleGroupId]);
     expect(calls).toBe(0);
+  });
+
+  it("fingerprints only the live members of a group with a provider-absent member", async () => {
+    const repository = new ActivityVisibilityRepository(context.db, TEST_USER_ID, "UTC");
+    const rows = await repository.listVisibleActivityIdsWithMembershipKeys();
+    const expected = createHash("sha256")
+      .update(`${providerAbsentGroupId}:${liveMemberId}`, "utf8")
+      .digest("hex");
+    expect(rows.find((entry) => entry.id === providerAbsentGroupId)?.membershipKey).toBe(expected);
   });
 });

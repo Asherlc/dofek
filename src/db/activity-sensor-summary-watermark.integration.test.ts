@@ -87,6 +87,46 @@ describe("activity_sensor_summary_rows historical dirty keys", () => {
     });
   });
 
+  it("excludes samples outside the current activity window from the stamped summary", async () => {
+    const activeClient = requireClient(client);
+    await seedHistoricalBackfillFixture(activeClient, targetSchema);
+    await activeClient.command({
+      query: `ALTER TABLE ${targetSchema}.source_activity
+        UPDATE ended_at = toDateTime64('2019-07-16 14:56:38', 6, 'UTC')
+        WHERE activity_id = '${historicalActivityId}' SETTINGS mutations_sync=1`,
+    });
+    await activeClient.insert({
+      table: `${targetSchema}.activity_sensor_sample`,
+      format: "JSONEachRow",
+      values: [
+        {
+          activity_id: historicalActivityId,
+          user_id: testUserId,
+          recorded_at: "2019-07-16 14:56:39",
+          recorded_date: "2019-07-16",
+          channel: "power",
+          scalar: 999,
+          refresh_version: 300,
+          is_deleted: 0,
+          refreshed_at: "2026-07-10 05:31:41",
+        },
+      ],
+    });
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.activity_sensor_summary_rows
+ ${renderActivitySensorSummaryRowsSelectSql(targetSchema)}`,
+    });
+    const result = await activeClient.query({
+      query: `SELECT avg_power, toUInt32(ifNull(power_sample_count, 0)) AS power_sample_count
+        FROM ${targetSchema}.activity_sensor_summary_rows FINAL
+        WHERE activity_id = '${historicalActivityId}' AND is_deleted = 0`,
+      format: "JSONEachRow",
+    });
+    expect(await result.json<SensorSummaryResultRow>()).toEqual([
+      { avg_power: 210, power_sample_count: 2 },
+    ]);
+  });
+
   it("summarizes historical samples even after an unrelated row advanced the table watermark", async () => {
     const activeClient = requireClient(client);
     await seedHistoricalBackfillFixture(activeClient, targetSchema);
@@ -444,7 +484,7 @@ async function seedStaleSummaryFixture(
     createSourceActivityTableSql(targetSchema),
     createActivitySensorSampleTableSql(targetSchema),
     buildActivitySensorSummaryRowsTableSql().replaceAll("analytics.", `${targetSchema}.`),
-    `INSERT INTO ${targetSchema}.source_activity VALUES
+    `INSERT INTO ${targetSchema}.source_activity (activity_id, user_id, started_at, is_deleted) VALUES
     ('${historicalActivityId}', '${testUserId}', toDateTime64('2019-07-16 14:56:37', 6, 'UTC'), 0)`,
     insertHistoricalPowerSamplesSql(targetSchema),
     insertExistingHistoricalSummarySql(targetSchema),
@@ -492,6 +532,10 @@ function createSourceActivityTableSql(targetSchema: string): string {
   activity_id UUID,
   user_id UUID,
   started_at DateTime64(6, 'UTC'),
+  ended_at Nullable(DateTime64(6, 'UTC')),
+  refresh_version UInt64 DEFAULT 1,
+  member_activity_ids Array(UUID) DEFAULT [],
+  active_member_activity_ids Array(UUID) DEFAULT [],
   is_deleted UInt8
 )
 ENGINE = ReplacingMergeTree()
@@ -518,11 +562,12 @@ ORDER BY (user_id, activity_id, recorded_date, channel, recorded_at)`;
 }
 
 function insertCurrentActivitiesSql(targetSchema: string): string {
-  return `INSERT INTO ${targetSchema}.source_activity VALUES
-  ('${historicalActivityId}', '${testUserId}', toDateTime64('2019-07-16 14:56:37', 6, 'UTC'), 0),
-  ('${unrelatedActivityId}', '${testUserId}', toDateTime64('2026-07-04 01:00:00', 6, 'UTC'), 0),
-  ('${tombstonedActivityId}', '${testUserId}', toDateTime64('2026-07-05 01:00:00', 6, 'UTC'), 0),
-  ('${singleAltitudeActivityId}', '${testUserId}', toDateTime64('2026-07-06 01:00:00', 6, 'UTC'), 0)`;
+  return `INSERT INTO ${targetSchema}.source_activity
+    (activity_id, user_id, started_at, active_member_activity_ids, is_deleted) VALUES
+  ('${historicalActivityId}', '${testUserId}', toDateTime64('2019-07-16 14:56:37', 6, 'UTC'), ['00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000012'], 0),
+  ('${unrelatedActivityId}', '${testUserId}', toDateTime64('2026-07-04 01:00:00', 6, 'UTC'), [], 0),
+  ('${tombstonedActivityId}', '${testUserId}', toDateTime64('2026-07-05 01:00:00', 6, 'UTC'), [], 0),
+  ('${singleAltitudeActivityId}', '${testUserId}', toDateTime64('2026-07-06 01:00:00', 6, 'UTC'), [], 0)`;
 }
 
 function insertHistoricalPowerSamplesSql(targetSchema: string): string {
@@ -551,6 +596,7 @@ function insertExistingHistoricalSummarySql(targetSchema: string): string {
     avg_power,
     power_sample_count,
     source_refresh_version,
+    activity_source_refresh_version,
     refresh_version,
     is_deleted,
     refreshed_at
@@ -560,6 +606,7 @@ function insertExistingHistoricalSummarySql(targetSchema: string): string {
     100.0,
     1,
     50,
+    1,
     150,
     0,
     toDateTime64('2026-07-10 05:00:00', 9, 'UTC')
@@ -572,6 +619,7 @@ function insertUnrelatedFreshSummarySql(targetSchema: string): string {
     user_id,
     sample_count,
     source_refresh_version,
+    activity_source_refresh_version,
     refresh_version,
     is_deleted,
     refreshed_at
@@ -580,6 +628,7 @@ function insertUnrelatedFreshSummarySql(targetSchema: string): string {
     '${testUserId}',
     1,
     200,
+    1,
     200,
     0,
     toDateTime64('2026-07-10 15:00:00', 9, 'UTC')
@@ -592,6 +641,7 @@ function insertExistingTombstoneSql(targetSchema: string): string {
     user_id,
     sample_count,
     source_refresh_version,
+    activity_source_refresh_version,
     refresh_version,
     is_deleted,
     refreshed_at
@@ -600,6 +650,7 @@ function insertExistingTombstoneSql(targetSchema: string): string {
     '${testUserId}',
     0,
     100,
+    1,
     200,
     1,
     toDateTime64('2026-07-10 15:00:00', 9, 'UTC')

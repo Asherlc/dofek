@@ -1,14 +1,20 @@
 import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { persistClimbingLogEntries } from "../../../../src/db/climbing-log-sync.ts";
 import { activity } from "../../../../src/db/schema/activity.ts";
 import { climb, climbingAttempt, climbingLogEntry } from "../../../../src/db/schema/climbing.ts";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { ensureProvider } from "../../../../src/db/tokens.ts";
+import { executeWithSchema } from "../lib/typed-sql.ts";
 import { Activity } from "../models/activity.ts";
+import {
+  createClickHouseTestActivitySensorReaderStore,
+  getClickHouseTestClient,
+} from "../routers/clickhouse-integration-test-helpers.ts";
 import { makeMockSensorStore } from "../routers/test-helpers.ts";
-import { ActivityRepository } from "./activity-repository.ts";
+import { ActivityRepository, type ActivitySensorStore } from "./activity-repository.ts";
 
 describe("ActivityRepository detail source-tree evidence", () => {
   let context: TestContext;
@@ -288,6 +294,7 @@ describe("ActivityRepository climbing log unlinking", () => {
 
 describe("ActivityRepository exact-range search", () => {
   let testContext: TestContext;
+  let sensorStore: ActivitySensorStore;
 
   beforeAll(async () => {
     testContext = await setupTestDatabase();
@@ -322,6 +329,49 @@ describe("ActivityRepository exact-range search", () => {
           ('mcp_search_test', ${TEST_USER_ID}, 'backslash-other', 'running', 'running',
             '2026-06-01T18:00:00Z', '2026-06-01T19:00:00Z', 'TrailRun')`,
     );
+    // Exact-range serving reads canonical display facts from the final analytics
+    // projection. Seed those rows directly into the reader fixture so the suite
+    // exercises retrieval/pagination without rebuilding the whole model.
+    const seededActivities = await executeWithSchema(
+      testContext.db,
+      z.object({
+        group_id: z.string(),
+        member_activity_ids: z.array(z.string()),
+        canonical_type: z.string(),
+        name: z.string().nullable(),
+        started_at: z.string(),
+        ended_at: z.string().nullable(),
+      }),
+      sql`SELECT a.group_id::text AS group_id,
+              g.member_activity_ids::text[] AS member_activity_ids,
+              a.canonical_type AS canonical_type, a.name AS name,
+              a.started_at::text AS started_at, a.ended_at::text AS ended_at
+          FROM fitness.activity a
+          JOIN fitness.v_activity_group g
+            ON g.id = a.group_id AND g.user_id = a.user_id
+          WHERE a.provider_id = 'mcp_search_test'`,
+    );
+    sensorStore = await createClickHouseTestActivitySensorReaderStore(testContext);
+    await getClickHouseTestClient(testContext).insert({
+      table: "analytics.deduped_activities",
+      format: "JSONEachRow",
+      clickhouse_settings: { date_time_input_format: "best_effort" },
+      values: seededActivities.map((row) => ({
+        activity_id: row.group_id,
+        user_id: TEST_USER_ID,
+        canonical_type: row.canonical_type,
+        provider_type: row.canonical_type,
+        provider_id: "mcp_search_test",
+        started_at: row.started_at,
+        ended_at: row.ended_at,
+        name: row.name,
+        timezone: "UTC",
+        local_time_source: "unknown",
+        source_providers: ["mcp_search_test"],
+        member_activity_ids: row.member_activity_ids,
+        active_member_activity_ids: row.member_activity_ids,
+      })),
+    });
   }, 60_000);
 
   afterAll(async () => {
@@ -329,7 +379,13 @@ describe("ActivityRepository exact-range search", () => {
   });
 
   it("applies both inclusive date boundaries before filtering, counting, and limiting", async () => {
-    const repository = new ActivityRepository(testContext.db, TEST_USER_ID, "UTC");
+    const repository = new ActivityRepository(
+      testContext.db,
+      TEST_USER_ID,
+      "UTC",
+      undefined,
+      sensorStore,
+    );
     const rangeItems = await repository.listRange("2026-05-10", "2026-05-18");
 
     expect(rangeItems.map((item) => item.name)).toEqual([
@@ -368,7 +424,13 @@ describe("ActivityRepository exact-range search", () => {
     ["Leg_day", "Leg_day Run"],
     ["Trail\\Run", "Trail\\Run"],
   ])("matches ILIKE metacharacters literally in %s", async (query, expectedName) => {
-    const repository = new ActivityRepository(testContext.db, TEST_USER_ID, "UTC");
+    const repository = new ActivityRepository(
+      testContext.db,
+      TEST_USER_ID,
+      "UTC",
+      undefined,
+      sensorStore,
+    );
 
     const result = await repository.search({
       startDate: "2026-06-01",

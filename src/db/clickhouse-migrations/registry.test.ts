@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildActivitySummaryViewSql } from "../clickhouse-activity-summary.ts";
 
 describe("clickHouseMigrations", () => {
   afterEach(() => {
@@ -15,7 +16,7 @@ describe("clickHouseMigrations", () => {
     expect(migrations.at(0)?.id).toBe("0001_clickhouse_analytics_schema_cleanup");
     const migrationIds = migrations.map((migration) => migration.id);
     expect(new Set(migrationIds).size).toBe(migrationIds.length);
-    expect(migrationIds.slice(-13)).toEqual([
+    expect(migrationIds.slice(-17)).toEqual([
       "0112_remove_healthspan",
       "0113_activity_fit_recovery_error",
       "0114_normalized_power_projection",
@@ -29,15 +30,23 @@ describe("clickHouseMigrations", () => {
       "0122_ghost_session_history",
       "0123_ghost_session_scalar_audit",
       "0124_activity_heart_rate_coverage",
+      "0128_active_member_activity_ids",
+      "0129_activity_location_summary_source_version",
+      "0130_activity_sensor_summary_source_version",
+      "0131_activity_summary_source_version",
     ]);
-    expect(migrations.at(-5)).toMatchObject({
-      id: "0120_ghost_track_index",
-      statements: expect.arrayContaining([
-        expect.stringContaining("CREATE TABLE IF NOT EXISTS analytics.ghost_track"),
-        expect.stringContaining("ORDER BY (user_id, activity_id)"),
-      ]),
-    });
-    expect(migrations.at(-4)).toMatchObject({
+    expect(migrations.find((migration) => migration.id === "0120_ghost_track_index")).toMatchObject(
+      {
+        id: "0120_ghost_track_index",
+        statements: expect.arrayContaining([
+          expect.stringContaining("CREATE TABLE IF NOT EXISTS analytics.ghost_track"),
+          expect.stringContaining("ORDER BY (user_id, activity_id)"),
+        ]),
+      },
+    );
+    expect(
+      migrations.find((migration) => migration.id === "0121_ghost_session_results"),
+    ).toMatchObject({
       id: "0121_ghost_session_results",
       statements: expect.arrayContaining([
         expect.stringContaining("CREATE TABLE IF NOT EXISTS analytics.ghost_session_page"),
@@ -46,20 +55,26 @@ describe("clickHouseMigrations", () => {
         ),
       ]),
     });
-    expect(migrations.at(-3)).toMatchObject({
+    expect(
+      migrations.find((migration) => migration.id === "0122_ghost_session_history"),
+    ).toMatchObject({
       id: "0122_ghost_session_history",
       statements: expect.arrayContaining([
         expect.stringContaining("CREATE TABLE IF NOT EXISTS analytics.ghost_session_history"),
         expect.stringContaining("ORDER BY (user_id, activity_id)"),
       ]),
     });
-    expect(migrations.at(-2)).toMatchObject({
+    expect(
+      migrations.find((migration) => migration.id === "0123_ghost_session_scalar_audit"),
+    ).toMatchObject({
       id: "0123_ghost_session_scalar_audit",
       statements: [
         expect.stringContaining("ADD COLUMN IF NOT EXISTS audit_cursor Nullable(String)"),
       ],
     });
-    expect(migrations.at(-1)).toMatchObject({
+    expect(
+      migrations.find((migration) => migration.id === "0124_activity_heart_rate_coverage"),
+    ).toMatchObject({
       id: "0124_activity_heart_rate_coverage",
       statements: [
         expect.stringContaining(
@@ -67,6 +82,59 @@ describe("clickHouseMigrations", () => {
         ),
       ],
     });
+    expect(
+      migrations.find((migration) => migration.id === "0128_active_member_activity_ids"),
+    ).toMatchObject({
+      id: "0128_active_member_activity_ids",
+      statements: [
+        expect.stringContaining(
+          "ADD COLUMN IF NOT EXISTS active_member_activity_ids Array(UUID) DEFAULT []",
+        ),
+      ],
+    });
+    expect(
+      migrations.find(
+        (migration) => migration.id === "0129_activity_location_summary_source_version",
+      ),
+    ).toMatchObject({
+      id: "0129_activity_location_summary_source_version",
+      statements: [
+        expect.stringContaining(
+          "ALTER TABLE analytics.activity_location_summary_rows ADD COLUMN IF NOT EXISTS activity_source_refresh_version UInt64 DEFAULT 0",
+        ),
+      ],
+    });
+    expect(
+      migrations.find(
+        (migration) => migration.id === "0130_activity_sensor_summary_source_version",
+      ),
+    ).toMatchObject({
+      id: "0130_activity_sensor_summary_source_version",
+      statements: [
+        expect.stringContaining(
+          "ALTER TABLE analytics.activity_sensor_summary_rows ADD COLUMN IF NOT EXISTS activity_source_refresh_version UInt64 DEFAULT 0",
+        ),
+      ],
+    });
+    expect(
+      migrations.find((migration) => migration.id === "0131_activity_summary_source_version"),
+    ).toMatchObject({
+      id: "0131_activity_summary_source_version",
+      statements: [
+        expect.stringContaining(
+          "ALTER TABLE analytics.activity_summary_rows ADD COLUMN IF NOT EXISTS activity_source_refresh_version UInt64 DEFAULT 0",
+        ),
+        expect.stringContaining("CREATE OR REPLACE VIEW analytics.activity_summary"),
+      ],
+    });
+    const summaryMigration = migrations.find(
+      (migration) => migration.id === "0131_activity_summary_source_version",
+    );
+    expect(summaryMigration?.statements[0]).toContain(
+      "ADD COLUMN IF NOT EXISTS activity_source_refresh_version UInt64 DEFAULT 0",
+    );
+    expect(summaryMigration?.statements[1]).toBe(buildActivitySummaryViewSql());
+    expect(summaryMigration?.statements[1]).toContain("summary.activity_source_refresh_version");
     expect(
       migrations.find((migration) => migration.id === "0119_heart_rate_changed_at"),
     ).toMatchObject({

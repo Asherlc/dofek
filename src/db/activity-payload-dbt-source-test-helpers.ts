@@ -44,6 +44,29 @@ export function createSourceActivitySql(database: string): string {
   ) ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id`;
 }
 
+export function createSensorScalarSampleSql(database: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${database}.sensor_scalar_sample (
+    id UUID,
+    activity_id Nullable(UUID),
+    member_activity_id Nullable(UUID),
+    user_id UUID,
+    recorded_at DateTime64(9, 'UTC'),
+    recorded_date Date DEFAULT toDate(recorded_at),
+    channel LowCardinality(String),
+    provider_id LowCardinality(String),
+    source_external_id Nullable(String),
+    device_id Nullable(String),
+    source_type Nullable(String),
+    measurement_kind LowCardinality(String),
+    scalar Float64,
+    provider_priority Int32,
+    _peerdb_synced_at DateTime64(9, 'UTC'),
+    _peerdb_is_deleted UInt8,
+    _peerdb_version Int64 DEFAULT 1
+  ) ENGINE = ReplacingMergeTree(_peerdb_version)
+    ORDER BY (user_id, channel, recorded_date, recorded_at, provider_id, id)`;
+}
+
 export function createProducerDedupedSensorSql(database: string): string {
   return `CREATE TABLE ${database}.deduped_sensor (
     user_id UUID,

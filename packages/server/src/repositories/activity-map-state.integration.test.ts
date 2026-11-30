@@ -17,6 +17,7 @@ import { buildAccountErasureFenceTableSql } from "../../../../src/metric-stream/
 import { buildTestAnalyticsTableStatement } from "../routers/clickhouse-integration-test-models.ts";
 import { ActivitiesCalendarRepository } from "./activities-calendar-repository.ts";
 import { ActivityRepository } from "./activity-repository.ts";
+import { getActivityMapReadiness } from "./activity-route-preview.ts";
 import { ClickHouseActivitySensorStore } from "./clickhouse-activity-sensor-store.ts";
 
 describe("activity map readiness", () => {
@@ -110,7 +111,8 @@ describe("activity map readiness", () => {
       buildActivitySummaryViewSql(),
       `CREATE TABLE analytics.activity_location_sample
        (activity_id UUID,user_id UUID,recorded_at DateTime64(9,'UTC'),source_metric_stream_id UUID,
-        lat Nullable(Float64),lng Nullable(Float64),is_deleted UInt8,source_refreshed_at DateTime64(9,'UTC'),refresh_version UInt64)
+        member_activity_id Nullable(UUID),lat Nullable(Float64),lng Nullable(Float64),is_deleted UInt8,
+        source_refreshed_at DateTime64(9,'UTC'),refresh_version UInt64)
        ENGINE=ReplacingMergeTree(refresh_version) ORDER BY (user_id,activity_id,source_metric_stream_id)`,
     ])
       await client.command({ query: rewrite(query) });
@@ -131,6 +133,7 @@ describe("activity map readiness", () => {
           started_at: row.startedAt.toISOString(),
           ended_at: row.endedAt?.toISOString(),
           member_activity_ids: [row.id],
+          active_member_activity_ids: [row.id],
           refreshed_at: "2026-10-02 16:00:00",
           source_synced_at: "2026-10-02 16:00:00",
         })),
@@ -296,5 +299,45 @@ describe("activity map readiness", () => {
       days.flatMap((day) => day.activities).find((entry) => entry.id === absentId)?.location,
     ).toBeNull();
     await expect(activities.findById(absentGroup)).resolves.toMatchObject({ location: null });
+  });
+
+  it("combines readiness evidence across requests for an oversized canonical group", async () => {
+    const groupId = randomUUID();
+    const firstMember = randomUUID();
+    const lastMember = randomUUID();
+    const members = [firstMember, ...Array.from({ length: 999 }, () => randomUUID()), lastMember];
+    await client.command({
+      query: `INSERT INTO ${database}.activity_location_member_change
+        (member_activity_id,user_id,changed_at,has_live_sample)
+        VALUES ('${firstMember}','${userId}','2026-10-02 16:00:00.000000001',1)`,
+    });
+    await client.command({
+      query: `INSERT INTO ${database}.activity_location_sample
+        (activity_id,user_id,source_metric_stream_id,member_activity_id,lat,lng,source_refreshed_at)
+        VALUES ('${groupId}','${userId}','${randomUUID()}','${lastMember}',37.8,-122.4,
+          '2026-10-02 16:00:00.000000002')`,
+    });
+    const requestSizes: number[] = [];
+    const trackedStore = new ClickHouseActivitySensorStore({
+      query: (options) => {
+        const requestedMembers = options.query_params?.memberActivityIds;
+        if (Array.isArray(requestedMembers)) requestSizes.push(requestedMembers.length);
+        return client.query({ ...options, query: rewrite(options.query) });
+      },
+      command: (options) => client.command({ ...options, query: rewrite(options.query) }),
+    });
+
+    for (const memberOrder of [members, [...members].reverse()]) {
+      const readiness = await getActivityMapReadiness(trackedStore, userId, [
+        {
+          id: groupId,
+          routeActivityId: groupId,
+          memberActivityIds: memberOrder,
+          activeMemberActivityIds: memberOrder,
+        },
+      ]);
+      expect(readiness.get(groupId)).toBe("awaiting_summary");
+    }
+    expect(requestSizes).toEqual([1_000, 1, 1_000, 1]);
   });
 });

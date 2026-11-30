@@ -10,6 +10,7 @@ import {
   createActivityLocationMemberChangeViewSql,
   runDbtBatch,
 } from "./activity-payload-dbt-microbatch-test-helpers.ts";
+import { createSensorScalarSampleSql } from "./activity-payload-dbt-source-test-helpers.ts";
 import { buildActivitySensorSummaryRowsTableSql } from "./clickhouse-activity-sensor-summary-test-helpers.ts";
 import { buildActivityStepCadenceRowsTableSql } from "./clickhouse-activity-step-cadence.ts";
 import { buildActivitySummaryRowsTableSql } from "./clickhouse-activity-summary.ts";
@@ -146,18 +147,18 @@ describe("stable activity group payload union", () => {
       `INSERT INTO ${database}.deduped_activities
         (activity_id, provider_id, user_id, representative_activity_id, canonical_type, provider_type,
          modality, name, started_at, ended_at, source_synced_at, member_activity_ids,
-         refresh_version, is_deleted, refreshed_at)
+         active_member_activity_ids, refresh_version, is_deleted, refreshed_at)
         VALUES
         ('${priorGroupId}', 'peloton', '${userId}', '${pelotonId}', 'cardio', '', NULL,
          'Peloton Ride', toDateTime64('2026-09-03 14:00:00', 6, 'UTC'),
          toDateTime64('2026-09-03 15:00:00', 6, 'UTC'),
-         toDateTime64('2026-09-03 16:00:00', 9, 'UTC'), ['${pelotonId}'], 2, 1,
+         toDateTime64('2026-09-03 16:00:00', 9, 'UTC'), ['${pelotonId}'], ['${pelotonId}'], 2, 1,
          toDateTime64('2026-09-03 16:04:00', 9, 'UTC'))`,
       `INSERT INTO ${database}.activity_sensor_summary_rows
         (activity_id, user_id, sample_count, source_refresh_version, refresh_version, is_deleted, refreshed_at)
         VALUES ('${priorGroupId}', '${userId}', 0, 1, 1, 0, toDateTime64('2026-09-03 16:03:00', 9, 'UTC'))`,
       `INSERT INTO ${database}.activity_location_summary_rows VALUES
-        ('${priorGroupId}', '${userId}', NULL, NULL, NULL, 1, 0, toDateTime64('2026-09-03 16:03:00', 9, 'UTC'))`,
+        ('${priorGroupId}', '${userId}', NULL, NULL, NULL, 1, 1, 0, toDateTime64('2026-09-03 16:03:00', 9, 'UTC'))`,
       `INSERT INTO ${database}.activity_summary_rows
         (activity_id, user_id, canonical_type, started_at, refresh_version, is_deleted, refreshed_at)
         VALUES ('${priorGroupId}', '${userId}', 'cardio',
@@ -216,17 +217,19 @@ describe("stable activity group payload union", () => {
       `INSERT INTO ${database}.deduped_activities
         (activity_id, provider_id, user_id, representative_activity_id, canonical_type, provider_type,
          modality, name, started_at, ended_at, source_synced_at, member_activity_ids,
-         refresh_version, is_deleted, refreshed_at)
+         active_member_activity_ids, refresh_version, is_deleted, refreshed_at)
         VALUES
         ('${groupId}', 'route-provider', '${userId}', '${routeId}', 'cycling', '', NULL,
          'Recorded Route', toDateTime64('2026-09-03 14:00:00', 6, 'UTC'),
          toDateTime64('2026-09-03 15:00:00', 6, 'UTC'),
-         toDateTime64('2026-09-03 17:00:00', 9, 'UTC'), ['${pelotonId}', '${routeId}'], 9000000000000000000, 0,
+         toDateTime64('2026-09-03 17:00:00', 9, 'UTC'), ['${pelotonId}', '${routeId}'],
+         ['${pelotonId}', '${routeId}'], 9000000000000000000, 0,
          toDateTime64('2026-09-03 17:00:00', 9, 'UTC')),
         ('${movedGroupId}', 'whoop', '${userId}', '${whoopId}', 'cycling', 'commuting', NULL,
          'WHOOP Activity', toDateTime64('2026-09-03 14:00:00', 6, 'UTC'),
          toDateTime64('2026-09-03 15:00:00', 6, 'UTC'),
-         toDateTime64('2026-09-03 17:00:00', 9, 'UTC'), ['${whoopId}'], 9000000000000000000, 0,
+         toDateTime64('2026-09-03 17:00:00', 9, 'UTC'), ['${whoopId}'], ['${whoopId}'],
+         9000000000000000000, 0,
          toDateTime64('2026-09-03 17:00:00', 9, 'UTC'))`,
       `INSERT INTO ${database}.activity_sensor_sample ${renderModel("activity_sensor_sample.sql", database, true, [groupId, whoopId])}`,
     ]);
@@ -595,6 +598,7 @@ async function seedFixture(
     createDedupedActivitiesSql(database),
     createDedupedActivityMembersSql(database),
     createDedupedSensorSql(database),
+    createSensorScalarSampleSql(database),
     createMetricStreamSql(database),
     createActivityLocationMemberChangeSql(database),
     createActivityLocationMemberChangeViewSql(database, "metric_stream_freshness"),
@@ -722,6 +726,7 @@ function createDedupedActivitiesSql(database: string): string {
     source_synced_at DateTime64(9, 'UTC'), source_providers Array(String),
     source_external_ids Array(Map(String, String)),
     absent_source_external_ids Array(Map(String, String)), member_activity_ids Array(UUID),
+    active_member_activity_ids Array(UUID) DEFAULT [],
   representative_activity_id UUID DEFAULT assumeNotNull(primary_activity_id),
   primary_provider_id Nullable(String),
   primary_source_name Nullable(String),
@@ -814,7 +819,8 @@ function createActivityLocationSampleSql(database: string): string {
 function createActivityLocationSummarySql(database: string): string {
   return `CREATE TABLE ${database}.activity_location_summary_rows (
     activity_id UUID, user_id UUID, total_distance Nullable(Float64),
-    centroid_lat Nullable(Float64), centroid_lng Nullable(Float64), refresh_version UInt64,
+    centroid_lat Nullable(Float64), centroid_lng Nullable(Float64),
+    activity_source_refresh_version UInt64 DEFAULT 0, refresh_version UInt64,
     is_deleted UInt8, refreshed_at DateTime64(9, 'UTC'))
     ENGINE = ReplacingMergeTree(refresh_version) ORDER BY (user_id, activity_id)`;
 }

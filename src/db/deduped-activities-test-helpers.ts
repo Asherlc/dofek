@@ -54,9 +54,10 @@ export async function waitForClickHouse(client: ClickHouseClient): Promise<void>
 export function renderDedupedActivitiesSelectSql(
   targetSchema: string,
   scopedIds?: string[],
+  isIncremental = true,
 ): string {
   return renderDbtModelSql(readModelSql("deduped_activities.sql"), {
-    isIncremental: true,
+    isIncremental,
     activityRefreshScoped: scopedIds !== undefined,
     activityRefreshIds: scopedIds,
   })
@@ -463,6 +464,7 @@ function createDedupedActivitiesTableSql(targetSchema: string): string {
   source_external_ids Array(Map(String, String)),
   absent_source_external_ids Array(Map(String, String)),
   member_activity_ids Array(UUID),
+  active_member_activity_ids Array(UUID) DEFAULT [],
   representative_activity_id UUID DEFAULT assumeNotNull(primary_activity_id),
   primary_provider_id Nullable(String),
   primary_source_name Nullable(String),

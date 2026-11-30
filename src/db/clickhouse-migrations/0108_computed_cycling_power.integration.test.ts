@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type ClickHouseClient, createClickHouseClientFromEnv } from "../clickhouse.ts";
-import { buildActivitySummaryRowsTableSql } from "../clickhouse-activity-summary.ts";
+import { buildActivitySummaryViewSql } from "../clickhouse-activity-summary.ts";
 import { buildClickHouseBootstrapStatementsForNativeMetricStream } from "../clickhouse-metric-stream-bootstrap.ts";
 import { createMigration as migration0022 } from "./0022_incremental_activity_summary.ts";
 import { createMigration as migration0035 } from "./0035_activity_summary_power_climbing_columns.ts";
@@ -10,6 +10,7 @@ import { createMigration as migration0064 } from "./0064_activity_summary_freshn
 import { createMigration as migration0071 } from "./0071_repair_canonical_activity_type_reads.ts";
 import { createMigration as migration0107 } from "./0107_running_step_cadence.ts";
 import { createMigration } from "./0108_computed_cycling_power.ts";
+import { buildActivitySummaryRowsTableSql as buildActivitySummaryRowsTableSqlBefore0108 } from "./activity-summary-schema-before-0108.ts";
 
 describe("computed cycling power schema upgrade", () => {
   const database = `power_upgrade_${randomUUID().replaceAll("-", "")}`;
@@ -37,16 +38,12 @@ describe("computed cycling power schema upgrade", () => {
   beforeAll(async () => {
     await actual.command({ query: `CREATE DATABASE ${database}` });
     await actual.command({ query: `CREATE DATABASE ${rawDatabase}` });
-    await client.command({ query: buildActivitySummaryRowsTableSql() });
+    await client.command({ query: buildActivitySummaryRowsTableSqlBefore0108() });
     for (const table of ["activity_sensor_summary_rows", "cycling_activity"]) {
       await client.command({
         query: `CREATE TABLE analytics.${table} (activity_id UUID,normalized_power Nullable(Float64)) ENGINE=MergeTree ORDER BY activity_id`,
       });
     }
-    await client.command({
-      query:
-        "ALTER TABLE analytics.activity_summary_rows ADD COLUMN normalized_power Nullable(Float64)",
-    });
     await client.command({
       query:
         "CREATE TABLE analytics.daily_cycling (user_id UUID,date Date,activities Array(Tuple(UUID,DateTime64(6,'UTC'),Float64,Float64,Float64,Nullable(Float64),UInt64,UInt64,Nullable(Float64),Nullable(String))),is_deleted UInt8,refresh_version UInt64,refreshed_at DateTime64(9,'UTC')) ENGINE=ReplacingMergeTree(refresh_version) ORDER BY (user_id,date)",
@@ -219,5 +216,12 @@ describe("historical activity summary schema boundary", () => {
       format: "JSONEachRow",
     });
     expect(await result.json()).toEqual([{ normalized_power: 210 }]);
+    const viewStatement = createMigration().statements.find((query) =>
+      query.startsWith("CREATE OR REPLACE VIEW analytics.activity_summary"),
+    );
+    expect(viewStatement).toBe(
+      buildActivitySummaryViewSql({ includeActivitySourceRefreshVersion: false }),
+    );
+    expect(viewStatement).not.toContain("activity_source_refresh_version");
   });
 });

@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import { BaseRepository } from "../lib/base-repository.ts";
 import { postgresActivityCalendarDate } from "./activity-local-date.ts";
 
@@ -81,6 +82,44 @@ export class ActivityVisibilityRepository extends BaseRepository {
     );
     const visibleActivityIds = new Set(visibleRows.map((row) => row.id));
     return rows.filter((row) => visibleActivityIds.has(row.id));
+  }
+
+  /**
+   * Authorization-only lookup for canonical serving. PostgreSQL owns user and
+   * entitlement scope and the current group membership; ClickHouse owns the
+   * requested history range and display facts. The fixed-width key fingerprints
+   * the live group and its lexically sorted members so a stale canonical row
+   * that still lists a removed member cannot expose that member's metadata.
+   */
+  async listVisibleActivityIdsWithMembershipKeys(
+    accessWindow: AccessWindow = this.accessWindow,
+  ): Promise<Array<{ id: string; membershipKey: string }>> {
+    const rows = await this.query(
+      z.object({ id: z.string(), membership_key: z.string() }),
+      sql`SELECT
+            a.id::text AS id,
+            encode(
+              sha256(
+                convert_to(
+                  lower(a.id::text) || ':' || coalesce((
+                    SELECT string_agg(member::text, ',' ORDER BY member::text)
+                    FROM unnest(a.member_activity_ids) AS member
+                    INNER JOIN fitness.activity AS live
+                      ON live.id = member
+                     AND live.user_id = a.user_id
+                    WHERE live.deleted_at IS NULL
+                      AND live.provider_absent_at IS NULL
+                  ), ''),
+                  'UTF8'
+                )
+              ),
+              'hex'
+            ) AS membership_key
+          FROM fitness.v_activity_group a
+          WHERE a.user_id = ${this.userId}::uuid
+            ${this.timestampAccessPredicate(sql`a.started_at`, accessWindow)}`,
+    );
+    return rows.map((row) => ({ id: row.id, membershipKey: row.membership_key }));
   }
 
   async #listVisibleActivityIdsInRange(

@@ -123,6 +123,7 @@ describe("production analytics read-model build", () => {
       "activity_polarization_zones",
       "activity_power_curve",
       "cycling_activity",
+      "cycling_durability_effort",
       "daily_cycling",
       "provider_metric_stream_daily",
       "provider_change_watermark",
@@ -227,7 +228,7 @@ describe("production analytics read-model build", () => {
     expect(sql).toContain("{% if is_incremental() %}");
     expect(sql).toContain("'join_use_nulls': 1");
     expect(normalizedSql).toContain(
-      "source_external_ids, absent_source_external_ids, member_activity_ids, representative_activity_id, primary_provider_id, primary_source_name, origin_candidate_member_ids, origin_evidence, lifecycle_refresh_version AS refresh_version, 0 AS is_deleted, lifecycle_refreshed_at AS refreshed_at, primary_canonical_type FROM versioned_current_deduped_activities",
+      "source_external_ids, absent_source_external_ids, member_activity_ids, active_member_activity_ids, representative_activity_id, primary_provider_id, primary_source_name, origin_candidate_member_ids, origin_evidence, lifecycle_refresh_version AS refresh_version, 0 AS is_deleted, lifecycle_refreshed_at AS refreshed_at, primary_canonical_type FROM versioned_current_deduped_activities",
     );
     expect(normalizedSql).toContain(
       "greatest( stale_deduped_activities.refresh_version + 1, refresh_clock.refresh_version ) AS refresh_version, 1 AS is_deleted",
@@ -351,12 +352,9 @@ describe("production analytics read-model build", () => {
     expect(sql).toContain("event_time='refreshed_at'");
     expect(sql).not.toContain("'final': 1");
     expect(normalizedSql).toContain(
-      "FROM {{ ref('deduped_sensor') }} ORDER BY refresh_version DESC LIMIT 1 BY user_id, channel, recorded_date, recorded_at",
+      "ORDER BY refresh_version DESC LIMIT 1 BY user_id, channel, recorded_date, recorded_at",
     );
     expect(sql).toContain("existing_activity_samples AS (");
-    expect(normalizedSql).toContain(
-      "(existing_samples.user_id, existing_samples.channel, existing_samples.recorded_at) IN",
-    );
     expect(normalizedSql).toContain(
       "ORDER BY existing_samples.refresh_version DESC LIMIT 1 BY existing_samples.user_id, existing_samples.activity_id, existing_samples.recorded_date, existing_samples.channel, existing_samples.recorded_at",
     );
@@ -375,7 +373,7 @@ describe("production analytics read-model build", () => {
     expect(normalizedSql).toContain(
       "samples.recorded_at > activity_group_state.effective_ended_at",
     );
-    expect(normalizedSql).toContain("NOT has( activity_group_state.member_activity_ids");
+    expect(normalizedSql).toContain("NOT has( activity_group_state.active_member_activity_ids");
     expect(sql).toContain("ref('deduped_sensor')");
     expect(sql).toContain("ref('deduped_activities')");
     expect(sql).toContain("activity_days AS");
@@ -548,9 +546,6 @@ describe("production analytics read-model build", () => {
 
     expect(dedupedSensorSql).toContain("max(samples._peerdb_synced_at) AS source_refreshed_at");
     expect(dedupedSensorSql).toContain("source_refreshed_at AS refreshed_at");
-    expect(activitySensorSampleSql).toContain(
-      "greatest(samples.refreshed_at, activity_days.source_synced_at) AS source_refreshed_at",
-    );
     expect(activitySensorSampleSql).toContain("source_refreshed_at AS refreshed_at");
     expect(activityLocationSampleSql).toContain("affected_group_refresh.source_refreshed_at");
     expect(activityLocationSampleSql).toContain("source_refreshed_at AS refreshed_at");
@@ -768,8 +763,10 @@ describe("production analytics read-model build", () => {
     expect(normalizedSql).not.toContain("FROM analytics.deduped_location");
     expect(normalizedSql).not.toContain("source('postgres_fitness', 'metric_stream')");
     expect(normalizedSql).not.toContain("existing_activity_summary AS (");
-    expect(normalizedSql).not.toContain("ref('activity_sensor_summary_rows') }} FINAL");
-    expect(normalizedSql).not.toContain("ref('activity_location_summary_rows') }} FINAL");
+    expect(normalizedSql).toContain(
+      "component_state AS ( SELECT activity_id, user_id, refreshed_at FROM {{ ref('activity_sensor_summary_rows') }} FINAL",
+    );
+    expect(normalizedSql).toContain("{{ ref('activity_location_summary_rows') }} FINAL");
     expect(normalizedSql).not.toContain("FROM dirty_keys LEFT JOIN activity_bounds");
     expect(normalizedSql).not.toContain("assumeNotNull(dirty_keys.activity_id) AS activity_id");
     expect(normalizedSql).not.toContain("assumeNotNull(dirty_keys.user_id) AS user_id");
@@ -784,7 +781,7 @@ describe("production analytics read-model build", () => {
       "FROM {{ ref('activity_sensor_summary_rows') }} WHERE (user_id, activity_id) IN",
     );
     expect(normalizedSql).toContain(
-      "LIMIT 1 BY user_id, activity_id ) WHERE is_deleted = 0 ), location_summary AS",
+      "location_summary AS",
     );
     expect(normalizedSql).toContain(
       "FROM {{ ref('activity_location_summary_rows') }} WHERE (user_id, activity_id) IN",

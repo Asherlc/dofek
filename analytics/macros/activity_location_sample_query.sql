@@ -9,6 +9,7 @@ activity_group_state AS (
         deduped.activity_id AS group_activity_id,
         deduped.user_id,
         deduped.member_activity_ids,
+        deduped.active_member_activity_ids,
         deduped.is_deleted,
         deduped.refreshed_at
     FROM {{ ref('deduped_activities') }} AS deduped FINAL
@@ -119,6 +120,13 @@ location_group_freshness AS MATERIALIZED (
         AND activity_group_state.user_id = activity_members.user_id
     WHERE activity_members.is_deleted = 0
         AND activity_group_state.is_deleted = 0
+    {% if ghost_eligible %}
+    {% else %}
+        AND has(
+            activity_group_state.active_member_activity_ids,
+            activity_members.member_activity_id
+        )
+    {% endif %}
     GROUP BY activity_members.activity_id, activity_members.user_id
 ),
 
@@ -321,6 +329,10 @@ affected_current_members AS MATERIALIZED (
         AND activity_members.is_eligible
     {% else %}
         AND activity_members.is_deleted = 0
+        AND has(
+            activity_group_state.active_member_activity_ids,
+            activity_members.member_activity_id
+        )
     {% endif %}
         AND (activity_members.user_id, activity_members.activity_id) IN (
             SELECT

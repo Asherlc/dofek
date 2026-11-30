@@ -84,6 +84,14 @@ best AS (
      AND sensor_bearing_members.activity_id = members.activity_id
   )
   WHERE row_number = 1
+),
+active_member_sets AS (
+  SELECT
+    members.user_id AS user_id,
+    members.group_id AS group_id,
+    arraySort(groupArray(members.activity_id)) AS active_member_activity_ids
+  FROM active_members AS members
+  GROUP BY members.user_id, members.group_id
 )
 SELECT
   activity.id AS activity_id,
@@ -108,6 +116,7 @@ SELECT
   activity.source_external_ids AS source_external_ids,
   activity.absent_source_external_ids AS absent_source_external_ids,
   activity.member_activity_ids AS member_activity_ids,
+  active_member_sets.active_member_activity_ids AS active_member_activity_ids,
   best.activity_id AS representative_activity_id,
   activity.primary_provider_id AS primary_provider_id,
   activity.primary_source_name AS primary_source_name,
@@ -119,7 +128,10 @@ SELECT
   activity.primary_canonical_type AS primary_canonical_type
 FROM ${databases.analytics}.v_activity AS activity
 INNER JOIN best
-  ON best.group_id = activity.id`;
+  ON best.group_id = activity.id
+INNER JOIN active_member_sets
+  ON active_member_sets.user_id = activity.user_id
+ AND active_member_sets.group_id = activity.id`;
 }
 
 export function buildTestActivitySensorSampleSelectSql(
@@ -301,6 +313,7 @@ SELECT
   distance_per_activity.total_distance AS total_distance,
   centroid_per_activity.centroid_lat AS centroid_lat,
   centroid_per_activity.centroid_lng AS centroid_lng,
+  toUInt64(0) AS activity_source_refresh_version,
   toUInt64(toUnixTimestamp64Nano(now64(9))) AS refresh_version,
   toUInt8(0) AS is_deleted,
   now64(9) AS refreshed_at
@@ -388,6 +401,7 @@ SELECT
   CAST(NULL, 'Nullable(Float64)') AS climbing_elevation_gain_m,
   CAST(NULL, 'Nullable(Int32)') AS climbing_seconds,
   toUInt64(0) AS source_refresh_version,
+  toUInt64(0) AS activity_source_refresh_version,
   toUInt64(toUnixTimestamp64Nano(now64(9))) AS refresh_version,
   toUInt8(0) AS is_deleted,
   now64(9) AS refreshed_at
@@ -579,6 +593,7 @@ SELECT
   CAST(NULL, 'Nullable(Float64)') AS smoothed_avg_power,
   CAST(NULL, 'Nullable(Float64)') AS climbing_elevation_gain_m,
   CAST(NULL, 'Nullable(Int32)') AS climbing_seconds,
+  activity.refresh_version AS activity_source_refresh_version,
   now64(9, 'UTC') AS refreshed_at
 FROM ${databases.analytics}.deduped_activities AS activity FINAL
 LEFT JOIN ${databases.analytics}.activity_sensor_summary_rows AS altitude FINAL

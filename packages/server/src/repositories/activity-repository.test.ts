@@ -283,7 +283,10 @@ describe("ActivityRepository", () => {
           provider_absent_at: "2024-01-16T08:00:00.000Z",
           location: status === "processing" ? { kind: "processing" } : null,
         });
-        expect(sensorStore.getActivitySummaries).toHaveBeenCalledExactlyOnceWith(["tombstoned-id"]);
+        expect(sensorStore.getActivitySummaries).toHaveBeenCalledExactlyOnceWith(
+          ["tombstoned-id"],
+          {},
+        );
         const fallbackQuery = dialect.sqlToQuery(execute.mock.calls[2]?.[0]);
         expect(fallbackQuery.sql).toContain("provider_absent_at IS NOT NULL");
         expect(fallbackQuery.sql).toContain("a.deleted_at IS NULL");

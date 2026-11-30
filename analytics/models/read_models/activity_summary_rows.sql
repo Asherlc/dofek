@@ -26,6 +26,7 @@ current_activity AS (
         name,
         started_at,
         ended_at,
+        refresh_version,
         refreshed_at
     FROM {{ ref('deduped_activities') }} FINAL
     WHERE is_deleted = 0
@@ -58,6 +59,25 @@ target_state AS (
         ) AS last_refreshed_at,
         {% if is_incremental() %}(count() = 0){% else %}1{% endif %} AS is_empty
     FROM {% if is_incremental() %}{{ this }}{% else %}(SELECT CAST(null, 'Nullable(DateTime64(9, ''UTC''))') AS refreshed_at){% endif %}
+),
+
+existing_final_state AS MATERIALIZED (
+    {% if is_incremental() %}
+    SELECT
+        activity_id,
+        user_id,
+        max(refreshed_at) AS last_refreshed_at,
+        argMax(activity_source_refresh_version, refresh_version) AS published_source_version
+    FROM {{ this }}
+    GROUP BY activity_id, user_id
+    {% else %}
+    SELECT
+        CAST(null, 'Nullable(UUID)') AS activity_id,
+        CAST(null, 'Nullable(UUID)') AS user_id,
+        CAST(null, 'Nullable(DateTime64(9, ''UTC''))') AS last_refreshed_at,
+        CAST(null, 'Nullable(UInt64)') AS published_source_version
+    WHERE 1 = 0
+    {% endif %}
 ),
 
 initial_activity_dirty_keys AS (
@@ -93,33 +113,40 @@ activity_source_dirty_keys AS (
         AND current_activity.activity_id = changed_raw_activity.activity_id
 ),
 
-sensor_summary_dirty_keys AS (
-    SELECT DISTINCT
-        sensor.activity_id,
-        sensor.user_id
-    FROM {{ ref('activity_sensor_summary_rows') }} AS sensor
-    CROSS JOIN target_state
-    WHERE NOT target_state.is_empty
-        AND sensor.refreshed_at > target_state.last_refreshed_at
-),
-
-step_cadence_dirty_keys AS (
+component_state AS (
     SELECT
-activity_id,
-user_id
+        activity_id,
+        user_id,
+        refreshed_at
+    FROM {{ ref('activity_sensor_summary_rows') }} FINAL
+    UNION ALL
+    SELECT
+        activity_id,
+        user_id,
+        refreshed_at
     FROM {{ ref('activity_step_cadence_rows') }} FINAL
-    CROSS JOIN target_state
-    WHERE refreshed_at > target_state.last_refreshed_at
+    UNION ALL
+    SELECT
+        activity_id,
+        user_id,
+        refreshed_at
+    FROM {{ ref('activity_location_summary_rows') }} FINAL
 ),
 
-location_summary_dirty_keys AS (
+component_dirty_keys AS (
     SELECT DISTINCT
-        loc.activity_id,
-        loc.user_id
-    FROM {{ ref('activity_location_summary_rows') }} AS loc
+        component_state.activity_id AS activity_id,
+        component_state.user_id AS user_id
+    FROM component_state
     CROSS JOIN target_state
+    LEFT JOIN existing_final_state
+        ON existing_final_state.activity_id = component_state.activity_id
+        AND existing_final_state.user_id = component_state.user_id
     WHERE NOT target_state.is_empty
-        AND loc.refreshed_at > target_state.last_refreshed_at
+        AND (
+            existing_final_state.activity_id IS null
+            OR component_state.refreshed_at > existing_final_state.last_refreshed_at
+        )
 ),
 
 dedupe_mapping_dirty_keys AS (
@@ -130,6 +157,23 @@ dedupe_mapping_dirty_keys AS (
     CROSS JOIN target_state
     WHERE NOT target_state.is_empty
         AND current_activity.refreshed_at > target_state.last_refreshed_at
+),
+
+canonical_version_dirty_keys AS (
+    SELECT DISTINCT
+        canonical_state.activity_id AS activity_id,
+        canonical_state.user_id AS user_id
+    FROM (
+        SELECT
+            activity_id,
+            user_id,
+            refresh_version
+        FROM current_activity
+    ) AS canonical_state
+    INNER JOIN existing_final_state
+        ON existing_final_state.activity_id = canonical_state.activity_id
+        AND existing_final_state.user_id = canonical_state.user_id
+    WHERE canonical_state.refresh_version != existing_final_state.published_source_version
 ),
 
 existing_activity_keys AS (
@@ -204,7 +248,7 @@ dirty_key_candidates AS (
         SELECT
             activity_id,
             user_id
-        FROM sensor_summary_dirty_keys
+        FROM component_dirty_keys
         UNION ALL
         SELECT
             activity_id,
@@ -214,12 +258,7 @@ dirty_key_candidates AS (
         SELECT
             activity_id,
             user_id
-        FROM location_summary_dirty_keys
-        UNION ALL
-        SELECT
-activity_id,
-user_id
-FROM step_cadence_dirty_keys
+        FROM canonical_version_dirty_keys
     )
 ),
 
@@ -312,7 +351,9 @@ activity_bounds AS (
         current_activity.modality AS modality,
         current_activity.name AS name,
         current_activity.started_at AS started_at,
-        current_activity.ended_at AS ended_at
+        current_activity.ended_at AS ended_at,
+        current_activity.refresh_version AS refresh_version,
+        current_activity.refreshed_at AS canonical_refreshed_at
     FROM current_activity
     INNER JOIN active_dirty_keys
         ON active_dirty_keys.activity_id = current_activity.activity_id
@@ -320,7 +361,7 @@ activity_bounds AS (
 ),
 
 sensor_summary AS (
-    SELECT *
+    SELECT latest.*
     FROM (
         SELECT *
         FROM {{ ref('activity_sensor_summary_rows') }}
@@ -335,12 +376,16 @@ sensor_summary AS (
             activity_id ASC,
             refresh_version DESC
         LIMIT 1 BY user_id, activity_id
-    )
-    WHERE is_deleted = 0
+    ) AS latest
+    INNER JOIN activity_bounds
+        ON activity_bounds.activity_id = latest.activity_id
+        AND activity_bounds.user_id = latest.user_id
+    WHERE latest.is_deleted = 0
+        AND latest.activity_source_refresh_version = activity_bounds.refresh_version
 ),
 
 location_summary AS (
-    SELECT *
+    SELECT latest.*
     FROM (
         SELECT *
         FROM {{ ref('activity_location_summary_rows') }}
@@ -355,8 +400,12 @@ location_summary AS (
             activity_id ASC,
             refresh_version DESC
         LIMIT 1 BY user_id, activity_id
-    )
-    WHERE is_deleted = 0
+    ) AS latest
+    INNER JOIN activity_bounds
+        ON activity_bounds.activity_id = latest.activity_id
+        AND activity_bounds.user_id = latest.user_id
+    WHERE latest.is_deleted = 0
+        AND latest.activity_source_refresh_version = activity_bounds.refresh_version
 )
 
 SELECT
@@ -435,6 +484,11 @@ SELECT
     sensor_summary.smoothed_avg_power AS smoothed_avg_power,
     sensor_summary.climbing_elevation_gain_m AS climbing_elevation_gain_m,
     sensor_summary.climbing_seconds AS climbing_seconds,
+    if(
+        activity_bounds.activity_id IS null,
+        toUInt64(0),
+        activity_bounds.refresh_version
+    ) AS activity_source_refresh_version,
     toUInt64(toUnixTimestamp64Nano(now64(9))) AS refresh_version,
     if(activity_bounds.activity_id IS null, 1, 0) AS is_deleted,
     now64(9) AS refreshed_at
@@ -456,3 +510,4 @@ LEFT JOIN {{ ref('activity_step_cadence_rows') }} AS step_cadence FINAL
     ON step_cadence.activity_id = active_dirty_keys.activity_id
     AND step_cadence.user_id = active_dirty_keys.user_id
     AND step_cadence.is_deleted = 0
+    AND step_cadence.activity_source_refreshed_at = activity_bounds.canonical_refreshed_at
