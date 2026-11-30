@@ -39,20 +39,26 @@ final class WhoopBleAlarmProtocolTests: XCTestCase {
         XCTAssertEqual(reply.originSequence, 42)
         XCTAssertEqual(reply.result, 1)
         XCTAssertEqual(reply.body.count, 23)
-        XCTAssertEqual(WhoopBleAlarmProtocol.readEpoch(from: reply.body), 1_700_000_000)
+        XCTAssertEqual(WhoopBleAlarmProtocol.readSchedule(from: reply.body), .scheduled(epoch: 1_700_000_000))
     }
 
-    func testReadReplyDistinguishesEmptyFromMalformed() {
+    func testReadReplyPreservesZeroTimeAsUnknown() {
         let empty = Data([4, 1] + [UInt8](repeating: 0, count: 21))
         var otherSlot = empty
         otherSlot[1] = 2
         var invalidPadding = empty
         invalidPadding[22] = 1
 
-        XCTAssertEqual(WhoopBleAlarmProtocol.readEpoch(from: empty), 0)
-        XCTAssertNil(WhoopBleAlarmProtocol.readEpoch(from: otherSlot))
-        XCTAssertNil(WhoopBleAlarmProtocol.readEpoch(from: invalidPadding))
-        XCTAssertNil(WhoopBleAlarmProtocol.readEpoch(from: Data(empty.prefix(10))))
+        XCTAssertEqual(WhoopBleAlarmProtocol.readSchedule(from: empty), .unknown)
+        XCTAssertNil(WhoopBleAlarmProtocol.readSchedule(from: otherSlot))
+        XCTAssertNil(WhoopBleAlarmProtocol.readSchedule(from: invalidPadding))
+        XCTAssertNil(WhoopBleAlarmProtocol.readSchedule(from: Data(empty.prefix(10))))
+    }
+
+    func testClearAcknowledgementRequiresTheDocumentedRevision() {
+        XCTAssertTrue(WhoopBleAlarmProtocol.isClearAcknowledgement(Data([2, 0, 0])))
+        XCTAssertFalse(WhoopBleAlarmProtocol.isClearAcknowledgement(Data([1, 0, 0])))
+        XCTAssertFalse(WhoopBleAlarmProtocol.isClearAcknowledgement(Data()))
     }
 
     func testPendingStopReplyPreservesItsStatus() throws {

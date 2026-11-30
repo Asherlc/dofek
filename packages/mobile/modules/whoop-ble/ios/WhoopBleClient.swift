@@ -283,7 +283,6 @@ public final class WhoopBleClient: @unchecked Sendable {
             )
             self.isImuStreaming = true
             self.frameParser.reset()
-            self.commandFrameParser.reset()
             self.watchdog.start()
         }
     }
@@ -319,7 +318,6 @@ public final class WhoopBleClient: @unchecked Sendable {
                 connectionManager.stopStreaming()
                 watchdog.stop()
                 frameParser.reset()
-                commandFrameParser.reset()
                 continuation.resume()
             }
         }
@@ -396,12 +394,13 @@ extension WhoopBleClient {
         try await alarms.setAlarm(at: date)
     }
 
-    /// Reads the programmed wake instant from the connected strap, or returns nil for an empty slot.
-    public func scheduledAlarm() async throws -> Date? {
+    /// Reads the programmed wake instant. A zero-time reply throws `WhoopBleAlarmError.alarmStateUnknown`.
+    public func scheduledAlarm() async throws -> Date {
         try await alarms.scheduledAlarm()
     }
 
-    /// Clears the scheduled wake instant in the slot used by this client and verifies the result.
+    /// Clears the client’s slot and awaits the strap’s acknowledgement.
+    /// A wake time still reported after the acknowledgement causes verification to fail.
     public func clearScheduledAlarm() async throws {
         try await alarms.clearScheduledAlarm()
     }
@@ -411,7 +410,10 @@ extension WhoopBleClient {
         try await alarms.stopAlarmVibration()
     }
 
-    /// Receives live alarm and double-tap events from the connected strap.
+    /// Reports whether the connected alarm event channel is currently notifying.
+    public var alarmEventsAvailable: Bool { alarms.eventsAvailable }
+
+    /// Receives live alarm and double-tap events. Check `alarmEventsAvailable` for subscription status.
     public func alarmEvents() -> AsyncStream<WhoopBleAlarmEvent> {
         alarms.events()
     }

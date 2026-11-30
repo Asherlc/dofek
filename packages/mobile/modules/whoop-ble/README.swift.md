@@ -99,6 +99,8 @@ whole-second precision. [Alarm protocol and capture provenance](https://github.c
 try await client.setAlarm(at: wakeTime)
 let programmedWakeTime = try await client.scheduledAlarm()
 
+// The property reports whether the strap event characteristic is notifying.
+let eventsAreAvailable = client.alarmEventsAvailable
 let events = client.alarmEvents()
 let eventTask = Task {
     for await event in events where event.kind == .doubleTap {
@@ -107,7 +109,10 @@ let eventTask = Task {
 }
 ```
 
-`clearScheduledAlarm()` clears the client's slot. `stopAlarmVibration()`
+`scheduledAlarm()` throws `WhoopBleAlarmError.alarmStateUnknown` when the strap
+returns a zero-time record. Firmware uses that record for both an empty slot
+and a failed read. `clearScheduledAlarm()` requires a clear acknowledgement and
+fails if the strap still reports a wake time. `stopAlarmVibration()`
 stops the active haptic. The event stream delivers live strap reports,
 including double taps, alarm execution, and haptic termination. A client can
 associate those events by strap and timestamp when it needs to infer a tap

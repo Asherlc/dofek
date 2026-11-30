@@ -12,6 +12,7 @@ public enum WhoopBleAlarmError: Error, LocalizedError, Sendable {
     case rejected(command: UInt8, result: UInt8)
     case invalidResponse(command: UInt8)
     case verificationFailed
+    case alarmStateUnknown
 
     public var errorDescription: String? {
         switch self {
@@ -33,6 +34,8 @@ public enum WhoopBleAlarmError: Error, LocalizedError, Sendable {
             "The WHOOP returned an unrecognized response to alarm command \(command)."
         case .verificationFailed:
             "The alarm state reported by the WHOOP differs from the requested state."
+        case .alarmStateUnknown:
+            "The WHOOP did not report a wake time. Its alarm state is unknown."
         }
     }
 }
@@ -62,27 +65,30 @@ final class WhoopBleAlarmSession: @unchecked Sendable {
             throw WhoopBleAlarmError.invalidDate
         }
         try await perform { id in
-            let response = try await request(.set, WhoopBleAlarmProtocol.setArguments(epoch: epoch), operation: id)
-            guard response.starts(with: [0x04, 0x01]) else {
-                throw WhoopBleAlarmError.invalidResponse(command: WhoopBleAlarmCommand.set.rawValue)
-            }
-            guard try await readAlarm(operation: id) == epoch else {
+            _ = try await request(.set, WhoopBleAlarmProtocol.setArguments(epoch: epoch), operation: id)
+            guard try await readAlarm(operation: id) == .scheduled(epoch: epoch) else {
                 throw WhoopBleAlarmError.verificationFailed
             }
         }
     }
 
-    func scheduledAlarm() async throws -> Date? {
+    func scheduledAlarm() async throws -> Date {
         try await perform { id in
-            let epoch = try await readAlarm(operation: id)
-            return epoch == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(epoch))
+            guard case .scheduled(let epoch) = try await readAlarm(operation: id) else {
+                throw WhoopBleAlarmError.alarmStateUnknown
+            }
+            return Date(timeIntervalSince1970: TimeInterval(epoch))
         }
     }
 
     func clearScheduledAlarm() async throws {
         try await perform { id in
-            _ = try await request(.clear, WhoopBleAlarmProtocol.clearArguments, operation: id)
-            guard try await readAlarm(operation: id) == 0 else {
+            let response = try await request(.clear, WhoopBleAlarmProtocol.clearArguments, operation: id)
+            guard WhoopBleAlarmProtocol.isClearAcknowledgement(response) else {
+                throw WhoopBleAlarmError.invalidResponse(command: WhoopBleAlarmCommand.clear.rawValue)
+            }
+            // The positive DISABLE response acknowledges the clear. A zero read is inconclusive.
+            guard try await readAlarm(operation: id) == .unknown else {
                 throw WhoopBleAlarmError.verificationFailed
             }
         }
@@ -94,6 +100,14 @@ final class WhoopBleAlarmSession: @unchecked Sendable {
             guard response.first == 0x01 else {
                 throw WhoopBleAlarmError.invalidResponse(command: WhoopBleAlarmCommand.stop.rawValue)
             }
+        }
+    }
+
+    var eventsAvailable: Bool {
+        manager.syncOnBleQueue {
+            manager.connectedPeripheral?.state == .connected
+                && manager.whoopService?.uuid == WhoopBleConstants.maverickServiceUUID
+                && manager.batteryEventCharacteristic?.isNotifying == true
         }
     }
 
@@ -169,12 +183,12 @@ final class WhoopBleAlarmSession: @unchecked Sendable {
         }
     }
 
-    private func readAlarm(operation id: UUID) async throws -> UInt32 {
+    private func readAlarm(operation id: UUID) async throws -> WhoopBleAlarmRead {
         let response = try await request(.read, WhoopBleAlarmProtocol.readArguments, operation: id)
-        guard let epoch = WhoopBleAlarmProtocol.readEpoch(from: response) else {
+        guard let schedule = WhoopBleAlarmProtocol.readSchedule(from: response) else {
             throw WhoopBleAlarmError.invalidResponse(command: WhoopBleAlarmCommand.read.rawValue)
         }
-        return epoch
+        return schedule
     }
 
     private func request(_ command: WhoopBleAlarmCommand, _ arguments: Data, operation operationID: UUID) async throws -> Data {

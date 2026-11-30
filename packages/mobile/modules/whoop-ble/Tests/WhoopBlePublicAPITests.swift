@@ -90,6 +90,10 @@ final class WhoopBlePublicAPITests: XCTestCase {
         }
     }
 
+    func testAlarmEventChannelIsInactiveBeforeConnection() {
+        XCTAssertFalse(WhoopBleClient().alarmEventsAvailable)
+    }
+
     func testAlarmEventsFinishWhenClientIsReleased() async {
         var client: WhoopBleClient? = WhoopBleClient()
         var events = client?.alarmEvents().makeAsyncIterator()

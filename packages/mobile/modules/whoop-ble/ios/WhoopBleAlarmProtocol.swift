@@ -39,12 +39,18 @@ enum WhoopBleAlarmCommand: UInt8 {
     }
 }
 
+enum WhoopBleAlarmRead: Equatable {
+    case unknown
+    case scheduled(epoch: UInt32)
+}
+
 enum WhoopBleAlarmProtocol {
     private static let revision: UInt8 = 4
     private static let slot: UInt8 = 1
+    private static let clearRevision: UInt8 = 2
 
     static let readArguments = Data([revision, slot])
-    static let clearArguments = Data([2, slot])
+    static let clearArguments = Data([clearRevision, slot])
     static let stopArguments = Data([1])
 
     static func setArguments(epoch: UInt32) -> Data {
@@ -54,13 +60,19 @@ enum WhoopBleAlarmProtocol {
         return readArguments + seconds + haptics
     }
 
-    static func readEpoch(from body: Data) -> UInt32? {
+    static func isClearAcknowledgement(_ body: Data) -> Bool {
+        body.first == clearRevision
+    }
+
+    static func readSchedule(from body: Data) -> WhoopBleAlarmRead? {
         let recordLength = 21
         let paddedLength = 23
         guard body.count == recordLength || body.count == paddedLength,
               body.starts(with: readArguments),
               body.dropFirst(recordLength).allSatisfy({ $0 == 0 }) else { return nil }
-        return body.readUInt32LE(at: body.startIndex + 2)
+        let epoch = body.readUInt32LE(at: body.startIndex + 2)
+        // The firmware uses this same record for an empty alarm and a failed storage read.
+        return epoch == 0 ? .unknown : .scheduled(epoch: epoch)
     }
 }
 
