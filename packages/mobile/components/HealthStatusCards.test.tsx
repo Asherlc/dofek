@@ -492,6 +492,50 @@ describe("HealthStatusCards compact grouped summary", () => {
     expect(screen.queryByText(stepsExplanation)).toBeNull();
   });
 
+  it("labels the sleep duration baseline with its recorded-night context", () => {
+    const metric = compactMetric({
+      metric: "sleep_duration",
+      label: "Sleep Duration",
+      value: 465,
+      valueText: "7h 45m",
+      baseline: 415,
+      baselineText: "6h 55m",
+      provenance: {
+        latestDate: "2026-11-28",
+        sourceProviders: ["fitbit"],
+        observedDays: 4,
+        windowDays: 30,
+      },
+    });
+    render(<HealthStatusCards compact metrics={[metric]} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Sleep Duration, 7h 45m, .*Show details/ }));
+
+    expect(screen.getByText("6h 55m average over 4 of the previous 30 nights")).toBeTruthy();
+    expect(screen.queryByText("Baseline: 6h 55m")).toBeNull();
+  });
+
+  it("does not invent a night count when sleep provenance is missing", () => {
+    render(
+      <HealthStatusCards
+        compact
+        metrics={[
+          compactMetric({
+            metric: "sleep_duration",
+            label: "Sleep Duration",
+            value: 465,
+            valueText: "7h 45m",
+            baseline: 415,
+            baselineText: "6h 55m",
+          }),
+        ]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Sleep Duration, 7h 45m, .*Show details/ }));
+    expect(screen.getByText("6h 55m average")).toBeTruthy();
+  });
+
   it("shows the concise status in the row and moves exact baseline and evidence into expanded details", () => {
     const longStatus = "Notably above baseline · Weight management goal";
     const metric = compactMetric({

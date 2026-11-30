@@ -24,7 +24,8 @@ extension WhoopBleBackgroundUploaderTests {
         reportUploadOutcome: @escaping (WhoopUploadOutcome) -> Void = { _ in },
         removeBodyFile: @escaping (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) },
         now: @escaping () -> Date = Date.init,
-        monotonicNow: @escaping () -> ContinuousClock.Instant = { .now }
+        monotonicNow: @escaping () -> ContinuousClock.Instant = { .now },
+        writeIntervalBegin: WhoopQueueWriteBegin? = nil
     ) throws -> (WhoopBleBackgroundUploader, WhoopBleSampleStore, TestWhoopUploadTransport) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
@@ -33,7 +34,8 @@ extension WhoopBleBackgroundUploaderTests {
         let uploader = try WhoopBleBackgroundUploader(
             store: store, directory: directory.appendingPathComponent("bodies"), transport: transport,
             reportError: reportError, reportUploadOutcome: reportUploadOutcome,
-            removeBodyFile: removeBodyFile, now: now, monotonicNow: monotonicNow
+            removeBodyFile: removeBodyFile, now: now, monotonicNow: monotonicNow,
+            writeIntervalBegin: writeIntervalBegin
         )
         try uploader.configure(userId: "alice", serverURL: "https://example.com", token: "secret", headers: [:])
         return (uploader, store, transport)
@@ -162,7 +164,7 @@ final class TestWhoopUploadTransport: WhoopUploadTransport {
 
 final class TestWhoopPeripheralConnection: WhoopBlePeripheralConnection {
     let identifier: UUID
-    let name: String? = "WHOOP test peripheral"
+    let name: String?
     var state: CBPeripheralState = .connected
     weak var delegate: CBPeripheralDelegate?
     var services: [CBService]?
@@ -177,8 +179,13 @@ final class TestWhoopPeripheralConnection: WhoopBlePeripheralConnection {
     private(set) var reads: [CBCharacteristic] = []
     private(set) var writes: [(Data, CBCharacteristic, CBCharacteristicWriteType)] = []
 
-    init(identifier: UUID = UUID(), notificationSource: AnyObject? = nil) {
+    init(
+        identifier: UUID = UUID(),
+        name: String? = "WHOOP test peripheral",
+        notificationSource: AnyObject? = nil
+    ) {
         self.identifier = identifier
+        self.name = name
         nativeSource = notificationSource
     }
 

@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ClickHouseCommandClient } from "../clickhouse.ts";
-import {
-  buildActivitySensorSummaryRowsTableSql as buildCurrentActivitySensorSummaryRowsTableSql,
-  extractClickHouseTableColumnNames,
-} from "../clickhouse-activity-sensor-summary.ts";
+import { extractClickHouseTableColumnNames } from "../clickhouse-activity-sensor-summary.ts";
+import { buildActivitySensorSummaryRowsTableSql as buildCurrentActivitySensorSummaryRowsTableSql } from "../clickhouse-activity-sensor-summary-test-helpers.ts";
 import { buildActivitySummaryRowsTableSql as buildCurrentActivitySummaryRowsTableSql } from "../clickhouse-activity-summary.ts";
 import { createMigration } from "./0042_recreate_activity_sensor_summary_column_order.ts";
 

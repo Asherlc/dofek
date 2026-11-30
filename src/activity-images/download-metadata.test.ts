@@ -1,6 +1,6 @@
 import sharp from "sharp";
 import { expect, it, vi } from "vitest";
-import { inspectImageBytes } from "./download.ts";
+import { inspectImageBytes } from "./original-image-test-helpers.ts";
 
 const mocks = vi.hoisted(() => ({ metadata: vi.fn() }));
 vi.mock("sharp", () => ({ default: vi.fn(() => ({ metadata: mocks.metadata })) }));

@@ -29,7 +29,11 @@ recommendations have been retired as described in the
   The [stage chart](src/components/Hypnogram.tsx) uses four labeled lanes with
   solid start/end interval blocks and blank gaps. Hover, tap, or select an exact
   value in the data disclosure to inspect the stage, times, and server-computed
-  duration. It uses ECharts' [custom interval rendering](https://github.com/apache/echarts-doc/blob/master/en/tutorial/custom-series.md).
+  duration. When the server marks every asleep interval `stage_unspecified`
+  (timings recorded without stage detail), the chart shows Awake and Asleep
+  lanes instead of four stage lanes, explains that stages were unavailable, and
+  labels those intervals Asleep in the data disclosure and selection detail. The
+  recorded interval times and duration are unchanged. It uses ECharts' [custom interval rendering](https://github.com/apache/echarts-doc/blob/master/en/tutorial/custom-series.md).
 - **Late workouts & sleep**: Sleep Insights follows the selected trend range and
   shows the effective dates, matched nights, and measured-load count. Open **View
   nights** to compare workout finish and sleep onset with usual onset, and to
@@ -38,6 +42,10 @@ recommendations have been retired as described in the
   While the server rechecks the account’s history access, the card shows refresh
   status and keeps the selected night ready for the new result.
   [Leota et al., 2025](https://doi.org/10.1038/s41467-025-58271-x)
+- **Current findings.** The dashboard shows qualifying findings from the
+  shared Insights API. Sleep and Climbing show findings for their category.
+  Selecting a chart range affects chart data. Each current finding uses its
+  own comparison window. [Findings API](../server/README.md#current-insights-findings)
 - **Unit System**: A global `UnitProvider` handles conversion between metric and imperial units across the application.
 - **Charts**: Custom visualization components (e.g., `TimeSeriesChart`, `PmcChart`, `Hypnogram`) built on top of ECharts and `react-native-svg` (shared patterns).
 - **Route comparison**: The hiking page's [route picker](src/components/ActivityComparisonChart.tsx) shows one GPS-matched route at a time, with dated pace dots and faster pace higher on the axis. Route choices include distance, the server's attempt count, and dates to distinguish repeated generic names. The attempts disclosure includes start times, exact formatted metrics, unavailable values, and activity links. Route IDs, timestamps, counts, and nullable pace come from the [shared server-computed contract](../training/src/route-comparison.ts); the chart uses an ECharts [time axis](https://echarts.apache.org/handbook/en/concepts/axis/).
@@ -122,9 +130,10 @@ It follows the Training date range and links each eligible effort and its suppor
 body-weight observations to the underlying records. Configured FTP carries its
 effective date. See [server profile semantics](../server/README.md#architecture).
 
-Activity-list cards use the stored cycling modality to show training stats instead
-of distance and elevation for indoor and virtual rides, including reported zeros.
-See [the card](src/components/ActivityCardContent.tsx) and the
+Activity-list cards use the stored cycling modality for indoor and virtual
+rides, which display duration on the list. The ride detail summary displays
+Training Stress Score when available. See
+[the card](src/components/ActivityCardContent.tsx) and the
 [shared cycling classification](../training/src/endurance-types.ts).
 
 On Activities, choose **Location** and submit a gym or crag name to search

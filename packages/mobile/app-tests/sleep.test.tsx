@@ -6,6 +6,7 @@ import type { CSSProperties } from "react";
 import { useWindowDimensions } from "react-native";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { sleepDurationFinding } from "../components/insights-findings-fixture";
 import { matchedLateWorkoutSleep } from "../components/late-workout-sleep-fixtures";
 
 let mockSleepData: Record<string, unknown> | undefined;
@@ -15,11 +16,12 @@ let mockConsistencyData: Record<string, unknown>[] = [];
 const sleepMocks = vi.hoisted(() => ({
   stagesByDate: vi.fn(),
   lateWorkouts: vi.fn(),
-  recorded: vi.fn(),
+  findings: vi.fn(() => ({ data: { findings: [] }, error: null, refetch: vi.fn() })),
 }));
 
 vi.mock("../lib/trpc", () => ({
   trpc: {
+    insights: { findings: { useQuery: sleepMocks.findings } },
     recovery: {
       sleepAnalytics: {
         useQuery: () => ({
@@ -37,9 +39,6 @@ vi.mock("../lib/trpc", () => ({
     sleep: {
       stagesByDate: { useQuery: sleepMocks.stagesByDate },
       lateWorkouts: { useQuery: sleepMocks.lateWorkouts },
-    },
-    dailyMetrics: {
-      recorded: { useQuery: sleepMocks.recorded },
     },
   },
 }));
@@ -126,13 +125,6 @@ describe("SleepScreen", () => {
     mockSleepError = null;
     mockProcessingError = null;
     mockConsistencyData = [];
-    sleepMocks.recorded.mockReturnValue({
-      data: undefined,
-      error: null,
-      isError: false,
-      isFetching: false,
-      refetch: vi.fn(),
-    });
     mockUseWindowDimensions.mockReturnValue({
       width: 390,
       height: 844,
@@ -140,6 +132,7 @@ describe("SleepScreen", () => {
       fontScale: 1,
     });
     sleepMocks.lateWorkouts.mockReturnValue({});
+    sleepMocks.findings.mockReturnValue({ data: { findings: [] }, error: null, refetch: vi.fn() });
     sleepMocks.stagesByDate.mockImplementation((input?: { date?: string }) => ({
       data: { date: input?.date ?? "2026-07-20", stages: [] },
       error: null,
@@ -164,6 +157,45 @@ describe("SleepScreen", () => {
         refetchOnReconnect: "always",
       },
     );
+  });
+
+  it("shows sleep findings near the top without a successful empty callout", async () => {
+    sleepMocks.findings.mockReturnValue({
+      data: { findings: [sleepDurationFinding] },
+      error: null,
+      refetch: vi.fn(),
+    });
+    const { default: SleepScreen } = await import("../app/sleep");
+    render(<SleepScreen />);
+
+    expect(sleepMocks.findings).toHaveBeenCalledWith(
+      { category: "sleep" },
+      expect.objectContaining({ meta: { persist: false } }),
+    );
+    expect(screen.getByText("Sleep duration changed")).toBeTruthy();
+    expect(screen.queryByText("No current findings.")).toBeNull();
+
+    const options = sleepMocks.findings.mock.calls.at(-1)?.[1];
+    const interval =
+      typeof options === "object" && options !== null
+        ? Reflect.get(options, "refetchInterval")
+        : undefined;
+    expect(interval).toEqual(expect.any(Function));
+    if (typeof interval !== "function") throw new Error("Expected a findings refresh interval");
+    expect(interval({ state: { data: { timezone: "UTC" } } })).toBeGreaterThan(0);
+  });
+
+  it("keeps cached sleep findings visible while a refresh error is shown", async () => {
+    sleepMocks.findings.mockReturnValue({
+      data: { findings: [sleepDurationFinding] },
+      error: new Error("Findings refresh failed"),
+      refetch: vi.fn(),
+    });
+    const { default: SleepScreen } = await import("../app/sleep");
+    render(<SleepScreen />);
+
+    expect(screen.getByText("Findings refresh failed")).toBeTruthy();
+    expect(screen.getByText("Sleep duration changed")).toBeTruthy();
   });
 
   it("requires fresh authorization before showing late-workout evidence from the cache", async () => {
@@ -206,30 +238,6 @@ describe("SleepScreen", () => {
     expect(screen.getByText("Heart-rate samples are incomplete.")).toBeTruthy();
   });
 
-  it("shows reported sleep duration even when there are no sleep records", async () => {
-    sleepMocks.recorded.mockReturnValue({
-      data: [
-        {
-          date: "2026-03-01",
-          metric: "sleep_duration_reported",
-          value: 27000,
-          unit: "s",
-          providerId: "intervals.icu",
-          sourceName: null,
-        },
-      ],
-      error: null,
-      isError: false,
-      isFetching: false,
-      refetch: vi.fn(),
-    });
-    const { default: SleepScreen } = await import("../app/sleep");
-    render(<SleepScreen />);
-    expect(sleepMocks.recorded).toHaveBeenCalledWith(expect.objectContaining({ group: "sleep" }));
-    expect(screen.getByText("7h 30m")).toBeTruthy();
-    expect(screen.getByText("Measurements may include data from Garmin devices.")).toBeTruthy();
-  });
-
   it("shows the server error instead of the empty state when loading fails", async () => {
     mockSleepError = new Error("Sleep analytics are unavailable.");
 
@@ -238,6 +246,58 @@ describe("SleepScreen", () => {
 
     expect(screen.getByText("Sleep analytics are unavailable.")).toBeTruthy();
     expect(screen.queryByText("No sleep records in this period")).toBeNull();
+  });
+
+  it("shows a standalone refresh error beside cached sleep history", async () => {
+    const today = new Intl.DateTimeFormat("en-CA").format(new Date());
+    mockSleepData = {
+      nightly: [
+        {
+          date: today,
+          startedAt: `${today}T08:00:00.000Z`,
+          endedAt: `${today}T16:00:00.000Z`,
+          localTimeContext: {
+            timezone: "UTC",
+            startUtcOffsetMinutes: 0,
+            endUtcOffsetMinutes: 0,
+            source: "provider_timezone",
+          },
+          durationMinutes: 480,
+          sleepMinutes: 450,
+          deepPct: 20,
+          remPct: 20,
+          lightPct: 50,
+          awakePct: 10,
+          efficiency: 90,
+          stagingAvailable: true,
+          rollingAvgDuration: 450,
+          durationState: { status: "available" },
+          sleepState: { status: "available" },
+          stageState: { status: "available" },
+        },
+      ],
+      averageSleepMinutes: 450,
+      averageEfficiencyPercent: 90,
+    };
+    mockSleepError = new Error("Sleep history refresh failed.");
+
+    const { default: SleepScreen } = await import("../app/sleep");
+    const { rerender } = render(<SleepScreen />);
+
+    expect(screen.getByText("Could not refresh sleep history")).toBeTruthy();
+    expect(screen.getByText("Sleep history refresh failed.")).toBeTruthy();
+    expect(screen.getByText("Recent Nights")).toBeTruthy();
+    expect(screen.getByText("Average Duration")).toBeTruthy();
+    expect(screen.queryByText("No sleep records in this period")).toBeNull();
+    expect(screen.getAllByTestId("query-state-error")).toHaveLength(1);
+
+    mockSleepData = { ...mockSleepData, nightly: [] };
+    rerender(<SleepScreen />);
+
+    expect(screen.getByText("Could not refresh sleep history")).toBeTruthy();
+    expect(screen.getByText("Sleep history refresh failed.")).toBeTruthy();
+    expect(screen.getByText("No sleep records in this period")).toBeTruthy();
+    expect(screen.getAllByTestId("query-state-error")).toHaveLength(1);
   });
 
   it("shows one truthful empty state without zero-valued summary measurements", async () => {
@@ -632,6 +692,11 @@ describe("SleepScreen", () => {
       isLoading: false,
       isFetching: false,
     }));
+    sleepMocks.findings.mockReturnValue({
+      data: { findings: [] },
+      error: new Error("Network request failed"),
+      refetch: vi.fn(),
+    });
 
     const { default: SleepScreen } = await import("../app/sleep");
     const view = render(<SleepScreen />);

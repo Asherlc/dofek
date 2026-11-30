@@ -6,7 +6,7 @@ import { CreateBucketCommand, GetObjectCommand, S3Client } from "@aws-sdk/client
 import type { StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createSeaweedFsS3Container } from "../account-erasure/test-helpers.ts";
-import { inspectImageBytes } from "./download.ts";
+import { inspectImageBytes } from "./original-image-test-helpers.ts";
 import {
   eraseActivityImageObjects,
   readActivityImageObject,

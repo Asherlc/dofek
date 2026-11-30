@@ -125,6 +125,7 @@ export const sleepSummaryOutputSchema = jsonResult(
       sleep_efficiency_pct: nullableNumber,
       time_in_bed_minutes: nullableNumber,
       onset_time: nullableString,
+      recording_start_time: nullableString,
       wake_time: nullableString,
       stages: z.object({
         rem_minutes: nullableNumber,

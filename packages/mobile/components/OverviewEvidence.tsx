@@ -2,7 +2,7 @@ import { formatDateShort, shiftDateYmd } from "@dofek/format/format";
 import type { UnitConverter } from "@dofek/format/units";
 import { isConnectionFailure } from "@dofek/format/user-facing-error";
 import type { AppRouterOutputs } from "dofek-server/router";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Line } from "react-native-svg";
 import {
@@ -41,6 +41,8 @@ interface QueryResult<Data> {
   data?: Data;
   isLoading: boolean;
   isPaused?: boolean;
+  isPlaceholderData?: boolean;
+  isFetchedAfterMount?: boolean;
   error?: unknown;
 }
 
@@ -145,6 +147,7 @@ export function OverviewEvidence({
   openCorrelation,
 }: OverviewEvidenceProps) {
   const [calculationOpen, setCalculationOpen] = useState(false);
+  const [verifiedSleepEndDate, setVerifiedSleepEndDate] = useState<string | null>(null);
   const topInsight = insights.data
     ?.filter((insight) => insight.confidence !== "insufficient")
     .sort((first, second) => Math.abs(second.effectSize) - Math.abs(first.effectSize))[0];
@@ -156,7 +159,25 @@ export function OverviewEvidence({
   );
   const hasTrend = heartRateTrend.filter((value) => value != null).length > 1;
   const latest = trends.data?.latest_resting_hr;
-  const healthStatus = trends.data?.healthStatus ?? [];
+  // Last night's sleep must come from a successful fetch made for this mounted
+  // date: never from a previous date's placeholder, a restored paid-history
+  // baseline, or a first-load failure. A later background error keeps a reading
+  // already verified for this date; other health cards always keep cached data.
+  const hasFreshSleepReading =
+    trends.data != null &&
+    !trends.isPlaceholderData &&
+    trends.isFetchedAfterMount !== false &&
+    trends.error == null;
+  const sleepReadingVerified =
+    !trends.isPlaceholderData && (hasFreshSleepReading || verifiedSleepEndDate === endDate);
+  useEffect(() => {
+    if (hasFreshSleepReading) {
+      setVerifiedSleepEndDate(endDate);
+    }
+  }, [endDate, hasFreshSleepReading]);
+  const healthStatus = (trends.data?.healthStatus ?? []).filter(
+    (metric) => !(metric.metric === "sleep_duration" && !sleepReadingVerified),
+  );
   const baselineProgress = healthStatus.find(
     (metric) => metric.metric === "resting_heart_rate",
   )?.baselineProgress;

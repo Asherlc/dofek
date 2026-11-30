@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   gradeProgressionInvalidate: vi.fn(),
   strengthsInvalidate: vi.fn(),
   attemptsInvalidate: vi.fn(),
+  findingsInvalidate: vi.fn(),
   volumeByGradeInvalidate: vi.fn(),
   activityByIdInvalidate: vi.fn(),
   streamInvalidate: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock("../../lib/trpc.ts", () => ({
       attachClimbingLogEntry: { useMutation: mocks.useMutation },
     },
     useUtils: () => ({
+      insights: { findings: { invalidate: mocks.findingsInvalidate } },
       climbing: {
         activityLogEntries: { invalidate: mocks.entriesInvalidate },
         sessionSummary: { invalidate: mocks.sessionSummaryInvalidate },
@@ -252,6 +254,8 @@ it("keeps attachment errors per entry and invalidates the targeted web query fam
     expect(invalidate).toHaveBeenCalledOnce();
     expect(invalidate).toHaveBeenCalledWith();
   }
+  expect(mocks.findingsInvalidate).toHaveBeenCalledOnce();
+  expect(mocks.findingsInvalidate).toHaveBeenCalledWith();
   expect(mocks.activityByIdInvalidate).not.toHaveBeenCalled();
   expect(mocks.streamInvalidate).not.toHaveBeenCalled();
 });

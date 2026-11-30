@@ -3,7 +3,11 @@
 The [sleep-stage chart](components/charts/Hypnogram.tsx) presents four labeled
 lanes with solid recorded intervals and blank gaps, matching the web chart. Tap
 a block or an interval in View chart data to inspect its stage, start, end, and
-server-computed duration. The persisted-query contract invalidates older sleep
+server-computed duration. When the server marks every asleep interval
+`stage_unspecified` (timings recorded without stage detail), the chart shows
+Awake and Asleep lanes, explains that stages were unavailable, and labels those
+intervals Asleep in the data disclosure and selection detail without changing
+their recorded times. The persisted-query contract invalidates older sleep
 responses that lack interval durations.
 
 The mobile app for Dofek. Built with Expo and React Native, with native Swift modules for HealthKit and WHOOP BLE synchronization.
@@ -46,6 +50,11 @@ and inspect load availability and source records. The card labels the effective
 date range and presents the study suggestion separately. While the server
 rechecks history access, the card shows refresh status and retains the night
 selection. [Leota et al., 2025](https://doi.org/10.1038/s41467-025-58271-x)
+
+Overview shows current findings from the same Insights API as web. Sleep and
+the Climbing section show their category, with comparisons anchored to the
+current date. Pull to refresh updates the findings alongside the screen's data.
+[Findings API](../server/README.md#current-insights-findings)
 
 - **Strength exercise order.** The Training Strength section shows the estimated strength card with the same selected range and searchable exercise selector as web. It uses the shared `strength.exerciseHistory` contract and renders the same Crimpd order evidence and recorded-unit set table. The disclosure links the ACSM position stand. Sources: [estimated strength card](components/EstimatedStrengthCard.tsx), [server contract](../server/src/contracts/strength-exercise-history.ts), [Crimpd set export](https://crimpd.com/docs/data-export/#setscsv), [ACSM position stand](https://pmc.ncbi.nlm.nih.gov/articles/PMC12965823/#T6).
 
@@ -104,9 +113,10 @@ Disclosed rows link to ride details and the body-weight records used for W/kg.
 The threshold point shows the effective date of the configured FTP. The
 [shared server query](../server/src/routers/cycling.ts) also serves the web screen.
 
-Activity-list cards use the stored cycling modality to show training stats instead
-of distance and elevation for indoor and virtual rides, including reported zeros.
-The [metric strip](components/ActivityMetricStrip.tsx) and activity accessibility
+Activity-list cards use the stored cycling modality for indoor and virtual
+rides, which display duration on the list. The ride detail summary displays
+Training Stress Score when available. The
+[metric strip](components/ActivityMetricStrip.tsx) and activity accessibility
 labels use the [shared cycling classification](../training/src/endurance-types.ts).
 
 The [activity detail screen](<app/activity/[id].tsx>) also hides distance for
@@ -555,17 +565,27 @@ require a new binary with the resulting runtime, following Expo's
 [runtime compatibility guidance](https://docs.expo.dev/eas-update/runtime-versions/).
 
 The current stable [Expo SDK 58](https://expo.dev/changelog/sdk-58)
-native dependency set uses Expo 58.0.24, Expo Router 58.0.31, Expo Updates
-58.0.22, React Native 0.88.1, and React Native SVG 15.16.0, pinned in
-[package.json](./package.json). The
-[Expo dependency matrix](https://github.com/expo/expo/blob/expo%4058.0.24/packages/expo/bundledNativeModules.json)
-and the [lockfile](../../pnpm-lock.yaml) define the corresponding SDK-managed
-versions, including the updated native Modules Core and JSI packages.
-Validate SDK-managed versions with
+native dependency set uses Expo 58.1.0, Expo Router 58.0.33, Expo Updates
+58.0.23, React Native 0.88.1, and React Native SVG 15.16.0, pinned in
+[package.json](./package.json). The published
+[`expo@58.1.0` npm matrix](https://www.npmjs.com/package/expo/v/58.1.0)
+(`bundledNativeModules.json`) and the [lockfile](../../pnpm-lock.yaml) define
+the corresponding SDK-managed versions, including Modules Core 58.2.0 and the
+matching JSI packages. Validate SDK-managed versions with
 `pnpm tsx ../../scripts/with-env.ts -- pnpm expo install --check` from this package, following Expo's
 [dependency validation guidance](https://docs.expo.dev/more/expo-cli/#configuring-dependency-validation).
 The native dependency set also includes ExpoNetwork, the pnpm patch to
 `expo-apple-authentication@58.0.3`, and [MapLibre Native](https://maplibre.org/maplibre-react-native/docs/setup/expo/).
+
+The [Haptics patch](../../patches/expo-haptics@58.0.8.patch) declares
+`HapticsModule` for Apple autolinking. The
+[Modules Core 58.2.0 patch](../../patches/expo-modules-core@58.2.0.patch)
+declares an empty list because Expo initializes its internal `CoreModule`
+directly. Workspace consumers share Expo 58.1.0, so only Modules Core 58.2.0
+remains resolved and patched. These declarations let Expo generate the iOS
+provider when its source scan times out.
+[Expo module configuration](https://docs.expo.dev/modules/module-config/)
+· [Expo app context](https://github.com/expo/expo/blob/expo-modules-core%4058.2.0/packages/expo-modules-core/ios/Core/AppContext.swift).
 
 The `@expo/plist` 0.10.1 and 0.10.2 consumers share the existing
 [XML parser patch](../../patches/@expo__plist@0.10.1.patch), selected by the
@@ -746,6 +766,19 @@ These signals do not include event-level process memory or replace an Apple
 and the
 [8.35.0 watchdog tracker release notes](https://github.com/getsentry/sentry-react-native/releases/tag/8.35.0).
 
+MetricKit reports foreground terminations as
+`metrickit.exit.fg.memory_resource_limit` and `metrickit.exit.fg.watchdog`.
+Sentry sends positive counts timestamped at the midpoint of Apple's reporting
+interval. Query the sums by `app.build` when MetricKit supplies a build number.
+The options take effect with a new native build.
+[Apple MetricKit](https://developer.apple.com/documentation/metrickit)
+· [Sentry metric recorder](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Core/MetricKit/SentryMXMetricRecorder.swift).
+
+Individual iOS 27 memory-exception diagnostics require Sentry Cocoa compiled
+with Xcode 27 or later. The pinned Cocoa 9.34.0 binary was built with Swift
+6.1.2 and uses the legacy MetricKit API.
+[Sentry MetricKit integration](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Core/MetricKit/SentryMetricKitIntegration.swift).
+
 Release startup tracing samples the `Mobile Startup` lifecycle and Sentry's
 native `App Start` span. The lifecycle attributes time to the Expo
 Updates launch, JavaScript bootstrap, authentication restore, splash dismissal,
@@ -864,8 +897,8 @@ metadata to `null`, using a [Zod default](https://zod.dev/api#defaults) while
 retaining a required nullable field in parsed records. Older responses during
 rolling deployments can therefore use the representative activity type for an
 unnamed activity. Supplied primary titles and types keep precedence in the
-[activity card](components/ActivityCard.tsx); unrelated required response fields
-remain validated.
+[completed activity card](components/CompletedActivityCard.tsx); unrelated required
+response fields remain validated.
 
 Cycling activities resolve dated manual FTP from `activity.powerZones`. When
 power is present and no FTP applies, **Set FTP for this date** opens Models &

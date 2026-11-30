@@ -1,13 +1,16 @@
 import {
   formatDateLong,
-  formatDateMedium,
   formatDateShort,
   formatDurationMinutes,
   formatTimeOnly,
 } from "@dofek/format/format";
-import { sameDateNightLabel, timingLabel } from "@dofek/format/late-workout-sleep-labels";
+import {
+  rangeLabel,
+  sameDateNightLabel,
+  timingLabel,
+} from "@dofek/format/late-workout-sleep-labels";
 import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
-import { providerLabel } from "@dofek/providers/providers";
+import { providerLabel, providerRecordLabel } from "@dofek/providers/providers";
 import type { LateWorkoutSleep, LateWorkoutSleepNight } from "@dofek/training/late-workout-sleep";
 import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -75,8 +78,10 @@ function NightEvidence({ night, timezone }: { night: LateWorkoutSleepNight; time
         </View>
       </View>
       <Text style={styles.muted}>
-        Sleep record from {providerLabel(night.sleepProvider)} · Usual onset{" "}
-        {clock(reference.timestamp)}
+        Sleep record from {providerLabel(night.sleepProvider)}
+        {night.sleepOnset?.method === "first_asleep_stage" &&
+          " (onset estimated from sleep stages)"}{" "}
+        · Usual onset {clock(reference.timestamp)}
       </Text>
       {reference.reason && <Text style={styles.text}>{reference.reason}</Text>}
       <Pressable
@@ -97,7 +102,8 @@ function NightEvidence({ night, timezone }: { night: LateWorkoutSleepNight; time
             <Text style={styles.text} key={workout.id}>
               Workout {workout.id} · {workout.sourceProviders.map(providerLabel).join(", ")} ·{" "}
               {clock(workout.startedAt)} to {clock(workout.endedAt)}
-              {workout.fitMemberId && ` · FIT record ${workout.fitMemberId}`}
+              {(workout.boundsMemberId ?? workout.fitMemberId) &&
+                ` · Bounds record ${workout.boundsMemberId ?? workout.fitMemberId}`}
               {workout.reason && ` · ${workout.reason}`}
             </Text>
           ))}
@@ -108,7 +114,7 @@ function NightEvidence({ night, timezone }: { night: LateWorkoutSleepNight; time
           {reference.referenceNights.map((record) => (
             <Text style={styles.text} key={record.episodeId}>
               {formatDateShort(record.date, calendarDateOptions)} ·{" "}
-              {providerLabel(record.sleepProvider)} · {record.episodeId}
+              {providerLabel(record.sleepProvider)} · {record.sourceSessionId} · {record.episodeId}
             </Text>
           ))}
           {reference.ambiguousReferenceDates.map((date) => (
@@ -121,6 +127,13 @@ function NightEvidence({ night, timezone }: { night: LateWorkoutSleepNight; time
               Heart-rate coverage: {formatDurationMinutes(load.coveredSeconds / 60)}
             </Text>
           )}
+          {load.recordings?.map((recording) => (
+            <Text style={styles.text} key={recording.workoutId}>
+              Heart rate for {recording.workoutId} ·{" "}
+              {providerRecordLabel(recording.providerId, recording.deviceId)}
+              {recording.memberActivityId && ` · Member ${recording.memberActivityId}`}
+            </Text>
+          ))}
           {Array.from(maximumsByDate.values(), (maximum) => (
             <Text style={styles.text} key={maximum.date}>
               Maximum heart rate on {formatDateShort(maximum.date, calendarDateOptions)} ·{" "}
@@ -153,6 +166,7 @@ export function LateWorkoutSleepCard({
     else nightsByDate.set(night.date, [night]);
   }
   const selected = nights.find((night) => night.episodeId === episodeId) ?? nights[0];
+  const range = data ? rangeLabel(data.range.startDate, data.range.endDate) : null;
   return (
     <View style={styles.card}>
       <Text accessibilityRole="header" style={styles.title}>
@@ -175,9 +189,7 @@ export function LateWorkoutSleepCard({
       {data && (
         <>
           <Text style={styles.muted}>
-            {data.range.startDate && data.range.endDate
-              ? `${formatDateShort(data.range.startDate, calendarDateOptions)} – ${formatDateMedium(data.range.endDate, calendarDateOptions)} · `
-              : null}
+            {range && `${range} · `}
             {data.range.timezone}
           </Text>
           {nights.length === 0 ? (

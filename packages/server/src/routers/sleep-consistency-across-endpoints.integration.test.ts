@@ -5,7 +5,9 @@ import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { createSession } from "../auth/session.ts";
 import { createApp } from "../index.ts";
-import { createClickHouseTestActivitySensorStore } from "./clickhouse-integration-test-helpers.ts";
+import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
+import { listSleepEpisodes } from "../repositories/sleep-episode-analysis.ts";
+import { createClickHouseTestSleepEpisodeStore } from "./clickhouse-integration-test-helpers.ts";
 
 /**
  * Integration test: sleep data consistency across all dashboard endpoints.
@@ -27,6 +29,10 @@ describe("sleep data consistency across endpoints", () => {
   let baseUrl: string;
   let testCtx: TestContext;
   let sessionCookie: string;
+  let sensorStore: ActivitySensorStore;
+
+  const recentWhoopSessionId = "00000000-0000-4000-8000-00000000aa01";
+  const recentAppleSessionId = "00000000-0000-4000-8000-00000000aa02";
 
   /** The 7 test dates (most recent 7 days) */
   const testDates: string[] = [];
@@ -66,7 +72,7 @@ describe("sleep data consistency across endpoints", () => {
     // Apple Health: 23:30-05:00 (330 min) - shorter, different start/end
     // Overlap: 23:30-05:00 = 330 min, Union: 22:00-06:00 = 480 min
     // Overlap ratio: 330/480 = 68.75% < 80% → NOT deduped by v_sleep
-    for (let daysAgo = 7; daysAgo >= 1; daysAgo--) {
+    for (let daysAgo = 7; daysAgo >= 2; daysAgo--) {
       const whoopDuration = 480;
       const appleDuration = 330;
 
@@ -99,6 +105,35 @@ describe("sleep data consistency across endpoints", () => {
       );
     }
 
+    // One night keeps stable IDs so the chart rows can be compared with the
+    // canonical episode. WHOOP is both the priority winner and the longest
+    // recorded session; Apple Health overlaps it without reaching 80%.
+    await testCtx.db.execute(
+      sql`INSERT INTO fitness.sleep_session (
+            id, provider_id, user_id, started_at, ended_at,
+            duration_minutes, deep_minutes, rem_minutes, light_minutes,
+            awake_minutes, efficiency_pct, sleep_type
+          ) VALUES
+            (${recentWhoopSessionId}::uuid, 'whoop', ${TEST_USER_ID},
+             (CURRENT_DATE - 1) + TIME '22:00:00' - INTERVAL '1 day',
+             (CURRENT_DATE - 1) + TIME '06:00:00',
+             480, 96, 106, 216, 62, 87.1, 'sleep'),
+            (${recentAppleSessionId}::uuid, 'apple_health', ${TEST_USER_ID},
+             (CURRENT_DATE - 1) + TIME '23:30:00' - INTERVAL '1 day',
+             (CURRENT_DATE - 1) + TIME '05:00:00',
+             330, 50, 70, 180, 30, 90.9, 'sleep')`,
+    );
+    // A positive-width asleep stage on the WHOOP member supplies onset evidence
+    // that must reach both chart endpoints through the canonical reader.
+    await testCtx.db.execute(
+      sql`INSERT INTO fitness.sleep_stage (session_id, stage, started_at, ended_at)
+          VALUES (
+            ${recentWhoopSessionId}::uuid, 'deep'::fitness.sleep_stage_name,
+            (CURRENT_DATE - 2) + TIME '22:30:00',
+            (CURRENT_DATE - 2) + TIME '23:00:00'
+          )`,
+    );
+
     // Compute expected test dates
     for (let daysAgo = 7; daysAgo >= 1; daysAgo--) {
       const date = new Date();
@@ -106,7 +141,7 @@ describe("sleep data consistency across endpoints", () => {
       testDates.push(date.toISOString().slice(0, 10));
     }
 
-    const sensorStore = await createClickHouseTestActivitySensorStore(testCtx);
+    sensorStore = await createClickHouseTestSleepEpisodeStore(testCtx);
     const app = createApp(testCtx.db, sensorStore);
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => {
@@ -184,6 +219,65 @@ describe("sleep data consistency across endpoints", () => {
       expect(count, `recovery.sleepAnalytics returned ${count} rows for ${date}, expected 1`).toBe(
         1,
       );
+    }
+  });
+
+  it("both charts expose the canonical episode identity, onset and old chart date", async () => {
+    await queryCache.invalidateAll();
+    const startDate = new Date(`${endDate}T00:00:00Z`);
+    startDate.setUTCDate(startDate.getUTCDate() - 30);
+    const canonical = await listSleepEpisodes(sensorStore, {
+      userId: TEST_USER_ID,
+      startDate: startDate.toISOString().slice(0, 10),
+      endDate,
+      profileTimezone: "UTC",
+    });
+    const episode = canonical.find(
+      ({ timing }) => timing.selected_session_id === recentWhoopSessionId,
+    );
+    expect(episode).toBeDefined();
+    if (!episode) return;
+    const chartDate = new Date(Date.parse(episode.timing.started_at) - 6 * 3_600_000)
+      .toISOString()
+      .slice(0, 10);
+
+    interface WebNight {
+      date: string;
+      started_at: string;
+      selected_session_id: string | null;
+      sleep_onset: unknown;
+      overlapping_sessions: { session_id: string }[];
+    }
+    interface MobileNight {
+      date: string;
+      startedAt: string;
+      selectedSessionId: string | null;
+      sleep_onset: unknown;
+      overlappingSessions: { sessionId: string }[];
+    }
+    const webRows = await query<WebNight[]>("sleep.list", { days: null, endDate });
+    const mobileResult = await query<{ nightly: MobileNight[] }>("recovery.sleepAnalytics", {
+      days: null,
+      endDate,
+    });
+
+    const webRow = webRows.find((row) => row.date === chartDate);
+    const mobileRow = mobileResult.nightly.find((row) => row.date === chartDate);
+    for (const row of [webRow, mobileRow]) {
+      expect(row, `missing chart row for ${chartDate}`).toBeDefined();
+      if (!row) continue;
+      const selectedSessionId =
+        "selected_session_id" in row ? row.selected_session_id : row.selectedSessionId;
+      const startedAt = "started_at" in row ? row.started_at : row.startedAt;
+      const overlaps =
+        "overlapping_sessions" in row
+          ? row.overlapping_sessions.map((session) => session.session_id)
+          : row.overlappingSessions.map((session) => session.sessionId);
+      expect(row.date).toBe(chartDate);
+      expect(selectedSessionId).toBe(recentWhoopSessionId);
+      expect(startedAt).toBe(episode.timing.started_at);
+      expect(row.sleep_onset).toEqual(episode.timing.sleep_onset);
+      expect(overlaps).toContain(recentAppleSessionId);
     }
   });
 });

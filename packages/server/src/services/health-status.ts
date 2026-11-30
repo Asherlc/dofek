@@ -1,4 +1,4 @@
-import { formatHRV, formatSteps } from "@dofek/format/format";
+import { formatDurationMinutes, formatHRV, formatSteps } from "@dofek/format/format";
 import { mean, sampleStandardDeviation } from "simple-statistics";
 import type { z } from "zod";
 import type { BaselineRelativeMetric } from "../contracts/baseline-relative-metrics.ts";
@@ -16,7 +16,11 @@ import type {
   HealthMetricEvidenceRow,
   TrendsRow,
 } from "../repositories/daily-metrics-repository.ts";
-import { type BaselineProcessingStatus, buildBaselineProgress } from "./baseline-progress.ts";
+import {
+  BASELINE_REQUIRED_OBSERVATION_DAYS,
+  type BaselineProcessingStatus,
+  buildBaselineProgress,
+} from "./baseline-progress.ts";
 
 export { healthMetricIntentSchema, healthMetricKeySchema, healthStatusMetricSchema };
 
@@ -51,6 +55,7 @@ interface HealthStatusSummaryInput {
   intent: HealthMetricIntent;
   observedDays?: number;
   processingStatus?: BaselineProcessingStatus;
+  requirement?: string;
   provenance?: HealthMetricProvenance | null;
   comparison?: HealthMetricComparison | null;
 }
@@ -78,6 +83,7 @@ function formatHealthStatusValue(
   if (value == null || !Number.isFinite(value)) return null;
   if (metric === "hrv") return formatHRV(value);
   if (metric === "steps") return formatSteps(value);
+  if (metric === "sleep_duration") return formatDurationMinutes(value);
   return null;
 }
 
@@ -109,6 +115,20 @@ function meanOrNull(values: readonly number[]): number | null {
 
 function roundComparisonValue(value: number | null): number | null {
   return value == null ? null : Number(value.toFixed(10));
+}
+
+/** A Sleep Duration baseline needs a finite mean, three prior nights, and measurable variation. */
+function hasUsableSleepDurationBaseline(
+  input: Pick<HealthStatusSummaryInput, "baseline" | "observedDays" | "sampleDeviation">,
+): boolean {
+  return (
+    input.baseline != null &&
+    Number.isFinite(input.baseline) &&
+    (input.observedDays ?? 0) >= BASELINE_REQUIRED_OBSERVATION_DAYS &&
+    input.sampleDeviation != null &&
+    Number.isFinite(input.sampleDeviation) &&
+    input.sampleDeviation > 0
+  );
 }
 
 export function buildHealthMetricEvidence(
@@ -200,15 +220,37 @@ function insufficientData(input: HealthStatusSummaryInput): HealthStatusMetric {
     observedDays: input.observedDays ?? 0,
     sampleDeviation: input.sampleDeviation,
     processingStatus: input.processingStatus ?? null,
+    requirement: input.requirement,
   });
+  const missingSleep = input.metric === "sleep_duration" && input.value == null;
   const currentValueMissing =
-    Number.isFinite(input.baseline) &&
-    baselineProgress.blocker === "missing_source_data" &&
-    baselineProgress.observedObservationDays >= baselineProgress.requiredObservationDays &&
-    baselineProgress.hasMeasurableVariation;
+    missingSleep ||
+    (Number.isFinite(input.baseline) &&
+      baselineProgress.blocker === "missing_source_data" &&
+      baselineProgress.observedObservationDays >= baselineProgress.requiredObservationDays &&
+      baselineProgress.hasMeasurableVariation);
+  const sleepProcessingBlocker =
+    missingSleep &&
+    (baselineProgress.blocker === "syncing" || baselineProgress.blocker === "sync_error")
+      ? baselineProgress.blocker
+      : null;
   const missingValueLabel =
-    input.metric === "steps" ? "Steps missing for this day" : "Current value missing";
-  const requiredValue = input.metric === "steps" ? "a step count for this day" : "a current value";
+    sleepProcessingBlocker === "syncing"
+      ? "Sleep duration sync in progress"
+      : sleepProcessingBlocker === "sync_error"
+        ? "Sleep duration sync failed"
+        : input.metric === "steps"
+          ? "Steps missing for this day"
+          : input.metric === "sleep_duration"
+            ? "No sleep recorded for last night"
+            : "Current value missing";
+  const requiredValue =
+    input.metric === "steps"
+      ? "a step count for this day"
+      : input.metric === "sleep_duration"
+        ? "a current night"
+        : "a current value";
+  const sleepBaselineIncomplete = missingSleep && !hasUsableSleepDurationBaseline(input);
 
   return {
     ...metricFields(input),
@@ -218,14 +260,20 @@ function insufficientData(input: HealthStatusSummaryInput): HealthStatusMetric {
     statusColor: "muted",
     statusLabel: currentValueMissing ? missingValueLabel : "Not enough data",
     evaluationRule: currentValueMissing
-      ? `Needs ${requiredValue} to compare with your recorded baseline`
+      ? sleepBaselineIncomplete
+        ? "Needs a current night plus at least 3 prior nights with measurable variation"
+        : `Needs ${requiredValue} to compare with your recorded baseline`
       : input.metric === "steps"
         ? "Needs a step count for this day, a baseline, and measurable day-to-day variation"
         : "Needs a current value, baseline, and measurable day-to-day variation",
     explanation: currentValueMissing
-      ? input.metric === "steps"
-        ? "No step count is available for this day; your recorded baseline is available."
-        : `No current ${input.label} value is available; your recorded baseline is available.`
+      ? sleepProcessingBlocker
+        ? baselineProgress.summary
+        : sleepBaselineIncomplete
+          ? "No sleep was recorded for last night."
+          : input.metric === "steps"
+            ? "No step count is available for this day; your recorded baseline is available."
+            : `No current ${input.label} value is available; your recorded baseline is available.`
       : "Not enough varied data yet to compare this value with your usual range.",
     baselineProgress,
   };
@@ -239,6 +287,7 @@ function baselineProgressFor(input: HealthStatusSummaryInput): BaselineProgress 
     observedDays: input.observedDays ?? 0,
     sampleDeviation: input.sampleDeviation,
     processingStatus: input.processingStatus ?? null,
+    requirement: input.requirement,
   });
 }
 
@@ -358,6 +407,33 @@ export function buildHealthStatusFromSummary(input: HealthStatusSummaryInput): H
       : "Outside your usual range: 1 to less than 2 standard deviations from baseline",
     explanation: deviationExplanation(input.label, direction, farFromBaseline),
   };
+}
+
+export type SleepDurationStatusInput = Omit<
+  HealthStatusSummaryInput,
+  "metric" | "label" | "intent" | "requirement"
+>;
+
+const SLEEP_DURATION_REQUIREMENT =
+  "A current night plus at least 3 prior nights with measurable variation.";
+
+/** The current night is compared with three varied prior nights, not with itself. */
+export function buildSleepDurationHealthStatus(
+  input: SleepDurationStatusInput,
+): HealthStatusMetric {
+  const summary: HealthStatusSummaryInput = {
+    ...input,
+    metric: "sleep_duration",
+    label: "Sleep Duration",
+    intent: "neutral",
+    requirement: SLEEP_DURATION_REQUIREMENT,
+  };
+  const hasVariedBaseline = hasUsableSleepDurationBaseline(summary);
+  const hasCurrentValue = input.value != null && Number.isFinite(input.value);
+
+  return hasCurrentValue && hasVariedBaseline
+    ? buildHealthStatusFromSummary(summary)
+    : insufficientData(summary);
 }
 
 export function buildHealthStatusFromValues(input: HealthStatusValuesInput): HealthStatusMetric {

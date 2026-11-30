@@ -10,17 +10,16 @@ import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { overviewEvidenceFixture } from "../../app-fixtures/(tabs)/overview-evidence";
 import {
-  repImprovementRow,
-  repImprovementWithoutBadge,
-} from "../../components/training-progression-fixture";
+  readyStrengthFinding,
+  sleepDurationFinding,
+} from "../../components/insights-findings-fixture";
 
 const mockRouterPush = vi.fn();
 let capturedFocusEffect: (() => void) | undefined;
 const mockDashboardRefetch = vi.fn(() => Promise.resolve());
-const mockAnomalyRefetch = vi.fn(() => Promise.resolve());
+const mockFindingsRefetch = vi.fn(() => Promise.resolve());
 const mockDashboardUseQuery = vi.fn();
 const mockDashboardV2UseQuery = vi.fn();
-const mockAnomalyUseQuery = vi.fn();
 const mockDataHealthUseQuery = vi.fn();
 const mockInvalidate = vi.fn();
 const mockUseRefresh = vi.fn((_options: unknown) => ({
@@ -33,22 +32,22 @@ let mockDashboardPaused = false;
 let mockUnitSystem: UnitSystem = "metric";
 let mockDashboardData: unknown;
 let mockDashboardError: Error | null = null;
-let mockAnomalyData: unknown;
 let mockDataHealthData: unknown;
 let mockDataHealthError: Error | null = null;
 let mockProviderGuideError: Error | null = null;
 const mockDataHealthRefetch = vi.fn(() => Promise.resolve());
 const mockTrendsQuery = vi.fn();
+const mockTrendsGetData = vi.fn();
+const mockTrendsSetData = vi.fn();
 const mockHeartRateQuery = vi.fn();
 const mockInsightsQuery = vi.fn();
-const mockStrengthRefetch = vi.fn(() => Promise.resolve());
 const mockTodayQueryDate = vi.hoisted(() => ({ current: "" }));
-const mockTrainingProgressionStrengthQuery = vi.fn(
-  (): { data: unknown; isLoading: boolean; error: unknown; refetch?: () => Promise<void> } => ({
-    data: undefined,
+const mockFindingsQuery = vi.fn(
+  (): { data: unknown; isLoading: boolean; error: unknown; refetch: () => Promise<void> } => ({
+    data: { findings: [] },
     isLoading: false,
     error: null,
-    refetch: mockStrengthRefetch,
+    refetch: mockFindingsRefetch,
   }),
 );
 
@@ -67,7 +66,6 @@ vi.mock("../../lib/trpc", async () => {
   const actual = await vi.importActual<typeof import("../../lib/trpc")>("../../lib/trpc");
   return {
     trpc: {
-      trainingProgression: { strength: { useQuery: mockTrainingProgressionStrengthQuery } },
       dailyMetrics: {
         trends: { useQuery: mockTrendsQuery },
         hrvBaseline: { useQuery: mockHeartRateQuery },
@@ -80,6 +78,7 @@ vi.mock("../../lib/trpc", async () => {
               : Reflect.get(target, property, receiver);
           },
         }),
+        findings: { useQuery: mockFindingsQuery },
       },
       mobileDashboard: {
         dashboard: {
@@ -115,20 +114,6 @@ vi.mock("../../lib/trpc", async () => {
           },
         }),
       },
-      anomalyDetection: {
-        check: {
-          useQuery: (...parameters: unknown[]) => {
-            mockAnomalyUseQuery(...parameters);
-            return {
-              data: mockAnomalyData,
-              isLoading: false,
-              isError: false,
-              error: null,
-              refetch: mockAnomalyRefetch,
-            };
-          },
-        },
-      },
       processing: {
         status: {
           useQuery: (...parameters: unknown[]) => {
@@ -155,6 +140,7 @@ vi.mock("../../lib/trpc", async () => {
       },
       useUtils: () => ({
         invalidate: mockInvalidate,
+        dailyMetrics: { trends: { getData: mockTrendsGetData, setData: mockTrendsSetData } },
         processing: { status: { invalidate: vi.fn() } },
       }),
     },
@@ -223,15 +209,16 @@ describe("TodayScreen independent loading states", () => {
       query.mockReset();
       query.mockReturnValue({ isLoading: false, error: null, refetch: vi.fn() });
     }
+    mockTrendsGetData.mockReset().mockReturnValue(undefined);
+    mockTrendsSetData.mockReset();
     mockDashboardLoading = false;
     mockDashboardFetching = false;
     mockDashboardPaused = false;
     mockUnitSystem = "metric";
     mockDashboardRefetch.mockClear();
-    mockAnomalyRefetch.mockClear();
+    mockFindingsRefetch.mockClear();
     mockDashboardUseQuery.mockClear();
     mockDashboardV2UseQuery.mockClear();
-    mockAnomalyUseQuery.mockClear();
     mockDashboardData = {
       sleep: {
         lastNight: {
@@ -251,18 +238,16 @@ describe("TodayScreen independent loading states", () => {
         timezone: "America/Los_Angeles",
       },
     };
-    mockAnomalyData = undefined;
     mockDataHealthData = undefined;
     mockDataHealthError = null;
     mockProviderGuideError = null;
     mockDashboardError = null;
     mockRouterPush.mockClear();
-    mockStrengthRefetch.mockClear();
-    mockTrainingProgressionStrengthQuery.mockReset().mockReturnValue({
-      data: undefined,
+    mockFindingsQuery.mockReset().mockReturnValue({
+      data: { findings: [] },
       isLoading: false,
       error: null,
-      refetch: mockStrengthRefetch,
+      refetch: mockFindingsRefetch,
     });
     mockDashboardRefetch.mockClear();
     mockInvalidate.mockClear();
@@ -272,14 +257,20 @@ describe("TodayScreen independent loading states", () => {
     mockUseRefresh.mockClear();
   });
 
-  it("shows one latest eligible strength status and opens the strength evidence", async () => {
-    mockTrainingProgressionStrengthQuery.mockReturnValue({
-      data: [repImprovementWithoutBadge, repImprovementRow],
+  const renderOverview = async () => {
+    const { default: OverviewScreen } = await import("../../app/(tabs)/index");
+    return { ...render(<OverviewScreen />), OverviewScreen };
+  };
+  it("shows every qualified finding and opens the strength evidence", async () => {
+    mockFindingsQuery.mockReturnValue({
+      data: { findings: [sleepDurationFinding, readyStrengthFinding] },
       isLoading: false,
       error: null,
+      refetch: mockFindingsRefetch,
     });
     const { default: OverviewScreen } = await import("../../app/(tabs)/index");
     render(<OverviewScreen />);
+    expect(screen.getByText("Sleep duration changed")).toBeTruthy();
     expect(screen.getByLabelText("Training status: Ready to progress")).toBeTruthy();
     expect(
       screen.getByLabelText("Training progression status: Bench press · Barbell"),
@@ -291,65 +282,64 @@ describe("TodayScreen independent loading states", () => {
     });
   });
 
-  it("refetches strength progression when the query date advances without an extra initial fetch", async () => {
-    mockTrainingProgressionStrengthQuery.mockReturnValue({
-      data: [repImprovementRow],
-      isLoading: false,
-      error: null,
-      refetch: mockStrengthRefetch,
-    });
+  it("requests findings without chart-range input", async () => {
     mockTodayQueryDate.current = "2026-03-21";
     const { default: OverviewScreen } = await import("../../app/(tabs)/index");
-    const { rerender } = render(<OverviewScreen />);
-    expect(mockStrengthRefetch).not.toHaveBeenCalled();
-    expect(screen.getByLabelText("Training status: Ready to progress")).toBeTruthy();
-
-    mockTodayQueryDate.current = "2026-03-22";
-    rerender(<OverviewScreen />);
-
-    expect(mockStrengthRefetch).toHaveBeenCalledOnce();
-    expect(screen.getByLabelText("Training status: Ready to progress")).toBeTruthy();
+    render(<OverviewScreen />);
+    expect(mockFindingsQuery).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ meta: { persist: false }, staleTime: 0 }),
+    );
   });
 
-  it("discloses dated strength evidence on Home without navigating", async () => {
-    mockTrainingProgressionStrengthQuery.mockReturnValue({
-      data: [repImprovementRow],
+  it("schedules the findings refresh from the account timezone", async () => {
+    const { default: OverviewScreen } = await import("../../app/(tabs)/index");
+    render(<OverviewScreen />);
+
+    const options = mockFindingsQuery.mock.calls.at(-1)?.[1];
+    const interval =
+      typeof options === "object" && options !== null
+        ? Reflect.get(options, "refetchInterval")
+        : undefined;
+    expect(interval).toEqual(expect.any(Function));
+    if (typeof interval !== "function") throw new Error("Expected a findings refresh interval");
+    expect(interval({ state: { data: { timezone: "America/Los_Angeles" } } })).toBeGreaterThan(0);
+    expect(interval({ state: { data: { timezone: undefined } } })).toBe(false);
+  });
+
+  it("discloses dated strength evidence from the feed without navigating", async () => {
+    mockFindingsQuery.mockReturnValue({
+      data: { findings: [readyStrengthFinding] },
       isLoading: false,
       error: null,
-      refetch: mockStrengthRefetch,
+      refetch: mockFindingsRefetch,
     });
     const { default: OverviewScreen } = await import("../../app/(tabs)/index");
     render(<OverviewScreen />);
     expect(screen.queryByText(/Nov 20, 2026/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "See recorded sets" }));
     expect(screen.getByText(/Nov 20, 2026 · 10 reps at 60.0 kg/)).toBeTruthy();
-    expect(screen.getByText(/Nov 3, 2026 · 8 reps at 60.0 kg/)).toBeTruthy();
-    expect(screen.getAllByText(/WHOOP \(Cloud\)/).length).toBe(2);
     expect(mockRouterPush).not.toHaveBeenCalled();
   });
 
-  it("shows a strength refresh error while keeping the cached status visible", async () => {
-    mockTrainingProgressionStrengthQuery.mockReturnValue({
-      data: [repImprovementRow],
+  it("shows a findings refresh error while keeping cached evidence visible", async () => {
+    mockFindingsQuery.mockReturnValue({
+      data: { findings: [readyStrengthFinding] },
       isLoading: false,
-      error: new Error("Could not refresh strength progression"),
-      refetch: mockStrengthRefetch,
+      error: new Error("Could not refresh findings"),
+      refetch: mockFindingsRefetch,
     });
     const { default: OverviewScreen } = await import("../../app/(tabs)/index");
     render(<OverviewScreen />);
-    expect(screen.getByText("Could not refresh strength progression")).toBeTruthy();
+    expect(screen.getByText("Could not refresh findings")).toBeTruthy();
     expect(screen.getByLabelText("Training status: Ready to progress")).toBeTruthy();
   });
 
-  it("keeps the overview usable when no strength status is available", async () => {
-    mockTrainingProgressionStrengthQuery.mockReturnValue({
-      data: [],
-      isLoading: false,
-      error: null,
-    });
+  it("keeps the overview usable when no finding qualifies", async () => {
     const { default: OverviewScreen } = await import("../../app/(tabs)/index");
     render(<OverviewScreen />);
     expect(screen.queryByLabelText("Training status: Ready to progress")).toBeNull();
+    expect(screen.queryByText("No current findings.")).toBeNull();
     expect(screen.getByText("Overview")).toBeTruthy();
   });
 
@@ -428,6 +418,99 @@ describe("TodayScreen independent loading states", () => {
     }
   });
 
+  const successfulTrends = {
+    ...overviewEvidenceFixture.trends,
+    isFetchedAfterMount: true,
+    dataUpdatedAt: 4242,
+  };
+  const failedTrends = { ...successfulTrends, error: new Error("Could not refresh trends") };
+  const ordinaryTrends = {
+    ...overviewEvidenceFixture.trends.data,
+    healthStatus: overviewEvidenceFixture.trends.data.healthStatus.filter(
+      (metric) => metric.metric !== "sleep_duration",
+    ),
+  };
+  const overviewInput = { days: 90, endDate: mockTodayQueryDate.current || formatDateYmd() };
+
+  it("opts in to sleep duration and copies only ordinary trends after a fresh fetch", async () => {
+    mockTrendsQuery.mockReturnValue(successfulTrends);
+    const { rerender, OverviewScreen } = await renderOverview();
+
+    expect(mockTrendsQuery).toHaveBeenCalledWith(
+      { ...overviewInput, includeSleepDuration: true },
+      expect.objectContaining({
+        meta: { persist: false },
+        refetchOnMount: "always",
+        placeholderData: expect.any(Function),
+      }),
+    );
+    expect(mockTrendsSetData).toHaveBeenCalledWith(overviewInput, ordinaryTrends, {
+      updatedAt: 4242,
+    });
+    expect(screen.getByText("7h 45m")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Sleep Duration, 7h 45m/ }));
+    expect(screen.getByText("6h 55m average over 4 of the previous 30 nights")).toBeTruthy();
+
+    mockTrendsQuery.mockReturnValue(failedTrends);
+    rerender(<OverviewScreen />);
+    expect(screen.getByText("7h 45m")).toBeTruthy();
+    expect(mockTrendsSetData).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      name: "before the trends query has fetched for this mount",
+      result: { isFetchedAfterMount: false },
+    },
+    {
+      name: "while the date-key trends result is a placeholder",
+      result: { isPlaceholderData: true },
+    },
+    { name: "on a first-fetch error", result: { error: new Error("Could not refresh trends") } },
+  ])("omits only Sleep Duration $name", async ({ result }) => {
+    mockTrendsQuery.mockReturnValue({ ...successfulTrends, ...result });
+    await renderOverview();
+    expect(screen.queryByText("Sleep Duration")).toBeNull();
+    expect(screen.queryByText("7h 45m")).toBeNull();
+    expect(screen.getByText("Heart rate variability")).toBeTruthy();
+    expect(screen.getByText("Steps")).toBeTruthy();
+    expect(screen.getByText("52 bpm")).toBeTruthy();
+    expect(mockTrendsSetData).not.toHaveBeenCalled();
+  });
+
+  it("uses legacy cached trends on a paused first fetch without seeding a snapshot", async () => {
+    mockTrendsGetData.mockReturnValue(overviewEvidenceFixture.trends.data);
+    mockTrendsQuery.mockReturnValue({ ...successfulTrends, data: undefined, isPaused: true });
+    await renderOverview();
+    expect(mockTrendsGetData).toHaveBeenCalledWith({
+      days: 90,
+      endDate: mockTodayQueryDate.current || formatDateYmd(),
+    });
+    expect(screen.getByText("Heart rate variability")).toBeTruthy();
+    expect(screen.queryByText("Sleep Duration")).toBeNull();
+    expect(mockTrendsSetData).not.toHaveBeenCalled();
+  });
+
+  it("treats a persisted null trends snapshot as a successful empty result", async () => {
+    mockTrendsGetData.mockReturnValue(null);
+    mockTrendsQuery.mockReturnValue({ ...successfulTrends, data: undefined, isPaused: true });
+    mockHeartRateQuery.mockReturnValue(overviewEvidenceFixture.heartRate);
+    await renderOverview();
+
+    expect(screen.getByText("No health measurements to display")).toBeTruthy();
+    expect(screen.queryByText("Waiting for a connection")).toBeNull();
+    expect(screen.queryByText("Sleep Duration")).toBeNull();
+  });
+
+  it("respects an explicit fresh null instead of cached trends", async () => {
+    mockTrendsGetData.mockReturnValue(overviewEvidenceFixture.trends.data);
+    mockTrendsQuery.mockReturnValue({ ...successfulTrends, data: null });
+    await renderOverview();
+    expect(mockTrendsSetData).toHaveBeenCalledWith(overviewInput, null, { updatedAt: 4242 });
+    expect(screen.queryByText("Heart rate variability")).toBeNull();
+    expect(screen.queryByText("Sleep Duration")).toBeNull();
+  });
+
   it("shows Fahrenheit averages and temperature differences in Health Monitor details", async () => {
     mockUnitSystem = "imperial";
     mockTrendsQuery.mockReturnValue(overviewEvidenceFixture.trends);
@@ -479,6 +562,12 @@ describe("TodayScreen independent loading states", () => {
       refetch: vi.fn(),
     });
     mockDataHealthError = new Error("Failed to fetch");
+    mockFindingsQuery.mockReturnValue({
+      data: { findings: [] },
+      isLoading: false,
+      error: new Error("Network request failed"),
+      refetch: mockFindingsRefetch,
+    });
 
     const { default: TodayScreen } = await import("../../app/(tabs)/index");
     render(<TodayScreen />);
@@ -773,26 +862,16 @@ describe("TodayScreen independent loading states", () => {
     expect(screen.getAllByText("No sleep data")).toHaveLength(1);
   });
 
-  it("does not enable anomaly detection during the initial dashboard load", async () => {
+  it("loads findings independently of the dashboard request", async () => {
     mockDashboardLoading = true;
     mockDashboardData = undefined;
 
     const { default: TodayScreen } = await import("../../app/(tabs)/index");
     render(<TodayScreen />);
 
-    expect(mockAnomalyUseQuery).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ enabled: false }),
-    );
-  });
-
-  it("enables anomaly detection after dashboard data is available", async () => {
-    const { default: TodayScreen } = await import("../../app/(tabs)/index");
-    render(<TodayScreen />);
-
-    expect(mockAnomalyUseQuery).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ enabled: true }),
+    expect(mockFindingsQuery).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ refetchOnMount: "always", refetchOnWindowFocus: "always" }),
     );
   });
 
@@ -869,33 +948,24 @@ describe("TodayScreen independent loading states", () => {
     }
   });
 
-  it("shows anomaly alerts from the standalone anomaly query", async () => {
-    mockDashboardData = {
-      ...mockDashboardData,
-      anomalies: null,
-    };
-    mockAnomalyData = {
-      anomalies: [
-        {
-          date: "2026-03-21",
-          metric: "Resting Heart Rate",
-          value: 70,
-          baselineMean: 60,
-          baselineStddev: 3,
-          zScore: 3.33,
-          severity: "alert",
-        },
-      ],
-      checkedMetrics: ["resting_hr"],
-    };
+  it("shows findings from the feed rather than a single anomaly banner", async () => {
+    mockDashboardData = { ...mockDashboardData, anomalies: null };
+    mockFindingsQuery.mockReturnValue({
+      data: { findings: [sleepDurationFinding] },
+      isLoading: false,
+      error: null,
+      refetch: mockFindingsRefetch,
+    });
 
     const { default: TodayScreen } = await import("../../app/(tabs)/index");
     render(<TodayScreen />);
 
-    expect(screen.getByText("Resting Heart Rate: 70 (baseline 60 ± 3)")).toBeTruthy();
+    expect(screen.getByText("Sleep duration changed")).toBeTruthy();
+    expect(screen.getByText(/Typically/)).toBeTruthy();
+    expect(screen.queryByText(/baseline 60/)).toBeNull();
   });
 
-  it("refreshes dashboard and anomaly queries when pull-to-refresh runs", async () => {
+  it("refreshes dashboard and findings when pull-to-refresh runs", async () => {
     const { default: TodayScreen } = await import("../../app/(tabs)/index");
     render(<TodayScreen />);
 
@@ -910,8 +980,7 @@ describe("TodayScreen independent loading states", () => {
     await refreshOptions.refresh();
 
     expect(mockDashboardRefetch).toHaveBeenCalledOnce();
-    expect(mockAnomalyRefetch).toHaveBeenCalledOnce();
-    expect(mockStrengthRefetch).toHaveBeenCalledOnce();
+    expect(mockFindingsRefetch).toHaveBeenCalledOnce();
     expect(mockInvalidate).not.toHaveBeenCalled();
   });
 
@@ -923,9 +992,5 @@ describe("TodayScreen independent loading states", () => {
     render(<TodayScreen />);
 
     expect(screen.getByText("Dashboard failed")).toBeTruthy();
-    expect(mockAnomalyUseQuery).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ enabled: false }),
-    );
   });
 });

@@ -48,6 +48,7 @@ import { useActivityMetrics } from "../../components/activity/useActivityMetrics
 import { HrZonesChart, PowerZonesChart } from "../../components/activity/ZoneDistributionCharts";
 import { CyclingProgressionEvidence } from "../../components/CyclingProgressionEvidence";
 import { CyclingThresholdDetails } from "../../components/CyclingThresholdDetails";
+import { GhostSessions } from "../../components/GhostSessions";
 import { HangboardingDetail } from "../../components/HangboardingDetail";
 import { MapProcessingState } from "../../components/MapProcessingState";
 import { MuscleGroupBodyDiagram } from "../../components/MuscleGroupBodyDiagram";
@@ -271,6 +272,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
         trpcUtils.calendar.calendarData.invalidate(),
         trpcUtils.trainingProgression.strength.reset(),
         trpcUtils.trainingProgression.cycling.reset(),
+        trpcUtils.insights.findings.invalidate(),
       ]);
       router.back();
     },
@@ -303,7 +305,13 @@ function ActivityDetailScreen({ id }: { id: string }) {
   const isRunning = detail.data?.activityType === "running";
   const isClimbingActivity =
     detail.data != null && isActivityDetailType(detail.data.activityType, "climbing");
-  const metrics = useActivityMetrics(id, { isCycling, isClimbing: isClimbingActivity });
+  const hasRecordedPower =
+    detail.data != null && (detail.data.avgPower != null || detail.data.maxPower != null);
+  const metrics = useActivityMetrics(id, {
+    isCycling,
+    isClimbing: isClimbingActivity,
+    hasRecordedPower,
+  });
   const {
     metricSources,
     sourceControls,
@@ -314,6 +322,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
     powerWork,
     powerZones,
     heartRateContext,
+    initialChartPending,
   } = metrics;
   const plannedIntervals = trpc.intervals.plannedByActivity.useQuery(
     { activityId: id ?? "" },
@@ -415,11 +424,16 @@ function ActivityDetailScreen({ id }: { id: string }) {
     ({ id: metricId, available }) =>
       available || sourceControls.some((control) => control.key === metricId),
   );
-  const activeMetric =
-    availableMetrics.find((metric) => metric.id === requestedMetric)?.id ?? availableMetrics[0]?.id;
   const showOverview = section === "overview";
   const showPerformance = section === "performance";
   const showDetails = section === "details";
+  const activeMetric =
+    availableMetrics.find((metric) => metric.id === requestedMetric)?.id ?? availableMetrics[0]?.id;
+  // Remember the first metric only once its chart inputs are ready, so a late
+  // HR-zones result cannot replace a metric already being displayed.
+  if (showPerformance && !initialChartPending && requestedMetric == null && activeMetric != null) {
+    setRequestedMetric(activeMetric);
+  }
   const changeSection = (next: ActivitySection) => {
     setSection(next);
     setActionsOpen(false);
@@ -538,6 +552,12 @@ function ActivityDetailScreen({ id }: { id: string }) {
       value: `${formatNumber(powerWork.data.workKilojoules, 0)} kJ`,
       qualifier: powerWork.data.coverage.coveragePct < 99 ? "Partial power data" : undefined,
       attribution: metrics.attributionHints.powerWork,
+    });
+  }
+  if (isCycling && powerZones.data?.trainingStressScore != null) {
+    stats.push({
+      label: "Training Stress Score",
+      value: formatNumber(powerZones.data.trainingStressScore, 1),
     });
   }
   stats.push(
@@ -661,6 +681,9 @@ function ActivityDetailScreen({ id }: { id: string }) {
           ) : null}
           {isCycling && powerWork.error && (
             <QueryStatePanel variant="error" message={powerWork.error.message} />
+          )}
+          {isCycling && powerZones.error && (
+            <QueryStatePanel variant="error" message={powerZones.error.message} />
           )}
           {isCycling && plannedIntervals.error && !plannedIntervals.data && (
             <QueryStatePanel variant="error" message={plannedIntervals.error.message} />
@@ -786,7 +809,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
 
       {showPerformance ? (
         <>
-          {activeMetric && availableMetrics.length > 1 ? (
+          {activeMetric && availableMetrics.length > 1 && !initialChartPending ? (
             <ScreenSections
               label="Performance metrics"
               sections={availableMetrics}
@@ -798,32 +821,16 @@ function ActivityDetailScreen({ id }: { id: string }) {
               }}
             />
           ) : null}
-          {(stream.isFetching ||
-            heartRateContext.isFetching ||
-            hrZones.isFetching ||
-            powerZones.isFetching ||
-            powerWork.isFetching) && (
-            <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary }}>
-              Updating metrics…
-            </Text>
-          )}
           {isRunning && activity.runningForm ? (
             <RunningFormStats form={activity.runningForm} />
           ) : null}
-          {metricSources.error && (
-            <QueryStatePanel variant="error" message={metricSources.error.message} />
-          )}
-          {stream.error && <QueryStatePanel variant="error" message={stream.error.message} />}
-          {isClimbingActivity && heartRateContext.error && (
-            <QueryStatePanel variant="error" message={heartRateContext.error.message} />
-          )}
-          {stream.isLoading ? (
-            <View style={styles.chartsLoading}>
+          {initialChartPending ? (
+            <View style={[styles.chartsLoading, initialChartLoadingStyles.container]}>
               <ActivityIndicator color={colors.accent} size="small" />
               <Text style={styles.chartsLoadingText}>Loading charts...</Text>
             </View>
           ) : null}
-          {activeMetric ? (
+          {activeMetric && !initialChartPending ? (
             <ActivityMetricsCharts
               visibleMetric={activeMetric}
               points={points}
@@ -856,11 +863,28 @@ function ActivityDetailScreen({ id }: { id: string }) {
               onScrubEnd={handleScrubEnd}
             />
           ) : null}
+          {(stream.isFetching ||
+            heartRateContext.isFetching ||
+            hrZones.isFetching ||
+            powerZones.isFetching ||
+            powerWork.isFetching) &&
+            !initialChartPending && (
+              <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary }}>
+                Updating metrics…
+              </Text>
+            )}
+          {metricSources.error && (
+            <QueryStatePanel variant="error" message={metricSources.error.message} />
+          )}
+          {stream.error && <QueryStatePanel variant="error" message={stream.error.message} />}
+          {isClimbingActivity && heartRateContext.error && (
+            <QueryStatePanel variant="error" message={heartRateContext.error.message} />
+          )}
           {hasGps ? (
             <RouteMap points={routePoints} hoveredPosition={hoveredPosition} height={180} />
           ) : null}
           {!activeMetric &&
-          !stream.isLoading &&
+          !initialChartPending &&
           !stream.error &&
           !(isRunning && activity.runningForm) ? (
             <QueryStatePanel variant="empty" message="No performance measurements recorded" />
@@ -928,6 +952,8 @@ function ActivityDetailScreen({ id }: { id: string }) {
         </>
       ) : null}
 
+      <GhostSessions key={`ghost:${activity.id}`} activityId={activity.id} />
+
       {showDetails ? (
         <View>
           <Text style={chartStyles.title}>Recording sources</Text>
@@ -955,4 +981,8 @@ function ActivityDetailScreen({ id }: { id: string }) {
 const hangboardingStyles = StyleSheet.create({
   container: { gap: 12 },
   title: { color: colors.text, fontSize: 18, fontWeight: "700" },
+});
+
+const initialChartLoadingStyles = StyleSheet.create({
+  container: { minHeight: 260, justifyContent: "center" },
 });

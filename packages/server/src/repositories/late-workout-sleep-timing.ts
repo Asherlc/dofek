@@ -23,28 +23,23 @@ function referenceGroup(date: string) {
   return { month, dayClass, key: `${month}:${dayClass}` } as const;
 }
 
-function detectedOnset({ timing }: SleepEpisode): string | null {
-  return timing.source_provider === "polar" && timing.elapsed_minutes !== null
-    ? timing.started_at
-    : null;
-}
-
 function buildReferences(episodes: readonly SleepEpisode[], timezone: string) {
   const byDate = new Map<
     string,
-    { episodeId: string; sleepProvider: string; offsetMs: number }[]
+    { episodeId: string; sourceSessionId: string; sleepProvider: string; offsetMs: number }[]
   >();
   for (const episode of episodes) {
-    const onset = detectedOnset(episode);
-    if (!onset) continue;
-    const clock = analysisLocalClock(onset, timezone);
-    const instantMs = Date.parse(onset);
+    const evidence = episode.timing.sleep_onset;
+    if (!evidence) continue;
+    const clock = analysisLocalClock(evidence.timestamp, timezone);
+    const instantMs = Date.parse(evidence.timestamp);
     const wallMs =
       Date.parse(`${clock.date}T${clock.time}Z`) + new Date(instantMs).getUTCMilliseconds();
     const candidates = byDate.get(episode.date) ?? [];
     candidates.push({
       episodeId: episode.timing.selected_session_id,
-      sleepProvider: episode.timing.source_provider,
+      sourceSessionId: evidence.source_session_id,
+      sleepProvider: evidence.source_provider,
       offsetMs: wallMs - Date.parse(episode.date),
     });
     byDate.set(episode.date, candidates);
@@ -53,7 +48,12 @@ function buildReferences(episodes: readonly SleepEpisode[], timezone: string) {
   const groups = new Map<
     string,
     {
-      referenceNights: { date: string; episodeId: string; sleepProvider: string }[];
+      referenceNights: {
+        date: string;
+        episodeId: string;
+        sourceSessionId: string;
+        sleepProvider: string;
+      }[];
       ambiguousReferenceDates: string[];
       totalOffsetMs: number;
     }
@@ -72,6 +72,7 @@ function buildReferences(episodes: readonly SleepEpisode[], timezone: string) {
       group.referenceNights.push({
         date,
         episodeId: first.episodeId,
+        sourceSessionId: first.sourceSessionId,
         sleepProvider: first.sleepProvider,
       });
       group.totalOffsetMs += first.offsetMs;
@@ -119,12 +120,25 @@ const workoutReasons = {
   too_short: "The recorded workout lasted less than one minute.",
   onset_unavailable: "The wake window has no verified sleep onset.",
   unknown_bounds: "The workout has missing or invalid bounds.",
-  conflicting_member_bounds: "FIT recordings disagree on the workout bounds.",
+  conflicting_member_bounds: "Workout recordings disagree on the bounds.",
   crosses_wake_window: "The workout crosses the preceding wake or detected sleep onset.",
   overlapping_workouts: "Independent workout recordings overlap.",
   eligible: null,
 } as const;
 type WorkoutStatus = keyof typeof workoutReasons;
+
+type BoundsMember = WorkoutWindow["activities"][number]["members"][number];
+
+function usableBounds(
+  member: BoundsMember,
+): member is BoundsMember & { started_at: string; ended_at: string } {
+  return (
+    member.started_at !== null &&
+    member.ended_at !== null &&
+    // The repository formats both UTC bounds with six fractional digits.
+    member.ended_at > member.started_at
+  );
+}
 
 type WorkoutEvidence = {
   id: string;
@@ -133,8 +147,10 @@ type WorkoutEvidence = {
   sourceProviders: string[];
   canonicalStartedAt: string;
   canonicalEndedAt: string | null;
+  boundsMemberId: string | null;
+  /** Legacy FIT-only alias, retained for older payload shapes. */
   fitMemberId: string | null;
-  fitMembers: WorkoutWindow["activities"][number]["fit_members"];
+  members: readonly BoundsMember[];
   startedAt: string;
   endedAt: string | null;
   status: WorkoutStatus;
@@ -146,15 +162,22 @@ function workoutFacts(
   window: WorkoutWindow,
   onset: string | null,
 ): WorkoutEvidence {
-  const [fit, otherFit] = activity.fit_members;
-  const conflicting =
-    fit &&
-    activity.fit_members.some(
-      (member) => member.started_at !== fit.started_at || member.ended_at !== fit.ended_at,
+  // Prefer the canonical group's primary member. If none has usable bounds,
+  // choose a stable member only when the complete member bounds agree.
+  const usable = activity.members
+    .filter(usableBounds)
+    .sort((left, right) => (left.id < right.id ? -1 : Number(left.id > right.id)));
+  const primary = usable.find(({ is_primary }) => is_primary);
+  const [first] = usable;
+  const agreeing =
+    first &&
+    usable.every(
+      (member) => member.started_at === first.started_at && member.ended_at === first.ended_at,
     );
-  const resolvedFit = conflicting ? null : fit;
-  const start = resolvedFit?.started_at ?? activity.started_at;
-  const end = resolvedFit ? resolvedFit.ended_at : activity.ended_at;
+  const selected = primary ?? (agreeing ? first : null);
+  const conflicting = usable.length > 1 && selected === null;
+  const start = selected?.started_at ?? activity.started_at;
+  const end = selected?.ended_at ?? activity.ended_at;
   const started = Date.parse(start);
   const finished = end === null ? null : Date.parse(end);
   const duration = finished === null ? null : finished - started;
@@ -184,8 +207,9 @@ function workoutFacts(
     sourceProviders: activity.source_providers,
     canonicalStartedAt: activity.started_at,
     canonicalEndedAt: activity.ended_at,
-    fitMemberId: otherFit ? null : (fit?.id ?? null),
-    fitMembers: activity.fit_members,
+    boundsMemberId: selected?.id ?? null,
+    fitMemberId: selected?.provider_id === "fit-file" ? selected.id : null,
+    members: activity.members,
     startedAt: start,
     endedAt: end,
     status,
@@ -269,7 +293,8 @@ function matchNight(
   window: WorkoutWindow | undefined,
   habitualOnset: ReturnType<typeof habitualOnsetFor>,
 ) {
-  const actualOnset = detectedOnset(episode);
+  const evidence = episode.timing.sleep_onset;
+  const actualOnset = evidence?.timestamp ?? null;
   const actual = actualOnset === null ? null : Date.parse(actualOnset);
   const habitual = habitualOnset.timestamp === null ? null : Date.parse(habitualOnset.timestamp);
   const workouts = window
@@ -291,9 +316,9 @@ function matchNight(
     habitual !== null &&
     workouts.some((workout) => {
       if (workout.status === "conflicting_member_bounds") {
-        return workout.fitMembers.some((member) =>
-          couldFinishInStudyWindow(member.started_at, member.ended_at, habitual),
-        );
+        return workout.members
+          .filter(usableBounds)
+          .some((member) => couldFinishInStudyWindow(member.started_at, member.ended_at, habitual));
       }
       return (
         (workout.status === "unknown_bounds" || workout.status === "crosses_wake_window") &&
@@ -327,18 +352,16 @@ function matchNight(
       ? onlyBout
       : null;
   const timedBout = matchedBout ?? contextBout;
-  const provider = episode.timing.source_provider;
-  const durationMinutes =
-    (provider === "polar" || provider === "oura") &&
-    episode.duration_minutes !== null &&
-    episode.duration_minutes >= 0
-      ? episode.duration_minutes
-      : null;
+  const provider = evidence?.source_provider ?? episode.timing.source_provider;
+  // With onset evidence, only the evidence member's duration applies; otherwise the selected
+  // source's known time-asleep duration supplies the context.
+  const durationMinutes = evidence ? evidence.duration_minutes : episode.knownTimeAsleepMinutes;
   return {
     episodeId: episode.timing.selected_session_id,
     date: episode.date,
     selectedEpisode: episode,
     sleepProvider: provider,
+    sleepOnset: evidence,
     durationMinutes,
     durationReason:
       durationMinutes === null ? "Time asleep is unavailable from this recording." : null,

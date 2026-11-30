@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 
+import { UnitConverter } from "@dofek/format/units";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -22,9 +23,11 @@ const mocks = vi.hoisted(() => ({
   latestStages: vi.fn(),
   stagesByDate: vi.fn(),
   insights: vi.fn(),
-  recorded: vi.fn(),
+  findings: vi.fn(),
   processing: vi.fn(),
 }));
+
+const queryDate = vi.hoisted(() => ({ value: "2026-03-31" }));
 
 vi.mock("../lib/trpc.ts", () => ({
   trpc: {
@@ -34,8 +37,10 @@ vi.mock("../lib/trpc.ts", () => ({
       latestStages: { useQuery: mocks.latestStages },
       stagesByDate: { useQuery: mocks.stagesByDate },
     },
-    dailyMetrics: { recorded: { useQuery: mocks.recorded } },
-    insights: { compute: { useQuery: mocks.insights } },
+    insights: {
+      compute: { useQuery: mocks.insights },
+      findings: { useQuery: mocks.findings },
+    },
     processing: { status: { useQuery: mocks.processing } },
   },
 }));
@@ -43,7 +48,7 @@ vi.mock("../lib/trpc.ts", () => ({
 vi.mock("../hooks/useTimeRangePreference.ts", () => ({
   useTimeRangePreference: () => ({ days: 30, setDays: vi.fn() }),
 }));
-vi.mock("../hooks/useTodayQueryDate.ts", () => ({ useTodayQueryDate: () => "2026-03-31" }));
+vi.mock("../hooks/useTodayQueryDate.ts", () => ({ useTodayQueryDate: () => queryDate.value }));
 vi.mock("../hooks/useProcessingStatus.ts", () => ({
   useProcessingStatus: () => mocks.processing(),
 }));
@@ -72,9 +77,6 @@ vi.mock("../components/PageSection.tsx", () => ({
     </section>
   ),
 }));
-vi.mock("../components/QueryStatePanel.tsx", () => ({
-  QueryStatePanel: ({ error }: { error: Error | null }) => <p>{error?.message ?? "Loading"}</p>,
-}));
 vi.mock("../components/TimeRangeSelector.tsx", () => ({
   TimeRangeSelector: ({ days }: { days: number }) => (
     <fieldset aria-label="Time range">
@@ -95,6 +97,25 @@ vi.mock("../components/SleepDataSourcesTable.tsx", () => ({
   ),
 }));
 vi.mock("../components/Hypnogram.tsx", () => ({ Hypnogram: () => <p>Hypnogram</p> }));
+vi.mock("../lib/unitContext.ts", () => ({
+  useUnitConverter: () => new UnitConverter("metric"),
+}));
+vi.mock("../components/InsightsFindingsFeed.tsx", () => ({
+  InsightsFindingsFeed: ({
+    findings,
+    showEmpty,
+  }: {
+    findings: Array<{ id: string; kind: string }>;
+    showEmpty?: boolean;
+  }) => (
+    <section aria-label="Current findings">
+      {showEmpty ? "No current findings." : null}
+      {findings.map((finding) => (
+        <p key={finding.id}>Finding: {finding.kind}</p>
+      ))}
+    </section>
+  ),
+}));
 vi.mock("../components/CorrelationCard.tsx", () => ({
   CorrelationCard: ({ insight }: { insight: { id: string } }) => <p>Insight: {insight.id}</p>,
   CorrelationCardSkeleton: () => <p>Insight loading</p>,
@@ -131,7 +152,8 @@ describe("SleepPage", () => {
     );
     mocks.lateWorkouts.mockReturnValue(queryResult(undefined));
     mocks.insights.mockReturnValue(queryResult([]));
-    mocks.recorded.mockReturnValue(queryResult([]));
+    mocks.findings.mockReturnValue(queryResult(undefined));
+    queryDate.value = "2026-03-31";
     mocks.processing.mockReturnValue(queryResult(undefined));
   });
 
@@ -153,6 +175,40 @@ describe("SleepPage", () => {
         refetchOnReconnect: "always",
       },
     );
+  });
+
+  it("shows sleep-category findings without an empty callout when none qualify", async () => {
+    mocks.findings.mockReturnValue(
+      queryResult({ evaluatedAt: "2026-03-31T12:00:00.000Z", timezone: "UTC", findings: [] }),
+    );
+    const { SleepPage } = await import("./SleepPage.tsx");
+    render(<SleepPage />);
+    expect(mocks.findings).toHaveBeenCalledWith(
+      { category: "sleep" },
+      expect.objectContaining({
+        refetchOnWindowFocus: true,
+        refetchInterval: expect.any(Function),
+      }),
+    );
+    expect(screen.queryByText("No current findings.")).toBeNull();
+  });
+
+  it("renders sleep findings near the top, before the night stages", async () => {
+    mocks.findings.mockReturnValue(
+      queryResult({
+        evaluatedAt: "2026-03-31T12:00:00.000Z",
+        timezone: "UTC",
+        findings: [{ id: "sleep_duration", kind: "sleep_duration" }],
+      }),
+    );
+    const { SleepPage } = await import("./SleepPage.tsx");
+    render(<SleepPage />);
+    const findingsRegion = screen.getByRole("region", { name: "Current findings" });
+    const stagesHeading = screen.getByRole("heading", { name: "Night’s Stages" });
+    expect(
+      findingsRegion.compareDocumentPosition(stagesHeading) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByText("Finding: sleep_duration")).toBeTruthy();
   });
 
   it("requires fresh authorization before showing late-workout evidence from the cache", async () => {
@@ -389,33 +445,6 @@ describe("SleepPage", () => {
     }
   });
 
-  it("shows reported sleep duration and an error only when the optional query has no data", async () => {
-    mocks.recorded.mockReturnValue(
-      queryResult([
-        {
-          date: "2026-03-01",
-          metric: "sleep_duration_reported",
-          value: 27000,
-          unit: "s",
-          providerId: "intervals.icu",
-          sourceName: null,
-        },
-      ]),
-    );
-    const { SleepPage } = await import("./SleepPage.tsx");
-    const { unmount } = render(<SleepPage />);
-    expect(screen.getByText("7h 30m")).toBeTruthy();
-    unmount();
-
-    mocks.recorded.mockReturnValue({
-      ...queryResult(undefined),
-      error: new Error("Reported sleep unavailable"),
-      isError: true,
-    });
-    render(<SleepPage />);
-    expect(screen.getByText("Reported sleep unavailable")).toBeTruthy();
-  });
-
   it("keeps cached results visible during background refresh errors", async () => {
     mocks.sleepList.mockReturnValue({
       ...queryResult([sleepRow]),
@@ -447,9 +476,11 @@ describe("SleepPage", () => {
     expect(screen.getByText("Hypnogram")).toBeTruthy();
     expect(screen.getByText("Refresh failed: Latest stages refresh failed")).toBeTruthy();
     expect(screen.getByText("Insight: sleep-effect")).toBeTruthy();
-    expect(screen.queryByText("Sleep history refresh failed")).toBeNull();
+    expect(screen.getByText("Could not refresh sleep history")).toBeTruthy();
+    expect(screen.getByText("Sleep history refresh failed")).toBeTruthy();
+    expect(screen.getByText("Could not refresh sleep insights")).toBeTruthy();
+    expect(screen.getByText("Sleep insights refresh failed")).toBeTruthy();
     expect(screen.queryByText("Latest stages refresh failed")).toBeNull();
-    expect(screen.queryByText("Sleep insights refresh failed")).toBeNull();
   });
 
   it("uses the latest response date independently of trend range and orders the timeline above sources", async () => {
@@ -465,6 +496,16 @@ describe("SleepPage", () => {
     expect(screen.getByRole("heading", { name: "Night’s Stages" })).toBeTruthy();
     const headings = screen.getAllByRole("heading").map((heading) => heading.textContent);
     expect(headings.indexOf("Night’s Stages")).toBeLessThan(headings.indexOf("Data Sources"));
+  });
+
+  it("makes Data Sources the last page section", async () => {
+    const { SleepPage } = await import("./SleepPage.tsx");
+
+    render(<SleepPage />);
+
+    expect(screen.getAllByRole("region").at(-1)).toBe(
+      screen.getByRole("region", { name: "Data Sources" }),
+    );
   });
 
   it("keeps navigation available for empty or failed selected dates and requests the chosen day", async () => {

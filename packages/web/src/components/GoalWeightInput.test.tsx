@@ -9,6 +9,7 @@ const mockMutate = vi.hoisted(() => vi.fn());
 const mockWeightOverviewInvalidate = vi.hoisted(() => vi.fn());
 const mockWeightPredictionInvalidate = vi.hoisted(() => vi.fn());
 const mockSettingsInvalidate = vi.hoisted(() => vi.fn());
+const mockFindingsInvalidate = vi.hoisted(() => vi.fn());
 const mockUseUnitConverter = vi.hoisted(() => vi.fn());
 
 vi.mock("@dofek/format/units", () => ({
@@ -27,6 +28,7 @@ vi.mock("../lib/trpc.ts", () => ({
         weightPrediction: { invalidate: mockWeightPredictionInvalidate },
       },
       settings: { invalidate: mockSettingsInvalidate },
+      insights: { findings: { invalidate: mockFindingsInvalidate } },
     }),
   },
 }));
@@ -67,6 +69,7 @@ describe("GoalWeightInput", () => {
     expect(mockWeightOverviewInvalidate).toHaveBeenCalledOnce();
     expect(mockWeightPredictionInvalidate).toHaveBeenCalledOnce();
     expect(mockSettingsInvalidate).toHaveBeenCalledOnce();
+    expect(mockFindingsInvalidate).toHaveBeenCalledOnce();
     expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));

@@ -23,9 +23,13 @@ const coverageSchema = z.object({
   started_at: z.iso.datetime().nullable(),
   ended_at: z.iso.datetime().nullable(),
   covered_seconds: countSchema,
+  expected_seconds: countSchema,
   bpm_seconds: z.array(z.tuple([z.number(), countSchema])),
   status: z.string(),
   is_current: z.boolean(),
+  sensor_provider_id: z.string().nullable(),
+  sensor_device_id: z.string().nullable(),
+  sensor_member_activity_id: z.string().nullable(),
 });
 
 type Timing = ReturnType<typeof buildLateWorkoutSleepTiming>[number];
@@ -56,37 +60,41 @@ function monthEnd(date: string): string {
   return dateWindowStartString(nextMonth.toISOString().slice(0, 10), 1);
 }
 
-function wholeSecond(timestamp: string | null): number | null {
-  return timestamp === null || /\.\d*[1-9]\d*Z$/.test(timestamp)
-    ? null
-    : Date.parse(timestamp) / 1000;
-}
-
-function fitWorkout(workout: Workout): boolean {
-  const start = wholeSecond(workout.startedAt);
-  const finish = wholeSecond(workout.endedAt);
-  return workout.fitMemberId !== null && start !== null && finish !== null && finish > start;
-}
-
-function verifiedCoverage(workout: Workout, coverage: Coverage | undefined): Coverage | null {
+function verifiedRecording(workout: Workout, coverage: Coverage | undefined) {
+  // Both queries format UTC timestamps with six fractional digits.
   if (
     !coverage?.is_current ||
     coverage.status !== "complete" ||
-    coverage.member_activity_id !== workout.fitMemberId
-  )
-    return null;
-  const start = wholeSecond(coverage.started_at);
-  const finish = wholeSecond(coverage.ended_at);
-  if (
-    start === null ||
-    finish === null ||
-    start !== wholeSecond(workout.startedAt) ||
-    finish !== wholeSecond(workout.endedAt) ||
-    finish - start !== coverage.covered_seconds ||
+    coverage.sensor_provider_id === null ||
+    coverage.member_activity_id !== workout.boundsMemberId ||
+    coverage.started_at !== workout.startedAt ||
+    coverage.ended_at !== workout.endedAt ||
+    coverage.expected_seconds === 0 ||
+    coverage.covered_seconds !== coverage.expected_seconds ||
     coverage.bpm_seconds.reduce((sum, [, seconds]) => sum + seconds, 0) !== coverage.covered_seconds
-  )
+  ) {
     return null;
-  return coverage;
+  }
+  return {
+    workoutId: workout.id,
+    providerId: coverage.sensor_provider_id,
+    deviceId: coverage.sensor_device_id,
+    memberActivityId: coverage.sensor_member_activity_id,
+    samples: coverage.bpm_seconds,
+  };
+}
+
+function coverageReason(coverage: Coverage | undefined): string {
+  if (!coverage) return "No usable heart-rate recording was found for this workout.";
+  if (!coverage.is_current) return "Heart-rate coverage needs to be updated for this workout.";
+  switch (coverage.status) {
+    case "no_heart_rate":
+      return "No usable heart-rate recording was found for this workout.";
+    case "incomplete_heart_rate":
+      return "Scoring needs consistent heart-rate data from one recording for every whole second of the workout.";
+    default:
+      return "Scoring needs complete heart-rate readings with a verified source for each workout.";
+  }
 }
 
 function duplicateMatchedDates(timing: readonly Timing[]) {
@@ -138,6 +146,7 @@ function presentNight(
     sourceSessionIds: night.selectedEpisode.timing.source_session_ids,
     sourceProviders: night.selectedEpisode.timing.source_providers,
     previousWake: night.previousWake,
+    sleepOnset: night.sleepOnset,
     status: ambiguousDate ? "ambiguous_sleep_date" : night.status,
     reason,
     workouts: night.workouts.map(
@@ -145,6 +154,7 @@ function presentNight(
         id,
         canonicalType,
         sourceProviders,
+        boundsMemberId,
         fitMemberId,
         startedAt,
         endedAt,
@@ -154,6 +164,7 @@ function presentNight(
         id,
         canonicalType,
         sourceProviders,
+        boundsMemberId,
         fitMemberId,
         startedAt,
         endedAt,
@@ -183,8 +194,7 @@ function presentNight(
     load:
       load ??
       unavailableLoad(
-        reason ??
-          "A current, complete FIT heart-rate recording is required for every workout in the bout.",
+        reason ?? "Scoring needs a reliable recorded start and finish for each workout.",
       ),
     plot: {
       workoutFinish: plotPosition(night.finishOffsetMinutes, axis),
@@ -237,7 +247,7 @@ export class LateWorkoutSleepRepository {
       startDate: contextStart,
       endDate: permittedEnd,
       profileTimezone: this.#timezone,
-      detectedOnsetAccess: {
+      access: {
         startDate: this.#access.kind === "limited" ? this.#access.startDate : contextStart,
         endDate:
           this.#access.kind === "limited"
@@ -284,7 +294,7 @@ export class LateWorkoutSleepRepository {
     const loads = new Map<string, Load>();
     const candidates = nights.flatMap((night) => {
       const workouts = night.matchedBout?.workouts;
-      return workouts?.length && workouts.every(fitWorkout)
+      return workouts?.length && workouts.every(({ boundsMemberId }) => boundsMemberId !== null)
         ? [{ episodeId: night.episodeId, workouts }]
         : [];
     });
@@ -297,7 +307,7 @@ export class LateWorkoutSleepRepository {
       coverageSchema,
       `WITH selected AS MATERIALIZED (
         SELECT *
-        FROM analytics.activity_fit_heart_rate FINAL
+        FROM analytics.activity_heart_rate_coverage FINAL
         WHERE user_id = {userId:UUID} AND activity_id IN {activityIds:Array(UUID)}
       ), current_groups AS (
         SELECT activity_id, user_id, refresh_version
@@ -314,12 +324,29 @@ export class LateWorkoutSleepRepository {
         FROM analytics.activity_source_records FINAL
         WHERE user_id = {userId:UUID}
           AND activity_id IN (SELECT member_activity_id FROM selected)
-          AND provider_id = 'fit-file' AND is_deleted = 0
+          AND is_deleted = 0
+      ), coverage_days AS MATERIALIZED (
+        SELECT user_id, activity_id, arrayJoin(arrayMap(
+          day_offset -> addDays(toDate(assumeNotNull(started_at)), day_offset),
+          range(toUInt64(dateDiff(
+            'day', toDate(assumeNotNull(started_at)), toDate(assumeNotNull(ended_at))
+          )) + 1)
+        )) AS recorded_date
+        FROM selected
+        WHERE ended_at > started_at
+      ), sensor_day_versions AS (
+        SELECT user_id, recorded_date, max(refresh_version) AS refresh_version
+        FROM analytics.deduped_sensor
+        WHERE user_id = {userId:UUID} AND channel = 'heart_rate'
+          AND (user_id, recorded_date) IN (SELECT user_id, recorded_date FROM coverage_days)
+        GROUP BY user_id, channel, recorded_date
       ), sensor_versions AS (
-        SELECT activity_id, user_id, max(refresh_version) AS refresh_version
-        FROM analytics.activity_sensor_sample
-        WHERE user_id = {userId:UUID} AND activity_id IN {activityIds:Array(UUID)}
-        GROUP BY activity_id, user_id
+        SELECT days.user_id AS user_id, days.activity_id AS activity_id,
+          max(versions.refresh_version) AS refresh_version
+        FROM coverage_days AS days
+        LEFT JOIN sensor_day_versions AS versions
+          ON days.user_id = versions.user_id AND days.recorded_date = versions.recorded_date
+        GROUP BY days.user_id, days.activity_id
       )
       SELECT
         toString(selected.user_id) AS user_id, toString(selected.activity_id) AS activity_id,
@@ -327,6 +354,8 @@ export class LateWorkoutSleepRepository {
         formatDateTime(selected.started_at, '%FT%T.%fZ', 'UTC') AS started_at,
         formatDateTime(selected.ended_at, '%FT%T.%fZ', 'UTC') AS ended_at,
         selected.covered_seconds, selected.bpm_seconds, selected.status,
+        coalesce(intDiv(dateDiff('microsecond', selected.started_at, selected.ended_at), 1000000), 0) AS expected_seconds,
+        selected.sensor_provider_id, selected.sensor_device_id, selected.sensor_member_activity_id,
         toBool(coalesce(
           selected.is_deleted = 0 AND selected.source_activity_version = current_groups.refresh_version
           AND isNotNull(members.member_activity_id)
@@ -342,18 +371,27 @@ export class LateWorkoutSleepRepository {
         AND members.activity_id = selected.activity_id AND members.member_activity_id = selected.member_activity_id
       LEFT JOIN sources ON sources.user_id = selected.user_id AND sources.activity_id = selected.member_activity_id
       LEFT JOIN sensor_versions ON sensor_versions.user_id = selected.user_id AND sensor_versions.activity_id = selected.activity_id
-      SETTINGS enable_materialized_cte = 1, join_use_nulls = 1`,
+      SETTINGS max_threads = 1, enable_materialized_cte = 1, join_use_nulls = 1`,
       { userId: this.#userId, activityIds },
     );
     const byId = new Map(
       coverage.filter((row) => row.user_id === this.#userId).map((row) => [row.activity_id, row]),
     );
     const complete = candidates.flatMap(({ episodeId, workouts }) => {
-      const recordings = workouts.map((workout) => ({
-        date: formatDateYmdInTimeZone(workout.startedAt, this.#timezone),
-        samples: verifiedCoverage(workout, byId.get(workout.id))?.bpm_seconds ?? null,
+      const evidence = workouts.map((workout) => ({
+        workout,
+        recording: verifiedRecording(workout, byId.get(workout.id)),
       }));
-      return recordings.every(({ samples }) => samples !== null) ? [{ episodeId, recordings }] : [];
+      const missing = evidence.find(({ recording }) => recording === null);
+      if (missing) {
+        loads.set(episodeId, unavailableLoad(coverageReason(byId.get(missing.workout.id))));
+        return [];
+      }
+      const recordings = evidence.flatMap(({ workout, recording }) => {
+        if (recording === null) return [];
+        return [{ ...recording, date: formatDateYmdInTimeZone(workout.startedAt, this.#timezone) }];
+      });
+      return [{ episodeId, recordings }];
     });
     if (complete.length === 0) return loads;
     const [profile] = await executeWithSchema(
@@ -362,13 +400,19 @@ export class LateWorkoutSleepRepository {
       sql`SELECT max_hr, birth_date FROM fitness.user_profile WHERE id = ${this.#userId}::uuid`,
     );
     for (const { episodeId, recordings } of complete) {
-      loads.set(
-        episodeId,
-        scoreLateWorkoutSleepLoad(recordings, {
-          maxHeartRate: profile?.max_hr ?? null,
-          birthDate: profile?.birth_date ?? null,
-        }),
-      );
+      const load = scoreLateWorkoutSleepLoad(recordings, {
+        maxHeartRate: profile?.max_hr ?? null,
+        birthDate: profile?.birth_date ?? null,
+      });
+      loads.set(episodeId, {
+        ...load,
+        recordings: recordings.map(({ workoutId, providerId, deviceId, memberActivityId }) => ({
+          workoutId,
+          providerId,
+          deviceId,
+          memberActivityId,
+        })),
+      });
     }
     return loads;
   }

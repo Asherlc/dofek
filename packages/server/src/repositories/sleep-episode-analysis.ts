@@ -2,6 +2,7 @@ import {
   localTimeSourceSchema,
   recordLocalTimeContextSchema,
 } from "@dofek/format/record-local-time";
+import { sleepOnsetSchema } from "@dofek/training/sleep-onset";
 import { buildSleepEpisodeAnalysisSelectSql } from "dofek/db/clickhouse-sleep-episodes";
 import { z } from "zod";
 import type { ActivitySensorStore } from "./activity-repository.ts";
@@ -9,9 +10,38 @@ import type { ActivitySensorStore } from "./activity-repository.ts";
 const nullableNumber = z.number().nullable();
 const nullableString = z.string().nullable();
 
+const sleepEpisodeMemberSchema = z.tuple([
+  z.string(),
+  z.string(),
+  nullableString,
+  nullableString,
+  nullableNumber,
+  nullableNumber,
+  localTimeSourceSchema,
+  z.iso.datetime(),
+  z.iso.datetime().nullable(),
+  nullableNumber,
+]);
+
+export interface SleepEpisodeMember {
+  session_id: string;
+  provider_id: string;
+  source_name: string | null;
+  timezone: string | null;
+  start_utc_offset_minutes: number | null;
+  end_utc_offset_minutes: number | null;
+  local_time_source: z.infer<typeof localTimeSourceSchema>;
+  started_at: string;
+  ended_at: string | null;
+  duration_minutes: number | null;
+}
+
 const sleepEpisodeRowSchema = z.object({
   selected_session_id: z.string(),
   source_session_ids: z.array(z.string()),
+  source_members: z
+    .preprocess((value) => (value == null ? [] : value), z.array(sleepEpisodeMemberSchema))
+    .default([]),
   source_providers: z.array(z.string()),
   provider_id: z.string(),
   source_name: nullableString,
@@ -30,6 +60,9 @@ const sleepEpisodeRowSchema = z.object({
   light_minutes: nullableNumber,
   awake_minutes: nullableNumber,
   staging_available: z.boolean(),
+  sleep_onset: z
+    .tuple([nullableString, nullableString, nullableString, nullableString, nullableNumber])
+    .nullable(),
 });
 
 export const sleepEpisodeTimingSchema = z.object({
@@ -50,6 +83,7 @@ export const sleepEpisodeTimingSchema = z.object({
   is_nap: z.boolean(),
   sleep_kind_recorded: z.boolean(),
   elapsed_minutes: nullableNumber,
+  sleep_onset: sleepOnsetSchema.nullable(),
 });
 
 export const analysisTimezoneSchema = z
@@ -88,14 +122,53 @@ export function analysisLocalClock(timestamp: string, timezone: string, offsetMi
 
 interface SleepEpisodeRange {
   userId: string;
-  startDate: string;
+  /** Null means no lower bound (All Time). */
+  startDate: string | null;
   endDate: string;
   profileTimezone: string;
   analysisTimezone?: string;
   alignToProfileTimezone?: boolean;
   providers?: readonly string[];
   includeNaps?: boolean;
-  detectedOnsetAccess?: { startDate: string; endDate: string; timezone: string };
+  /** Keep only finished candidates that can supply recorded asleep minutes, before canonical winner selection. */
+  recordedAsleepOnly?: boolean;
+  access?: { startDate: string; endDate: string; timezone: string };
+  /** Group on the legacy chart day (UTC start shifted by six hours) instead of the wake date. */
+  dateBasis?: "wake" | "chart";
+}
+
+/** The chart-day label used by daily_sleep and both sleep charts. */
+export function sleepChartDate(startedAt: string): string {
+  return new Date(Date.parse(startedAt) - 6 * 3_600_000).toISOString().slice(0, 10);
+}
+
+/**
+ * UTC epoch microseconds. The reader emits microsecond timestamps, so comparing
+ * raw ISO strings would order `22:00:00Z` after `22:00:00.000001Z`. Normalizing
+ * to an integer keeps ties and interval intersections at ClickHouse precision
+ * and stays safely inside Number's exact-integer range.
+ */
+export function utcMicros(timestamp: string): number {
+  const fraction = /[.](\d+)/.exec(timestamp)?.[1] ?? "";
+  // Date.parse already accounts for the first three fraction digits as
+  // milliseconds; appending those again would double-count them. Only the
+  // trailing sub-millisecond digits need to be added.
+  return Date.parse(timestamp) * 1000 + Number(fraction.padEnd(6, "0").slice(3, 6));
+}
+
+function mapSleepOnset(row: z.infer<typeof sleepEpisodeRowSchema>["sleep_onset"]) {
+  if (!row) return null;
+  const [timestamp, method, sourceSessionId, sourceProvider, durationMinutes] = row;
+  // The SQL returns a null tuple when no onset candidate exists; a tuple with
+  // any null field is not evidence either.
+  if (!timestamp || !method || !sourceSessionId || !sourceProvider) return null;
+  return sleepOnsetSchema.parse({
+    timestamp,
+    method,
+    source_session_id: sourceSessionId,
+    source_provider: sourceProvider,
+    duration_minutes: durationMinutes,
+  });
 }
 
 function mapSleepEpisode(row: z.infer<typeof sleepEpisodeRowSchema>, input: SleepEpisodeRange) {
@@ -152,11 +225,47 @@ function mapSleepEpisode(row: z.infer<typeof sleepEpisodeRowSchema>, input: Slee
     is_nap: row.is_nap,
     sleep_kind_recorded: row.sleep_kind_recorded,
     elapsed_minutes: elapsed !== null && elapsed > 0 ? elapsed : null,
+    sleep_onset: mapSleepOnset(row.sleep_onset),
   };
+  // Only sources whose recorded duration is known to mean time asleep can supply a fallback
+  // when no onset evidence exists. Consumers use the onset member's duration when one exists.
+  const knownTimeAsleepMinutes =
+    (row.provider_id === "oura" || row.provider_id === "polar") &&
+    row.duration_minutes !== null &&
+    row.duration_minutes >= 0
+      ? row.duration_minutes
+      : null;
   return {
     date: wake?.date ?? start.date,
+    chartDate: sleepChartDate(row.started_at),
+    members: (row.source_members ?? []).map(
+      ([
+        session_id,
+        provider_id,
+        source_name,
+        timezone,
+        start_utc_offset_minutes,
+        end_utc_offset_minutes,
+        local_time_source,
+        started_at,
+        ended_at,
+        duration_minutes,
+      ]) => ({
+        session_id,
+        provider_id,
+        source_name,
+        timezone,
+        start_utc_offset_minutes,
+        end_utc_offset_minutes,
+        local_time_source,
+        started_at,
+        ended_at,
+        duration_minutes,
+      }),
+    ),
     timing,
     duration_minutes: row.duration_minutes,
+    knownTimeAsleepMinutes,
     efficiency_pct: row.efficiency_pct,
     staging_available: row.staging_available,
     stages_minutes: {
@@ -174,7 +283,7 @@ export async function listSleepEpisodes(
   store: Pick<ActivitySensorStore, "query">,
   input: SleepEpisodeRange,
 ): Promise<SleepEpisode[]> {
-  const access = input.detectedOnsetAccess;
+  const access = input.access;
   const rows = await store.query(
     sleepEpisodeRowSchema,
     `SELECT
@@ -185,13 +294,19 @@ export async function listSleepEpisodes(
       timezone, start_utc_offset_minutes, end_utc_offset_minutes, local_time_source,
       toBool(is_nap) AS is_nap, toBool(sleep_kind_recorded) AS sleep_kind_recorded,
       duration_minutes, efficiency_pct, staging_available,
-      deep_minutes, rem_minutes, light_minutes, awake_minutes
-    FROM (${buildSleepEpisodeAnalysisSelectSql(access !== undefined)})
+      deep_minutes, rem_minutes, light_minutes, awake_minutes, sleep_onset,
+      source_members
+    FROM (${buildSleepEpisodeAnalysisSelectSql(
+      access !== undefined,
+      input.startDate !== null,
+      input.dateBasis === "chart",
+      input.recordedAsleepOnly === true,
+    )})
     WHERE {includeNaps:Bool} OR NOT is_nap
     SETTINGS enable_materialized_cte = 1`,
     {
       userId: input.userId,
-      startDate: input.startDate,
+      ...(input.startDate === null ? {} : { startDate: input.startDate }),
       endDate: input.endDate,
       providers: [...(input.providers ?? [])],
       includeNaps: input.includeNaps ?? false,
@@ -202,15 +317,28 @@ export async function listSleepEpisodes(
       }),
     },
   );
-  return rows
-    .map((row) =>
-      mapSleepEpisode(row, access ? { ...input, analysisTimezone: access.timezone } : input),
-    )
-    .filter(({ date }) => date >= input.startDate && date <= input.endDate)
-    .sort(
-      (a, b) =>
-        a.date.localeCompare(b.date) ||
-        a.timing.started_at.localeCompare(b.timing.started_at) ||
-        a.timing.selected_session_id.localeCompare(b.timing.selected_session_id),
-    );
+  const chartBasis = input.dateBasis === "chart";
+  return (
+    rows
+      .map((row) =>
+        mapSleepEpisode(row, access ? { ...input, analysisTimezone: access.timezone } : input),
+      )
+      // The SQL keeps whole overlap islands for chart callers and a padded
+      // membership window for wake callers. The requested range is applied to
+      // the reconciled episode (chart date for charts, wake date elsewhere) so
+      // a boundary-crossing pair keeps stable identity and provenance.
+      .filter((episode) => {
+        const episodeDate = chartBasis ? episode.chartDate : episode.date;
+        return (
+          (input.startDate === null || episodeDate >= input.startDate) &&
+          episodeDate <= input.endDate
+        );
+      })
+      .sort(
+        (a, b) =>
+          (chartBasis ? a.chartDate.localeCompare(b.chartDate) : a.date.localeCompare(b.date)) ||
+          utcMicros(a.timing.started_at) - utcMicros(b.timing.started_at) ||
+          a.timing.selected_session_id.localeCompare(b.timing.selected_session_id),
+      )
+  );
 }

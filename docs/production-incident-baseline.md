@@ -1,5 +1,102 @@
 # Production Incident Baseline
 
+## 2026-11-28 — MCP activity summary rejected a noncanonical type in Postgres
+
+- **Impact.** One production `get_activity_summary` request failed at
+  14:31:22 PST on release `675528841`.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/7872590353/)
+- **Evidence and cause.** The MCP input schema accepted arbitrary strings in
+  `canonical_types`, and the repository passed them to a PostgreSQL enum
+  comparison. PostgreSQL aborted the query with
+  `invalid input value for enum fitness.canonical_activity_type: "flexibility"`.
+  The request also contained `mobility`, which is outside the canonical enum.
+  [Deployed MCP schema](https://github.com/Asherlc/dofek/blob/67552884145b39b6db77ffeaf714f83383f77db9/packages/server/src/mcp/tools.ts#L503-L534)
+- **Fix and verification.** The tool advertises the shared canonical enum and
+  rejects unsupported values before activity lookup. The MCP route regression
+  covers a filter containing valid and unsupported values. All 20
+  activity-repository integration tests passed against PostgreSQL.
+  [MCP route tests](../packages/server/src/mcp/route.test.ts)
+- **Follow-up.** Verify the next server release and watch the Sentry issue for
+  recurrence. Callers querying yoga and stretching can send `yoga` and
+  `stretching`.
+
+## 2026-11-27 — Background Apple Health upload returned HTTP 408
+
+- **Impact.** One production iOS user had a quantity-sample upload fail at
+  19:36:53 PST on build `1795711332` (release `e39a4c65b`). The app received
+  HTTP 408 with an empty body and no content type during an observer sync.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/7871672999/)
+- **Evidence and cause.** Between 03:31 and 03:42 UTC on November 28, Axiom
+  recorded six web requests for `healthKitSync.pushQuantitySamples`, all HTTP
+  200 in 16–493 ms. The Sentry trace contains mobile startup spans and no
+  matching server request. Traefik access logs retain only HTTP 5xx responses,
+  so the component that returned the 408 remains unconfirmed. The mobile
+  timeout classifier matches native fetch error messages and misses the
+  non-JSON HTTP 408 error that triggered this alert.
+  [Sentry trace](https://east-bay-software.sentry.io/explore/traces/trace/e4610b9ac01347cb83d09a0af13bc8e7)
+  [Traefik logging configuration](../deploy/docker-compose.yml#L47)
+  [Mobile timeout classifier](../packages/mobile/lib/health-kit-errors.ts#L23)
+- **Mitigation and follow-up.** The existing observer sync leaves the anchor
+  uncommitted and retains unfinished work for a later delivery. Recovery of
+  this batch remains unconfirmed. If the alert recurs, correlate the affected
+  upload across the client and ingress and confirm whether a later observer
+  delivery succeeds.
+  [Anchor handling](../packages/mobile/lib/health-kit-sync.ts#L599)
+  [Observer queue](../packages/mobile/lib/background-health-kit-sync.ts#L263)
+- **Classifier correction.** Background sync treats the non-JSON HTTP 408
+  from `healthKitSync.pushQuantitySamples` as a transient timeout. The observer
+  records the failed sync and leaves the delivery eligible for retry. The
+  mobile regression test covers the wrapped error from this alert and verifies
+  that the observer acknowledges failure without sending a Sentry exception.
+  [Observer regression test](../packages/mobile/lib/background-health-kit-sync.test.ts)
+
+## 2026-11-27 — Hard-coded activity fixture dates blocked CI
+
+- **Impact.** The ClickHouse integration gate blocked PR #3524 and had
+  already failed on main.
+  [PR integration job](https://github.com/Asherlc/dofek/actions/runs/46092357990/job/140816602189) ·
+  [Main integration job](https://github.com/Asherlc/dofek/actions/runs/46020715686/job/140580415452)
+- **Evidence and cause.** The step `pnpm exec vitest run --project integration --coverage --shard=3/5`
+  failed with `AssertionError: expected [ { …(4) } ] to deeply equal [ { …(4) }, { …(4) } ]`
+  in the missing-versus-zero measurements test. The missing-measurement row
+  had a fixed July 30 start time. By both runs it was older than the
+  [model's 120-day initial lookback](../analytics/models/read_models/activity_summary_rows.sql).
+  The July 31 zero-measurement row was still in range. The focused integration
+  test reproduced the missing row against local ClickHouse.
+- **Fix and follow-up.** The fixture derives both dates from the test run's
+  UTC date. All six focused integration tests passed against local ClickHouse.
+  Tests that exercise a rolling lookback should seed timestamps relative to
+  the run or explicitly control the evaluation time.
+
+## 2026-11-26 — Signed Archive (Release) hit the 30m job cap
+
+- **Impact.** Two signed iOS Archive (Release, signed) jobs were cancelled
+  before producing or uploading a signed `.xcarchive`. Both CI Gates passed.
+  On the latest related run, TestFlight publication was skipped and OTA
+  succeeded.
+  [run 45898582399](https://github.com/Asherlc/dofek/actions/runs/45898582399)
+- **Evidence.** Both failing steps ran `xcodebuild archive` on Xcode 27.2.
+  Job annotations reported `The job has exceeded the maximum execution time of 30m0s`.
+  The first fatal log line was `The operation was canceled.`
+  The earlier signed job spent 7m04s in setup and was still compiling when
+  cancelled. The latest signed job spent 6m19s in setup and reached the
+  Sentry debug-symbol phase. On the same commit, the unsigned iOS job
+  restored the CocoaPods cache (restore + `pod install` ~1m47s, signed
+  `pod install` ~2m45s). The cause of the compilation cache misses remains
+  unconfirmed.
+  [`timeout-minutes`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idtimeout-minutes)
+  [earlier signed job](https://github.com/Asherlc/dofek/actions/runs/45881143014/job/140121514895)
+  [latest signed job](https://github.com/Asherlc/dofek/actions/runs/45894752390/job/140166536130)
+  [unsigned iOS job](https://github.com/Asherlc/dofek/actions/runs/45894752390/job/140166215387)
+- **Root cause / status.** The job-level 30m cap cancelled in-progress
+  archives. The 30-minute cap stays. Signed Archive now restores the
+  existing unsigned CocoaPods cache key and path before unconditional
+  `pod install`.
+- **Follow-up.** After this change lands, a signed archive on main still
+  needs to finish within the job cap and upload its artifact. Treat
+  “maximum execution time” annotations and `The operation was canceled.` as
+  a job cap before chasing cache or compiler hypotheses.
+
 ## 2026-11-24 — Fly drain blocked the dbt telemetry rollout
 
 - **Impact.** The server release for `11957a1` stopped before migrations at
@@ -40084,6 +40181,33 @@ Local qualification and CI are separate from production throughput acceptance. T
   sustained capture and upload on a rebuilt iPhone app before closing the Sentry
   issue. The phone was locked during diagnosis.
   [Apple disk-write profiling](https://developer.apple.com/documentation/xcode/reducing-disk-writes).
+- **Recurrence and device follow-up (2026-11-28 PST).** Sentry recorded six
+  warnings for one user between November 20 and 28. The November 24 and 28
+  builds both contain the checkpoint change. The latest warning reports 17.18 GB
+  written during the MetricKit diagnostic period and shows an automatic SQLite
+  checkpoint in the background uploader. The diagnostic gives no byte count
+  for that individual checkpoint. No thread crashed, and sample loss remains
+  unverified.
+  [Latest event](https://east-bay-software.sentry.io/issues/7859388787/events/9d28a84a8b7a404fb4b66edc08f7e791/)
+  · [Checkpoint change](https://github.com/Asherlc/dofek/pull/3472)
+  · [MetricKit disk-write diagnostic](https://developer.apple.com/documentation/metrickit/mxdiskwriteexceptiondiagnostic).
+- **Profiling evidence.** The paired iPhone had the affected TestFlight build
+  `1795834130` installed. Axiom showed the strap streaming and the server
+  publishing seven distinct batches with 6,561 input samples around the capture
+  attempt. `xcrun xctrace record --template 'File Activity' --launch -- com.dofek.app`
+  reported `Permission to debug com.dofek.app was denied`. TestFlight signing
+  lacks `get-task-allow`, so the saved trace has no run data. On-device file
+  metadata showed a 5.76 GB main database and a 6.6 MB WAL. File size alone
+  does not establish write volume or how much of the queue is pending.
+- **Follow-up.** The exact Release archive exported successfully for debugging
+  with automatic signing and the project’s App Store Connect credentials. The
+  exported app has `get-task-allow` and matches the affected build number and
+  symbol UUID. In-place installation and profiling await an unlocked iPhone
+  and operator confirmation. Verify persistence of the queue and measure
+  writes to the main database, WAL, and upload bodies across a background upload
+  and acknowledgment. The cause of the remaining write volume is unresolved.
+  [Release build](https://github.com/Asherlc/dofek/actions/runs/46101353267/job/140844313834)
+  · [Apple debugging export](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices).
 
 ## 2026-11-23 — Climbing schema maintenance interrupted Dofek web access
 
@@ -40336,3 +40460,466 @@ Local qualification and CI are separate from production throughput acceptance. T
   the pinned image locally. The next CI run validates the fixture in the
   complete integration shard. When updating the ClickHouse version, keep
   the fixture aligned with the CI and workspace image references.
+
+## 2026-11-24 — Dofek rejected an Intervals.icu grant with Update selected
+
+- **Impact and evidence.** A user selected Read and Update for Activities,
+  Wellness Data, and Calendar, then Dofek reported all three Read permissions
+  missing. The production web logs recorded the Intervals.icu token exchange
+  at 03:02:14 UTC on November 25. The grant was rejected before Dofek saved a
+  connection.
+- **Cause and fix.** Dofek required literal `:READ` entries from the token
+  exchange. Intervals.icu returns `:WRITE` for Update, which includes Read
+  access to the same category. Dofek now accepts either entry for each required
+  category and continues to request Read access.
+  [Intervals.icu OAuth scopes](https://forum.intervals.icu/t/intervals-icu-oauth-support/2759).
+- **Validation and follow-up.** The OAuth regression reproduced the rejection
+  with the documented Write grants. With the fix, the token exchange accepts
+  that grant and still rejects a grant missing Calendar access. Verify a new
+  production connection and its first sync after the fix deploys.
+
+## 2026-11-24 — Sleep widget App Group blocked the signed iOS archive
+
+- **Impact and evidence.** `xcodebuild archive` failed in
+  `Archive (Release, signed)` with exit code 65. The first fatal diagnostic
+  reported that the widget provisioning profile did not match the
+  `com.apple.security.application-groups` entitlement. Xcode reported the
+  same mismatch for the host app. The signed archive could not be published
+  to TestFlight. The separate production run completed its server and OTA jobs.
+  [Archive job](https://github.com/Asherlc/dofek/actions/runs/45546568431/job/138978260518)
+  · [Production run](https://github.com/Asherlc/dofek/actions/runs/45542750545).
+- **Cause.** Both targets request `group.com.dofek.app.sleep-widget`. Apple
+  listed App Groups as enabled on `com.dofek.app` and
+  `com.dofek.app.sleep-widget`, but the Developer Portal group list for team
+  `68LEL35DQ9` lacked that identifier. The App Store Connect API returned only
+  invalid App Store profiles for the host app and no profiles for the widget.
+  [Host configuration](../packages/mobile/app.config.js)
+  · [Widget configuration](../packages/mobile/targets/DofekSleepWidget/expo-target.config.js).
+- **Recovery.** Registered the group and assigned it to both App IDs.
+  Generated active App Store profiles for both targets with the existing
+  distribution certificate and verified the exact App Group entitlement in
+  each profile. Xcode used automatic signing on the rerun.
+  [Apple capability and profile guidance](https://developer.apple.com/help/account/identifiers/enable-app-capabilities/)
+  · [Signed archive workflow](../.github/workflows/build-ios-release.yml).
+- **Validation.** CI attempt 2 completed successfully and uploaded the signed
+  archive for build `1795582958`. Both profiles embedded in the archive matched
+  their target bundle IDs and contained `group.com.dofek.app.sleep-widget`.
+  The automatic release exported the archive and uploaded the build to
+  TestFlight.
+  [Successful archive job](https://github.com/Asherlc/dofek/actions/runs/45546568431/job/138989297712)
+  · [Signed archive artifact](https://github.com/Asherlc/dofek/actions/runs/45546568431/artifacts/14993799347)
+  · [Successful TestFlight upload](https://github.com/Asherlc/dofek/actions/runs/45553311753/job/138999408844).
+- **Follow-up.** For future App Groups signing failures, verify the assignment
+  of the specific group on each App ID and inspect the regenerated profiles
+  before retrying the archive.
+
+## 2026-11-25 — Pending HealthKit authorization interrupts running-step sync
+
+- **Impact and evidence.** Sentry grouped four handled exceptions across three
+  users. Three events were tagged development. The production-tagged event
+  occurred at 07:06 UTC on iOS 26.5, build `1795546204`, and reported device
+  identifier `iPhone99,7`. Its observer sync completed the workout and sleep query
+  stages before `queryRunningStepSamples` failed with
+  `Authorization not determined (com.apple.healthkit:5)`. Customer impact
+  remains unconfirmed.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/7853311049/)
+  · [Latest event](https://east-bay-software.sentry.io/issues/7853311049/events/42931df2d013468890e7826666cf08f9/).
+- **Cause.** The native bridge classifies HealthKit code 5 as
+  `HEALTHKIT_AUTHORIZATION_NOT_DETERMINED`. Observer sync can run whenever
+  HealthKit is available, and the running-step query propagates that code as
+  a batch failure. The Swift method wraps workout, step sample, and quantity
+  series reads under one operation, so the event cannot identify the
+  individual read that returned code 5.
+  [Apple error definition](https://developer.apple.com/documentation/healthkit/hkerror/code/errorauthorizationnotdetermined)
+  · [Native query](../packages/mobile/modules/health-kit/ios/HealthKitModule.swift#L381)
+  · [Running-step sync](../packages/mobile/lib/health-kit-running-steps-sync.ts#L84).
+- **Remaining risk and follow-up.** TypeScript now defers both running-step
+  native queries on `HEALTHKIT_AUTHORIZATION_NOT_DETERMINED`, preserves
+  committed uploads, and retries on the next observer delivery or startup.
+  Device and release validation of that deferral remain pending.
+
+## 2026-11-25 (UTC) — Intervals.icu mobile handoff returned HTTP 502
+
+- **Impact and evidence.** At 05:28:18 UTC, one iOS user tapped Connect for
+  Intervals.icu and received “Provider connection failed.” The app's
+  `POST /auth/provider/intervals.icu/hand-off` failed before it could open the
+  OAuth browser. Axiom recorded a Traefik POST with status 502 on `web@swarm`
+  at 05:28:18.177 UTC. [Sentry event](https://east-bay-software.sentry.io/issues/7866433045/events/61c9be1f73e04b2185a0535b226ac1cb/)
+  · [Traefik log fields](axiom-observability-runbook.md#traefik-server-error-access-logs).
+- **Cause and recovery.** The precise gateway failure is unresolved. Traefik's
+  `OriginStatus` was also 502, and the web logs have no matching failed request.
+  Both web replicas were already running the new image by 05:19:53 UTC. The
+  same endpoint returned 200 at 05:28:20 UTC. OAuth saved the affected user's
+  Intervals.icu connection at 05:28:33 UTC, and the worker logged that the
+  first sync attempt finished at 05:28:49 UTC. Recovery required no intervention.
+  [Server deployment](https://github.com/Asherlc/dofek/actions/runs/45549902222/job/138989135231).
+- **Follow-up.** Sentry recorded one occurrence. If it recurs, compare the
+  mobile breadcrumb timestamp with Traefik's error access log, then check
+  whether the web process recorded the same request.
+
+## 2026-11-25 — Stryker found a gap in upload status coverage
+
+- **Impact and evidence.** PR #3514 failed `Run Stryker` in
+  `Check Server / Stryker (2)`. Its first fatal line was
+  `Final mutation score 0.00 under breaking threshold 75`. The only mutant
+  removed the throw for a failed upload part response. The existing mock 503
+  also lacked an ETag, so the later ETag check forced a retry even with the
+  HTTP status check removed. [Mutation job](https://github.com/Asherlc/dofek/actions/runs/45648749828/job/139328015570).
+- **Fix and verification.** The existing retry fixture now gives the 503 its
+  own ETag and checks that completion receives only successful parts. With
+  the throw removed, the test observed two authorizations instead of three.
+  All 35 focused tests passed with the production code present. The CI command
+  passed locally with a 100% mutation score and killed the reported mutant.
+- **Other failed jobs.** CodeQL reached SARIF upload after analysis. The
+  Storybook and mobile preview jobs published their artifacts, then failed
+  while posting PR comments. The complete logs and annotations contain no
+  error response for these three operations, leaving the remote cause
+  unresolved. Recheck those operations on the updated PR revision.
+  [CodeQL](https://github.com/Asherlc/dofek/actions/runs/45648749559/job/139327002639)
+  · [Storybook](https://github.com/Asherlc/dofek/actions/runs/45648749828/job/139328072227)
+  · [Mobile preview](https://github.com/Asherlc/dofek/actions/runs/45648749569/job/139327002736).
+
+## 2026-11-25 (UTC) — Uncached Activities loads blocked by PostgreSQL enrichment
+
+- **Impact.** Signed-in web requests for the Activities list returned HTTP
+  200 after 18,661 ms at 17:30:37 UTC and 16,660 ms at 17:31:18 UTC.
+  Both `calendar.weekListV2` calls missed the query cache and held up their
+  tRPC batches. The user reported a long wait for Activities. The production
+  logs do not identify the selected date range or filters.
+- **Evidence.** Axiom `dofek-logs` traces
+  `a9ed3561ef2a7c038b5acf72b6d1a015` and
+  `022158a9d0d4b7819f2ad720c346899a` record the list procedure at
+  18,650 ms and 16,645 ms. The earliest of the two slow-list records is
+  `procedure=calendar.weekListV2` with `db_duration_ms=18641` and
+  `cache_hit=false` at 17:30:37.638 UTC. PostgreSQL slow-statement logs
+  from 17:30:18 to 17:31:21 UTC show the dated cycling FTP lookup taking
+  10,987 ms and 10,094 ms, followed by climbing-log hydration at 6,222 ms
+  and 5,760 ms. ClickHouse `system.query_log` shows the corresponding initial
+  list reads at 241 ms and 191 ms. Axiom trace
+  `c1d15986f535f0b4a55c1d2b9266d344` shows the same two PostgreSQL queries
+  taking 7,393 ms and 4,132 ms on November 24 at 18:21 UTC, before the
+  [combined Activities agenda](https://github.com/Asherlc/dofek/pull/3484)
+  reached production.
+- **Cause.** On a cache miss, the Activities list waits for a PostgreSQL
+  cycling FTP lookup through the full activity view before pagination,
+  then waits for PostgreSQL to hydrate climbing-log details for map
+  locations on the displayed page.
+  [Calendar repository](../packages/server/src/repositories/activities-calendar-repository.ts)
+  · [Cycling threshold repository](../packages/server/src/repositories/cycling-threshold-repository.ts)
+  · [Climbing log repository](../packages/server/src/repositories/climbing-activity-log-entry-repository.ts).
+- **Fix.** The Activities list and search results now load without FTP
+  or normalized-power enrichment. The ride detail summary on web and
+  iOS displays the existing cycling score from the power-zones request.
+  iOS refreshes its persisted query cache once on update.
+  A paginated-list regression first failed when the dated FTP lookup
+  threw and then passed after its removal.
+- **Remaining work.** The climbing-log query was a separate source of
+  delay in both samples. Compare signed-in, uncached list timings after
+  release and use fresh evidence to assess the remaining query cost.
+- **Retrospective.** Axiom identified the slow batch. The two current trace
+  IDs were available only in Axiom's log dataset. PostgreSQL logs and
+  ClickHouse query history supplied the individual query timings. Adding
+  this fallback to the loading runbook would help on the next recurrence.
+
+## 2026-11-25 (UTC) — Fly handoff triggered an Oracle worker readiness alert
+
+- **Impact and evidence.** At 23:18:20 UTC, Oracle's worker `GET /readyz`
+  returned HTTP 503 and reported `BullMQ worker is not running: sync-tension`.
+  Sentry grouped one occurrence. Axiom recorded the Tension Board sync
+  starting at 23:18:20.043 UTC and the Fly processor returning at
+  23:18:20.801 UTC. Other sync attempts continued around the alert. Customer
+  impact was unconfirmed.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7867911710/events/6f824126969e4780938e6099bf3e3af0/)
+  · [Axiom query for sync execution sites](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs).
+- **Cause.** Oracle intentionally pauses its local provider worker for three
+  seconds when it yields a job to Fly. The paused BullMQ run loop exits once
+  its active work drains, and `isRunning()` returns false until resume. The
+  readiness check treats that temporary state as a worker failure and reports
+  it to Sentry.
+  [Oracle handoff](../src/jobs/portable-sync-slot.ts#L73)
+  · [Readiness check](../src/jobs/worker-readiness.ts#L81)
+  · [BullMQ 6.7.7 worker](https://github.com/taskforcesh/bullmq/blob/v6.7.7/src/classes/worker.ts).
+- **Recovery and validation.** The same Oracle container was healthy with
+  zero restarts, and its local readiness endpoint reported 51 workers.
+  Recovery required no operator action. A local reproduction with real Redis,
+  the handoff function, and the readiness server returned 200 before the
+  pause, 503 during it, and 200 after the `resumed` event.
+- **Fix and remaining risk.** `/readyz` now accepts the intentional Fly handoff
+  pause while still probing Redis. A different worker, a closing worker, an
+  expired window, or a Redis failure during the mark still returns 503. Focused
+  unit and Redis integration coverage exercise those branches. For a recurrence,
+  correlate the alert timestamp with the Fly sync completion event and the
+  Oracle task's health and restart count before intervening.
+- **CI follow-up (2026-11-26 UTC).** Codecov failed PR #3516 at 86.95% patch
+  coverage against its 90% target. The server coverage job identified two
+  unexecuted lines in the handoff cleanup and error reporting. Regression
+  tests now cover a failed pause before the worker pauses, a rejected resume,
+  and a closing worker when the resume timer fires. Local V8 coverage
+  confirmed both lines and both outcomes of the closing check executed.
+  [Codecov report](https://github.com/Asherlc/dofek/pull/3516#issuecomment-7178801041)
+  · [Server coverage job](https://github.com/Asherlc/dofek/actions/runs/45727494074/job/139607856098).
+
+## 2026-11-26 (UTC) — Dofek foreground termination reported on iPad
+
+- **Impact and evidence.** Sentry grouped three inferred foreground
+  terminations across two users. In the November 26 event for build
+  `1795546204`, startup completed at 14:16:47 UTC and Expo finished
+  downloading an update at 14:16:50. The last breadcrumb was a successful
+  analytics request at 14:16:57. The November 16 event on build `1792449826`
+  also recorded startup completing, with an update check and no download
+  breadcrumb. Neither event trace supplied spans or a stack. A targeted
+  Axiom search around the latest event found no mobile logs tagged with its
+  build. [Sentry issue](https://east-bay-software.sentry.io/issues/7739732316/)
+  · [November 26 event](https://east-bay-software.sentry.io/issues/7739732316/events/4383be58c06c4c5ea02df94d651e0cb0/).
+- **Cause.** Unresolved. Sentry infers the termination on a later launch and
+  uses the last persisted breadcrumb as the event timestamp. App Store
+  Connect returned no TestFlight crash submissions, diagnostic signatures,
+  or performance data for build `1795546204`. Its TestFlight usage
+  aggregates also returned zero sessions. The investigation has no matching
+  device termination report to identify why iOS ended the process.
+  [Sentry watchdog tracker](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Integrations/WatchdogTerminations/SentryWatchdogTerminationTracker.swift)
+  · [Apple device diagnostics](https://developer.apple.com/documentation/xcode/acquiring-crash-reports-and-diagnostic-logs).
+- **Telemetry and follow-up.** The native Sentry configuration now selects
+  Apple's foreground memory-limit and watchdog exit counters. Expo prebuild
+  and Sentry's Xcode copy script placed both options in a test app bundle.
+  After a native build ships, compare the counts by build in Sentry Metrics.
+  The SDK records positive counts over Apple's reporting interval. A device
+  `.ips` or `JetsamEvent` report remains necessary to qualify an individual
+  recurrence. The pinned Cocoa xcframework was compiled with Swift 6.1.2,
+  which excludes the newer iOS 27 memory-exception reporter. Verify the
+  compiler of the shipped binary before relying on compiler-gated MetricKit
+  capabilities.
+  [Mobile telemetry](../packages/mobile/README.md)
+  · [Sentry MetricKit integration](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Core/MetricKit/SentryMetricKitIntegration.swift).
+
+- **CI follow-up.** The unsigned Release archive failed with exit 65 after
+  `[Expo] Configure project` reported `ExpoModulesMacros scan-modules` timing
+  out after 5000 ms. Expo could not generate a complete provider because
+  Haptics and Modules Core lacked declared Apple module lists. This blocked
+  the telemetry PR's native build gate. The version-pinned pnpm patches now
+  declare `HapticsModule` and an empty list for Modules Core, which initializes
+  its internal module itself. The same forced scanner failure reproduced the
+  CI error before the patches and generated the expected registrations after
+  them. A successful scan produced the same provider as before. Compare both
+  generation paths when updating these dependency patches.
+  [Failed archive](https://github.com/Asherlc/dofek/actions/runs/45842609730/job/139988572646)
+  · [Expo module configuration](https://docs.expo.dev/modules/module-config/).
+
+## 2026-11-26 — WHOOP Bluetooth service discovery failed on iPad
+
+- **Impact and evidence.** Sentry recorded one handled foreground sync error,
+  `WHOOP service not found`, for one production user on iPad build `1795546204`.
+  Axiom logs for the same app runtime recorded three native `NO_SERVICE`
+  aborts at 14:21:26, 14:24:43, and 14:26:37 UTC across two Bluetooth
+  peripheral identifiers. All nine capture snapshots showed zero Bluetooth
+  data notifications. The last snapshot at 14:27:16 UTC still showed `idle`.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7869017196/events/1e94da4c78fe4630b8100c9f8dc88ee2/)
+  · [Axiom query guide](axiom-observability-runbook.md#queries).
+- **Failure path and recovery.** Core Bluetooth connected and called back
+  without a discovery error. The discovery result contained none of
+  the WHOOP service UUIDs Dofek supports, so the native handshake cancelled
+  the connection, cleared automatic reconnect intent, and returned to idle.
+  Later foreground attempts reached the same failure. Recovery remains
+  unverified, and the investigation made no production changes.
+  [Service discovery callback](https://developer.apple.com/documentation/corebluetooth/cbperipheraldelegate/peripheral%28_%3Adiddiscoverservices%3A%29)
+  · [Dofek service check](../packages/mobile/modules/whoop-ble/ios/WhoopBleConnectionManager%2BCoreBluetooth.swift#L146)
+  · [Handshake cleanup](../packages/mobile/modules/whoop-ble/ios/WhoopBleConnectionManager%2BHandshake.swift#L33).
+- **Remaining evidence.** The reason the expected services were absent is
+  unresolved. The exported native journal records the abort reason and state,
+  while the discovered UUIDs are available only in the local device log.
+  For a recurrence, correlate Sentry and Axiom by app runtime and use
+  `nativeOccurredAt` for the handshake sequence. Capture the advertised and
+  returned service UUIDs on a physical device to investigate the mismatch.
+
+## 2026-11-26 — Expo compatibility update blocked the WHOOP PR's Metro build
+
+- **Impact and evidence.** PR #3520's `Build Mobile / Metro Bundle` job failed
+  before exporting an iOS bundle. `Verify dependencies match Expo SDK` ran
+  `pnpm expo install --check` and exited 1 with `Found outdated dependencies`.
+  The same command reproduced the mismatch locally.
+  [Failed Metro job](https://github.com/Asherlc/dofek/actions/runs/45870197728/job/140083795705).
+- **Cause and fix.** Expo's SDK 58 compatibility metadata now expects
+  `expo@58.1.0` and eight newer companion package versions. Updated those
+  exact pins and regenerated the lockfile with the approved exact-version
+  release-age exceptions. The existing native scanner fallback also applies
+  to `expo-modules-core@58.2.0`, whose published module config still lacks
+  an explicit Apple module list.
+  [Expo dependency validation](https://docs.expo.dev/more/expo-cli/#version-validation)
+  · [pnpm release-age exceptions](https://pnpm.io/settings/dependency-resolution#minimumreleaseageexclude).
+- **Validation and follow-up.** The frozen install, online Expo compatibility
+  check, both iOS exports, and all 2,715 mobile tests passed locally. The
+  installed Core and Haptics config files contain their expected Apple
+  module declarations. Check compatibility metadata and package release age
+  separately on the next recurrence.
+- **CI follow-up.** The hosted Metro job passed. The repository's
+  `pnpm exec sherif` check then reported `Dependency expo has multiple
+  versions defined in the workspace` because the Oura BLE development
+  dependency still pinned `58.0.26`. Updating it to `58.1.0` cleared the
+  local check and removed the old Expo Modules Core patch's last consumer.
+  The Oura typecheck and all six unit tests passed. Align the workspace
+  Expo pins together on the next SDK compatibility update.
+  [Passing Metro job](https://github.com/Asherlc/dofek/actions/runs/45872324515/job/140091567020)
+  · [Failed Sherif job](https://github.com/Asherlc/dofek/actions/runs/45872324515/job/140091081972).
+- **Swift mutation CI follow-up.** The next run passed Metro and Sherif.
+  Three Swift mutation shards were canceled mid-run, so the required CI
+  gate failed and blocked the merge. The handshake shard 2 log reported
+  `The operation was canceled.` while testing six candidates. The run logs
+  did not identify what initiated the cancellation. The PR was updated
+  against the current main branch to resolve its incident log conflict
+  and start CI for the updated revision.
+  [Canceled Swift mutation job](https://github.com/Asherlc/dofek/actions/runs/45873276211/job/140097269843).
+
+## 2026-11-26 (UTC) — Strava photo discovery failed for one activity
+
+- **Impact and evidence.** At 08:00:37 UTC, the request to the Strava photos
+  endpoint returned HTTP 597. The activity detail and streams requests both
+  returned HTTP 200, and the worker wrote 2,700 metric stream rows. The
+  gallery could be incomplete until the next scheduled sync. Sentry recorded
+  one handled `gallery_incomplete` event at 08:01:05 UTC.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/7868520221/?environment=production).
+- **Cause.** The failed first page left discovery incomplete. The provider
+  recorded partial coverage and kept the activity eligible for retry. It
+  reported the discovery reason as the exception, which dropped the HTTP
+  status from the alert. The source of the HTTP 597 response remains unknown.
+  [Gallery discovery](../src/activity-images/providers.ts#L233) ·
+  [Strava sync](../src/providers/strava/provider.ts#L862).
+- **Recovery and remaining risk.** Axiom recorded HTTP 200 for the same photos
+  endpoint at 08:30:36 UTC and no further Strava sync errors through the
+  14:00 UTC run. A read-only Postgres check confirmed complete coverage and
+  one stored photo out of one expected. The scheduled sync recovered without
+  operator action. If this recurs, correlate Sentry's HTTP breadcrumbs with
+  Axiom response statuses and verify stored photo counts before intervening.
+  Replace `<activity-id>` with the external ID from the Sentry HTTP breadcrumb.
+  For a recurrence, use the new incident's UTC time window in both Axiom
+  queries.
+  [Axiom query guide](axiom-observability-runbook.md#queries) ·
+  [Discovery storage](../src/db/activity-images.ts#L77).
+
+  ```apl
+  ['dofek-traces']
+  | where _time between (datetime(2026-11-26T07:55:00Z) .. datetime(2026-11-26T14:30:00Z))
+  | where ['attributes.url.full'] contains '/activities/<activity-id>/photos'
+      or ['attributes.url.path'] == '/api/v3/activities/<activity-id>/photos'
+  | project _time, ['attributes.http.response.status_code']
+  ```
+
+  Sampled redacted rows were `08:00:37.272Z` `597`, `08:30:36.728Z` `200`, and
+  `10:30:37.483Z` `200`.
+
+  ```apl
+  ['dofek-logs']
+  | where _time between (datetime(2026-11-26T07:55:00Z) .. datetime(2026-11-26T14:30:00Z))
+  | where body startswith '[worker] Strava sync error'
+  | project _time
+  ```
+
+  That query returned one error at `08:01:05.280Z`.
+
+  ```sql
+  SELECT
+    d.coverage,
+    d.expected_count,
+    d.checked_at,
+    count(i.object_id) FILTER (WHERE i.retired_at IS NULL) AS stored_count
+  FROM fitness.activity a
+  JOIN fitness.activity_image_discovery d
+    ON d.activity_id = a.id
+   AND d.user_id = a.user_id
+   AND d.provider_id = a.provider_id
+  LEFT JOIN fitness.activity_image i
+    ON i.activity_id = a.id
+   AND i.user_id = a.user_id
+   AND i.provider_id = a.provider_id
+  WHERE a.provider_id = 'strava'
+    AND a.external_id = '<activity-id>'
+  GROUP BY d.coverage, d.expected_count, d.checked_at;
+  ```
+
+  The redacted result was `coverage = complete`, `expected_count = 1`,
+  `stored_count = 1`, and `checked_at = 2026-11-26 14:00:38.864224+00`.
+- **Follow-up fix.** Strava keeps the original HTTP 5xx in the error's cause
+  chain so the existing Sentry filter recognizes it. A regression test sends
+  HTTP 597 through the Strava client and checks that the filter suppresses
+  the alert and the next sync retries discovery.
+  [Sentry filter](../src/lib/provider-error-reporting.ts#L37) ·
+  [Strava regression test](../src/providers/strava/provider.test.ts#L2440).
+- **CI follow-up (2026-11-26 UTC).** Stryker (0) failed PR #3517 at 66.67%
+  against break threshold 75. Two unconditional-true mutants survived in the
+  new photo-cause path. The regression now asserts a non-5xx timeout is not
+  retained as cause, and the failure metadata spread carries cause without a
+  separate branch.
+  [Failed Stryker job](https://github.com/Asherlc/dofek/actions/runs/45842259526/job/139987818458).
+  Diff-cover also failed at 66% against its 80% threshold. V8 reported the
+  inline error creation as branch coverage. Constructing the error in a
+  separate statement gave the executed line a statement coverage record.
+  Local mutation and diff-coverage checks reached 100% on the affected lines.
+  [Failed coverage job](https://github.com/Asherlc/dofek/actions/runs/45842259526/job/139996674744).
+  The PR's Metro job later failed `cd packages/mobile && pnpm expo install
+  --check` with `expo@58.0.26 - expected version: ~58.1.0` and `Found outdated
+  dependencies`. Nine package pins fell outside Expo's published compatibility
+  ranges. Those pins, the lockfile, and the Modules Core `modules: []` patch on
+  58.2.0 restore the check. Local frozen install, `expo install --check`, and
+  an iOS Metro export succeeded after the update.
+  [Failed Metro job](https://github.com/Asherlc/dofek/actions/runs/45870232959/job/140083997903).
+  Sherif then failed `multiple-dependency-versions` for Expo because mobile used
+  58.1.0 while the Oura BLE package still pinned Expo 58.0.26 as a
+  `devDependency`. Aligning the development pin at 58.1.0 satisfies Sherif
+  and preserves the public peer range of `>=58.0.0`. Both workspace consumers
+  now resolve Modules Core 58.2.0 with the existing patch.
+  [Failed Sherif job](https://github.com/Asherlc/dofek/actions/runs/45872621027/job/140092018057).
+
+## 2026-11-26 (UTC) — iOS collection-alert cleanup stalls the main thread
+
+- **Impact and evidence.** At 18:46:20 UTC, Sentry recorded a 2.2–3.0 second
+  foreground hang on one iPhone running Dofek build `1795711332` on iOS
+  `27.2.1`, about eight seconds after app start. A 90-day search of production
+  app hangs found one occurrence in this issue. The trace contains the error
+  and zero spans. [Sentry event](https://east-bay-software.sentry.io/issues/7869392668/events/837b20850328449d979ca9935157b8e0/)
+  · [Sentry trace](https://east-bay-software.sentry.io/explore/traces/trace/85eb0bd845224f1aac11c53fec9ddef9).
+- **Cause.** The main-queue cancellation callback called
+  `removePendingNotificationRequests(withIdentifiers:)` and waited for a
+  synchronous XPC reply from Apple's notification service. Launch, foregrounding,
+  WHOOP connection changes, and session cleanup can all request cancellation.
+  The captured stack identifies the removal callback. The initiating lifecycle
+  event and the reason Apple's service took that long remain unknown.
+  [Cancellation service](../packages/mobile/modules/background-refresh/ios/CollectionNotificationService.swift#L173)
+  · [Apple adapter](../packages/mobile/modules/background-refresh/ios/AppleCollectionNotificationCenter.swift#L59).
+- **Mitigation and follow-up.** `CollectionNotificationService` now initiates
+  pending/delivered lookups and Apple removals on one private serial cleanup
+  queue while keeping lifecycle state, active-identifier filtering, and
+  `center.add` (including termination scheduling) on their existing paths. A
+  focused service test fails when removal runs on main and passes while a fake
+  pending removal is held off-main without blocking main-queue progress; full
+  background-refresh Swift tests cover late adds, reconnect, old-process cleanup,
+  ordering, and sign-out. Physical-iPhone validation of alert cleanup and watching
+  Sentry for the same stack by build remain pending. Apple documents that the
+  shared notification center can be called from any app thread.
+  [Apple notification center documentation](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter).
+- **Durable cancellation follow-up (2026-11-27).** Confirmed session retirement
+  now persists one opaque generation UUID under Application Support and resolves
+  the Expo/bridge promise after that local write, without waiting on Apple
+  enumeration or removal. Logout, rejected saved credentials, and current-owner
+  erasure start retirement from `clearSessionToken`, serialize adoption behind
+  the write, and still delete credentials when the write fails. A process that
+  stops after the write while Apple cleanup is blocked recovers on the next
+  native start or foreground by reconciling retired generations. Remaining
+  platform limit: if `UNUserNotificationCenter` is stalled or the app is
+  suspended/force-quit before reconciliation runs, an already-due alert can
+  still appear until a later successful scan removes it; Apple controls final
+  delivery timing. A failed write can also leave old alerts pending if ordinary
+  cleanup misses them. Generation reconciliation can remove those alerts after
+  a successful retry, and authenticated enable checks wait for that write after
+  a failed retirement.
+  [Generation store](../packages/mobile/modules/background-refresh/ios/CollectionNotificationGenerationStore.swift)
+  · [Session cleanup](../packages/mobile/lib/auth-session.ts).
+- **CI validation (2026-11-27).** The unsigned iOS Release archive and
+  simulator bridge tests passed. The merge was held by
+  `pnpm tsx scripts/run-swift-mutation.ts --merge`, which reported
+  `No finite positive measured mutation denominator`. The sole iOS adapter
+  mutation was marked `notMaterialized` by the macOS Swift package.
+  The shared service initializer now supplies the default store, so the iOS
+  adapter uses the same production wiring through its existing call.
+  [Failed mutation verification](https://github.com/Asherlc/dofek/actions/runs/46028842251/job/140621311884).
+- **Retrospective.** The native stack identified the blocking API directly. If
+  the hang recurs, correlating its timestamp with the lifecycle events that request
+  cancellation would help identify the initiating path.

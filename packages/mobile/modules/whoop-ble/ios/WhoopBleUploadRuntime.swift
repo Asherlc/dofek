@@ -1,6 +1,8 @@
 import Foundation
+import MetricKit
 import RNSentry
 import Sentry
+import os
 
 /// Dofek application bootstrap; excluded from the standalone protocol package.
 enum WhoopBleUploadRuntime {
@@ -30,6 +32,7 @@ enum WhoopBleUploadRuntime {
     }
 
     private static func makeUploader(forCleanup: Bool = false) throws -> WhoopBleBackgroundUploader {
+        WhoopQueueWriteMetrics.install()
         let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .appendingPathComponent("WhoopBleUploads", isDirectory: true)
         let store = try WhoopBleSampleStore(directory: base, skipInboxCutoffReconciliation: forCleanup)
@@ -42,7 +45,8 @@ enum WhoopBleUploadRuntime {
             directory: base.appendingPathComponent("bodies", isDirectory: true),
             transport: WhoopURLSessionTransport(), reportError: reportNativeError,
             reportUploadOutcome: reportNativeUploadOutcome,
-            skipStartupInboxIndexing: forCleanup
+            skipStartupInboxIndexing: forCleanup,
+            writeIntervalBegin: WhoopQueueWriteMetrics.begin
         )
     }
 
@@ -83,6 +87,107 @@ enum WhoopBleUploadRuntime {
                                     options: SentryMetricOptions(attributes: attributes))
             SentrySDK.metrics.distribution("whoop.upload.connection_loss.recovery_duration", value: seconds,
                                            options: SentryMetricOptions(unit: .second, attributes: attributes))
+        }
+    }
+}
+
+/// Expo-only bridge from the uploader's interval seam to MetricKit signposts and
+/// daily Sentry write summaries. Kept out of the standalone SwiftPM target so
+/// the protocol package has no MetricKit or Sentry dependency.
+private enum WhoopQueueWriteMetrics {
+    static let category = "WhoopQueueWrites"
+    static let operation = "whoop_queue_write_summary"
+    static let logAttributes: Set<String> = [
+        "operation", "stage", "logical_write_bytes", "signpost_count", "period_start", "period_end", "report_build",
+        "sentry.release", "sentry.environment", "sentry.sdk.name", "sentry.sdk.version"
+    ]
+
+    private static let logHandle = MXMetricManager.makeLogHandle(category: category)
+    private static let stages = Set(WhoopQueueWriteStage.allCases.map(\.name))
+    private static let subscriber: WhoopQueueWriteDailySubscriber = {
+        let subscriber = WhoopQueueWriteDailySubscriber()
+        MXMetricManager.shared.add(subscriber)
+        return subscriber
+    }()
+
+    /// One process-lifetime registration, done when the native uploader is made
+    /// so MetricKit callbacks still arrive without JavaScript or foreground UI.
+    static func install() { _ = subscriber }
+
+    /// MetricKit requires static signpost names and a paired begin/end on the
+    /// same queue that performed the measured operation.
+    static func begin(_ stage: WhoopQueueWriteStage) -> (() -> Void)? {
+        let name = stage.signpostName
+        let id = OSSignpostID(log: logHandle)
+        mxSignpost(.begin, log: logHandle, name: name, signpostID: id)
+        return {
+            mxSignpost(.end, log: logHandle, name: name, signpostID: id)
+        }
+    }
+
+    static func isKnownStage(_ name: String) -> Bool { stages.contains(name) }
+}
+
+private final class WhoopQueueWriteDailySubscriber: NSObject, MXMetricManagerSubscriber {
+    func didReceive(_ payloads: [MXMetricPayload]) {
+        let formatter = ISO8601DateFormatter()
+        for payload in payloads {
+            // A payload covering an app update cannot attribute writes to one build.
+            guard !payload.includesMultipleApplicationVersions else { continue }
+            let periodStart = formatter.string(from: payload.timeStampBegin)
+            let periodEnd = formatter.string(from: payload.timeStampEnd)
+            let reportBuild = payload.metaData?.applicationBuildVersion
+
+            for metric in payload.signpostMetrics ?? [] where
+                metric.signpostCategory == WhoopQueueWriteMetrics.category &&
+                WhoopQueueWriteMetrics.isKnownStage(metric.signpostName) {
+                // A missing measurement emits no log; a measured zero emits a
+                // log with logical_write_bytes = 0 so the two stay distinct.
+                guard let writes = metric.signpostIntervalData?.cumulativeLogicalWrites else { continue }
+                let bytes = writes.converted(to: .bytes).value
+                guard bytes.isFinite, bytes >= 0 else { continue }
+                var attributes: [String: SentryAttribute] = [
+                    "operation": .init(string: WhoopQueueWriteMetrics.operation),
+                    "stage": .init(string: metric.signpostName),
+                    "logical_write_bytes": .init(double: bytes),
+                    "signpost_count": .init(integer: Int(metric.totalCount)),
+                    "period_start": .init(string: periodStart),
+                    "period_end": .init(string: periodEnd)
+                ]
+                if let reportBuild, !reportBuild.isEmpty {
+                    attributes["report_build"] = .init(string: reportBuild)
+                }
+                SentrySDK.logger.info("WHOOP queue write summary", attributes: attributes)
+            }
+        }
+    }
+}
+
+extension WhoopBleModule {
+    /// Install during native Sentry initialization so retired cleanup logs and
+    /// daily write aggregates cannot inherit the current account.
+    public static func configureCleanupLogAttribution(_ options: Sentry.Options) {
+        let beforeSendLog = options.beforeSendLog
+        options.beforeSendLog = { log in
+            let operation = log.attributes["operation"]?.value as? String
+            if operation == "disableUploads" {
+                for key in ["user.id", "user.name", "user.email"] {
+                    log.attributes.removeValue(forKey: key)
+                }
+            }
+            let filtered: SentryLog
+            if let beforeSendLog {
+                guard let result = beforeSendLog(log) else { return nil }
+                filtered = result
+            } else {
+                filtered = log
+            }
+            if operation == WhoopQueueWriteMetrics.operation {
+                filtered.attributes = filtered.attributes.filter { WhoopQueueWriteMetrics.logAttributes.contains($0.key) }
+                filtered.traceId = SentryId()
+                filtered.spanId = nil
+            }
+            return filtered
         }
     }
 }

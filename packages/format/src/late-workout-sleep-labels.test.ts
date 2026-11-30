@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sameDateNightLabel, timingLabel } from "./late-workout-sleep-labels.ts";
+import { rangeLabel, sameDateNightLabel, timingLabel } from "./late-workout-sleep-labels.ts";
 
 const name = (id: string) => id.toUpperCase();
 const night = (actualOnset: string | null, sleepProvider = "polar") => ({
@@ -41,5 +41,23 @@ describe("sameDateNightLabel", () => {
   it("falls back to the provider alone without an onset", () => {
     const missing = night(null, "oura");
     expect(sameDateNightLabel(missing, [firstNight, missing], "UTC", name)).toBe("OURA");
+  });
+});
+
+describe("rangeLabel", () => {
+  it("keeps a same-year range compact", () => {
+    expect(rangeLabel("2026-11-08", "2026-11-21")).toBe("Nov 8 – Nov 21, 2026");
+  });
+
+  it("includes both years when the range crosses a year boundary", () => {
+    expect(rangeLabel("2026-12-28", "2027-01-04")).toBe("Dec 28, 2026 – Jan 4, 2027");
+  });
+
+  it.each([
+    ["missing start", null, "2026-11-21"],
+    ["missing end", "2026-11-08", null],
+    ["both missing", null, null],
+  ] as const)("returns null with a %s", (_case, startDate, endDate) => {
+    expect(rangeLabel(startDate, endDate)).toBeNull();
   });
 });

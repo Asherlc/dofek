@@ -21,6 +21,22 @@ no additional duration is stored.
 The stage endpoints apply the same response schema to cache hits, so retained
 responses also include duration seconds after deployment.
 
+The web `sleep.list` and mobile `recovery.sleepAnalytics` charts show one
+canonical episode per chart day, calculated by shifting the UTC start six hours
+earlier. Each row includes the selected session, contributing session IDs,
+nullable sleep onset evidence, and overlapping source records for Source Review.
+The account's chart-day access bounds apply before reconciliation. Requested
+dates filter the resulting episodes so a shorter range retains the same
+episode identity and onset evidence.
+[Episode reader](src/repositories/sleep-episode-analysis.ts) ·
+[Chart projection](src/repositories/clickhouse-sleep-repository.ts)
+
+`sleep.latest`, `sleep.latestStages`, and `sleep.stagesByDate` use the same
+nightly projection and cache results within the account's access window. Stage
+detail can draw recorded intervals from an authorized overlapping source.
+[Sleep repository](src/repositories/sleep-repository.ts) ·
+[Sleep router](src/routers/sleep.ts)
+
 The [climbing](src/routers/climbing.ts) and [strength](src/routers/strength.ts)
 weekly volume queries provide the charts with attempt counts, working sets,
 weight multiplied by repetitions, and recorded activity duration. The
@@ -32,17 +48,16 @@ other recorded attempts; weeks with no known counts stay null, following
 [strength repository](src/repositories/strength-repository.ts) reports unknown
 set or weight totals when a workout or a working set lacks the required data.
 
-The [`climbing.volumeIncrease` query](src/routers/climbing.ts) powers the
-callout next to Climbing Volume on web and iOS. The
-[repository](src/repositories/climbing-volume-repository.ts) counts each
+The Climbing callouts on web and iOS use [`insights.findings`](#current-insights-findings).
+The existing [`climbing.volumeIncrease` and `climbing.attemptIncrease` queries](src/routers/climbing.ts)
+share their detectors. The [repository](src/repositories/climbing-volume-repository.ts) counts each
 canonical group with recorded workout bounds once. It compares the last seven
 account-local dates with the weekly average of the previous 28 dates. An
 increase of at least 25 percent and 60 minutes triggers the callout when the
 account has access to the full window and timed workouts in at least two
 baseline weeks. See the [design and evidence](../../docs/superpowers/specs/2026-11-17-climbing-volume-alert-design.md).
 
-The same surfaces use [`climbing.attemptIncrease`](src/routers/climbing.ts) for
-recorded whole-climb attempts. A 25 percent and 10-attempt increase triggers
+The attempt detector uses recorded whole-climb attempts. A 25 percent and 10-attempt increase triggers
 its own callout. The comparison requires attempt counts on at least 70 percent
 of recorded climbing days in each period, with coverage within 15 percentage
 points. Dated climb logs can contribute attempts without a timed workout.
@@ -59,8 +74,8 @@ with incomplete power coverage withheld from weekly totals.
 
 ## Architecture
 
-Activity cards and training-load consumers resolve the user's dated manual
-cycling FTP in Postgres and combine it in bulk with normalized power from the
+Ride detail and training-load consumers resolve the user's dated manual cycling
+FTP in Postgres and combine it with normalized power from the
 [cycling power analytics](../../src/analytics/README.md). Missing FTP or NP
 keeps cycling stress unavailable while preserving the ride in load totals;
 FTP remains available to power zones when NP is missing. `power.ftpSuggestions`
@@ -247,13 +262,28 @@ and [mobile training screen](../mobile/app/strain.tsx).
 
 ### Late workouts and sleep
 
-The protected Sleep procedure compares workout finishes with verified Polar
-sleep onset and a local-time reference for the same month and day type. The
-account's access window applies to the displayed nights, reference nights,
-preceding wakes, and workouts. Timing stays available when heart-rate load is
-unavailable. Load requires a complete, current one-second FIT recording for
-each workout in the bout and uses a profile maximum heart rate or a labeled
-age estimate. Web and iOS receive the same evidence and chart positions.
+The protected Sleep procedure and MCP sleep tools use the same episode reader
+as the charts. Completed Polar records can supply a provider-detected onset.
+Any source with a recorded asleep stage inside the session can supply an onset
+estimate, including WHOOP and Apple Health. Onset evidence identifies its source
+session and method. A bare session start remains available as recording context.
+[Polar sleep API](https://www.polar.com/accesslink-api/#schemasleep) ·
+[Apple HealthKit sleep categories](https://developer.apple.com/documentation/healthkit/hkcategoryvaluesleepanalysis) ·
+[WHOOP stage importer](../../src/providers/whoop/sync-sleep.ts)
+
+The workout matcher compares finish times with the night's onset and a
+local-time reference for the same month and day type. The account's access
+window applies to the displayed nights, reference nights, preceding wakes, and
+workouts. Timing stays available when heart-rate load is unavailable. Workout
+bounds come from one owned, live group member with a finished positive interval.
+The canonical primary member takes precedence. When it has no usable bounds,
+the complete member bounds must agree. Load requires a
+complete, current one-second heart-rate recording for each workout in the bout,
+irrespective of provider or device. The response retains generic sensor provider,
+device and member provenance; legacy FIT-only rows without that provenance are
+withheld. Missing, partial, stale, deleted, or conflicting evidence produces an
+actionable reason rather than a zero score. The score uses a profile maximum
+heart rate or a labeled age estimate.
 [Design and study rules](../../docs/superpowers/specs/2026-11-21-late-workouts-and-sleep-design.md)
 
 - **Activity hardware**: `activity.hardware` resolves owned, visible activity
@@ -337,17 +367,14 @@ MapLibre documents its [camera coordinate and zoom conventions](https://maplibre
 
 ### Activity training-stress availability contract
 
-`calendar.weekList` owns both Training Stress Score calculation and availability explanations.
-Each activity stat is discriminated by `status`: an `available` stat contains its display-ready
-`value`, while a `missing` stat contains an actionable `reason` naming the missing duration
-or cycling power/eFTP prerequisite. Web and mobile
-render this contract without deriving metric availability. The numeric activity `tss` field remains
-nullable for consumers that need the score rather than its compact-card presentation.
+Ride detail shows the ride-wide power Training Stress Score, including zero,
+from [`activity.powerZones`](src/routers/activity.ts). All power-zone sources for
+the same ride return its canonical score. [Activity list responses](src/routers/calendar.ts)
+retain `tss: null` and `stats: []` for released clients.
 
-The retirement advances the [activity-list](src/routers/calendar.ts) and
-[personalization-status](src/routers/personalization.ts) server cache versions,
-plus the [mobile persisted-query contract](../mobile/lib/mobile-query-persistence.ts),
-so pre-retirement responses cannot restore HR-derived scores or calibration cards.
+The retirement of heart-rate-derived scores and calibration cards advanced the
+[personalization-status](src/routers/personalization.ts) cache version and the
+[mobile persisted-query contract](../mobile/lib/mobile-query-persistence.ts).
 
 ### Exercise-volume trend evidence contract
 
@@ -400,6 +427,37 @@ that date so an older daily total does not appear as current progress. See the
 [baseline requirements](./src/services/baseline-progress.ts), and
 [selected-date database regression](./src/routers/daily-metrics.integration.test.ts).
 
+The dashboard's optional `includeSleepDuration` input on `dailyMetrics.trends` adds a
+`sleep_duration` health status. The
+[reader](./src/services/sleep-duration-status.ts) attributes sleep episodes to their local wake
+date, excludes naps and unfinished nights, and keeps the longest recorded duration per date.
+Apple Health and Fitbit readings use recorded asleep-stage minutes. The card shows the reading for
+the current wake date. The prior 30 nights provide the mean and sample deviation, with at least
+three varied prior nights required to classify the status. The response uses the neutral status
+rules and the shared compact duration formatter. Cached responses are scoped by billing access
+window. When the reading is missing and a sleep sync is active or failed, the card shows
+`Sleep duration sync in progress` or `Sleep duration sync failed`. In other missing-reading cases,
+it shows "No sleep recorded for last night". See the
+[real-engine regression](./src/routers/daily-metrics-sleep-duration.integration.test.ts).
+
+### Current insights findings
+
+`insights.findings` returns current findings and their typed evidence for the
+authenticated account. Call it without input for the dashboard, or pass
+`{ category }` with `sleep`, `climbing`, `recovery`, `body`, or `strength`.
+Findings use the configured home timezone when available and fall back to the
+validated request timezone. The response includes the evaluation time and zone.
+[Insights router](src/routers/insights.ts) · [Response contract](src/contracts/insights-findings.ts)
+
+Sleep compares medians from the latest seven wake dates with the preceding
+28. A change needs five recent observations and 20 baseline observations for
+that metric, access to the full window, and a shift of at least 30 minutes.
+The sleep reader uses completed canonical main episodes and observed time
+asleep, onset, and wake evidence. Climbing increases, daily anomalies,
+notable baseline deviations, and qualified strength statuses reuse their
+existing detection rules. [Sleep evaluator](src/repositories/sleep-change-findings.ts) ·
+[Findings service](src/services/insights-findings.ts)
+
 ### Overview relationship evidence
 
 [Overview Insights](src/routers/insights.ts) joins data in the selected date
@@ -451,8 +509,9 @@ lists stay readable without hiding the time axis.
 
 ### Training progression status
 
-The web and iOS Home, Strength, and cycling Activity Detail surfaces render
-read-only results from the [training progression router](src/routers/training-progression.ts).
+The web and iOS home screens show qualifying strength results through
+[current findings](#current-insights-findings). Strength and cycling Activity
+Detail read results from the [training progression router](src/routers/training-progression.ts).
 Strength compares canonical sets from the last 56 days. Repeated same-load rep
 improvements at comparable recorded effort can show **Ready to progress**.
 When effort is unavailable, completed-set evidence can still show the rep

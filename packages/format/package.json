@@ -18,6 +18,8 @@
     "./format": "./src/format.ts",
     "./late-workout-sleep-labels": "./src/late-workout-sleep-labels.ts",
     "./health-status": "./src/health-status.ts",
+    "./insights-findings": "./src/insights-findings.ts",
+    "./insights-findings-fixtures": "./src/insights-findings.fixtures.ts",
     "./medication-dose-events": "./src/medication-dose-events.ts",
     "./planned-interval": "./src/planned-interval.ts",
     "./record-local-time": "./src/record-local-time.ts",
@@ -25,7 +27,6 @@
     "./summary-date-context": "./src/summary-date-context.ts",
     "./sleep-data-state": "./src/sleep-data-state.ts",
     "./user-facing-error": "./src/user-facing-error.ts",
-    "./recorded-daily-metrics": "./src/recorded-daily-metrics.ts",
     "./planned-workout-targets": "./src/planned-workout-targets.ts",
     "./units": "./src/units.ts"
   },

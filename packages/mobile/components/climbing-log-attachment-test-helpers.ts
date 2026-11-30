@@ -1,8 +1,9 @@
 import { QueryClient } from "@tanstack/react-query";
 import { type OperationResultObservable, TRPCClientError, type TRPCLink } from "@trpc/client";
-import type { AppRouter } from "dofek-server/router";
-import type { ClimbingAttachmentActivity } from "../../server/src/contracts/climbing-log-contracts.ts";
+import type { AppRouter, AppRouterOutputs } from "dofek-server/router";
 import { trpc } from "../lib/trpc";
+
+type ClimbingAttachmentActivity = AppRouterOutputs["climbing"]["attachmentActivities"][number];
 
 export const climbingAttachmentSafeAreaMetrics = {
   frame: { x: 0, y: 0, width: 390, height: 844 },

@@ -14,22 +14,3 @@ export const metricStreamPositionSchema = z.strictObject({
 });
 
 export type MetricStreamPosition = z.infer<typeof metricStreamPositionSchema>;
-
-export function compareMetricStreamPositions(
-  left: MetricStreamPosition,
-  right: MetricStreamPosition,
-): number {
-  metricStreamPositionSchema.parse(left);
-  metricStreamPositionSchema.parse(right);
-  if (
-    left.epoch !== right.epoch ||
-    left.topic !== right.topic ||
-    left.partition !== right.partition
-  ) {
-    throw new Error("Metric-stream positions must share epoch, topic, and partition");
-  }
-  const leftOffset = BigInt(left.offset);
-  const rightOffset = BigInt(right.offset);
-  if (leftOffset === rightOffset) return 0;
-  return leftOffset < rightOffset ? -1 : 1;
-}

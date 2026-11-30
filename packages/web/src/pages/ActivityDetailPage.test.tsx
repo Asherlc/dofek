@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import type { AppRouterOutputs } from "dofek-server/router";
 import type { ComponentType } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { ActivityMetricSources } from "../../../server/src/contracts/activity-metric-sources.ts";
 import type { ClimbingLogEntryDetail } from "../../../server/src/contracts/climbing-log-contracts.ts";
 import { sourceHardware } from "../components/ActivitySourceDisclosure.fixtures.ts";
 import { UnitContext } from "../lib/unitContext.ts";
@@ -44,6 +45,7 @@ import {
   mockClimbingEntriesInvalidate,
   mockClimbingEntriesUseQuery,
   mockEntrySuggestionsUseQuery,
+  mockGhostSessionsGet,
   mockHangboardDetailsUseQuery,
   mockHardwareUseQuery,
   mockHeartRateContextQuery,
@@ -85,6 +87,14 @@ beforeAll(async () => {
 afterEach(resetActivityDetailPageMocks);
 
 describe("ActivityDetailPage", () => {
+  it("checks Ghost availability for the canonical activity independent of the ordinary GPS map", () => {
+    const activityId = "709eda73-17fc-415d-8789-8f99278dc07d";
+    mockActivityByIdUseQuery.mockReturnValue(queryResult({ ...mockActivity, id: activityId }));
+    mockRouteUseQuery.mockReturnValue(queryResult({ status: "unavailable" }));
+    renderWithUnits(<ActivityDetailPage />);
+    expect(mockGhostSessionsGet).toHaveBeenCalledWith({ activityId }, expect.any(Object));
+    expect(screen.queryByRole("heading", { name: "Ghost Sessions" })).toBeNull();
+  });
   it("uses the server's surrounding HR observations for a climbing activity", async () => {
     mockActivityByIdUseQuery.mockReturnValue(
       queryResult({ ...mockActivity, activityType: "climbing" }),
@@ -210,6 +220,54 @@ describe("ActivityDetailPage", () => {
     renderWithUnits(<ActivityDetailPage />);
 
     expect(screen.getAllByTestId("chart-loading-skeleton")).toHaveLength(2);
+  });
+
+  it("reserves one chart-sized loading area until controls and their readings are ready together", () => {
+    mockMetricSourcesUseQuery.mockReturnValue(
+      queryResult<ActivityMetricSources>(undefined, { isLoading: true }),
+    );
+    mockStreamUseQuery.mockReturnValue(queryResult(mockStreamPoints));
+    const view = renderWithUnits(<ActivityDetailPage />);
+
+    const performance = () => {
+      const section = screen.getByRole("heading", { name: "Performance" }).closest("section");
+      if (!section) throw new Error("Performance section is missing");
+      return section;
+    };
+    const busyStatuses = () =>
+      screen.queryAllByRole("status").filter((node) => node.getAttribute("aria-busy") === "true");
+    expect(within(performance()).getByTestId("query-state-loading")).toBeTruthy();
+    expect(busyStatuses()).toHaveLength(1);
+    expect(busyStatuses()[0]?.getAttribute("aria-label")).toBe("Loading performance chart.");
+    expect(within(performance()).queryByTestId("echarts")).toBeNull();
+    expect(within(performance()).queryByText("Chart controls")).toBeNull();
+    expect(screen.queryByText("Updating metrics…")).toBeNull();
+
+    mockMetricSourcesUseQuery.mockReturnValue(queryResult(detailPageMetricSources));
+    mockStreamUseQuery.mockReturnValue(
+      queryResult<typeof mockStreamPoints>(undefined, { isLoading: true, isFetching: true }),
+    );
+    view.rerender(
+      <UnitContext.Provider value={{ unitSystem: "metric", setUnitSystem: () => {} }}>
+        <ActivityDetailPage />
+      </UnitContext.Provider>,
+    );
+    expect(within(performance()).getByTestId("query-state-loading")).toBeTruthy();
+    expect(busyStatuses()).toHaveLength(1);
+    expect(busyStatuses()[0]?.getAttribute("aria-label")).toBe("Loading performance chart.");
+    expect(within(performance()).queryByText("Chart controls")).toBeNull();
+    expect(screen.queryByText("Updating metrics…")).toBeNull();
+
+    mockStreamUseQuery.mockReturnValue(queryResult(mockStreamPoints));
+    view.rerender(
+      <UnitContext.Provider value={{ unitSystem: "metric", setUnitSystem: () => {} }}>
+        <ActivityDetailPage />
+      </UnitContext.Provider>,
+    );
+    expect(within(performance()).queryByTestId("query-state-loading")).toBeNull();
+    expect(busyStatuses()).toHaveLength(0);
+    expect(within(performance()).getByText("Chart controls")).toBeTruthy();
+    expect(within(performance()).getByTestId("echarts")).toBeTruthy();
   });
   it("does not bind chart hover events when stream points have no GPS coordinates", async () => {
     mockStreamUseQuery.mockReturnValue(
@@ -518,6 +576,58 @@ describe("ActivityDetailPage", () => {
     expect(screen.queryByRole("link", { name: "Set FTP" })).toBeNull();
   });
 
+  it.each([
+    {
+      label: "initial failure",
+      powerZones: undefined,
+      error: "Power zones are unavailable.",
+      score: null,
+    },
+    {
+      label: "cached score refresh failure",
+      powerZones: detailPageCachedPowerZones,
+      error: "Power zones failed to refresh",
+      score: "82.4",
+    },
+  ] satisfies ReadonlyArray<{
+    label: string;
+    powerZones: typeof detailPageCachedPowerZones | undefined;
+    error: string;
+    score: string | null;
+  }>)(
+    "enables powerZones from summary power and surfaces $label near the summary when the stream lacks power",
+    async ({ powerZones, error, score }) => {
+      setCyclingPowerZoneResult(powerZones, {
+        error: new Error(error),
+        isError: true,
+      });
+      Object.assign(mockActivity, {
+        activityType: "cycling",
+        avgPower: 0,
+        avgPowerState: { status: "available" },
+        maxPower: null,
+        maxPowerState: { status: "missing", reason: "Maximum power not recorded" },
+      });
+      mockStreamPoints.splice(
+        0,
+        mockStreamPoints.length,
+        ...mockStreamPoints.map((point) => ({ ...point, power: null })),
+      );
+
+      renderWithUnits(<ActivityDetailPage />);
+
+      expect(getQueryEnabledFlag(mockPowerZonesUseQuery.mock.calls.at(-1)?.[1])).toBe(true);
+      expect(screen.getByText(error)).toBeTruthy();
+      expect(screen.queryByRole("heading", { name: "Power Zones" })).toBeNull();
+      if (score) {
+        expect(screen.getByText("Training Stress Score")).toBeTruthy();
+        expect(screen.getByText(score)).toBeTruthy();
+      } else {
+        expect(screen.queryByText("Training Stress Score")).toBeNull();
+      }
+    },
+  );
+
   it("shows Set FTP for a power activity with no applicable FTP", async () => {
     setCyclingPowerZoneResult(detailPageUnavailablePowerZones);
     renderWithUnits(<ActivityDetailPage />);
@@ -825,7 +935,19 @@ describe("ActivityDetailPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /Heart Rate source:/ }));
     fireEvent.click(screen.getByRole("radio", { name: "Heart rate B" }));
     expect(screen.getByRole("button", { name: "Heart Rate source: Heart rate B" })).toBeVisible();
-    expect(screen.getByText("Showing previous readings from Heart rate A")).toBeVisible();
+    const priorReadingsHint = screen.getByText("Showing previous readings from Heart rate A");
+    expect(priorReadingsHint).toBeVisible();
+    expect(screen.getByText("Updating metrics…")).toBeVisible();
+    const performance = screen.getByRole("heading", { name: "Performance" }).closest("section");
+    if (!performance) throw new Error("Performance section is missing");
+    const plot = within(performance).getByTestId("echarts");
+    expect(
+      plot.compareDocumentPosition(priorReadingsHint) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      plot.compareDocumentPosition(screen.getByText("Updating metrics…")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     const series = [...capturedOptions]
       .reverse()
       .find(
@@ -1136,6 +1258,8 @@ describe("ActivityDetailPage", () => {
         expect(screen.getByText("Heart-rate zones refresh failed")).toBeTruthy();
         expect(screen.getByText("Power zones refresh failed")).toBeTruthy();
         expect(screen.getByText("Applied FTP: 250 W")).toBeTruthy();
+        expect(screen.getByText("Training Stress Score")).toBeTruthy();
+        expect(screen.getByText("82.4")).toBeTruthy();
         expect(screen.queryByRole("link", { name: "Set FTP" })).toBeNull();
       });
     });

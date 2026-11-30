@@ -1189,7 +1189,10 @@ describe("createMcpRouter", () => {
     });
     expect(findListedTool(tools, "get_activity_summary").inputSchema).toMatchObject({
       properties: {
-        canonical_types: { type: "array" },
+        canonical_types: {
+          type: "array",
+          items: { enum: expect.arrayContaining(["yoga", "stretching", "other"]), type: "string" },
+        },
         group_by: {
           enum: [
             "canonical_type",
@@ -2935,7 +2938,49 @@ describe("createMcpRouter", () => {
     );
   });
 
-  it("returns sleep summaries with stages and local sleep times", async () => {
+  function makeSleepSummaryRow(timing: Record<string, unknown> = {}) {
+    return {
+      date: "2026-05-19",
+      duration_minutes: 420,
+      efficiency_pct: 90,
+      stages_minutes: { awake: 30, deep: 80, light: 240, rem: 100 },
+      staging_available: true,
+      timing: {
+        started_at: "2026-05-19T06:00:00.000Z",
+        ended_at: "2026-05-19T14:00:00.000Z",
+        local_start_date: "2026-05-18",
+        local_start_time: "23:00:00",
+        local_wake_date: "2026-05-19",
+        local_wake_time: "07:00:00",
+        display_timezone: "America/Los_Angeles",
+        timezone_source: "source",
+        local_time_context: {
+          timezone: "America/Los_Angeles",
+          startUtcOffsetMinutes: -420,
+          endUtcOffsetMinutes: -420,
+          source: "provider_timezone",
+        },
+        selected_session_id: "sleep-fixture",
+        source_session_ids: ["sleep-fixture"],
+        source_providers: ["whoop"],
+        source_provider: "whoop",
+        source_name: null,
+        is_nap: false,
+        sleep_kind_recorded: true,
+        elapsed_minutes: 480,
+        sleep_onset: {
+          timestamp: "2026-05-19T06:20:00.000Z",
+          method: "first_asleep_stage",
+          source_session_id: "sleep-fixture",
+          source_provider: "whoop",
+          duration_minutes: null,
+        },
+        ...timing,
+      },
+    };
+  }
+
+  it("returns sleep summaries with stages, shared onset evidence and local sleep times", async () => {
     authorizeMcpToken();
     toolTestMocks.dailyMetricsListRange.mockResolvedValue([
       { date: "2026-05-19", respiratory_rate_avg: 14.2 },
@@ -2970,6 +3015,13 @@ describe("createMcpRouter", () => {
           is_nap: false,
           sleep_kind_recorded: true,
           elapsed_minutes: 480,
+          sleep_onset: {
+            timestamp: "2026-05-19T06:20:00.000Z",
+            method: "first_asleep_stage",
+            source_session_id: "sleep-fixture",
+            source_provider: "whoop",
+            duration_minutes: null,
+          },
         },
       },
     ]);
@@ -2989,7 +3041,16 @@ describe("createMcpRouter", () => {
         local_start_date: "2026-05-18",
         local_wake_date: "2026-05-19",
         timezone_source: "caller",
-        onset_time: "11:00 PM",
+        started_at: "2026-05-19T06:00:00.000Z",
+        recording_start_time: "11:00 PM",
+        onset_time: "11:20 PM",
+        sleep_onset: {
+          timestamp: "2026-05-19T06:20:00.000Z",
+          method: "first_asleep_stage",
+          source_session_id: "sleep-fixture",
+          source_provider: "whoop",
+          duration_minutes: null,
+        },
         respiratory_rate_avg: 14.2,
         sleep_consistency_pct: null,
         staging_available: true,
@@ -3009,7 +3070,7 @@ describe("createMcpRouter", () => {
     ]);
   });
 
-  it("uses the requested timezone for sleep clock times when record-local context is unavailable", async () => {
+  it("reports a null onset but keeps the recording start in the requested timezone when evidence is missing", async () => {
     authorizeMcpToken();
     toolTestMocks.dailyMetricsListRange.mockResolvedValue([]);
     toolTestMocks.sleepListRange.mockResolvedValue([
@@ -3042,6 +3103,7 @@ describe("createMcpRouter", () => {
           is_nap: false,
           sleep_kind_recorded: false,
           elapsed_minutes: null,
+          sleep_onset: null,
         },
       },
     ]);
@@ -3057,10 +3119,130 @@ describe("createMcpRouter", () => {
 
     expect(parseToolCallText(response.text)).toEqual([
       expect.objectContaining({
-        onset_time: "11:00 PM",
+        started_at: "2026-05-19T06:00:00.000Z",
+        recording_start_time: "11:00 PM",
+        onset_time: null,
+        sleep_onset: null,
         time_in_bed_minutes: null,
         total_duration_minutes: null,
         wake_time: null,
+      }),
+    ]);
+  });
+
+  it("formats onset on the named source clock when it differs from the profile clock", async () => {
+    authorizeMcpToken();
+    toolTestMocks.dailyMetricsListRange.mockResolvedValue([]);
+    toolTestMocks.sleepListRange.mockResolvedValue([
+      makeSleepSummaryRow({
+        display_timezone: "Europe/Berlin",
+        timezone_source: "source",
+        local_start_date: "2026-05-19",
+        local_start_time: "08:00:00",
+        local_wake_time: "16:00:00",
+        local_time_context: {
+          timezone: "Europe/Berlin",
+          startUtcOffsetMinutes: 120,
+          endUtcOffsetMinutes: 120,
+          source: "provider_timezone",
+        },
+      }),
+    ]);
+
+    const response = await request(createTestApp(makeMockSensorStore()), {
+      authorization: "Bearer good-token",
+      body: createToolCallRequest("get_sleep_summary", {
+        end_date: "2026-05-19",
+        start_date: "2026-05-18",
+      }),
+    });
+
+    expect(parseToolCallText(response.text)).toEqual([
+      expect.objectContaining({
+        recording_start_time: "8:00 AM",
+        onset_time: "8:20 AM",
+        wake_time: "4:00 PM",
+        sleep_onset: expect.objectContaining({
+          timestamp: "2026-05-19T06:20:00.000Z",
+          method: "first_asleep_stage",
+        }),
+      }),
+    ]);
+  });
+
+  it("formats onset from the recorded offset when the source has no named zone", async () => {
+    authorizeMcpToken();
+    toolTestMocks.dailyMetricsListRange.mockResolvedValue([]);
+    toolTestMocks.sleepListRange.mockResolvedValue([
+      makeSleepSummaryRow({
+        display_timezone: null,
+        timezone_source: "source",
+        local_start_date: "2026-05-19",
+        local_start_time: "08:00:00",
+        local_wake_time: "16:00:00",
+        local_time_context: {
+          timezone: null,
+          startUtcOffsetMinutes: 120,
+          endUtcOffsetMinutes: 120,
+          source: "device_offset",
+        },
+      }),
+    ]);
+
+    const response = await request(createTestApp(makeMockSensorStore()), {
+      authorization: "Bearer good-token",
+      body: createToolCallRequest("get_sleep_summary", {
+        end_date: "2026-05-19",
+        start_date: "2026-05-18",
+      }),
+    });
+
+    expect(parseToolCallText(response.text)).toEqual([
+      expect.objectContaining({
+        recording_start_time: "8:00 AM",
+        onset_time: "8:20 AM",
+        wake_time: "4:00 PM",
+        sleep_onset: expect.objectContaining({
+          timestamp: "2026-05-19T06:20:00.000Z",
+        }),
+      }),
+    ]);
+  });
+
+  it("formats onset on an explicit timezone override rather than the recorded source zone", async () => {
+    authorizeMcpToken();
+    toolTestMocks.dailyMetricsListRange.mockResolvedValue([]);
+    toolTestMocks.sleepListRange.mockResolvedValue([
+      makeSleepSummaryRow({
+        display_timezone: "Asia/Tokyo",
+        timezone_source: "caller",
+        local_start_date: "2026-05-19",
+        local_start_time: "15:00:00",
+        local_wake_date: "2026-05-19",
+        local_wake_time: "23:00:00",
+        local_time_context: {
+          timezone: "Europe/Berlin",
+          startUtcOffsetMinutes: 120,
+          endUtcOffsetMinutes: 120,
+          source: "provider_timezone",
+        },
+      }),
+    ]);
+
+    const response = await request(createTestApp(makeMockSensorStore()), {
+      authorization: "Bearer good-token",
+      body: createToolCallRequest("get_sleep_summary", {
+        end_date: "2026-05-19",
+        start_date: "2026-05-18",
+        timezone: "Asia/Tokyo",
+      }),
+    });
+
+    expect(parseToolCallText(response.text)).toEqual([
+      expect.objectContaining({
+        recording_start_time: "3:00 PM",
+        onset_time: "3:20 PM",
+        wake_time: "11:00 PM",
       }),
     ]);
   });
@@ -3398,6 +3580,26 @@ describe("createMcpRouter", () => {
     });
   });
 
+  it("rejects unsupported activity summary filters before looking up activities", async () => {
+    authorizeMcpToken();
+
+    const response = await request(createTestApp(), {
+      authorization: "Bearer good-token",
+      body: createToolCallRequest("get_activity_summary", {
+        canonical_types: ["yoga", "flexibility", "mobility"],
+        end_date: "2026-11-28",
+        start_date: "2026-11-05",
+      }),
+    });
+
+    const { result } = toolCallResponseSchema.parse(parseJsonRpcEvent(response.text));
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toContain(
+      "Input validation error: Invalid arguments for tool get_activity_summary",
+    );
+    expect(toolTestMocks.activityListRange).not.toHaveBeenCalled();
+  });
+
   it("reports the percentage of activities that remain unclassified", async () => {
     authorizeMcpToken();
     toolTestMocks.activityListRange.mockResolvedValue([
@@ -3428,11 +3630,16 @@ describe("createMcpRouter", () => {
     const response = await request(createTestApp(), {
       authorization: "Bearer good-token",
       body: createToolCallRequest("get_activity_summary", {
+        canonical_types: ["cycling", "other"],
         end_date: "2026-08-21",
         start_date: "2026-08-02",
       }),
     });
 
+    expect(toolTestMocks.activityListRange).toHaveBeenCalledWith("2026-08-02", "2026-08-21", [
+      "cycling",
+      "other",
+    ]);
     expect(parseToolCallText(response.text)).toMatchObject({
       unclassified_pct: 10,
       summaries: expect.arrayContaining([

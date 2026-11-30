@@ -1,11 +1,34 @@
 import { describe, expect, it } from "vitest";
 import {
   isBackgroundHealthKitTransientNetworkError,
+  isHealthKitAuthorizationNotDetermined,
   isTransientNetworkErrorMessage,
   shouldSuppressBackgroundTransientNetworkError,
 } from "./health-kit-errors";
 
 describe("health-kit-errors", () => {
+  it("matches only the typed HealthKit authorization-not-determined code", () => {
+    expect(
+      isHealthKitAuthorizationNotDetermined({
+        code: "HEALTHKIT_AUTHORIZATION_NOT_DETERMINED",
+      }),
+    ).toBe(true);
+    expect(
+      isHealthKitAuthorizationNotDetermined(
+        Object.assign(new Error("localized system message"), {
+          code: "HEALTHKIT_AUTHORIZATION_NOT_DETERMINED",
+        }),
+      ),
+    ).toBe(true);
+    expect(isHealthKitAuthorizationNotDetermined({ code: "HEALTHKIT_DATABASE_INACCESSIBLE" })).toBe(
+      false,
+    );
+    expect(isHealthKitAuthorizationNotDetermined(new Error("Authorization not determined"))).toBe(
+      false,
+    );
+    expect(isHealthKitAuthorizationNotDetermined(null)).toBe(false);
+  });
+
   it("keeps an underlying storage failure reportable under a cancellation wrapper", () => {
     const error = new Error("fetch failed: cancelled", {
       cause: new Error("Failed to write value."),
@@ -87,6 +110,41 @@ describe("health-kit-errors", () => {
     expect(isBackgroundHealthKitTransientNetworkError(connectionLostError)).toBe(true);
     expect(isBackgroundHealthKitTransientNetworkError(trpcError)).toBe(true);
     expect(isBackgroundHealthKitTransientNetworkError(new Error("server error"))).toBe(false);
+  });
+
+  it.each([
+    // Status with and without a reason phrase, plus a response preview (DOFEK-MOBILE-37).
+    [
+      "Non-JSON tRPC response from healthKitSync.pushQuantitySamples: 408 request timed out, content-type absent, ",
+      true,
+    ],
+    [
+      "Non-JSON tRPC response from healthKitSync.pushQuantitySamples: 408, content-type absent, ",
+      true,
+    ],
+    [
+      "Non-JSON tRPC response from healthKitSync.pushQuantitySamples: 408 Request Timeout, content-type text/plain, upstream timeout body",
+      true,
+    ],
+    // Other statuses, a status with a 408 prefix, the wrong procedure, and mixed results stay reportable.
+    [
+      "Non-JSON tRPC response from healthKitSync.pushQuantitySamples: 413 Payload Too Large, content-type text/plain, payload too large",
+      false,
+    ],
+    [
+      "Non-JSON tRPC response from healthKitSync.pushQuantitySamples: 4080 request timed out, content-type absent, ",
+      false,
+    ],
+    [
+      "Non-JSON tRPC response from healthKitSync.pushWorkouts: 408 request timed out, content-type absent, ",
+      false,
+    ],
+    [
+      "Non-JSON tRPC response from healthKitSync.pushQuantitySamples: 408 request timed out, content-type absent, ; other failure",
+      false,
+    ],
+  ])("classifies the non-JSON pushQuantitySamples diagnostic: %s", (message, expected) => {
+    expect(isTransientNetworkErrorMessage(message)).toBe(expected);
   });
 
   it("suppresses transient network errors only for declared background sync sources", () => {

@@ -18,11 +18,14 @@ type ActivityRow = z.infer<typeof activityRowSchema>;
 type WorkoutWindowAccess = { startDate: string; endDate: string; timezone: string };
 const workoutRowSchema = activityRowSchema.extend({
   provider_type: z.string(),
-  fit_members: z.array(
+  /** Owned, live members of the canonical group with a finished positive interval. */
+  members: z.array(
     z.object({
       id: z.string(),
-      started_at: z.iso.datetime(),
+      provider_id: z.string(),
+      started_at: z.iso.datetime().nullable(),
       ended_at: z.iso.datetime().nullable(),
+      is_primary: z.boolean(),
     }),
   ),
 });
@@ -175,7 +178,12 @@ async function readWakeWindows<Row extends ActivityRow>(
   );
   const windows = chronological.flatMap(({ timing }, index): WakeWindow[] => {
     const previous = chronological[index - 1]?.timing;
-    if (!previous?.ended_at || Date.parse(previous.ended_at) >= Date.parse(timing.started_at)) {
+    // Workout callers bound activities by the onset they will actually compare against; the
+    // legacy summary callers keep the recorded session start.
+    const accessTimezone = access?.timezone;
+    const onset = accessTimezone ? timing.sleep_onset : null;
+    const cutoff = onset ? onset.timestamp : timing.started_at;
+    if (!previous?.ended_at || Date.parse(previous.ended_at) >= Date.parse(cutoff)) {
       return [];
     }
     if (access) {
@@ -183,9 +191,12 @@ async function readWakeWindows<Row extends ActivityRow>(
       const wakeDate = analysisLocalClock(previous.ended_at, access.timezone).date;
       if (wakeDate < access.startDate || wakeDate > access.endDate) return [];
     }
+    const cutoffDate =
+      onset && accessTimezone
+        ? analysisLocalClock(cutoff, accessTimezone).date
+        : timing.local_start_date;
     const calendarDays =
-      (Date.parse(timing.local_start_date) -
-        Date.parse(previous.local_wake_date ?? previous.local_start_date)) /
+      (Date.parse(cutoffDate) - Date.parse(previous.local_wake_date ?? previous.local_start_date)) /
       86_400_000;
     if (calendarDays > 2) return [];
     return [
@@ -193,7 +204,7 @@ async function readWakeWindows<Row extends ActivityRow>(
         sleep_id: timing.selected_session_id,
         previous_id: previous.selected_session_id,
         wake_at: previous.ended_at,
-        sleep_start: timing.started_at,
+        sleep_start: cutoff,
       },
     ];
   });
@@ -223,17 +234,21 @@ async function readWakeWindows<Row extends ActivityRow>(
           ? sql`, a.provider_type,
         COALESCE((
           SELECT jsonb_agg(jsonb_build_object(
-            'id', fit.id,
-            'started_at', to_char(fit.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-            'ended_at', to_char(fit.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-          ) ORDER BY fit.id)
-          FROM fitness.activity fit
-          WHERE fit.id = ANY(a.member_activity_ids) AND fit.user_id = a.user_id
-            AND fit.provider_id = 'fit-file' AND fit.deleted_at IS NULL AND fit.provider_absent_at IS NULL
-            AND jsonb_typeof(fit.raw -> 'session') = 'object'
-            AND (fit.started_at AT TIME ZONE ${access.timezone})::date
+            'id', member.id,
+            'provider_id', member.provider_id,
+            'started_at', to_char(member.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+            'ended_at', to_char(member.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+            'is_primary', member.id IS NOT DISTINCT FROM a.primary_activity_id
+          ) ORDER BY member.id)
+          FROM fitness.activity member
+          WHERE member.id = ANY(a.member_activity_ids) AND member.user_id = a.user_id
+            AND member.deleted_at IS NULL AND member.provider_absent_at IS NULL
+            AND member.provider_type IS DISTINCT FROM 'climbing_log'
+            AND member.started_at IS NOT NULL AND member.ended_at IS NOT NULL
+            AND member.ended_at > member.started_at
+            AND (member.started_at AT TIME ZONE ${access.timezone})::date
               BETWEEN ${access.startDate}::date AND ${access.endDate}::date
-        ), '[]'::jsonb) AS fit_members`
+        ), '[]'::jsonb) AS members`
           : sql.empty()
       }
     FROM jsonb_to_recordset(${JSON.stringify(windows)}::jsonb)

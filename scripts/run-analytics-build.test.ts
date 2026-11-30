@@ -147,7 +147,7 @@ describe("runAnalyticsBuild", () => {
     );
   });
 
-  describe.each(["activity_fit_heart_rate", "activity_polarization_zones"] as const)(
+  describe.each(["activity_heart_rate_coverage", "activity_polarization_zones"] as const)(
     "%s bounded drain",
     (model) => {
       const selected = [model];
@@ -220,10 +220,10 @@ describe("runAnalyticsBuild", () => {
   it("drains both selected bounded models before recording publication", async () => {
     const order: string[] = [];
     const fingerprints: Record<string, string[]> = {
-      activity_fit_heart_rate: ["1", "2", "3", "3"],
+      activity_heart_rate_coverage: ["1", "2", "3", "3"],
       activity_polarization_zones: ["a", "b", "c", "c"],
     };
-    const selected = ["activity_fit_heart_rate", "activity_polarization_zones"] as const;
+    const selected = ["activity_heart_rate_coverage", "activity_polarization_zones"] as const;
     await runAnalyticsBuild({
       selectedModels: selected,
       artifactDirectory: "/tmp/bounded-drain-both",
@@ -252,10 +252,10 @@ describe("runAnalyticsBuild", () => {
       },
     });
     expect(order).toEqual([
-      "dbt:activity_fit_heart_rate activity_polarization_zones",
-      "dbt:activity_fit_heart_rate",
-      "dbt:activity_fit_heart_rate",
-      "dbt:activity_fit_heart_rate",
+      "dbt:activity_heart_rate_coverage activity_polarization_zones",
+      "dbt:activity_heart_rate_coverage",
+      "dbt:activity_heart_rate_coverage",
+      "dbt:activity_heart_rate_coverage",
       "dbt:activity_polarization_zones",
       "dbt:activity_polarization_zones",
       "dbt:activity_polarization_zones",
@@ -265,7 +265,7 @@ describe("runAnalyticsBuild", () => {
 
   it("marks bounded models skipped when the input phase fails before any drain", async () => {
     const selectedModels = [
-      "activity_fit_heart_rate",
+      "activity_heart_rate_coverage",
       "activity_polarization_zones",
       "provider_stats",
     ];
@@ -296,7 +296,7 @@ describe("runAnalyticsBuild", () => {
       expect.objectContaining({
         modelResults: [
           expect.objectContaining({
-            name: "activity_fit_heart_rate",
+            name: "activity_heart_rate_coverage",
             status: "skipped",
             message: "Bounded refresh did not finish",
           }),
@@ -312,7 +312,7 @@ describe("runAnalyticsBuild", () => {
   });
 
   it("keeps a failed drain result and skips a later bounded model that never drained", async () => {
-    const selected = ["activity_fit_heart_rate", "activity_polarization_zones"] as const;
+    const selected = ["activity_heart_rate_coverage", "activity_polarization_zones"] as const;
     let calls = 0;
     const recordRun = vi.fn(async () => ({ datasets: 1, failed: 1 }));
     await expect(
@@ -328,9 +328,9 @@ describe("runAnalyticsBuild", () => {
             selected.map((m) => ({
               uniqueId: `model.dofek.${m}`,
               name: m,
-              status: calls === 2 && m === "activity_fit_heart_rate" ? "error" : "success",
+              status: calls === 2 && m === "activity_heart_rate_coverage" ? "error" : "success",
               executionTime: 1,
-              message: calls === 2 && m === "activity_fit_heart_rate" ? "drain failed" : null,
+              message: calls === 2 && m === "activity_heart_rate_coverage" ? "drain failed" : null,
             })),
           )(name),
         projectCyclingPower: async () => ({ pendingActivities: 0 }),
@@ -341,7 +341,7 @@ describe("runAnalyticsBuild", () => {
     expect(recordRun).toHaveBeenCalledWith(
       expect.objectContaining({
         modelResults: expect.arrayContaining([
-          expect.objectContaining({ name: "activity_fit_heart_rate", status: "failed" }),
+          expect.objectContaining({ name: "activity_heart_rate_coverage", status: "failed" }),
           expect.objectContaining({
             name: "activity_polarization_zones",
             status: "skipped",

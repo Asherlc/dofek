@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   createAccountErasureExternalIdentityHashes,
-  createAccountErasureUserHash,
   createAccountErasureUserIdentities,
+  createAccountErasureUserIdentity,
   validateAccountErasureLedgerKeyring,
 } from "./identity.ts";
 
-describe("createAccountErasureUserHash", () => {
+describe("createAccountErasureUserIdentity", () => {
   it("is stable for restore reconciliation and keyed per deployment", () => {
     const firstKeyring = {
       activeKeyId: "2026-07",
@@ -17,14 +17,14 @@ describe("createAccountErasureUserHash", () => {
       keys: { "2026-08": Buffer.alloc(32, 2).toString("base64") },
     };
 
-    expect(createAccountErasureUserHash("user-1", firstKeyring)).toBe(
-      createAccountErasureUserHash("user-1", firstKeyring),
+    expect(createAccountErasureUserIdentity("user-1", firstKeyring).userHash).toBe(
+      createAccountErasureUserIdentity("user-1", firstKeyring).userHash,
     );
-    expect(createAccountErasureUserHash("user-1", firstKeyring)).not.toBe(
-      createAccountErasureUserHash("user-1", secondKeyring),
+    expect(createAccountErasureUserIdentity("user-1", firstKeyring).userHash).not.toBe(
+      createAccountErasureUserIdentity("user-1", secondKeyring).userHash,
     );
-    expect(createAccountErasureUserHash("user-1", firstKeyring)).not.toBe(
-      createAccountErasureUserHash("user-2", firstKeyring),
+    expect(createAccountErasureUserIdentity("user-1", firstKeyring).userHash).not.toBe(
+      createAccountErasureUserIdentity("user-2", firstKeyring).userHash,
     );
   });
 

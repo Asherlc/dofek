@@ -2,10 +2,8 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createClient } from "@clickhouse/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-  buildIncrementalDedupedSensorBaseTableStatements,
-  buildSensorScalarSampleBackfillSql,
-} from "../../../../src/db/clickhouse-deduped-sensor.ts";
+import { buildIncrementalDedupedSensorBaseTableStatements } from "../../../../src/db/clickhouse-deduped-sensor.ts";
+import { buildSensorScalarSampleBackfillSql } from "../../../../src/db/clickhouse-deduped-sensor-test-helpers.ts";
 import { buildPostgresFitnessRawTableStatements } from "../../../../src/db/clickhouse-raw-tables.ts";
 import { buildIngestMetricStreamCreateTableSql } from "../../../../src/metric-stream/clickhouse-table.ts";
 import {

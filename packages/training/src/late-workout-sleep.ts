@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sleepOnsetSchema } from "./sleep-onset.ts";
 
 const nullableTimestamp = z.iso.datetime().nullable();
 const nullableNumber = z.number().nullable();
@@ -9,6 +10,9 @@ const workoutSchema = z.object({
   id: z.string(),
   canonicalType: z.string(),
   sourceProviders: z.array(z.string()),
+  /** Member whose own recorded bounds define the scoring interval, independent of provider. */
+  boundsMemberId: z.string().nullable().optional(),
+  /** Legacy FIT-only alias, retained for older payload shapes. */
   fitMemberId: z.string().nullable(),
   startedAt: z.iso.datetime(),
   endedAt: nullableTimestamp,
@@ -66,6 +70,7 @@ const nightSchema = z.object({
       z.object({
         date: z.iso.date(),
         episodeId: z.string(),
+        sourceSessionId: z.string(),
         sleepProvider: z.string(),
       }),
     ),
@@ -73,6 +78,7 @@ const nightSchema = z.object({
     reason: z.string().nullable(),
   }),
   actualOnset: nullableTimestamp,
+  sleepOnset: sleepOnsetSchema.nullable(),
   workoutFinish: nullableTimestamp,
   durationMinutes: nullableNumber,
   durationReason: z.string().nullable(),
@@ -93,6 +99,16 @@ const nightSchema = z.object({
     ),
     coveredSeconds: z.number().int().nonnegative().nullable(),
     reason: z.string().nullable(),
+    recordings: z
+      .array(
+        z.object({
+          workoutId: z.string(),
+          providerId: z.string(),
+          deviceId: z.string().nullable(),
+          memberActivityId: z.string().nullable(),
+        }),
+      )
+      .optional(),
   }),
   plot: z.object({ workoutFinish: position, actualOnset: position }),
 });

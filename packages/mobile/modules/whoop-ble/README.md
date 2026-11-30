@@ -406,6 +406,11 @@ Explicit connection requests still reject with their typed error; explicit
 Disconnect and structurally incompatible services remain terminal. Stop prevents
 IMU restoration during recovery.
 
+If discovery finds none of the supported WHOOP services, Bluetooth Devices
+shows **Unsupported device** after an automatic or manual connection attempt.
+The app handles the native `NO_SERVICE` result without a Sentry exception.
+The native connection journal retains the abort reason for diagnosis.
+
 Queue counts use the sample store's existing transactional lifecycle counters.
 Oldest and newest sample times use separate lookups through the stream/time
 covering index, following SQLite's [covering-index](https://sqlite.org/queryplanner.html#covering_indexes)
@@ -461,6 +466,22 @@ The [store](ios/WhoopBleSampleStore.swift) creates the index on the first open
 after upgrading; that initial creation still scans existing rows once. The
 [store regression tests](Tests/WhoopBleSampleStoreTests.swift) exercise an
 acknowledgment with unrelated queued samples under a SQLite instruction budget.
+
+### TestFlight queue write diagnostics
+
+In Sentry Logs, search for `WHOOP queue write summary`. The `stage` values are
+`stage_samples`, `drain_inbox`, `reserve_batch`, `write_upload_body`, and
+`acknowledge_batch`. Compare `logical_write_bytes` and `signpost_count` by
+`period_start`, `period_end`, and `report_build` when MetricKit supplies a build.
+Compare stage totals across devices by build and report window. For
+`capture_snapshot`, calculate reservation WAL page deltas within each uploader
+instance (`bufferCreatedAt`). Calculate received and confirmed sample deltas
+within each queue generation (`bufferInstanceId`), including across uploader
+restarts. Aggregate each set of deltas by build and report window.
+MetricKit reports daily logical writes during signpost intervals. It provides
+no per-file or per-checkpoint physical byte counts.
+[Apple MetricKit signpost measurements](https://developer.apple.com/documentation/metrickit/mxsignpostintervaldata/cumulativelogicalwrites) ·
+[Sentry Cocoa structured logging](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Tools/SentryLogger.swift)
 
 ## Native bridge tests
 

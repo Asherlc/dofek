@@ -19,6 +19,7 @@ const latest: LateWorkoutSleepNight = {
       id: "workout-2",
       canonicalType: "running",
       sourceProviders: ["fit-file"],
+      boundsMemberId: "fit-2",
       fitMemberId: "fit-2",
       status: "eligible",
       reason: null,
@@ -43,13 +44,30 @@ const latest: LateWorkoutSleepNight = {
     timezone: "UTC",
     observedCount: 2,
     referenceNights: [
-      { date: "2026-11-08", episodeId: "polar-reference-weekend", sleepProvider: "polar" },
-      { date: "2026-11-15", episodeId: "sleep-2", sleepProvider: "polar" },
+      {
+        date: "2026-11-08",
+        episodeId: "polar-reference-weekend",
+        sourceSessionId: "polar-7",
+        sleepProvider: "polar",
+      },
+      {
+        date: "2026-11-15",
+        episodeId: "sleep-2",
+        sourceSessionId: "polar-2",
+        sleepProvider: "polar",
+      },
     ],
     ambiguousReferenceDates: [],
     reason: null,
   },
   actualOnset: "2026-11-14T22:30:00Z",
+  sleepOnset: {
+    timestamp: "2026-11-14T22:30:00Z",
+    method: "provider_detected",
+    source_session_id: "polar-2",
+    source_provider: "polar",
+    duration_minutes: 435,
+  },
   workoutFinish: "2026-11-14T21:30:00Z",
   durationMinutes: 435,
   durationReason: null,
@@ -62,6 +80,14 @@ const latest: LateWorkoutSleepNight = {
     coveredSeconds: 1800,
     reason: null,
     maximums: [{ date: "2026-11-14", bpm: 200, basis: "profile" }],
+    recordings: [
+      {
+        workoutId: "workout-2",
+        providerId: "whoop_ble",
+        deviceId: "strap-2",
+        memberActivityId: null,
+      },
+    ],
   },
   plot: { workoutFinish: position(-45), actualOnset: position(15) },
 };
@@ -101,8 +127,18 @@ const timingOnly: LateWorkoutSleepNight = {
     timestamp: "2026-11-09T22:15:00Z",
     dayClass: "weekday",
     referenceNights: [
-      { date: "2026-11-09", episodeId: "polar-wake-1", sleepProvider: "polar" },
-      { date: "2026-11-10", episodeId: "sleep-1", sleepProvider: "polar" },
+      {
+        date: "2026-11-09",
+        episodeId: "polar-wake-1",
+        sourceSessionId: "polar-1",
+        sleepProvider: "polar",
+      },
+      {
+        date: "2026-11-10",
+        episodeId: "sleep-1",
+        sourceSessionId: "polar-9",
+        sleepProvider: "polar",
+      },
     ],
   },
   finishOffsetMinutes: -120,
@@ -129,6 +165,7 @@ const contextNight: LateWorkoutSleepNight = {
   reason: "This sleep source does not provide a verified onset.",
   habitualOnset: { ...timingOnly.habitualOnset, timestamp: "2026-11-17T22:15:00Z" },
   actualOnset: null,
+  sleepOnset: null,
   durationMinutes: null,
   durationReason: "Time asleep unavailable from this record.",
   workoutFinish: null,
@@ -148,6 +185,11 @@ export const matchedLateWorkoutSleep: LateWorkoutSleep = {
   matchedNightCount: 2,
   measuredLoadNightCount: 1,
   nights: [timingOnly, latest, contextNight],
+};
+
+export const crossYearLateWorkoutSleep: LateWorkoutSleep = {
+  ...matchedLateWorkoutSleep,
+  range: { startDate: "2025-11-29", endDate: "2026-11-29", timezone: "UTC" },
 };
 
 export const timingOnlyLateWorkoutSleep: LateWorkoutSleep = {

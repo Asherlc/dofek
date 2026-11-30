@@ -82,6 +82,11 @@ vi.mock("../../components/ChartTitleWithTooltip", async () => ({
 vi.mock("../../components/MuscleGroupBodyDiagram", async () => ({
   MuscleGroupBodyDiagram: (await testHelpers).activityDetailSimpleMocks.MuscleGroupBodyDiagram,
 }));
+vi.mock("../../components/GhostSessions", () => ({
+  GhostSessions: ({ activityId }: { activityId: string }) => (
+    <span data-testid="ghost-sessions-activity">{activityId}</span>
+  ),
+}));
 vi.mock("../../components/ProviderLogo", async () => ({
   ProviderLogo: (await testHelpers).activityDetailSimpleMocks.ProviderLogo,
 }));
@@ -143,6 +148,13 @@ beforeAll(async () => {
 function renderActivityDetail() {
   return render(<ActivityDetailScreen />);
 }
+
+it("checks protected Ghost eligibility for the canonical activity regardless of its displayed sport", () => {
+  activityRouteParams.id = activityAliasRouteId;
+  mocks.byIdQuery.mockReturnValue(defaultObserver(yogaActivity));
+  renderActivityDetail();
+  expect(screen.getByTestId("ghost-sessions-activity").textContent).toBe(yogaActivity.id);
+});
 
 const authFixture = vi.hoisted(() => ({
   user: { id: "mobile-test-user", name: "Mobile Test User", email: null } satisfies AuthUser,
@@ -681,6 +693,55 @@ describe("ActivityDetailScreen", () => {
     expect(screen.queryByText("Partial power data")).toBeNull();
   });
 
+  it.each([
+    { trainingStressScore: 0, expected: "0.0" },
+    { trainingStressScore: 82.4, expected: "82.4" },
+    { trainingStressScore: null, expected: null },
+  ])("shows stored training stress when present ($trainingStressScore)", async (row) => {
+    mocks.powerZonesQuery.mockReturnValue(
+      defaultObserver({
+        ...configuredPowerZones,
+        trainingStressScore: row.trainingStressScore,
+      }),
+    );
+    renderActivityDetail();
+    if (row.expected) {
+      expect(screen.getByText("Training Stress Score")).toBeTruthy();
+      expect(screen.getByText(row.expected)).toBeTruthy();
+    } else {
+      expect(screen.queryByText("Training Stress Score")).toBeNull();
+    }
+  });
+
+  it("enables powerZones from summary power and shows an overview error without cached zones", async () => {
+    mocks.streamQuery.mockReturnValue(defaultObserver(noPowerStreamPoints));
+    mocks.powerZonesQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isFetching: false,
+      error: new Error("Power zones are unavailable."),
+    });
+    renderActivityDetail();
+    expect(getQueryEnabledFlag(mocks.powerZonesQuery.mock.calls.at(-1)?.[1])).toBe(true);
+    expect(screen.getByText("Power zones are unavailable.")).toBeTruthy();
+    expect(screen.queryByText("Training Stress Score")).toBeNull();
+  });
+
+  it("keeps the overview training stress score during a powerZones refresh error", async () => {
+    mocks.powerZonesQuery.mockReturnValue({
+      ...defaultObserver({
+        ...configuredPowerZones,
+        trainingStressScore: 82.4,
+      }),
+      error: new Error("Power zones failed to refresh"),
+    });
+    renderActivityDetail();
+    expect(screen.getByText("Training Stress Score")).toBeTruthy();
+    expect(screen.getByText("82.4")).toBeTruthy();
+    expect(screen.getByText("Power zones failed to refresh")).toBeTruthy();
+    openPerformance("Power");
+    expect(screen.getByText("Power zones failed to refresh")).toBeTruthy();
+  });
   it("keeps recorded output visible and shows the refresh status only while fetching in Performance", async () => {
     mocks.metricSourcesQuery.mockReturnValue(
       defaultObserver(activityDetailMetricSources.filter((source) => source.key === "power")),
@@ -707,6 +768,55 @@ describe("ActivityDetailScreen", () => {
     renderActivityDetail();
     openPerformance();
     expect(screen.queryByText("Updating metrics…")).toBeNull();
+  });
+
+  it("reserves chart loading until source controls and their readings are ready together", () => {
+    mocks.metricSourcesQuery.mockReturnValue({
+      ...defaultObserver(undefined),
+      isLoading: true,
+    });
+    const view = renderActivityDetail();
+    openPerformance();
+    expect(screen.getByText("Loading charts...")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /source:/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Performance metrics:/ })).toBeNull();
+    expect(screen.queryByText("Updating metrics…")).toBeNull();
+
+    mocks.metricSourcesQuery.mockReturnValue(defaultObserver(activityDetailMetricSources));
+    mocks.streamQuery.mockReturnValue({
+      ...defaultObserver(undefined),
+      isLoading: true,
+      isFetching: true,
+    });
+    view.rerender(<ActivityDetailScreen />);
+    expect(screen.getByText("Loading charts...")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /source:/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Performance metrics:/ })).toBeNull();
+    expect(screen.queryByText("Updating metrics…")).toBeNull();
+
+    mocks.streamQuery.mockReturnValue(defaultObserver(streamPointsWithHrAndPower));
+    view.rerender(<ActivityDetailScreen />);
+    expect(screen.queryByText("Loading charts...")).toBeNull();
+    expect(screen.getByRole("button", { name: /source:/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Performance metrics:/ })).toBeTruthy();
+    expect(screen.getByRole("image", { name: /Heart Rate over activity time/ })).toBeTruthy();
+  });
+
+  it("keeps the initial metric when late HR zones make heart rate available", () => {
+    const powerOnly = streamPointsWithHrAndPower.map((point) => ({ ...point, heartRate: null }));
+    mocks.streamQuery.mockReturnValue(defaultObserver(powerOnly));
+    const view = renderActivityDetail();
+    openPerformance();
+    expect(screen.getByRole("button", { name: "View Power data" })).toBeTruthy();
+
+    mocks.hrZonesQuery.mockReturnValue(
+      defaultObserver([
+        { zone: 2, label: "Endurance", minPct: 56, maxPct: 75, seconds: 600, percent: 100 },
+      ]),
+    );
+    view.rerender(<ActivityDetailScreen />);
+    expect(screen.getByRole("button", { name: "View Power data" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "View Heart Rate data" })).toBeNull();
   });
 
   it("does not show the previous ride's output after navigating to another activity", async () => {
@@ -1119,7 +1229,17 @@ it("keeps mobile pickers available after a source read fails", async () => {
   expect(screen.getByRole("button", { name: "Heart Rate source: Garmin" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "View Heart Rate data" }));
   expect(screen.getByText("140 bpm")).toBeTruthy();
-  expect(screen.getByText("Showing previous readings from WHOOP")).toBeTruthy();
+  const priorReadingsHint = screen.getByText("Showing previous readings from WHOOP");
+  expect(priorReadingsHint).toBeTruthy();
+  expect(screen.getByText("Updating metrics…")).toBeTruthy();
+  const plot = screen.getByRole("image", { name: /Heart Rate over activity time/ });
+  expect(
+    plot.compareDocumentPosition(priorReadingsHint) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    plot.compareDocumentPosition(screen.getByText("Updating metrics…")) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
   failGarminRead();
   routeView.rerender(<ActivityDetailScreen />);
   fireEvent.click(screen.getByRole("button", { name: "Heart Rate source: Garmin" }));

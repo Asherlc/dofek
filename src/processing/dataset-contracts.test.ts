@@ -130,25 +130,35 @@ describe("dataset contracts", () => {
     expect(training?.analyticsModels).toContain("activity_heart_rate_distribution");
   });
 
-  it.each(["activity", "metric_stream"])(
-    "rebuilds the FIT heart-rate model and refreshes Sleep after %s changes",
-    (dataType) => {
-      const activity = datasetsForProvider("fit-file", [dataType]).find(
+  it.each([
+    ["activity", "apple_health"],
+    ["metric_stream", "whoop_ble"],
+  ])(
+    "rebuilds heart-rate coverage and refreshes Sleep after %s changes from %s",
+    (dataType, provider) => {
+      const activity = datasetsForProvider(provider, [dataType]).find(
         (contract) => contract.key === "activity",
       );
-      expect(activity?.analyticsModels).toContain("activity_fit_heart_rate");
+      expect(activity?.analyticsModels).toContain("activity_heart_rate_coverage");
       expect(
         buildProcessingCacheEvents({
-          runId: "fit-rebuild",
-          targets: [{ operationId: "fit-import", datasetKey: "activity", userId: "fit-user" }],
+          runId: "coverage-rebuild",
+          targets: [
+            { operationId: "coverage-import", datasetKey: "activity", userId: "coverage-user" },
+          ],
           outcomes: [
             {
-              userId: "fit-user",
+              userId: "coverage-user",
               path: "sleep.lateWorkouts",
               status: "succeeded",
               errorMessage: null,
             },
-            { userId: "fit-user", path: "sleep.list", status: "failed", errorMessage: "unrelated" },
+            {
+              userId: "coverage-user",
+              path: "sleep.list",
+              status: "failed",
+              errorMessage: "unrelated",
+            },
           ],
         }),
       ).toMatchObject([{ status: "succeeded" }]);

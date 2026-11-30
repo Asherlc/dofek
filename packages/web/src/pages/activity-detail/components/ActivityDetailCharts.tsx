@@ -344,14 +344,6 @@ export function MetricsChart({
                       className="max-w-60 rounded-r-md border-l border-border px-2"
                     />
                   ))}
-                {sourceAttribution[metric.key] &&
-                  (metric.samples.some((sample) => sample.value != null) ||
-                    (metric.key === "heartRate" &&
-                      heartRateContext?.points.some((sample) => sample.value != null))) && (
-                    <span role="status" className="px-2 text-xs text-muted">
-                      {sourceAttribution[metric.key]}
-                    </span>
-                  )}
               </div>
             ))}
           </fieldset>
@@ -364,6 +356,7 @@ export function MetricsChart({
     formatter: () =>
       `${escapeTooltipHtml(annotation.label)}<br/>${escapeTooltipHtml(formatDateTime(new Date(annotation.startedAt)))}${annotation.endedAt ? ` – ${escapeTooltipHtml(formatDateTime(new Date(annotation.endedAt)))}` : ""}`,
   });
+  const visibleRightAxisCount = metrics.slice(1).filter((metric) => isVisible(metric.name)).length;
   const yAxes = metrics.map((metric, index) => {
     const visible = isVisible(metric.name);
     const isFirst = index === 0;
@@ -371,6 +364,7 @@ export function MetricsChart({
     const visibleRightBefore = metrics.slice(1, index).filter((m) => isVisible(m.name)).length;
     const firstVisibleIndex = metrics.findIndex((m) => isVisible(m.name));
     const showSplitLine = visible && index === firstVisibleIndex;
+    const verticalTitle = !isFirst && visibleRightAxisCount > 1;
 
     return {
       ...dofekAxis.value({
@@ -386,6 +380,9 @@ export function MetricsChart({
       }),
       show: visible,
       offset: !isFirst && visibleRightBefore > 0 ? visibleRightBefore * 60 : 0,
+      nameLocation: verticalTitle ? "middle" : "end",
+      nameRotate: verticalTitle ? 90 : 0,
+      nameGap: verticalTitle ? 43 : 15,
     };
   });
 
@@ -476,8 +473,6 @@ export function MetricsChart({
         }
       : {}),
   }));
-
-  const visibleRightAxisCount = metrics.slice(1).filter((m) => isVisible(m.name)).length;
 
   const option = {
     aria: {
@@ -571,6 +566,24 @@ export function MetricsChart({
           replaceMerge={["series"]}
         />
       )}
+      {metrics
+        .filter(
+          (metric) =>
+            sourceAttribution[metric.key] &&
+            (metric.samples.some((sample) => sample.value != null) ||
+              (metric.key === "heartRate" &&
+                heartRateContext?.points.some((sample) => sample.value != null))),
+        )
+        .map((metric) => (
+          <p
+            role="status"
+            key={metric.key}
+            aria-label={`${metric.name}: ${sourceAttribution[metric.key]}`}
+            className="mt-2 text-xs text-muted"
+          >
+            {sourceAttribution[metric.key]}
+          </p>
+        ))}
       {hasHr && isVisible("Heart Rate") && climbs.length > 0 && (
         <details className="mt-2 text-xs text-muted">
           <summary className="cursor-pointer">Climbs ({climbs.length})</summary>

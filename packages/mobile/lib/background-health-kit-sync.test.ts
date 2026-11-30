@@ -71,6 +71,7 @@ vi.mock("./device-erasure-cutoff", async (importOriginal) => {
 import {
   type HealthKitSample,
   queryDailyStatistics,
+  queryRunningStepSamples,
   querySleepSamples,
   queryWorkoutRoutes,
   queryWorkouts,
@@ -529,35 +530,48 @@ describe("initBackgroundHealthKitSync", () => {
     vi.useRealTimers();
   });
 
-  it("does not report TRPCClientError background fetch timeouts to Sentry (DOFEK-MOBILE-19)", async () => {
-    vi.useFakeTimers();
-    const client = createMockClient();
-    await initBackgroundHealthKitSync(client);
-    await vi.runAllTimersAsync();
-    mockCaptureException.mockClear();
-    vi.mocked(queryDailyStatistics).mockResolvedValueOnce([{ date: "2026-03-22", value: 1_000 }]);
-    const timeoutError = new Error("fetch failed: UnexpectedException: The request timed out.");
-    client.healthKitSync.pushQuantitySamples.mutate.mockRejectedValueOnce(
-      new Error("TRPCClientError", { cause: timeoutError }),
-    );
+  it.each([
+    ["native fetch timeout", "fetch failed: UnexpectedException: The request timed out."],
+    [
+      "non-JSON HTTP 408 upload diagnostic",
+      "Non-JSON tRPC response from healthKitSync.pushQuantitySamples: 408 request timed out, content-type absent, ",
+    ],
+  ])(
+    "does not report a wrapped %s to Sentry (DOFEK-MOBILE-19/37)",
+    async (_label, diagnosticMessage) => {
+      vi.useFakeTimers();
+      try {
+        const client = createMockClient();
+        await initBackgroundHealthKitSync(client);
+        await vi.runAllTimersAsync();
+        mockCaptureException.mockClear();
+        vi.mocked(queryDailyStatistics).mockResolvedValueOnce([
+          { date: "2026-03-22", value: 1_000 },
+        ]);
+        client.healthKitSync.pushQuantitySamples.mutate.mockRejectedValueOnce(
+          new Error("TRPCClientError", { cause: new Error(diagnosticMessage) }),
+        );
 
-    const listener = mockAddSampleUpdateListener.mock.calls[0][0];
-    listener({
-      typeIdentifier: "HKQuantityTypeIdentifierStepCount",
-      updateId: "update-1",
-    });
+        const listener = mockAddSampleUpdateListener.mock.calls[0][0];
+        listener({
+          typeIdentifier: "HKQuantityTypeIdentifierStepCount",
+          updateId: "update-1",
+        });
 
-    await vi.advanceTimersByTimeAsync(5000);
-    await vi.runAllTimersAsync();
+        await vi.advanceTimersByTimeAsync(5000);
+        await vi.runAllTimersAsync();
 
-    expect(mockCaptureException).not.toHaveBeenCalled();
-    expect(mockLoggerInfo).toHaveBeenCalledWith(
-      "bg-healthkit-sync",
-      "Background HealthKit upload timed out; retrying on next delivery",
-    );
-    expect(mockCompleteObserverUpdates).toHaveBeenCalledWith(["update-1"], false);
-    vi.useRealTimers();
-  });
+        expect(mockCaptureException).not.toHaveBeenCalled();
+        expect(mockLoggerInfo).toHaveBeenCalledWith(
+          "bg-healthkit-sync",
+          "Background HealthKit upload timed out; retrying on next delivery",
+        );
+        expect(mockCompleteObserverUpdates).toHaveBeenCalledWith(["update-1"], false);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("does not report observer sync result errors that are only transient timeouts", async () => {
     vi.useFakeTimers();
@@ -682,6 +696,95 @@ describe("initBackgroundHealthKitSync", () => {
     );
     expect(mockCompleteObserverUpdates).toHaveBeenCalledWith(["update-1"], false);
     vi.useRealTimers();
+  });
+
+  it("defers incomplete running-step authorization without capturing or acknowledging success", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = createMockClient();
+      const refreshQueries = vi.fn();
+      await initBackgroundHealthKitSync(client, refreshQueries);
+      await vi.runAllTimersAsync();
+      refreshQueries.mockClear();
+      mockCaptureException.mockClear();
+      mockCompleteObserverUpdates.mockClear();
+      mockLoggerInfo.mockClear();
+      vi.mocked(queryDailyStatistics).mockClear();
+      mockQueryAnchoredSamples.mockClear();
+      vi.mocked(queryRunningStepSamples).mockClear();
+      vi.mocked(queryDailyStatistics).mockResolvedValueOnce([{ date: "2026-03-22", value: 1000 }]);
+      client.healthKitSync.pushQuantitySamples.mutate.mockResolvedValueOnce({
+        inserted: 2,
+        errors: [],
+      });
+      vi.mocked(queryRunningStepSamples).mockRejectedValueOnce(
+        Object.assign(new Error("Authorization not determined"), {
+          code: "HEALTHKIT_AUTHORIZATION_NOT_DETERMINED",
+        }),
+      );
+
+      const listener = mockAddSampleUpdateListener.mock.calls[0][0];
+      listener({
+        typeIdentifier: "HKQuantityTypeIdentifierStepCount",
+        updateId: "steps-auth-pending",
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.runAllTimersAsync();
+
+      expect(client.healthKitSync.recordSync.mutate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: "degraded",
+          recordCount: 2,
+          origin: "unknown",
+        }),
+      );
+      expect(refreshQueries).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(mockCompleteObserverUpdates).toHaveBeenCalledExactlyOnceWith(
+        ["steps-auth-pending"],
+        false,
+      );
+      expect(mockLoggerInfo).toHaveBeenCalledWith(
+        "bg-healthkit-sync",
+        "Sync stage completed",
+        expect.objectContaining({
+          operation: "queryRunningStepSamples",
+          outcome: "deferred",
+        }),
+      );
+      expect(mockLoggerInfo).toHaveBeenCalledWith(
+        "bg-healthkit-sync",
+        "Running step authorization not determined; deferring catch-up until the next delivery",
+        { deleted: 0, inserted: 2 },
+      );
+      expect(vi.mocked(queryRunningStepSamples)).toHaveBeenCalledTimes(1);
+
+      mockCompleteObserverUpdates.mockClear();
+      vi.mocked(queryDailyStatistics).mockClear();
+      mockQueryAnchoredSamples.mockClear();
+      vi.mocked(queryRunningStepSamples).mockClear();
+      vi.mocked(queryRunningStepSamples).mockResolvedValueOnce({ workouts: [], samples: [] });
+      listener({
+        typeIdentifier: "HKQuantityTypeIdentifierHeartRate",
+        updateId: "heart-rate-catch-up",
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.runAllTimersAsync();
+
+      expect(vi.mocked(queryDailyStatistics).mock.calls.map(([type]) => type)).toEqual([
+        "HKQuantityTypeIdentifierStepCount",
+      ]);
+      expect(mockQueryAnchoredSamples.mock.calls.map(([type]) => type)).toEqual([
+        "HKQuantityTypeIdentifierHeartRate",
+      ]);
+      expect(vi.mocked(queryRunningStepSamples)).toHaveBeenCalledTimes(1);
+      expect(mockCompleteObserverUpdates).toHaveBeenCalledExactlyOnceWith(
+        ["heart-rate-catch-up"],
+        true,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reports partial sync errors without labeling completed stages as succeeded", async () => {

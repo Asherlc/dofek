@@ -47,7 +47,7 @@ export const SELECTED_CHART_RANGE_ENDPOINTS = {
     input: "dateRange",
   },
   "dailyMetrics.list": { defaultDays: 30, routerFile: "daily-metrics.ts", input: "dateRange" },
-  "dailyMetrics.trends": { defaultDays: 30, routerFile: "daily-metrics.ts", input: "dateRange" },
+  "dailyMetrics.trends": { defaultDays: 30, routerFile: "daily-metrics.ts", input: "custom" },
   "durationCurves.paceCurve": {
     defaultDays: 90,
     routerFile: "duration-curves.ts",
@@ -311,18 +311,6 @@ export function dateWindowEnd(endDate: string): SQL {
  */
 export function timestampWindowStart(endDate: string, days: number): SQL {
   return sql`(${endDate}::date - ${days}::int)::timestamp`;
-}
-
-export function timestampWindowStartPredicate(
-  column: SQL,
-  endDate: string,
-  days: RangeDays,
-  operator: RangeOperator = ">",
-): SQL {
-  if (days === null) return sql``;
-  return operator === ">="
-    ? sql`AND ${column} >= ${timestampWindowStart(endDate, days)}`
-    : sql`AND ${column} > ${timestampWindowStart(endDate, days)}`;
 }
 
 export function currentDateRangePredicate(

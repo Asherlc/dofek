@@ -5,7 +5,7 @@ type ProcessingStatusQuery = { datasets?: readonly ["recovery"] };
 type ProcessingStatus = "ready" | "active" | "failed";
 type ProcessingStatusResult = {
   overallStatus: ProcessingStatus;
-  datasets: readonly [{ key: "recovery"; status: ProcessingStatus }];
+  datasets: readonly { key: string; status: ProcessingStatus }[];
 };
 
 const processingStatusMock = vi.hoisted(() =>
@@ -56,6 +56,25 @@ vi.mock("../repositories/processing-repository.ts", () => ({
       return processingStatusMock(input);
     }
   },
+}));
+
+const sleepDurationReadingMock = vi.hoisted(() =>
+  vi.fn(async (_input: unknown) => ({
+    value: 465,
+    baseline: 415,
+    sampleDeviation: 26.5,
+    observedDays: 3,
+    provenance: {
+      latestDate: "2024-01-16",
+      sourceProviders: ["whoop"],
+      observedDays: 3,
+      windowDays: 30,
+    },
+  })),
+);
+
+vi.mock("../services/sleep-duration-status.ts", () => ({
+  getSleepDurationReading: sleepDurationReadingMock,
 }));
 
 import { dailyMetricsRouter } from "./daily-metrics.ts";
@@ -290,6 +309,59 @@ describe("dailyMetricsRouter", () => {
       await makeCaller([]).trends({ days: 30, endDate: "2024-01-16" });
 
       expect(processingStatusMock).toHaveBeenCalledWith({ datasets: ["recovery"] });
+    });
+
+    it("adds the sleep duration reading when the caller opts in", async () => {
+      processingStatusMock.mockClear();
+      processingStatusMock.mockResolvedValueOnce({
+        overallStatus: "ready",
+        datasets: [
+          { key: "recovery", status: "ready" },
+          { key: "sleep", status: "active" },
+        ],
+      });
+      sleepDurationReadingMock.mockClear();
+      const sensorStore = makeMockSensorStore([]);
+      const accessWindow = {
+        kind: "full" as const,
+        paid: true as const,
+        reason: "paid_grant" as const,
+      };
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([makeTrendsRow()]) },
+        sensorStore,
+        userId: "user-1",
+        timezone: "UTC",
+        accessWindow,
+      });
+
+      const result = await caller.trends({
+        days: 30,
+        endDate: "2024-01-16",
+        includeSleepDuration: true,
+      });
+
+      expect(processingStatusMock).toHaveBeenCalledWith({ datasets: ["recovery", "sleep"] });
+      expect(sleepDurationReadingMock).toHaveBeenCalledWith({
+        sensorStore,
+        userId: "user-1",
+        timezone: "UTC",
+        accessWindow,
+        endDate: "2024-01-16",
+      });
+      expect(result?.healthStatus).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            metric: "sleep_duration",
+            value: 465,
+            valueText: "7h 45m",
+            baseline: 415,
+            baselineText: "6h 55m",
+            provenance: expect.objectContaining({ observedDays: 3, windowDays: 30 }),
+            baselineProgress: expect.objectContaining({ blocker: "syncing" }),
+          }),
+        ]),
+      );
     });
 
     it("returns first row or null", async () => {

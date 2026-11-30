@@ -1,4 +1,19 @@
-import { formatDurationMinutes, formatTimeOnly } from "./format.ts";
+import {
+  formatDateMedium,
+  formatDateShort,
+  formatDurationMinutes,
+  formatTimeOnly,
+} from "./format.ts";
+
+/** Selected-range caption for the late workouts and sleep card (UTC calendar dates). */
+export function rangeLabel(startDate: string | null, endDate: string | null): string | null {
+  if (startDate === null || endDate === null) return null;
+  const utc = { timeZone: "UTC" } as const;
+  if (startDate.slice(0, 4) === endDate.slice(0, 4)) {
+    return `${formatDateShort(startDate, utc)} – ${formatDateMedium(endDate, utc)}`;
+  }
+  return `${formatDateMedium(startDate, utc)} – ${formatDateMedium(endDate, utc)}`;
+}
 
 interface SleepNightLabelInput {
   actualOnset: string | null;

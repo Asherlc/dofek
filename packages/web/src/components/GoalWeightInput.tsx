@@ -27,6 +27,7 @@ export function GoalWeightInput() {
       void utils.bodyAnalytics.weightOverview.invalidate();
       void utils.bodyAnalytics.weightPrediction.invalidate();
       void utils.settings.invalidate();
+      void utils.insights.findings.invalidate();
       setSaveError(null);
       setEditing(false);
     },

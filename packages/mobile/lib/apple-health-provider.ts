@@ -6,7 +6,6 @@ import {
   isAvailable,
   queryAnchoredSamples,
   queryCategorySamples,
-  queryClinicalRecords,
   queryDailyStatistics,
   queryQuantitySamples,
   queryRunningStepChanges,
@@ -273,8 +272,9 @@ export class AppleHealthSyncService {
 
     await assertCanContinue?.();
     try {
+      const degraded = result.errors.length > 0 || result.runningStepAuthorizationPending === true;
       await this.#trpcClient.healthKitSync.recordSync.mutate({
-        status: result.errors.length > 0 ? "degraded" : "success",
+        status: degraded ? "degraded" : "success",
         recordCount: result.inserted + result.deleted,
         durationMs: Date.now() - startedAt,
         ...(result.errors.length > 0 ? { errorMessage: result.errors.join("; ") } : {}),
@@ -441,8 +441,6 @@ export const defaultAppleHealthAdapter: HealthKitAdapter = {
   completeAnchoredQuery,
   queryAnchoredSamples,
   queryCategorySamples,
-  queryClinicalRecords: (typeIdentifier, startDate, endDate) =>
-    queryClinicalRecords(typeIdentifier, startDate, endDate),
   queryDailyStatistics,
   queryQuantitySamples,
   queryWorkouts,
