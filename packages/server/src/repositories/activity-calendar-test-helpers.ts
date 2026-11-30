@@ -75,6 +75,20 @@ export function makeDatabase(
   } satisfies Pick<Database, "execute">;
 }
 
+export function makeMapReadinessRow(
+  activityId: string,
+  status: "processing" | "awaiting_summary" | "unavailable",
+) {
+  const epoch = "1970-01-01 00:00:00.000000000";
+  const recent = "2026-03-20 12:00:00.000000000";
+  return {
+    activity_id: activityId,
+    changed_at: status === "processing" ? recent : epoch,
+    refreshed_at: status === "awaiting_summary" ? recent : epoch,
+    has_gps: status === "awaiting_summary",
+  };
+}
+
 export function makeSensorStore(rowSets: Record<string, unknown>[][]): ActivitySensorStore {
   const query = vi.fn();
   for (const rows of rowSets) {

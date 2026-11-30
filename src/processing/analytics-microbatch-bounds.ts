@@ -49,7 +49,7 @@ const replaySampleBoundsRowsSchema = z.tuple([
 
 const sampleTableRowsSchema = z.tuple([
   z.object({
-    table_count: z.number(),
+    result: z.literal([0, 1]),
   }),
 ]);
 
@@ -84,15 +84,13 @@ FROM ingest.metric_stream`,
   const [sampleTable] = sampleTableRowsSchema.parse(
     await clickHouse
       .query({
-        query: `SELECT count() AS table_count
-FROM system.tables
-WHERE database = 'analytics' AND name = 'activity_sensor_sample'`,
+        query: "EXISTS TABLE analytics.activity_sensor_sample",
         format: "JSONEachRow",
       })
       .then((response) => response.json()),
   );
   let sampleBegin: string | null = null;
-  if (sampleTable.table_count > 0) {
+  if (sampleTable.result === 1) {
     // Membership and activity-bound changes add no sensor timestamps. Replay
     // published keys on the model's refresh-time axis when they no longer match
     // the canonical active set or window. Tombstones are included: a member can

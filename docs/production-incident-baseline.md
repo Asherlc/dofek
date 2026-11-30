@@ -40923,3 +40923,23 @@ Local qualification and CI are separate from production throughput acceptance. T
 - **Retrospective.** The native stack identified the blocking API directly. If
   the hang recurs, correlating its timestamp with the lifecycle events that request
   cancellation would help identify the initiating path.
+
+## 2026-11-30 — Canonical activity history PR mutation gates
+
+- **Impact and evidence.** PR #3534 could not merge. The `Run Stryker` step
+  reported `Final mutation score 72.22 under breaking threshold 75` for
+  analytics bounds and `Final mutation score 66.67 under breaking threshold 75`
+  for summary enrichment. The integration shards and web E2E passed. The
+  dispatch run tested the last commit's diff and selected no mutation shards.
+  [Pull-request run](https://github.com/Asherlc/dofek/actions/runs/46441294239)
+  · [Dispatch run](https://github.com/Asherlc/dofek/actions/runs/46441313379)
+  · [Mutation diff selection](../.github/workflows/check-server.yml).
+- **Cause and fix.** Summary tests missed missing authorization versions and
+  the active-member subset. Bounds tests missed malformed result rows and
+  evaluated the schema only at module load. The new tests exercise both
+  contracts. The existence probe uses ClickHouse's numeric `EXISTS TABLE`
+  result, which remains numeric when JSON quotes 64-bit integers.
+  [ClickHouse EXISTS](https://clickhouse.com/docs/reference/statements/exists).
+- **Validation and follow-up.** Local runs with the CI Stryker configuration
+  scored 100% for summary enrichment and 94.44% for bounds. Use the
+  pull-request event's required checks to confirm the final branch.

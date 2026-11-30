@@ -7,6 +7,7 @@ import {
   expectDedupedActivitiesWithSummaryMetrics,
   makeActivityRow,
   makeDatabase,
+  makeMapReadinessRow,
   makeSensorStore,
   normalizeSql,
 } from "./activity-calendar-test-helpers.ts";
@@ -1098,7 +1099,7 @@ describe("ActivitiesCalendarRepository", () => {
             member_activity_ids: status === undefined ? [] : ["pending-member"],
           }),
         ],
-        ...(status === undefined ? [] : [[{ activity_id: "pending", status }]]),
+        ...(status === undefined ? [] : [[makeMapReadinessRow("pending", status)]]),
       ]);
       const repository = new ActivitiesCalendarRepository(
         makeDatabase([]),
@@ -1150,10 +1151,9 @@ describe("ActivitiesCalendarRepository", () => {
     const sensorStore = makeSensorStore([
       rows,
       [],
-      ["no-centroid", "missing-latitude", "missing-longitude"].map((id) => ({
-        activity_id: id,
-        status: "processing",
-      })),
+      ["no-centroid", "missing-latitude", "missing-longitude"].map((id) =>
+        makeMapReadinessRow(id, "processing"),
+      ),
     ]);
     const repository = new ActivitiesCalendarRepository(
       makeDatabase([]),

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { ZodError } from "zod";
 import {
   type AnalyticsMicrobatchQueryClient,
   resolveAnalyticsMicrobatchBounds,
@@ -13,7 +14,7 @@ function clickHouseWithRows(
     query: vi
       .fn()
       .mockResolvedValueOnce({ json: async () => structuredClone(rows) })
-      .mockResolvedValueOnce({ json: async () => [{ table_count: sampleTableExists ? 1 : 0 }] })
+      .mockResolvedValueOnce({ json: async () => [{ result: sampleTableExists ? 1 : 0 }] })
       .mockResolvedValueOnce({ json: async () => [{ sample_begin: sampleBegin }] }),
   };
 }
@@ -40,11 +41,11 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
       format: "JSONEachRow",
     });
     expect(clickHouse.query).toHaveBeenCalledWith({
-      query: expect.stringContaining("analytics.activity_sensor_sample"),
+      query: expect.stringContaining("FROM analytics.activity_sensor_sample"),
       format: "JSONEachRow",
     });
     expect(clickHouse.query).toHaveBeenCalledWith({
-      query: expect.stringContaining("system.tables"),
+      query: "EXISTS TABLE analytics.activity_sensor_sample",
       format: "JSONEachRow",
     });
   });
@@ -117,4 +118,47 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
       activity_sensor_sample_begin: "2025-06-07",
     });
   });
+
+  it.each([
+    {
+      name: "missing existence row",
+      existenceRows: [],
+      replayRows: [{ sample_begin: null }],
+      issuePath: [],
+    },
+    {
+      name: "invalid existence result",
+      existenceRows: [{ result: 2 }],
+      replayRows: [{ sample_begin: null }],
+      issuePath: [0, "result"],
+    },
+    { name: "missing replay row", existenceRows: [{ result: 1 }], replayRows: [], issuePath: [] },
+    {
+      name: "invalid replay date",
+      existenceRows: [{ result: 1 }],
+      replayRows: [{ sample_begin: "not-a-date" }],
+      issuePath: [0, "sample_begin"],
+    },
+  ])(
+    "rejects an unexpected ClickHouse response with $name",
+    async ({ existenceRows, replayRows, issuePath }) => {
+      // Load the module within the test so mutation coverage exercises its schema definitions.
+      vi.resetModules();
+      const { resolveAnalyticsMicrobatchBounds: resolveBounds } = await import(
+        "./analytics-microbatch-bounds.ts"
+      );
+      const clickHouse: AnalyticsMicrobatchQueryClient = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce({ json: async () => [{ scalar_begin: null }] })
+          .mockResolvedValueOnce({ json: async () => existenceRows })
+          .mockResolvedValueOnce({ json: async () => replayRows }),
+      };
+
+      await expect(resolveBounds(clickHouse)).rejects.toMatchObject({
+        name: ZodError.name,
+        issues: [{ path: issuePath }],
+      });
+    },
+  );
 });

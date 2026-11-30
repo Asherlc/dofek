@@ -9,6 +9,9 @@ const readinessParamsSchema = z.object({
   memberActivityIds: z.array(z.string()),
 });
 
+const epoch = "1970-01-01 00:00:00.000000000";
+const locationChangedAt = "2026-10-02 16:00:00.000000001";
+
 describe("getActivityMapReadiness", () => {
   it("keeps each record, canonical route, and member associated in the user-scoped request", async () => {
     let capturedParams: Record<string, unknown> | undefined;
@@ -20,9 +23,19 @@ describe("getActivityMapReadiness", () => {
       ): Promise<z.infer<TSchema>[]> => {
         capturedParams = params;
         return [
-          { activity_id: "record-a", status: "processing" },
-          { activity_id: "record-b", status: "awaiting_summary" },
-          { activity_id: "record-c", status: "unavailable" },
+          {
+            activity_id: "record-a",
+            changed_at: locationChangedAt,
+            refreshed_at: epoch,
+            has_gps: false,
+          },
+          {
+            activity_id: "record-b",
+            changed_at: locationChangedAt,
+            refreshed_at: locationChangedAt,
+            has_gps: true,
+          },
+          { activity_id: "record-c", changed_at: epoch, refreshed_at: epoch, has_gps: false },
         ].map((row) => schema.parse(row));
       },
     };
@@ -60,7 +73,14 @@ describe("getActivityMapReadiness", () => {
       ): Promise<z.infer<TSchema>[]> => {
         capturedQuery = query;
         capturedParams = params;
-        return [schema.parse({ activity_id: "record-a", status: "awaiting_summary" })];
+        return [
+          schema.parse({
+            activity_id: "record-a",
+            changed_at: epoch,
+            refreshed_at: locationChangedAt,
+            has_gps: true,
+          }),
+        ];
       },
     };
 
@@ -120,52 +140,41 @@ describe("getActivityMapReadiness", () => {
     expect(allMembers.at(-1)).toBe("member-1001-4");
   });
 
-  it("does not change a group's status based on which chunk contains it", async () => {
-    const splitGroup = "split-group";
-    const makeActivities = (placeSplitFirst: boolean) => {
-      const records = Array.from({ length: 249 }, (_, index) => {
-        const suffix = index + 1;
-        return {
-          id: `record-${suffix}`,
-          routeActivityId: `route-${suffix}`,
-          memberActivityIds: [
-            `member-${suffix}-1`,
-            `member-${suffix}-2`,
-            `member-${suffix}-3`,
-            `member-${suffix}-4`,
-          ],
-        };
-      });
-      const split = {
-        id: splitGroup,
-        routeActivityId: "split-route",
-        memberActivityIds: Array.from({ length: 8 }, (_, index) => `split-member-${index + 1}`),
-      };
-      return placeSplitFirst ? [split, ...records] : [...records, split];
-    };
-    const statusFor = (activities: ReturnType<typeof makeActivities>) => {
-      const captured: Array<Record<string, unknown>> = [];
-      const sensorStore = {
-        query: async <TSchema extends z.ZodType>(
-          schema: TSchema,
-          _query: string,
-          params?: Record<string, unknown>,
-        ): Promise<z.infer<TSchema>[]> => {
-          captured.push(params ?? {});
-          const parsed = readinessParamsSchema.parse(params);
-          const status = parsed.memberActivityIds.includes("split-member-1")
-            ? "processing"
-            : "unavailable";
-          return [schema.parse({ activity_id: splitGroup, status })];
-        },
-      };
-      return getActivityMapReadiness(sensorStore, "requested-user", activities);
+  it.each([
+    ["2026-10-02 16:00:00.000000000", "processing"],
+    ["2026-10-02 16:00:00.000000002", "awaiting_summary"],
+  ] as const)("compares a split group's evidence at refresh %s", async (refreshedAt, status) => {
+    const groupId = "split-group";
+    const members = [
+      "changed-member",
+      ...Array.from({ length: 999 }, (_, index) => `member-${index}`),
+      "projected-member",
+    ];
+    const sensorStore = {
+      query: async <TSchema extends z.ZodType>(
+        schema: TSchema,
+        _query: string,
+        params?: Record<string, unknown>,
+      ): Promise<z.infer<TSchema>[]> => {
+        const { memberActivityIds } = readinessParamsSchema.parse(params);
+        const hasGps = memberActivityIds.includes("projected-member");
+        return [
+          schema.parse({
+            activity_id: groupId,
+            changed_at: memberActivityIds.includes("changed-member") ? locationChangedAt : epoch,
+            refreshed_at: hasGps ? refreshedAt : epoch,
+            has_gps: hasGps,
+          }),
+        ];
+      },
     };
 
-    const first = await statusFor(makeActivities(true));
-    const last = await statusFor(makeActivities(false));
-    expect(first.get(splitGroup)).toBe("processing");
-    expect(last.get(splitGroup)).toBe("processing");
+    for (const memberActivityIds of [members, [...members].reverse()]) {
+      const readiness = await getActivityMapReadiness(sensorStore, "requested-user", [
+        { id: groupId, routeActivityId: groupId, memberActivityIds },
+      ]);
+      expect(readiness.get(groupId)).toBe(status);
+    }
   });
 
   it("keeps a canonical activity's members together when a chunk boundary falls inside it", async () => {
@@ -198,7 +207,14 @@ describe("getActivityMapReadiness", () => {
         params?: Record<string, unknown>,
       ): Promise<z.infer<TSchema>[]> => {
         captured.push(params ?? {});
-        return [schema.parse({ activity_id: splitGroup, status: "processing" })];
+        return [
+          schema.parse({
+            activity_id: splitGroup,
+            changed_at: locationChangedAt,
+            refreshed_at: epoch,
+            has_gps: false,
+          }),
+        ];
       },
     };
 

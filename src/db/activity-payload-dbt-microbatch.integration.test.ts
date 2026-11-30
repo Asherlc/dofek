@@ -1021,7 +1021,7 @@ describe("activity payload dbt batch reconciliation", () => {
         .replaceAll("{{ ref('deduped_sensor') }}", `${database}.deduped_sensor`)
         .replaceAll("{{ ref('deduped_activities') }}", `${database}.deduped_activities`)
         .replaceAll("{{ ref('sensor_scalar_sample') }}", `${database}.sensor_scalar_sample`)
-        .concat("\nSETTINGS max_threads = 1, join_use_nulls = 1");
+        .concat("\nSETTINGS max_threads = 1, join_use_nulls = 1, max_rows_to_sort = 16");
     const rebuildActivitySamples = async () => {
       await client.command({
         query: `DROP TABLE IF EXISTS ${database}.activity_sensor_sample SYNC`,
@@ -1104,6 +1104,18 @@ describe("activity payload dbt batch reconciliation", () => {
       query: `CREATE TABLE ${database}.deduped_sensor
         ENGINE = ReplacingMergeTree(refresh_version)
         ORDER BY (user_id, channel, recorded_at) AS ${renderSensor()}`,
+    });
+    // Only the two candidates for the published key should reach the version sort.
+    await client.command({
+      query: `INSERT INTO ${database}.sensor_scalar_sample (
+        id, user_id, recorded_at, channel, provider_id, measurement_kind, scalar,
+        provider_priority, _peerdb_synced_at, _peerdb_is_deleted
+      )
+      SELECT generateUUIDv4(), toUUID('${userId}'),
+        toDateTime64('${recordedAt}', 9, 'UTC') + toIntervalSecond(number + 1),
+        'heart_rate', 'lower', 'direct', 130, 20,
+        toDateTime64('2026-09-04 11:00:00', 9, 'UTC'), 0
+      FROM numbers(32)`,
     });
     await client.command({
       query: `INSERT INTO ${database}.deduped_activities (

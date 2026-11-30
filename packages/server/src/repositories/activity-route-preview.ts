@@ -20,19 +20,16 @@ interface RoutePreviewSensorStore {
 const routePreviewMaxPoints = 96;
 const activityMapReadinessRowSchema = z.object({
   activity_id: z.string(),
-  status: z.enum(["processing", "awaiting_summary", "unavailable"]),
+  changed_at: z.string(),
+  refreshed_at: z.string(),
+  has_gps: z.boolean(),
 });
-type ActivityMapReadinessStatus = z.infer<typeof activityMapReadinessRowSchema>["status"];
+type ActivityMapReadinessStatus = "processing" | "awaiting_summary" | "unavailable";
 
 // The readiness query flattens groups to member slots and sends three parallel
 // arrays. Bound each request by flattened rows so large canonical groups cannot
 // exceed ClickHouse's form-field limit.
 const activityMapReadinessChunkSize = 1_000;
-const readinessRank: Record<ActivityMapReadinessStatus, number> = {
-  processing: 2,
-  awaiting_summary: 1,
-  unavailable: 0,
-};
 
 export async function getActivityMapReadiness(
   sensorStore: RoutePreviewSensorStore,
@@ -48,42 +45,32 @@ export async function getActivityMapReadiness(
   // readiness must use the same active set. Record-level reads keep provenance
   // members because they can still surface an absent member's pending state.
   const historyScope = activities[0]?.activeMemberActivityIds !== undefined;
-  const groupedMembers = activities
-    .map((activity) => ({
-      activity,
-      memberActivityIds: activity.activeMemberActivityIds ?? activity.memberActivityIds,
-    }))
-    .filter((group) => group.memberActivityIds.length > 0);
-  if (groupedMembers.length === 0) return new Map();
 
-  // Keep every member of a canonical activity in one request so its readiness
-  // cannot depend on where a chunk boundary lands.
-  const chunks: (typeof groupedMembers)[] = [];
-  let pending: typeof groupedMembers = [];
-  let pendingMembers = 0;
-  for (const group of groupedMembers) {
-    if (
-      pendingMembers + group.memberActivityIds.length > activityMapReadinessChunkSize &&
-      pending.length > 0
-    ) {
-      chunks.push(pending);
-      pending = [];
-      pendingMembers = 0;
+  const chunks: Array<
+    Array<{ activityId: string; routeActivityId: string; memberActivityId: string }>
+  > = [];
+  let pending: (typeof chunks)[number] = [];
+  for (const activity of activities) {
+    const members = activity.activeMemberActivityIds ?? activity.memberActivityIds;
+    for (let offset = 0; offset < members.length; offset += activityMapReadinessChunkSize) {
+      const group = members.slice(offset, offset + activityMapReadinessChunkSize);
+      if (pending.length + group.length > activityMapReadinessChunkSize) {
+        chunks.push(pending);
+        pending = [];
+      }
+      pending.push(
+        ...group.map((memberActivityId) => ({
+          activityId: activity.id,
+          routeActivityId: activity.routeActivityId,
+          memberActivityId,
+        })),
+      );
     }
-    pending.push(group);
-    pendingMembers += group.memberActivityIds.length;
   }
   if (pending.length > 0) chunks.push(pending);
 
-  const readiness = new Map<string, ActivityMapReadinessStatus>();
-  for (const chunk of chunks) {
-    const members = chunk.flatMap(({ activity, memberActivityIds }) =>
-      memberActivityIds.map((memberActivityId) => ({
-        activityId: activity.id,
-        routeActivityId: activity.routeActivityId,
-        memberActivityId,
-      })),
-    );
+  const evidence = new Map<string, z.infer<typeof activityMapReadinessRowSchema>>();
+  for (const members of chunks) {
     const rows = await sensorStore.query(
       activityMapReadinessRowSchema,
       `WITH activity_members AS (
@@ -114,13 +101,9 @@ export async function getActivityMapReadiness(
         GROUP BY activity_members.route_activity_id
       )
       SELECT toString(source_state.activity_id) AS activity_id,
-        multiIf(
-          source_state.changed_at > coalesce(route_state.refreshed_at, toDateTime64(0, 9, 'UTC')),
-          'processing',
-          route_state.gps_count > 0,
-          'awaiting_summary',
-          'unavailable'
-        ) AS status
+        toString(coalesce(source_state.changed_at, toDateTime64(0, 9, 'UTC')), 'UTC') AS changed_at,
+        toString(coalesce(route_state.refreshed_at, toDateTime64(0, 9, 'UTC')), 'UTC') AS refreshed_at,
+        CAST(ifNull(route_state.gps_count, 0) > 0 AS Bool) AS has_gps
       FROM source_state
       LEFT JOIN route_state ON route_state.activity_id = source_state.route_activity_id`,
       {
@@ -130,14 +113,31 @@ export async function getActivityMapReadiness(
         memberActivityIds: members.map((member) => member.memberActivityId),
       },
     );
-    // A group can be split across requests; a later chunk must not downgrade a
-    // stronger status already observed for the same canonical activity.
+    // Compare fixed-width UTC timestamps after combining every member's evidence.
     for (const row of rows) {
-      const previous = readiness.get(row.activity_id);
-      if (!previous || readinessRank[row.status] > readinessRank[previous]) {
-        readiness.set(row.activity_id, row.status);
-      }
+      const previous = evidence.get(row.activity_id);
+      evidence.set(row.activity_id, {
+        activity_id: row.activity_id,
+        changed_at:
+          previous && previous.changed_at > row.changed_at ? previous.changed_at : row.changed_at,
+        refreshed_at:
+          previous && previous.refreshed_at > row.refreshed_at
+            ? previous.refreshed_at
+            : row.refreshed_at,
+        has_gps: row.has_gps || (previous?.has_gps ?? false),
+      });
     }
+  }
+
+  const readiness = new Map<string, ActivityMapReadinessStatus>();
+  for (const [activityId, row] of evidence) {
+    const status =
+      row.changed_at > row.refreshed_at
+        ? "processing"
+        : row.has_gps
+          ? "awaiting_summary"
+          : "unavailable";
+    readiness.set(activityId, status);
   }
   return readiness;
 }
