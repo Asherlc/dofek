@@ -9,6 +9,7 @@ import {
   createActivityLocationMemberChangeSql,
   createActivityLocationMemberChangeViewSql,
 } from "./activity-payload-dbt-microbatch-test-helpers.ts";
+import { createSensorScalarSampleSql } from "./activity-payload-dbt-source-test-helpers.ts";
 import {
   buildPostgresFitnessProviderFieldPriorityRawTableStatement,
   buildPostgresFitnessRawTableStatements,
@@ -104,6 +105,7 @@ export async function seedProductionDbtFixture(
       refreshed_at DateTime64(9, 'UTC')
     ) ENGINE = ReplacingMergeTree(refresh_version)
       ORDER BY (user_id, channel, recorded_date, recorded_at)`,
+    createSensorScalarSampleSql(database),
     buildIngestMetricStreamCreateTableSql().replaceAll(
       "ingest.metric_stream",
       `${database}.metric_stream`,
@@ -122,6 +124,7 @@ export async function seedProductionDbtFixture(
       total_distance Nullable(Float64),
       centroid_lat Nullable(Float64),
       centroid_lng Nullable(Float64),
+      activity_source_refresh_version UInt64 DEFAULT 0,
       refresh_version UInt64,
       is_deleted UInt8,
       refreshed_at DateTime64(9, 'UTC')

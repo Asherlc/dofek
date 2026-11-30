@@ -7,9 +7,21 @@ import {
 import { getActivityMapReadiness, getActivityRoutePreviews } from "./activity-route-preview.ts";
 import type { ActivitySensorReadStore } from "./activity-sensor-types.ts";
 
+export interface HistoryPreviewRow {
+  id: string;
+  active_member_activity_ids?: readonly string[];
+  history_refresh_version?: string | null;
+}
+
+function requireHistoryVersion(row: HistoryPreviewRow): string {
+  if (typeof row.history_refresh_version !== "string") {
+    throw new Error("History preview requires an authorized canonical refresh version");
+  }
+  return row.history_refresh_version;
+}
+
 export async function withActivitySummaries<
-  TRow extends {
-    id: string;
+  TRow extends HistoryPreviewRow & {
     member_activity_ids: string[];
     provider_absent_at?: string | null;
   },
@@ -17,17 +29,22 @@ export async function withActivitySummaries<
   rows: TRow[],
   sensorStore: ActivitySensorReadStore | undefined,
   userId: string,
-  options: { includeRunningForm?: boolean } = {},
+  options: { includeRunningForm?: boolean; historyScope?: boolean } = {},
 ): Promise<Array<TRow & { location: ActivityLocation | null } & ActivitySummaryFormColumns>> {
   if (!sensorStore) return rows.map((row) => ({ ...row, location: null }));
   if (rows.length === 0) return [];
 
   const activityIds = [...new Set(rows.map((row) => row.id))];
+  const historyEntries = options.historyScope
+    ? rows.map((row) => ({ id: row.id, refreshVersion: requireHistoryVersion(row) }))
+    : undefined;
+  const summaryOptions = {
+    ...(options.includeRunningForm ? { includeRunningForm: true } : {}),
+    ...(historyEntries ? { history: { userId, entries: historyEntries } } : {}),
+  };
   const [summaries, routePreviewByActivityId] = await Promise.all([
-    options.includeRunningForm
-      ? sensorStore.getActivitySummaries(activityIds, options)
-      : sensorStore.getActivitySummaries(activityIds),
-    getActivityRoutePreviews(sensorStore, userId, activityIds),
+    sensorStore.getActivitySummaries(activityIds, summaryOptions),
+    getActivityRoutePreviews(sensorStore, userId, activityIds, historyEntries),
   ]);
   const summaryByActivityId = new Map(
     summaries.map((summary) => [
@@ -47,6 +64,11 @@ export async function withActivitySummaries<
         id: row.id,
         routeActivityId: row.id,
         memberActivityIds: row.member_activity_ids,
+        ...(historyEntries
+          ? {
+              activeMemberActivityIds: row.active_member_activity_ids ?? row.member_activity_ids,
+            }
+          : {}),
       })),
   );
   return rows.map((row) => {

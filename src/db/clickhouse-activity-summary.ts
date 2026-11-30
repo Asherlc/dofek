@@ -43,6 +43,7 @@ export function buildActivitySummaryRowsTableSql(): string {
   smoothed_avg_power Nullable(Float64),
   climbing_elevation_gain_m Nullable(Float64),
   climbing_seconds Nullable(Int32),
+  activity_source_refresh_version UInt64 DEFAULT 0,
   refresh_version UInt64,
   is_deleted UInt8,
   refreshed_at DateTime64(9, 'UTC')
@@ -51,7 +52,13 @@ ENGINE = ReplacingMergeTree(refresh_version)
 ORDER BY (user_id, activity_id)`;
 }
 
-export function buildActivitySummaryViewSql(): string {
+export function buildActivitySummaryViewSql(
+  options: { includeActivitySourceRefreshVersion?: boolean } = {},
+): string {
+  const sourceVersionColumn =
+    options.includeActivitySourceRefreshVersion === false
+      ? ""
+      : "  summary.activity_source_refresh_version,\n";
   return `CREATE OR REPLACE VIEW analytics.activity_summary
 AS
 SELECT
@@ -100,7 +107,7 @@ SELECT
   summary.smoothed_avg_power,
   summary.climbing_elevation_gain_m,
   summary.climbing_seconds,
-  summary.refreshed_at
+${sourceVersionColumn}  summary.refreshed_at
 FROM analytics.activity_summary_rows AS summary FINAL
 LEFT JOIN analytics.cycling_power_observation_rows AS power FINAL
   ON power.user_id = summary.user_id AND power.activity_id = summary.activity_id

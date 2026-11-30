@@ -106,10 +106,44 @@ describe("analytics microbatch bounds", () => {
   started_at DateTime64(6, 'UTC'),
   ended_at Nullable(DateTime64(6, 'UTC')),
   member_activity_ids Array(UUID),
+  active_member_activity_ids Array(UUID) DEFAULT [],
   source_synced_at DateTime64(9, 'UTC'),
   is_deleted UInt8,
   refresh_version UInt64,
   refreshed_at DateTime64(9, 'UTC')
+)
+ENGINE = ReplacingMergeTree(refresh_version)
+ORDER BY (user_id, activity_id)`,
+      });
+      await clickHouse.command({
+        query: `CREATE TABLE analytics.activity_sensor_sample (
+  activity_id UUID,
+  user_id UUID,
+  recorded_at DateTime64(9, 'UTC'),
+  recorded_date Date,
+  channel String,
+  scalar Nullable(Float64),
+  provider_id Nullable(String),
+  member_activity_id Nullable(UUID),
+  device_id Nullable(String),
+  source_external_id Nullable(String),
+  source_type Nullable(String),
+  source_metric_stream_id Nullable(UUID),
+  measurement_kind LowCardinality(String) DEFAULT 'unknown',
+  is_deleted UInt8,
+  refresh_version UInt64,
+  refreshed_at DateTime64(9, 'UTC')
+)
+ENGINE = ReplacingMergeTree(refresh_version)
+ORDER BY (user_id, activity_id, recorded_date, channel, recorded_at)`,
+      });
+      await clickHouse.command({
+        query: `CREATE TABLE analytics.activity_summary_rows (
+  activity_id UUID,
+  user_id UUID,
+  activity_source_refresh_version UInt64 DEFAULT 0,
+  refresh_version UInt64,
+  is_deleted UInt8
 )
 ENGINE = ReplacingMergeTree(refresh_version)
 ORDER BY (user_id, activity_id)`,
@@ -191,23 +225,29 @@ ORDER BY (user_id, member_activity_id)`,
         }
       });
 
-      expect(batchEvents).toHaveLength(microbatchModels.length);
+      // activity_sensor_sample keeps a one-day lookback, so its bounded build
+      // covers the previous and current day while the sensor sources cover one.
+      expect(batchEvents).toHaveLength(microbatchModels.length + 1);
 
+      const batchesByName = new Map<string, typeof batchEvents>();
+      for (const event of batchEvents) {
+        const existing = batchesByName.get(event.node_info.node_name) ?? [];
+        batchesByName.set(event.node_info.node_name, [...existing, event]);
+      }
+      expect(batchesByName.get("sensor_scalar_sample")).toEqual([
+        expect.objectContaining({ batch_index: 1, total_batches: 1 }),
+      ]);
+      expect(batchesByName.get("deduped_sensor")).toEqual([
+        expect.objectContaining({ batch_index: 1, total_batches: 1 }),
+      ]);
       expect(
-        Object.fromEntries(
-          batchEvents.map((event) => [
-            event.node_info.node_name,
-            {
-              batchIndex: event.batch_index,
-              totalBatches: event.total_batches,
-            },
-          ]),
-        ),
-      ).toEqual({
-        sensor_scalar_sample: { batchIndex: 1, totalBatches: 1 },
-        deduped_sensor: { batchIndex: 1, totalBatches: 1 },
-        activity_sensor_sample: { batchIndex: 1, totalBatches: 1 },
-      });
+        batchesByName
+          .get("activity_sensor_sample")
+          ?.map((event) => [event.batch_index, event.total_batches]),
+      ).toEqual([
+        [1, 2],
+        [2, 2],
+      ]);
     } finally {
       await Promise.all([
         clickHouse.close(),

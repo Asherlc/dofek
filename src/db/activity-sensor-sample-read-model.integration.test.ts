@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createClient } from "@clickhouse/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { createSensorScalarSampleSql } from "./activity-payload-dbt-source-test-helpers.ts";
 import { readModelSql, renderDbtModelSql } from "./read-model-sql-test-helpers.ts";
 
 type ClickHouseClient = ReturnType<typeof createClient>;
@@ -19,8 +20,9 @@ const overlapUserId = "00000000-0000-0000-0000-000000000002";
 const crossMidnightActivityId = "00000000-0000-0000-0000-000000000201";
 const overlappingActivityId = "00000000-0000-0000-0000-000000000202";
 const activityCount = 100;
+const sensorSampleCount = activityCount + 1;
 const expectedMatchCount = activityCount + 2;
-const expectedJoinResultCount = expectedMatchCount;
+const expectedJoinResultCount = sensorSampleCount + expectedMatchCount;
 
 describe("activity_sensor_sample read model", () => {
   let client: ClickHouseClient | undefined;
@@ -76,6 +78,8 @@ describe("activity_sensor_sample read model", () => {
     const profileRows = z.tuple([queryProfileRowSchema]).parse(await profileResult.json());
 
     expect(profileRows).toHaveLength(1);
+    // ClickHouse looks up fallback candidates once per sample before matching
+    // activity-day windows.
     expect(Number(profileRows[0].joinResultRows)).toBe(expectedJoinResultCount);
   }, 120_000);
 
@@ -130,6 +134,7 @@ describe("activity_sensor_sample read model", () => {
           ended_at: "2026-06-01 13:00:00.000",
           source_synced_at: "2026-06-01 13:01:00.000",
           member_activity_ids: [movedActivityId],
+          active_member_activity_ids: [movedActivityId],
           is_deleted: 0,
           refreshed_at: "2026-06-01 13:01:00.000",
         },
@@ -140,6 +145,7 @@ describe("activity_sensor_sample read model", () => {
           ended_at: "2026-06-01 13:00:00.000",
           source_synced_at: "2026-06-01 13:01:00.000",
           member_activity_ids: [staleActivityId],
+          active_member_activity_ids: [staleActivityId],
           is_deleted: 0,
           refreshed_at: "2026-06-01 13:01:00.000",
         },
@@ -340,6 +346,7 @@ function renderActivitySensorSampleSql(targetSchema: string): string {
   })
     .replaceAll("{{ ref('deduped_activities') }}", `${targetSchema}.deduped_activities`)
     .replaceAll("{{ ref('deduped_sensor') }}", `${targetSchema}.deduped_sensor`)
+    .replaceAll("{{ ref('sensor_scalar_sample') }}", `${targetSchema}.sensor_scalar_sample`)
     .concat("\nSETTINGS max_threads = 1");
 }
 
@@ -350,6 +357,7 @@ function renderIncrementalActivitySensorSampleSql(targetSchema: string): string 
   })
     .replaceAll("{{ ref('deduped_activities') }}", `${targetSchema}.deduped_activities`)
     .replaceAll("{{ ref('deduped_sensor') }}", `${targetSchema}.deduped_sensor`)
+    .replaceAll("{{ ref('sensor_scalar_sample') }}", `${targetSchema}.sensor_scalar_sample`)
     .replaceAll("{{ this }}", `${targetSchema}.activity_sensor_sample`)
     .concat("\nSETTINGS max_threads = 1, join_use_nulls = 1");
 }
@@ -357,6 +365,7 @@ function renderIncrementalActivitySensorSampleSql(targetSchema: string): string 
 async function seedFixture(client: ClickHouseClient, targetSchema: string): Promise<void> {
   await client.command({ query: `DROP DATABASE IF EXISTS ${targetSchema} SYNC` });
   await client.command({ query: `CREATE DATABASE ${targetSchema}` });
+  await client.command({ query: createSensorScalarSampleSql(targetSchema) });
   await client.command({
     query: `CREATE TABLE ${targetSchema}.deduped_activities (
       activity_id UUID,
@@ -366,6 +375,7 @@ async function seedFixture(client: ClickHouseClient, targetSchema: string): Prom
       ended_at Nullable(DateTime64(6, 'UTC')),
       source_synced_at DateTime64(9, 'UTC'),
       member_activity_ids Array(UUID),
+      active_member_activity_ids Array(UUID) DEFAULT [],
       is_deleted UInt8,
       refreshed_at DateTime64(9, 'UTC')
     )
@@ -406,6 +416,7 @@ async function seedFixture(client: ClickHouseClient, targetSchema: string): Prom
       ended_at: clickHouseDateTime(endedAt),
       source_synced_at: clickHouseDateTime(endedAt),
       member_activity_ids: [activityId(index)],
+      active_member_activity_ids: [activityId(index)],
       is_deleted: 0,
       refreshed_at: clickHouseDateTime(endedAt),
     };
@@ -418,6 +429,7 @@ async function seedFixture(client: ClickHouseClient, targetSchema: string): Prom
       ended_at: "2026-05-02 00:30:00.000",
       source_synced_at: "2026-05-02 00:31:00.000",
       member_activity_ids: [crossMidnightActivityId],
+      active_member_activity_ids: [crossMidnightActivityId],
       is_deleted: 0,
       refreshed_at: "2026-05-02 00:31:00.000",
     },
@@ -428,6 +440,7 @@ async function seedFixture(client: ClickHouseClient, targetSchema: string): Prom
       ended_at: "2026-05-02 01:00:00.000",
       source_synced_at: "2026-05-02 01:01:00.000",
       member_activity_ids: [overlappingActivityId],
+      active_member_activity_ids: [overlappingActivityId],
       is_deleted: 0,
       refreshed_at: "2026-05-02 01:01:00.000",
     },

@@ -828,7 +828,7 @@ describe("Activity summary deduplication", () => {
       expect.arrayContaining([expect.objectContaining({ zone: 2, seconds: 120 })]),
     );
 
-    expect(sensorStore.getActivitySummaries).toHaveBeenCalledWith([canonicalActivityId]);
+    expect(sensorStore.getActivitySummaries).toHaveBeenCalledWith([canonicalActivityId], {});
     expect(sensorStore.getStream).toHaveBeenCalledWith(
       expect.objectContaining({
         activityId: canonicalActivityId,

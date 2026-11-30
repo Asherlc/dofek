@@ -31,6 +31,8 @@ export interface StreamPointRow {
 export interface ActivitySensorQueryOptions {
   priority?: "dashboard";
   abortSignal?: AbortSignal | undefined;
+  /** Send query parameters as multipart fields (needed for very large parameter sets). */
+  useMultipartParams?: boolean;
 }
 
 export interface ActivitySensorQueryStore {
@@ -51,7 +53,13 @@ export interface ActivitySensorQueryStore {
 export interface ActivitySensorReadStore extends ActivitySensorQueryStore {
   getActivitySummaries(
     activityIds: string[],
-    options?: { includeRunningForm?: boolean },
+    options?: {
+      includeRunningForm?: boolean;
+      history?: {
+        userId: string;
+        entries: ReadonlyArray<{ id: string; refreshVersion: string }>;
+      };
+    },
   ): Promise<z.infer<typeof activitySummaryReadModelRowSchema>[]>;
   getStream(
     window: ActivitySensorWindow,

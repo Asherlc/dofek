@@ -54,6 +54,42 @@ function makeSummary(activityId: string, overrides: Record<string, unknown> = {}
 }
 
 describe("withActivitySummaries", () => {
+  it("requires a canonical refresh version before querying history summaries or routes", async () => {
+    const store = makeSensorStore();
+
+    await expect(
+      withActivitySummaries([makeRow("group")], store, "user-1", { historyScope: true }),
+    ).rejects.toThrow("History preview requires an authorized canonical refresh version");
+    expect(store.getActivitySummaries).not.toHaveBeenCalled();
+    expect(store.query).not.toHaveBeenCalled();
+  });
+
+  it("passes the authorized history version and only the active members to hydration", async () => {
+    const store = makeSensorStore();
+    const row = {
+      ...makeRow("group", ["live-member", "absent-member"]),
+      active_member_activity_ids: ["live-member"],
+      history_refresh_version: "1795982631047239550",
+    };
+
+    await withActivitySummaries([row], store, "user-1", { historyScope: true });
+
+    expect(store.getActivitySummaries).toHaveBeenCalledExactlyOnceWith(["group"], {
+      history: {
+        userId: "user-1",
+        entries: [{ id: "group", refreshVersion: "1795982631047239550" }],
+      },
+    });
+    expect(getActivityMapReadiness).toHaveBeenLastCalledWith(store, "user-1", [
+      {
+        id: "group",
+        routeActivityId: "group",
+        memberActivityIds: ["live-member", "absent-member"],
+        activeMemberActivityIds: ["live-member"],
+      },
+    ]);
+  });
+
   it("keeps location null when the optional sensor store is absent", async () => {
     await expect(
       withActivitySummaries([makeRow("activity-1")], undefined, "user-1"),
@@ -84,7 +120,7 @@ describe("withActivitySummaries", () => {
 
     const result = await withActivitySummaries(rows, store, "user-1");
 
-    expect(store.getActivitySummaries).toHaveBeenCalledExactlyOnceWith(["stable-group-id"]);
+    expect(store.getActivitySummaries).toHaveBeenCalledExactlyOnceWith(["stable-group-id"], {});
     expect(result[0]).toMatchObject({
       avg_hr: 145,
       max_hr: 171,
@@ -375,7 +411,7 @@ describe("withActivitySummaries", () => {
 
     const [row] = await withActivitySummaries([makeRow("run-3")], store, "user-1");
 
-    expect(store.getActivitySummaries).toHaveBeenCalledExactlyOnceWith(["run-3"]);
+    expect(store.getActivitySummaries).toHaveBeenCalledExactlyOnceWith(["run-3"], {});
     for (const field of Object.keys(runningFormFields)) {
       expect(row).not.toHaveProperty(field);
     }

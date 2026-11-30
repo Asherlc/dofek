@@ -9,6 +9,7 @@ import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import {
   createClickHouseTestRawSensorStore,
+  executeClickHouseTestCommand,
   getClickHouseTestClient,
   insertClickHouseMetricStreamRows,
 } from "../routers/clickhouse-integration-test-helpers.ts";
@@ -28,6 +29,7 @@ describe("read-only relationship analysis through MCP", () => {
   let context: TestContext;
   let server: McpServer;
   let client: Client;
+  let sensorStore: Awaited<ReturnType<typeof createClickHouseTestRawSensorStore>>;
 
   beforeAll(async () => {
     context = await setupTestDatabase();
@@ -136,7 +138,7 @@ describe("read-only relationship analysis through MCP", () => {
       ('94000000-0000-4000-8000-000000000004', 'calories', 0),
       ('94000000-0000-4000-8000-000000000004', 'protein', 0),
       ('94000000-0000-4000-8000-000000000005', 'calories', 0)`);
-    const sensorStore = await createClickHouseTestRawSensorStore(context);
+    sensorStore = await createClickHouseTestRawSensorStore(context);
     await insertClickHouseMetricStreamRows(context, [
       {
         userId: TEST_USER_ID,
@@ -516,11 +518,52 @@ describe("read-only relationship analysis through MCP", () => {
       ('97000000-0000-4000-8000-000000000001', '95000000-0000-4000-8000-000000000001',
         ${TEST_USER_ID}, 'apple_health', 'analysis-page-copy', 'running', 'fixture',
         '2026-12-02T08:30:00.123789Z', '2026-12-02T09:30:00Z', 'unknown')`);
+    // Canonical serving authorizes the group in PostgreSQL and reads display facts
+    // and membership from the final ClickHouse projection, including the shared
+    // Apple Health member so provider filtering and the membership fence agree.
+    await executeClickHouseTestCommand(
+      context,
+      `
+      INSERT INTO analytics.deduped_activities (
+        activity_id, provider_id, user_id, canonical_type, provider_type, started_at, ended_at,
+        name, timezone, start_utc_offset_minutes, end_utc_offset_minutes, local_time_source,
+        source_providers, member_activity_ids, active_member_activity_ids,
+        refresh_version, is_deleted, refreshed_at
+      )
+      SELECT
+        ('95000000-0000-4000-8000-' || leftPad(toString(number + 1), 12, '0'))::UUID,
+        'whoop',
+        toUUID('${TEST_USER_ID}'),
+        if(number + 1 = 1, 'running', 'cycling'),
+        'fixture',
+        toDateTime64(
+          if(number + 1 = 1, '2026-12-02 08:30:00.123789', '2026-12-02 08:30:00.123456'),
+          6, 'UTC'
+        ),
+        if(number + 1 = 27, CAST(NULL, 'Nullable(DateTime64(6, UTC))'),
+          toDateTime64('2026-12-02 09:30:00', 6, 'UTC')),
+        concat('Analysis Page ', toString(number + 1)),
+        'America/Los_Angeles',
+        -480, -480,
+        if(number + 1 = 1, 'gps_timezone', 'home_zone_fallback'),
+        if(number + 1 = 1, ['whoop', 'apple_health'], ['whoop']),
+        if(number + 1 = 1,
+          [toUUID('96000000-0000-4000-8000-000000000001'),
+           toUUID('97000000-0000-4000-8000-000000000001')],
+          [('96000000-0000-4000-8000-' || leftPad(toString(number + 1), 12, '0'))::UUID]),
+        if(number + 1 = 1,
+          [toUUID('96000000-0000-4000-8000-000000000001'),
+           toUUID('97000000-0000-4000-8000-000000000001')],
+          [('96000000-0000-4000-8000-' || leftPad(toString(number + 1), 12, '0'))::UUID]),
+        1, 0, now64(9)
+      FROM numbers(27)`,
+    );
     const activityServer = createDofekMcpServer({
       db: context.db,
       userId: TEST_USER_ID,
       scopes: ["activity:read"],
       timezone: "UTC",
+      sensorStore,
     });
     const activityClient = new Client({ name: "activity-search-integration", version: "1.0.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();

@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { rm } from "node:fs/promises";
-import type { createClient } from "@clickhouse/client";
+import { createClient } from "@clickhouse/client";
 import { expect } from "vitest";
 import { z } from "zod";
 import {
   createActivitySourceRecordsSql,
   createProducerDedupedSensorSql,
+  createSensorScalarSampleSql,
   createSourceActivitySql,
 } from "./activity-payload-dbt-source-test-helpers.ts";
 import { encodeActivityRefreshScope } from "./activity-refresh-scope.ts";
@@ -92,11 +93,13 @@ export async function seedLocationFixture(
       ('${routeGroupId}', '${userId}', toDateTime64('2026-09-03 10:00:00', 6, 'UTC'),
        toDateTime64('2026-09-03 11:00:00', 6, 'UTC'),
        toDateTime64('2026-09-03 12:00:00', 9, 'UTC'),
+       ['${routeMemberId}', '${retainedRouteMemberId}'],
        ['${routeMemberId}', '${retainedRouteMemberId}'], 1, 0,
        toDateTime64('2026-09-03 12:00:00', 9, 'UTC'), NULL),
       ('${unrelatedRouteGroupId}', '${userId}', toDateTime64('2026-09-04 10:00:00', 6, 'UTC'),
        toDateTime64('2026-09-04 11:00:00', 6, 'UTC'),
-       toDateTime64('2026-09-04 12:00:00', 9, 'UTC'), ['${unrelatedRouteMemberId}'], 1, 0,
+       toDateTime64('2026-09-04 12:00:00', 9, 'UTC'), ['${unrelatedRouteMemberId}'],
+       ['${unrelatedRouteMemberId}'], 1, 0,
        toDateTime64('2026-09-04 12:00:00', 9, 'UTC'), NULL)`,
     `INSERT INTO ${database}.deduped_activity_members VALUES
       ('${routeGroupId}', '${userId}', toDateTime64('2026-09-03 10:00:00', 6, 'UTC'),
@@ -118,11 +121,12 @@ export async function moveRouteMember(client: ClickHouseClient, database: string
   await runStatements(client, [
     `INSERT INTO ${database}.deduped_activities
       (activity_id, user_id, started_at, ended_at, source_synced_at, member_activity_ids,
-       refresh_version, is_deleted, refreshed_at, provider_type)
+       active_member_activity_ids, refresh_version, is_deleted, refreshed_at, provider_type)
       SELECT toUUID('${routeGroupId}'), toUUID('${userId}'),
         toDateTime64('2026-09-03 10:00:00', 6, 'UTC'),
         toNullable(toDateTime64('2026-09-03 11:00:00', 6, 'UTC')),
-        move_refreshed_at, [toUUID('${retainedRouteMemberId}')], toUInt64(2), toUInt8(0),
+        move_refreshed_at, [toUUID('${retainedRouteMemberId}')],
+        [toUUID('${retainedRouteMemberId}')], toUInt64(2), toUInt8(0),
         move_refreshed_at, CAST(NULL AS Nullable(String))
       FROM (
         SELECT max(refreshed_at) + INTERVAL 1 MICROSECOND AS move_refreshed_at
@@ -130,12 +134,12 @@ export async function moveRouteMember(client: ClickHouseClient, database: string
       )`,
     `INSERT INTO ${database}.deduped_activities
       (activity_id, user_id, started_at, ended_at, source_synced_at, member_activity_ids,
-       refresh_version, is_deleted, refreshed_at, provider_type)
+       active_member_activity_ids, refresh_version, is_deleted, refreshed_at, provider_type)
       SELECT toUUID('${movedRouteGroupId}'), toUUID('${userId}'),
         toDateTime64('2026-09-03 10:00:00', 6, 'UTC'),
         toNullable(toDateTime64('2026-09-03 11:00:00', 6, 'UTC')),
-        move_refreshed_at, [toUUID('${routeMemberId}')], toUInt64(2), toUInt8(0),
-        move_refreshed_at, CAST(NULL AS Nullable(String))
+        move_refreshed_at, [toUUID('${routeMemberId}')], [toUUID('${routeMemberId}')],
+        toUInt64(2), toUInt8(0), move_refreshed_at, CAST(NULL AS Nullable(String))
       FROM (
         SELECT max(refreshed_at) + INTERVAL 1 MICROSECOND AS move_refreshed_at
         FROM ${database}.activity_location_sample
@@ -161,6 +165,7 @@ export async function setRouteGroupDeleted(
   await client.command({
     query: `INSERT INTO ${database}.deduped_activities
       SELECT activity_id, user_id, started_at, ended_at, source_synced_at, member_activity_ids,
+        active_member_activity_ids,
         stream_state.next_refresh_version, toUInt8(${isDeleted ? 1 : 0}),
         refreshed_at + INTERVAL 1 MICROSECOND, provider_type
       FROM ${database}.deduped_activities FINAL
@@ -182,7 +187,8 @@ export async function seedTombstoneOnlyCurrentGroup(
       ('${tombstoneOnlyGroupId}', '${userId}',
        toDateTime64('2026-09-03 10:00:00', 6, 'UTC'),
        toDateTime64('2026-09-03 11:00:00', 6, 'UTC'),
-       toDateTime64('2026-09-03 12:00:00', 9, 'UTC'), ['${tombstoneOnlyMemberId}'], 2, 0,
+       toDateTime64('2026-09-03 12:00:00', 9, 'UTC'), ['${tombstoneOnlyMemberId}'],
+       [], 2, 0,
        toDateTime64('2026-09-03 12:00:00', 9, 'UTC'), NULL)`,
     `INSERT INTO ${database}.activity_stream_points
       SELECT toUUID('${userId}'), toUUID('${tombstoneOnlyGroupId}'),
@@ -611,12 +617,13 @@ export async function seedSensorFixture(client: ClickHouseClient, database: stri
       ('${oldGroupId}', '${userId}', toDateTime64('2026-09-04 10:00:00', 6, 'UTC'),
        toDateTime64('2026-09-04 11:00:00', 6, 'UTC'),
        toDateTime64('2026-09-04 12:00:00', 9, 'UTC'),
+       ['${movedMemberId}', '${retainedMemberId}'],
        ['${movedMemberId}', '${retainedMemberId}'], 1, 0,
        toDateTime64('2026-09-04 12:00:00', 9, 'UTC'), NULL),
       ('${unrelatedGroupId}', '${userId}', toDateTime64('2026-09-05 10:00:00', 6, 'UTC'),
        toDateTime64('2026-09-05 11:00:00', 6, 'UTC'),
        toDateTime64('2026-09-05 12:00:00', 9, 'UTC'),
-       ['${unrelatedMemberId}'], 1, 0,
+       ['${unrelatedMemberId}'], ['${unrelatedMemberId}'], 1, 0,
        toDateTime64('2026-09-05 12:00:00', 9, 'UTC'), NULL)`,
     `INSERT INTO ${database}.deduped_sensor
       (user_id, recorded_at, recorded_date, channel, scalar, source_activity_id,
@@ -636,12 +643,12 @@ export async function moveMember(client: ClickHouseClient, database: string): Pr
       ('${oldGroupId}', '${userId}', toDateTime64('2026-09-04 10:00:00', 6, 'UTC'),
        toDateTime64('2026-09-04 11:00:00', 6, 'UTC'),
        toDateTime64('2026-09-06 12:00:00', 9, 'UTC'),
-       ['${retainedMemberId}'], 2, 0,
+       ['${retainedMemberId}'], ['${retainedMemberId}'], 2, 0,
        toDateTime64('2026-09-06 12:00:00', 9, 'UTC'), NULL),
       ('${newGroupId}', '${userId}', toDateTime64('2026-09-04 10:00:00', 6, 'UTC'),
        toDateTime64('2026-09-04 11:00:00', 6, 'UTC'),
        toDateTime64('2026-09-06 12:00:00', 9, 'UTC'),
-       ['${movedMemberId}'], 2, 0,
+       ['${movedMemberId}'], ['${movedMemberId}'], 2, 0,
        toDateTime64('2026-09-06 12:00:00', 9, 'UTC'), NULL)`,
   });
 }
@@ -709,6 +716,15 @@ export async function runDbtBatch(
   activityRefreshUserId = userId,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const url = new URL(requireClickHouseUrl());
+  // activity_sensor_sample resolves raw candidates from sensor_scalar_sample for
+  // members whose global winner is no longer active. Fixtures that do not seed
+  // raw scalars still need the relation to exist for the dbt ref to compile.
+  const client = createClient({ url: url.toString(), request_timeout: 120_000 });
+  try {
+    await client.command({ query: createSensorScalarSampleSql(database) });
+  } finally {
+    await client.close();
+  }
   await rm(artifactDirectory, { recursive: true, force: true });
   const result = await withActivityScopeDbtProject(
     {
@@ -810,6 +826,7 @@ export function createDedupedActivitiesSql(database: string): string {
     ended_at Nullable(DateTime64(6, 'UTC')),
     source_synced_at DateTime64(9, 'UTC'),
     member_activity_ids Array(UUID),
+    active_member_activity_ids Array(UUID) DEFAULT [],
     refresh_version UInt64,
     is_deleted UInt8,
     refreshed_at DateTime64(9, 'UTC'),

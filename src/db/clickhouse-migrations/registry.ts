@@ -121,6 +121,10 @@ import { createMigration as createMigration0121 } from "./0121_ghost_session_res
 import { createMigration as createMigration0122 } from "./0122_ghost_session_history.ts";
 import { createMigration as createMigration0123 } from "./0123_ghost_session_scalar_audit.ts";
 import { createMigration as createMigration0124 } from "./0124_activity_heart_rate_coverage.ts";
+import { createMigration as createMigration0128 } from "./0128_active_member_activity_ids.ts";
+import { createMigration as createMigration0129 } from "./0129_activity_location_summary_source_version.ts";
+import { createMigration as createMigration0130 } from "./0130_activity_sensor_summary_source_version.ts";
+import { createMigration as createMigration0131 } from "./0131_activity_summary_source_version.ts";
 import type { ClickHouseMigration, ClickHouseMigrationFactory } from "./types.ts";
 
 const migrationFactories: ClickHouseMigrationFactory[] = [
@@ -247,6 +251,10 @@ const migrationFactories: ClickHouseMigrationFactory[] = [
   createMigration0122,
   createMigration0123,
   createMigration0124,
+  createMigration0128,
+  createMigration0129,
+  createMigration0130,
+  createMigration0131,
 ];
 
 export function clickHouseMigrations(postgresConnectionString: string): ClickHouseMigration[] {

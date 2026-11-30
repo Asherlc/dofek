@@ -16,8 +16,9 @@ describe("clickhouse-activity-sensor-summary", () => {
     it("keeps refresh metadata after power and climbing columns", () => {
       const columns = extractClickHouseTableColumnNames(buildActivitySensorSummaryRowsTableSql());
 
-      expect(columns.slice(-4)).toEqual([
+      expect(columns.slice(-5)).toEqual([
         "source_refresh_version",
+        "activity_source_refresh_version",
         "refresh_version",
         "is_deleted",
         "refreshed_at",

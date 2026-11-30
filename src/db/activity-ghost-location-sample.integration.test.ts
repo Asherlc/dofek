@@ -103,7 +103,8 @@ async function setGroupSport(
   await client.command({
     query: `INSERT INTO ${database}.deduped_activities
       SELECT activity_id, user_id, started_at, ended_at, source_synced_at, member_activity_ids,
-        refresh_version + 1, is_deleted, refreshed_at + INTERVAL 1 MICROSECOND, provider_type,
+        active_member_activity_ids, refresh_version + 1, is_deleted,
+        refreshed_at + INTERVAL 1 MICROSECOND, provider_type,
         {canonicalType:String}, {modality:String}
       FROM ${database}.deduped_activities FINAL
       WHERE activity_id = {activityId:UUID}`,

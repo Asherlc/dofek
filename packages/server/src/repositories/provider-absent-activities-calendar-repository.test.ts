@@ -3,6 +3,7 @@ import { routeMapPreview } from "../lib/map-preview.ts";
 import {
   makeActivityRow,
   makeDatabase,
+  makeMapReadinessRow,
   makeSensorStore,
   normalizeSql,
 } from "./activity-calendar-test-helpers.ts";
@@ -422,7 +423,7 @@ describe("ProviderAbsentActivitiesCalendarRepository", () => {
         ],
         [],
         [],
-        [{ activity_id: "absent-member", status }],
+        [makeMapReadinessRow("absent-member", status)],
       ]);
       const repository = new ProviderAbsentActivitiesCalendarRepository(
         makeDatabase([]),
@@ -471,10 +472,9 @@ describe("ProviderAbsentActivitiesCalendarRepository", () => {
         ...row,
       })),
       [],
-      ["no-centroid", "missing-latitude", "missing-longitude"].map((id) => ({
-        activity_id: id,
-        status: "processing",
-      })),
+      ["no-centroid", "missing-latitude", "missing-longitude"].map((id) =>
+        makeMapReadinessRow(id, "processing"),
+      ),
     ]);
     const repository = new ProviderAbsentActivitiesCalendarRepository(
       makeDatabase([]),

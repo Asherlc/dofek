@@ -133,6 +133,7 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
       format: "JSONEachRow",
       query_params: params,
       ...(options.abortSignal ? { abort_signal: options.abortSignal } : {}),
+      ...(options.useMultipartParams ? { use_multipart_params: true } : {}),
     });
     const rows = await result.json();
     return rows.map((row) => schema.parse(row));
@@ -140,7 +141,13 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
 
   async getActivitySummaries(
     activityIds: string[],
-    options: { includeRunningForm?: boolean } = {},
+    options: {
+      includeRunningForm?: boolean;
+      history?: {
+        userId: string;
+        entries: ReadonlyArray<{ id: string; refreshVersion: string }>;
+      };
+    } = {},
   ): Promise<ActivitySummaryReadModelRow[]> {
     if (activityIds.length === 0) {
       return [];
@@ -172,12 +179,25 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
           centroid_lat,
           centroid_lng
         FROM analytics.activity_summary asum
-        WHERE asum.activity_id IN (
-          SELECT arrayJoin(CAST({activityIds:Array(String)}, 'Array(UUID)'))
-        )
+        WHERE ${
+          options.history
+            ? `asum.user_id = {userId:UUID}
+               AND (asum.activity_id, toString(asum.activity_source_refresh_version)) IN (
+                 arrayZip({activityIds:Array(UUID)}, {refreshVersions:Array(String)})
+               )`
+            : `asum.activity_id IN (
+                 SELECT arrayJoin(CAST({activityIds:Array(String)}, 'Array(UUID)'))
+               )`
+        }
       `,
       format: "JSONEachRow",
-      query_params: { activityIds },
+      query_params: options.history
+        ? {
+            userId: options.history.userId,
+            activityIds: options.history.entries.map((entry) => entry.id),
+            refreshVersions: options.history.entries.map((entry) => entry.refreshVersion),
+          }
+        : { activityIds },
     });
     return result.json();
   }

@@ -36,7 +36,9 @@ current_activity AS (
     SELECT
         activity_id,
         user_id,
-        started_at
+        started_at,
+        refresh_version,
+        active_member_activity_ids
     FROM {{ ref('deduped_activities') }} FINAL
     WHERE is_deleted = 0
 ),
@@ -47,7 +49,8 @@ existing_summary_state AS (
             activity_id,
             user_id,
             max(refresh_version) AS summary_refresh_version,
-            argMax(is_deleted, refresh_version) AS is_deleted
+            argMax(is_deleted, refresh_version) AS is_deleted,
+            argMax(activity_source_refresh_version, refresh_version) AS canonical_refresh_version
         FROM {{ this }}
         GROUP BY activity_id, user_id
     {% else %}
@@ -55,7 +58,8 @@ existing_summary_state AS (
             CAST(null, 'Nullable(UUID)') AS activity_id,
             CAST(null, 'Nullable(UUID)') AS user_id,
             CAST(null, 'Nullable(UInt64)') AS summary_refresh_version,
-            CAST(null, 'Nullable(UInt8)') AS is_deleted
+            CAST(null, 'Nullable(UInt8)') AS is_deleted,
+            CAST(null, 'Nullable(UInt64)') AS canonical_refresh_version
         WHERE 1 = 0
     {% endif %}
 ),
@@ -129,6 +133,28 @@ location_dirty_keys AS (
     {% endif %}
 ),
 
+canonical_version_dirty_keys AS (
+    {% if is_incremental() %}
+    SELECT
+        current_activity.activity_id AS activity_id,
+        current_activity.user_id AS user_id
+    FROM current_activity
+    INNER JOIN existing_summary_state
+        ON existing_summary_state.activity_id = current_activity.activity_id
+        AND existing_summary_state.user_id = current_activity.user_id
+    WHERE NOT (SELECT is_empty FROM target_state)
+        AND isNotDistinctFrom(
+            current_activity.refresh_version,
+            existing_summary_state.canonical_refresh_version
+        ) = 0
+    {% else %}
+    SELECT
+        CAST(null, 'Nullable(UUID)') AS activity_id,
+        CAST(null, 'Nullable(UUID)') AS user_id
+    WHERE 1 = 0
+    {% endif %}
+),
+
 stale_dirty_keys AS (
     SELECT
         existing_summary.activity_id AS activity_id,
@@ -193,6 +219,11 @@ dirty_keys AS (
         SELECT
             activity_id,
             user_id
+        FROM canonical_version_dirty_keys
+        UNION ALL
+        SELECT
+            activity_id,
+            user_id
         FROM stale_dirty_keys
         UNION ALL
         SELECT
@@ -234,7 +265,7 @@ affected_location_sample_keys AS (
 ),
 
 latest_location_samples AS (
-    SELECT *
+    SELECT latest.*
     FROM (
         SELECT *
         FROM {{ ref('activity_location_sample') }}
@@ -252,8 +283,12 @@ latest_location_samples AS (
             refresh_version DESC,
             is_deleted DESC
         LIMIT 1 BY user_id, activity_id, source_metric_stream_id
-    )
-    WHERE is_deleted = 0
+    ) AS latest
+    INNER JOIN current_activity
+        ON current_activity.activity_id = latest.activity_id
+        AND current_activity.user_id = latest.user_id
+    WHERE latest.is_deleted = 0
+        AND has(current_activity.active_member_activity_ids, latest.member_activity_id)
 ),
 
 gps_points AS (
@@ -317,6 +352,7 @@ SELECT
     distance_per_activity.total_distance AS total_distance,
     location_centroids.centroid_lat AS centroid_lat,
     location_centroids.centroid_lng AS centroid_lng,
+    coalesce(current_activity.refresh_version, toUInt64(0)) AS activity_source_refresh_version,
     toUInt64(toUnixTimestamp64Nano(now64(9))) AS refresh_version,
     if(location_centroids.activity_id IS null, 1, 0) AS is_deleted,
     now64(9) AS refreshed_at
@@ -326,3 +362,6 @@ LEFT JOIN distance_per_activity
 LEFT JOIN location_centroids
     ON location_centroids.activity_id = dirty_keys.activity_id
     AND location_centroids.user_id = dirty_keys.user_id
+LEFT JOIN current_activity
+    ON current_activity.activity_id = dirty_keys.activity_id
+    AND current_activity.user_id = dirty_keys.user_id
