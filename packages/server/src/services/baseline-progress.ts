@@ -16,6 +16,8 @@ interface BaselineProgressInput {
   observedDays: number;
   sampleDeviation: number | null;
   processingStatus: BaselineProcessingStatus;
+  /** Server-authored wording when a metric counts its baseline differently. */
+  requirement?: string;
 }
 
 interface ProcessingStatusSnapshotLike {
@@ -55,7 +57,9 @@ export function buildBaselineProgress(input: BaselineProgressInput): BaselinePro
   let blocker: BaselineProgressBlocker | null = null;
   let summary = `${input.label} baseline is ready.`;
   let action = "No action needed.";
-  let requirement = `${requiredValue} plus at least ${BASELINE_REQUIRED_OBSERVATION_DAYS - 1} more recorded days with measurable variation.`;
+  let requirement =
+    input.requirement ??
+    `${requiredValue} plus at least ${BASELINE_REQUIRED_OBSERVATION_DAYS - 1} more recorded days with measurable variation.`;
 
   if (input.processingStatus === "syncing") {
     blocker = "syncing";
@@ -76,7 +80,7 @@ export function buildBaselineProgress(input: BaselineProgressInput): BaselinePro
         ? "No step count is available for this day."
         : `No current ${input.label} value is available yet.`;
     action = `Sync ${input.label.toLowerCase()} data again to record ${requiredValue.toLowerCase()}.`;
-    if (observedDays >= BASELINE_REQUIRED_OBSERVATION_DAYS && variation) {
+    if (!input.requirement && observedDays >= BASELINE_REQUIRED_OBSERVATION_DAYS && variation) {
       requirement = `${requiredValue} to compare with your recorded baseline.`;
     }
   } else if (observedDays < BASELINE_REQUIRED_OBSERVATION_DAYS) {

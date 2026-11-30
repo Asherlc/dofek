@@ -409,23 +409,26 @@ Per-activity MCP workout metrics intentionally do not add another stored source 
 server pages canonical rows from `cycling_activity`, resolves identity and timezone evidence from
 `deduped_activities`, and reads only power, heart-rate, and cadence channels for those selected
 activity IDs from `activity_sensor_sample FINAL`. It joins standard-duration evidence from
-`activity_power_curve FINAL` and canonical computed eFTP projections at request time. This
+`activity_power_curve FINAL`, canonical normalized-power observations and dated manual FTP at request time. This
 bounded fan-out keeps native samples out of the LLM payload while preserving missing-time and
 measurement-kind evidence. The duplicate test fixture inserts the same ride through two source
 members and verifies that canonical activity duration and work are calculated once.
 
-Cycling FTP, normalized power, intensity factor and power stress have one
-[pure TypeScript algorithm owner](../packages/cycling-power/README.md). The
-[application projector](../src/analytics/README.md) supplies versioned empirical
-reference data, source selection and ClickHouse persistence. No manual cycling
-FTP setting is used. NP observation freshness and complete-user history
-publication prevent mixed input revisions; threshold and activity-power models run after
-the projection stage. See the [implementation design](../docs/superpowers/specs/2026-11-01-computed-cycling-eftp-design.md).
+Normalized power and stress arithmetic use the
+[pure numerical package](../packages/cycling-power/README.md). The
+[application projector](../src/analytics/README.md) persists normalized power
+with source/version checks; the activity-power model follows projection.
+Server consumers resolve the applicable user-entered FTP from existing dated
+sport-settings snapshots, independently of chart grouping dates, then calculate
+intensity factor and power stress. Reference-curve and 20-minute suggestions run
+only after explicit invocation in settings and never apply themselves. See the
+[manual FTP design](../docs/superpowers/specs/2026-11-15-manual-cycling-ftp-design.md)
+and [coordinated cutover](../docs/cycling-power-cutover.md).
 
 Heart-rate-derived TSS is retired. The daily endurance-load and dependent weekly
 ramp-rate/monotony dbt models are removed; [migration 0109](../src/db/clickhouse-migrations/0109_remove_heart_rate_tss.ts)
-drops their stored tables. Canonical cycling power metrics remain the source
-for power TSS. See the [TSS evidence review](../docs/tss-evidence-review-2026-11-02.md).
+drops their stored tables. Canonical normalized power and applicable manual FTP
+supply power TSS. See the [TSS evidence review](../docs/tss-evidence-review-2026-11-02.md).
 
 The paired [PostgreSQL migration 0176](../drizzle/0176_remove_heart_rate_tss_parameters.sql)
 removes retired calibration fields from personalization settings and marks the
@@ -474,19 +477,37 @@ activity length support them. dbt recommends a full refresh when incremental
 model logic changes because existing rows retain the old transformation
 ([dbt incremental model guidance](https://docs.getdbt.com/docs/build/incremental-models#how-do-i-rebuild-an-incremental-model)).
 
+`cycling_durability_effort` keeps each completed outdoor ride's best measured
+power candidates at 10, 60, 300, and 1200 seconds. It uses the recorded outdoor,
+road, mountain, gravel, and cyclocross modalities. It stores elapsed offsets,
+average watts, work in joules before each effort, and power-source evidence.
+Each build takes at most 32 dirty rides before reading their power samples.
+The duration-zero row records completed processing even when a ride has no
+eligible efforts. Date access, body weight, and the selected work level are
+applied when serving the comparison.
+
+For historical processing, build the canonical activity, member, and sensor
+models first. Use the dbt invocation above with
+`--select cycling_durability_effort` and omit `--full-refresh` so each run
+continues from the previous batch. The dbt variable
+`cycling_durability_dirty_key_batch_size` can lower the batch size when
+processing long recordings. A single first build processes only one batch.
+Keep advancing incrementally so completed ride checkpoints are retained.
+
 Production `DBT_SAFE_MODELS` currently selects `sensor_scalar_sample`,
 `deduped_sensor`, `activity_source_records`, `activity_duplicate_matches`,
 `activity_duplicate_groups`, `deduped_activities`, `deduped_activity_members`,
 `activity_effort_identity`, `activity_route_identity`,
 `provider_metric_stream_daily`, `provider_change_watermark`, `sleep_heart_rate_window`,
 `sleep_heart_rate_sample`, `resting_heart_rate_sleep_window`,
-`daily_sleep`, `daily_recovery_inputs`, `daily_recovery`, `activity_sensor_sample`, `activity_location_sample`,
+`daily_sleep`, `daily_recovery_inputs`, `daily_recovery`, `activity_sensor_sample`,
+`activity_heart_rate_coverage`, `activity_location_sample`,
 `activity_sensor_summary_rows`, `activity_location_summary_rows`,
 `activity_stream_points`, `activity_heart_rate_zones`, `activity_summary_rows`,
 `hiking_activity`, `body_measurement`, `activity_vo2max_estimate`,
 `activity_aerobic_efficiency`, `activity_polarization_zones`,
 `activity_power_curve`, `activity_pace_curve`, `activity_heart_rate_distribution`,
-`cycling_activity`, `daily_cycling`, `provider_stats`,
+`cycling_activity`, `cycling_durability_effort`, `daily_cycling`, `provider_stats`,
 `daily_activity_load`, and `daily_strain`. `activity_pace_curve` reads canonical `deduped_sensor FINAL`
 speed samples within each canonical activity's inclusive temporal window, using
 the exact effective end (`ended_at`, or start plus twelve hours). Eligible types
@@ -514,6 +535,17 @@ its fifteen-minute freshness target. The existing `activity_heart_rate_zones`
 model is unchanged. See ClickHouse's
 [Tuple type](https://clickhouse.com/docs/sql-reference/data-types/tuple) and
 [ReplacingMergeTree current-state semantics](https://clickhouse.com/docs/engines/table-engines/mergetree-family/replacingmergetree).
+
+`activity_heart_rate_coverage` supplies the Late workouts and sleep card with
+the number of complete elapsed seconds at each recorded heart rate. It verifies
+coverage separately for each identifiable recording and selects a complete
+stream by the configured source priority. A reading supplies the heart rate for
+its one-second interval within the workout. If no stream has complete and
+consistent readings, the card can still show workout timing. See the
+[Sleep API contract](../packages/server/README.md#late-workouts-and-sleep).
+The [heart-rate refresh watermark](./models/read_models/deduped_sensor.sql)
+tracks each UTC date a workout touches, including changes to readings outside
+the chart's selected source.
 
 The shared `activity_sensor_dirty_keys` macro selects at most 32 unique
 user/activity keys on both first and incremental builds. Every selected key emits
@@ -608,7 +640,17 @@ because [incremental models retain prior output](https://docs.getdbt.com/docs/bu
 Scalar activity sample models use dbt's `microbatch`
 incremental strategy with daily batches and a one-batch lookback, so routine
 cycles process the previous and current freshness days instead of repeatedly
-replaying older historical refreshes. Activity
+replaying older historical refreshes. `deduped_sensor` still refreshes
+`refresh_version` and source freshness on those lookback replays, but it keeps a
+dedicated per-row `heart_rate_changed_at` stamp for heart-rate payload and
+deletion changes only. Non-heart-rate rows keep the epoch default.
+[Migration 0119](../src/db/clickhouse-migrations/0119_heart_rate_changed_at.ts)
+appends that column and rewires
+`analytics.heart_rate_day_change_ingest` with
+[`ALTER TABLE ... MODIFY QUERY`](https://clickhouse.com/docs/sql-reference/statements/alter/view)
+so day markers aggregate `max(heart_rate_changed_at)` and skip epoch-only
+groups. Sleep heart-rate invalidation therefore follows logical heart-rate
+changes. Activity
 stream staging uses the `metric_stream_freshness` source alias and batches by
 `_peerdb_synced_at`; downstream activity sample membership models
 (`activity_sensor_sample`) use upstream source freshness as their microbatch

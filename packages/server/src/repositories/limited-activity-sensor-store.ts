@@ -8,8 +8,8 @@ import type {
   ActivitySensorQueryOptions,
   ActivitySensorStore,
   ActivitySensorWindow,
-  StreamPointRow,
 } from "./activity-repository.ts";
+import type { StreamPointRow } from "./activity-sensor-types.ts";
 
 const WEB_CLICKHOUSE_CONCURRENCY = 2;
 const DASHBOARD_CLICKHOUSE_CONCURRENCY = 2;
@@ -104,8 +104,12 @@ export class LimitedActivitySensorStore implements ActivitySensorStore {
     }
   }
 
-  getActivitySummaries(activityIds: string[]) {
-    return this.#regularLimiter.run(() => this.#delegate.getActivitySummaries(activityIds));
+  getActivitySummaries(activityIds: string[], options?: { includeRunningForm?: boolean }) {
+    return this.#regularLimiter.run(() =>
+      options
+        ? this.#delegate.getActivitySummaries(activityIds, options)
+        : this.#delegate.getActivitySummaries(activityIds),
+    );
   }
 
   getPowerCurveSamples(

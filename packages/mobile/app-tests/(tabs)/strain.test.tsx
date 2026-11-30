@@ -1,462 +1,323 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { climbingBestOnsightFixture } from "@dofek/training/fixtures/climbing-best-onsight";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { Alert } from "react-native";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   defaultMockTrainingData,
+  noPolarizationWeeks,
   recentCyclingActivityFixture,
+  sectionExpectations,
 } from "../../app-fixtures/(tabs)/strain-test-helpers";
+import { demonstratedGradeFixture } from "../../components/climbing-demonstrated-grade-fixture";
 import { climbingProgressionFixture } from "../../components/climbing-progression-test-helpers";
-import { climbingStrengthsFixture } from "../../components/climbing-strengths-fixtures";
 import { routeComparisonFixture } from "../../components/route-comparison-fixtures";
 import { intervalRun, runningData } from "../../components/running-training-test-helpers";
-
-let mockTodayQueryDate = "2026-03-28";
-let mockRunningData: unknown;
-let mockRunningLoading = false;
-let mockRunningError: Error | null = null;
-const mockStrengthsState: {
-  data: unknown;
-  isLoading: boolean;
-  isFetching: boolean;
-  isError: boolean;
-  error: Error | null;
-} = { data: undefined, isLoading: false, isFetching: false, isError: false, error: null };
-const mockRouterPush = vi.fn();
-const mockTrainingInvalidate = vi.fn();
-const mockLocationMapInvalidate = vi.fn();
-const mockHrZonesInvalidate = vi.fn();
-const mockPolarizationInvalidate = vi.fn();
-const mockProcessingStatusInvalidate = vi.fn();
-const mockRunningInvalidate = vi.fn();
-const mockRouteComparisonInvalidate = vi.fn();
-const mockRouteComparisonQuery = vi.fn();
-let mockRefreshInvalidate: (() => Promise<void> | void) | null | undefined;
-let mockTrainingDataDays = 90;
-type MockRangeQueryOptions = {
-  enabled?: boolean;
-  refetchInterval?: (query: {
-    state: { data?: { enrichmentPending?: boolean } };
-  }) => number | false;
-  placeholderData?: (previousData: unknown) => unknown;
-};
-let mockRangeQueryCalls: Record<
-  "running" | "training" | "hrZones" | "polarization" | "locationMap" | "strengths",
-  Array<{ input: { days: number | null; endDate?: string }; options: MockRangeQueryOptions }>
->;
-let mockTimeRangePreference = {
-  days: 90,
-  isHydrated: true,
-  setDays: vi.fn(),
-};
-
-type MockTrainingData = Record<string, unknown>;
-type MockTrainingState = {
-  data: MockTrainingData | undefined;
-  isLoading: boolean;
-  isFetching: boolean;
-  isError: boolean;
-  error: Error | null;
-};
-
-const mockTrainingState: MockTrainingState = {
-  data: undefined,
-  isLoading: false,
-  isFetching: false,
-  isError: false,
-  error: null,
-};
-
-const mockHrZonesState: MockTrainingState = {
-  data: undefined,
-  isLoading: false,
-  isFetching: false,
-  isError: false,
-  error: null,
-};
-
-const mockLocationMapState: MockTrainingState = {
-  data: { bounds: null, nodes: [] },
-  isLoading: false,
-  isFetching: false,
-  isError: false,
-  error: null,
-};
-
-const mockPolarizationState: MockTrainingState = {
-  data: undefined,
-  isLoading: false,
-  isFetching: false,
-  isError: false,
-  error: null,
-};
-
-function resetMockTrainingState() {
-  mockTodayQueryDate = "2026-03-28";
-  Object.assign(mockStrengthsState, {
-    data: structuredClone(climbingStrengthsFixture),
-    isLoading: false,
-    isFetching: false,
-    isError: false,
-    error: null,
-  });
-  vi.mocked(captureException).mockClear();
-  mockTrainingState.data = structuredClone(defaultMockTrainingData());
-  mockTrainingState.isLoading = false;
-  mockTrainingState.isFetching = false;
-  mockTrainingState.isError = false;
-  mockTrainingState.error = null;
-  for (const state of [mockHrZonesState, mockPolarizationState]) {
-    state.data = undefined;
-    state.isLoading = false;
-    state.isFetching = false;
-    state.isError = false;
-    state.error = null;
-  }
-  Object.assign(mockLocationMapState, {
-    data: { bounds: null, nodes: [] },
-    isLoading: false,
-    isFetching: false,
-    isError: false,
-    error: null,
-  });
-}
-
-vi.mock("expo-router", () => ({
-  useRouter: () => ({ push: mockRouterPush }),
-}));
-
-vi.mock("../../lib/trpc", () => ({
-  trpc: {
-    running: {
-      dynamicsV2: {
-        useQuery: (input: { days: number }, options: MockRangeQueryOptions) => {
-          mockRangeQueryCalls.running.push({ input, options });
-          return {
-            data: mockRunningData,
-            isLoading: mockRunningLoading,
-            isError: mockRunningError !== null,
-            error: mockRunningError,
-            refetch: vi.fn(),
-          };
-        },
-      },
-    },
-    hiking: { activityComparison: { useQuery: mockRouteComparisonQuery } },
-    climbing: {
-      volumeOverTime: {
-        useQuery: () => ({
-          data: [],
-          isLoading: false,
-          isFetching: false,
-          isError: false,
-          error: null,
-        }),
-      },
-      strengths: {
-        useQuery: (input: { days: number | null }, options: MockRangeQueryOptions) => {
-          mockRangeQueryCalls.strengths.push({ input, options });
-          return { ...mockStrengthsState };
-        },
-      },
-      locationMap: {
-        useQuery: (input: { days: number }, options: MockRangeQueryOptions) => {
-          mockRangeQueryCalls.locationMap.push({ input, options });
-          return { ...mockLocationMapState };
-        },
-      },
-    },
-    strength: {
-      volumeOverTime: {
-        useQuery: () => ({
-          data: [],
-          isLoading: false,
-          isFetching: false,
-          isError: false,
-          error: null,
-        }),
-      },
-    },
-    mobileDashboard: {
-      trainingV2: {
-        useQuery: (input: { days: number; endDate?: string }, options: MockRangeQueryOptions) => {
-          mockRangeQueryCalls.training.push({ input, options });
-          return {
-            data:
-              input.days === mockTrainingDataDays
-                ? mockTrainingState.data
-                : options.placeholderData?.(mockTrainingState.data),
-            isLoading: mockTrainingState.isLoading,
-            isFetching: mockTrainingState.isFetching,
-            isError: mockTrainingState.isError,
-            error: mockTrainingState.error,
-          };
-        },
-      },
-    },
-    training: {
-      sportVolume: {
-        useQuery: () => ({ data: undefined, isLoading: false, isFetching: false, error: null }),
-      },
-      hrZones: {
-        useQuery: (input: { days: number }, options: MockRangeQueryOptions) => {
-          mockRangeQueryCalls.hrZones.push({ input, options });
-          return { ...mockHrZonesState };
-        },
-      },
-    },
-    efficiency: {
-      polarizationTrend: {
-        useQuery: (input: { days: number }, options: MockRangeQueryOptions) => {
-          mockRangeQueryCalls.polarization.push({ input, options });
-          return { ...mockPolarizationState };
-        },
-      },
-    },
-    processing: {
-      status: {
-        useQuery: () => ({ data: undefined, isLoading: false, error: null }),
-      },
-      dismiss: {
-        useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }),
-      },
-    },
-    useUtils: () => ({
-      running: { dynamicsV2: { invalidate: mockRunningInvalidate } },
-      hiking: { activityComparison: { invalidate: mockRouteComparisonInvalidate } },
-      climbing: {
-        volumeOverTime: { invalidate: vi.fn() },
-        locationMap: { invalidate: mockLocationMapInvalidate },
-        strengths: { invalidate: vi.fn().mockResolvedValue(undefined) },
-      },
-      strength: { volumeOverTime: { invalidate: vi.fn() } },
-      mobileDashboard: {
-        trainingV2: { invalidate: mockTrainingInvalidate },
-      },
-      training: {
-        sportVolume: { invalidate: vi.fn() },
-        hrZones: { invalidate: mockHrZonesInvalidate },
-      },
-      efficiency: {
-        polarizationTrend: { invalidate: mockPolarizationInvalidate },
-      },
-      cyclingAdvanced: {},
-      processing: {
-        status: { invalidate: mockProcessingStatusInvalidate },
-      },
-    }),
-  },
-}));
-
-vi.mock("../../lib/useTimeRangePreference", () => ({
-  useTimeRangePreference: () => mockTimeRangePreference,
-}));
-
-vi.mock("../../lib/useRefresh", () => ({
-  useRefresh: (input: { invalidate?: (() => Promise<void> | void) | null }) => {
-    mockRefreshInvalidate = input.invalidate;
-    return { refreshing: false, onRefresh: vi.fn() };
-  },
-}));
-
-vi.mock("../../lib/useTodayQueryDate", () => ({
-  useTodayQueryDate: () => mockTodayQueryDate,
-}));
-
-vi.mock("../../lib/telemetry", () => ({
-  captureException: vi.fn(),
-}));
-
-vi.mock("../../lib/units", () => ({
-  useUnitConverter: () => ({
-    formatDistance: (km: number) => ({ text: `${km.toFixed(1)} km`, parts: [] }),
-    formatElevation: (meters: number) => ({ text: `${meters} m`, parts: [] }),
-    convertDistance: (km: number) => km,
-    convertPace: (seconds: number) => seconds,
-    paceLabel: "/km",
-    distanceLabel: "km",
-    formatWeight: (kg: number) => ({
-      text: `${kg.toFixed(1)} kg`,
-      parts: [{ type: "unit", value: "kg" }],
-    }),
-    convertWeight: (kg: number) => kg,
-    weightLabel: "kg",
-  }),
-}));
-
-import { captureException } from "../../lib/telemetry";
+import { loggedSetFixture } from "../../components/strength-logged-set-fixture";
+import { repImprovementRow } from "../../components/training-progression-fixture";
+import { trainingSections } from "../../lib/training-sections";
+import {
+  mockBestOnsightInvalidate,
+  mockBestOnsightQuery,
+  mockBestOnsightRefetch,
+  mockCaptureException,
+  mockCyclingPowerProfileQuery,
+  mockDecouplingInvalidate,
+  mockDecouplingQuery,
+  mockDemonstratedGradeInvalidate,
+  mockDemonstratedGradeQuery,
+  mockFindingsQuery,
+  mockHrZonesInvalidate,
+  mockHrZonesState,
+  mockLocationMapInvalidate,
+  mockPolarizationInvalidate,
+  mockPolarizationState,
+  mockProcessingStatusInvalidate,
+  mockQueryState,
+  mockRouteComparisonInvalidate,
+  mockRouteComparisonQuery,
+  mockRouterPush,
+  mockRunningInvalidate,
+  mockStrengthProgressionQuery,
+  mockStrengthProgressionRefetch,
+  mockStrengthsState,
+  mockTrainingInvalidate,
+  mockTrainingState,
+  resetStrainMocks,
+} from "./strain-test-helpers";
 
 describe("StrainScreen", () => {
+  it("loads strength progression rows for the Strength section", async () => {
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="strength" isFocused />);
+    expect(mockStrengthProgressionQuery).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ enabled: true }),
+    );
+  });
+
+  it("shows the strength progression error only inside the Strength section", async () => {
+    const { TrainingAnalysis } = await import("../../app/strain");
+    const error = new Error("Strength progression refresh failed");
+    mockStrengthProgressionQuery.mockReturnValue({
+      data: [],
+      isLoading: false,
+      error,
+      refetch: mockStrengthProgressionRefetch,
+    });
+
+    render(<TrainingAnalysis section="strength" isFocused />);
+    expect(screen.getByText(error.message)).toBeTruthy();
+  });
+
+  it("hides the strength progression error outside the Strength section", async () => {
+    const { TrainingAnalysis } = await import("../../app/strain");
+    const error = new Error("Strength progression refresh failed");
+    mockStrengthProgressionQuery.mockReturnValue({
+      data: [],
+      isLoading: false,
+      error,
+      refetch: mockStrengthProgressionRefetch,
+    });
+
+    render(<TrainingAnalysis section="cycling" isFocused />);
+    expect(screen.queryByText(error.message)).toBeNull();
+  });
+
+  it("shows a compact loading panel while strength progression loads without a cache", async () => {
+    const { TrainingAnalysis } = await import("../../app/strain");
+    mockStrengthProgressionQuery.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      error: null,
+      refetch: mockStrengthProgressionRefetch,
+    });
+
+    render(<TrainingAnalysis section="strength" isFocused />);
+    expect(screen.getByTestId("query-state-loading")).toBeTruthy();
+  });
+
+  it("keeps cached progression rows visible while a refresh is loading", async () => {
+    const { TrainingAnalysis } = await import("../../app/strain");
+    mockQueryState.loggedSets = loggedSetFixture;
+    mockStrengthProgressionQuery.mockReturnValue({
+      data: [repImprovementRow],
+      isLoading: true,
+      error: null,
+      refetch: mockStrengthProgressionRefetch,
+    });
+
+    render(<TrainingAnalysis section="strength" isFocused />);
+    expect(screen.queryByTestId("query-state-loading")).toBeNull();
+    expect(
+      screen.getByLabelText("Training progression status: Bench press · Barbell"),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "See recorded sets" }));
+    expect(screen.getByText(/Nov 20, 2026 · 10 reps at 60\.0 kg · Effort 7\/10/)).toBeTruthy();
+  });
+
+  it("includes strength progression in pull-to-refresh for the Strength section", async () => {
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="strength" isFocused />);
+
+    await mockQueryState.refreshInvalidate?.();
+    expect(mockStrengthProgressionRefetch).toHaveBeenCalledOnce();
+  });
+
+  it("requests the power profile for the selected Cycling range", async () => {
+    mockQueryState.timeRangePreference.days = 30;
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="cycling" isFocused />);
+    expect(mockCyclingPowerProfileQuery).toHaveBeenLastCalledWith(
+      { days: 30 },
+      expect.objectContaining({ enabled: true }),
+    );
+    expect(screen.getByText("Cycling power profile")).toBeTruthy();
+  });
+  it("shows an explicit error when the power profile response is malformed", async () => {
+    mockCyclingPowerProfileQuery.mockReturnValue({
+      data: { range: "invalid" },
+      isLoading: false,
+      error: null,
+    });
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="cycling" isFocused />);
+    expect(screen.getByTestId("query-state-error")).toBeTruthy();
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("Cycling power profile: Zod parse failed"),
+      }),
+      expect.objectContaining({ context: "Cycling power profile" }),
+    );
+  });
   it("requests current running response for the selected range", async () => {
-    mockTimeRangePreference.days = 30;
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    mockQueryState.timeRangePreference.days = 30;
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
-    expect(mockRangeQueryCalls.running.at(-1)?.input).toEqual({ days: 30, responseVersion: 2 });
+    expect(mockQueryState.rangeQueryCalls.running.at(-1)?.input).toEqual({
+      days: 30,
+      responseVersion: 2,
+    });
   });
   it("reports malformed restored running data once and shows the actionable error", async () => {
-    mockRunningData = { data: runningData.data, availability: runningData.availability };
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    mockQueryState.runningData = { data: runningData.data, availability: runningData.availability };
+    const { default: StrainScreen } = await import("../../app/strain");
     const view = render(<StrainScreen />);
     expect(
       screen.getByText(
         "Running data has an unexpected format. Refresh and try again. If it continues, contact support.",
       ),
     ).toBeTruthy();
-    expect(captureException).toHaveBeenCalledOnce();
+    expect(mockCaptureException).toHaveBeenCalledOnce();
     view.rerender(<StrainScreen />);
-    expect(captureException).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("button", { name: "Open Park Run" })).toBeNull();
+    expect(mockCaptureException).toHaveBeenCalledOnce();
+    expect(screen.queryByLabelText("Running cadence trend, steps per minute")).toBeNull();
   });
   it("preserves valid stale running rows and exact refetch error", async () => {
-    mockRunningData = runningData;
-    mockRunningLoading = true;
-    mockRunningError = new Error("Running sync is still processing. Try again shortly.");
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    mockQueryState.runningData = runningData;
+    mockQueryState.runningLoading = true;
+    mockQueryState.runningError = new Error("Running sync is still processing. Try again shortly.");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
-    expect(screen.getByText(mockRunningError.message)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Open Park Run" })).toBeTruthy();
-    expect(screen.getByText("Steps · 30% coverage")).toBeTruthy();
+    expect(screen.getByText(mockQueryState.runningError.message)).toBeTruthy();
+    expect(screen.getByLabelText("Running cadence trend, steps per minute")).toBeTruthy();
+    expect(screen.queryByText("Running Form")).toBeNull();
   });
-  it("shows running cadence and form on the training screen", async () => {
-    mockRunningData = { ...runningData, data: [intervalRun] };
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+  it("shows the running cadence trend on the training screen", async () => {
+    mockQueryState.runningData = { ...runningData, data: [intervalRun] };
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
-    expect(screen.getByText("Running Form")).toBeTruthy();
-    expect(screen.getByText("200 spm")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Park Run/ }));
-    expect(mockRouterPush).toHaveBeenCalledWith("/activity/run-2");
+    expect(screen.getByLabelText("Running cadence trend, steps per minute")).toBeTruthy();
+    expect(screen.queryByText("Running Form")).toBeNull();
   });
 
-  beforeEach(() => {
-    mockRunningData = { ...runningData, data: [] };
-    mockRunningLoading = false;
-    mockRunningError = null;
-    mockRouterPush.mockReset();
-    vi.mocked(captureException).mockReset();
-    mockRunningInvalidate.mockReset();
-    mockRunningInvalidate.mockResolvedValue(undefined);
-    mockTrainingInvalidate.mockReset();
-    mockLocationMapInvalidate.mockReset();
-    mockProcessingStatusInvalidate.mockReset();
-    mockRouteComparisonInvalidate.mockReset();
-    mockRouteComparisonInvalidate.mockResolvedValue(undefined);
-    mockRouteComparisonQuery.mockReset();
-    mockRouteComparisonQuery.mockReturnValue({
-      data: [],
-      isLoading: false,
-      isFetching: false,
-      error: null,
-    });
-    mockHrZonesInvalidate.mockReset();
-    mockPolarizationInvalidate.mockReset();
-    mockTrainingInvalidate.mockResolvedValue(undefined);
-    mockLocationMapInvalidate.mockResolvedValue(undefined);
-    mockProcessingStatusInvalidate.mockResolvedValue(undefined);
-    mockHrZonesInvalidate.mockResolvedValue(undefined);
-    mockPolarizationInvalidate.mockResolvedValue(undefined);
-    mockRefreshInvalidate = undefined;
-    mockTrainingDataDays = 90;
-    mockRangeQueryCalls = {
-      running: [],
-      training: [],
-      locationMap: [],
-      strengths: [],
-      hrZones: [],
-      polarization: [],
-    };
-    mockTimeRangePreference = {
-      days: 90,
-      isHydrated: true,
-      setDays: vi.fn(),
-    };
-    resetMockTrainingState();
-  });
+  beforeEach(resetStrainMocks);
+
+  it.each(trainingSections.map(({ id }) => [id, sectionExpectations[id]] as const))(
+    "shows only the training panels and enables only the queries for %s",
+    async (section, { queries, cards }) => {
+      mockPolarizationState.data = noPolarizationWeeks;
+      const unrelatedError = new Error("Unrelated data failed");
+      if (section === "endurance") {
+        mockQueryState.runningError = unrelatedError;
+      } else {
+        Object.assign(mockHrZonesState, { isError: true, error: unrelatedError });
+      }
+      const { TrainingAnalysis } = await import("../../app/strain");
+      render(<TrainingAnalysis section={section} isFocused />);
+
+      const enabled = Object.entries(mockQueryState.rangeQueryCalls)
+        .filter(([, calls]) => calls.at(-1)?.options.enabled)
+        .map(([name]) => name);
+      expect(enabled.sort()).toEqual([...queries].sort());
+      expect(mockFindingsQuery.mock.lastCall?.[1]?.enabled).toBe(section === "climbing");
+      expect(mockBestOnsightQuery.mock.lastCall?.[1]?.enabled).toBe(section === "climbing");
+      if (section === "hiking") {
+        expect(mockRouteComparisonQuery).toHaveBeenCalledWith(
+          { days: 90 },
+          expect.objectContaining({ enabled: true }),
+        );
+      } else {
+        expect(mockRouteComparisonQuery).not.toHaveBeenCalled();
+      }
+      const allCards = new Set(Object.values(sectionExpectations).flatMap((entry) => entry.cards));
+      for (const card of allCards) {
+        expect(screen.queryAllByText(card).length > 0, card).toBe(cards.includes(card));
+      }
+      expect(screen.queryByText(unrelatedError.message)).toBeNull();
+    },
+  );
 
   it("does not consume cached default-range data during preference hydration", async () => {
-    mockTimeRangePreference.isHydrated = false;
+    mockQueryState.timeRangePreference.isHydrated = false;
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     const view = render(<StrainScreen />);
 
-    for (const calls of Object.values(mockRangeQueryCalls)) {
+    const { durability, sportVolume, ...rangeQueries } = mockQueryState.rangeQueryCalls;
+    expect(durability).toHaveLength(0);
+    expect(sportVolume).toHaveLength(0);
+    for (const calls of Object.values(rangeQueries)) {
       expect(calls.at(-1)?.options.enabled).toBe(false);
     }
     expect(screen.queryByText("16.0")).toBeNull();
 
-    mockTimeRangePreference.days = 30;
-    mockTimeRangePreference.isHydrated = true;
+    mockQueryState.timeRangePreference.days = 30;
+    mockQueryState.timeRangePreference.isHydrated = true;
     view.rerender(<StrainScreen />);
 
-    for (const calls of Object.values(mockRangeQueryCalls)) {
+    expect(sportVolume.at(-1)?.input.days).toBe(30);
+    expect(sportVolume.at(-1)?.options.enabled).toBe(true);
+    for (const calls of Object.values(rangeQueries)) {
       expect(calls.at(-1)?.input.days).toBe(30);
       expect(calls.at(-1)?.options.enabled).toBe(true);
       expect(calls.at(-1)?.options.placeholderData).toBeUndefined();
     }
     expect(screen.queryByText("16.0")).toBeNull();
 
-    mockTrainingDataDays = 30;
+    mockQueryState.trainingDataDays = 30;
     view.rerender(<StrainScreen />);
-    mockTimeRangePreference.days = 90;
+    mockQueryState.timeRangePreference.days = 90;
     view.rerender(<StrainScreen />);
 
-    for (const calls of Object.values(mockRangeQueryCalls)) {
+    for (const calls of [sportVolume, ...Object.values(rangeQueries)]) {
       expect(calls.at(-1)?.options.placeholderData).toBeTypeOf("function");
     }
   });
 
   it("toggles area metadata and polls pending enrichment without losing previous data", async () => {
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
-    expect(mockRangeQueryCalls.strengths.at(-1)?.input).toMatchObject({
+    expect(mockQueryState.rangeQueryCalls.strengths.at(-1)?.input).toMatchObject({
       includeAreaMetadata: true,
       responseVersion: 2,
     });
     fireEvent.click(screen.getByRole("switch", { name: "Include area metadata" }));
-    expect(mockRangeQueryCalls.strengths.at(-1)?.input).toMatchObject({
+    expect(mockQueryState.rangeQueryCalls.strengths.at(-1)?.input).toMatchObject({
       includeAreaMetadata: false,
       responseVersion: 2,
     });
-    const options = mockRangeQueryCalls.strengths.at(-1)?.options;
+    const options = mockQueryState.rangeQueryCalls.strengths.at(-1)?.options;
     expect(options?.refetchInterval?.({ state: { data: { enrichmentPending: true } } })).toBe(1500);
     expect(options?.refetchInterval?.({ state: { data: { enrichmentPending: false } } })).toBe(
       false,
     );
   });
   it("offers all time for strengths without changing the other training ranges", async () => {
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
     fireEvent.click(screen.getByRole("radio", { name: "All time" }));
-    expect(mockRangeQueryCalls.strengths.at(-1)?.input).toEqual({
+    expect(mockQueryState.rangeQueryCalls.strengths.at(-1)?.input).toEqual({
       days: null,
       endDate: "2026-03-28",
       includeAreaMetadata: true,
       responseVersion: 2,
     });
-    expect(mockRangeQueryCalls.training.at(-1)?.input.days).toBe(90);
+    expect(mockQueryState.rangeQueryCalls.training.at(-1)?.input.days).toBe(90);
     fireEvent.click(screen.getByRole("radio", { name: "90 days" }));
-    expect(mockRangeQueryCalls.strengths.at(-1)?.input.days).toBe(90);
+    expect(mockQueryState.rangeQueryCalls.strengths.at(-1)?.input.days).toBe(90);
   });
   it("updates the strengths query anchor at local midnight and retains explicit date anchors", async () => {
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     const { rerender } = render(<StrainScreen />);
-    expect(mockRangeQueryCalls.strengths.at(-1)?.input).toEqual({
+    expect(mockQueryState.rangeQueryCalls.strengths.at(-1)?.input).toEqual({
       days: 90,
       endDate: "2026-03-28",
       includeAreaMetadata: true,
       responseVersion: 2,
     });
-    mockTodayQueryDate = "2026-03-29";
+    mockQueryState.todayQueryDate = "2026-03-29";
     rerender(<StrainScreen />);
-    expect(mockRangeQueryCalls.strengths.at(-1)?.input).toEqual({
+    expect(mockQueryState.rangeQueryCalls.strengths.at(-1)?.input).toEqual({
       days: 90,
       endDate: "2026-03-29",
       includeAreaMetadata: true,
       responseVersion: 2,
     });
-    mockTodayQueryDate = "2025-12-31";
+    mockQueryState.todayQueryDate = "2025-12-31";
     rerender(<StrainScreen />);
-    expect(mockRangeQueryCalls.strengths.at(-1)?.input).toEqual({
+    expect(mockQueryState.rangeQueryCalls.strengths.at(-1)?.input).toEqual({
       days: 90,
       endDate: "2025-12-31",
       includeAreaMetadata: true,
@@ -464,9 +325,29 @@ describe("StrainScreen", () => {
     });
   });
 
+  it("shows transient climbing refresh progress only while fetching, leaving no idle gap", async () => {
+    mockStrengthsState.isFetching = false;
+    const { default: StrainScreen } = await import("../../app/strain");
+    const { rerender } = render(<StrainScreen />);
+    expect(screen.queryByTestId("climbing-refresh-status")).toBeNull();
+    expect(screen.getByRole("button", { name: /^Slab: Sent 2 of 7 climbs/ })).toBeTruthy();
+
+    mockStrengthsState.isFetching = true;
+    rerender(<StrainScreen />);
+    const status = screen.getByTestId("climbing-refresh-status");
+    expect(status.textContent).toBe("Updating climbing strengths…");
+    expect(status.getAttribute("accessibilityliveregion")).toBe("polite");
+    expect(screen.getByText("Climbing strengths").nextElementSibling).toBe(status);
+    expect(screen.getByRole("button", { name: /^Slab: Sent 2 of 7 climbs/ })).toBeTruthy();
+
+    mockStrengthsState.isFetching = false;
+    rerender(<StrainScreen />);
+    expect(screen.queryByTestId("climbing-refresh-status")).toBeNull();
+  });
+
   it("keeps cached strengths visible with an updating indicator while a new population loads", async () => {
     mockStrengthsState.isFetching = true;
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
     fireEvent.click(screen.getByRole("button", { name: "Filters ⌄" }));
     fireEvent.click(screen.getByRole("button", { name: "More filters" }));
@@ -474,7 +355,7 @@ describe("StrainScreen", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Lead" }));
     expect(screen.getByText("Updating climbing strengths…")).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Slab: Sent 2 of 7 climbs/ })).toBeTruthy();
-    expect(mockRangeQueryCalls.strengths.at(-1)?.input).toEqual({
+    expect(mockQueryState.rangeQueryCalls.strengths.at(-1)?.input).toEqual({
       days: 90,
       endDate: "2026-03-28",
       includeAreaMetadata: true,
@@ -485,36 +366,41 @@ describe("StrainScreen", () => {
 
   it("rejects malformed restored strengths with a visible error and reports it once per payload", async () => {
     mockStrengthsState.data = { panels: [{}] };
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     const { rerender } = render(<StrainScreen />);
     expect(
       screen.getByText("Climbing strengths data could not be read. Pull to refresh to reload it."),
     ).toBeTruthy();
-    expect(captureException).toHaveBeenCalledOnce();
-    expect(captureException).toHaveBeenCalledWith(
+    expect(mockCaptureException).toHaveBeenCalledOnce();
+    expect(mockCaptureException).toHaveBeenCalledWith(
       expect.objectContaining({
         message: expect.stringContaining("Climbing strengths: Zod parse failed"),
       }),
       expect.objectContaining({ context: "Climbing strengths" }),
     );
     rerender(<StrainScreen />);
-    expect(captureException).toHaveBeenCalledOnce();
+    expect(mockCaptureException).toHaveBeenCalledOnce();
     expect(screen.queryByRole("button", { name: /^Slab:/ })).toBeNull();
   });
 
   it("sends climbing selections to the server while keeping other training queries unchanged", async () => {
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
     fireEvent.click(screen.getByRole("button", { name: "Filters ⌄" }));
     fireEvent.click(screen.getByRole("button", { name: "More filters" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "All climbing" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Lead" }));
-    expect(mockRangeQueryCalls.training.at(-1)?.input).toMatchObject({
+    expect(mockQueryState.rangeQueryCalls.training.at(-1)?.input).toMatchObject({
       climbingFilters: { types: ["lead"] },
     });
-    expect(mockRangeQueryCalls.locationMap.at(-1)?.input).toEqual({ days: 90, types: ["lead"] });
-    expect(mockRangeQueryCalls.locationMap.at(-1)?.options.placeholderData).toBeTypeOf("function");
-    expect(mockRangeQueryCalls.strengths.at(-1)?.input).toEqual({
+    expect(mockQueryState.rangeQueryCalls.locationMap.at(-1)?.input).toEqual({
+      days: 90,
+      types: ["lead"],
+    });
+    expect(mockQueryState.rangeQueryCalls.locationMap.at(-1)?.options.placeholderData).toBeTypeOf(
+      "function",
+    );
+    expect(mockQueryState.rangeQueryCalls.strengths.at(-1)?.input).toEqual({
       days: 90,
       endDate: "2026-03-28",
       includeAreaMetadata: true,
@@ -526,20 +412,60 @@ describe("StrainScreen", () => {
     expect(screen.getByText("Climbing locations")).toBeTruthy();
   });
 
-  it("refreshes training, intensity, polarization, and processing status together", async () => {
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+  it("anchors demonstrated grade to the shared date and filters, not the chart range", async () => {
+    const { default: StrainScreen } = await import("../../app/strain");
+    render(<StrainScreen />);
+    expect(mockDemonstratedGradeQuery).toHaveBeenLastCalledWith(
+      { endDate: "2026-03-28", filters: {} },
+      expect.any(Object),
+    );
+
+    mockQueryState.timeRangePreference.days = 30;
+    fireEvent.click(screen.getByRole("button", { name: "Filters ⌄" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "All climbing" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Lead" }));
+    expect(mockDemonstratedGradeQuery).toHaveBeenLastCalledWith(
+      { endDate: "2026-03-28", filters: { types: ["lead"] } },
+      expect.any(Object),
+    );
+    expect(mockQueryState.rangeQueryCalls.training.at(-1)?.input.days).toBe(30);
+  });
+
+  it("shows demonstrated grade when trainingV2 fails without cached climbing data", async () => {
+    mockTrainingState.data = undefined;
+    mockTrainingState.isError = true;
+    mockTrainingState.error = new Error("Training unavailable");
+    mockDemonstratedGradeQuery.mockReturnValue({
+      data: demonstratedGradeFixture,
+      isLoading: false,
+      isFetching: false,
+      error: null,
+    });
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
-    expect(mockRefreshInvalidate).toBeTypeOf("function");
-    await mockRefreshInvalidate?.();
+    expect(screen.getByRole("button", { name: "Indoor bouldering, V5, 3 climbs" })).toBeTruthy();
+    expect(screen.queryByRole("image", { name: /^Grade progression/ })).toBeNull();
+    expect(screen.getByText("Could not load training data")).toBeTruthy();
+  });
 
+  it("refreshes training, intensity, polarization, and processing status together", async () => {
+    const { default: StrainScreen } = await import("../../app/strain");
+    render(<StrainScreen />);
+
+    expect(mockQueryState.refreshInvalidate).toBeTypeOf("function");
+    await mockQueryState.refreshInvalidate?.();
+
+    expect(mockDecouplingInvalidate).toHaveBeenCalled();
     expect(mockTrainingInvalidate).toHaveBeenCalledOnce();
     expect(mockLocationMapInvalidate).toHaveBeenCalledOnce();
+    expect(mockDemonstratedGradeInvalidate).toHaveBeenCalledOnce();
     expect(mockHrZonesInvalidate).toHaveBeenCalledOnce();
     expect(mockPolarizationInvalidate).toHaveBeenCalledOnce();
     expect(mockProcessingStatusInvalidate).toHaveBeenCalledOnce();
     expect(mockRouteComparisonInvalidate).toHaveBeenCalledOnce();
     expect(mockRunningInvalidate).toHaveBeenCalledOnce();
+    expect(mockBestOnsightInvalidate).toHaveBeenCalledOnce();
   });
 
   it("renders the route comparison with the selected training period and opens attempts", async () => {
@@ -549,8 +475,8 @@ describe("StrainScreen", () => {
       isFetching: false,
       error: null,
     });
-    mockTimeRangePreference.days = 30;
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    mockQueryState.timeRangePreference.days = 30;
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
     expect(screen.getByText("Route comparison")).toBeTruthy();
     expect(mockRouteComparisonQuery.mock.calls.at(-1)?.[0]).toEqual({ days: 30 });
@@ -604,7 +530,7 @@ describe("StrainScreen", () => {
       ],
     };
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     const alertSpy = vi.spyOn(Alert, "alert").mockImplementation(() => {});
     render(<StrainScreen />);
 
@@ -630,14 +556,14 @@ describe("StrainScreen", () => {
     mockPolarizationState.isError = true;
     mockPolarizationState.error = new Error("Cycling polarization failed");
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
     expect(screen.getByText("Intensity distribution failed")).toBeTruthy();
     expect(screen.getByText("Cycling polarization failed")).toBeTruthy();
     expect(screen.getByText("Could not load easy-to-hard training balance")).toBeTruthy();
-    expect(captureException).toHaveBeenCalledWith(mockHrZonesState.error);
-    expect(captureException).toHaveBeenCalledWith(mockPolarizationState.error);
+    expect(mockCaptureException).toHaveBeenCalledWith(mockHrZonesState.error);
+    expect(mockCaptureException).toHaveBeenCalledWith(mockPolarizationState.error);
   });
 
   it("does not report transient or cancelled training query errors", async () => {
@@ -646,10 +572,10 @@ describe("StrainScreen", () => {
     mockPolarizationState.isError = true;
     mockPolarizationState.error = new Error("User cancelled");
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
-    expect(captureException).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it("keeps cached server models visible with background query failures", async () => {
@@ -666,28 +592,11 @@ describe("StrainScreen", () => {
     };
     mockHrZonesState.isError = true;
     mockHrZonesState.error = new Error("Intensity refresh failed");
-    mockPolarizationState.data = {
-      model: "treff-three-zone",
-      activityScope: "cycling",
-      threshold: 2,
-      maxHr: 190,
-      explanation: "Cached mobile polarization.",
-      method: {
-        formula: "Cached Treff formula.",
-        zoneBasis: "Cached Treff zones.",
-        calculationChoice: "Cached calculation choice.",
-        interpretation: "Cached descriptive interpretation.",
-        source: {
-          title: "Treff source",
-          url: "https://doi.org/10.3389/fphys.2019.00707",
-        },
-      },
-      weeks: [],
-    };
+    mockPolarizationState.data = noPolarizationWeeks;
     mockPolarizationState.isError = true;
     mockPolarizationState.error = new Error("Polarization refresh failed");
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
     expect(screen.getByText("Intensity refresh failed")).toBeTruthy();
@@ -699,7 +608,7 @@ describe("StrainScreen", () => {
     mockTrainingState.isLoading = true;
     mockTrainingState.data = undefined;
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
     expect(screen.getByText("30d")).toBeTruthy();
@@ -711,11 +620,11 @@ describe("StrainScreen", () => {
     mockTrainingState.isLoading = true;
     mockTrainingState.data = undefined;
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
     expect(screen.getByTestId("query-state-loading")).toBeTruthy();
-    expect(captureException).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it("keeps cached training data visible while refreshing", async () => {
@@ -726,7 +635,7 @@ describe("StrainScreen", () => {
       activities: [recentCyclingActivityFixture()],
     };
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
     expect(screen.queryByTestId("query-state-loading")).toBeNull();
@@ -760,7 +669,7 @@ describe("StrainScreen", () => {
       verticalAscent: [],
     };
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
     expect(screen.getByText("Recent-to-baseline workload ratio")).toBeTruthy();
@@ -775,7 +684,7 @@ describe("StrainScreen", () => {
   });
 
   it("constrains training load metrics to equal columns with centered wrapping labels", async () => {
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
     for (const label of [
@@ -795,7 +704,7 @@ describe("StrainScreen", () => {
     mockTrainingState.isError = true;
     mockTrainingState.error = new Error("Training refresh failed");
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
     expect(screen.getByText("No Hangboarding sessions to display.")).toBeTruthy();
@@ -836,7 +745,7 @@ describe("StrainScreen", () => {
       ],
     };
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
     expect(screen.getByText("Back Squat")).toBeTruthy();
@@ -848,15 +757,15 @@ describe("StrainScreen", () => {
     mockTrainingState.isError = true;
     mockTrainingState.error = new Error("Training data failed to load");
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
     expect(screen.getAllByText("Training data failed to load")).toHaveLength(1);
     expect(screen.getAllByTestId("query-state-error")).toHaveLength(1);
     expect(screen.queryByText("Training Load")).toBeNull();
-    expect(screen.queryByText("Climbing")).toBeNull();
+    expect(screen.queryByRole("image", { name: /^Grade progression/ })).toBeNull();
     expect(screen.getByText("Weekly Volume")).toBeTruthy();
-    expect(captureException).toHaveBeenCalledWith(expect.any(Error));
+    expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error));
   });
 
   it("keeps successful companion analytics visible beside a training query failure", async () => {
@@ -875,7 +784,7 @@ describe("StrainScreen", () => {
       },
     };
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
     expect(screen.getAllByText("Training data failed to load")).toHaveLength(1);
@@ -895,7 +804,7 @@ describe("StrainScreen", () => {
     mockHrZonesState.isError = true;
     mockHrZonesState.error = new Error("Training analytics unavailable");
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
     expect(screen.getAllByText("Training analytics unavailable")).toHaveLength(2);
@@ -915,7 +824,7 @@ describe("StrainScreen", () => {
     mockTrainingState.isError = true;
     mockTrainingState.error = new Error("Climbing refresh failed");
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
     expect(screen.queryByText("Climbing refresh failed")).toBeNull();
@@ -929,12 +838,240 @@ describe("StrainScreen", () => {
     mockTrainingState.isError = true;
     mockTrainingState.error = cachedError;
 
-    const { default: StrainScreen } = await import("../../app/(tabs)/strain");
+    const { default: StrainScreen } = await import("../../app/strain");
     const firstRender = render(<StrainScreen />);
     firstRender.unmount();
     render(<StrainScreen />);
 
-    expect(captureException).toHaveBeenCalledTimes(1);
-    expect(captureException).toHaveBeenCalledWith(cachedError);
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    expect(mockCaptureException).toHaveBeenCalledWith(cachedError);
   });
+
+  it("queries the annual onsight result independently of filters and the selected period", async () => {
+    const { default: StrainScreen } = await import("../../app/strain");
+    const view = render(<StrainScreen />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Filters ⌄" }));
+    fireEvent.click(screen.getByRole("button", { name: "More filters" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "All climbing" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Lead" }));
+    mockQueryState.timeRangePreference.days = 30;
+    view.rerender(<StrainScreen />);
+
+    expect(mockBestOnsightQuery.mock.calls.length).toBeGreaterThan(0);
+    expect(mockBestOnsightQuery.mock.calls.every(([input]) => input === undefined)).toBe(true);
+    expect(mockBestOnsightQuery.mock.lastCall?.[1]?.enabled).toBe(true);
+    expect(mockQueryState.rangeQueryCalls.training.at(-1)?.input).toMatchObject({
+      days: 30,
+      climbingFilters: { types: ["lead"] },
+    });
+  });
+
+  it("refetches only the annual onsight result when the query date advances at midnight", async () => {
+    const { default: StrainScreen } = await import("../../app/strain");
+    const view = render(<StrainScreen />);
+
+    expect(mockBestOnsightRefetch).not.toHaveBeenCalled();
+    view.rerender(<StrainScreen />);
+    expect(mockBestOnsightRefetch).not.toHaveBeenCalled();
+
+    mockQueryState.todayQueryDate = "2026-03-29";
+    view.rerender(<StrainScreen />);
+
+    expect(mockBestOnsightRefetch).toHaveBeenCalledTimes(1);
+    expect(mockBestOnsightQuery.mock.calls.every(([input]) => input === undefined)).toBe(true);
+    expect(mockBestOnsightQuery.mock.lastCall?.[1]?.enabled).toBe(true);
+  });
+
+  it("skips the midnight annual refetch while the iOS query is disabled", async () => {
+    mockQueryState.focused = false;
+    const { default: StrainScreen } = await import("../../app/strain");
+    const view = render(<StrainScreen />);
+
+    expect(mockBestOnsightQuery.mock.lastCall?.[1]?.enabled).toBe(false);
+    mockQueryState.todayQueryDate = "2026-03-29";
+    view.rerender(<StrainScreen />);
+    expect(mockBestOnsightRefetch).not.toHaveBeenCalled();
+
+    mockQueryState.focused = true;
+    view.rerender(<StrainScreen />);
+    expect(mockBestOnsightRefetch).not.toHaveBeenCalled();
+  });
+
+  it("opens the selected onsight send in the existing viewer and closes back to the matrix", async () => {
+    mockBestOnsightQuery.mockReturnValue({
+      data: climbingBestOnsightFixture(),
+      isLoading: false,
+      error: null,
+    });
+    const { default: StrainScreen } = await import("../../app/strain");
+    render(<StrainScreen />);
+
+    expect(screen.getByText("Best recorded onsight")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Climb detail" })).toBeNull();
+
+    fireEvent.click(screen.getByLabelText("5.11a, open Gym Lead send"));
+
+    const dialog = screen.getByRole("dialog", { name: "Climb detail" });
+    expect(within(dialog).getByTestId("record-detail-input").textContent).toBe(
+      JSON.stringify({
+        providerId: "kaya",
+        dataType: "climbingLogEntries",
+        recordId: "44444444-4444-4444-8444-000000000003",
+      }),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close detail" }));
+    expect(screen.queryByRole("dialog", { name: "Climb detail" })).toBeNull();
+    expect(screen.getByLabelText("5.11a, open Gym Lead send")).toBeTruthy();
+  });
+
+  it("keeps both independent insights exactly once when trainingV2 fails without cache", async () => {
+    mockTrainingState.data = undefined;
+    mockTrainingState.isError = true;
+    mockTrainingState.error = new Error("Training data failed to load");
+    mockBestOnsightQuery.mockReturnValue({
+      data: climbingBestOnsightFixture(),
+      isLoading: false,
+      error: null,
+    });
+    mockDemonstratedGradeQuery.mockReturnValue({
+      data: demonstratedGradeFixture,
+      isLoading: false,
+      isFetching: false,
+      error: null,
+    });
+
+    const { default: StrainScreen } = await import("../../app/strain");
+    render(<StrainScreen />);
+
+    expect(screen.getAllByText("Training data failed to load")).toHaveLength(1);
+    expect(screen.getAllByText("Best recorded onsight")).toHaveLength(1);
+    expect(screen.getByLabelText("5.11a, open Gym Lead send")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Indoor bouldering, V5, 3 climbs" })).toHaveLength(
+      1,
+    );
+    expect(screen.queryByRole("image", { name: /^Grade progression/ })).toBeNull();
+    expect(screen.queryByText("Volume by Grade")).toBeNull();
+  });
+
+  it("shows the standalone annual loading state once when trainingV2 fails without cache", async () => {
+    mockTrainingState.data = undefined;
+    mockTrainingState.isError = true;
+    mockTrainingState.error = new Error("Training data failed to load");
+    mockBestOnsightQuery.mockReturnValue({ data: undefined, isLoading: true, error: null });
+
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="climbing" isFocused />);
+
+    expect(screen.getByTestId("query-state-loading")).toBeTruthy();
+    expect(screen.queryByText("Volume by Grade")).toBeNull();
+  });
+
+  it("shows the standalone annual error once when trainingV2 fails without cache", async () => {
+    mockTrainingState.data = undefined;
+    mockTrainingState.isError = true;
+    mockTrainingState.error = new Error("Training data failed to load");
+    mockBestOnsightQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error("Annual onsights unavailable"),
+    });
+
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="climbing" isFocused />);
+
+    expect(screen.getByText("Annual onsights unavailable")).toBeTruthy();
+    expect(screen.queryByText("Volume by Grade")).toBeNull();
+  });
+
+  it("keeps the open onsight detail when training finishes loading", async () => {
+    mockTrainingState.data = undefined;
+    mockTrainingState.isLoading = true;
+    mockBestOnsightQuery.mockReturnValue({
+      data: climbingBestOnsightFixture(),
+      isLoading: false,
+      error: null,
+    });
+
+    const { TrainingAnalysis } = await import("../../app/strain");
+    const view = render(<TrainingAnalysis section="climbing" isFocused />);
+
+    expect(screen.getAllByText("Best recorded onsight")).toHaveLength(1);
+    expect(screen.getByLabelText("5.11a, open Gym Lead send")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("5.11a, open Gym Lead send"));
+    const dialog = screen.getByRole("dialog", { name: "Climb detail" });
+    const detailBefore = within(dialog).getByTestId("record-detail-input").textContent;
+    mockTrainingState.data = structuredClone(defaultMockTrainingData());
+    mockTrainingState.isLoading = false;
+    view.rerender(<TrainingAnalysis section="climbing" isFocused />);
+    expect(
+      within(screen.getByRole("dialog", { name: "Climb detail" })).getByTestId(
+        "record-detail-input",
+      ).textContent,
+    ).toBe(detailBefore);
+    expect(screen.getAllByText("Best recorded onsight")).toHaveLength(1);
+    expect(screen.getByText("Volume by Grade")).toBeTruthy();
+  });
+});
+
+it("requests decoupling for the selected Cycling range and shows the empty state", async () => {
+  mockQueryState.timeRangePreference.days = 30;
+  const { TrainingAnalysis } = await import("../../app/strain");
+  render(<TrainingAnalysis section="cycling" isFocused />);
+  expect(mockDecouplingQuery).toHaveBeenLastCalledWith(
+    { days: 30 },
+    expect.objectContaining({ enabled: true }),
+  );
+  expect(screen.getByText("No repeat rides in this date range")).toBeTruthy();
+});
+
+it("selects a repeat ride from chart data and opens that activity", async () => {
+  mockDecouplingQuery.mockReturnValue({
+    data: {
+      workoutName: "Endurance",
+      rides: [
+        {
+          activityId: "ride-1",
+          name: "Endurance",
+          date: "2026-03-15T12:00:00Z",
+          elapsedSeconds: 3600,
+          modality: null,
+          percent: 4,
+          method: "equal_elapsed_time_halves_power_to_heart_rate",
+          powerMeasurementKind: "direct",
+          heartRateMeasurementKind: "unknown",
+          firstHalf: { meanWatts: 200, meanBpm: 130, coveragePct: 99, pairedSeconds: 1782 },
+          secondHalf: { meanWatts: 195, meanBpm: 135, coveragePct: 98, pairedSeconds: 1764 },
+        },
+        {
+          activityId: "ride-2",
+          name: "Endurance",
+          date: "2026-03-15T12:00:00Z",
+          elapsedSeconds: 3600,
+          modality: null,
+          percent: 4,
+          method: "equal_elapsed_time_halves_power_to_heart_rate",
+          powerMeasurementKind: "direct",
+          heartRateMeasurementKind: "unknown",
+          firstHalf: { meanWatts: 200, meanBpm: 130, coveragePct: 99, pairedSeconds: 1782 },
+          secondHalf: { meanWatts: 195, meanBpm: 135, coveragePct: 98, pairedSeconds: 1764 },
+        },
+      ],
+    },
+  });
+  try {
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="cycling" isFocused />);
+    expect(screen.queryByText(/200 W.*130 bpm/)).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: /View Power-to-heart-rate decoupling data/i }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Endurance.*Ride 2.*4.0%/ }));
+    expect(screen.getByText(/200 W.*130 bpm.*99%/)).toBeTruthy();
+    expect(screen.getByText(/195 W.*135 bpm.*98%/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("link", { name: "Endurance" }));
+    expect(mockRouterPush).toHaveBeenCalledWith("/activity/ride-2");
+  } finally {
+    mockDecouplingQuery.mockReset();
+  }
 });

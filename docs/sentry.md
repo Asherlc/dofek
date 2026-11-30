@@ -93,6 +93,15 @@ The existing SDK identity/consent behavior still applies.
 
 Mobile also records informational logs and breadcrumbs.
 
+Web and mobile count raw HTTP `500`–`599` responses as `http_5xx` when the
+client has the response status. A gateway error page or malformed body on one
+of those responses follows the HTTP failure policy, so it produces no parsing
+issue. Structured tRPC errors keep their application details and follow normal
+exception reporting. Parsing and schema failures on successful responses also
+remain reportable. For the production request error rate, use the Traefik
+request counter by response status. [Traefik request counts](axiom-observability-runbook.md#traefik-request-counts)
+· [tRPC error format](https://trpc.io/docs/server/error-formatting).
+
 Auth restore's exact `fetch failed: The network connection was lost.` outcome
 counts as `connection_lost` only with source `auth-state-restore`. Other sources
 retain their existing reporting policy; unknown underlying causes remain
@@ -100,6 +109,14 @@ exceptions. This policy changes reporting only; it does not establish recovery.
 Verify session preservation and subsequent
 successful server authentication separately. Apple describes the underlying
 [connection-loss outcome](https://developer.apple.com/library/archive/qa/qa1941/_index.html).
+
+Automatic WHOOP Bluetooth connection attempts at startup and on foreground
+count a native `Error` with code `TIMEOUT` under source `whoop-ble-init-sync` or
+`whoop-ble-foreground-sync` as `bluetooth_timeout`. The mobile app writes an
+informational log for every classified timeout. For current sessions it also
+emits a PostHog `handled_failure` event with kind `bluetooth_timeout`. Other
+Bluetooth failures, unrelated sources, and unexpected underlying causes still
+reach exception reporting.
 
 The existing background sync policy counts known timeouts and lost connections
 as `background_transport`;
@@ -123,6 +140,27 @@ Successful transactional events count only after commit. Failed lifecycle
 diagnostics retain their structured logs without manufacturing a second
 exception; the caller still reports unexpected failures. OpenTelemetry describes
 [counter aggregation](https://opentelemetry.io/docs/specs/otel/metrics/api/#counter).
+
+The [provider HTTP wrapper](../src/lib/provider-rate-limit-fetch.ts) increments
+`provider.http.timeouts` once per request classified as a typed provider timeout,
+including recognized connection resets. Its only application label is `provider`.
+[Shared exception reporting](../src/lib/error-reporting.ts) skips timeout-only
+errors, including wrapped errors, catalogue aggregates, and failures after the
+last queue attempt. Mixed aggregates still reach exception tracking. Queue and
+catalogue failures remain visible through their existing status and logs.
+
+After deploying a change to this policy, start with an observed provider timeout
+in `dofek-logs`. In Axiom Builder, select `dofek-host-metrics:provider.http.timeouts`
+and filter by `provider` in a window covering the request and metric export.
+Confirm the counter advances and check Sentry for timeout-only events from the
+same release and window. See [Axiom's metrics guide](https://axiom.co/docs/query-data/metrics).
+
+The Kilter Board adapter classifies the exact PowerSync download error
+`Connection aborted` as a provider stream abort.
+The worker records the failed sync in logs, status, and `sync.errors.total`
+with `provider=kilter` and `data_type=sync`. The per-error report and the
+scheduled two-failure warning skip this known outcome. Unexpected errors in
+the same sync can still trigger alerts. [Kilter Board adapter](../src/lib/kilter-board-directory.ts).
 
 Classification requires a known transport shape or an explicit credential
 marker from Dofek's own password-check rejection. A generic 401/403, BAD_REQUEST,
@@ -151,11 +189,13 @@ reportable. A generic HTTP 401/403 alone does not establish an expected account
 failure. This preserves Sentry's role for actionable exceptions; see its
 [capture API](https://docs.sentry.io/platforms/javascript/guides/node/usage/#capturing-errors).
 
-The [sync-log policy](../src/db/sync-log.ts) separately raises a warning at exactly
-two consecutive scheduled overall-sync failures. The
+The [sync-log policy](../src/db/sync-log.ts) checks for a warning at exactly two
+consecutive scheduled overall-sync failures. If every cause is a typed provider
+HTTP `500`–`599` response or a typed provider timeout, the failure is recorded in
+sync status, logs, and metrics. Unclassified transport failures and mixed results
+containing an unexpected cause still raise the warning. The
 [user notification policy](../src/db/provider-issue-notification.ts) deduplicates
-notifications until recovery. Suppressing an expected per-attempt exception does
-not disable either persistence escalation or user-facing failure information.
+authorization notifications until recovery.
 
 ## Access failures
 

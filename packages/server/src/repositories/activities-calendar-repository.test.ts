@@ -12,6 +12,7 @@ import {
 } from "./activity-calendar-test-helpers.ts";
 import { ClimbingActivityLogEntryRepository } from "./climbing-activity-log-entry-repository.ts";
 import { climbingClimbFixture, climbingLogEntryFixture } from "./climbing-test-helpers.ts";
+import { CyclingThresholdRepository } from "./cycling-threshold-repository.ts";
 import { ProviderAbsentActivitiesCalendarRepository } from "./provider-absent-activities-calendar-repository.ts";
 
 const dialect = new PgDialect();
@@ -52,6 +53,52 @@ describe("ActivitiesCalendarRepository", () => {
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  it("paginates cycling activities without executing a dated FTP query", async () => {
+    vi.spyOn(CyclingThresholdRepository.prototype, "getForActivities").mockRejectedValue(
+      new Error("dated FTP lookup unavailable"),
+    );
+    const repository = new ActivitiesCalendarRepository(
+      makeDatabase(),
+      "user-1",
+      "UTC",
+      makeSensorStore([
+        [
+          makeActivityRow({
+            id: "ride-1",
+            canonical_type: "cycling",
+            local_date: "2026-03-18",
+          }),
+        ],
+        [],
+      ]),
+    );
+
+    const result = await repository.getPage({
+      weeks: 1,
+      endDate: "2026-03-20",
+      page: 0,
+      pageSize: 20,
+    });
+
+    expect(result).toMatchObject({
+      totalCount: 1,
+      page: 0,
+      pageSize: 20,
+      days: [
+        {
+          date: "2026-03-18",
+          activities: [
+            expect.objectContaining({
+              id: "ride-1",
+              tss: null,
+              stats: [],
+            }),
+          ],
+        },
+      ],
+    });
+  });
 
   it("orders page boundaries by local date, start time, then stable activity identity", async () => {
     const rows = [
@@ -435,13 +482,11 @@ describe("ActivitiesCalendarRepository", () => {
     );
   });
 
-  it("groups activities by normalized local date and returns display-ready indoor stats", async () => {
+  it("groups activities by normalized local date without training-stress enrichment", async () => {
     const database = makeDatabase([]);
     const sensorStore = makeSensorStore([
       [
         makeActivityRow({
-          avg_power: 251,
-          power_tss: 100.8,
           timezone: "America/Los_Angeles",
           start_utc_offset_minutes: -480,
           end_utc_offset_minutes: -420,
@@ -467,9 +512,9 @@ describe("ActivitiesCalendarRepository", () => {
               endUtcOffsetMinutes: -420,
               source: "provider_timezone",
             },
-            tss: 100.8,
+            tss: null,
             location: null,
-            stats: [{ status: "available", label: "Training Stress Score", value: "100.8" }],
+            stats: [],
           }),
         ],
       },
@@ -520,7 +565,6 @@ describe("ActivitiesCalendarRepository", () => {
           canonical_type: "cardio",
           primary_canonical_type: "running",
           local_date: "2026-03-19",
-          avg_power: null,
         }),
       ],
       [],
@@ -645,6 +689,57 @@ describe("ActivitiesCalendarRepository", () => {
     const compiledQuery = dialect.sqlToQuery(sqlObject);
     expect(normalizeSql(compiledQuery.sql)).toContain("FROM fitness.v_activity");
     expect(sensorStore.query).toHaveBeenCalledTimes(1);
+  });
+
+  it("hydrates search candidates by account, IDs and type across dates", async () => {
+    const database = makeDatabase([[{ id: "old-ride" }]]);
+    const sensorStore = makeSensorStore([
+      [
+        makeActivityRow({
+          id: "old-ride",
+          name: "Golden Hill Ride",
+          canonical_type: "cycling",
+          local_date: "2021-05-14",
+        }),
+        makeActivityRow({
+          id: "hidden-ride",
+          canonical_type: "cycling",
+          local_date: "2025-08-11",
+        }),
+        makeActivityRow({
+          id: "old-run",
+          canonical_type: "running",
+          local_date: "2020-06-04",
+        }),
+      ],
+    ]);
+    const userId = "00000000-0000-0000-0000-000000000001";
+    const timezone = "America/Los_Angeles";
+    const ids = ["old-run", "old-ride", "hidden-ride"];
+    const repository = new ActivitiesCalendarRepository(database, userId, timezone, sensorStore);
+    await expect(repository.findByIds(ids, "cycling")).resolves.toEqual([
+      expect.objectContaining({ id: "old-ride", name: "Golden Hill Ride", date: "2021-05-14" }),
+    ]);
+    expect(sensorStore.query).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      expect.stringContaining("activity.activity_id IN {activityIds:Array(UUID)}"),
+      { userId, timezone, activityIds: ids, activityType: "cycling" },
+    );
+    const query = vi.mocked(sensorStore.query).mock.calls[0]?.[1];
+    expect(query).not.toContain("windowStart");
+    expect(query).toContain(
+      "coalesce(activity.primary_canonical_type, activity.canonical_type) = {activityType:String}",
+    );
+  });
+
+  it("returns an empty search candidate set without querying a backing store", async () => {
+    const database = makeDatabase();
+    const sensorStore = makeSensorStore([]);
+    const repository = new ActivitiesCalendarRepository(database, "user-1", "UTC", sensorStore);
+    await expect(repository.findByIds([])).resolves.toEqual([]);
+    expect(sensorStore.query).not.toHaveBeenCalled();
+    expect(database.execute).not.toHaveBeenCalled();
   });
 
   it("reads precomputed centroids from activity summary without a runtime location query", async () => {
@@ -778,9 +873,6 @@ describe("ActivitiesCalendarRepository", () => {
           started_at: "2026-03-18T07:00:00.000Z",
           ended_at: "2026-03-18T08:00:00.000Z",
           duration_min: 60,
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
           total_distance: null,
           elevation_gain_m: null,
           centroid_lat: null,
@@ -800,9 +892,6 @@ describe("ActivitiesCalendarRepository", () => {
           started_at: "2026-03-17T07:00:00.000Z",
           ended_at: "2026-03-17T08:00:00.000Z",
           duration_min: 45,
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
           total_distance: null,
           elevation_gain_m: null,
           centroid_lat: null,
@@ -853,9 +942,6 @@ describe("ActivitiesCalendarRepository", () => {
           started_at: "2026-03-17T07:00:00.000Z",
           ended_at: "2026-03-17T08:00:00.000Z",
           duration_min: 45,
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
           total_distance: null,
           elevation_gain_m: null,
           centroid_lat: null,
@@ -871,9 +957,6 @@ describe("ActivitiesCalendarRepository", () => {
           started_at: "2026-03-18T07:00:00.000Z",
           ended_at: "2026-03-18T08:00:00.000Z",
           duration_min: 60,
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
           total_distance: null,
           elevation_gain_m: null,
           centroid_lat: null,
@@ -909,9 +992,6 @@ describe("ActivitiesCalendarRepository", () => {
           started_at: "2026-03-18T07:00:00.000Z",
           ended_at: "2026-03-18T08:00:00.000Z",
           duration_min: 60,
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
           total_distance: null,
           elevation_gain_m: null,
           centroid_lat: null,
@@ -927,9 +1007,6 @@ describe("ActivitiesCalendarRepository", () => {
           started_at: "2026-03-18T10:00:00.000Z",
           ended_at: "2026-03-18T11:00:00.000Z",
           duration_min: 60,
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
           total_distance: null,
           elevation_gain_m: null,
           centroid_lat: null,
@@ -976,9 +1053,6 @@ describe("ActivitiesCalendarRepository", () => {
           started_at: "2026-03-18T10:00:00.000Z",
           ended_at: "2026-03-18T11:00:00.000Z",
           duration_min: 60,
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
           total_distance: null,
           elevation_gain_m: null,
           centroid_lat: null,
@@ -1128,5 +1202,190 @@ describe("ActivitiesCalendarRepository", () => {
       sourcePoints: [expect.objectContaining({ location: sourceLocation })],
     });
     expect(day?.activities[4]?.location).toMatchObject({ centroidLat: 0, centroidLng: 0 });
+  });
+
+  it("applies inclusive startDate and endDate bounds for explicit agenda ranges", async () => {
+    const sensorStore = makeSensorStore([[makeActivityRow({ id: "activity-1" })], []]);
+    const repository = new ActivitiesCalendarRepository(
+      makeDatabase(),
+      "00000000-0000-0000-0000-000000000001",
+      "UTC",
+      sensorStore,
+    );
+
+    await repository.getPage({
+      weeks: 4,
+      startDate: "2026-03-01",
+      endDate: "2026-03-20",
+      page: 0,
+      pageSize: 20,
+    });
+
+    expect(sensorStore.query).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      expect.stringMatching(
+        />= toDate\(\{windowStart:String\}\).*<= toDate\(\{windowEnd:String\}\)/s,
+      ),
+      expect.objectContaining({
+        windowStart: "2026-03-01",
+        windowEnd: "2026-03-20",
+      }),
+    );
+  });
+
+  it("returns plannedWindow for explicit ranges and omits it for legacy week ranges", async () => {
+    const rows = [
+      makeActivityRow({
+        id: "newer",
+        local_date: "2026-03-31",
+        started_at: "2026-03-31T10:00:00Z",
+      }),
+      makeActivityRow({
+        id: "older",
+        local_date: "2026-03-20",
+        started_at: "2026-03-20T10:00:00Z",
+      }),
+    ];
+    const page0 = await new ActivitiesCalendarRepository(
+      makeDatabase(),
+      "user-1",
+      "UTC",
+      makeSensorStore([rows, []]),
+    ).getPage({
+      weeks: 4,
+      startDate: "2026-03-01",
+      endDate: "2026-03-31",
+      page: 0,
+      pageSize: 1,
+    });
+    expect(page0.plannedWindow).toEqual({ startDate: "2026-03-31", endDate: "2026-03-31" });
+    const page1 = await new ActivitiesCalendarRepository(
+      makeDatabase(),
+      "user-1",
+      "UTC",
+      makeSensorStore([rows, []]),
+    ).getPage({
+      weeks: 4,
+      startDate: "2026-03-01",
+      endDate: "2026-03-31",
+      page: 1,
+      pageSize: 1,
+    });
+    expect(page1.plannedWindow).toEqual({ startDate: "2026-03-01", endDate: "2026-03-30" });
+
+    const legacyPage = await new ActivitiesCalendarRepository(
+      makeDatabase(),
+      "user-1",
+      "UTC",
+      makeSensorStore([rows, []]),
+    ).getPage({
+      weeks: 4,
+      endDate: "2026-03-31",
+      page: 0,
+      pageSize: 1,
+    });
+    expect(legacyPage).not.toHaveProperty("plannedWindow");
+  });
+
+  it("keeps newest-time within-day ordering when paging oldest-first by date", async () => {
+    const rows = [
+      makeActivityRow({
+        id: "earlier",
+        local_date: "2026-03-20",
+        started_at: "2026-03-20T08:00:00Z",
+      }),
+      makeActivityRow({
+        id: "later",
+        local_date: "2026-03-20",
+        started_at: "2026-03-20T16:00:00Z",
+      }),
+      makeActivityRow({
+        id: "next-day",
+        local_date: "2026-03-21",
+        started_at: "2026-03-21T09:00:00Z",
+      }),
+    ];
+    const page0 = await new ActivitiesCalendarRepository(
+      makeDatabase(),
+      "user-1",
+      "UTC",
+      makeSensorStore([rows, []]),
+    ).getPage({
+      weeks: 4,
+      startDate: "2026-03-20",
+      endDate: "2026-03-21",
+      dateOrder: "oldest",
+      page: 0,
+      pageSize: 2,
+    });
+    expect(page0.days.map((day) => day.date)).toEqual(["2026-03-20"]);
+    expect(page0.days[0]?.activities.map((activity) => activity.id)).toEqual(["later", "earlier"]);
+  });
+
+  it("pages oldest-first explicit ranges in calendar order with mirrored planned windows", async () => {
+    const rows = [
+      makeActivityRow({
+        id: "newer",
+        local_date: "2026-03-31",
+        started_at: "2026-03-31T10:00:00Z",
+      }),
+      makeActivityRow({
+        id: "older",
+        local_date: "2026-03-20",
+        started_at: "2026-03-20T10:00:00Z",
+      }),
+    ];
+    const page0 = await new ActivitiesCalendarRepository(
+      makeDatabase(),
+      "user-1",
+      "UTC",
+      makeSensorStore([rows, []]),
+    ).getPage({
+      weeks: 4,
+      startDate: "2026-03-01",
+      endDate: "2026-03-31",
+      dateOrder: "oldest",
+      page: 0,
+      pageSize: 1,
+    });
+    expect(page0.days.map((day) => day.date)).toEqual(["2026-03-20"]);
+    expect(page0.plannedWindow).toEqual({ startDate: "2026-03-01", endDate: "2026-03-20" });
+    const page1 = await new ActivitiesCalendarRepository(
+      makeDatabase(),
+      "user-1",
+      "UTC",
+      makeSensorStore([rows, []]),
+    ).getPage({
+      weeks: 4,
+      startDate: "2026-03-01",
+      endDate: "2026-03-31",
+      dateOrder: "oldest",
+      page: 1,
+      pageSize: 1,
+    });
+    expect(page1.days.map((day) => day.date)).toEqual(["2026-03-31"]);
+    expect(page1.plannedWindow).toEqual({ startDate: "2026-03-21", endDate: "2026-03-31" });
+  });
+
+  it("owns the whole explicit range when the recorded selection is empty", async () => {
+    const repository = new ActivitiesCalendarRepository(
+      makeDatabase(),
+      "user-1",
+      "UTC",
+      makeSensorStore([[], []]),
+    );
+    const page = await repository.getPage({
+      weeks: 4,
+      startDate: "2026-03-01",
+      endDate: "2026-03-31",
+      page: 0,
+      pageSize: 20,
+    });
+    expect(page).toMatchObject({
+      days: [],
+      totalCount: 0,
+      plannedWindow: { startDate: "2026-03-01", endDate: "2026-03-31" },
+    });
   });
 });

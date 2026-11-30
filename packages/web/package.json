@@ -41,8 +41,8 @@
     "posthog-js": "1.438.2",
     "react": "19.3.0",
     "react-body-highlighter": "2.0.5",
-    "react-dom": "19.3.0",
-    "react-spinners": "0.17.0",
+    "react-dom": "19.3.1",
+    "react-spinners": "0.17.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -57,6 +57,7 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.1.0",
     "storybook": "10.6.2",
+    "storybook-addon-canvas-comments": "0.3.10",
     "tailwindcss": "4.3.3",
     "typescript": "6.0.3",
     "vite": "8.1.6",

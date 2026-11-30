@@ -46,6 +46,10 @@ async function doRegisterProviders() {
       () => import("../providers/fatsecret/provider.ts").then((m) => new m.FatSecretProvider()),
     ],
     ["ziva", () => import("../providers/ziva/provider.ts").then((m) => new m.ZivaProvider())],
+    [
+      "trailforks",
+      () => import("../providers/trailforks/provider.ts").then((m) => new m.TrailforksProvider()),
+    ],
     ["whoop", () => import("../providers/whoop/provider.ts").then((m) => new m.WhoopProvider())],
     ["kaya", () => import("../providers/kaya-sync.ts").then((m) => new m.KayaSyncProvider())],
     [
@@ -78,6 +82,10 @@ async function doRegisterProviders() {
     [
       "trainerroad",
       () => import("../providers/trainerroad.ts").then((m) => new m.TrainerRoadProvider()),
+    ],
+    [
+      "runalyze",
+      () => import("../providers/runalyze.ts").then((module) => new module.RunalyzeProvider()),
     ],
     [
       "ultrahuman",
@@ -117,6 +125,11 @@ async function doRegisterProviders() {
     [
       "zos-app",
       () => import("../providers/zos-app/provider.ts").then((m) => new m.ZosAppProvider()),
+    ],
+    [
+      "intervals.icu",
+      () =>
+        import("../providers/intervals-icu/provider.ts").then((m) => new m.IntervalsIcuProvider()),
     ],
   ] as const;
 

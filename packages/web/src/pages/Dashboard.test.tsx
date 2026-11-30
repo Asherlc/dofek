@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 import { UnitConverter } from "@dofek/format/units";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  insightsFindingsFixture,
+  strengthFinding,
+} from "../components/insights-findings-fixture.ts";
 import { PageLoadProvider } from "../lib/page-load-context.tsx";
 
 type MockInsightsQueryResult = {
@@ -17,8 +21,10 @@ type MockQueryResult<TData> = {
   isLoading: boolean;
   isFetched?: boolean;
   error: Error | null;
+  refetch?: () => Promise<unknown>;
 };
 
+const mockTodayQueryDate = vi.hoisted(() => ({ current: "2026-05-27" }));
 const mockTrendsQuery = vi.hoisted(() =>
   vi.fn<() => MockQueryResult<unknown>>(() => ({ data: undefined, isLoading: false, error: null })),
 );
@@ -33,19 +39,40 @@ const mockInsightsQuery = vi.hoisted(() =>
     error: null,
   })),
 );
+const mockFindingsQuery = vi.hoisted(() =>
+  vi.fn<() => MockQueryResult<unknown>>(() => ({ data: undefined, isLoading: false, error: null })),
+);
+
+const findings = insightsFindingsFixture;
 const mockDataHealthQuery = vi.hoisted(() =>
+  vi.fn<() => MockQueryResult<unknown>>(() => ({ data: undefined, isLoading: false, error: null })),
+);
+const mockTrainingProgressionStrengthQuery = vi.hoisted(() =>
   vi.fn<() => MockQueryResult<unknown>>(() => ({ data: undefined, isLoading: false, error: null })),
 );
 const mockDashboardEvidenceOverview = vi.hoisted(() => vi.fn());
 const mockHealthStatusBar = vi.hoisted(() => vi.fn());
 
 vi.mock("../components/DashboardEvidenceOverview.tsx", () => ({
-  DashboardEvidenceOverview: (props: { healthMonitor?: ReactNode; insightError?: ReactNode }) => {
+  DashboardEvidenceOverview: (props: {
+    healthMonitor?: ReactNode;
+    insightError?: ReactNode;
+    restingHeartRateError?: Error | null;
+    topInsight?: { message?: string } | null;
+  }) => {
     mockDashboardEvidenceOverview(props);
     return (
       <section aria-label="Dashboard overview">
         {props.healthMonitor}
-        {props.insightError ?? <div>Sleep consistency + Heart Rate Variability</div>}
+        {props.restingHeartRateError ? <div>{props.restingHeartRateError.message}</div> : null}
+        {props.topInsight || props.insightError ? (
+          <>
+            {props.insightError}
+            {props.topInsight ? (
+              <div>{props.topInsight.message ?? "Sleep consistency + Heart Rate Variability"}</div>
+            ) : null}
+          </>
+        ) : null}
       </section>
     );
   },
@@ -63,17 +90,23 @@ vi.mock("../components/PageLayout.tsx", () => ({
 }));
 
 vi.mock("../hooks/useTodayQueryDate.ts", () => ({
-  useTodayQueryDate: () => "2026-05-27",
+  useTodayQueryDate: () => mockTodayQueryDate.current,
+}));
+
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
 }));
 
 vi.mock("../lib/trpc.ts", () => ({
   trpc: {
+    trainingProgression: { strength: { useQuery: mockTrainingProgressionStrengthQuery } },
     dailyMetrics: {
       trends: { useQuery: mockTrendsQuery },
       hrvBaseline: { useQuery: mockHeartRateBaselineQuery },
     },
     insights: {
       compute: { useQuery: mockInsightsQuery },
+      findings: { useQuery: mockFindingsQuery },
     },
     processing: {
       status: { useQuery: mockDataHealthQuery },
@@ -153,7 +186,214 @@ describe("Dashboard", () => {
       error: null,
     });
     mockDataHealthQuery.mockReturnValue({ data: undefined, isLoading: false, error: null });
+    mockFindingsQuery.mockReturnValue({ data: undefined, isLoading: false, error: null });
+    mockTrainingProgressionStrengthQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: null,
+    });
+    mockTodayQueryDate.current = "2026-05-27";
     mockDashboardEvidenceOverview.mockClear();
+  });
+
+  it("renders every current finding with one shared metric card", () => {
+    mockFindingsQuery.mockReturnValue({
+      data: { evaluatedAt: "2026-05-27T12:00:00.000Z", timezone: "UTC", findings },
+      isLoading: false,
+      error: null,
+    });
+    render(<Dashboard />);
+    const feed = screen.getByRole("region", { name: "Current findings" });
+    expect(within(feed).getByRole("heading", { name: "Sleep duration changed" })).toBeTruthy();
+    expect(within(feed).getByRole("article", { name: "Heart rate variability" })).toBeTruthy();
+    expect(within(feed).getByRole("region", { name: "Training progression status" })).toBeTruthy();
+    expect(mockTrainingProgressionStrengthQuery).not.toHaveBeenCalled();
+  });
+
+  it("keeps dated recorded sets available through the findings feed", () => {
+    mockFindingsQuery.mockReturnValue({
+      data: {
+        evaluatedAt: "2026-05-27T12:00:00.000Z",
+        timezone: "UTC",
+        findings: [
+          ...findings.filter((finding) => finding.kind !== "strength_progression"),
+          strengthFinding,
+        ],
+      },
+      isLoading: false,
+      error: null,
+    });
+    render(<Dashboard />);
+    const status = screen.getByRole("region", { name: "Training progression status" });
+    expect(within(status).getByText("More reps at the same weight")).toBeTruthy();
+    expect(within(status).queryByText(/Nov 20, 2026/)).toBeNull();
+    fireEvent.click(within(status).getByText("See recorded sets"));
+    expect(within(status).getByText(/Nov 20, 2026 · 10 reps at/)).toBeTruthy();
+  });
+
+  it("schedules findings refresh by account timezone and keeps focus refetch", () => {
+    render(<Dashboard />);
+    expect(mockFindingsQuery).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({
+        refetchOnWindowFocus: true,
+        refetchInterval: expect.any(Function),
+      }),
+    );
+  });
+
+  it("keeps cached findings visible when the refresh fails independently", () => {
+    mockFindingsQuery.mockReturnValue({
+      data: { evaluatedAt: "2026-05-27T12:00:00.000Z", timezone: "UTC", findings },
+      isLoading: false,
+      error: new Error("Could not refresh current findings"),
+    });
+    render(<Dashboard />);
+    expect(screen.getByText("Could not refresh current findings")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Current findings" })).toBeTruthy();
+  });
+
+  it("omits the findings feed when nothing qualifies or data is unavailable", () => {
+    mockFindingsQuery.mockReturnValue({
+      data: { evaluatedAt: "2026-05-27T12:00:00.000Z", timezone: "UTC", findings: [] },
+      isLoading: false,
+      error: null,
+    });
+    const { unmount } = render(<Dashboard />);
+    expect(screen.queryByRole("region", { name: "Current findings" })).toBeNull();
+    unmount();
+
+    mockFindingsQuery.mockReturnValue({ data: undefined, isLoading: true, error: null });
+    render(<Dashboard />);
+    expect(screen.queryByRole("region", { name: "Current findings" })).toBeNull();
+  });
+
+  it("shows one notice when dashboard and processing status queries fail from the same offline condition", () => {
+    const message = "We couldn't reach the server. Check your connection and try again.";
+    mockTrendsQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error(message),
+    });
+    mockInsightsQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isFetched: true,
+      error: new Error(message),
+    });
+    mockDataHealthQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error(message),
+    });
+    mockFindingsQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error(message),
+    });
+
+    render(<Dashboard />);
+
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    expect(screen.queryByText("Sleep consistency + Heart Rate Variability")).toBeNull();
+    expect(mockDashboardEvidenceOverview).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        topInsight: undefined,
+        insightError: null,
+        hideTrendCard: true,
+        hideHealthMonitor: true,
+      }),
+    );
+  });
+
+  it("keeps a distinct findings failure visible beside the grouped connection notice", () => {
+    const message = "We couldn't reach the server. Check your connection and try again.";
+    mockTrendsQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error(message),
+    });
+    mockDataHealthQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error(message),
+    });
+    mockFindingsQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error("Current findings unavailable"),
+    });
+
+    render(<Dashboard />);
+
+    expect(screen.getByText("Current findings unavailable")).toBeTruthy();
+    expect(screen.getAllByText(message)).toHaveLength(1);
+  });
+
+  it("keeps a distinct resting heart rate failure visible when other queries share an offline failure", () => {
+    const message = "We couldn't reach the server. Check your connection and try again.";
+    const chartError = new Error("Heart rate service unavailable.");
+    mockTrendsQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error(message),
+    });
+    mockInsightsQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isFetched: true,
+      error: new Error(message),
+    });
+    mockHeartRateBaselineQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: chartError,
+    });
+    mockDataHealthQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error(message),
+    });
+
+    render(<Dashboard />);
+
+    expect(screen.getByText("Heart rate service unavailable.")).toBeTruthy();
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    expect(mockDashboardEvidenceOverview).toHaveBeenLastCalledWith(
+      expect.objectContaining({ hideTrendCard: false, restingHeartRateError: chartError }),
+    );
+  });
+
+  it("keeps a distinct insight failure visible beside the grouped connection notice", () => {
+    const message = "We couldn't reach the server. Check your connection and try again.";
+    mockTrendsQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error(message),
+    });
+    mockInsightsQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isFetched: true,
+      error: new Error("Insight service unavailable"),
+    });
+    mockDataHealthQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error(message),
+    });
+
+    render(<Dashboard />);
+
+    expect(screen.getByText("Insight service unavailable")).toBeTruthy();
+    expect(screen.queryByText("Sleep consistency + Heart Rate Variability")).toBeNull();
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    expect(mockDashboardEvidenceOverview).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        topInsight: undefined,
+        insightError: expect.anything(),
+      }),
+    );
   });
 
   it("passes through the canonical server health status without recalculating it", () => {
@@ -218,15 +458,92 @@ describe("Dashboard", () => {
     );
   });
 
-  it("uses a 90-day evidence window", () => {
+  it("uses a 90-day evidence window and refreshes insights on window focus", () => {
     render(<Dashboard />);
 
     const overviewRange = { days: 90, endDate: "2026-05-27" };
-    expect(mockTrendsQuery).toHaveBeenCalledWith(overviewRange);
+    expect(mockTrendsQuery).toHaveBeenCalledWith({ ...overviewRange, includeSleepDuration: true });
     expect(mockHeartRateBaselineQuery).toHaveBeenCalledWith(overviewRange);
-    expect(mockInsightsQuery).toHaveBeenCalledWith(overviewRange);
+    expect(mockInsightsQuery).toHaveBeenCalledWith(
+      overviewRange,
+      expect.objectContaining({ refetchOnWindowFocus: true }),
+    );
     expect(mockDashboardEvidenceOverview).toHaveBeenCalledWith(
       expect.objectContaining({ days: 90, endDate: "2026-05-27" }),
+    );
+  });
+
+  it("renders the server-authored sleep duration card from the opted-in trends query", () => {
+    const sleepDurationStatus = {
+      metric: "sleep_duration" as const,
+      label: "Sleep Duration",
+      value: 465,
+      valueText: "7h 45m",
+      baseline: 415,
+      baselineText: "6h 55m",
+      sampleDeviation: 26.46,
+      deviation: 1.89,
+      direction: "above" as const,
+      intent: "neutral" as const,
+      statusToken: "notable_deviation" as const,
+      statusColor: "warning" as const,
+      statusLabel: "Notably above baseline",
+      evaluationRule:
+        "Outside your usual range: 1 to less than 2 standard deviations from baseline",
+      explanation: "Sleep Duration is above your usual range.",
+      provenance: {
+        latestDate: "2026-05-27",
+        sourceProviders: ["whoop"],
+        observedDays: 4,
+        windowDays: 30,
+      },
+      comparison: null,
+      baselineProgress: {
+        requiredObservationDays: 3,
+        observedObservationDays: 4,
+        hasMeasurableVariation: true,
+        blocker: null,
+        requirement:
+          "A current value plus at least 2 more recorded days with measurable variation.",
+        summary: "Sleep Duration baseline is ready.",
+        action: "No action needed.",
+      },
+    };
+    mockTrendsQuery.mockReturnValue({
+      data: {
+        avg_hrv: null,
+        avg_resting_hr: null,
+        avg_spo2: null,
+        avg_steps: null,
+        avg_skin_temp: null,
+        stddev_hrv: null,
+        stddev_resting_hr: null,
+        stddev_spo2: null,
+        stddev_steps: null,
+        stddev_skin_temp: null,
+        latest_hrv: null,
+        latest_resting_hr: null,
+        latest_spo2: null,
+        latest_steps: null,
+        latest_skin_temp: null,
+        latest_date: "2026-05-27",
+        restingHeartRateTrendLabel: "Waiting for baseline",
+        baselineRelative: [],
+        healthStatus: [sleepDurationStatus],
+      },
+      isLoading: false,
+      error: null,
+    });
+
+    render(<Dashboard />);
+
+    expect(mockTrendsQuery).toHaveBeenCalledWith({
+      days: 90,
+      endDate: "2026-05-27",
+      includeSleepDuration: true,
+    });
+    expect(mockHealthStatusBar).toHaveBeenLastCalledWith(
+      expect.objectContaining({ metrics: [sleepDurationStatus] }),
     );
   });
 
@@ -279,6 +596,33 @@ describe("Dashboard", () => {
     ).toBeTruthy();
   });
 
+  it("uses a compact error panel while a cached insight stays visible", () => {
+    mockInsightsQuery.mockReturnValue({
+      data: [
+        {
+          id: "cached-insight",
+          type: "correlation",
+          confidence: "strong",
+          metric: "Heart Rate Variability",
+          action: "Sleep consistency",
+          message: "Cached sleep consistency relationship",
+          detail: "90-day correlation",
+          whenTrue: { mean: 1, n: 90 },
+          whenFalse: { mean: 0, n: 90 },
+          effectSize: 0.72,
+          pValue: 0.01,
+        },
+      ],
+      isLoading: false,
+      isFetched: true,
+      error: new Error("Insight service unavailable"),
+    });
+
+    render(<Dashboard />);
+
+    expect(screen.getByTestId("query-state-error").style.minHeight).toBe("72px");
+  });
+
   it("uses a loading panel while insights are loading", () => {
     mockInsightsQuery.mockReturnValue({
       data: undefined,
@@ -293,12 +637,54 @@ describe("Dashboard", () => {
     expect(screen.queryByText("Sleep consistency + Heart Rate Variability")).toBeNull();
   });
 
-  it("uses an empty panel when no insights are available", () => {
+  it("omits the relationship card when insights settle empty and keeps Overview visible", () => {
     render(<Dashboard />);
 
-    expect(screen.getByTestId("query-state-empty")).toBeTruthy();
-    expect(screen.getByText("No insights to display.")).toBeTruthy();
+    expect(
+      screen.queryByText("No relationships met the evidence threshold for this period."),
+    ).toBeNull();
     expect(screen.queryByText("Sleep consistency + Heart Rate Variability")).toBeNull();
+    expect(screen.queryByTestId("query-state-empty")).toBeNull();
+    expect(screen.getByRole("region", { name: "Dashboard overview" })).toBeTruthy();
+    expect(screen.getByText("Health status bar")).toBeTruthy();
+    expect(mockDashboardEvidenceOverview).toHaveBeenLastCalledWith(
+      expect.objectContaining({ topInsight: undefined, insightError: null }),
+    );
+  });
+
+  it("omits the relationship card when only insufficient insights are available", () => {
+    mockInsightsQuery.mockReturnValue({
+      data: [
+        {
+          id: "insufficient-insight",
+          type: "correlation",
+          confidence: "insufficient",
+          metric: "Heart Rate Variability",
+          action: "Sleep consistency",
+          message: "Insufficient sleep consistency relationship",
+          detail: "Too few paired days",
+          whenTrue: { mean: 1, n: 2 },
+          whenFalse: { mean: 0, n: 2 },
+          effectSize: 0.1,
+          pValue: 0.5,
+        },
+      ],
+      isLoading: false,
+      isFetched: true,
+      error: null,
+    });
+
+    render(<Dashboard />);
+
+    expect(
+      screen.queryByText("No relationships met the evidence threshold for this period."),
+    ).toBeNull();
+    expect(screen.queryByText("Insufficient sleep consistency relationship")).toBeNull();
+    expect(screen.getByRole("region", { name: "Dashboard overview" })).toBeTruthy();
+    expect(screen.getByText("Health status bar")).toBeTruthy();
+    expect(mockDashboardEvidenceOverview).toHaveBeenLastCalledWith(
+      expect.objectContaining({ topInsight: undefined, insightError: null }),
+    );
   });
 
   it("passes server-smoothed resting heart rate chart points into the dashboard overview", () => {

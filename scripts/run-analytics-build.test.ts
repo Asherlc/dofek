@@ -97,14 +97,10 @@ describe("runAnalyticsBuild", () => {
     expect(end).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
   });
-  it("builds threshold-dependent models after projection and records both phases together", async () => {
+  it("builds normalized-power serving models after projection and records both phases together", async () => {
     const order: string[] = [];
     let phase = 0;
-    const selected = [
-      "activity_summary_rows",
-      "cycling_threshold_history",
-      "cycling_activity_power_metrics",
-    ];
+    const selected = ["activity_summary_rows", "cycling_activity_power_metrics"];
     const recordRun = vi.fn(async () => {
       order.push("record");
       return { datasets: 1, failed: 0 };
@@ -132,14 +128,14 @@ describe("runAnalyticsBuild", () => {
         )(name),
       projectCyclingPower: async () => {
         order.push("project");
-        return { pendingActivities: 0, pendingUsers: 0, projectedUsers: 1 };
+        return { pendingActivities: 0 };
       },
       recordRun,
     });
     expect(order).toEqual([
       "dbt:activity_summary_rows",
       "project",
-      "dbt:cycling_threshold_history cycling_activity_power_metrics",
+      "dbt:cycling_activity_power_metrics",
       "record",
     ]);
     expect(recordRun).toHaveBeenCalledWith(
@@ -151,13 +147,214 @@ describe("runAnalyticsBuild", () => {
     );
   });
 
+  describe.each(["activity_heart_rate_coverage", "activity_polarization_zones"] as const)(
+    "%s bounded drain",
+    (model) => {
+      const selected = [model];
+      function build(versions: string[], runDbt = vi.fn(async () => 0), reader = true) {
+        const recordRun = vi.fn(async () => ({ datasets: 1, failed: 0 }));
+        const readBoundedModelFingerprint = vi.fn(async () => versions.shift() ?? "never");
+        return {
+          runDbt,
+          readBoundedModelFingerprint,
+          recordRun,
+          run: () =>
+            runAnalyticsBuild({
+              selectedModels: selected,
+              artifactDirectory: "/tmp/bounded-drain",
+              microbatchBounds: TEST_MICROBATCH_BOUNDS,
+              loadPendingDatasets: async () => [],
+              runDbt,
+              readArtifact: async (name) =>
+                createArtifactReader(
+                  `bounded-drain-${runDbt.mock.calls.length}`,
+                  selected.map((m) => ({
+                    uniqueId: `model.dofek.${m}`,
+                    name: m,
+                    status: runDbt.mock.calls.length > 1 ? "error" : "success",
+                    executionTime: 1,
+                    message: runDbt.mock.calls.length > 1 ? "Batch failed" : null,
+                  })),
+                )(name),
+              projectCyclingPower: async () => ({ pendingActivities: 0 }),
+              ...(reader && { readBoundedModelFingerprint }),
+              recordRun,
+            }),
+        };
+      }
+
+      it("reruns the model until a pass writes nothing new", async () => {
+        const { run, runDbt } = build(["1", "2", "3", "3"]);
+        await run();
+        // initial build + three drain passes (two productive, one empty)
+        expect(runDbt).toHaveBeenCalledTimes(4);
+      });
+
+      it("runs a single empty drain pass when already drained", async () => {
+        const { run, runDbt } = build(["1", "1"]);
+        await run();
+        expect(runDbt).toHaveBeenCalledTimes(2);
+      });
+
+      it("records a failed drain pass before failing the build", async () => {
+        let calls = 0;
+        const { run, recordRun } = build(
+          ["1"],
+          vi.fn(async () => (++calls === 1 ? 0 : 1)),
+        );
+        await expect(run()).rejects.toBeInstanceOf(AnalyticsBuildError);
+        expect(recordRun).toHaveBeenCalledWith(
+          expect.objectContaining({
+            modelResults: [expect.objectContaining({ name: model, status: "failed" })],
+          }),
+        );
+      });
+
+      it("requires a fingerprint reader when the model is selected", async () => {
+        const { run } = build([], undefined, false);
+        await expect(run()).rejects.toThrow("no fingerprint reader was provided");
+      });
+    },
+  );
+
+  it("drains both selected bounded models before recording publication", async () => {
+    const order: string[] = [];
+    const fingerprints: Record<string, string[]> = {
+      activity_heart_rate_coverage: ["1", "2", "3", "3"],
+      activity_polarization_zones: ["a", "b", "c", "c"],
+    };
+    const selected = ["activity_heart_rate_coverage", "activity_polarization_zones"] as const;
+    await runAnalyticsBuild({
+      selectedModels: selected,
+      artifactDirectory: "/tmp/bounded-drain-both",
+      microbatchBounds: TEST_MICROBATCH_BOUNDS,
+      loadPendingDatasets: async () => [],
+      runDbt: async (args) => {
+        order.push(`dbt:${args.at(-1)}`);
+        return 0;
+      },
+      readArtifact: async (name) =>
+        createArtifactReader(
+          "bounded-drain-both",
+          selected.map((m) => ({
+            uniqueId: `model.dofek.${m}`,
+            name: m,
+            status: "success",
+            executionTime: 1,
+            message: null,
+          })),
+        )(name),
+      projectCyclingPower: async () => ({ pendingActivities: 0 }),
+      readBoundedModelFingerprint: async (model) => fingerprints[model].shift() ?? "never",
+      recordRun: async () => {
+        order.push("record");
+        return { datasets: 1, failed: 0 };
+      },
+    });
+    expect(order).toEqual([
+      "dbt:activity_heart_rate_coverage activity_polarization_zones",
+      "dbt:activity_heart_rate_coverage",
+      "dbt:activity_heart_rate_coverage",
+      "dbt:activity_heart_rate_coverage",
+      "dbt:activity_polarization_zones",
+      "dbt:activity_polarization_zones",
+      "dbt:activity_polarization_zones",
+      "record",
+    ]);
+  });
+
+  it("marks bounded models skipped when the input phase fails before any drain", async () => {
+    const selectedModels = [
+      "activity_heart_rate_coverage",
+      "activity_polarization_zones",
+      "provider_stats",
+    ];
+    const recordRun = vi.fn(async () => ({ datasets: 1, failed: 1 }));
+    await expect(
+      runAnalyticsBuild({
+        selectedModels,
+        artifactDirectory: "/tmp/bounded-input-failure",
+        microbatchBounds: TEST_MICROBATCH_BOUNDS,
+        loadPendingDatasets: async () => [],
+        runDbt: async () => 1,
+        readArtifact: createArtifactReader(
+          "bounded-input-failure",
+          selectedModels.map((name) => ({
+            uniqueId: `model.dofek.${name}`,
+            name,
+            status: name === "provider_stats" ? "error" : "success",
+            executionTime: 1,
+            message: name === "provider_stats" ? "provider failed" : null,
+          })),
+        ),
+        projectCyclingPower: async () => ({ pendingActivities: 0 }),
+        readBoundedModelFingerprint: async () => "1",
+        recordRun,
+      }),
+    ).rejects.toBeInstanceOf(AnalyticsBuildError);
+    expect(recordRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelResults: [
+          expect.objectContaining({
+            name: "activity_heart_rate_coverage",
+            status: "skipped",
+            message: "Bounded refresh did not finish",
+          }),
+          expect.objectContaining({
+            name: "activity_polarization_zones",
+            status: "skipped",
+            message: "Bounded refresh did not finish",
+          }),
+          expect.objectContaining({ name: "provider_stats", status: "failed" }),
+        ],
+      }),
+    );
+  });
+
+  it("keeps a failed drain result and skips a later bounded model that never drained", async () => {
+    const selected = ["activity_heart_rate_coverage", "activity_polarization_zones"] as const;
+    let calls = 0;
+    const recordRun = vi.fn(async () => ({ datasets: 1, failed: 1 }));
+    await expect(
+      runAnalyticsBuild({
+        selectedModels: selected,
+        artifactDirectory: "/tmp/bounded-drain-failure",
+        microbatchBounds: TEST_MICROBATCH_BOUNDS,
+        loadPendingDatasets: async () => [],
+        runDbt: async () => (++calls === 2 ? 1 : 0),
+        readArtifact: async (name) =>
+          createArtifactReader(
+            `bounded-drain-${calls}`,
+            selected.map((m) => ({
+              uniqueId: `model.dofek.${m}`,
+              name: m,
+              status: calls === 2 && m === "activity_heart_rate_coverage" ? "error" : "success",
+              executionTime: 1,
+              message: calls === 2 && m === "activity_heart_rate_coverage" ? "drain failed" : null,
+            })),
+          )(name),
+        projectCyclingPower: async () => ({ pendingActivities: 0 }),
+        readBoundedModelFingerprint: async () => "1",
+        recordRun,
+      }),
+    ).rejects.toBeInstanceOf(AnalyticsBuildError);
+    expect(recordRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelResults: expect.arrayContaining([
+          expect.objectContaining({ name: "activity_heart_rate_coverage", status: "failed" }),
+          expect.objectContaining({
+            name: "activity_polarization_zones",
+            status: "skipped",
+            message: "Bounded refresh did not finish",
+          }),
+        ]),
+      }),
+    );
+  });
+
   it("records downstream failure without claiming the input phase completed the dataset", async () => {
     let phase = 0;
-    const selected = [
-      "activity_summary_rows",
-      "cycling_threshold_history",
-      "cycling_activity_power_metrics",
-    ];
+    const selected = ["activity_summary_rows", "cycling_activity_power_metrics"];
     const recordRun = vi.fn(async () => ({ datasets: 1, failed: 1 }));
     await expect(
       runAnalyticsBuild({
@@ -179,8 +376,6 @@ describe("runAnalyticsBuild", () => {
           )(name),
         projectCyclingPower: async () => ({
           pendingActivities: 0,
-          pendingUsers: 0,
-          projectedUsers: 1,
         }),
         recordRun,
       }),
@@ -189,7 +384,6 @@ describe("runAnalyticsBuild", () => {
       expect.objectContaining({
         modelResults: [
           expect.objectContaining({ name: "activity_summary_rows", status: "succeeded" }),
-          expect.objectContaining({ name: "cycling_threshold_history", status: "failed" }),
           expect.objectContaining({ name: "cycling_activity_power_metrics", status: "failed" }),
         ],
       }),
@@ -197,15 +391,9 @@ describe("runAnalyticsBuild", () => {
   });
 
   it("does not run downstream models when an input model failed", async () => {
-    const selected = [
-      "activity_summary_rows",
-      "cycling_threshold_history",
-      "cycling_activity_power_metrics",
-    ];
+    const selected = ["activity_summary_rows", "cycling_activity_power_metrics"];
     const projectCyclingPower = vi.fn(async () => ({
       pendingActivities: 0,
-      pendingUsers: 0,
-      projectedUsers: 0,
     }));
     const runDbt = vi.fn(async () => 1);
     const recordRun = vi.fn(async () => ({ datasets: 1, failed: 1 }));
@@ -236,20 +424,18 @@ describe("runAnalyticsBuild", () => {
       expect.objectContaining({
         modelResults: [
           expect.objectContaining({ name: "activity_summary_rows", status: "failed" }),
-          expect.objectContaining({ name: "cycling_threshold_history", status: "skipped" }),
           expect.objectContaining({ name: "cycling_activity_power_metrics", status: "skipped" }),
         ],
       }),
     );
   });
 
-  it("drains activity and user batches before downstream builds and processing success", async () => {
+  it("drains activity batches before downstream builds and processing success", async () => {
     const order: string[] = [];
     const batches = [
-      { pendingActivities: 174, pendingUsers: 34, projectedUsers: 0 },
-      { pendingActivities: 74, pendingUsers: 34, projectedUsers: 0 },
-      { pendingActivities: 0, pendingUsers: 2, projectedUsers: 32 },
-      { pendingActivities: 0, pendingUsers: 0, projectedUsers: 2 },
+      { pendingActivities: 174 },
+      { pendingActivities: 74 },
+      { pendingActivities: 0 },
     ];
     const selected = ["activity_summary_rows", "cycling_activity_power_metrics"];
     const result = await runAnalyticsBuild({
@@ -274,7 +460,7 @@ describe("runAnalyticsBuild", () => {
       projectCyclingPower: async () => {
         const batch = batches.shift();
         if (!batch) throw new Error("Projection ran after the backlog was drained");
-        order.push(`project:${batch.pendingActivities}:${batch.pendingUsers}`);
+        order.push(`project:${batch.pendingActivities}`);
         return batch;
       },
       recordRun: async () => {
@@ -285,10 +471,9 @@ describe("runAnalyticsBuild", () => {
     expect(result).toEqual({ datasets: 1, failed: 0 });
     expect(order).toEqual([
       "dbt:activity_summary_rows",
-      "project:174:34",
-      "project:74:34",
-      "project:0:2",
-      "project:0:0",
+      "project:174",
+      "project:74",
+      "project:0",
       "dbt:cycling_activity_power_metrics",
       "record",
     ]);
@@ -317,11 +502,7 @@ describe("runAnalyticsBuild", () => {
         projectCyclingPower: async (asOf: Date) => {
           instants.push(asOf?.toISOString() ?? null);
           vi.setSystemTime(new Date("2026-11-03T00:00:01Z"));
-          return {
-            pendingActivities: 0,
-            pendingUsers: instants.length === 1 ? 1 : 0,
-            projectedUsers: 32,
-          };
+          return { pendingActivities: instants.length === 1 ? 1 : 0 };
         },
         recordRun: async () => ({ datasets: 1, failed: 0 }),
       });
@@ -353,11 +534,11 @@ describe("runAnalyticsBuild", () => {
         ]),
         projectCyclingPower: async () => {
           if (++batches > 2) throw new Error("Repeated a stalled projection");
-          return { pendingActivities: 1, pendingUsers: 1, projectedUsers: 0 };
+          return { pendingActivities: 1 };
         },
         recordRun,
       }),
-    ).rejects.toThrow("Cycling power projection made no progress: 1 activities and 1 users remain");
+    ).rejects.toThrow("Cycling power projection made no progress: 1 activities remain");
     expect(batches).toBe(2);
     expect(runDbt).toHaveBeenCalledOnce();
     expect(recordRun).not.toHaveBeenCalled();
@@ -371,8 +552,6 @@ describe("runAnalyticsBuild", () => {
     await runAnalyticsBuild({
       projectCyclingPower: async () => ({
         pendingActivities: 0,
-        pendingUsers: 0,
-        projectedUsers: 0,
       }),
       selectedModels: ["provider_stats"],
       artifactDirectory: "/tmp/dofek-dbt-snapshot",
@@ -441,8 +620,6 @@ describe("runAnalyticsBuild", () => {
       runAnalyticsBuild({
         projectCyclingPower: async () => ({
           pendingActivities: 0,
-          pendingUsers: 0,
-          projectedUsers: 0,
         }),
         loadPendingDatasets: async () => [],
         selectedModels: ["provider_stats"],
@@ -483,8 +660,6 @@ describe("runAnalyticsBuild", () => {
       runAnalyticsBuild({
         projectCyclingPower: async () => ({
           pendingActivities: 0,
-          pendingUsers: 0,
-          projectedUsers: 0,
         }),
         loadPendingDatasets: async () => [],
         selectedModels: ["provider_stats"],
@@ -528,8 +703,6 @@ describe("runAnalyticsBuild", () => {
       runAnalyticsBuild({
         projectCyclingPower: async () => ({
           pendingActivities: 0,
-          pendingUsers: 0,
-          projectedUsers: 0,
         }),
         loadPendingDatasets: async () => [],
         selectedModels: ["provider_stats"],
@@ -584,8 +757,6 @@ describe("runAnalyticsBuild", () => {
       runAnalyticsBuild({
         projectCyclingPower: async () => ({
           pendingActivities: 0,
-          pendingUsers: 0,
-          projectedUsers: 0,
         }),
         loadPendingDatasets: async () => [],
         selectedModels: ["provider_stats"],
@@ -622,8 +793,6 @@ describe("runAnalyticsBuild", () => {
       runAnalyticsBuild({
         projectCyclingPower: async () => ({
           pendingActivities: 0,
-          pendingUsers: 0,
-          projectedUsers: 0,
         }),
         loadPendingDatasets: async () => [],
         selectedModels: ["provider_stats"],
@@ -656,8 +825,6 @@ describe("runAnalyticsBuild", () => {
       runAnalyticsBuild({
         projectCyclingPower: async () => ({
           pendingActivities: 0,
-          pendingUsers: 0,
-          projectedUsers: 0,
         }),
         loadPendingDatasets: async () => [],
         selectedModels: ["provider_stats"],
@@ -686,8 +853,6 @@ describe("runAnalyticsBuild", () => {
     const error = await runAnalyticsBuild({
       projectCyclingPower: async () => ({
         pendingActivities: 0,
-        pendingUsers: 0,
-        projectedUsers: 0,
       }),
       loadPendingDatasets: async () => [],
       selectedModels: ["provider_stats", "provider_stats_downstream"],
@@ -730,8 +895,6 @@ describe("runAnalyticsBuild", () => {
       runAnalyticsBuild({
         projectCyclingPower: async () => ({
           pendingActivities: 0,
-          pendingUsers: 0,
-          projectedUsers: 0,
         }),
         loadPendingDatasets: async () => [],
         selectedModels: ["provider_stats"],

@@ -1,6 +1,12 @@
 import { captureException } from "dofek/lib/error-reporting";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import {
+  isKnownProviderHttp5xxError,
+  ProviderStreamAbortedError,
+  providerSyncFailureKind,
+} from "../lib/provider-error-reporting.ts";
+import { isProviderTimeoutOnly } from "../lib/provider-transport-error.ts";
 import { logger } from "../logger.ts";
 import {
   authFailureReasonFromError,
@@ -24,6 +30,8 @@ export interface SyncLogEntry {
   status: "success" | "error" | "degraded";
   recordCount?: number;
   errorMessage?: string;
+  /** Original failures used for alert classification; never persisted. */
+  errorCauses?: readonly unknown[];
   authFailureReason?: ProviderAuthFailureReason;
   degradationKind?: SyncDegradationKind;
   durationMs?: number;
@@ -145,13 +153,30 @@ export async function logSync(db: SyncDatabase, entry: SyncLogEntry): Promise<vo
     await insertSyncLog(db, entry, scopedUserId);
   }
 
-  if (consecutiveFailures === 2) {
+  const errorCauses = entry.errorCauses ?? [];
+  const onlyKnownProviderTransportErrors =
+    errorCauses.length > 0 &&
+    errorCauses.every(
+      (cause) =>
+        cause instanceof ProviderStreamAbortedError ||
+        isKnownProviderHttp5xxError(cause) ||
+        isProviderTimeoutOnly(cause),
+    );
+  if (consecutiveFailures === 2 && !onlyKnownProviderTransportErrors) {
+    const failureKinds = new Set(errorCauses.map(providerSyncFailureKind));
+    const failureKind = entry.authFailureReason
+      ? "authorization"
+      : failureKinds.size > 1
+        ? "mixed"
+        : ([...failureKinds][0] ?? "unknown");
     captureException(new Error(`Provider ${entry.providerId} failed two scheduled syncs`), {
       level: "warning",
+      fingerprint: ["scheduled-provider-sync", entry.providerId, failureKind],
       tags: {
         provider: entry.providerId,
         operation: "scheduled-provider-sync",
         consecutive_failures: "2",
+        failure_kind: failureKind,
       },
       extra: {
         user_id: scopedUserId,
@@ -212,6 +237,7 @@ export async function withSyncLog<T>(
       status: "error",
       recordCount: err instanceof PartialSyncError ? err.recordCount : undefined,
       errorMessage: err instanceof Error ? err.message : String(err),
+      errorCauses: [err],
       authFailureReason: authFailureReasonFromError(authFailureSource),
       durationMs: Date.now() - start,
       userId,

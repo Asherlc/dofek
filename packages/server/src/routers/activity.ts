@@ -24,15 +24,13 @@ import type { CyclingThresholdEvidence } from "../contracts/cycling-threshold.ts
 import { selectedChartCustomRangeQuery, selectedChartRangeSchema } from "../lib/chart-range.ts";
 import { endDateSchema } from "../lib/date-window.ts";
 import { Activity, type ActivityDetail } from "../models/activity.ts";
+import { getActivityHeartRateContext } from "../repositories/activity-heart-rate-context.ts";
 import {
   activityImagesOutputSchema,
   getOwnedActivityImages,
   listActivityImages,
 } from "../repositories/activity-images-repository.ts";
-import {
-  getActivityHeartRateContext,
-  getActivityPowerWork,
-} from "../repositories/activity-metric-sources-repository.ts";
+import { getActivityPowerWork } from "../repositories/activity-power-work.ts";
 import { ActivityRepository } from "../repositories/activity-repository.ts";
 import { getActivityRoute } from "../repositories/activity-route-repository.ts";
 import { ClimbingActivityLogEntryRepository } from "../repositories/climbing-activity-log-entry-repository.ts";
@@ -130,13 +128,17 @@ export interface StreamPoint {
   altitude: number | null;
   lat: number | null;
   lng: number | null;
+  skinTemperature?: number | null;
+  skinTemperatureRecordedAt?: string | null;
 }
 
 export type ActivityHrZones = import("@dofek/zones/zones").ActivityHrZone[];
 
 export interface ActivityPowerZonesResult {
+  activityDate: string;
   zones: import("@dofek/zones/zones").ActivityPowerZone[];
   ftp: number | null;
+  trainingStressScore: number | null;
   thresholdEvidence: CyclingThresholdEvidence;
 }
 
@@ -190,7 +192,7 @@ export const activityRouter = router({
 
   byId: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
-    keyVersion: "activity-maplibre-v6",
+    keyVersion: "activity-maplibre-v8",
   })
     .input(z.object({ id: z.guid() }))
     .query(async ({ ctx, input }): Promise<ActivityDetail> => {
@@ -341,7 +343,7 @@ export const activityRouter = router({
 
   metricSources: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
-    keyVersion: "source-inheritance-v5",
+    keyVersion: "source-inheritance-v6",
   })
     .input(
       z.object({ id: z.guid(), responseVersion: z.union([z.literal(1), z.literal(2)]).default(1) }),
@@ -377,7 +379,7 @@ export const activityRouter = router({
       return repo.getHrZones(input.id, input.heartRateSourceId);
     }),
 
-  powerZones: cachedProtectedQuery({ maxAge: CacheTTL.MEDIUM, keyVersion: "computed-eftp-v1" })
+  powerZones: cachedProtectedQuery({ maxAge: CacheTTL.MEDIUM, keyVersion: "manual-ftp-zones-v3" })
     .input(z.object({ id: z.guid(), powerSourceId: z.string().min(1).max(4096).optional() }))
     .output(activityPowerZonesSchema)
     .query(async ({ ctx, input }): Promise<ActivityPowerZonesResult | null> => {
@@ -402,13 +404,25 @@ export const activityRouter = router({
         });
       }
 
-      const thresholds = new CyclingThresholdRepository(ctx.sensorStore, ctx.userId, ctx.timezone);
+      const thresholds = new CyclingThresholdRepository(
+        ctx.db,
+        ctx.sensorStore,
+        ctx.userId,
+        ctx.timezone,
+        ctx.accessWindow,
+      );
       const metrics = (await thresholds.getForActivities([activity.id])).get(activity.id) ?? null;
       const thresholdEvidence = cyclingThresholdEvidenceFromMetrics(metrics);
       const ftp = thresholdEvidence.value;
       const zones =
         ftp === null ? [] : await activityRepo.getPowerZones(activity.id, ftp, input.powerSourceId);
-      return { zones, ftp, thresholdEvidence };
+      return {
+        activityDate: metrics?.activity_date ?? activity.displayed_date,
+        zones,
+        ftp,
+        trainingStressScore: metrics?.power_tss ?? null,
+        thresholdEvidence,
+      };
     }),
 
   powerWork: cachedProtectedQuery({ maxAge: CacheTTL.MEDIUM })

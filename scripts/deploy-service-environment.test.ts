@@ -42,6 +42,8 @@ const APPLICATION_ENVIRONMENT_KEYS = [
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
   "GOOGLE_REDIRECT_URI",
+  "INTERVALS_ICU_CLIENT_ID",
+  "INTERVALS_ICU_CLIENT_SECRET",
   "KOMOOT_CLIENT_ID",
   "KOMOOT_CLIENT_SECRET",
   "MAPMYFITNESS_CLIENT_ID",
@@ -77,6 +79,7 @@ const APPLICATION_ENVIRONMENT_KEYS = [
   "XERT_CLIENT_ID",
   "XERT_CLIENT_SECRET",
   "ZEPP_API_BASE_URL",
+  "TRAILFORKS_CLIENT_ID",
   "ZIVA_CLIENT_ID",
   "ZIVA_CLIENT_SECRET",
   "ZOHO_DESK_CLIENT_ID",
@@ -87,7 +90,11 @@ const APPLICATION_ENVIRONMENT_KEYS = [
   "ZOHO_DESK_REFRESH_TOKEN",
 ] as const;
 
-const WEB_ONLY_ENVIRONMENT_KEYS = ["MCP_OIDC_COOKIE_KEY", "OPENAI_APPS_CHALLENGE_TOKEN"] as const;
+const WEB_ONLY_ENVIRONMENT_KEYS = [
+  "INTERVALS_ICU_WEBHOOK_SECRET",
+  "MCP_OIDC_COOKIE_KEY",
+  "OPENAI_APPS_CHALLENGE_TOKEN",
+] as const;
 
 const APP_STORE_ENVIRONMENT_KEYS = [
   "APP_STORE_ISSUER_ID",
@@ -161,6 +168,8 @@ function completeDeployEnvironment(): Record<string, string> {
     ...WORKER_ONLY_ENVIRONMENT_KEYS,
     "CLICKHOUSE_PASSWORD",
     "CREDENTIAL_ENCRYPTION_KEY_BASE64",
+    "PIPEDASH_VAULT_PASSWORD",
+    "PIPEDASH_GITHUB_TOKEN",
   ]);
   return {
     ...Object.fromEntries([...runtimeKeys].map((key) => [key, `${key.toLowerCase()}-value`])),
@@ -361,6 +370,17 @@ describe("renderDeployServiceEnvironmentFiles", () => {
 
     const paths = renderDeployServiceEnvironmentFiles(sourcePath, outputDirectory);
 
+    expect(parseEnv(readFileSync(join(outputDirectory, "pipedash.env"), "utf8"))).toEqual({
+      PIPEDASH_VAULT_PASSWORD: "pipedash_vault_password-value",
+      PIPEDASH_GITHUB_TOKEN: "pipedash_github_token-value",
+    });
+    for (const [service, path] of Object.entries(paths)) {
+      if (service === "pipedash") continue;
+      const environment = parseEnv(readFileSync(path, "utf8"));
+      expect(environment).not.toHaveProperty("PIPEDASH_VAULT_PASSWORD");
+      expect(environment).not.toHaveProperty("PIPEDASH_GITHUB_TOKEN");
+    }
+
     const web = parseEnv(readFileSync(paths.web, "utf8"));
     expect(Object.keys(web).sort()).toEqual(
       [
@@ -442,6 +462,50 @@ describe("renderDeployServiceEnvironmentFiles", () => {
     }
   });
 
+  it("routes optional Intervals.icu app credentials only to application services", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(sourcePath, dotenv(completeDeployEnvironment()));
+
+    const paths = renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services"));
+    for (const artifact of [paths.web, paths.webPreMigration, paths.worker]) {
+      expect(parseEnv(readFileSync(artifact, "utf8"))).toMatchObject({
+        INTERVALS_ICU_CLIENT_ID: "intervals_icu_client_id-value",
+        INTERVALS_ICU_CLIENT_SECRET: "intervals_icu_client_secret-value",
+      });
+    }
+
+    for (const [service, artifact] of Object.entries(paths)) {
+      if (["web", "webPreMigration", "worker"].includes(service)) continue;
+      const environment = parseEnv(readFileSync(artifact, "utf8"));
+      expect(environment, `${service} environment`).not.toHaveProperty("INTERVALS_ICU_CLIENT_ID");
+      expect(environment, `${service} environment`).not.toHaveProperty(
+        "INTERVALS_ICU_CLIENT_SECRET",
+      );
+    }
+  });
+
+  it("routes the optional Intervals.icu webhook secret only to web services", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(sourcePath, dotenv(completeDeployEnvironment()));
+
+    const paths = renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services"));
+    for (const artifact of [paths.web, paths.webPreMigration]) {
+      expect(parseEnv(readFileSync(artifact, "utf8"))).toMatchObject({
+        INTERVALS_ICU_WEBHOOK_SECRET: "intervals_icu_webhook_secret-value",
+      });
+    }
+
+    for (const [service, artifact] of Object.entries(paths)) {
+      if (["web", "webPreMigration"].includes(service)) continue;
+      const environment = parseEnv(readFileSync(artifact, "utf8"));
+      expect(environment, `${service} environment`).not.toHaveProperty(
+        "INTERVALS_ICU_WEBHOOK_SECRET",
+      );
+    }
+  });
+
   it("fails before deployment when a scoped service prerequisite is missing", () => {
     const directory = makeTemporaryDirectory();
     const sourcePath = join(directory, "all.env");
@@ -477,6 +541,144 @@ describe("renderDeployServiceEnvironmentFiles", () => {
       "CLICKHOUSE_PASSWORD",
       "clickhouse_password-value",
     );
+  });
+
+  it("scopes each activity search credential to the service that uses it", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(
+      sourcePath,
+      dotenv({
+        ...completeDeployEnvironment(),
+        ACTIVITY_SEARCH_ENABLED: "true",
+        ACTIVITY_SEARCH_READ_URL: "reader-uri",
+        ACTIVITY_SEARCH_WRITE_URL: "writer-uri",
+        ACTIVITY_SEARCH_ERASE_URL: "erase-uri",
+        ACTIVITY_SEARCH_RETENTION_TOKEN: "retention-token",
+      }),
+    );
+
+    const paths = renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services"));
+    const expected: Record<string, Record<string, string>> = {
+      web: { ACTIVITY_SEARCH_ENABLED: "true", ACTIVITY_SEARCH_READ_URL: "reader-uri" },
+      analyticsWorker: { ACTIVITY_SEARCH_ENABLED: "true", ACTIVITY_SEARCH_WRITE_URL: "writer-uri" },
+      worker: {
+        ACTIVITY_SEARCH_ERASE_URL: "erase-uri",
+        ACTIVITY_SEARCH_RETENTION_TOKEN: "retention-token",
+      },
+    };
+    for (const [service, path] of Object.entries(paths)) {
+      const environment = parseEnv(readFileSync(path, "utf8"));
+      const searchKeys = Object.entries(environment).filter(([key]) =>
+        key.startsWith("ACTIVITY_SEARCH_"),
+      );
+      expect(Object.fromEntries(searchKeys), service).toEqual(expected[service] ?? {});
+    }
+  });
+
+  it("requires account erasure credentials when search publication is enabled", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(
+      sourcePath,
+      dotenv({
+        ...completeDeployEnvironment(),
+        ACTIVITY_SEARCH_ENABLED: "true",
+        ACTIVITY_SEARCH_READ_URL: "reader-uri",
+        ACTIVITY_SEARCH_WRITE_URL: "writer-uri",
+      }),
+    );
+
+    expect(() =>
+      renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services")),
+    ).toThrow(
+      "worker deploy environment is missing required keys: ACTIVITY_SEARCH_ERASE_URL, ACTIVITY_SEARCH_RETENTION_TOKEN",
+    );
+  });
+
+  it("passes the Geoapify key only to the Activities web API", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(
+      sourcePath,
+      dotenv({ ...completeDeployEnvironment(), GEOAPIFY_API_KEY: "geoapify-key" }),
+    );
+
+    const paths = renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services"));
+    const servicesWithTheKey = Object.entries(paths).flatMap(([service, path]) => {
+      const key = parseEnv(readFileSync(path, "utf8")).GEOAPIFY_API_KEY;
+      return key ? [[service, key]] : [];
+    });
+    expect(servicesWithTheKey).toEqual([["web", "geoapify-key"]]);
+  });
+
+  it.each(["disabled", "eu", "global"])(
+    "scopes the Ghost label region and Geoapify key for %s",
+    (region) => {
+      const directory = makeTemporaryDirectory();
+      const sourcePath = join(directory, "all.env");
+      writeFileSync(
+        sourcePath,
+        dotenv({
+          ...completeDeployEnvironment(),
+          GHOST_MAP_LABELS_REGION: region,
+          GEOAPIFY_API_KEY: "geoapify-key",
+        }),
+      );
+
+      const paths = renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services"));
+      const environments = Object.entries(paths).map(([service, path]) => ({
+        service,
+        env: parseEnv(readFileSync(path, "utf8")),
+      }));
+      expect(
+        environments.flatMap(({ service, env }) =>
+          env.GHOST_MAP_LABELS_REGION ? [[service, env.GHOST_MAP_LABELS_REGION]] : [],
+        ),
+      ).toEqual([
+        ["analyticsWorker", region],
+        ["web", region],
+        ["worker", region],
+      ]);
+      expect(
+        environments.flatMap(({ service, env }) =>
+          env.GEOAPIFY_API_KEY ? [[service, env.GEOAPIFY_API_KEY]] : [],
+        ),
+      ).toEqual(
+        region === "disabled"
+          ? [["web", "geoapify-key"]]
+          : [
+              ["web", "geoapify-key"],
+              ["worker", "geoapify-key"],
+            ],
+      );
+    },
+  );
+
+  it("requires the Geoapify key when Ghost map labels are enabled", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(
+      sourcePath,
+      dotenv({ ...completeDeployEnvironment(), GHOST_MAP_LABELS_REGION: "eu" }),
+    );
+
+    expect(() =>
+      renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services")),
+    ).toThrow("GEOAPIFY_API_KEY");
+  });
+
+  it("rejects an invalid Ghost map-label region before rendering service environments", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(
+      sourcePath,
+      dotenv({ ...completeDeployEnvironment(), GHOST_MAP_LABELS_REGION: "us" }),
+    );
+
+    expect(() =>
+      renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services")),
+    ).toThrow("GHOST_MAP_LABELS_REGION");
   });
 
   it("fails before worker startup when a worker-only contract is incomplete", () => {
@@ -571,6 +773,7 @@ describe("renderDeployServiceEnvironmentFiles", () => {
       collector: "collector.env",
       databaseOperations: "database-operations.env",
       r2Operations: "r2-operations.env",
+      pipedash: "pipedash.env",
       web: "web.env",
       webPreMigration: "web-pre-migration.env",
       worker: "worker.env",
@@ -583,4 +786,18 @@ describe("renderDeployServiceEnvironmentFiles", () => {
       metricStreamHistoryR2Archive: "metric-stream-history-r2-archive.env",
     });
   });
+
+  it.each(["PIPEDASH_VAULT_PASSWORD", "PIPEDASH_GITHUB_TOKEN"])(
+    "fails before publication when %s is missing",
+    (key) => {
+      const directory = makeTemporaryDirectory();
+      const sourcePath = join(directory, "all.env");
+      const environment = completeDeployEnvironment();
+      delete environment[key];
+      writeFileSync(sourcePath, dotenv(environment));
+      expect(() =>
+        renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services")),
+      ).toThrow(`pipedash deploy environment is missing required keys: ${key}`);
+    },
+  );
 });

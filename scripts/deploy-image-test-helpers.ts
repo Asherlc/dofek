@@ -39,8 +39,10 @@ export function runDeployImageFixture({
   const directory = mkdtempSync(join(tmpdir(), "deploy-image-"));
   const outputPath = join(directory, "output");
   const callsPath = join(directory, "calls");
+  const dockerHostPath = join(directory, "docker-hosts");
   writeFileSync(outputPath, "");
   writeFileSync(callsPath, "");
+  writeFileSync(dockerHostPath, "");
   const dotenvPath = join(directory, "deploy.env");
   writeFileSync(dotenvPath, "APP_IMAGE=wrong:mutable\nWEB_ENV_FILE=wrong.env\n");
   const dockerPath = join(directory, "docker");
@@ -51,6 +53,7 @@ export function runDeployImageFixture({
       "const fs = require('node:fs');",
       "const args = process.argv.slice(2);",
       "fs.appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(args) + '\\n');",
+      "fs.appendFileSync(process.env.FIXTURE_DOCKER_HOST_LOG, JSON.stringify(process.env.DOCKER_HOST || '') + '\\n');",
       "const command = args.slice(0, 2).join(' ');",
       "if (process.env.FIXTURE_FAILURE && command === process.env.FIXTURE_FAILURE) { console.error('Docker unavailable'); process.exit(1); }",
       "if (command === 'buildx imagetools') {",
@@ -60,14 +63,21 @@ export function runDeployImageFixture({
       "} else if (command === 'image inspect') {",
       "  const pinned = args[2].endsWith('@' + process.env.FIXTURE_PINNED_DIGEST);",
       "  const release = pinned || !fs.existsSync(process.env.FIXTURE_MOVED) ? process.env.FIXTURE_RELEASE : 'wrong-release-after-tag-move';",
-      "  console.log(args.includes('{{json .Config.Env}}') ? JSON.stringify(['SENTRY_RELEASE=' + release]) : 'SENTRY_RELEASE=' + release);",
+      "  if (args.includes('{{json .Config.Labels}}')) console.log(JSON.stringify({'org.opencontainers.image.revision': release}));",
+      "  else console.log(args.includes('{{json .Config.Env}}') ? JSON.stringify(['SENTRY_RELEASE=' + release]) : 'SENTRY_RELEASE=' + release);",
       "} else if (command === 'service ls') { console.log(process.env.FIXTURE_DESIRED ? 'dofek_web' : '');",
       "} else if (command === 'service inspect') { console.log(args.includes('{{.Spec.Mode.Replicated.Replicas}}') ? process.env.FIXTURE_REPLICAS : process.env.FIXTURE_DESIRED);",
       "} else if (command === 'service ps') { console.log(JSON.parse(process.env.FIXTURE_TASK_IMAGES).map((_, i) => 'task' + i).join('\\n'));",
       "} else if (command === 'inspect --type') {",
       "  if (args[5] !== '{\"image\":{{json .Spec.ContainerSpec.Image}},\"state\":{{json .Status.State}}}') { console.error('Task inspection must request only image and state'); process.exit(2); }",
       "  console.log(JSON.stringify({image: JSON.parse(process.env.FIXTURE_TASK_IMAGES)[Number(args[3].slice(4))], state: process.env.FIXTURE_TASK_STATE}));",
-      "} else if (command === 'stack deploy') { console.log('DEPLOY_IMAGE=' + process.env.APP_IMAGE); console.log('WEB_ENV_FILE=' + process.env.WEB_ENV_FILE);",
+      "} else if (command === 'stack config') {",
+      "  const web = {image: process.env.APP_IMAGE, env_file: [process.env.WEB_ENV_FILE], environment: {PASSWORD: 'fixture$token'}};",
+      "  console.log(JSON.stringify({version: '3.8', services: {web, clickhouse: {image: 'fixture-clickhouse'}, worker: {deploy: {replicas: 0}}}}));",
+      "} else if (command === 'stack deploy') {",
+      "  console.log('DEPLOY_IMAGE=' + process.env.APP_IMAGE);",
+      "  console.log('WEB_ENV_FILE=' + process.env.WEB_ENV_FILE);",
+      "  if (args.includes('-')) console.log('STACK_CONFIG=' + JSON.stringify(fs.readFileSync(0, 'utf8')));",
       "} else { console.error('Unexpected Docker invocation: ' + args.join(' ')); process.exit(2); }",
     ].join("\n"),
   );
@@ -87,6 +97,7 @@ export function runDeployImageFixture({
         DOCKER_HOST: "ssh://fixture@example.test",
         GITHUB_OUTPUT: outputPath,
         FIXTURE_CALLS: callsPath,
+        FIXTURE_DOCKER_HOST_LOG: dockerHostPath,
         FIXTURE_MOVED: join(directory, "moved"),
         FIXTURE_DIGEST: JSON.stringify(digest),
         FIXTURE_PINNED_DIGEST: deployTestDigest,
@@ -120,6 +131,11 @@ export function runDeployImageFixture({
         .split("\n")
         .filter(Boolean)
         .map((line): string[] => JSON.parse(line)),
+      dockerHosts: readFileSync(dockerHostPath, "utf8")
+        .trim()
+        .split("\n")
+        .filter((line) => line.length > 0)
+        .map((line) => JSON.parse(line)),
     };
   } finally {
     rmSync(directory, { recursive: true, force: true });

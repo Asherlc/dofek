@@ -54,22 +54,35 @@ export function formatDurationHoursMinutes(minutes: number): string {
   return `${hours}:${String(mins).padStart(2, "0")}`;
 }
 
-/** Format a duration in minutes as "Xh Ym" */
-export function formatDurationMinutes(minutes: number | null): string {
+/** Format minutes as a compact label or spell out the units for prose. */
+export function formatDurationMinutes(minutes: number | null, options?: { style: "long" }): string {
   if (minutes === null) return "--";
   const totalMinutes = Math.round(minutes);
   const hours = Math.floor(totalMinutes / 60);
   const mins = totalMinutes % 60;
+  if (options?.style === "long") {
+    const hourLabel = hours === 1 ? "1 hour" : `${hours} hours`;
+    const minuteLabel = mins === 1 ? "1 minute" : `${mins} minutes`;
+    if (hours === 0) return minuteLabel;
+    return mins === 0 ? hourLabel : `${hourLabel} ${minuteLabel}`;
+  }
   if (hours === 0) return `${mins}m`;
   return `${hours}h ${mins}m`;
 }
 
 /** Format a duration in seconds as "Xh Ym" or "Xs" for short durations. */
-export function formatDurationSeconds(seconds: number): string {
+export function formatDurationSeconds(
+  seconds: number,
+  options: { precision?: "second" } = {},
+): string {
   if (!Number.isFinite(seconds)) return "--";
   if (Math.abs(seconds) < 60) {
     const decimals = Number.isInteger(seconds) ? 0 : 1;
     return `${fixedDecimalFormatter(decimals).format(seconds)}s`;
+  }
+  if (options.precision === "second") {
+    const totalSeconds = Math.round(seconds);
+    return `${formatDurationMinutes(Math.floor(totalSeconds / 60))} ${totalSeconds % 60}s`;
   }
   return formatDurationMinutes(Math.round(seconds / 60));
 }
@@ -162,8 +175,15 @@ export function formatDateTime(value: DateInput, options: DateFormatOptions = {}
 }
 
 /** Format a time-only label: "2:30 PM" */
-export function formatTimeOnly(value: DateInput, options: DateFormatOptions = {}): string {
-  return formatDateInput(value, { hour: "numeric", minute: "2-digit" }, options);
+export function formatTimeOnly(
+  value: DateInput,
+  options: DateFormatOptions & { seconds?: boolean } = {},
+): string {
+  return formatDateInput(
+    value,
+    { hour: "numeric", minute: "2-digit", second: options.seconds ? "2-digit" : undefined },
+    options,
+  );
 }
 
 /** Format a Date for user-facing display: "Mon, Jan 1, 2024" */

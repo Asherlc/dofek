@@ -1,10 +1,125 @@
-import { deployTestDigest, deployTestRepository } from "../../scripts/deploy-image-test-helpers.ts";
+import {
+  deployTestDigest,
+  deployTestOldImage,
+  deployTestRepository,
+} from "../../scripts/deploy-image-test-helpers.ts";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { parseEnv } from "node:util";
+import { runInNewContext } from "node:vm";
+import { http, HttpResponse } from "msw";
+import { setupServer } from "msw/node";
+import { parse, parseDocument } from "yaml";
+
+export function runClickHouseReadinessFixture(
+  runScript: string,
+  change: "image" | "config" | "lifecycle" | "updating" | "no-op",
+) {
+  const dockerFixture = String.raw`
+poll=0
+sleep() { poll=$((poll + 1)); }
+timeout() { shift; "$@"; }
+docker() {
+  case "$1 $2" in
+    "service inspect")
+      case "$5" in
+        *TaskTemplate*)
+          if [ "$FIXTURE_CLICKHOUSE_CHANGE" = "lifecycle" ]; then
+            printf '{"ContainerSpec":{"Image":"requested","Configs":["current"],"StopGracePeriod":60000000000}}\n'
+          else
+            printf '{"Runtime":"container","RestartPolicy":{"Condition":"any","Delay":5000000000,"MaxAttempts":0},"ContainerSpec":{"StopGracePeriod":10000000000,"DNSConfig":{},"Image":"requested","Configs":["current"]}}\n'
+          fi ;;
+        *)
+          if [ "$poll" -eq 0 ] && [ "$FIXTURE_CLICKHOUSE_CHANGE" = "updating" ]; then
+            printf 'updating\n'
+          else
+            printf '\n'
+          fi ;;
+      esac ;;
+    "service ps") printf '%s\n' 'running-task|Running 1 minute ago' ;;
+    "inspect --type")
+      if [ "$poll" -eq 0 ] && [ "$FIXTURE_CLICKHOUSE_CHANGE" = "image" ]; then
+        printf '{"ContainerSpec":{"Image":"old","Configs":["current"]}}\n'
+      elif [ "$poll" -eq 0 ] && [ "$FIXTURE_CLICKHOUSE_CHANGE" = "config" ]; then
+        printf '{"ContainerSpec":{"Image":"requested","Configs":["old"]}}\n'
+      elif [ "$poll" -ne 0 ] && [ "$FIXTURE_CLICKHOUSE_CHANGE" = "lifecycle" ]; then
+        printf '{"ContainerSpec":{"Image":"requested","Configs":["current"],"StopGracePeriod":60000000000}}\n'
+      else
+        printf '{"ContainerSpec":{"Image":"requested","Configs":["current"]}}\n'
+      fi ;;
+    "run --rm") printf 'Ok.\n' ;;
+    *) return 64 ;;
+  esac
+}
+`;
+  return spawnSync("bash", ["-e", "-o", "pipefail", "-c", `${dockerFixture}\n${runScript}`], {
+    encoding: "utf8",
+    env: { ...process.env, STACK_NAME: "dofek", FIXTURE_CLICKHOUSE_CHANGE: change },
+  });
+}
+
+export async function runPipedashVerificationFixture(
+  runScript: string,
+  statuses: number[],
+  password = "fixture-vault-password",
+  rule = "Host(`pipedash.dofek.fit`)",
+) {
+  const script = runScript.split("<<'NODE'\n")[1]?.replace(/\nNODE\s*$/, "");
+  if (!script) throw new Error("Missing executable Pipedash access verification");
+  const [healthStatus, anonymousStatus, authenticatedStatus] = statuses;
+  const requests: Array<{ url: string; authorization: string | null }> = [];
+  const respond = (request: Request, status: number | undefined) => {
+    requests.push({ url: request.url, authorization: request.headers.get("authorization") });
+    if (status === undefined) throw new Error(`Unexpected Pipedash request: ${request.url}`);
+    return new HttpResponse(null, {
+      status,
+      ...(status === 302 ? { headers: { Location: new URL("/redirected", request.url).href } } : {}),
+    });
+  };
+  const server = setupServer(
+    ...["https://pipedash.dofek.fit", "https://actions.dofek.fit"].flatMap((base) => [
+      http.get(`${base}/api/v1/health`, ({ request }) => respond(request, healthStatus)),
+      http.get(`${base}/api/v1/providers`, ({ request }) =>
+        respond(request, request.headers.has("authorization") ? authenticatedStatus : anonymousStatus),
+      ),
+      http.get(`${base}/redirected`, ({ request }) => respond(request, 200)),
+    ]),
+  );
+  server.listen({ onUnhandledRequest: "error" });
+  try {
+    await runInNewContext(script, {
+      require: (module: string) => {
+        if (module === "yaml") return { parse };
+        if (module === "node:util") return { parseEnv };
+        if (module !== "node:fs") throw new Error(`Unexpected module: ${module}`);
+        return {
+          readFileSync: (path: string) => {
+            if (path === "/fixture/pipedash.env") return `PIPEDASH_VAULT_PASSWORD=${password}\n`;
+            if (path !== "deploy/docker-compose.yml") throw new Error(`Unexpected path: ${path}`);
+            return JSON.stringify({
+              services: {
+                pipedash: { deploy: { labels: [`traefik.http.routers.pipedash.rule=${rule}`] } },
+              },
+            });
+          },
+        };
+      },
+      process: {
+        env: {
+          PIPEDASH_ENV_FILE: "/fixture/pipedash.env",
+          PIPEDASH_URL: "https://pipedash.dofek.fit",
+        },
+      },
+      fetch: globalThis.fetch,
+    });
+    return requests;
+  } finally {
+    server.close();
+  }
+}
 
 export const requestedKafkaImage = `apache/kafka@sha256:${"c".repeat(64)}`;
 export const currentKafkaImage = `apache/kafka:4.4.0@sha256:${"b".repeat(64)}`;
@@ -262,14 +377,39 @@ if [ "$1" = "service" ] && [ "$2" = "inspect" ]; then
 fi
 
 if [ "$1" = "service" ] && [ "$2" = "ls" ]; then
+  service_name=""
+  ls_format="replicas"
   for argument in "$@"; do
     case "$argument" in
       name=*) service_name="\${argument#name=}" ;;
+      '{{.Name}} {{.Replicas}}') ls_format="name_replicas" ;;
+      '{{.Name}}') ls_format="name" ;;
     esac
   done
-  read_observation "$service_name"
-  printf '%s\\n' "$replicas"
+  # Docker's service ls name filter matches a prefix, so dofek_web also
+  # matches dofek_web-maintenance. Mirror that here so exact-name lookups are
+  # exercised against the real collision.
+  matching_services=()
+  for scenario_file in "$SCENARIO_DIR"/*; do
+    [ -f "$scenario_file" ] || continue
+    candidate_service="\${scenario_file##*/}"
+    case "$candidate_service" in
+      "\$service_name"*) matching_services+=("\$candidate_service") ;;
+    esac
+  done
+  if [ \${#matching_services[@]} -eq 0 ]; then
+    matching_services=("\$service_name")
+  fi
+  for candidate_service in "\${matching_services[@]}"; do
+    read_observation "\$candidate_service"
+    case "\$ls_format" in
+      name_replicas) printf '%s %s\\n' "\$candidate_service" "\$replicas" ;;
+      name) printf '%s\\n' "\$candidate_service" ;;
+      *) printf '%s\\n' "\$replicas" ;;
+    esac
+  done
   if [ "\${ADVANCE_ON_SERVICE_LS:-0}" = "1" ]; then
+    read_observation "\$service_name"
     printf '%s\\n' "$((observation_index + 1))" > "$state_file"
   fi
   exit 0
@@ -513,4 +653,325 @@ ${script}`,
   } finally {
     rmSync(temporaryDirectory, { force: true, recursive: true });
   }
+}
+
+export const workflowText = readFileSync(".github/workflows/deploy-web-stack.yml", "utf8");
+
+export function deployConsumersRunScript(): string {
+  const workflow = z.object({
+    jobs: z.object({
+      "web-stack": z.object({
+        steps: z.array(z.object({ id: z.string().optional(), run: z.string().optional() })),
+      }),
+    }),
+  }).parse(parse(workflowText));
+  const script = workflow.jobs["web-stack"].steps.find((step) => step.id === "deploy_stack_full")?.run;
+  if (!script) throw new Error("Could not find deploy_stack_full run script");
+  return script;
+}
+
+export function workflowRunScript(name: string): string {
+  const workflow = z.object({ jobs: z.object({ "web-stack": z.object({
+    steps: z.array(z.object({ name: z.string().optional(), run: z.string().optional() })),
+  }) }) }).parse(parse(workflowText));
+  const script = workflow.jobs["web-stack"].steps.find((step) => step.name === name)?.run;
+  if (!script) throw new Error(`Could not find the workflow step: ${name}`);
+  return script;
+}
+
+export function webStackSteps() {
+  return z.object({ jobs: z.object({ "web-stack": z.object({
+    steps: z.array(z.object({
+      name: z.string().optional(),
+      id: z.string().optional(),
+      if: z.string().optional(),
+      uses: z.string().optional(),
+      with: z.record(z.unknown()).optional(),
+      run: z.string().optional(),
+    })),
+  }) }) }).parse(parse(workflowText)).jobs["web-stack"].steps;
+}
+
+export function workflowStackServiceFilter(): string {
+  return z.string().min(1).parse(parseDocument(workflowText).getIn(["jobs", "web-stack", "env", "STACK_SERVICE_FILTER"]));
+}
+
+export function deployedStackServices(stdout: string): unknown {
+  const config = z.string().parse(stdout.match(/^STACK_CONFIG=(.+)$/m)?.[1]);
+  return z.object({ services: z.unknown() }).parse(parse(z.string().parse(JSON.parse(config)))).services;
+}
+
+export function deployQuiescedRunScript(): string {
+  const stepStart = workflowText.indexOf("      - name: Deploy stack without ClickHouse consumers");
+  const runStart = workflowText.indexOf("        run: |\n", stepStart);
+  const stepEnd = workflowText.indexOf("\n      - ", runStart);
+
+  if (stepStart === -1 || runStart === -1 || stepEnd === -1) {
+    throw new Error("Could not find the quiesced stack deploy step");
+  }
+
+  return workflowText
+    .slice(runStart + "        run: |\n".length, stepEnd)
+    .split("\n")
+    .map((line) => line.slice(10))
+    .join("\n");
+}
+
+export function runWorkflowDeployConsumers(scenarios: ConsumerScenarios, options: DeployConsumerOptions = {}) {
+  return runDeployConsumers(deployConsumersRunScript(), scenarios, options);
+}
+
+export function runDeployQuiesced(
+  processingReconciliation: readonly ServiceObservation[],
+  options: DeployQuiescedOptions = {},
+) {
+  const temporaryDirectory = mkdtempSync(join(tmpdir(), "dofek-deploy-quiesced-"));
+  const scenarioDirectory = join(temporaryDirectory, "scenarios");
+  const stateDirectory = join(temporaryDirectory, "state");
+  const dockerPath = join(temporaryDirectory, "docker");
+  const nodePath = join(temporaryDirectory, "node");
+  const stackDeployCapturePath = join(temporaryDirectory, "stack-deploy-args");
+
+  try {
+    mkdirSync(scenarioDirectory);
+    mkdirSync(stateDirectory);
+    writeFileSync(dockerPath, MOCK_DOCKER);
+    writeFileSync(
+      nodePath,
+      "#!/usr/bin/env bash\nif [ \"$2\" = docker ] || [ \"$2\" = env ]; then shift; exec \"$@\"; fi\nexit 0\n",
+    );
+    chmodSync(dockerPath, 0o755);
+    chmodSync(nodePath, 0o755);
+    const pnpmPath = join(temporaryDirectory, "pnpm");
+    writeFileSync(pnpmPath, "#!/usr/bin/env bash\nexit 0\n");
+    chmodSync(pnpmPath, 0o755);
+    const defaultServiceNames = [
+      "dofek_kafka",
+      "dofek_web",
+      "dofek_worker",
+      "dofek_cdc-health",
+      "dofek_analytics-worker",
+      "dofek_metric-stream-clickhouse-sink",
+      "dofek_metric-stream-live-clickhouse-sink",
+      "dofek_metric-stream-history-clickhouse-sink",
+      "dofek_metric-stream-r2-archive",
+      "dofek_metric-stream-live-r2-archive",
+      "dofek_metric-stream-history-r2-archive",
+      "dofek_clickhouse",
+      "dofek_databasus",
+      "dofek_pipedash",
+    ];
+    for (const serviceName of defaultServiceNames) {
+      writeFileSync(
+        join(scenarioDirectory, serviceName),
+        serializeScenario(options.serviceObservations?.[serviceName] ?? [STABLE_OBSERVATION]),
+      );
+    }
+    writeFileSync(
+      join(scenarioDirectory, "dofek_processing-reconciliation"),
+      serializeScenario(processingReconciliation),
+    );
+    for (const [serviceName, observations] of Object.entries(options.serviceObservations ?? {})) {
+      writeFileSync(join(scenarioDirectory, serviceName), serializeScenario(observations));
+    }
+
+    const shellScript = [
+      `docker() (\n${MOCK_DOCKER}\n)`,
+      "SECONDS=0",
+      "simulated_seconds=0",
+      'echo() { builtin echo "[${simulated_seconds}s] $*"; }',
+      "sleep() { SECONDS=$((SECONDS + MOCK_SLEEP_SECONDS)); simulated_seconds=$((simulated_seconds + MOCK_SLEEP_SECONDS)); }",
+      deployQuiescedRunScript(),
+    ].join("\n");
+    const githubOutputPath = join(temporaryDirectory, "github-output");
+    const result = spawnSync("bash", ["-c", shellScript], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        FAIL_TASK_INSPECTION: options.failTaskInspection ? "1" : "0",
+        APP_IMAGE: deployTestRepository + "@" + deployTestDigest,
+        STACK_DEPLOY_STATUS: (options.stackDeployStatus ?? 0).toString(),
+        MIGRATION_DEPLOYMENT_MODE: options.deploymentMode ?? "rolling",
+        STACK_DEPLOY_CAPTURE: stackDeployCapturePath,
+        ADVANCE_ON_SERVICE_LS: "1",
+        MOCK_SLEEP_SECONDS: (options.sleepSeconds ?? 10).toString(),
+        PATH: `${temporaryDirectory}:${process.env.PATH ?? ""}`,
+        RUNNER_TEMP: temporaryDirectory,
+        SCENARIO_DIR: scenarioDirectory,
+        STACK_NAME: "dofek",
+        STATE_DIR: stateDirectory,
+        GITHUB_OUTPUT: githubOutputPath,
+      },
+    });
+
+    return {
+      ...result,
+      githubOutput: readFileSync(githubOutputPath, "utf8"),
+      stackDeployArgs: readFileSync(stackDeployCapturePath, "utf8"),
+    };
+  } finally {
+    rmSync(temporaryDirectory, { force: true, recursive: true });
+  }
+}
+
+export function runPreMigrationWebConvergence(script: string) {
+  const temporaryDirectory = mkdtempSync(join(tmpdir(), "dofek-pre-migration-web-"));
+  const scenarioDirectory = join(temporaryDirectory, "scenarios");
+  const stateDirectory = join(temporaryDirectory, "state");
+  try {
+    mkdirSync(scenarioDirectory);
+    mkdirSync(stateDirectory);
+    writeFileSync(
+      join(scenarioDirectory, "dofek_web"),
+      serializeScenario([{ ...STABLE_OBSERVATION, replicas: "2/2", desiredReplicas: "2" }]),
+    );
+    writeFileSync(
+      join(scenarioDirectory, "dofek_web-maintenance"),
+      serializeScenario([{ ...STABLE_OBSERVATION, replicas: "0/0", desiredReplicas: "0" }]),
+    );
+    const shellScript = [
+      `docker() (\n${MOCK_DOCKER}\n)`,
+      "sleep() { echo 'Unexpected retry' >&2; return 97; }",
+      "pnpm() { printf '%s\\n' \"$*\"; }",
+      script,
+    ].join("\n");
+    return spawnSync("bash", ["-ec", shellScript], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        APP_IMAGE: deployTestRepository + "@" + deployTestDigest,
+        STACK_NAME: "dofek",
+        SCENARIO_DIR: scenarioDirectory,
+        STATE_DIR: stateDirectory,
+      },
+    });
+  } finally {
+    rmSync(temporaryDirectory, { force: true, recursive: true });
+  }
+}
+
+export function runFlyDrainFixture(
+  script: string,
+  options: {
+    states: readonly string[];
+    listFails?: boolean;
+    missingMachine?: boolean;
+    wrongId?: boolean;
+    stopFails?: boolean;
+    sleepSeconds?: number;
+  },
+) {
+  const directory = mkdtempSync(join(tmpdir(), "deploy-fly-drain-"));
+  const trace = join(directory, "calls.jsonl");
+  const statesPath = join(directory, "states.json");
+  const stateIndex = join(directory, "state-index");
+  const machineId = "machine-fixture";
+  const appName = "fixture-fly-sync";
+  try {
+    writeFileSync(trace, "");
+    writeFileSync(statesPath, JSON.stringify(options.states));
+    writeFileSync(stateIndex, "0");
+    const flyctl = join(directory, "flyctl");
+    writeFileSync(flyctl, `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.FLY_TRACE, JSON.stringify(args) + "\\n");
+if (args[0] === "machines" && args[1] === "list") {
+  if (process.env.FLY_LIST_FAIL === "1") process.exit(2);
+  const states = JSON.parse(fs.readFileSync(process.env.FLY_STATES, "utf8"));
+  const index = Number(fs.readFileSync(process.env.FLY_STATE_INDEX, "utf8"));
+  const state = states[Math.min(index, states.length - 1)];
+  fs.writeFileSync(process.env.FLY_STATE_INDEX, String(index + 1));
+  if (process.env.FLY_MISSING === "1") { console.log("[]"); process.exit(0); }
+  const id = process.env.FLY_WRONG_ID === "1" ? "other-machine" : process.env.MACHINE_ID;
+  console.log(JSON.stringify([{ id, state }])); process.exit(0);
+}
+if (args[0] === "machine" && args[1] === "stop") process.exit(process.env.FLY_STOP_FAIL === "1" ? 3 : 0);
+process.exit(65);
+`);
+    chmodSync(flyctl, 0o755);
+    const sleepSeconds = options.sleepSeconds ?? 5;
+    const result = spawnSync("bash", ["-e", "-o", "pipefail", "-c",
+      `SECONDS=0\nsleep() { SECONDS=$((SECONDS + ${sleepSeconds})); }\n${script}\n`], {
+      encoding: "utf8", timeout: 30_000,
+      env: {
+        ...process.env, PATH: `${directory}:${process.env.PATH ?? ""}`,
+        FLY_TRACE: trace, FLY_STATES: statesPath, FLY_STATE_INDEX: stateIndex,
+        FLY_LIST_FAIL: options.listFails ? "1" : "0",
+        FLY_MISSING: options.missingMachine ? "1" : "0",
+        FLY_WRONG_ID: options.wrongId ? "1" : "0",
+        FLY_STOP_FAIL: options.stopFails ? "1" : "0",
+        FLY_SYNC_APP_NAME: appName, MACHINE_ID: machineId,
+      },
+    });
+    const calls = z.array(z.array(z.string())).parse(
+      readFileSync(trace, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)),
+    );
+    return { ...result, calls, machineId, appName };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+export function runWebEnvSelectionFixture(script: string) {
+  return spawnSync("bash", ["-c", `node() {
+  printf 'selected-web-env=%s image=%s\\n' "$WEB_ENV_FILE" "$APP_IMAGE"
+  return 23
+}
+timeout() { shift; "$@"; }
+${script}
+`], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      APP_IMAGE: deployTestRepository + "@" + deployTestDigest,
+      MIGRATION_DEPLOYMENT_MODE: "rolling",
+      WEB_ENV_FILE: "/synthetic/web.env",
+      WEB_PRE_MIGRATION_ENV_FILE: "/synthetic/web-pre-migration.env",
+      RUNNER_TEMP: "/synthetic",
+      STACK_NAME: "dofek",
+      STACK_FILE_FLAGS: "-c deploy/docker-compose.yml",
+    },
+  });
+}
+
+export function runPreMigrationWebLsFailureFixture(script: string) {
+  const directory = mkdtempSync(join(tmpdir(), "dofek-web-ls-failure-"));
+  try {
+    const bin = join(directory, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "docker"), `#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" = "service" ] && [ "$2" = "inspect" ]; then printf 'completed\\n'; exit 0; fi
+if [ "$1" = "service" ] && [ "$2" = "ls" ]; then printf 'mock docker service ls failure\\n' >&2; exit 42; fi
+exit 64
+`);
+    chmodSync(join(bin, "docker"), 0o755);
+    return spawnSync("timeout", ["5", "bash", "-e", "-c", script], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        APP_IMAGE: deployTestRepository + "@" + deployTestDigest,
+        STACK_NAME: "dofek",
+      },
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+export function runMigrationHistorySelectionFixture(script: string) {
+  return spawnSync("bash", ["-e", "-o", "pipefail", "-c", `
+pnpm() { printf '%s\\n' "$@"; }
+${script}
+`], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      APP_IMAGE: `${deployTestRepository}@${deployTestDigest}`,
+      PRE_MIGRATION_APP_IMAGE: deployTestOldImage,
+      STACK_NAME: "dofek",
+    },
+  });
 }

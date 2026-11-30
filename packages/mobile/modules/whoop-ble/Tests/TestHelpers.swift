@@ -21,7 +21,11 @@ final class TestWhoopCentralManager: WhoopBleCentralManaging {
 extension WhoopBleBackgroundUploaderTests {
     func setup(
         reportError: @escaping (Error) -> Void = { _ in },
-        now: @escaping () -> Date = Date.init
+        reportUploadOutcome: @escaping (WhoopUploadOutcome) -> Void = { _ in },
+        removeBodyFile: @escaping (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) },
+        now: @escaping () -> Date = Date.init,
+        monotonicNow: @escaping () -> ContinuousClock.Instant = { .now },
+        writeIntervalBegin: WhoopQueueWriteBegin? = nil
     ) throws -> (WhoopBleBackgroundUploader, WhoopBleSampleStore, TestWhoopUploadTransport) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
@@ -29,7 +33,9 @@ extension WhoopBleBackgroundUploaderTests {
         let transport = TestWhoopUploadTransport()
         let uploader = try WhoopBleBackgroundUploader(
             store: store, directory: directory.appendingPathComponent("bodies"), transport: transport,
-            reportError: reportError, now: now
+            reportError: reportError, reportUploadOutcome: reportUploadOutcome,
+            removeBodyFile: removeBodyFile, now: now, monotonicNow: monotonicNow,
+            writeIntervalBegin: writeIntervalBegin
         )
         try uploader.configure(userId: "alice", serverURL: "https://example.com", token: "secret", headers: [:])
         return (uploader, store, transport)
@@ -74,18 +80,16 @@ func uploaderCutoffBoundaryRows(_ cutoff: Date) -> [[String: Any]] {
 
 final class CleanupStageRecorder {
     private let lock = NSLock()
-    private var stages: [String] = []
+    private var stages: [WhoopCleanupStage] = []
 
-    func append(_ stage: String) { lock.withLock { stages.append(stage) } }
-    var snapshot: [String] { lock.withLock { stages } }
+    func append(_ stage: WhoopCleanupStage) { lock.withLock { stages.append(stage) } }
+    var snapshot: [String] { lock.withLock { stages.map(\.name) } }
 }
 
 final class TestWhoopUploadTransport: WhoopUploadTransport {
-    var onCompletion: ((String, Int?, Data, (attempt: Int?, responseURL: URL?), Error?) -> Void)?
-    var onAttemptFailure: ((String, Error, Int?) -> Void)?
+    var onCompletion: WhoopUploadCompletion?
     var onFinishEvents: (() -> Void)?
     var tasks: [String] = []
-    var pairedTasks = Set<String>()
     var attempts: [String: Int] = [:]
     var requests: [(URLRequest, URL, String)] = []
     var reconciliationCount = 0
@@ -94,41 +98,73 @@ final class TestWhoopUploadTransport: WhoopUploadTransport {
     var cancellations: [String] = []
     var beforeAllTasks: (() -> Void)?
     var afterAllTasks: (() -> Void)?
-    func allTasks(_ completion: @escaping (WhoopUploadTaskSnapshot) -> Void) {
+    var holdTaskSnapshot: ((@escaping () -> Void) -> Void)?
+    var terminalResultPending = false
+    func allTasks(_ completion: @escaping (Set<String>) -> Void) {
         reconciliationCount += 1
         beforeAllTasks?()
-        completion(WhoopUploadTaskSnapshot(identities: Set(tasks), pairedIdentities: pairedTasks.intersection(tasks)))
+        let identities = Set(tasks)
+        if let holdTaskSnapshot {
+            holdTaskSnapshot { completion(identities) }
+        } else {
+            completion(identities)
+        }
         afterAllTasks?()
     }
-    func start(request: URLRequest, file: URL, identity: String, attempt: Int) {
+    func start(request: URLRequest, file: URL, identity: String, attempt: Int) -> Bool {
+        guard !terminalResultPending else { return false }
         attempts[identity] = attempt
-        if tasks.contains(identity), pairedTasks.contains(identity),
-           let previous = requests.last(where: { $0.2 == identity }), previous.0 == request { return }
+        if tasks.contains(identity),
+           let previous = requests.last(where: { $0.2 == identity }), previous.0 == request { return true }
         if !tasks.contains(identity) { tasks.append(identity) }
-        pairedTasks.insert(identity)
         requests.append((request, file, identity))
+        return true
     }
     func cancel(identity: String) {
         cancellations.append(identity)
-        let cancel = { self.tasks.removeAll { $0 == identity }; self.pairedTasks.remove(identity); self.attempts[identity] = nil }
+        let cancel = { self.tasks.removeAll { $0 == identity }; self.attempts[identity] = nil }
         if delayCancellation { delayedCancellations.append(cancel) } else { cancel() }
     }
-    func complete(_ index: Int, status: Int = 200, body: String = "{\"result\":{\"data\":{\"inserted\":0}}}") {
+    func complete(
+        _ index: Int,
+        status: Int = 200,
+        body: String = "{\"result\":{\"data\":{\"inserted\":0}}}",
+        responseURL: URL? = nil,
+        acceptsGzip: Bool = false
+    ) {
         let task = requests[index]
         guard requests.last(where: { $0.2 == task.2 })?.0 == task.0 else { return }
         tasks.removeAll { $0 == task.2 }
-        pairedTasks.remove(task.2)
-        onCompletion?(task.2, status, Data(body.utf8), (attempts[task.2], task.0.url), nil)
+        onCompletion?(
+            task.2,
+            status,
+            Data(body.utf8),
+            WhoopUploadCompletionContext(
+                attempt: attempts[task.2], responseURL: responseURL ?? task.0.url,
+                taskIdentifier: index + 1, transportPath: "test", acceptsGzip: acceptsGzip,
+                sentGzip: task.0.value(forHTTPHeaderField: "Content-Encoding") == "gzip"
+            ),
+            nil
+        )
     }
-    func failOnePath(identity: String) {
-        pairedTasks.remove(identity)
-        onAttemptFailure?(identity, URLError(.networkConnectionLost), attempts[identity])
+    func fail(_ index: Int, error: Error = URLError(.unknown)) {
+        let task = requests[index]
+        tasks.removeAll { $0 == task.2 }
+        onCompletion?(
+            task.2,
+            nil,
+            Data(),
+            WhoopUploadCompletionContext(
+                attempt: attempts[task.2], responseURL: nil, taskIdentifier: index + 1, transportPath: "test"
+            ),
+            error
+        )
     }
 }
 
 final class TestWhoopPeripheralConnection: WhoopBlePeripheralConnection {
     let identifier: UUID
-    let name: String? = "WHOOP test peripheral"
+    let name: String?
     var state: CBPeripheralState = .connected
     weak var delegate: CBPeripheralDelegate?
     var services: [CBService]?
@@ -137,12 +173,19 @@ final class TestWhoopPeripheralConnection: WhoopBlePeripheralConnection {
     private(set) var connections = 0
     private(set) var cancellations = 0
     private(set) var discoveredServices: [CBUUID]?
+    private(set) var characteristicDiscoveries: [([CBUUID]?, CBService)] = []
+    private(set) var notificationRequests: [(Bool, CBCharacteristic)] = []
     var onCancel: () -> Void = {}
     private(set) var reads: [CBCharacteristic] = []
     private(set) var writes: [(Data, CBCharacteristic, CBCharacteristicWriteType)] = []
 
-    init(identifier: UUID = UUID(), notificationSource: AnyObject? = nil) {
+    init(
+        identifier: UUID = UUID(),
+        name: String? = "WHOOP test peripheral",
+        notificationSource: AnyObject? = nil
+    ) {
         self.identifier = identifier
+        self.name = name
         nativeSource = notificationSource
     }
 
@@ -152,8 +195,12 @@ final class TestWhoopPeripheralConnection: WhoopBlePeripheralConnection {
         onCancel()
     }
     func discoverServices(_ serviceUUIDs: [CBUUID]?) { discoveredServices = serviceUUIDs }
-    func discoverCharacteristics(_ characteristicUUIDs: [CBUUID]?, for service: CBService) {}
-    func setNotifyValue(_ enabled: Bool, for characteristic: CBCharacteristic) {}
+    func discoverCharacteristics(_ characteristicUUIDs: [CBUUID]?, for service: CBService) {
+        characteristicDiscoveries.append((characteristicUUIDs, service))
+    }
+    func setNotifyValue(_ enabled: Bool, for characteristic: CBCharacteristic) {
+        notificationRequests.append((enabled, characteristic))
+    }
     func readValue(for characteristic: CBCharacteristic) { reads.append(characteristic) }
     func writeValue(_ data: Data, for characteristic: CBCharacteristic, type: CBCharacteristicWriteType) {
         writes.append((data, characteristic, type))
@@ -330,8 +377,7 @@ extension WhoopBleBackgroundUploaderTests {
         transport.afterAllTasks = {
             transport.afterAllTasks = nil
             if attemptFailure {
-                let request = transport.requests[0]
-                transport.onAttemptFailure?(request.2, URLError(.networkConnectionLost), transport.attempts[request.2])
+                transport.fail(0, error: URLError(.networkConnectionLost))
             } else { transport.complete(0, status: 401) }
         }
         try uploader.configure(userId: "alice", serverURL: "https://example.com", token: replacementToken, headers: [:])

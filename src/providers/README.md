@@ -60,7 +60,7 @@ upload need not contain the complete remote logbook; see the
 
 ## Supported Providers
 
-- **API/credential/OAuth sync providers**: Amazfit/Zepp, Aurora Board, BodySpec, BoardSesh, Concept2, Crimpd, Cycling Analytics, Decoy Board, Eight Sleep, 8a.nu/Vertical-Life, FatSecret, Grasshopper Board, Kaya, Kilter Board, Mountain Project, OpenBeta, Oura, Peloton, Polar, Ride with GPS, So iLL Board, Strava, Tension Board, theCrag, Touchstone Board, TrainerRoad, Ultrahuman, Wahoo, Wger, WHOOP, Withings, Xert, Ziva, Zwift. See the [registration list](../jobs/provider-registration.ts).
+- **API/credential/OAuth sync providers**: Amazfit/Zepp, Aurora Board, BodySpec, BoardSesh, Concept2, Crimpd, Cycling Analytics, Decoy Board, Eight Sleep, 8a.nu/Vertical-Life, FatSecret, Grasshopper Board, Kaya, Kilter Board, Mountain Project, OpenBeta, Oura, Peloton, Polar, Ride with GPS, So iLL Board, Strava, Tension Board, theCrag, Touchstone Board, Trailforks, TrainerRoad, Ultrahuman, Wahoo, Wger, WHOOP, Withings, Xert, Ziva, Zwift. See the [registration list](../jobs/provider-registration.ts).
 - **OAuth push providers**: Garmin uses official Health and Activity notifications through its dedicated queue, with no scheduled/manual polling. Connection controls remain available. See the [provider](garmin/provider.ts) and [Garmin guide](../../docs/garmin.md).
 - **Import-only providers**: Historical MoonBoard BoardLib CSV, Cronometer CSV, FIT files, Garmin account exports, Kaya CSV (`kaya-export`), Strong CSV, and Zepp OS App exports. Crimpd and 8a.nu/Vertical-Life retain uploads alongside account sync ([Crimpd](crimpd/provider.ts), [Vertical-Life](eight-a/provider.ts)). FIT imports use Garmin's open FIT protocol and SDK-compatible files ([FIT SDK](https://developer.garmin.com/fit/overview/)).
 - **Upload/native-mobile data sources**: Apple Health import and WHOOP BLE capture live outside this registry path in the web/mobile upload and native module flows.
@@ -123,6 +123,15 @@ operator smoke command are documented in the
 [Ziva provider guide](../../docs/ziva.md). See Ziva's
 [official MCP reference](https://ziva.fit/mcp-docs) for the public endpoint and
 tool catalog.
+
+## Trailforks
+
+Trailforks uses per-user OAuth and the official read-only MCP activity listing.
+The provider retains the returned activity records and imports records with
+verifiable identity and start time within the requested window. See the
+[Trailforks provider guide](../../docs/trailforks.md) for setup and verification
+status and the [official tool documentation](https://www.trailforks.com/about/features/mcp/)
+for account requirements and coverage.
 
 ## Amazfit/Zepp
 
@@ -229,3 +238,16 @@ settings, and Decathlon users must manually unlink Dofek; both must then
 disconnect the provider in Dofek before starting erasure.
 [COROS third-party app disconnection](https://support.coros.com/hc/en-us/articles/360040256591-Syncing-with-3rd-Party-Apps),
 [Decathlon login logout documentation](https://login-doc.decathlon.com/logout.html).
+
+### Runalyze
+
+Runalyze Supporter and Premium users can connect with a Personal API token
+from Runalyze Account Settings. Each successful on-demand sync replaces that account's
+inventory of completed, nonvirtual race finishes linked to a Running activity.
+Deleting provider data clears the stored finishes. Starting another sync imports
+the available history again.
+To remove access before deleting your Dofek account, revoke the token in
+Runalyze Account Settings and disconnect Runalyze in Dofek.
+
+[Personal API setup](https://runalyze.com/help/article/personal-api) ·
+[Runalyze Supporter OpenAPI](https://runalyze.com/doc/api/supporter)

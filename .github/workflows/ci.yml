@@ -8,126 +8,418 @@ on:
 
 permissions:
   contents: read
-  issues: write
-  packages: write
-  pull-requests: write
-  id-token: write
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # ── CI ─────────────────────────────────────────────────────────────────
+  # ── Commit resolution ──────────────────────────────────────────────────
+
+  resolve-commit:
+    name: Resolve Commit
+    runs-on: ubuntu-latest
+    outputs:
+      commit_sha: ${{ steps.resolve.outputs.commit_sha }}
+    steps:
+      - name: Resolve and validate the event commit
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          # For pull_request events github.sha is the candidate merge commit.
+          # Use that exact revision for detection and every downstream checkout.
+          COMMIT_SHA="$EVENT_SHA"
+          if [[ ! "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected a full 40-character commit SHA for $EVENT_NAME, got '$COMMIT_SHA'."
+            exit 1
+          fi
+          echo "commit_sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
+
+  # ── Change detection ───────────────────────────────────────────────────
 
   detect-changes:
     name: Detect Changes
+    needs: resolve-commit
     uses: ./.github/workflows/detect-changes.yml
-
-  build-mobile:
-    name: Build Mobile
-    needs: detect-changes
-    uses: ./.github/workflows/build-mobile.yml
     with:
-      changed: ${{ needs.detect-changes.outputs.mobile == 'true' }}
-    secrets: inherit
+      commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
 
-  build-web:
-    name: Build Web
-    needs: detect-changes
-    if: needs.detect-changes.outputs.web == 'true'
-    uses: ./.github/workflows/build-web.yml
-    secrets: inherit
+  # ── Independent check lanes ────────────────────────────────────────────
 
-  build-zepp:
-    name: Build Zepp
-    needs: detect-changes
-    if: needs.detect-changes.outputs.zepp == 'true'
-    uses: ./.github/workflows/build-zepp.yml
+  check-repository:
+    name: Check Repository
+    needs: resolve-commit
+    uses: ./.github/workflows/check-repository.yml
+    with:
+      commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
+
+  check-shared:
+    name: Check Shared
+    needs: [resolve-commit, detect-changes]
+    if: >-
+      needs.detect-changes.outputs.shared == 'true' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+       (needs.detect-changes.outputs.docker_server == 'true' ||
+        needs.detect-changes.outputs.web == 'true' ||
+        needs.detect-changes.outputs.terraform == 'true' ||
+        needs.detect-changes.outputs.docker_ota == 'true' ||
+        needs.detect-changes.outputs.mobile == 'true'))
+    uses: ./.github/workflows/check-shared.yml
+    with:
+      commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
+
+  check-server:
+    name: Check Server
+    needs: [resolve-commit, detect-changes]
+    if: >-
+      needs.detect-changes.outputs.server == 'true' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+       (needs.detect-changes.outputs.docker_server == 'true' ||
+        needs.detect-changes.outputs.web == 'true' ||
+        needs.detect-changes.outputs.terraform == 'true' ||
+        needs.detect-changes.outputs.docker_ota == 'true'))
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+    uses: ./.github/workflows/check-server.yml
+    with:
+      commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
+      run_e2e_web: ${{ needs.detect-changes.outputs.e2e_web == 'true' }}
+      run_image_scan: ${{ needs.detect-changes.outputs.docker_server == 'true' }}
+
+  check-mobile:
+    name: Check Mobile
+    needs: [resolve-commit, detect-changes]
+    if: needs.detect-changes.outputs.mobile == 'true'
+    uses: ./.github/workflows/check-mobile.yml
+    with:
+      commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
+
+  # ── Reporting contexts ─────────────────────────────────────────────────
 
   test:
     name: Test
-    needs: detect-changes
+    needs: [detect-changes, check-repository, check-shared, check-server, check-mobile]
+    if: always()
     uses: ./.github/workflows/test.yml
     with:
-      run_e2e_web: ${{ needs.detect-changes.outputs.e2e_web == 'true' }}
-      run_image_scan: ${{ needs.detect-changes.outputs.docker_server == 'true' }}
-      run_mobile_checks: ${{ needs.detect-changes.outputs.mobile == 'true' }}
-    secrets: inherit
+      repository_result: ${{ needs.check-repository.result }}
+      shared_result: ${{ needs.check-shared.result }}
+      server_result: ${{ needs.check-server.result }}
+      mobile_result: ${{ needs.check-mobile.result }}
+      shared_selected: >-
+        ${{ needs.detect-changes.outputs.shared == 'true' ||
+            (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+             (needs.detect-changes.outputs.docker_server == 'true' ||
+              needs.detect-changes.outputs.web == 'true' ||
+              needs.detect-changes.outputs.terraform == 'true' ||
+              needs.detect-changes.outputs.docker_ota == 'true' ||
+              needs.detect-changes.outputs.mobile == 'true')) }}
+      server_selected: >-
+        ${{ needs.detect-changes.outputs.server == 'true' ||
+            (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+             (needs.detect-changes.outputs.docker_server == 'true' ||
+              needs.detect-changes.outputs.web == 'true' ||
+              needs.detect-changes.outputs.terraform == 'true' ||
+              needs.detect-changes.outputs.docker_ota == 'true')) }}
+      mobile_selected: ${{ needs.detect-changes.outputs.mobile == 'true' }}
+      e2e_selected: ${{ needs.detect-changes.outputs.e2e_web == 'true' }}
+      image_scan_selected: ${{ needs.detect-changes.outputs.docker_server == 'true' }}
 
-  ci-gate:
-    name: CI Gate
-    needs: [build-mobile, build-web, build-zepp, build-ota, test]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check all CI results
-        run: |
-          for result in \
-            "${{ needs.build-mobile.result }}" \
-            "${{ needs.build-web.result }}" \
-            "${{ needs.build-zepp.result }}" \
-            "${{ needs.build-ota.result }}" \
-            "${{ needs.test.result }}"; do
-            if [ "$result" = "failure" ] || [ "$result" = "cancelled" ]; then
-              echo "CI gate failed"
-              exit 1
-            fi
-          done
-      - name: Link triggered deploys
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        env:
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
-        run: |
-          {
-            echo "## Triggered Deploys"
-            echo ""
-            echo "- [Deploy server, then publish matching mobile releases independently](${REPO_URL}/actions/workflows/deploy-web.yml)"
-          } >> "$GITHUB_STEP_SUMMARY"
+  # ── Builds ─────────────────────────────────────────────────────────────
+
+  build-mobile:
+    name: Build Mobile
+    needs: [resolve-commit, detect-changes]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/build-mobile.yml
+    with:
+      changed: ${{ needs.detect-changes.outputs.mobile == 'true' }}
+      commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
+
+  build-web:
+    name: Build Web
+    needs: [resolve-commit, detect-changes]
+    if: needs.detect-changes.outputs.web == 'true'
+    uses: ./.github/workflows/build-web.yml
+    with:
+      commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
+
+  build-zepp:
+    name: Build Zepp
+    needs: [resolve-commit, detect-changes]
+    if: needs.detect-changes.outputs.zepp == 'true'
+    uses: ./.github/workflows/build-zepp.yml
+    with:
+      commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
 
   # ── Docker image (main push always publishes deploy image; others gated on changes) ──────
 
   build-docker:
     name: Build Docker
-    needs: detect-changes
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || needs.detect-changes.outputs.docker_server == 'true'
+    needs: [resolve-commit, detect-changes]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+       (needs.detect-changes.outputs.docker_server == 'true' ||
+        needs.detect-changes.outputs.web == 'true' ||
+        needs.detect-changes.outputs.terraform == 'true' ||
+        needs.detect-changes.outputs.docker_ota == 'true')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+       needs.detect-changes.outputs.docker_server == 'true')
     uses: ./.github/workflows/build-docker.yml
-    secrets: inherit
+    with:
+      commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
 
   build-ota:
-    name: Build OTA
-    needs: detect-changes
-    if: needs.detect-changes.outputs.docker_ota == 'true'
+    name: Validate OTA Build
+    needs: [resolve-commit, detect-changes]
+    if: >-
+      needs.detect-changes.outputs.docker_ota == 'true' &&
+      !(github.event_name == 'push' && github.ref == 'refs/heads/main') &&
+      !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Validate selected OTA source without registry write access
+        uses: ./.github/actions/build-private-ota
+        with:
+          commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
+          publish: "false"
+
+  build-ota-publish:
+    name: Build and Publish OTA
+    needs: [resolve-commit, detect-changes]
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' && needs.detect-changes.outputs.docker_ota == 'true'
+    permissions:
+      contents: read
+      packages: write
     uses: ./.github/workflows/build-private-ota.yml
+    with:
+      commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
 
   build-docker-ml:
     name: Build Docker ML
     needs: detect-changes
     if: needs.detect-changes.outputs.docker_ml == 'true'
+    permissions:
+      contents: read
+      packages: write
     uses: ./.github/workflows/build-docker-ml.yml
-    secrets: inherit
-
   # ── Storybook previews (PR only, depend on builds not tests) ────────────
 
   build-storybook:
     name: Build Storybook
-    needs: detect-changes
+    needs: [resolve-commit, detect-changes]
     if: github.event_name == 'pull_request' && (needs.detect-changes.outputs.storybook_web == 'true' || needs.detect-changes.outputs.storybook_mobile == 'true')
     uses: ./.github/workflows/build-storybook.yml
-    secrets: inherit
+    with:
+      commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
 
   build-storybook-mobile:
     name: Build Mobile Storybook
-    needs: detect-changes
+    needs: [resolve-commit, detect-changes]
     if: github.event_name == 'pull_request' && (needs.detect-changes.outputs.storybook_web == 'true' || needs.detect-changes.outputs.storybook_mobile == 'true')
     uses: ./.github/workflows/build-storybook-mobile.yml
-    secrets: inherit
+    with:
+      commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
 
   storybook-preview:
     name: Storybook Preview
     if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && (needs.detect-changes.outputs.storybook_web == 'true' || needs.detect-changes.outputs.storybook_mobile == 'true')
     needs: [detect-changes, build-storybook, build-storybook-mobile]
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
     uses: ./.github/workflows/storybook-preview.yml
-    secrets:
-      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+
+  # Signed archives are build artifacts; production publication belongs to Release Production.
+
+  build-ios-release:
+    name: Build Matching iOS
+    needs: [resolve-commit, detect-changes]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.detect-changes.outputs.mobile == 'true'
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      deployments: read
+    uses: ./.github/workflows/build-ios-release.yml
+    with:
+      commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
+      dispatching_run_id: ${{ github.run_id }}
+  # ── Aggregate PR gate ──────────────────────────────────────────────────
+
+  ci-gate:
+    name: CI Gate
+    needs:
+      - resolve-commit
+      - detect-changes
+      - check-repository
+      - check-shared
+      - check-server
+      - check-mobile
+      - test
+      - build-mobile
+      - build-web
+      - build-zepp
+      - build-ota
+      - build-ota-publish
+      - build-storybook
+      - build-storybook-mobile
+    if: always()
+    runs-on: ubuntu-latest
+    env:
+      RESOLVE_RESULT: ${{ needs.resolve-commit.result }}
+      DETECT_RESULT: ${{ needs.detect-changes.result }}
+      REPOSITORY_RESULT: ${{ needs.check-repository.result }}
+      SHARED_RESULT: ${{ needs.check-shared.result }}
+      SERVER_RESULT: ${{ needs.check-server.result }}
+      MOBILE_RESULT: ${{ needs.check-mobile.result }}
+      TEST_RESULT: ${{ needs.test.result }}
+      BUILD_MOBILE_RESULT: ${{ needs.build-mobile.result }}
+      BUILD_WEB_RESULT: ${{ needs.build-web.result }}
+      BUILD_ZEPP_RESULT: ${{ needs.build-zepp.result }}
+      BUILD_OTA_RESULT: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.detect-changes.outputs.docker_ota == 'true' && needs.build-ota-publish.result || needs.build-ota.result }}
+      BUILD_STORYBOOK_RESULT: ${{ needs.build-storybook.result }}
+      BUILD_STORYBOOK_MOBILE_RESULT: ${{ needs.build-storybook-mobile.result }}
+      SHARED_SELECTED: >-
+        ${{ needs.detect-changes.outputs.shared == 'true' ||
+            (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+             (needs.detect-changes.outputs.docker_server == 'true' ||
+              needs.detect-changes.outputs.web == 'true' ||
+              needs.detect-changes.outputs.terraform == 'true' ||
+              needs.detect-changes.outputs.docker_ota == 'true' ||
+              needs.detect-changes.outputs.mobile == 'true')) }}
+      SERVER_SELECTED: >-
+        ${{ needs.detect-changes.outputs.server == 'true' ||
+            (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+             (needs.detect-changes.outputs.docker_server == 'true' ||
+              needs.detect-changes.outputs.web == 'true' ||
+              needs.detect-changes.outputs.terraform == 'true' ||
+              needs.detect-changes.outputs.docker_ota == 'true')) }}
+      MOBILE_SELECTED: ${{ needs.detect-changes.outputs.mobile == 'true' }}
+      WEB_SELECTED: ${{ needs.detect-changes.outputs.web == 'true' }}
+      ZEPP_SELECTED: ${{ needs.detect-changes.outputs.zepp == 'true' }}
+      OTA_SELECTED: ${{ needs.detect-changes.outputs.docker_ota == 'true' }}
+      STORYBOOK_SELECTED: ${{ github.event_name == 'pull_request' && (needs.detect-changes.outputs.storybook_web == 'true' || needs.detect-changes.outputs.storybook_mobile == 'true') }}
+    steps:
+      - name: Check all CI results
+        run: |
+          fail=0
+          require_success() {
+            name="$1"
+            result="$2"
+            if [ "$result" != "success" ]; then
+              echo "::error::$name did not succeed ($result)"
+              fail=1
+            fi
+          }
+          check_selected() {
+            name="$1"
+            selected="$2"
+            result="$3"
+            if [ "$selected" = "true" ]; then
+              require_success "$name" "$result"
+            elif [ "$result" = "failure" ] || [ "$result" = "cancelled" ]; then
+              echo "::error::Unexpected $name result ($result)"
+              fail=1
+            fi
+          }
+
+          require_success resolve-commit "$RESOLVE_RESULT"
+          require_success detect-changes "$DETECT_RESULT"
+          require_success check-repository "$REPOSITORY_RESULT"
+          require_success test "$TEST_RESULT"
+          require_success build-mobile "$BUILD_MOBILE_RESULT"
+
+          check_selected check-shared "$SHARED_SELECTED" "$SHARED_RESULT"
+          check_selected check-server "$SERVER_SELECTED" "$SERVER_RESULT"
+          check_selected check-mobile "$MOBILE_SELECTED" "$MOBILE_RESULT"
+          check_selected build-web "$WEB_SELECTED" "$BUILD_WEB_RESULT"
+          check_selected build-zepp "$ZEPP_SELECTED" "$BUILD_ZEPP_RESULT"
+          check_selected build-ota "$OTA_SELECTED" "$BUILD_OTA_RESULT"
+
+          if [ "$STORYBOOK_SELECTED" = "true" ]; then
+            require_success build-storybook "$BUILD_STORYBOOK_RESULT"
+            require_success build-storybook-mobile "$BUILD_STORYBOOK_MOBILE_RESULT"
+          elif [ "$BUILD_STORYBOOK_RESULT" = "failure" ] || [ "$BUILD_STORYBOOK_RESULT" = "cancelled" ]; then
+            echo "::error::Unexpected build-storybook result ($BUILD_STORYBOOK_RESULT)"
+            fail=1
+          fi
+
+          exit "$fail"
+
+  validation-summary:
+    name: Validation and Build Summary
+    needs:
+      - resolve-commit
+      - detect-changes
+      - check-repository
+      - check-shared
+      - check-server
+      - check-mobile
+      - test
+      - build-mobile
+      - build-web
+      - build-zepp
+      - build-docker
+      - build-ota
+      - build-ota-publish
+      - build-ios-release
+      - build-storybook
+      - build-storybook-mobile
+      - storybook-preview
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Write validation and build results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          node <<'NODEJS'
+          const { appendFileSync } = require('node:fs');
+          const results = JSON.parse(process.env.RESULTS);
+          const repositoryUrl = process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY;
+          const source = results['resolve-commit'].outputs.commit_sha;
+          const lines = ['## Validation and builds', '', 'Source: [' + source + '](' + repositoryUrl + '/commit/' + source + ')', '', '| Lane | Result |', '|---|---|'];
+          for (const [name, job] of Object.entries(results)) lines.push('| ' + name + ' | ' + job.result + ' |');
+          lines.push('', 'Production publication runs separately in [Release Production](' + repositoryUrl + '/actions/workflows/deploy-web.yml).');
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+          NODEJS
+      - name: Save exact release inputs for the standalone publisher
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          RELEASE_INPUTS: ${{ toJSON(needs) }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-inputs"
+          printf '%s\n' "$RELEASE_INPUTS" > "$RUNNER_TEMP/release-inputs/needs.json"
+      - name: Upload release inputs for this CI attempt
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-inputs-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-inputs/needs.json
+          if-no-files-found: error
+          retention-days: 7

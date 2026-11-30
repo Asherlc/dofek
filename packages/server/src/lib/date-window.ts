@@ -27,7 +27,10 @@ export const SELECTED_CHART_RANGE_ENDPOINTS = {
     input: "custom",
   },
   "cycling.activities": { defaultDays: 90, routerFile: "cycling.ts", input: "custom" },
+  "cycling.decoupling": { defaultDays: 90, routerFile: "cycling.ts", input: "days" },
+  "cycling.durability": { defaultDays: 90, routerFile: "cycling.ts", input: "custom" },
   "cycling.performance": { defaultDays: 90, routerFile: "cycling.ts", input: "days" },
+  "cycling.powerProfile": { defaultDays: 90, routerFile: "cycling.ts", input: "days" },
   "cyclingAdvanced.verticalAscentRate": {
     defaultDays: 90,
     routerFile: "cycling-advanced.ts",
@@ -44,7 +47,7 @@ export const SELECTED_CHART_RANGE_ENDPOINTS = {
     input: "dateRange",
   },
   "dailyMetrics.list": { defaultDays: 30, routerFile: "daily-metrics.ts", input: "dateRange" },
-  "dailyMetrics.trends": { defaultDays: 30, routerFile: "daily-metrics.ts", input: "dateRange" },
+  "dailyMetrics.trends": { defaultDays: 30, routerFile: "daily-metrics.ts", input: "custom" },
   "durationCurves.paceCurve": {
     defaultDays: 90,
     routerFile: "duration-curves.ts",
@@ -96,7 +99,6 @@ export const SELECTED_CHART_RANGE_ENDPOINTS = {
     input: "days",
   },
   "pmc.chart": { defaultDays: 180, routerFile: "pmc.ts", input: "days" },
-  "power.eftpTrend": { defaultDays: 365, routerFile: "power.ts", input: "days" },
   "power.powerCurve": { defaultDays: 90, routerFile: "power.ts", input: "days" },
   "recovery.hrvVariability": { defaultDays: 90, routerFile: "recovery.ts", input: "dateRange" },
   "recovery.sleepAnalytics": { defaultDays: 90, routerFile: "recovery.ts", input: "dateRange" },
@@ -106,8 +108,11 @@ export const SELECTED_CHART_RANGE_ENDPOINTS = {
   "running.paceTrend": { defaultDays: 90, routerFile: "running.ts", input: "days" },
   "running.paceTrendV2": { defaultDays: 90, routerFile: "running.ts", input: "days" },
   "sleep.list": { defaultDays: 30, routerFile: "sleep.ts", input: "dateRange" },
+  "sleep.lateWorkouts": { defaultDays: 30, routerFile: "sleep.ts", input: "dateRange" },
   "strength.estimatedOneRepMax": { defaultDays: 90, routerFile: "strength.ts", input: "days" },
+  "strength.exerciseHistory": { defaultDays: 90, routerFile: "strength.ts", input: "days" },
   "strength.muscleGroupVolume": { defaultDays: 90, routerFile: "strength.ts", input: "days" },
+  "strength.loggedSetComparison": { defaultDays: 90, routerFile: "strength.ts", input: "days" },
   "strength.progressiveOverload": { defaultDays: 90, routerFile: "strength.ts", input: "days" },
   "strength.volumeOverTime": { defaultDays: 90, routerFile: "strength.ts", input: "days" },
   "stress.scores": { defaultDays: 90, routerFile: "stress.ts", input: "dateRange" },
@@ -306,18 +311,6 @@ export function dateWindowEnd(endDate: string): SQL {
  */
 export function timestampWindowStart(endDate: string, days: number): SQL {
   return sql`(${endDate}::date - ${days}::int)::timestamp`;
-}
-
-export function timestampWindowStartPredicate(
-  column: SQL,
-  endDate: string,
-  days: RangeDays,
-  operator: RangeOperator = ">",
-): SQL {
-  if (days === null) return sql``;
-  return operator === ">="
-    ? sql`AND ${column} >= ${timestampWindowStart(endDate, days)}`
-    : sql`AND ${column} > ${timestampWindowStart(endDate, days)}`;
 }
 
 export function currentDateRangePredicate(

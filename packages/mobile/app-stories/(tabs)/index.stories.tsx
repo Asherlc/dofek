@@ -2,13 +2,20 @@ import { formatDateYmd } from "@dofek/format/format";
 import { PROVIDER_GUIDE_SETTINGS_KEY } from "@dofek/onboarding/provider-guide";
 import type { Meta, StoryObj } from "@storybook/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { HealthStatusMetric } from "dofek-server/mobile-dashboard-contracts";
 import { type ReactNode, useMemo } from "react";
 import { View } from "react-native";
-import TodayScreen from "../../app/(tabs)/index";
+import OverviewScreen from "../../app/(tabs)/index";
+import { overviewEvidenceFixture } from "../../app-fixtures/(tabs)/overview-evidence";
 import {
   createProcessingStatusStoryLink,
   seedReadyProcessingStatus,
 } from "../../app-fixtures/(tabs)/processing-status-story-fixture";
+import {
+  readyStrengthFinding,
+  sleepDurationFinding,
+} from "../../components/insights-findings-fixture";
+import { overviewDays } from "../../components/OverviewEvidence";
 import { trpc } from "../../lib/trpc";
 import { colors } from "../../theme";
 
@@ -18,10 +25,54 @@ function localDateString(dayOffset = 0): string {
   return formatDateYmd(date);
 }
 
+const missingSleepDurationMetric: HealthStatusMetric = {
+  metric: "sleep_duration",
+  label: "Sleep Duration",
+  value: null,
+  valueText: null,
+  baseline: null,
+  baselineText: null,
+  sampleDeviation: null,
+  deviation: null,
+  direction: "unknown",
+  intent: "neutral",
+  statusToken: "insufficient_data",
+  statusColor: "muted",
+  statusLabel: "No sleep recorded for last night",
+  evaluationRule: "Needs a current night plus at least 3 prior nights with measurable variation",
+  explanation: "No sleep was recorded for last night.",
+  provenance: null,
+  comparison: null,
+  baselineProgress: {
+    requiredObservationDays: 3,
+    observedObservationDays: 0,
+    hasMeasurableVariation: false,
+    blocker: "missing_source_data",
+    requirement: "A current night plus at least 3 prior nights with measurable variation.",
+    summary: "No Sleep Duration data is available in this baseline window.",
+    action: "Connect or sync a source that records sleep duration.",
+  },
+};
+
 function createSeededProviders(sleepDataUnavailable: boolean) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
+  const trendsResponse = {
+    ...overviewEvidenceFixture.trends.data,
+    healthStatus: overviewEvidenceFixture.trends.data.healthStatus.map((metric) =>
+      sleepDataUnavailable && metric.metric === "sleep_duration"
+        ? missingSleepDurationMetric
+        : metric,
+    ),
+  };
+  const findingsResponse = {
+    evaluatedAt: new Date().toISOString(),
+    timezone: "UTC",
+    findings: sleepDataUnavailable
+      ? [readyStrengthFinding]
+      : [sleepDurationFinding, readyStrengthFinding],
+  };
 
   const todayDate = localDateString();
 
@@ -41,7 +92,7 @@ function createSeededProviders(sleepDataUnavailable: boolean) {
           ? null
           : {
               date: localDateString(-1),
-              durationMinutes: 456,
+              durationMinutes: 465,
               deepPct: 21,
               remPct: 24,
               lightPct: 47,
@@ -94,10 +145,23 @@ function createSeededProviders(sleepDataUnavailable: boolean) {
     },
   );
 
+  const overviewInput = { days: overviewDays, endDate: todayDate };
   queryClient.setQueryData(
-    [["dailyMetrics", "trends"], { input: { days: 30, endDate: todayDate }, type: "query" }],
-    { latest_date: todayDate },
+    [
+      ["dailyMetrics", "trends"],
+      { input: { ...overviewInput, includeSleepDuration: true }, type: "query" },
+    ],
+    trendsResponse,
   );
+  queryClient.setQueryData(
+    [["dailyMetrics", "hrvBaseline"], { input: overviewInput, type: "query" }],
+    overviewEvidenceFixture.heartRate.data,
+  );
+  queryClient.setQueryData(
+    [["insights", "compute"], { input: overviewInput, type: "query" }],
+    overviewEvidenceFixture.insights.data,
+  );
+  queryClient.setQueryData([["insights", "findings"], { type: "query" }], findingsResponse);
 
   queryClient.setQueryData(
     [["anomalyDetection", "check"], { input: { endDate: todayDate }, type: "query" }],
@@ -133,7 +197,7 @@ function createSeededProviders(sleepDataUnavailable: boolean) {
     { key: PROVIDER_GUIDE_SETTINGS_KEY, value: true },
   );
 
-  return { processingStatus, queryClient };
+  return { processingStatus, queryClient, trendsResponse, findingsResponse };
 }
 
 function MockProviders({
@@ -148,7 +212,12 @@ function MockProviders({
     return {
       ...seededProviders,
       trpcClient: trpc.createClient({
-        links: [createProcessingStatusStoryLink(seededProviders.processingStatus)],
+        links: [
+          createProcessingStatusStoryLink(seededProviders.processingStatus, {
+            "dailyMetrics.trends": seededProviders.trendsResponse,
+            "insights.findings": seededProviders.findingsResponse,
+          }),
+        ],
       }),
     };
   }, [sleepDataUnavailable]);
@@ -161,8 +230,8 @@ function MockProviders({
 }
 
 const meta = {
-  title: "Pages/Home",
-  component: TodayScreen,
+  title: "Pages/Overview",
+  component: OverviewScreen,
   parameters: {
     layout: "fullscreen",
   },
@@ -175,7 +244,7 @@ const meta = {
       </MockProviders>
     ),
   ],
-} satisfies Meta<typeof TodayScreen>;
+} satisfies Meta<typeof OverviewScreen>;
 
 export default meta;
 

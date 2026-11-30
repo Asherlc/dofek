@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 
+import { formatDateTime } from "@dofek/format/format";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,6 +31,7 @@ vi.mock("../lib/trpc.ts", () => ({
   trpc: {
     useUtils: () => ({
       activity: { invalidate: mocks.invalidate },
+      insights: { findings: { invalidate: mocks.invalidate } },
       calendar: {
         weekListV2: { invalidate: mocks.invalidate },
         activityOverview: { invalidate: mocks.invalidate },
@@ -92,6 +94,23 @@ describe("ProviderAbsentBanner", () => {
   });
   afterEach(() => cleanup());
 
+  it("shows the tombstone status, provider, and removed time", () => {
+    render(
+      <ProviderAbsentBanner
+        activity={{
+          id: "activity-1",
+          providerId: "strava",
+          subsource: null,
+          providerAbsentAt: "2026-03-05T14:30:00.000Z",
+        }}
+      />,
+    );
+    expect(screen.getByText("Removed from provider sync")).toBeDefined();
+    expect(screen.getByText("Removed")).toBeDefined();
+    expect(screen.getByText("Strava")).toBeDefined();
+    expect(screen.getByText(formatDateTime("2026-03-05T14:30:00.000Z"))).toBeDefined();
+  });
+
   it("restores this activity and refreshes the activity detail, list, and calendar", async () => {
     render(
       <ProviderAbsentBanner
@@ -107,7 +126,7 @@ describe("ProviderAbsentBanner", () => {
     fireEvent.click(screen.getByRole("button", { name: "Restore activity" }));
 
     expect(mocks.mutate).toHaveBeenCalledWith({ ids: ["activity-1"] });
-    expect(mocks.invalidate).toHaveBeenCalledTimes(4);
+    expect(mocks.invalidate).toHaveBeenCalledTimes(5);
     expect(mocks.invalidate).toHaveBeenCalledWith();
   });
 
@@ -120,7 +139,7 @@ describe("ProviderAbsentBanner", () => {
     };
     const { rerender } = render(<ProviderAbsentBanner activity={activity} />);
     fireEvent.click(screen.getByRole("button", { name: "Restore activity" }));
-    expect(mocks.invalidate).toHaveBeenCalledTimes(4);
+    expect(mocks.invalidate).toHaveBeenCalledTimes(5);
 
     mocks.restoreData = { analyticsJobId: "restore-job-1", restoredCount: 1, analyticsError: null };
     mocks.refreshStatus = { status: "pending", error: null };
@@ -130,14 +149,14 @@ describe("ProviderAbsentBanner", () => {
       expect.objectContaining({ enabled: true }),
     );
     expect(screen.getByRole("status").textContent).toContain("Refreshing restored activity charts");
-    expect(mocks.invalidate).toHaveBeenCalledTimes(4);
+    expect(mocks.invalidate).toHaveBeenCalledTimes(5);
 
     mocks.refreshStatus = { status: "completed", error: null };
     rerender(<ProviderAbsentBanner activity={{ ...activity, providerAbsentAt: null }} />);
-    await waitFor(() => expect(mocks.invalidate).toHaveBeenCalledTimes(8));
+    await waitFor(() => expect(mocks.invalidate).toHaveBeenCalledTimes(10));
     expect(screen.queryByRole("status")).toBeNull();
     rerender(<ProviderAbsentBanner activity={{ ...activity, providerAbsentAt: null }} />);
-    expect(mocks.invalidate).toHaveBeenCalledTimes(8);
+    expect(mocks.invalidate).toHaveBeenCalledTimes(10);
   });
 
   it("stops polling after completion, failure, or an unavailable status with retained pending data", () => {

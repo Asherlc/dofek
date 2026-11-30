@@ -110,6 +110,17 @@ import { createMigration as createMigration0110 } from "./0110_remove_daily_scor
 import { createMigration as createMigration0111 } from "./0111_daily_health_sensor.ts";
 import { createMigration as createMigration0112 } from "./0112_remove_healthspan.ts";
 import { createMigration as createMigration0113 } from "./0113_activity_fit_recovery_error.ts";
+import { createMigration as createMigration0114 } from "./0114_normalized_power_projection.ts";
+import { createMigration as createMigration0115 } from "./0115_restore_user_profile_ftp_mirror_column.ts";
+import { createMigration as createMigration0116 } from "./0116_exclude_catalog_only_daily_metrics.ts";
+import { createMigration as createMigration0117 } from "./0117_cycling_polarization_elapsed_seconds.ts";
+import { createMigration as createMigration0118 } from "./0118_daily_sleep_wake_date_index.ts";
+import { createMigration as createMigration0119 } from "./0119_heart_rate_changed_at.ts";
+import { createMigration as createMigration0120 } from "./0120_ghost_track_index.ts";
+import { createMigration as createMigration0121 } from "./0121_ghost_session_results.ts";
+import { createMigration as createMigration0122 } from "./0122_ghost_session_history.ts";
+import { createMigration as createMigration0123 } from "./0123_ghost_session_scalar_audit.ts";
+import { createMigration as createMigration0124 } from "./0124_activity_heart_rate_coverage.ts";
 import type { ClickHouseMigration, ClickHouseMigrationFactory } from "./types.ts";
 
 const migrationFactories: ClickHouseMigrationFactory[] = [
@@ -225,6 +236,17 @@ const migrationFactories: ClickHouseMigrationFactory[] = [
   createMigration0111,
   createMigration0112,
   createMigration0113,
+  createMigration0114,
+  createMigration0115,
+  createMigration0116,
+  createMigration0117,
+  createMigration0118,
+  createMigration0119,
+  createMigration0120,
+  createMigration0121,
+  createMigration0122,
+  createMigration0123,
+  createMigration0124,
 ];
 
 export function clickHouseMigrations(postgresConnectionString: string): ClickHouseMigration[] {

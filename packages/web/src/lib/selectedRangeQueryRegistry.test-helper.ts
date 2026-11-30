@@ -10,7 +10,6 @@ export const SELECTED_RANGE_QUERY_REGISTRY = {
   correlation: ["correlation.computeV2"],
   cycling: [
     "power.powerCurve",
-    "power.eftpTrend",
     "pmc.chart",
     "efficiency.aerobicEfficiency",
     "cyclingAdvanced.activityVariability",
@@ -30,15 +29,17 @@ export const SELECTED_RANGE_QUERY_REGISTRY = {
   ],
   running: ["durationCurves.paceCurve", "running.paceTrendV2", "running.dynamicsV2"],
   recovery: [
+    "dailyMetrics.list",
     "recovery.hrvVariability",
     "dailyMetrics.hrvBaseline",
     "recovery.workloadRatio",
     "recovery.sleepAnalytics",
   ],
-  sleep: ["sleep.list", "insights.compute"],
+  sleep: ["sleep.list", "sleep.lateWorkouts", "insights.compute"],
   strength: [
+    "strength.loggedSetComparison",
     "strength.volumeOverTime",
-    "strength.estimatedOneRepMax",
+    "strength.exerciseHistory",
     "strength.muscleGroupVolume",
     "strength.progressiveOverload",
   ],

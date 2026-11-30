@@ -230,6 +230,16 @@ describe("formatDurationHoursMinutes", () => {
 });
 
 describe("formatDurationMinutes", () => {
+  it.each([
+    [0, "0 minutes"],
+    [1, "1 minute"],
+    [60, "1 hour"],
+    [61, "1 hour 1 minute"],
+    [210, "3 hours 30 minutes"],
+  ])("spells out %s minutes for prose", (minutes, expected) => {
+    expect(formatDurationMinutes(minutes, { style: "long" })).toBe(expected);
+  });
+
   it("keeps an unknown duration distinct from zero", () => {
     expect(formatDurationMinutes(null)).toBe("--");
     expect(formatDurationMinutes(0)).toBe("0m");
@@ -302,6 +312,21 @@ describe("formatDurationRange", () => {
 });
 
 describe("formatDurationSeconds", () => {
+  it.each([
+    [75, "1m 15s"],
+    [3585, "59m 45s"],
+    [5410, "1h 30m 10s"],
+    [60, "1m 0s"],
+  ])("preserves seconds for exact duration %s", (seconds, expected) => {
+    expect(formatDurationSeconds(Number(seconds), { precision: "second" })).toBe(expected);
+  });
+
+  it("preserves seconds in exact time labels", () => {
+    expect(
+      formatTimeOnly("2026-11-15T23:00:15Z", { locale: "en-US", timeZone: "UTC", seconds: true }),
+    ).toBe("11:00:15 PM");
+  });
+
   it("formats short durations as seconds", () => {
     expect(formatDurationSeconds(12)).toBe("12s");
     expect(formatDurationSeconds(1.24)).toBe("1.2s");

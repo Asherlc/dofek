@@ -12,7 +12,9 @@ export const PRODUCTION_DBT_MODELS = [
   "deduped_activity_members",
   "activity_effort_identity",
   "activity_sensor_sample",
+  "activity_heart_rate_coverage",
   "activity_location_sample",
+  "activity_ghost_location_sample",
   "activity_route_identity",
   "activity_step_cadence_rows",
   "activity_sensor_summary_rows",
@@ -27,7 +29,7 @@ export const PRODUCTION_DBT_MODELS = [
   "activity_polarization_zones",
   "activity_power_curve",
   "cycling_activity",
-  "cycling_threshold_history",
+  "cycling_durability_effort",
   "cycling_activity_power_metrics",
   "daily_cycling",
   "provider_metric_stream_daily",
@@ -48,7 +50,6 @@ export const PRODUCTION_DBT_MODELS = [
 export type ProductionDbtModel = (typeof PRODUCTION_DBT_MODELS)[number];
 
 export const CYCLING_POWER_DOWNSTREAM_DBT_MODELS = [
-  "cycling_threshold_history",
   "cycling_activity_power_metrics",
 ] as const satisfies readonly ProductionDbtModel[];
 
@@ -121,7 +122,9 @@ export const DATASET_CONTRACTS = [
       "deduped_activity_members",
       "activity_effort_identity",
       "activity_sensor_sample",
+      "activity_heart_rate_coverage",
       "activity_location_sample",
+      "activity_ghost_location_sample",
       "activity_route_identity",
       "activity_step_cadence_rows",
       "activity_sensor_summary_rows",
@@ -135,7 +138,13 @@ export const DATASET_CONTRACTS = [
       "activity_power_curve",
       "daily_activity_load",
     ],
-    cacheQueryFamilies: ["activity", "running", "dashboard", "providerDetail"],
+    cacheQueryFamilies: [
+      "activity",
+      "running",
+      "dashboard",
+      "providerDetail",
+      "sleep.lateWorkouts",
+    ],
     providerIds: ["*"],
     dataTypes: ["activity", "climbing", "metric_stream"],
     freshnessTargetMs: FIFTEEN_MINUTES_MS,
@@ -183,8 +192,8 @@ export const DATASET_CONTRACTS = [
     analyticsModels: [
       "cycling_activity",
       "daily_cycling",
-      "cycling_threshold_history",
       "cycling_activity_power_metrics",
+      "cycling_durability_effort",
     ],
     cacheQueryFamilies: ["cycling", "cyclingAdvanced"],
     providerIds: ["*"],
@@ -214,7 +223,12 @@ export const DATASET_CONTRACTS = [
       "resting_heart_rate_sleep_window",
       "daily_sleep",
     ],
-    cacheQueryFamilies: ["sleep", "dashboard"],
+    cacheQueryFamilies: [
+      "sleep",
+      "dashboard",
+      "recovery.sleepAnalytics",
+      "recovery.sleepConsistency",
+    ],
     providerIds: ["*"],
     dataTypes: ["sleep"],
     freshnessTargetMs: FIFTEEN_MINUTES_MS,
@@ -288,7 +302,7 @@ export const DATASET_CONTRACTS = [
       },
     ],
     analyticsModels: ["body_measurement", "daily_body_measurement"],
-    cacheQueryFamilies: ["body", "bodyAnalytics"],
+    cacheQueryFamilies: ["body", "bodyAnalytics", "cycling.durability"],
     providerIds: ["*"],
     dataTypes: ["body", "body_measurement"],
     freshnessTargetMs: FIFTEEN_MINUTES_MS,
@@ -445,8 +459,12 @@ const PROVIDER_DATASET_CAPABILITIES: Readonly<Record<string, readonly Processing
   "eight-sleep": ["sleep", "recovery", "training", "providers"],
   fatsecret: ["nutrition", "providers"],
   ziva: ["nutrition", "providers"],
+  trailforks: ["activity", "hiking", "cycling", "recovery", "training", "providers"],
   fitbit: ["activity", "hiking", "cycling", "sleep", "recovery", "training", "body", "providers"],
   garmin: ["activity", "hiking", "cycling", "sleep", "recovery", "training", "body", "providers"],
+  // Calendar events stay in the existing relational provider scope; no separate CDC flow or
+  // processing dataset is introduced for them.
+  "intervals.icu": ["activity", "hiking", "cycling", "recovery", "training", "body", "providers"],
   komoot: ["activity", "hiking", "cycling", "recovery", "training", "providers"],
   mapmyfitness: ["activity", "hiking", "cycling", "recovery", "training", "providers"],
   oura: ["activity", "sleep", "recovery", "training", "providers"],

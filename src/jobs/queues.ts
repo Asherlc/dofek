@@ -9,7 +9,7 @@ import type { DataExportRequest } from "../db/data-export.ts";
 import type { ProviderDataDeletionRequest } from "../db/provider-data-deletion.ts";
 import type { SyncLogOrigin } from "../db/schema/events.ts";
 import type { WebhookEvent } from "../webhook-event.ts";
-import type { ProviderSyncTier } from "./provider-queue-config.ts";
+import type { ProviderPollingCadence } from "./provider-queue-config.ts";
 
 // ── Job payload types ──
 
@@ -132,10 +132,8 @@ export interface DataExportQueue {
 export interface ScheduledSyncJobData {
   /** Marker to distinguish from regular sync jobs */
   type: "scheduled-sync-all";
-  /** Which sync tier this scheduled run targets (omit to sync all tiers) */
-  syncTier?: ProviderSyncTier;
-  /** Interval in ms between scheduled runs (used for stagger delay computation) */
-  intervalMs?: number;
+  /** Legacy jobs without a cadence run on the regular schedule. */
+  cadence?: ProviderPollingCadence;
 }
 
 export interface AnalyticsRefreshJobData {
@@ -151,6 +149,21 @@ export interface UserRefitPostSyncJobData {
   userId: string;
 }
 
+export const ghostRouteLabelsJobDataSchema = z.strictObject({
+  type: z.literal("ghost-route-labels"),
+  userId: z.uuid(),
+  activityId: z.uuid(),
+  sourceVersion: z.string().regex(/^[a-f0-9]{64}$/),
+  consentRevision: z.iso.datetime({ precision: 6 }),
+  prepareOnly: z.boolean().optional(),
+});
+export type GhostRouteLabelsJobData = z.infer<typeof ghostRouteLabelsJobDataSchema>;
+
+export const ghostRouteClimbsJobDataSchema = ghostRouteLabelsJobDataSchema
+  .omit({ consentRevision: true, prepareOnly: true })
+  .extend({ type: z.literal("ghost-route-climbs") });
+export type GhostRouteClimbsJobData = z.infer<typeof ghostRouteClimbsJobDataSchema>;
+
 export const climbingCatalogueJobDataSchema = z
   .strictObject({
     type: z.literal("climbing-catalogue"),
@@ -165,6 +178,8 @@ export type ClimbingCatalogueJobData = z.infer<typeof climbingCatalogueJobDataSc
 export type PostSyncJobData =
   | GlobalMaintenancePostSyncJobData
   | UserRefitPostSyncJobData
+  | GhostRouteLabelsJobData
+  | GhostRouteClimbsJobData
   | ClimbingCatalogueJobData;
 
 export interface ActivityDeleteAnalyticsJobData {
@@ -247,6 +262,7 @@ export const FIT_FILE_IMPORT_BATCH_QUEUE = "fit-file-import-batch";
 export const ZIP_ENTRY_EXTRACT_QUEUE = "zip-entry-extract";
 export const EXPORT_QUEUE = "export";
 export const SCHEDULED_SYNC_QUEUE = "scheduled-sync";
+export const DAILY_SCHEDULED_SYNC_QUEUE = "scheduled-sync-daily";
 export const POST_SYNC_QUEUE = "post-sync";
 export const ANALYTICS_REFRESH_QUEUE = "analytics-refresh";
 export const PROVIDER_DATA_DELETION_QUEUE = "provider-data-deletion";
@@ -427,8 +443,10 @@ export async function enqueueDataExport(
 
 export function createScheduledSyncQueue(
   connection?: ConnectionOptions,
+  cadence: ProviderPollingCadence = "regular",
 ): Queue<ScheduledSyncJobData> {
-  return new Queue(SCHEDULED_SYNC_QUEUE, { connection: connection ?? getRedisConnection() });
+  const name = cadence === "daily" ? DAILY_SCHEDULED_SYNC_QUEUE : SCHEDULED_SYNC_QUEUE;
+  return new Queue(name, { connection: connection ?? getRedisConnection() });
 }
 
 export function createPostSyncQueue(connection?: ConnectionOptions): Queue<PostSyncJobData> {
@@ -763,10 +781,43 @@ export async function enqueueClimbingCatalogueRefresh(
     seed,
   });
   await queue.add("climbing-catalogue", data, {
-    attempts: 1,
+    attempts: 2,
+    backoff: { type: "fixed", delay: 60_000 },
     removeOnComplete: true,
     removeOnFail: true,
     jobId: climbingCatalogueJobId(seed.userId, seed.logEntryId),
+  });
+}
+
+export function ghostRouteLabelsRevisionDigest(
+  data: Pick<GhostRouteLabelsJobData, "sourceVersion" | "consentRevision">,
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify([data.sourceVersion, data.consentRevision]))
+    .digest("hex");
+}
+
+export async function enqueueGhostRouteLabels(
+  input: Omit<GhostRouteLabelsJobData, "type">,
+  queue: Pick<Queue<PostSyncJobData>, "add"> = getPostSyncQueue(),
+): Promise<void> {
+  const data = ghostRouteLabelsJobDataSchema.parse({ type: "ghost-route-labels", ...input });
+  await queue.add(data.type, data, {
+    jobId: `ghost-route-labels-${data.userId}-${data.activityId}-${ghostRouteLabelsRevisionDigest(data)}`,
+    removeOnComplete: true,
+    removeOnFail: true,
+  });
+}
+
+export async function enqueueGhostRouteClimbs(
+  input: Omit<GhostRouteClimbsJobData, "type">,
+  queue: Pick<Queue<PostSyncJobData>, "add"> = getPostSyncQueue(),
+): Promise<void> {
+  const data = ghostRouteClimbsJobDataSchema.parse({ type: "ghost-route-climbs", ...input });
+  await queue.add(data.type, data, {
+    jobId: `ghost-route-climbs-${data.userId}-${data.activityId}-${data.sourceVersion}`,
+    removeOnComplete: true,
+    removeOnFail: true,
   });
 }
 

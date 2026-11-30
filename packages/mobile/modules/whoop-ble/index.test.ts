@@ -107,6 +107,9 @@ function makeDataPathStats() {
       activeUploadCount: 0,
       blockedUploadStreams: [],
       lastUploadError: null,
+      http5xxResponseCount: 0,
+      http408ResponseCount: 4,
+      http408RecoveredBatchCount: 2,
       ...makeBufferCheckpoint(),
     },
   };
@@ -127,6 +130,51 @@ describe("WhoopBle native bridge", () => {
 
     await expect(getDataPathStats()).resolves.toEqual(stats);
   });
+
+  it("preserves the optional reservation write summary", async () => {
+    const stats = makeDataPathStats();
+    const summary = {
+      measuredReservationCount: 12,
+      walPagesWritten: 96,
+      walPagesSpilled: 3,
+      maxWalPagesWritten: 16,
+      measurementFailureCount: 0,
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      buffers: { ...stats.buffers, reservationWriteSummary: summary },
+    });
+
+    await expect(getDataPathStats()).resolves.toMatchObject({
+      buffers: { reservationWriteSummary: summary },
+    });
+  });
+
+  it("accepts queue diagnostics from native builds without the optional HTTP counters", async () => {
+    const stats = makeDataPathStats();
+    const {
+      http5xxResponseCount: _http5xxResponseCount,
+      http408ResponseCount: _http408ResponseCount,
+      http408RecoveredBatchCount: _http408RecoveredBatchCount,
+      ...legacyBuffers
+    } = stats.buffers;
+    nativeModule.getDataPathStats.mockResolvedValue({ ...stats, buffers: legacyBuffers });
+
+    await expect(getDataPathStats()).resolves.toEqual({ ...stats, buffers: legacyBuffers });
+  });
+
+  it.each([{ http408ResponseCount: -1 }, { http408RecoveredBatchCount: 0.5 }])(
+    "rejects invalid HTTP 408 counters %j",
+    async (invalidCounts) => {
+      const stats = makeDataPathStats();
+      nativeModule.getDataPathStats.mockResolvedValue({
+        ...stats,
+        buffers: { ...stats.buffers, ...invalidCounts },
+      });
+
+      await expect(getDataPathStats()).rejects.toThrow();
+    },
+  );
 
   it("accepts unavailable device and capture dates as null", async () => {
     const stats = {
@@ -239,6 +287,104 @@ describe("WhoopBle native bridge", () => {
     }
 
     expect(() => onDeviceState({ connectionState: "ready" })).toThrow(/id/);
+  });
+});
+
+const legacyDeviceSummary = {
+  id: "whoop-native",
+  name: "WHOOP MG",
+  connectionState: "ready",
+  imuBufferedSamples: 12,
+  realtimeBufferedSamples: 4,
+};
+
+function subscribeToDeviceStateEvents() {
+  const listener = vi.fn();
+  nativeModule.addListener.mockReturnValue({ remove: vi.fn() });
+  addDeviceStateListener(listener);
+  const emit = nativeModule.addListener.mock.calls[0]?.[1];
+  if (typeof emit !== "function") {
+    throw new Error("Expected native device-state listener");
+  }
+  expect(nativeModule.addListener).toHaveBeenCalledWith("onDeviceStateChanged", emit);
+  return { listener, emit };
+}
+
+describe("native unsupported-device summary", () => {
+  it("omits unsupportedDevice on older native payloads so fixtures stay unchanged", async () => {
+    nativeModule.getDeviceSummary.mockResolvedValue(legacyDeviceSummary);
+    await expect(getDeviceSummary()).resolves.toEqual({
+      ...legacyDeviceSummary,
+      battery: { percentage: null, isCharging: null },
+    });
+  });
+
+  it("preserves an explicit unsupportedDevice flag from native", async () => {
+    const raw = { ...legacyDeviceSummary, unsupportedDevice: true };
+    nativeModule.getDeviceSummary.mockResolvedValue(raw);
+    await expect(getDeviceSummary()).resolves.toEqual({
+      ...legacyDeviceSummary,
+      battery: { percentage: null, isCharging: null },
+      unsupportedDevice: true,
+    });
+  });
+});
+
+describe("native battery readings", () => {
+  it.each([
+    {
+      label: "an older native summary",
+      nativeBattery: undefined,
+      percentage: null,
+      isCharging: null,
+    },
+    {
+      label: "a fractional reading",
+      nativeBattery: { percentage: 49.9, isCharging: false },
+      percentage: 49.9,
+      isCharging: false,
+    },
+    {
+      label: "a measured zero",
+      nativeBattery: { percentage: 0, isCharging: false },
+      percentage: 0,
+      isCharging: false,
+    },
+    {
+      label: "explicit unknown readings",
+      nativeBattery: { percentage: null, isCharging: null },
+      percentage: null,
+      isCharging: null,
+    },
+  ])(
+    "decodes $label in the snapshot and state event",
+    async ({ nativeBattery, percentage, isCharging }) => {
+      const raw = nativeBattery
+        ? { ...legacyDeviceSummary, battery: nativeBattery }
+        : legacyDeviceSummary;
+      const expected = { ...legacyDeviceSummary, battery: { percentage, isCharging } };
+      nativeModule.getDeviceSummary.mockResolvedValue(raw);
+      const { listener, emit } = subscribeToDeviceStateEvents();
+
+      await expect(getDeviceSummary()).resolves.toEqual(expected);
+      emit(raw);
+      expect(listener).toHaveBeenCalledWith(expected);
+    },
+  );
+
+  it.each([
+    { label: "negative percentage", percentage: -0.1, isCharging: false },
+    { label: "percentage above 100", percentage: 100.1, isCharging: true },
+    { label: "text percentage", percentage: "57", isCharging: true },
+    { label: "numeric charging state", percentage: 57, isCharging: 0 },
+  ])("rejects $label in the snapshot and state event", async ({ percentage, isCharging }) => {
+    const raw = { ...legacyDeviceSummary, battery: { percentage, isCharging } };
+    nativeModule.getDeviceSummary.mockResolvedValue(raw);
+    const { listener, emit } = subscribeToDeviceStateEvents();
+
+    await expect(getDeviceSummary()).rejects.toThrow(/battery/);
+    expect(() => emit(raw)).toThrow(/battery/);
+    expect(listener).not.toHaveBeenCalled();
   });
 });
 

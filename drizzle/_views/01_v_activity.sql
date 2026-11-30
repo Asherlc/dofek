@@ -1,4 +1,4 @@
--- Canonical definition of the fitness.v_activity view.
+-- Canonical definitions of activity groups and their recording provenance.
 -- This file is the source definition for fresh databases, local test schemas,
 -- and future forward migrations that need to update the deployed view.
 --
@@ -6,7 +6,7 @@
 -- deployed view definition must change.
 -- Git merge conflicts here force developers to reconcile concurrent changes.
 
-CREATE OR REPLACE VIEW fitness.v_activity AS
+CREATE OR REPLACE VIEW fitness.v_activity_group AS
 WITH apple_health_revisions AS (
   -- HealthKit replaces a workout by sync identifier even when its UUID and times change.
   -- Rank before lifecycle filtering so a removed latest revision cannot revive an older one.
@@ -302,7 +302,11 @@ group_bounds AS (
       MIN(r.started_at) FILTER (WHERE r.provider_type IS DISTINCT FROM 'climbing_log'),
       MIN(r.started_at)
     ) AS started_at,
-    MAX(r.ended_at) FILTER (WHERE r.provider_type IS DISTINCT FROM 'climbing_log') AS ended_at
+    CASE
+      WHEN COUNT(*) FILTER (WHERE r.provider_type IS DISTINCT FROM 'climbing_log') = 0
+        THEN MAX(r.started_at)
+      ELSE MAX(r.ended_at) FILTER (WHERE r.provider_type IS DISTINCT FROM 'climbing_log')
+    END AS ended_at
   FROM final_groups AS fg
   INNER JOIN ranked AS r ON fg.activity_id = r.id
   GROUP BY fg.group_id
@@ -328,7 +332,7 @@ absent_source_links AS (
 
 merged AS (
   SELECT
-    b.group_id,
+    b.group_id AS id,
     b.canonical_id,
     b.provider_id,
     b.user_id,
@@ -338,12 +342,7 @@ merged AS (
     bounds.started_at,
     bounds.ended_at,
     b.source_name,
-    (
-      SELECT r.perceived_exertion
-      FROM final_groups AS fg2 INNER JOIN ranked AS r ON fg2.activity_id = r.id
-      WHERE fg2.group_id = b.group_id AND r.perceived_exertion IS NOT null
-      ORDER BY r.effort_prio ASC, r.id ASC LIMIT 1
-    ) AS perceived_exertion,
+    effort.perceived_exertion,
     (
       SELECT r.name FROM final_groups AS fg2 INNER JOIN ranked AS r ON fg2.activity_id = r.id
       WHERE
@@ -373,7 +372,10 @@ merged AS (
         FROM final_groups AS fg2
         INNER JOIN ranked AS r ON fg2.activity_id = r.id,
           LATERAL JSONB_EACH(COALESCE(r.raw, '{}'::jsonb)) AS raw_entry (key, value)
-        WHERE fg2.group_id = b.group_id
+        WHERE
+          fg2.group_id = b.group_id
+          -- Effort evidence belongs to the source of the selected rating.
+          AND (raw_entry.key <> 'workoutEffort' OR r.id = effort.activity_id)
       ) AS sub
       WHERE sub.rn = 1
     ) AS raw,
@@ -412,11 +414,25 @@ merged AS (
   FROM best_per_group AS b
   INNER JOIN group_bounds AS bounds ON b.group_id = bounds.group_id
   INNER JOIN best_context_per_group AS context ON b.group_id = context.group_id
+  LEFT JOIN LATERAL (
+    SELECT
+      r.id AS activity_id,
+      r.perceived_exertion
+    FROM final_groups AS fg2 INNER JOIN ranked AS r ON fg2.activity_id = r.id
+    WHERE fg2.group_id = b.group_id AND r.perceived_exertion IS NOT null
+    ORDER BY r.effort_prio ASC, r.id ASC LIMIT 1
+  ) AS effort ON true
   LEFT JOIN absent_source_links ON b.group_id = absent_source_links.group_id
 )
 
+-- Keep canonical dates and membership available without resolving recording origin.
+SELECT * FROM merged;
+
+--> statement-breakpoint
+
+CREATE OR REPLACE VIEW fitness.v_activity AS
 SELECT
-  m.group_id AS id,
+  m.id,
   m.provider_id,
   m.user_id,
   origin.primary_activity_id,
@@ -448,7 +464,7 @@ SELECT
   origin.origin_candidate_member_ids,
   origin.origin_evidence,
   primary_activity.canonical_type::text AS primary_canonical_type
-FROM merged AS m
+FROM fitness.v_activity_group AS m
 -- Build provenance only after the requested canonical groups have been selected.
 CROSS JOIN
   LATERAL (

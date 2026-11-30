@@ -1,12 +1,15 @@
+import { catalogueAreasAreNearby } from "@dofek/climbing-catalogue/matching";
 import type { ClimbingChartAnnotation } from "@dofek/training/climbing-chart";
 import {
   type ClimbingGradePreference,
   DEFAULT_CLIMBING_GRADE_PREFERENCE,
 } from "@dofek/training/climbing-grades";
 import {
+  type Area,
   areaSchema,
   type ClimbingAttempt,
   climbingAttemptSchema,
+  climbingLogEntryAreaPath,
   climbingLogEntrySchema,
 } from "@dofek/training/climbing-log";
 import type { ClimbingMapLocation } from "@dofek/training/climbing-map";
@@ -29,6 +32,7 @@ import {
   resolveClimbingLocations,
 } from "../services/climbing-location-resolution.ts";
 import { postgresActivityCalendarDate } from "./activity-local-date.ts";
+import { boardseshGradeDisplay } from "./boardsesh-grade-display.ts";
 import { displayGradeComponents, selectRockClimbingGrade } from "./climbing-grade-display.ts";
 import { climbingSourceLinks } from "./climbing-source-links.ts";
 
@@ -45,7 +49,6 @@ const databaseRowSchema = z.object({
   climb: climbingLogClimbDetailSchema.nullable(),
   areaPath: z.array(areaSchema),
   logAreaId: z.guid().nullable(),
-  areaGroupId: z.guid().nullable(),
   freeSend: z.boolean().nullable(),
   attempts: z.array(
     z
@@ -153,7 +156,8 @@ function identity(log: ClimbingLogEntryDetail): string | null {
     normalized(log.displayGrade),
     normalized(log.climb.name),
     log.climb.areaPath.map((area) => normalized(area.name)),
-    log.areaGroupId ?? null,
+    climbingLogEntryAreaPath(log).map((area) => normalized(area.name)),
+    log.climb.setting === "indoor" ? ["indoor", log.areaGroupId ?? null] : null,
     targets,
   ]);
 }
@@ -219,7 +223,7 @@ function consolidate(logs: HydratedLogEntry[]): HydratedLogEntry[] {
   const output: HydratedLogEntry[] = [];
   const groups = new Map<
     string,
-    { log: HydratedLogEntry; providers: Set<string>; sources: Set<string> }[]
+    { log: HydratedLogEntry; providers: Set<string>; sources: Set<string>; areaPins: Area[] }[]
   >();
   const completeness = (log: ClimbingLogEntryDetail) => [
     Number(log.recordedClimbOutcome !== null),
@@ -236,18 +240,27 @@ function consolidate(logs: HydratedLogEntry[]): HydratedLogEntry[] {
       continue;
     }
     const candidates = groups.get(key) ?? [];
-    const match = candidates.find((candidate) => !candidate.providers.has(log.providerId));
+    const leafArea =
+      log.climb?.setting === "indoor" ? undefined : climbingLogEntryAreaPath(log).at(-1);
+    const match = candidates.find(
+      (candidate) =>
+        !candidate.providers.has(log.providerId) &&
+        (!leafArea?.coordinates ||
+          candidate.areaPins.every((area) => catalogueAreasAreNearby(leafArea, area))),
+    );
     if (!match) {
       candidates.push({
         log,
         providers: new Set([log.providerId]),
         sources: new Set(log.sourceName ? [log.sourceName] : []),
+        areaPins: leafArea?.coordinates ? [leafArea] : [],
       });
       groups.set(key, candidates);
       output.push(log);
       continue;
     }
     match.providers.add(log.providerId);
+    if (leafArea?.coordinates) match.areaPins.push(leafArea);
     if (log.sourceName) match.sources.add(log.sourceName);
     const left = completeness(log);
     const right = completeness(match.log);
@@ -327,7 +340,7 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
         observation.provider_id AS "providerId",
         array_agg(observation.activity_id ORDER BY observation.recorded_at, point.external_id) AS "memberActivityIds",
         MIN(observation.recorded_at) AS "firstLoggedAt", MAX(observation.recorded_at) AS "lastLoggedAt"
-      FROM fitness.v_activity AS grouped
+      FROM fitness.v_activity_group AS grouped
       JOIN fitness.v_climbing_log_activity AS observation
         ON observation.user_id = grouped.user_id AND observation.activity_id = ANY(grouped.member_activity_ids)
       JOIN fitness.activity AS point ON point.id = observation.activity_id AND point.user_id = observation.user_id
@@ -355,7 +368,7 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
     const rows = await this.query(
       z.object({ activityId: z.string(), memberActivityIds: z.array(z.string()) }),
       sql`SELECT grouped.id AS "activityId", grouped.member_activity_ids AS "memberActivityIds"
-      FROM fitness.v_activity AS grouped
+      FROM fitness.v_activity_group AS grouped
       WHERE grouped.user_id=${this.userId}::uuid
         AND grouped.id IN (${sql.join(
           activityIds.map((id) => sql`${id}::uuid`),
@@ -413,16 +426,26 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
   }
   async getActivityLogEntries(activityId: string): Promise<ClimbingActivityLogEntry[]> {
     const logs = await this.#load(
-      sql`entry.activity_id IN (SELECT UNNEST(grouped.member_activity_ids) FROM fitness.v_activity AS grouped WHERE grouped.user_id=${this.userId}::uuid AND grouped.id=${activityId}::uuid)`,
+      sql`entry.activity_id IN (SELECT UNNEST(grouped.member_activity_ids) FROM fitness.v_activity_group AS grouped WHERE grouped.user_id=${this.userId}::uuid AND grouped.id=${activityId}::uuid)`,
     );
-    const sortValue = (log: ClimbingLogEntryDetail) =>
-      log.discipline === "rock_climbing"
+    const sortValue = (log: ClimbingLogEntryDetail) => {
+      if (log.providerId === "boardsesh")
+        return (
+          boardseshGradeDisplay(
+            log.raw,
+            log.reportedGrades,
+            log.climb?.kind ?? null,
+            this.#gradePreference,
+          )?.gradeSortValue ?? -Infinity
+        );
+      return log.discipline === "rock_climbing"
         ? (selectRockClimbingGrade(
             this.#gradePreference,
             log.climb?.kind ?? null,
             log.climb?.publishedGrades.length ? log.climb.publishedGrades : log.reportedGrades,
           )?.gradeSortValue ?? -Infinity)
         : -Infinity;
+    };
     return consolidate(logs)
       .sort((left, right) => sortValue(right) - sortValue(left) || left.id.localeCompare(right.id))
       .map((log) => new ClimbingActivityLogEntry(log));
@@ -461,7 +484,6 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
         ) ORDER BY pitch.number NULLS LAST,pitch.id) FROM fitness.pitch AS pitch WHERE pitch.climb_id=catalogue.id),'[]'::jsonb)
       ) END AS climb,
       entry.area_path AS "areaPath", entry.log_area_id AS "logAreaId",
-      location.group_id AS "areaGroupId",
       entry.free_send AS "freeSend",
       COALESCE((SELECT jsonb_agg(jsonb_build_object(
         'id',attempt.id,'climbingLogEntryId',attempt.climbing_log_entry_id,'scope',attempt.scope,'pitchId',attempt.pitch_id,
@@ -474,10 +496,8 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
       ) ORDER BY attempt.attempt_index NULLS LAST,attempt.created_at,attempt.id) FROM fitness.v_climbing_attempt AS attempt WHERE attempt.climbing_log_entry_id=entry.id),'[]'::jsonb) AS attempts
       FROM fitness.v_climbing_log_entry AS entry
       LEFT JOIN fitness.climb AS catalogue ON catalogue.id=entry.climb_id
-      LEFT JOIN fitness.area AS location ON location.id=COALESCE(entry.log_area_id,catalogue.area_id)
-        AND location.user_id=entry.user_id
       LEFT JOIN fitness.activity AS attached ON attached.id=entry.activity_id AND attached.user_id=entry.user_id
-      LEFT JOIN fitness.v_activity AS grouped ON grouped.user_id=entry.user_id AND attached.id=ANY(grouped.member_activity_ids)
+      LEFT JOIN fitness.v_activity_group AS grouped ON grouped.user_id=entry.user_id AND attached.id=ANY(grouped.member_activity_ids)
       WHERE entry.user_id=${this.userId}::uuid AND ${predicate} ${eligibility}
         ${this.dateAccessPredicate(sql`CASE WHEN entry.activity_id IS NULL THEN entry.climbed_on ELSE ${postgresActivityCalendarDate(sql`grouped`, this.timezone)} END`)}
       ORDER BY entry.climbed_on DESC NULLS LAST,entry.id
@@ -511,7 +531,6 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
         raw: climbingDetailRaw(row.log),
         climb: row.climb,
         areaPath: row.areaPath,
-        areaGroupId: row.areaGroupId,
         mapLocation: mapLocation(row.climb, row.areaPath, row.logAreaId),
         photoLogEntryId:
           row.log.providerId === "kaya" && row.log.externalId?.startsWith("kaya:ascent:")
@@ -530,11 +549,20 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
         recordedClimbOutcome: recordedOutcome(whole),
         freeSend: row.freeSend,
         pitchResults,
-        displayGrade: displayGradeComponents(
-          this.#gradePreference,
-          row.climb?.kind ?? null,
-          row.climb?.publishedGrades.length ? row.climb.publishedGrades : row.log.reportedGrades,
-        ),
+        displayGrade:
+          (row.log.providerId === "boardsesh"
+            ? boardseshGradeDisplay(
+                row.log.raw,
+                row.log.reportedGrades,
+                row.climb?.kind ?? null,
+                this.#gradePreference,
+              )?.displayGrade
+            : null) ??
+          displayGradeComponents(
+            this.#gradePreference,
+            row.climb?.kind ?? null,
+            row.climb?.publishedGrades.length ? row.climb.publishedGrades : row.log.reportedGrades,
+          ),
         sourceLinks: climbingSourceLinks(row.log.providerId, row.log.raw),
       });
       return {

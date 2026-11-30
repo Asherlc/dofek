@@ -1,12 +1,23 @@
 import { activityDataStateSchema } from "@dofek/format/activity-data-state";
+import { formatDateYmdInTimeZone, shiftDateYmd } from "@dofek/format/format";
 import { ACTIVITY_MODALITIES } from "@dofek/training/activity-types";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { cyclingEftpTrendSchema } from "../contracts/cycling-threshold.ts";
+import {
+  cyclingDurabilityResultSchema,
+  cyclingDurabilitySelectionSchema,
+} from "../contracts/cycling-durability.ts";
+import { cyclingPowerProfileSchema } from "../contracts/cycling-power-profile.ts";
 import { trainingChartAvailabilitySchema } from "../contracts/training-chart-availability.ts";
 import { selectedChartCustomRangeQuery, selectedChartRangeQuery } from "../lib/chart-range.ts";
 import { selectedChartRangeDaysSchema } from "../lib/date-window.ts";
 import { CyclingAnalyticsRepository } from "../repositories/cycling-analytics-repository.ts";
+import {
+  CyclingDecouplingRepository,
+  cyclingDecouplingOutputSchema,
+} from "../repositories/cycling-decoupling-repository.ts";
+import { CyclingDurabilityRepository } from "../repositories/cycling-durability-repository.ts";
+import { CyclingPowerProfileRepository } from "../repositories/cycling-power-profile-repository.ts";
 import { CacheTTL, router } from "../trpc.ts";
 
 const powerModelSchema = z.object({
@@ -78,16 +89,13 @@ const performanceOutputSchema = z.object({
     season: powerSummaryPeriodSchema,
   }),
   pmc: pmcSchema,
-  eftpTrend: cyclingEftpTrendSchema,
   availability: z.object({
     powerCurve: trainingChartAvailabilitySchema,
     pmc: trainingChartAvailabilitySchema,
-    eftpTrend: trainingChartAvailabilitySchema,
   }),
   estimateEvidence: z.object({
     recent: estimateEvidenceByPeriodSchema,
     season: estimateEvidenceByPeriodSchema,
-    eftp: estimateEvidenceSchema,
   }),
 });
 
@@ -121,7 +129,7 @@ const activitiesOutputSchema = z.object({
     ),
     totalCount: z.number(),
     emptyReason: z
-      .enum(["no_cycling_activities", "no_ftp_estimate", "no_normalized_power"])
+      .enum(["no_cycling_activities", "no_configured_ftp", "no_normalized_power"])
       .nullable(),
   }),
   verticalAscent: z.array(
@@ -156,6 +164,19 @@ const activitiesOutputSchema = z.object({
   }),
 });
 
+function requireSensorStore(
+  sensorStore: ConstructorParameters<typeof CyclingAnalyticsRepository>[3] | undefined,
+) {
+  if (!sensorStore) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message:
+        "ClickHouse activity analytics store is required for cycling analytics. Set CLICKHOUSE_URL and retry.",
+    });
+  }
+  return sensorStore;
+}
+
 function requireRepository(ctx: {
   db: ConstructorParameters<typeof CyclingAnalyticsRepository>[0];
   userId: string;
@@ -163,29 +184,87 @@ function requireRepository(ctx: {
   sensorStore: ConstructorParameters<typeof CyclingAnalyticsRepository>[3] | undefined;
   accessWindow: ConstructorParameters<typeof CyclingAnalyticsRepository>[4];
 }) {
-  if (!ctx.sensorStore) {
-    throw new TRPCError({
-      code: "PRECONDITION_FAILED",
-      message:
-        "ClickHouse activity analytics store is required for cycling analytics. Set CLICKHOUSE_URL and retry.",
-    });
-  }
   return new CyclingAnalyticsRepository(
     ctx.db,
     ctx.userId,
     ctx.timezone,
-    ctx.sensorStore,
+    requireSensorStore(ctx.sensorStore),
     ctx.accessWindow,
   );
 }
 
 export const cyclingRouter = router({
+  decoupling: selectedChartRangeQuery(
+    "cycling.decoupling",
+    CacheTTL.LONG,
+    ({ ctx, range }) =>
+      new CyclingDecouplingRepository(
+        requireSensorStore(ctx.sensorStore),
+        ctx.userId,
+        ctx.timezone,
+        ctx.accessWindow,
+      ).getTrend(range),
+    {
+      expiresAt: "localDayBoundary",
+      outputSchema: cyclingDecouplingOutputSchema,
+      scopeByAccessWindow: true,
+    },
+  ),
+  powerProfile: selectedChartRangeQuery(
+    "cycling.powerProfile",
+    CacheTTL.LONG,
+    ({ ctx, range }) => {
+      const endDate = formatDateYmdInTimeZone(new Date(), ctx.timezone);
+      return new CyclingPowerProfileRepository(
+        ctx.db,
+        requireSensorStore(ctx.sensorStore),
+        ctx.userId,
+        ctx.timezone,
+        ctx.accessWindow,
+      ).read({
+        startDate: range.days === null ? null : shiftDateYmd(endDate, 1 - range.days),
+        endDate,
+      });
+    },
+    {
+      expiresAt: "localDayBoundary",
+      outputSchema: cyclingPowerProfileSchema,
+      scopeByAccessWindow: true,
+    },
+  ),
+  durability: selectedChartCustomRangeQuery(
+    "cycling.durability",
+    CacheTTL.LONG,
+    cyclingDurabilitySelectionSchema.extend({
+      days: selectedChartRangeDaysSchema("cycling.durability"),
+    }),
+    ({ ctx, range, input }) =>
+      new CyclingDurabilityRepository(
+        requireSensorStore(ctx.sensorStore),
+        ctx.userId,
+        ctx.timezone,
+        ctx.accessWindow,
+      ).getComparison(
+        range,
+        {
+          durationSeconds: input.durationSeconds,
+          minimumWorkKilojoulesPerKg: input.minimumWorkKilojoulesPerKg,
+        },
+        formatDateYmdInTimeZone(new Date(), ctx.timezone),
+      ),
+    cyclingDurabilityResultSchema,
+    {
+      keyVersion: "cycling-durability-v1",
+      expiresAt: "localDayBoundary",
+      scopeByAccessWindow: true,
+    },
+  ),
   performance: selectedChartRangeQuery(
     "cycling.performance",
     CacheTTL.LONG,
     async ({ ctx, range }) =>
       performanceOutputSchema.parse(await requireRepository(ctx).getPerformance(range)),
-    { keyVersion: "cycling-performance-power-stress-v4" },
+    { expiresAt: "localDayBoundary", keyVersion: "manual-ftp-power-stress-v6" },
   ),
   activities: selectedChartCustomRangeQuery(
     "cycling.activities",
@@ -200,6 +279,6 @@ export const cyclingRouter = router({
     async ({ ctx, input, range }) =>
       activitiesOutputSchema.parse(await requireRepository(ctx).getActivities(range, input)),
     activitiesOutputSchema,
-    { keyVersion: "cycling-activity-computed-eftp-ascent-v4" },
+    { keyVersion: "cycling-activity-manual-ftp-ascent-v5" },
   ),
 });

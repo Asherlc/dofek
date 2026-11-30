@@ -34,7 +34,6 @@ vi.mock("../modules/health-kit", () => ({
   })),
   queryDailyStatistics: vi.fn(async () => []),
   queryCategorySamples: vi.fn(async () => []),
-  queryClinicalRecords: vi.fn(async () => []),
   queryQuantitySamples: vi.fn(async () => []),
   querySleepSamples: vi.fn(async () => []),
   queryWorkoutRoutes: vi.fn(async () => []),
@@ -50,7 +49,11 @@ vi.mock("../modules/health-kit", () => ({
   requestPermissions: vi.fn(async () => true),
 }));
 
-import { queryClinicalRecords, querySleepSamples } from "../modules/health-kit";
+import {
+  queryDailyStatistics,
+  queryRunningStepSamples,
+  querySleepSamples,
+} from "../modules/health-kit";
 import {
   type AppleHealthAuthorizationNative,
   AppleHealthAuthorizationService,
@@ -80,11 +83,6 @@ function createNative(overrides: Partial<AppleHealthAuthorizationNative> = {}) {
 
 function createTrpcClient(): AppleHealthTrpcClient {
   return {
-    clinicalRecords: {
-      push: {
-        mutate: vi.fn(async () => ({ inserted: 0 })),
-      },
-    },
     healthKitSync: {
       recordSync: {
         mutate: vi.fn(async () => ({ recorded: true })),
@@ -167,6 +165,31 @@ describe("AppleHealthAuthorizationState", () => {
 });
 
 describe("AppleHealthAuthorizationService", () => {
+  it("leaves interrupted initial authorization disconnected and permits an explicit retry", async () => {
+    const requestPermissions = vi.fn(async () => false);
+    const getRequestStatus = vi.fn<AppleHealthAuthorizationNative["getRequestStatus"]>(
+      async () => "shouldRequest",
+    );
+    const native = createNative({
+      hasEverAuthorized: vi.fn(() => false),
+      getRequestStatus,
+      requestPermissions,
+    });
+    const service = new AppleHealthAuthorizationService(native);
+
+    const interrupted = await service.requestPermissions();
+    expect(interrupted.granted).toBe(false);
+    expect(interrupted.state.isConnected()).toBe(false);
+    expect(interrupted.state.requestStatus).toBe("shouldRequest");
+
+    requestPermissions.mockResolvedValueOnce(true);
+    getRequestStatus.mockResolvedValueOnce("unnecessary");
+    const retry = await service.requestPermissions();
+    expect(native.requestPermissions).toHaveBeenCalledTimes(2);
+    expect(retry.granted).toBe(true);
+    expect(retry.state.isConnected()).toBe(true);
+  });
+
   it("resolves unavailable state without requesting HealthKit status", async () => {
     const native = createNative({ isAvailable: vi.fn(() => false) });
     const service = new AppleHealthAuthorizationService(native);
@@ -498,45 +521,41 @@ describe("AppleHealthSyncService", () => {
     });
   });
 
-  it("forwards clinical-record queries through the default native adapter", async () => {
-    const records = [
-      {
-        uuid: "659ee585-b399-4c21-841f-97fe49fdc465",
-        clinicalType: "condition" as const,
-        displayName: "Migraine",
-        sourceName: "Example Health System",
-        fhirVersion: "4.0.1",
-        fhir: { resourceType: "Condition" },
-        downloadedAt: "2026-04-25T17:15:30.000Z",
-      },
-    ];
-    vi.mocked(queryClinicalRecords).mockResolvedValueOnce(records);
-    const syncFunction = vi.fn<AppleHealthSyncFunction>(async ({ healthKit }) => {
-      const queriedRecords = await healthKit.queryClinicalRecords(
-        "HKClinicalTypeIdentifierConditionRecord",
-        "2026-04-01T00:00:00.000Z",
-        "2026-05-01T00:00:00.000Z",
-      );
-      return { deleted: 0, inserted: queriedRecords.length, errors: [] };
-    });
+  it("records a deferred observer running-step authorization as degraded with its record count", async () => {
+    const trpcClient = createTrpcClient();
     const service = new AppleHealthSyncService({
-      trpcClient: createTrpcClient(),
+      trpcClient,
       loadDeviceErasureCutoff: vi.fn(async () => null),
-      syncFunction,
+      syncFunction: vi.fn(),
     });
-
-    await expect(
-      service.syncManualCheckpointed({ syncRangeDays: 7, manualExecution }),
-    ).resolves.toEqual({
-      deleted: 0,
-      inserted: 1,
+    vi.mocked(queryRunningStepSamples).mockRejectedValueOnce(
+      Object.assign(new Error("Authorization not determined"), {
+        code: "HEALTHKIT_AUTHORIZATION_NOT_DETERMINED",
+      }),
+    );
+    vi.mocked(queryDailyStatistics).mockResolvedValueOnce([{ date: "2026-07-27", value: 1000 }]);
+    trpcClient.healthKitSync.pushQuantitySamples.mutate.mockResolvedValueOnce({
+      inserted: 3,
       errors: [],
     });
-    expect(queryClinicalRecords).toHaveBeenCalledWith(
-      "HKClinicalTypeIdentifierConditionRecord",
-      "2026-04-01T00:00:00.000Z",
-      "2026-05-01T00:00:00.000Z",
-    );
+
+    const result = await service.syncObserverChanges({
+      typeIdentifiers: ["HKQuantityTypeIdentifierStepCount"],
+    });
+
+    expect(result).toEqual({
+      deleted: 0,
+      inserted: 3,
+      errors: [],
+      runningStepAuthorizationPending: true,
+    });
+    expect(trpcClient.healthKitSync.recordSync.mutate).toHaveBeenCalledWith({
+      status: "degraded",
+      recordCount: 3,
+      durationMs: expect.any(Number),
+      origin: "unknown",
+    });
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it("delegates a resumable sync with the shared native adapter and tRPC client", async () => {
@@ -547,7 +566,6 @@ describe("AppleHealthSyncService", () => {
       loadDeviceErasureCutoff: vi.fn(async () => "2026-07-26T12:00:00.000Z"),
       trpcClient,
       healthKit: {
-        queryClinicalRecords: vi.fn(async () => []),
         queryDailyStatistics: vi.fn(async () => []),
         queryCategorySamples: vi.fn(async () => []),
         queryQuantitySamples: vi.fn(async () => []),

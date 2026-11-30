@@ -52,12 +52,12 @@ describe("AnalyticalTrainingLoadRepository database semantics", () => {
     `);
     await postgres.db.execute(sql`
       INSERT INTO fitness.sport_settings (
-        user_id, sport, threshold_hr, power_zone_pcts, hr_zone_pcts, effective_from
+        user_id, sport, ftp, threshold_hr, power_zone_pcts, hr_zone_pcts, effective_from
       ) VALUES (
-        ${userId}::uuid, 'cycling', 175,
+        ${userId}::uuid, 'cycling', 250, 175,
         '[0.55,0.75,0.9,1.05,1.2,1.5]'::jsonb,
         '[0.6,0.7,0.8,0.9]'::jsonb,
-        '2026-01-01'
+        '2026-06-15'
       )
     `);
     await postgres.db.execute(sql`
@@ -158,11 +158,22 @@ describe("AnalyticalTrainingLoadRepository database semantics", () => {
     await clickhouse.command({ query: `CREATE DATABASE ${analyticsDatabase}` });
     await clickhouse.command({
       query: `CREATE TABLE ${analyticsDatabase}.cycling_activity_power_metrics
-      (user_id UUID, activity_id UUID, power_tss Nullable(Float64)) ENGINE=Memory`,
+      (user_id UUID, activity_id UUID, started_at DateTime64(6, 'UTC'), ended_at DateTime64(6, 'UTC'),
+      canonical_type String, power_sample_count UInt64, normalized_power Nullable(Float64)) ENGINE=Memory`,
     });
     await clickhouse.insert({
       table: `${analyticsDatabase}.cycling_activity_power_metrics`,
-      values: [{ user_id: userId, activity_id: cyclingActivityId, power_tss: 100 }],
+      values: [
+        {
+          user_id: userId,
+          activity_id: cyclingActivityId,
+          started_at: "2026-06-16 00:30:00",
+          ended_at: "2026-06-16 01:30:00",
+          canonical_type: "cycling",
+          power_sample_count: 3600,
+          normalized_power: 250,
+        },
+      ],
       format: "JSONEachRow",
     });
     await clickhouse.command({
@@ -182,6 +193,7 @@ describe("AnalyticalTrainingLoadRepository database semantics", () => {
         activity_id UUID,
         user_id UUID,
         started_at DateTime64(6, 'UTC'),
+        canonical_type String,
         modality Nullable(String),
         timezone Nullable(String),
         start_utc_offset_minutes Nullable(Int16),
@@ -228,6 +240,7 @@ describe("AnalyticalTrainingLoadRepository database semantics", () => {
           activity_id: cyclingActivityId,
           user_id: userId,
           started_at: "2026-06-16 00:30:00.000000",
+          canonical_type: "cycling",
           modality: "indoor",
           timezone: null,
           start_utc_offset_minutes: -420,
@@ -440,6 +453,7 @@ describe("AnalyticalTrainingLoadRepository database semantics", () => {
       strength_volume: { daily_value: 0, status: "not_observed" },
     });
   });
+
   it("keeps an attached project with no recorded tries unavailable", async () => {
     const activityId = randomUUID();
     await postgres.db.execute(
@@ -468,6 +482,40 @@ describe("AnalyticalTrainingLoadRepository database semantics", () => {
       daily_value: null,
       status: "unavailable",
       coverage: { contributing_records: 1, supported_records: 0 },
+    });
+  });
+
+  it("applies canonical type to recorded load and its coverage in both stores", async () => {
+    const result = await new AnalyticalTrainingLoadRepository(
+      postgres.db,
+      store,
+      userId,
+      "America/Los_Angeles",
+    ).listRange("2026-06-15", "2026-06-15", {
+      providers: [duplicateProviderId],
+      modalities: [],
+      canonicalTypes: ["climbing"],
+    });
+    expect(result.rows[0]?.channels).toMatchObject({
+      cycling_power_tss: { daily_value: null, status: "unavailable" },
+      heart_rate_zone_load: { daily_value: null, status: "unavailable" },
+      session_rpe: { daily_value: null, status: "unavailable" },
+    });
+
+    const climbing = await new AnalyticalTrainingLoadRepository(
+      postgres.db,
+      store,
+      userId,
+      "America/Los_Angeles",
+    ).listRange("2026-06-15", "2026-06-15", {
+      providers: [providerId],
+      modalities: [],
+      canonicalTypes: ["climbing"],
+    });
+    expect(climbing.rows[0]?.channels).toMatchObject({
+      climbing_attempts: { daily_value: 4 },
+      cycling_power_tss: { daily_value: null },
+      strength_volume: { daily_value: null },
     });
   });
 });

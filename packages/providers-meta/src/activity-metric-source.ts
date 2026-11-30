@@ -40,6 +40,13 @@ export function activityMetricSourceText(
   return providerLogoType(provider) && redundant ? null : presentation.displayName;
 }
 
+export function activityMetricSourceTriggerText(
+  presentation: ActivityMetricSourcePresentation,
+): string | null {
+  if (z.regexes.guid.test(presentation.displayName.trim())) return null;
+  return activityMetricSourceText(presentation);
+}
+
 export function activityMetricSourcePresentation(
   providerId: string,
   sourceName: string | null,
@@ -59,8 +66,9 @@ export function activityMetricSourcePresentation(
   }
   const family = providerFamily(providerId);
   if (family && (family.methodLabel === "Cloud" || family.methodLabel === "Bluetooth")) {
+    const sourceDevice = providerId === "whoop_ble" ? sourceName?.trim() : undefined;
     return {
-      displayName: family.label,
+      displayName: sourceDevice ? deviceDisplayName(sourceDevice) : family.label,
       providerId,
       sourceName,
       attribution: {

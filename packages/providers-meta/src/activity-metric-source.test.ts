@@ -3,6 +3,7 @@ import {
   activityMetricSourcePresentation,
   activityMetricSourceSchema,
   activityMetricSourceText,
+  activityMetricSourceTriggerText,
 } from "./activity-metric-source.ts";
 
 describe("activityMetricSourcePresentation", () => {
@@ -68,8 +69,16 @@ describe("activityMetricSourcePresentation", () => {
       "apple_health",
       "Apple Health",
     ],
-    ["whoop", null, "WHOOP (Cloud)", "WHOOP", "cloud", "Cloud"],
-    ["whoop_ble", "opaque-strap", "WHOOP (Bluetooth)", "WHOOP", "bluetooth", "Bluetooth"],
+    ["whoop", "Apple Watch", "WHOOP (Cloud)", "WHOOP", "cloud", "Cloud"],
+    ["whoop_ble", "   ", "WHOOP (Bluetooth)", "WHOOP", "bluetooth", "Bluetooth"],
+    [
+      "whoop_ble",
+      "opaque-strap",
+      "WHOOP (Bluetooth) · opaque-strap",
+      "opaque-strap",
+      "bluetooth",
+      "Bluetooth",
+    ],
     [
       "ble_heart_rate",
       "Polar H10",
@@ -177,7 +186,7 @@ describe("activityMetricSourceText", () => {
     ["peloton", null, "Peloton", null],
     ["strava", null, "Strava", null],
     ["whoop", null, "WHOOP (Cloud)", null],
-    ["whoop_ble", "opaque-strap", "WHOOP (Bluetooth)", null],
+    ["whoop_ble", "opaque-strap", "WHOOP (Bluetooth) · opaque-strap", "opaque-strap"],
     ["apple_health", "Peloton", "Peloton (via Apple Health)", null],
     ["apple_health", " peloton ", "peloton (via Apple Health)", null],
     ["apple_health", null, "Apple Health", null],
@@ -207,5 +216,28 @@ describe("activityMetricSourceText", () => {
       "Peloton Bike",
     );
     expect(activityMetricSourceText(presentation)).toBe("Peloton Bike");
+  });
+});
+
+describe("activityMetricSourceTriggerText", () => {
+  it("omits a Bluetooth device UUID surrounded by whitespace from the picker button", () => {
+    const deviceId = "C270F6F2-89F2-6333-E054-97819E454EB2";
+    const presentation = activityMetricSourcePresentation(
+      "whoop_ble",
+      deviceId,
+      `WHOOP (Bluetooth) · ${deviceId}`,
+    );
+    expect(
+      activityMetricSourceTriggerText({ ...presentation, displayName: ` ${deviceId} ` }),
+    ).toBeNull();
+  });
+
+  it("keeps a readable Bluetooth device name on the picker button", () => {
+    const presentation = activityMetricSourcePresentation(
+      "whoop_ble",
+      "Alex’s WHOOP",
+      "WHOOP (Bluetooth) · Alex’s WHOOP",
+    );
+    expect(activityMetricSourceTriggerText(presentation)).toBe("Alex’s WHOOP");
   });
 });

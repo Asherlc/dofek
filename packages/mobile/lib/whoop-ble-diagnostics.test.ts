@@ -20,6 +20,16 @@ describe("WhoopBleDiagnostics", () => {
       activeUploadCount: 2,
       blockedUploadStreams: ["imu"],
       lastUploadError: "HTTP 401",
+      reservationWriteSummary: {
+        measuredReservationCount: 12,
+        walPagesWritten: 96,
+        walPagesSpilled: 3,
+        maxWalPagesWritten: 16,
+        measurementFailureCount: 0,
+      },
+      http5xxResponseCount: 4,
+      http408ResponseCount: 3,
+      http408RecoveredBatchCount: 1,
     });
     new WhoopBleDiagnostics().snapshot(stats, "foreground", "active");
     expect(logger.info).toHaveBeenCalledWith(
@@ -29,6 +39,50 @@ describe("WhoopBleDiagnostics", () => {
         activeUploadCount: 2,
         blockedUploadStreams: "imu",
         lastUploadError: "HTTP 401",
+        reservationWriteMeasurementCount: 12,
+        reservationWalPagesWritten: 96,
+        reservationWalPagesSpilled: 3,
+        maxReservationWalPagesWritten: 16,
+        reservationWriteMeasurementFailureCount: 0,
+        http5xxResponseCount: 4,
+        http408ResponseCount: 3,
+        http408RecoveredBatchCount: 1,
+      }),
+    );
+  });
+  it("reports the last upload outcome with batch and acknowledgment correlation", () => {
+    const stats = makeWhoopCaptureStats();
+    Object.assign(stats.buffers, {
+      lastUploadOutcome: {
+        batchIdentity: "generation.batch",
+        stream: "imu",
+        route: "inertialMeasurementUnitSync.pushSamples",
+        stage: "outbox_retired",
+        statusCode: 200,
+        responseOriginValidated: true,
+        acknowledgmentValidated: true,
+        outboxState: "retired",
+        batchSampleCount: 500,
+        attempt: 4,
+        taskIdentifier: 2806,
+        transportPath: "background",
+        occurredAt: "2026-11-16T05:13:54.269Z",
+      },
+    });
+    new WhoopBleDiagnostics().snapshot(stats, "foreground", "active");
+    expect(logger.info).toHaveBeenCalledWith(
+      "whoop-ble",
+      "capture_snapshot",
+      expect.objectContaining({
+        uploadOutcomeStage: "outbox_retired",
+        uploadBatchIdentity: "generation.batch",
+        uploadStream: "imu",
+        uploadRoute: "inertialMeasurementUnitSync.pushSamples",
+        uploadTaskIdentifier: 2806,
+        uploadHttpStatus: 200,
+        uploadResponseOriginValidated: true,
+        uploadAcknowledgmentValidated: true,
+        uploadOutboxState: "retired",
       }),
     );
   });

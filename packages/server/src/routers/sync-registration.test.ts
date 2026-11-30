@@ -78,6 +78,9 @@ vi.mock("dofek/providers/fatsecret", () => ({
 vi.mock("dofek/providers/ziva", () => ({
   ZivaProvider: mockProviderConstructor("ziva"),
 }));
+vi.mock("dofek/providers/trailforks", () => ({
+  TrailforksProvider: mockProviderConstructor("trailforks"),
+}));
 vi.mock("dofek/providers/whoop", () => ({ WhoopProvider: mockProviderConstructor("whoop") }));
 vi.mock("dofek/providers/ride-with-gps", () => ({
   RideWithGpsProvider: mockProviderConstructor("ride-with-gps"),
@@ -108,6 +111,9 @@ vi.mock("dofek/providers/eight-sleep", () => ({
 vi.mock("dofek/providers/zwift", () => ({ ZwiftProvider: mockProviderConstructor("zwift") }));
 vi.mock("dofek/providers/trainerroad", () => ({
   TrainerRoadProvider: mockProviderConstructor("trainerroad"),
+}));
+vi.mock("dofek/providers/runalyze", () => ({
+  RunalyzeProvider: mockProviderConstructor("runalyze"),
 }));
 vi.mock("dofek/providers/ultrahuman", () => ({
   UltrahumanProvider: mockProviderConstructor("ultrahuman"),
@@ -177,17 +183,20 @@ describe("ensureProvidersRegistered failure path", () => {
     await ensureProvidersRegistered();
 
     const registeredIds = mockRegisterProvider.mock.calls.map(([provider]) => provider.id);
-    expect(registeredIds).toHaveLength(42);
+    expect(registeredIds).toHaveLength(45);
     expect(registeredIds).toEqual(
       expect.arrayContaining([
         "bodyspec",
         "boardsesh",
         "cycling_analytics",
+        "intervals.icu",
         "openbeta",
         "thecrag",
+        "runalyze",
         "ultrahuman",
         "wger",
         "ziva",
+        "trailforks",
       ]),
     );
     expect(registeredIds).not.toEqual(

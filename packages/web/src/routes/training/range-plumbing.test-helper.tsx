@@ -1,3 +1,11 @@
+vi.mock("../../components/StrengthLoggedSetComparison", () => ({
+  StrengthLoggedSetComparison: ({
+    progressionRows,
+  }: {
+    progressionRows?: Array<{ identityKey: string }>;
+  }) => <div data-testid="progression-rows-count">{progressionRows?.length ?? 0}</div>,
+}));
+
 /** @vitest-environment jsdom */
 
 import { render } from "@testing-library/react";
@@ -20,10 +28,13 @@ const state: {
     isLoading: boolean;
     error: Error | null;
   };
+  dailyMetricsQuery: { data: unknown; isLoading: boolean; error: Error | null };
+  trainingProgressionStrengthQuery: { data: unknown; isLoading: boolean; error: Error | null };
 } = {
   days: 90,
   queryCalls: [],
   routeComponents: {},
+  trainingProgressionStrengthQuery: { data: [], isLoading: false, error: null },
   trainingVolumeQuery: { data: [], isLoading: false, error: null },
   trainingHrZonesQuery: {
     data: {
@@ -40,6 +51,7 @@ const state: {
     isLoading: false,
     error: null,
   },
+  dailyMetricsQuery: { data: [], isLoading: false, error: null },
 };
 
 export { state };
@@ -84,12 +96,29 @@ vi.mock("../../components/ProgressiveOverloadCards.tsx", () => ({
   ProgressiveOverloadCards: () => <div />,
 }));
 vi.mock("../../components/QueryStatePanel.tsx", () => ({
-  QueryStatePanel: ({ error }: { error?: Error }) => <div>{error?.message}</div>,
+  QueryStatePanel: ({
+    error,
+    message,
+    variant,
+  }: {
+    error?: Error;
+    message?: string;
+    variant?: string;
+  }) => (
+    <div data-testid={variant ? `query-state-${variant}` : undefined}>
+      {message ?? error?.message}
+    </div>
+  ),
 }));
 vi.mock("../../components/SleepAnalyticsChart.tsx", () => ({ SleepAnalyticsChart: () => <div /> }));
 vi.mock("../../components/StrengthVolumeChart.tsx", () => ({ StrengthVolumeChart: () => <div /> }));
 vi.mock("../../components/WorkloadRatioChart.tsx", () => ({ WorkloadRatioChart: () => <div /> }));
 vi.mock("../../components/DofekChart.tsx", () => ({ DofekChart: () => <div /> }));
+vi.mock("../../components/TimeSeriesChart.tsx", () => ({
+  TimeSeriesChart: ({ series }: { series: Array<{ name: string; data: unknown[] }> }) => (
+    <div data-testid="recovery-temperature-series">{JSON.stringify(series)}</div>
+  ),
+}));
 vi.mock("../../components/HeartRateZonesChart.tsx", () => ({
   WeeklyHrZonesChart: () => <div />,
 }));
@@ -102,6 +131,12 @@ vi.mock("../../lib/trpc.ts", () => ({
   trpc: {
     cyclingAdvanced: {},
     dailyMetrics: {
+      list: {
+        useQuery: (input: unknown, options?: unknown) => {
+          state.queryCalls.push({ name: "dailyMetrics.list", input, options });
+          return state.dailyMetricsQuery;
+        },
+      },
       hrvBaseline: { useQuery: recordQuery("dailyMetrics.hrvBaseline") },
     },
     efficiency: {
@@ -130,8 +165,18 @@ vi.mock("../../lib/trpc.ts", () => ({
         },
       },
     },
+    trainingProgression: {
+      strength: {
+        useQuery: (input: unknown, options?: unknown) => {
+          state.queryCalls.push({ name: "trainingProgression.strength", input, options });
+          return state.trainingProgressionStrengthQuery;
+        },
+      },
+    },
     strength: {
+      loggedSetComparison: { useQuery: recordQuery("strength.loggedSetComparison") },
       estimatedOneRepMax: { useQuery: recordQuery("strength.estimatedOneRepMax") },
+      exerciseHistory: { useQuery: recordQuery("strength.exerciseHistory") },
       muscleGroupVolume: { useQuery: recordQuery("strength.muscleGroupVolume") },
       progressiveOverload: { useQuery: recordQuery("strength.progressiveOverload") },
       volumeOverTime: { useQuery: recordQuery("strength.volumeOverTime") },
@@ -177,7 +222,9 @@ export function expectRegistryInputs(
 export function resetRangePlumbingState() {
   state.days = 90;
   state.queryCalls.length = 0;
+  state.trainingProgressionStrengthQuery = { data: [], isLoading: false, error: null };
   state.trainingVolumeQuery = { data: [], isLoading: false, error: null };
+  state.dailyMetricsQuery = { data: [], isLoading: false, error: null };
   state.trainingHrZonesQuery = {
     data: {
       maxHr: null,

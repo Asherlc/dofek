@@ -4,8 +4,10 @@ import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import { AccountErasurePanel } from "../components/AccountErasurePanel.tsx";
 import { ClimbingGradeSystemToggle } from "../components/ClimbingGradeSystemToggle.tsx";
+import { CyclingFtpSettings } from "../components/CyclingFtpSettings.tsx";
 import { DataSourcesPanel } from "../components/DataSourcesPanel.tsx";
 import { ExportPanel } from "../components/ExportPanel.tsx";
+import { GhostMapLabelsSetting } from "../components/GhostMapLabelsSetting.tsx";
 import { LinkedAccountsPanel } from "../components/LinkedAccountsPanel.tsx";
 import { MedicationDoseEventsPanel } from "../components/MedicationDoseEventsPanel.tsx";
 import { PageLayout } from "../components/PageLayout.tsx";
@@ -173,7 +175,7 @@ export function SettingsPage() {
                     </p>
                   ) : null}
                 </div>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {!billingStatus.data.hasFullAccess && (
                     <button
                       type="button"
@@ -198,6 +200,20 @@ export function SettingsPage() {
                         : "Manage Billing"}
                     </button>
                   )}
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Link
+                    to="/terms"
+                    className="text-sm text-accent hover:text-accent-secondary underline"
+                  >
+                    Terms of Service
+                  </Link>
+                  <Link
+                    to="/privacy"
+                    className="text-sm text-accent hover:text-accent-secondary underline"
+                  >
+                    Privacy Policy
+                  </Link>
                 </div>
                 {checkoutSessionMutation.error ? (
                   <p className="text-sm text-red-400">
@@ -266,6 +282,15 @@ export function SettingsPage() {
             subtitle="Connect remote MCP clients and manage access tokens"
           >
             <McpTokensPanel />
+          </PageSection>
+        ) : null}
+
+        {activeCategory === "models-units" ? (
+          <PageSection title="Cycling FTP">
+            <CyclingFtpSettings
+              sectionDate={search.section === "cycling-ftp" ? search.date : undefined}
+              focusSection={search.section === "cycling-ftp"}
+            />
           </PageSection>
         ) : null}
 
@@ -342,9 +367,14 @@ export function SettingsPage() {
         ) : null}
 
         {activeCategory === "privacy-export" ? (
-          <PageSection title="Data Export" subtitle="Download all your data">
-            <ExportPanel />
-          </PageSection>
+          <>
+            <PageSection title="Ghost Sessions map labels">
+              <GhostMapLabelsSetting />
+            </PageSection>
+            <PageSection title="Data Export" subtitle="Download all your data">
+              <ExportPanel />
+            </PageSection>
+          </>
         ) : null}
 
         {activeCategory === "account" ? (

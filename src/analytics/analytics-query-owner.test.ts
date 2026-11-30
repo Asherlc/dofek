@@ -12,12 +12,9 @@ import { captureException } from "../lib/error-reporting.ts";
 import {
   analyticsDeliveryGroupIngestionTimes,
   analyticsDeliveryGroupIntentId,
-  describeAnalyticsDeliveryGroup,
 } from "./analytics-delivery-group.ts";
-import {
-  withAnalyticsQueryOwner,
-  withAnalyticsReceiptQueryOwner,
-} from "./analytics-query-owner.ts";
+import { analyticsDeliveryGroupFixture } from "./analytics-delivery-group-test-helpers.ts";
+import { withAnalyticsQueryOwner } from "./analytics-query-owner.ts";
 import { completedExecResult } from "./test-helpers.ts";
 
 vi.mock("../lib/error-reporting.ts", () => ({ captureException: vi.fn() }));
@@ -44,7 +41,6 @@ function fixture(previous?: {
   loseOwnerAfterAdmit?: boolean;
   corruptRegistration?: boolean;
   corruptCompletion?: boolean;
-  corruptRetirement?: boolean;
   failLock?: boolean;
   failReservation?: boolean;
   failReuse?: boolean;
@@ -62,7 +58,6 @@ function fixture(previous?: {
   let ownerId = "",
     intentId: string | null = null,
     ownerVisible = true;
-  const retired: string[] = [];
   const release = vi.fn();
   const session: PoolClient = Object.assign(new Client(), { release });
   const fake = new Proxy(session, {
@@ -89,7 +84,7 @@ function fixture(previous?: {
             ]);
           if (statement.includes("backend_pid=pg_backend_pid()")) {
             ownerId = String(values[1]);
-            intentId = values.length > 2 ? String(values[2]) : (previous?.intentId ?? null);
+            intentId = String(values[2]);
             if (previous?.loseOwnerAfterAdmit) ownerVisible = false;
             return result([{ ingested_at: ingestedAt, intent_id: intentId }]);
           }
@@ -105,13 +100,6 @@ function fixture(previous?: {
             if (previous?.corruptCompletion)
               return result([{ owner_id: "other", intent_id: intentId, query_id: values[2] }]);
             return result([{ owner_id: ownerId, intent_id: intentId, query_id: values[2] }]);
-          }
-          if (statement.includes("SET intent_id=NULL") && statement.includes("RETURNING")) {
-            if (previous?.corruptRetirement)
-              return result([{ owner_id: ownerId, intent_id: "still-set", query_id: values[3] }]);
-            retired.push(String(values[2]));
-            intentId = null;
-            return result([{ owner_id: ownerId, intent_id: null, query_id: values[3] }]);
           }
           if (
             statement.includes("group_positions_digest") &&
@@ -165,7 +153,6 @@ function fixture(previous?: {
     trace,
     input,
     client,
-    retired,
     locks,
     unlocks,
     writeIntentClears,
@@ -301,15 +288,6 @@ describe("analytics query owner input contracts", () => {
     await expect(
       withAnalyticsQueryOwner(database, context.client, input, async () => undefined),
     ).rejects.toThrow(pattern);
-  });
-
-  it("rejects blank receipt ownership resource ids", async () => {
-    const context = fixture();
-    await expect(
-      withAnalyticsReceiptQueryOwner(database, context.client, { resourceId: "" }, async () => ({
-        completedIntentId: randomUUID(),
-      })),
-    ).rejects.toThrow(/resourceId/i);
   });
 });
 
@@ -528,65 +506,6 @@ describe("analytics query owner serial terminal invariant", () => {
   });
 });
 
-describe("analytics receipt recovery ownership", () => {
-  it.each(["completed-A", "pending-B", null])(
-    "retires only the exact verified completed intent when admitted intent is %s",
-    async (intentId) => {
-      const context = fixture({ intentId });
-      await withAnalyticsReceiptQueryOwner(
-        database,
-        {
-          ...context.client,
-          query: async (options) => {
-            expect(options.clickhouse_settings?.readonly).toBe(1);
-            return { json: async () => [] };
-          },
-        },
-        { resourceId: context.input.resourceId },
-        async (owner) => {
-          await owner.client.query({ query: "SELECT receipt proof", format: "JSONEachRow" });
-          await owner.assertActive();
-          return { completedIntentId: "completed-A" };
-        },
-      );
-      expect(context.retired).toEqual(intentId === "completed-A" ? ["completed-A"] : []);
-    },
-  );
-
-  it.each([
-    { quiescent: false, terminal: true },
-    { quiescent: true, terminal: false },
-  ])("blocks receipt proof for uncertain owner state %j", async (state) => {
-    const context = fixture({ ...state, intentId: "completed-A" });
-    const verify = vi.fn();
-    await expect(
-      withAnalyticsReceiptQueryOwner(
-        database,
-        context.client,
-        { resourceId: context.input.resourceId },
-        verify,
-      ),
-    ).rejects.toThrow(/verified recovery/i);
-    expect(verify).not.toHaveBeenCalled();
-    expect(context.retired).toEqual([]);
-  });
-
-  it("preserves the admitted intent when receipt verification fails", async () => {
-    const context = fixture({ intentId: "completed-A" });
-    await expect(
-      withAnalyticsReceiptQueryOwner(
-        database,
-        context.client,
-        { resourceId: context.input.resourceId },
-        async () => {
-          throw new Error("receipt incomplete");
-        },
-      ),
-    ).rejects.toThrow("receipt incomplete");
-    expect(context.retired).toEqual([]);
-  });
-});
-
 describe("analytics query owner release and fencing", () => {
   it("admits write ownership then unlocks and releases a healthy session without destroy", async () => {
     const context = fixture();
@@ -689,7 +608,7 @@ describe("analytics query owner release and fencing", () => {
   });
 
   it("clears a durable source-group intent after a terminal native write failure", async () => {
-    const group = describeAnalyticsDeliveryGroup([kafkaFirst], 500);
+    const group = analyticsDeliveryGroupFixture([kafkaFirst]);
     const intentId = analyticsDeliveryGroupIntentId(group);
     const context = fixture();
     const client: ClickHouseClient = {
@@ -732,10 +651,10 @@ describe("analytics query owner release and fencing", () => {
 
 describe("analytics query owner high-water reservation", () => {
   it("advances and reuses a durable ingestion reservation for the admitted intent", async () => {
-    const group = describeAnalyticsDeliveryGroup(
-      [kafkaFirst, { ...kafkaFirst, offset: "9007199254740994" }],
-      500,
-    );
+    const group = analyticsDeliveryGroupFixture([
+      kafkaFirst,
+      { ...kafkaFirst, offset: "9007199254740994" },
+    ]);
     const intentId = analyticsDeliveryGroupIntentId(group);
     const context = fixture();
     const groupThrough = analyticsDeliveryGroupIngestionTimes(ingestedAt, group.memberCount).at(-1);
@@ -782,7 +701,7 @@ describe("analytics query owner high-water reservation", () => {
   });
 
   it("fails closed when reservation or reuse proof loses the admitted owner", async () => {
-    const group = describeAnalyticsDeliveryGroup([kafkaFirst], 500);
+    const group = analyticsDeliveryGroupFixture([kafkaFirst]);
     const intentId = analyticsDeliveryGroupIntentId(group);
     const lostReservation = fixture({ failReservation: true });
     await expect(
@@ -810,7 +729,7 @@ describe("analytics query owner high-water reservation", () => {
   });
 
   it("rejects reuse when the admitted intent id does not match the group digest identity", async () => {
-    const group = describeAnalyticsDeliveryGroup([kafkaFirst], 500);
+    const group = analyticsDeliveryGroupFixture([kafkaFirst]);
     const intentId = analyticsDeliveryGroupIntentId(group);
     const context = fixture();
     await withAnalyticsQueryOwner(
@@ -887,23 +806,6 @@ describe("analytics query owner serial registration and release boundaries", () 
     expect(context.terminals).toHaveLength(1);
     expect(context.writeIntentClears).toEqual([]);
     expect(context.quiesced).toEqual([]);
-    expect(context.release).toHaveBeenCalledWith(true);
-  });
-
-  it("fails closed when completed-intent retirement proof is wrong", async () => {
-    const context = fixture({ intentId: "completed-A", corruptRetirement: true });
-    await expect(
-      withAnalyticsReceiptQueryOwner(
-        database,
-        context.client,
-        { resourceId: context.input.resourceId },
-        async (owner) => {
-          await owner.client.query({ query: "SELECT receipt proof", format: "JSONEachRow" });
-          return { completedIntentId: "completed-A" };
-        },
-      ),
-    ).rejects.toThrow(/retirement did not confirm/i);
-    expect(context.retired).toEqual([]);
     expect(context.release).toHaveBeenCalledWith(true);
   });
 

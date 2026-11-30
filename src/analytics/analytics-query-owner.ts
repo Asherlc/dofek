@@ -19,17 +19,14 @@ interface QueryOwner {
   reuseIngestionReservation(group: PersistedAnalyticsDeliveryGroup): Promise<void>;
   assertActive(): Promise<void>;
   runSynchronousDbt(operation: () => Promise<number>): Promise<number>;
+  /** Resolve only after consuming a response that establishes remote completion. */
+  runSynchronousRequest<T>(request: (requestId: string) => Promise<T>): Promise<T>;
 }
 
 export interface AnalyticsQueryOwner extends Omit<QueryOwner, "client"> {
   client: Omit<ClickHouseClient, "exec" | "insert"> & {
     insert: NonNullable<ClickHouseClient["insert"]>;
   };
-}
-
-export interface AnalyticsReceiptQueryOwner {
-  client: Pick<ClickHouseClient, "query">;
-  assertActive(): Promise<void>;
 }
 
 const ownerRowSchema = z.object({
@@ -49,32 +46,17 @@ export async function withAnalyticsQueryOwner<T>(
   operation: (owner: AnalyticsQueryOwner) => Promise<T>,
 ): Promise<T> {
   z.object({ resourceId: z.string().min(1), intentId: z.string().min(1) }).parse(input);
-  return withOwnedQueries(database, clickhouse, { ...input, mode: "write" }, (owner) => {
+  return withOwnedQueries(database, clickhouse, input, (owner) => {
     if (!owner.client.insert)
       throw new Error("Analytics query ownership requires an insert-capable client");
     return operation({ ...owner, client: { ...owner.client, insert: owner.client.insert } });
   });
 }
 
-/** Verify completed receipts read-only; retire only their exact admitted intent.
- * Unrelated pending intents are preserved. Receipt proof never proves recovery.
- */
-export async function withAnalyticsReceiptQueryOwner(
-  database: Pick<Database, "$client">,
-  clickhouse: ClickHouseClient,
-  input: { resourceId: string },
-  verify: (owner: AnalyticsReceiptQueryOwner) => Promise<{ completedIntentId: string }>,
-): Promise<void> {
-  z.object({ resourceId: z.string().min(1) }).parse(input);
-  await withOwnedQueries(database, clickhouse, { ...input, mode: "receipt" }, (owner) =>
-    verify({ client: { query: owner.client.query }, assertActive: owner.assertActive }),
-  );
-}
-
 async function withOwnedQueries<T>(
   database: Pick<Database, "$client">,
   clickhouse: ClickHouseClient,
-  input: { resourceId: string } & ({ mode: "write"; intentId: string } | { mode: "receipt" }),
+  input: { resourceId: string; intentId: string },
   operation: (owner: QueryOwner) => Promise<T>,
 ): Promise<T> {
   const session = await database.$client.connect();
@@ -89,7 +71,6 @@ async function withOwnedQueries<T>(
   let acknowledgedQueryId: string | null = null;
   let returnedWithRequest = false;
   let admittedIntentId: string | null = null;
-  let completedIntentId: string | null = null;
   let inFlight: Promise<unknown> | null = null;
   let outcome: { value: T } | { error: unknown } | undefined;
   let releaseFailed = false;
@@ -211,34 +192,6 @@ async function withOwnedQueries<T>(
     }
   }
 
-  async function retireCompletedIntent() {
-    // A committed update with a lost proof is uncertain even if intent is NULL.
-    queryTerminal = false;
-    const result = await session.query(
-      `UPDATE fitness.analytics_query_owner SET intent_id=NULL
-       WHERE resource_id=$1 AND owner_id=$2 AND intent_id=$3
-         AND NOT quiescent AND query_terminal
-         AND query_id IS NOT DISTINCT FROM $4
-       RETURNING owner_id,intent_id,query_id`,
-      [input.resourceId, ownerId, admittedIntentId, acknowledgedQueryId],
-    );
-    const proof = z
-      .tuple([
-        z.object({
-          owner_id: z.literal(ownerId),
-          intent_id: z.null(),
-          query_id: z.literal(acknowledgedQueryId),
-        }),
-      ])
-      .safeParse(result.rows);
-    if (result.rowCount !== 1 || !proof.success)
-      throw new Error(
-        "Analytics completed-intent retirement did not confirm the exact admitted owner and intent; verified recovery is required",
-      );
-    assertSessionConnected();
-    queryTerminal = true;
-  }
-
   async function execute<R>(
     dispatch: (queryId: string) => Promise<R>,
     consumeResponse?: (result: R) => Promise<void>,
@@ -295,25 +248,19 @@ async function withOwnedQueries<T>(
       throw new Error(
         `Analytics resource ${input.resourceId} is BLOCKED: verified recovery must establish that the previous executor and ClickHouse requests terminated`,
       );
-    if (input.mode === "write" && state.intent_id !== null && state.intent_id !== input.intentId)
+    if (state.intent_id !== null && state.intent_id !== input.intentId)
       throw new Error(
         `Analytics resource ${input.resourceId} has pending intent ${state.intent_id}; replay that intent before admitting another delivery`,
       );
     const admittedRow = await session.query(
-      input.mode === "write"
-        ? `UPDATE fitness.analytics_query_owner SET owner_id=$2,backend_pid=pg_backend_pid(),
+      `UPDATE fitness.analytics_query_owner SET owner_id=$2,backend_pid=pg_backend_pid(),
          quiescent=false,intent_id=$3,query_id=NULL,
          ingested_at=CASE WHEN intent_id IS NULL
            THEN greatest(clock_timestamp(),ingested_at + interval '1 microsecond')
            ELSE ingested_at END
        WHERE resource_id=$1
-       RETURNING to_char(ingested_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ingested_at,intent_id`
-        : `UPDATE fitness.analytics_query_owner SET owner_id=$2,backend_pid=pg_backend_pid(),
-         quiescent=false,query_id=NULL WHERE resource_id=$1
-         RETURNING to_char(ingested_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ingested_at,intent_id`,
-      input.mode === "write"
-        ? [input.resourceId, ownerId, input.intentId]
-        : [input.resourceId, ownerId],
+       RETURNING to_char(ingested_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ingested_at,intent_id`,
+      [input.resourceId, ownerId, input.intentId],
     );
     admitted = true;
     const { ingested_at: ingestedAt, intent_id: intentId } = z
@@ -364,10 +311,6 @@ async function withOwnedQueries<T>(
           const result = await clickhouse.query<R>({
             ...options,
             query_id: queryId,
-            clickhouse_settings: {
-              ...options.clickhouse_settings,
-              ...(input.mode === "receipt" ? { readonly: 1 } : {}),
-            },
           });
           const rows = await result.json();
           return { json: async () => rows };
@@ -378,6 +321,7 @@ async function withOwnedQueries<T>(
       ingestedAt,
       assertActive,
       runSynchronousDbt,
+      runSynchronousRequest: execute,
       reserveIngestionThrough: async (through) => {
         assertSessionActive();
         z.iso.datetime({ precision: 6 }).parse(through);
@@ -447,10 +391,6 @@ async function withOwnedQueries<T>(
     if (returnedWithRequest)
       throw new Error("Analytics owner callback returned before its request completed");
     assertKnownRequestOutcome();
-    if (input.mode === "receipt")
-      completedIntentId = z
-        .object({ completedIntentId: z.string().min(1) })
-        .parse(value).completedIntentId;
     outcome = { value };
   } catch (error) {
     returnedWithRequest ||= inFlight !== null;
@@ -464,21 +404,12 @@ async function withOwnedQueries<T>(
       if (admitted && queryTerminal && !connectionError && !returnedWithRequest) {
         if (acknowledgedQueryId !== null) await markRequestTerminal(acknowledgedQueryId);
         await assertOwnerActive();
-        if (
-          input.mode === "receipt" &&
-          outcome &&
-          "value" in outcome &&
-          admittedIntentId !== null &&
-          admittedIntentId === completedIntentId
-        )
-          await retireCompletedIntent();
-        if (input.mode === "write" && outcome && "value" in outcome)
+        if (outcome && "value" in outcome)
           await session.query(
             "UPDATE fitness.analytics_query_owner SET intent_id=NULL WHERE resource_id=$1 AND owner_id=$2",
             [input.resourceId, ownerId],
           );
         else if (
-          input.mode === "write" &&
           outcome &&
           "error" in outcome &&
           /^source-group:[a-f0-9]{64}$/.test(input.intentId)

@@ -12,6 +12,7 @@ vi.mock("./routers/inertial-measurement-unit-sync.ts", () => ({
   inertialMeasurementUnitSyncRouter: mockRouter,
 }));
 vi.mock("./routers/activity.ts", () => ({ activityRouter: mockRouter }));
+vi.mock("./routers/activity-location.ts", () => ({ activityLocationRouter: mockRouter }));
 vi.mock("./routers/anomaly-detection.ts", () => ({ anomalyDetectionRouter: mockRouter }));
 vi.mock("./routers/account-erasure.ts", () => ({ accountErasureRouter: mockRouter }));
 vi.mock("./routers/auth.ts", () => ({ authRouter: mockRouter }));
@@ -32,6 +33,7 @@ vi.mock("./routers/daily-metrics.ts", () => ({ dailyMetricsRouter: mockRouter })
 vi.mock("./routers/duration-curves.ts", () => ({ durationCurvesRouter: mockRouter }));
 vi.mock("./routers/efficiency.ts", () => ({ efficiencyRouter: mockRouter }));
 vi.mock("./routers/food.ts", () => ({ foodRouter: mockRouter }));
+vi.mock("./routers/ghost-sessions.ts", () => ({ ghostSessionsRouter: mockRouter }));
 vi.mock("./routers/heart-rate.ts", () => ({ heartRateRouter: mockRouter }));
 vi.mock("./routers/health-kit-sync.ts", () => ({ healthKitSyncRouter: mockRouter }));
 vi.mock("./routers/hiking.ts", () => ({ hikingRouter: mockRouter }));
@@ -57,6 +59,9 @@ vi.mock("./routers/strength.ts", () => ({ strengthRouter: mockRouter }));
 vi.mock("./routers/stress.ts", () => ({ stressRouter: mockRouter }));
 vi.mock("./routers/sync.ts", () => ({ syncRouter: mockRouter }));
 vi.mock("./routers/training.ts", () => ({ trainingRouter: mockRouter }));
+vi.mock("./routers/training-progression.ts", () => ({
+  trainingProgressionRouter: mockRouter,
+}));
 vi.mock("./routers/trends.ts", () => ({ trendsRouter: mockRouter }));
 vi.mock("./routers/watch-altitude-sync.ts", () => ({ watchAltitudeSyncRouter: mockRouter }));
 vi.mock("./routers/whoop-auth.ts", () => ({ whoopAuthRouter: mockRouter }));
@@ -114,6 +119,7 @@ describe("appRouter", () => {
       "inertialMeasurementUnitSync",
       "watchAltitudeSync",
       "activity",
+      "activityLocation",
       "anomalyDetection",
       "accountErasure",
       "auth",
@@ -134,6 +140,7 @@ describe("appRouter", () => {
       "providerGuide",
       "sync",
       "training",
+      "trainingProgression",
       "trends",
       "calendar",
       "clinicalRecords",
@@ -147,6 +154,7 @@ describe("appRouter", () => {
       "efficiency",
       "fileUpload",
       "food",
+      "ghostSessions",
       "heartRate",
       "healthKitSync",
       "whoopAuth",

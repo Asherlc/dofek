@@ -11,13 +11,13 @@ import RNSentry
 /// sample buffer, orientation processor, and data watchdog, and exposes
 /// them as Expo functions/events to the JS layer.
 public class WhoopBleModule: Module {
-    private static let deviceErasureCutoffKey = "dofek_device_erasure_cutoff_v1"
+    static let deviceErasureCutoffKey = "dofek_device_erasure_cutoff_v1"
 
     private let moduleQueue = DispatchQueue(label: "com.dofek.whoop-ble.module")
     internal let connectionManager = WhoopBleConnectionManager()
     internal var captureFailure: String?
     internal var captureSuspended = true
-    private var cleanupFailure: String?
+    var cleanupFailure: String?
     internal var uploader: WhoopBleBackgroundUploader {
         get throws { try WhoopBleUploadRuntime.shared() }
     }
@@ -28,6 +28,9 @@ public class WhoopBleModule: Module {
     internal let cmdFrameParser = WhoopBleFrameParser()
     internal var lastKnownDeviceId: String?
     internal var lastKnownDeviceName: String?
+    internal var lastKnownHistorySupported = false
+    internal var managedHistoryPeripheralId: UUID?
+    internal var historyOffload = WhoopBleHistoryOffload()
     internal var deviceStatePublicationScheduled = false
 
     // MARK: - Diagnostic counters
@@ -103,9 +106,8 @@ public class WhoopBleModule: Module {
                 self.connectionManager.writeToStrap(commandData)
 
                 self.watchdog.recordDataReceived()
-                self.frameParser.reset()
-                self.cmdFrameParser.reset()
                 self.orientationProcessor.reset()
+                self.startManagedHistoryIfEnabled()
 
                 NSLog("[WhoopBLE] startImuStreaming: now streaming")
                 self.emitDeviceState()
@@ -116,6 +118,7 @@ public class WhoopBleModule: Module {
         AsyncFunction("stopImuStreaming") { (promise: Promise) in
             self.connectionManager.bleQueue.async {
                 self.connectionManager.stopStreaming()
+                self.stopManagedHistory()
                 if self.connectionManager.cmdCharacteristic != nil {
                     let commandData = WhoopBleFrameParser.buildCommandData(
                         command: WhoopBleConstants.commandStopRawData
@@ -148,6 +151,10 @@ public class WhoopBleModule: Module {
 
         AsyncFunction("getDeviceSummary") { () -> [String: Any] in
             try self.deviceSummaryPayload()
+        }.runOnQueue(self.moduleQueue)
+
+        AsyncFunction("setManagedHistoryEnabled") { (peripheralId: String, enabled: Bool) in
+            try self.setManagedHistoryEnabled(peripheralId: peripheralId, enabled: enabled)
         }.runOnQueue(self.moduleQueue)
 
         AsyncFunction("getDataPathStats") { () -> [String: Any] in
@@ -234,7 +241,10 @@ public class WhoopBleModule: Module {
                 )
             }
             do {
-                self.connectionManager.syncOnBleQueue { self.captureSuspended = true }
+                self.connectionManager.syncOnBleQueue {
+                    self.captureSuspended = true
+                    self.stopManagedHistory()
+                }
                 try self.uploader.configure(userId: userId, serverURL: serverURL, token: token, headers: headers)
                 self.connectionManager.syncOnBleQueue {
                     self.captureFailure = nil
@@ -254,44 +264,7 @@ public class WhoopBleModule: Module {
         }.runOnQueue(self.moduleQueue)
 
         AsyncFunction("disableUploads") {
-            let operationId = UUID().uuidString
-            let startedAt = ProcessInfo.processInfo.systemUptime
-            var stage = "ble_suspend"
-            func recordStage(_ nextStage: String) {
-                stage = nextStage
-                SentrySDK.logger.info("WHOOP cleanup stage", attributes: [
-                    "operation": "disableUploads", "operationId": operationId, "stage": stage,
-                    "isMainThread": Thread.isMainThread, "threadId": Int(pthread_mach_thread_np(pthread_self())),
-                    "durationMs": (ProcessInfo.processInfo.systemUptime - startedAt) * 1_000
-                ])
-            }
-
-            recordStage("ble_suspend")
-            self.connectionManager.syncOnBleQueue {
-                self.captureSuspended = true
-                self.watchdog.stop()
-            }
-            recordStage("disconnect")
-            self.connectionManager.disconnect()
-            do {
-                recordStage("uploader_bootstrap")
-                let uploader = try self.uploader
-                recordStage("uploader_disable")
-                let cutoff = UserDefaults.standard.object(forKey: Self.deviceErasureCutoffKey) as? Date
-                try uploader.disable(cutoff: cutoff, onStage: recordStage)
-                recordStage("completed")
-                self.cleanupFailure = nil
-            } catch {
-                self.cleanupFailure = error.localizedDescription
-                SentrySDK.logger.error("WHOOP cleanup failed", attributes: [
-                    "operation": "disableUploads", "operationId": operationId,
-                    "stage": "failed", "failedStage": stage,
-                    "isMainThread": Thread.isMainThread, "threadId": Int(pthread_mach_thread_np(pthread_self())),
-                    "durationMs": (ProcessInfo.processInfo.systemUptime - startedAt) * 1_000
-                ])
-                SentrySDK.capture(error: error) { scope in scope.setUser(nil) }
-                throw error
-            }
+            try self.disableUploads()
         }.runOnQueue(self.moduleQueue)
 
         // MARK: - Background reconnection
@@ -303,8 +276,11 @@ public class WhoopBleModule: Module {
         // MARK: - Disconnect
 
         Function("disconnect") { [self] in
-            self.connectionManager.disconnect { [weak self] in
-                self?.emitDeviceState()
+            self.connectionManager.bleQueue.async {
+                self.stopManagedHistory()
+                self.connectionManager.disconnect { [weak self] in
+                    self?.emitDeviceState()
+                }
             }
         }
 
@@ -327,8 +303,11 @@ public class WhoopBleModule: Module {
             do {
                 try self.connectionManager.syncOnBleQueue {
                     self.captureSuspended = true
+                    self.stopManagedHistory()
                     self.watchdog.stop()
-                    try self.uploader.purge(cutoff: retainedCutoff)
+                    try WhoopBleUploadRuntime.withUploaderForCleanup { uploader in
+                        try uploader.purge(cutoff: retainedCutoff)
+                    }
                     self.frameParser.reset()
                     self.cmdFrameParser.reset()
                     self.orientationProcessor.reset()
@@ -342,6 +321,7 @@ public class WhoopBleModule: Module {
                     self.captureDiagnostics = WhoopBleCaptureDiagnostics()
                     self.lastKnownDeviceId = nil
                     self.lastKnownDeviceName = nil
+                    self.lastKnownHistorySupported = false
                     self.connectionManager.disconnect { [weak self] in
                         self?.connectionManager.connectionDiagnostics.clear()
                         self?.emitDeviceState()
@@ -412,15 +392,34 @@ public class WhoopBleModule: Module {
     private func deviceSummaryPayload() throws -> [String: Any] {
         try connectionManager.syncOnBleQueue {
             let connectedPeripheral = connectionManager.connectedPeripheral
-            let peripheralId = connectedPeripheral?.identifier.uuidString ?? lastKnownDeviceId
-            let peripheralName = connectedPeripheral?.name ?? lastKnownDeviceName
-            return [
+            let rejected = connectionManager.rejectedUnsupportedPeripheral
+            let peripheralId: String?
+            let peripheralName: String?
+            if let rejected {
+                peripheralId = rejected.id.uuidString
+                peripheralName = rejected.name
+            } else {
+                peripheralId = connectedPeripheral?.identifier.uuidString ?? lastKnownDeviceId
+                peripheralName = connectedPeripheral?.name ?? lastKnownDeviceName
+            }
+            let battery = connectionManager.batteryStatus
+            var summary: [String: Any] = [
                 "id": (peripheralId as Any?) ?? NSNull(),
                 "name": (peripheralName as Any?) ?? NSNull(),
                 "connectionState": connectionManager.state.rawValue,
                 "imuBufferedSamples": try uploader.sampleCount(stream: .imu),
                 "realtimeBufferedSamples": try uploader.sampleCount(stream: .realtime),
+                "battery": [
+                    "percentage": (battery.percentage as Any?) ?? NSNull(),
+                    "isCharging": (battery.isCharging as Any?) ?? NSNull(),
+                ],
+                "unsupportedDevice": connectionManager.unsupportedDevice,
             ]
+            if lastKnownHistorySupported, let peripheralId, peripheralId == lastKnownDeviceId,
+               let identifier = UUID(uuidString: peripheralId) {
+                summary["managedHistoryEnabled"] = try uploader.isManagedHistoryEnabled(for: identifier)
+            }
+            return summary
         }
     }
 
@@ -449,6 +448,7 @@ public class WhoopBleModule: Module {
         connectionManager.syncOnBleQueue {
             guard captureFailure == nil else { return }
             captureFailure = error.localizedDescription
+            stopManagedHistory()
             SentrySDK.capture(error: error)
             watchdog.stop()
             connectionManager.disconnect()
@@ -477,22 +477,6 @@ public class WhoopBleModule: Module {
             connectionManager.writeToStrap(
                 WhoopBleFrameParser.buildCommandData(command: WhoopBleConstants.commandToggleImuMode)
             )
-        }
-    }
-}
-
-extension WhoopBleModule {
-    /// Install during native Sentry initialization so retired cleanup logs cannot inherit the current account.
-    public static func configureCleanupLogAttribution(_ options: Sentry.Options) {
-        let beforeSendLog = options.beforeSendLog
-        options.beforeSendLog = { log in
-            if log.attributes["operation"]?.value as? String == "disableUploads" {
-                for key in ["user.id", "user.name", "user.email"] {
-                    log.attributes.removeValue(forKey: key)
-                }
-            }
-            if let beforeSendLog { return beforeSendLog(log) }
-            return log
         }
     }
 }

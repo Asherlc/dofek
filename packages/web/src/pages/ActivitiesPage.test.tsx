@@ -4,13 +4,20 @@ import type { ActivityImage } from "@dofek/training/activity-images";
 import { QueryClient, QueryClientProvider, useQuery as useLiveQuery } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 interface MockQuery {
   data: Array<{ date: string; activities: ReturnType<typeof activity>[] }> | undefined;
   isLoading: boolean;
   isError: boolean;
+  isSuccess?: boolean;
+  isFetching?: boolean;
+  isPlaceholderData?: boolean;
+  plannedWindow?: { startDate: string; endDate: string } | null;
+  totalCount?: number;
+  page?: number;
   error: Error | null;
+  refetch?: () => void;
 }
 
 let mockQuery: MockQuery;
@@ -49,9 +56,27 @@ let mockOverviewQuery: {
   isLoading: boolean;
   isError: boolean;
   error: Error | null;
+  refetch?: () => void;
 };
 let weekListInput: unknown;
+let upcomingQueryInput: unknown;
+let upcomingOptions: { placeholderData?: (previousData: unknown) => unknown } | undefined;
+let mockUpcomingQuery: {
+  data: unknown;
+  isLoading: boolean;
+  isError: boolean;
+  isSuccess?: boolean;
+  error: Error | null;
+  isFetching: boolean;
+  isPlaceholderData?: boolean;
+  refetch: () => void;
+};
+let invalidateUpcoming: CallableVitestMock;
+const titleSearchQuery = vi.hoisted(() => vi.fn());
+const locationSearchQuery = vi.hoisted(() => vi.fn());
+const placeLookupQuery = vi.hoisted(() => vi.fn());
 interface WeekListOptions {
+  enabled?: boolean;
   placeholderData?: (previousData: unknown) => unknown;
   refetchInterval?: (query: {
     state: { data?: { days: Array<{ activities: Array<{ location: { kind: string } | null }> }> } };
@@ -59,7 +84,9 @@ interface WeekListOptions {
 }
 let weekListOptions: WeekListOptions | undefined;
 let overviewInput: unknown;
-let overviewOptions: { placeholderData?: (previousData: unknown) => unknown } | undefined;
+let overviewOptions:
+  | { enabled?: boolean; placeholderData?: (previousData: unknown) => unknown }
+  | undefined;
 let bulkDeleteMutate: CallableVitestMock;
 let mergeMutate: CallableVitestMock;
 let restoreProviderAbsentMutate: CallableVitestMock;
@@ -67,11 +94,13 @@ let invalidateWeekList: CallableVitestMock;
 let invalidateActivityOverview: CallableVitestMock;
 let invalidateCalendarData: CallableVitestMock;
 let invalidateActivityList: CallableVitestMock;
+let invalidateFindings: CallableVitestMock;
 let mockBulkDeleteShouldFail: boolean;
 let mockDataHealthQuery: {
   data: unknown;
   isLoading: boolean;
   error: Error | null;
+  refetch?: () => void;
 };
 let processingStatusInput: unknown;
 const mockImagesUseQuery = vi.fn(
@@ -111,10 +140,20 @@ vi.mock("@tanstack/react-router", () => ({
 
 vi.mock("../lib/trpc.ts", () => ({
   trpc: {
+    activityLocation: {
+      places: { useQuery: placeLookupQuery },
+      search: { useInfiniteQuery: locationSearchQuery },
+    },
     calendar: {
+      searchActivities: { useInfiniteQuery: titleSearchQuery },
       weekListV2: {
         useQuery: (
-          input: { page?: number; pageSize?: number },
+          input: {
+            page?: number;
+            pageSize?: number;
+            startDate?: string;
+            endDate?: string;
+          },
           options: WeekListOptions | undefined,
         ) => {
           weekListInput = input;
@@ -130,7 +169,10 @@ vi.mock("../lib/trpc.ts", () => ({
             liveQueryClient ?? queryFixtureClient,
           );
           if (livePageFetch) return liveQuery;
-          const page = input.page ?? 0;
+          // Same-range placeholders keep the prior page payload while input.page advances.
+          const page = mockQuery.isPlaceholderData
+            ? (mockQuery.page ?? 0)
+            : (mockQuery.page ?? input.page ?? 0);
           const pageSize = input.pageSize ?? 20;
           let offset = 0;
           const days = mockQuery.data
@@ -146,20 +188,59 @@ vi.mock("../lib/trpc.ts", () => ({
               };
             })
             .filter((day) => day.activities.length > 0);
+          const plannedWindow =
+            "plannedWindow" in mockQuery
+              ? mockQuery.plannedWindow
+              : input.startDate && input.endDate
+                ? { startDate: input.startDate, endDate: input.endDate }
+                : undefined;
+          const data = days
+            ? {
+                days,
+                totalCount: mockQuery.totalCount ?? offset,
+                page,
+                pageSize,
+                ...(plannedWindow !== undefined ? { plannedWindow } : {}),
+              }
+            : undefined;
           return {
             ...mockQuery,
-            data: days ? { days, totalCount: offset, page, pageSize } : undefined,
+            data,
+            isSuccess:
+              mockQuery.isSuccess ??
+              (!mockQuery.isLoading && !mockQuery.isError && data !== undefined),
+            isFetching: mockQuery.isFetching ?? false,
+            isPlaceholderData: mockQuery.isPlaceholderData ?? false,
           };
         },
       },
       activityOverview: {
         useQuery: (
           input: unknown,
-          options: { placeholderData?: (previousData: unknown) => unknown } | undefined,
+          options:
+            | { enabled?: boolean; placeholderData?: (previousData: unknown) => unknown }
+            | undefined,
         ) => {
           overviewInput = input;
           overviewOptions = options;
           return mockOverviewQuery;
+        },
+      },
+      upcomingWorkouts: {
+        useQuery: (
+          input: unknown,
+          options: { placeholderData?: (previousData: unknown) => unknown } | undefined,
+        ) => {
+          upcomingQueryInput = input;
+          upcomingOptions = options;
+          return {
+            ...mockUpcomingQuery,
+            isSuccess:
+              mockUpcomingQuery.isSuccess ??
+              (!mockUpcomingQuery.isLoading &&
+                !mockUpcomingQuery.isError &&
+                mockUpcomingQuery.data !== undefined),
+          };
         },
       },
     },
@@ -210,17 +291,21 @@ vi.mock("../lib/trpc.ts", () => ({
       dismiss: { useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }) },
     },
     useUtils: () => ({
+      activityLocation: { search: { invalidate: vi.fn() } },
       calendar: {
         weekListV2: {
           invalidate: invalidateWeekList,
           getData: (input: unknown) => liveQueryClient?.getQueryData(["activities", input]),
         },
         activityOverview: { invalidate: invalidateActivityOverview },
+        upcomingWorkouts: { invalidate: invalidateUpcoming },
+        searchActivities: { invalidate: vi.fn() },
         calendarData: { invalidate: invalidateCalendarData },
       },
       activity: {
         list: { invalidate: invalidateActivityList },
       },
+      insights: { findings: { invalidate: invalidateFindings } },
       processing: {
         status: { invalidate: vi.fn() },
       },
@@ -238,10 +323,14 @@ vi.mock("../lib/unitContext.ts", () => ({
 }));
 
 import { branchingSourceTree } from "../components/ActivitySourceDisclosure.fixtures.ts";
+import { samplePlannedWorkout } from "../components/PlannedWorkoutCard.fixtures.ts";
 import { maps, resetMaps } from "../lib/maplibre-test-helpers.ts";
 import { ActivitiesPage } from "./ActivitiesPage.tsx";
 
 vi.mock("maplibre-gl", async () => (await import("../lib/maplibre-test-helpers.ts")).maplibreMock);
+vi.mock("maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url", () => ({
+  default: "/maplibre-worker.js",
+}));
 
 beforeEach(() => {
   queryFixtureClient.clear();
@@ -306,6 +395,34 @@ const mapPreview = {
 };
 
 describe("ActivitiesPage", () => {
+  it("opens Completed and makes both views reachable by keyboard", () => {
+    render(<ActivitiesPage />);
+    const completed = screen.getByRole("tab", { name: "Completed", selected: true });
+    const upcoming = screen.getByRole("tab", { name: "Upcoming", selected: false });
+    expect(completed.tabIndex).toBe(0);
+    expect(upcoming.tabIndex).toBe(-1);
+    const completedPanel = screen.getByRole("tabpanel", { name: "Completed" });
+    const panels = screen.getAllByRole("tabpanel", { hidden: true });
+    expect(panels).toHaveLength(2);
+    expect(completed.getAttribute("aria-controls")).toBe(completedPanel.id);
+    const upcomingPanel = panels.find((panel) => panel.id !== completedPanel.id);
+    expect(upcomingPanel).toMatchObject({ hidden: true });
+    expect(upcoming.getAttribute("aria-controls")).toBe(upcomingPanel?.id);
+    expect(upcomingPanel?.getAttribute("aria-labelledby")).toBe(upcoming.id);
+
+    completed.focus();
+    fireEvent.keyDown(completed, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(upcoming);
+    expect(upcoming.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tabpanel", { name: "Upcoming" })).toBe(upcomingPanel);
+    expect(upcomingPanel?.tabIndex).toBe(0);
+    expect(completedPanel.hidden).toBe(true);
+
+    fireEvent.keyDown(upcoming, { key: "Home" });
+    expect(document.activeElement).toBe(completed);
+    expect(completed.getAttribute("aria-selected")).toBe("true");
+  });
+
   it("uses the primary activity type for unnamed activity links and selection labels", () => {
     mockQuery = {
       data: [
@@ -332,6 +449,35 @@ describe("ActivitiesPage", () => {
     expect(screen.getByRole("checkbox", { name: "Select Running" })).toBeDefined();
   });
 
+  it("renders planned rows in Upcoming without changing completed totals", () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(new Date(2026, 10, 24, 12));
+      mockUpcomingQuery = {
+        ...mockUpcomingQuery,
+        data: [
+          {
+            date: "2026-11-26",
+            workouts: [samplePlannedWorkout],
+          },
+        ],
+      };
+
+      render(<ActivitiesPage />);
+      fireEvent.click(screen.getByRole("tab", { name: "Upcoming" }));
+
+      expect(screen.getByRole("heading", { name: "Workout calendar" })).toBeDefined();
+      expect(screen.getByText("Threshold intervals")).toBeDefined();
+      expect(screen.getByText("Planned")).toBeDefined();
+      expect(upcomingQueryInput).toMatchObject({
+        dateRange: { startDate: "2026-11-24", endDate: "2027-02-21" },
+      });
+      expect(overviewOptions?.enabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   beforeEach(() => {
     mockImagesUseQuery.mockReset();
     mockImagesUseQuery.mockReturnValue({
@@ -339,6 +485,12 @@ describe("ActivitiesPage", () => {
       error: null,
     });
     mockQuery = { data: [], isLoading: false, isError: false, error: null };
+    titleSearchQuery.mockReset();
+    titleSearchQuery.mockReturnValue({ data: undefined, isPending: false });
+    locationSearchQuery.mockReset();
+    locationSearchQuery.mockReturnValue({});
+    placeLookupQuery.mockReset();
+    placeLookupQuery.mockReturnValue({});
     mockOverviewQuery = {
       data: {
         activityCount: 0,
@@ -356,6 +508,19 @@ describe("ActivitiesPage", () => {
     weekListInput = undefined;
     overviewInput = undefined;
     overviewOptions = undefined;
+    upcomingQueryInput = undefined;
+    upcomingOptions = undefined;
+    mockUpcomingQuery = {
+      data: undefined,
+      isLoading: false,
+      isError: false,
+      isSuccess: false,
+      error: null,
+      isFetching: false,
+      isPlaceholderData: false,
+      refetch: vi.fn(),
+    };
+    invalidateUpcoming = vi.fn();
     bulkDeleteMutate = vi.fn();
     mergeMutate = vi.fn();
     restoreProviderAbsentMutate = vi.fn();
@@ -363,9 +528,231 @@ describe("ActivitiesPage", () => {
     invalidateActivityOverview = vi.fn();
     invalidateCalendarData = vi.fn();
     invalidateActivityList = vi.fn();
+    invalidateFindings = vi.fn();
     mockBulkDeleteShouldFail = false;
     mockDataHealthQuery = { data: undefined, isLoading: false, error: null };
     processingStatusInput = undefined;
+  });
+
+  it("shows one notice when activity and processing status queries fail from the same offline condition", () => {
+    const message = "We couldn't reach the server. Check your connection and try again.";
+    mockOverviewQuery = { ...mockOverviewQuery, isError: true, error: new Error(message) };
+    mockQuery = { ...mockQuery, isError: true, error: new Error(message) };
+    mockDataHealthQuery = { data: undefined, isLoading: false, error: new Error(message) };
+
+    render(<ActivitiesPage />);
+
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    expect(screen.queryByText(/No activities in the last/)).toBeNull();
+  });
+
+  it("omits the activity summary when the overview shares an offline failure without cached data", () => {
+    const message = "We couldn't reach the server. Check your connection and try again.";
+    mockOverviewQuery = {
+      ...mockOverviewQuery,
+      data: undefined,
+      isError: true,
+      error: new Error(message),
+    };
+    mockQuery = { ...mockQuery, isError: true, error: new Error(message) };
+    mockDataHealthQuery = { data: undefined, isLoading: false, error: new Error(message) };
+
+    render(<ActivitiesPage />);
+
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    expect(screen.queryAllByText("Loading…")).toHaveLength(0);
+  });
+
+  it("keeps a cached activity summary during a grouped overview failure", () => {
+    const message = "We couldn't reach the server. Check your connection and try again.";
+    mockOverviewQuery = {
+      ...mockOverviewQuery,
+      data: {
+        activityCount: 7,
+        totalMinutes: 0,
+        totalDistanceMeters: 0,
+        totalDistanceState: { status: "available" },
+        totalElevationGainM: 0,
+        totalElevationState: { status: "available" },
+        activityTypes: [],
+      },
+      isError: true,
+      error: new Error(message),
+    };
+    mockQuery = { ...mockQuery, isError: true, error: new Error(message) };
+    mockDataHealthQuery = { data: undefined, isLoading: false, error: new Error(message) };
+
+    render(<ActivitiesPage />);
+
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    expect(screen.getByText("7")).toBeTruthy();
+    expect(screen.queryAllByText("Loading…")).toHaveLength(0);
+  });
+
+  it("shared connection retry refetches the failed activity list too", () => {
+    const message = "We couldn't reach the server. Check your connection and try again.";
+    const overviewRefetch = vi.fn();
+    const listRefetch = vi.fn();
+    const processingRefetch = vi.fn();
+    mockOverviewQuery = {
+      ...mockOverviewQuery,
+      isError: true,
+      error: new Error(message),
+      refetch: overviewRefetch,
+    };
+    mockQuery = { ...mockQuery, isError: true, error: new Error(message), refetch: listRefetch };
+    mockDataHealthQuery = {
+      data: undefined,
+      isLoading: false,
+      error: new Error(message),
+      refetch: processingRefetch,
+    };
+
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(overviewRefetch).toHaveBeenCalledOnce();
+    expect(listRefetch).toHaveBeenCalledOnce();
+    expect(processingRefetch).toHaveBeenCalledOnce();
+  });
+
+  it("does not count a hidden overview failure while searching", () => {
+    const message = "We couldn't reach the server. Check your connection and try again.";
+    const searchRefetch = vi.fn();
+    titleSearchQuery.mockReturnValue({
+      data: undefined,
+      isError: true,
+      error: new Error(message),
+      isFetching: false,
+      refetch: searchRefetch,
+    });
+    mockOverviewQuery = { ...mockOverviewQuery, isError: true, error: new Error(message) };
+
+    render(<ActivitiesPage />);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity titles" }), {
+      target: { value: "Ride" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(searchRefetch).toHaveBeenCalledOnce();
+  });
+
+  it("searches titles outside the browsing date range and returns to the list when cleared", () => {
+    const fetchNextPage = vi.fn();
+    titleSearchQuery.mockImplementation((_input, options) => ({
+      data: options.enabled
+        ? {
+            pages: [
+              {
+                activities: [activity({ id: "old", name: "Golden Hill Ride", date: "2021-05-14" })],
+              },
+            ],
+          }
+        : undefined,
+      hasNextPage: true,
+      fetchNextPage,
+    }));
+    render(<ActivitiesPage />);
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity titles" }), {
+      target: { value: " golden hi " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    expect(titleSearchQuery).toHaveBeenLastCalledWith(
+      { title: "golden hi", pageSize: 20 },
+      expect.objectContaining({ enabled: true }),
+    );
+    expect(screen.getByRole("link", { name: "Golden Hill Ride" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(fetchNextPage).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(screen.queryByRole("link", { name: "Golden Hill Ride" })).toBeNull();
+  });
+
+  it("shows a retryable search error when refreshing an empty result fails", () => {
+    const refetch = vi.fn();
+    titleSearchQuery.mockReturnValue({
+      data: { pages: [{ activities: [] }] },
+      isError: true,
+      error: new Error("Activity search is temporarily unavailable."),
+      refetch,
+    });
+    render(<ActivitiesPage />);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity titles" }), {
+      target: { value: "golden hill" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    expect(screen.queryByText("No matching activities.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(refetch).toHaveBeenCalledOnce();
+  });
+
+  it("uses the selected place, retains sport, and supports pagination and clearing", () => {
+    const fetchNextPage = vi.fn();
+    const refetch = vi.fn();
+    if (mockOverviewQuery.data) mockOverviewQuery.data.activityTypes = ["running"];
+    placeLookupQuery.mockImplementation((_input, options) => ({
+      data: options.enabled
+        ? [{ id: "oakland", label: "Oakland, CA", latitude: 37.8, longitude: -122.3 }]
+        : undefined,
+    }));
+    locationSearchQuery.mockImplementation((input, options) => {
+      if (input.activityType) {
+        return {
+          isError: true,
+          error: new Error("Location search is temporarily unavailable."),
+          refetch,
+        };
+      }
+      return {
+        data:
+          options.enabled && input.location.kind === "nearby"
+            ? { pages: [{ activities: [activity({ name: "Oakland Run", date: "2026-03-18" })] }] }
+            : undefined,
+        hasNextPage: true,
+        fetchNextPage,
+      };
+    });
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Location" }));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Oakland" } });
+    fireEvent.click(screen.getByRole("button", { name: "Look up a place" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Upcoming" }));
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(placeLookupQuery).toHaveBeenLastCalledWith(
+      { query: "Oakland" },
+      expect.objectContaining({ enabled: false }),
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "Completed" }));
+    expect(screen.getByRole("searchbox", { name: "Search activity locations" })).toMatchObject({
+      value: "Oakland",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Oakland, CA" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Upcoming" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Completed" }));
+    expect(screen.getByRole("searchbox", { name: "Search activity locations" })).toMatchObject({
+      value: "Oakland",
+    });
+    expect(screen.getByRole("link", { name: "Oakland Run" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(fetchNextPage).toHaveBeenCalledOnce();
+    fireEvent.change(screen.getByRole("combobox", { name: "Activity type" }), {
+      target: { value: "running" },
+    });
+    expect(locationSearchQuery).toHaveBeenLastCalledWith(
+      {
+        location: { kind: "nearby", latitude: 37.8, longitude: -122.3 },
+        activityType: "running",
+        pageSize: 20,
+      },
+      expect.objectContaining({ enabled: true }),
+    );
+    expect(screen.getByText("Location search is temporarily unavailable.")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(refetch).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(screen.queryByText("Near Oakland, CA")).toBeNull();
   });
 
   it("loads one photo only for visible cards without a map", () => {
@@ -491,10 +878,11 @@ describe("ActivitiesPage", () => {
   });
 
   it("uses QueryStatePanel for empty state", () => {
+    mockUpcomingQuery = { ...mockUpcomingQuery, data: [], isSuccess: true };
     render(<ActivitiesPage />);
 
     expect(screen.getByTestId("query-state-empty")).toBeDefined();
-    expect(screen.getByText("No activities in the last 4 weeks.")).toBeDefined();
+    expect(screen.getByText("No workouts in this date range.")).toBeDefined();
   });
 
   it("renders server-provided stat labels and values", () => {
@@ -530,6 +918,12 @@ describe("ActivitiesPage", () => {
       false,
     );
     expect(interval?.({ state: {} })).toBe(false);
+    const searchInterval = locationSearchQuery.mock.lastCall?.[1].refetchInterval;
+    const readyPage = { activities: [{ location: { kind: "recorded_gps" } }] };
+    const pendingPage = { activities: [{ location: { kind: "processing" } }] };
+    expect(searchInterval?.({ state: { data: { pages: [readyPage, pendingPage] } } })).toBe(3000);
+    expect(searchInterval?.({ state: { data: { pages: [readyPage] } } })).toBe(false);
+    expect(searchInterval?.({ state: {} })).toBe(false);
   });
 
   it("keeps placeholder activity data visible during background refetch errors", () => {
@@ -730,12 +1124,14 @@ describe("ActivitiesPage", () => {
     };
 
     render(<ActivitiesPage />);
-    fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "8" } });
+    fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "8-weeks" } });
     fireEvent.change(screen.getByLabelText("Activity type"), { target: { value: "running" } });
 
     expect(weekListInput).toEqual({
       weeks: 8,
+      startDate: expect.any(String),
       endDate: expect.any(String),
+      dateOrder: "newest",
       activityType: "running",
       page: 0,
       pageSize: 20,
@@ -756,8 +1152,10 @@ describe("ActivitiesPage", () => {
     fireEvent.click(screen.getByLabelText("Show hidden activities"));
 
     expect(weekListInput).toEqual({
-      weeks: 4,
+      weeks: 1,
+      startDate: expect.any(String),
       endDate: expect.any(String),
+      dateOrder: "newest",
       includeProviderAbsent: true,
       page: 0,
       pageSize: 20,
@@ -1002,6 +1400,7 @@ describe("ActivitiesPage", () => {
       expect(invalidateWeekList).toHaveBeenCalled();
       expect(invalidateActivityOverview).toHaveBeenCalled();
       expect(invalidateActivityList).toHaveBeenCalled();
+      expect(invalidateFindings).toHaveBeenCalled();
     });
   });
 
@@ -1030,6 +1429,7 @@ describe("ActivitiesPage", () => {
       expect(invalidateActivityOverview).toHaveBeenCalled();
       expect(invalidateCalendarData).toHaveBeenCalled();
       expect(invalidateActivityList).toHaveBeenCalled();
+      expect(invalidateFindings).toHaveBeenCalled();
     });
   });
 
@@ -1182,7 +1582,7 @@ describe("ActivitiesPage", () => {
       </QueryClientProvider>,
     );
     await screen.findByText("Previous Range Ride");
-    fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "8" } });
+    fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "8-weeks" } });
     await screen.findByText("Selected range is unavailable.");
     expect(screen.queryByText("Previous Range Ride")).toBeNull();
   });
@@ -1212,7 +1612,7 @@ describe("ActivitiesPage", () => {
     fireEvent.click(screen.getByText("Ride 20"));
     expect(screen.getByRole("button", { name: "Merge" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByText("Select activities of one type to merge.")).toBeDefined();
-    expect(overviewInput).toEqual({ weeks: 4, endDate: expect.any(String) });
+    expect(overviewInput).toEqual({ weeks: 1, endDate: expect.any(String) });
   });
 
   it("paginates the activity card history", () => {
@@ -1284,6 +1684,7 @@ describe("ActivitiesPage", () => {
       expect(invalidateWeekList).toHaveBeenCalled();
       expect(invalidateActivityOverview).toHaveBeenCalled();
       expect(invalidateActivityList).toHaveBeenCalled();
+      expect(invalidateFindings).toHaveBeenCalled();
     });
   });
 
@@ -1356,12 +1757,528 @@ describe("ActivitiesPage", () => {
   });
 
   it("uses the hidden-activity empty state after the user includes provider-absent activities", () => {
+    mockUpcomingQuery = { ...mockUpcomingQuery, data: [], isSuccess: true };
     render(<ActivitiesPage />);
     fireEvent.click(screen.getByRole("checkbox", { name: "Show hidden activities" }));
 
-    expect(
-      screen.getByText("No activities in the last 4 weeks, including hidden ones."),
-    ).toBeTruthy();
+    expect(screen.getByText(/No workouts in this date range/)).toBeTruthy();
     expect(weekListInput).toMatchObject({ includeProviderAbsent: true });
+  });
+
+  describe("workout calendar agenda", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date(2026, 10, 24, 12));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("defaults to newest completed timestamps and switches to all of today's and future plans", () => {
+      mockQuery = {
+        data: [
+          {
+            date: "2026-11-24",
+            activities: [
+              activity({ id: "late", name: "Evening ride", startedAt: "2026-11-24T20:00:00Z" }),
+              activity({ id: "early", name: "Morning ride", startedAt: "2026-11-24T08:00:00Z" }),
+            ],
+          },
+          {
+            date: "2026-11-23",
+            activities: [
+              activity({ id: "older", name: "Yesterday ride", startedAt: "2026-11-23T08:00:00Z" }),
+            ],
+          },
+        ],
+        isLoading: false,
+        isError: false,
+        isSuccess: true,
+        error: null,
+      };
+      const plan = (id: string, sportType: string | null, startTime: string | null) => ({
+        id,
+        title: id,
+        sportType,
+        startTime,
+        providerId: "intervals.icu",
+        description: null,
+        steps: [],
+      });
+      mockUpcomingQuery = {
+        ...mockUpcomingQuery,
+        isSuccess: true,
+        data: [
+          {
+            date: "2026-11-24",
+            workouts: [
+              plan("No start time today", null, null),
+              plan("Earlier today", "Ride", "06:00"),
+              plan("Later today", "running", "18:00"),
+            ],
+          },
+          { date: "2026-11-26", workouts: [plan("Future ride", "cycling", "09:00")] },
+        ],
+      };
+      if (mockOverviewQuery.data) mockOverviewQuery.data.activityTypes = ["running"];
+      render(<ActivitiesPage />);
+      expect(weekListInput).toMatchObject({ dateOrder: "newest", page: 0 });
+      expect(upcomingOptions).toMatchObject({ enabled: false });
+      expect(screen.getByRole("tab", { name: "Completed" }).getAttribute("aria-selected")).toBe(
+        "true",
+      );
+      const before = (first: string, second: string) =>
+        expect(
+          screen.getByText(first).compareDocumentPosition(screen.getByText(second)) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+      before("Evening ride", "Morning ride");
+      before("Morning ride", "Yesterday ride");
+      expect(screen.queryByText("Earlier today")).toBeNull();
+      fireEvent.change(screen.getByLabelText("Activity type"), { target: { value: "running" } });
+      fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select Evening ride" }));
+      fireEvent.click(screen.getByRole("tab", { name: "Upcoming" }));
+      expect(upcomingOptions).toMatchObject({ enabled: true });
+      expect(upcomingQueryInput).toEqual({
+        dateRange: { startDate: "2026-11-24", endDate: "2027-02-21" },
+      });
+      expect(screen.queryByText("Evening ride")).toBeNull();
+      before("Earlier today", "Later today");
+      before("Later today", "No start time today");
+      before("No start time today", "Future ride");
+      fireEvent.change(screen.getByLabelText("Activity type"), { target: { value: "cycling" } });
+      expect(screen.getByText("Earlier today")).toBeDefined();
+      expect(screen.getByText("Future ride")).toBeDefined();
+      expect(screen.queryByText("Later today")).toBeNull();
+      expect(screen.queryByText("No start time today")).toBeNull();
+      expect(upcomingQueryInput).toEqual({
+        dateRange: { startDate: "2026-11-24", endDate: "2027-02-21" },
+      });
+      fireEvent.click(screen.getByRole("tab", { name: "Completed" }));
+      expect(screen.getByRole("button", { name: "Select activities" })).toBeDefined();
+      expect(screen.getByText("Evening ride")).toBeDefined();
+      expect(weekListInput).toMatchObject({ activityType: "running" });
+    });
+    it("includes recorded search in shared connection retry in Completed", () => {
+      const searchRefetch = vi.fn();
+      const processingRefetch = vi.fn();
+      const message = "We couldn't reach the server. Check your connection and try again.";
+      titleSearchQuery.mockReturnValue({
+        data: undefined,
+        isError: true,
+        error: new Error(message),
+        isFetching: false,
+        hasNextPage: false,
+        refetch: searchRefetch,
+      });
+      mockDataHealthQuery = {
+        ...mockDataHealthQuery,
+        error: new Error(message),
+        refetch: processingRefetch,
+      };
+
+      render(<ActivitiesPage />);
+      fireEvent.change(screen.getByRole("searchbox", { name: "Search activity titles" }), {
+        target: { value: "Ride" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+      expect(screen.getAllByText(message)).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(searchRefetch).toHaveBeenCalledOnce();
+      expect(processingRefetch).toHaveBeenCalledOnce();
+    });
+
+    it("does not show empty weekday copy while a feed is still in flight", () => {
+      mockQuery = {
+        data: [{ date: "2026-11-24", activities: [activity({ name: "Morning ride" })] }],
+        isLoading: false,
+        isError: false,
+        isSuccess: true,
+        error: null,
+      };
+      mockUpcomingQuery = {
+        ...mockUpcomingQuery,
+        data: undefined,
+        isLoading: true,
+        isSuccess: false,
+        isError: false,
+        error: null,
+      };
+
+      render(<ActivitiesPage />);
+
+      expect(screen.getByText("Morning ride")).toBeDefined();
+      expect(screen.queryByText("No workouts")).toBeNull();
+      expect(screen.queryByText("No workouts in this date range.")).toBeNull();
+    });
+
+    it("shows plans when the completed feed fails before the first load", () => {
+      mockQuery = {
+        data: undefined,
+        isLoading: false,
+        isError: true,
+        isSuccess: false,
+        error: new Error("Activity history is unavailable."),
+      };
+      mockUpcomingQuery = {
+        ...mockUpcomingQuery,
+        data: [
+          {
+            date: "2026-11-26",
+            workouts: [
+              {
+                id: "plan-2",
+                providerId: "intervals.icu",
+                title: "Easy endurance",
+                description: null,
+                sportType: "cycling",
+                startTime: null,
+                steps: [],
+              },
+            ],
+          },
+        ],
+        isSuccess: true,
+      };
+
+      render(<ActivitiesPage />);
+      fireEvent.click(screen.getByRole("tab", { name: "Upcoming" }));
+
+      expect(upcomingQueryInput).toEqual({
+        dateRange: { startDate: "2026-11-24", endDate: "2027-02-21" },
+      });
+      expect(screen.getByText("Easy endurance")).toBeDefined();
+      expect(screen.queryByText("Activity history is unavailable.")).toBeNull();
+      expect(screen.queryByText("No workouts in this date range.")).toBeNull();
+    });
+
+    it("keeps completed cards while same-range paging uses placeholder data", () => {
+      mockQuery = {
+        data: [
+          {
+            date: "2026-11-20",
+            activities: [
+              activity({ id: "older", name: "Older ride", startedAt: "2026-11-20T15:00:00.000Z" }),
+            ],
+          },
+        ],
+        isLoading: false,
+        isError: false,
+        isSuccess: true,
+        isPlaceholderData: false,
+        page: 0,
+        totalCount: 40,
+        error: null,
+      };
+
+      const { rerender } = render(<ActivitiesPage />);
+      fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "4-weeks" } });
+      expect(weekListInput).toMatchObject({
+        startDate: "2026-10-28",
+        endDate: "2026-11-24",
+        page: 0,
+      });
+      expect(screen.getByText("Older ride")).toBeDefined();
+
+      // Same-range soft page: keep prior page payload as placeholder while requesting page 1.
+      mockQuery = { ...mockQuery, isPlaceholderData: true, page: 0 };
+      fireEvent.click(screen.getByRole("button", { name: "Next activities page" }));
+
+      expect(weekListInput).toMatchObject({ page: 1 });
+      expect(screen.getByText("Older ride")).toBeDefined();
+
+      mockQuery = {
+        data: [
+          {
+            date: "2026-11-18",
+            activities: [
+              ...Array.from({ length: 20 }, (_, index) =>
+                activity({
+                  id: `pad-${index}`,
+                  name: `Pad ride ${index}`,
+                  startedAt: "2026-11-19T15:00:00.000Z",
+                }),
+              ),
+              activity({
+                id: "newer-page",
+                name: "Next page ride",
+                startedAt: "2026-11-18T15:00:00.000Z",
+              }),
+            ],
+          },
+        ],
+        isLoading: false,
+        isError: false,
+        isSuccess: true,
+        isPlaceholderData: false,
+        page: 1,
+        totalCount: 40,
+        error: null,
+      };
+      rerender(<ActivitiesPage />);
+
+      expect(screen.getByText("Next page ride")).toBeDefined();
+
+      expect(screen.queryByText("Older ride")).toBeNull();
+    });
+
+    it("resets page and selection when the agenda span rolls into a new week", async () => {
+      vi.setSystemTime(new Date(2026, 10, 29, 23, 59, 58));
+      mockQuery = {
+        data: [
+          {
+            date: "2026-11-29",
+            activities: [
+              activity({
+                id: "sunday-ride",
+                name: "Sunday ride",
+                startedAt: "2026-11-29T18:00:00.000Z",
+              }),
+            ],
+          },
+        ],
+        isLoading: false,
+        isError: false,
+        isSuccess: true,
+        totalCount: 40,
+        error: null,
+      };
+      mockUpcomingQuery = { ...mockUpcomingQuery, data: [], isSuccess: true };
+
+      render(<ActivitiesPage />);
+      expect(weekListInput).toMatchObject({
+        startDate: "2026-11-23",
+        endDate: "2026-11-29",
+        page: 0,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select Sunday ride" }));
+      expect(screen.getByRole("checkbox", { name: "Select Sunday ride" })).toBeChecked();
+      fireEvent.click(screen.getByRole("button", { name: "Next activities page" }));
+      expect(weekListInput).toMatchObject({ page: 1 });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_100);
+      });
+
+      expect(weekListInput).toMatchObject({
+        startDate: "2026-11-30",
+        endDate: "2026-12-06",
+        page: 0,
+      });
+      expect(screen.getByRole("button", { name: "Select activities" })).toBeDefined();
+      expect(screen.queryByRole("checkbox", { name: "Select Sunday ride" })).toBeNull();
+    });
+
+    it("ignores completed placeholder cards from a previous range", () => {
+      mockQuery = {
+        data: [
+          {
+            date: "2026-11-10",
+            activities: [activity({ name: "Historical ride" })],
+          },
+        ],
+        isLoading: false,
+        isError: false,
+        isSuccess: true,
+        error: null,
+      };
+      const { rerender } = render(<ActivitiesPage />);
+      fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "4-weeks" } });
+      expect(screen.getByText("Historical ride")).toBeDefined();
+      mockQuery = { ...mockQuery, isPlaceholderData: true, isSuccess: true };
+      fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "this-week" } });
+      rerender(<ActivitiesPage />);
+
+      expect(screen.queryByText("Historical ride")).toBeNull();
+
+      expect(screen.queryAllByText("No workouts")).toHaveLength(0);
+      expect(screen.queryByText("No workouts in this date range.")).toBeNull();
+    });
+
+    it.each([
+      {
+        label: "completed",
+        errorText: "Activity history is unavailable.",
+        setup: () => {
+          const completedRefetch = vi.fn();
+          mockQuery = {
+            data: undefined,
+            isLoading: false,
+            isError: true,
+            isSuccess: false,
+            error: new Error("Activity history is unavailable."),
+            refetch: completedRefetch,
+          };
+          mockUpcomingQuery = {
+            ...mockUpcomingQuery,
+            data: undefined,
+            isLoading: true,
+            isFetching: true,
+            isSuccess: false,
+            isError: false,
+            error: null,
+            refetch: vi.fn(),
+          };
+          return completedRefetch;
+        },
+      },
+      {
+        label: "planned",
+        errorText: "Schedule is temporarily unavailable.",
+        setup: () => {
+          const plannedRefetch = vi.fn();
+          mockQuery = {
+            data: undefined,
+            isLoading: true,
+            isError: false,
+            isSuccess: false,
+            error: null,
+            refetch: vi.fn(),
+          };
+          mockUpcomingQuery = {
+            ...mockUpcomingQuery,
+            data: undefined,
+            isLoading: false,
+            isFetching: false,
+            isSuccess: false,
+            isError: true,
+            error: new Error("Schedule is temporarily unavailable."),
+            refetch: plannedRefetch,
+          };
+          return plannedRefetch;
+        },
+      },
+    ] as const)(
+      "keeps a $label feed error visible while the other feed is still loading",
+      ({ label, errorText, setup }) => {
+        const retry = setup();
+        render(<ActivitiesPage />);
+        if (label === "planned") fireEvent.click(screen.getByRole("tab", { name: "Upcoming" }));
+
+        expect(screen.getByText(errorText)).toBeDefined();
+        expect(screen.queryByTestId("query-state-loading")).toBeNull();
+        expect(screen.queryByText("No workouts in this date range.")).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+        expect(retry).toHaveBeenCalledOnce();
+      },
+    );
+
+    it("hides range-level empty when the visible page is empty but the range still has activities", () => {
+      mockQuery = {
+        data: [],
+        isLoading: false,
+        isError: false,
+        isSuccess: true,
+        totalCount: 40,
+        page: 1,
+        error: null,
+      };
+      mockUpcomingQuery = { ...mockUpcomingQuery, data: [], isSuccess: true };
+
+      render(<ActivitiesPage />);
+
+      expect(screen.queryByText("No workouts in this date range.")).toBeNull();
+      expect(screen.getByRole("navigation", { name: "activities pagination" })).toBeDefined();
+      expect(screen.getByRole("button", { name: "Previous activities page" })).toBeDefined();
+    });
+
+    it("keeps completed totals when the planned feed fails", () => {
+      mockQuery = {
+        data: [{ date: "2026-11-24", activities: [activity({ name: "Morning ride" })] }],
+        isLoading: false,
+        isError: false,
+        error: null,
+      };
+      mockOverviewQuery = {
+        ...mockOverviewQuery,
+        data: {
+          activityCount: 1,
+          totalMinutes: 52,
+          totalDistanceMeters: 0,
+          totalDistanceState: { status: "available" },
+          totalElevationGainM: 0,
+          totalElevationState: { status: "available" },
+          activityTypes: ["road_cycling"],
+        },
+      };
+      mockUpcomingQuery = {
+        ...mockUpcomingQuery,
+        data: undefined,
+        isError: true,
+        error: new Error("Schedule is temporarily unavailable."),
+        refetch: vi.fn(),
+      };
+
+      render(<ActivitiesPage />);
+
+      expect(screen.getByText("Morning ride")).toBeDefined();
+      expect(screen.getByText("1")).toBeDefined();
+      expect(screen.queryByText("Schedule is temporarily unavailable.")).toBeNull();
+    });
+
+    it("retains planned rows during a same-range planned refetch", () => {
+      const planned = [
+        {
+          date: "2026-11-26",
+          workouts: [
+            {
+              id: "plan-2",
+              providerId: "intervals.icu",
+              title: "Easy endurance",
+              description: null,
+              sportType: "cycling",
+              startTime: null,
+              steps: [],
+            },
+          ],
+        },
+      ];
+      mockUpcomingQuery = {
+        ...mockUpcomingQuery,
+        data: planned,
+        isSuccess: true,
+        isFetching: true,
+        isPlaceholderData: false,
+      };
+
+      render(<ActivitiesPage />);
+      fireEvent.click(screen.getByRole("tab", { name: "Upcoming" }));
+
+      expect(screen.getByText("Easy endurance")).toBeDefined();
+      expect(upcomingOptions?.placeholderData).toBeUndefined();
+    });
+
+    it("shows Snapshot with the import date for a disconnected plan", () => {
+      mockUpcomingQuery = {
+        ...mockUpcomingQuery,
+        data: [
+          {
+            date: "2026-11-26",
+            workouts: [
+              {
+                id: "snap-1",
+                providerId: "intervals.icu",
+                title: "Easy endurance",
+                description: null,
+                sportType: "cycling",
+                startTime: null,
+                steps: [],
+                snapshotImportedAt: "2026-11-20T12:00:00.000Z",
+              },
+            ],
+          },
+        ],
+      };
+
+      render(<ActivitiesPage />);
+      fireEvent.click(screen.getByRole("tab", { name: "Upcoming" }));
+
+      expect(screen.getByText(/Snapshot/)).toBeDefined();
+      expect(screen.getByText(/Nov 20, 2026/)).toBeDefined();
+    });
   });
 });

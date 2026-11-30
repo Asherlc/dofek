@@ -186,6 +186,9 @@ export function ProviderDetailPage() {
               trpcUtils.providerDetail.availableDataTypes.invalidate({ providerId });
               trpcUtils.providerDetail.logs.invalidate();
               trpcUtils.providerDetail.records.invalidate();
+              trpcUtils.dailyMetrics.recorded.invalidate();
+              trpcUtils.calendar.upcomingWorkouts.invalidate();
+              trpcUtils.insights.findings.invalidate();
             },
             onError: (error) => {
               captureException(error, {

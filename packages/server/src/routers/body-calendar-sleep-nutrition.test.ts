@@ -186,12 +186,14 @@ describe("sleepRouter", () => {
     awake_minutes: 30,
     efficiency_pct: 93.5,
     staging_available: true,
+    sleep_onset: null,
+    source_session_ids: [],
   };
 
   describe("list", () => {
     it("returns sleep rows", async () => {
       const caller = makeCaller(sleepRouter, [sleepRow]);
-      const result = await caller.list({ days: 30 });
+      const result = await caller.list({ days: 30, endDate: sleepRow.date });
       expect(result).toEqual([sleepRow]);
     });
   });

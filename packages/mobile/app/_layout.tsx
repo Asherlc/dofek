@@ -1,9 +1,18 @@
 import * as Sentry from "@sentry/react-native";
 import { QueryClientProvider } from "@tanstack/react-query";
+import * as Device from "expo-device";
 import { Stack, usePathname, useRouter } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  AppState,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AccountDeletionStatusScreen } from "../components/AccountDeletionStatusScreen";
 import {
@@ -42,6 +51,7 @@ import { createAppQueryClient } from "../lib/query-client";
 import { rootStackScreenOptions } from "../lib/root-stack-screen-options";
 import { runAfterUiIdle } from "../lib/runAfterUiIdle";
 import { getTrpcUrl } from "../lib/server";
+import { registerSleepWidgetPublisher } from "../lib/sleep-widget";
 import {
   finishStartupPhase,
   markAppInteractive,
@@ -185,6 +195,7 @@ function AuthGate() {
   const {
     accountErasureCleanupInProgress,
     accountSessionOwnerNonce,
+    isCurrentSessionOwner,
     user,
     serverUrl,
     isLoading,
@@ -210,19 +221,28 @@ function AuthGate() {
   const startupInteractiveMarkedRef = useRef(false);
   const localCleanupBlocksSession =
     localCleanupPending && (!user || localCleanupOwnerNonce === accountSessionOwnerNonce);
+  // Global erasure can stay true under a stale lease while a replacement user is present.
+  // Only retire alerts when that gate means this device has no current user.
   const collectionSessionEnded =
-    accountErasureCleanupInProgress ||
+    (accountErasureCleanupInProgress && !user) ||
     localCleanupBlocksSession ||
     (!isLoading && !bootstrapError && !user);
-  useCollectionNotifications(
-    collectionSessionEnded
-      ? false
-      : !isLoading && !bootstrapError && deletionRecoveryReady && backgroundSyncReady
-        ? true
-        : undefined,
-  );
+  const collectionReady =
+    !accountErasureCleanupInProgress &&
+    !isLoading &&
+    !bootstrapError &&
+    deletionRecoveryReady &&
+    backgroundSyncReady;
+  useCollectionNotifications(collectionSessionEnded ? false : collectionReady ? true : undefined, {
+    sessionOwnerNonce: accountSessionOwnerNonce,
+    isCurrentSessionOwner,
+  });
 
   const [queryClient] = useState(createAppQueryClient);
+
+  useEffect(() => {
+    return registerSleepWidgetPublisher({ queryClient }).dispose;
+  }, [queryClient]);
 
   useEffect(() => {
     finishStartupPhase("javascript", "ready");
@@ -251,9 +271,6 @@ function AuthGate() {
 
   const healthKitSyncClient: SyncTrpcClient = useMemo(
     () => ({
-      clinicalRecords: {
-        push: { mutate: (input) => trpcClient.clinicalRecords.push.mutate(input) },
-      },
       healthKitSync: {
         recordSync: { mutate: (input) => trpcClient.healthKitSync.recordSync.mutate(input) },
         deleteQuantitySamples: {
@@ -604,18 +621,17 @@ function AuthGate() {
       <TelemetryRouteSync isAuthenticated isLoading={false} />
       <HealthKitManualSyncProvider controller={manualSyncController}>
         <MobileQueryPersistenceProvider key={user.id} queryClient={queryClient} userId={user.id}>
-          {backgroundSyncReady && userId && sessionToken && (
-            <WhoopBleSyncManager userId={userId} token={sessionToken} serverURL={serverUrl} />
-          )}
+          {(Platform.OS !== "ios" || Device.isDevice) &&
+            backgroundSyncReady &&
+            userId &&
+            sessionToken && (
+              <WhoopBleSyncManager userId={userId} token={sessionToken} serverURL={serverUrl} />
+            )}
           {backgroundSyncReady && <BleHeartRateSyncManager trpcClient={trpcClient} />}
           <Stack screenOptions={rootStackScreenOptions}>
             <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-            <Stack.Screen
-              name="providers"
-              options={{
-                headerShown: false,
-              }}
-            />
+            <Stack.Screen name="providers/index" options={{ title: "Data Sources" }} />
+            <Stack.Screen name="providers/[id]" options={{ title: "Provider Detail" }} />
             <Stack.Screen
               name="settings"
               options={{
@@ -664,6 +680,9 @@ function AuthGate() {
                 title: "Nutrition Analytics",
               }}
             />
+            <Stack.Screen name="food" options={{ title: "Nutrition" }} />
+            <Stack.Screen name="recovery" options={{ title: "Recovery" }} />
+            <Stack.Screen name="strain" options={{ title: "Training" }} />
             <Stack.Screen
               name="sleep"
               options={{

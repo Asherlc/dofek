@@ -45,6 +45,11 @@ vi.mock("expo-constants", () => ({
   default: { platform: { ios: { buildNumber: "test-build" } } },
 }));
 
+// ── expo-device mock ────────────────────────────────────────────────
+// Default to a physical device so existing tests exercise the device path.
+// Simulator regressions override this with a suite-local mock.
+vi.mock("expo-device", () => ({ isDevice: true }));
+
 vi.mock("expo-crypto", () => ({
   randomUUID: vi.fn(() => crypto.randomUUID()),
 }));
@@ -373,6 +378,7 @@ vi.mock("react-native", () => {
   const Alert = { alert: vi.fn() };
   const AccessibilityInfo = {
     announceForAccessibility: vi.fn(),
+    announceForAccessibilityWithOptions: vi.fn(),
     sendAccessibilityEvent: vi.fn(),
   };
   const Linking = { openURL: vi.fn(() => Promise.resolve()) };
@@ -605,6 +611,10 @@ vi.mock("expo-haptics", () => ({
 }));
 
 // ── HealthKit native module mock ─────────────────────────────────────
+vi.mock("./modules/sleep-widget", () => ({
+  replaceSnapshot: vi.fn(),
+}));
+
 vi.mock("./modules/health-kit", async () => {
   const { createEmptyAnchoredQueryResult } = await import("./modules/health-kit/test-helpers");
   return {
@@ -653,6 +663,7 @@ vi.mock("./modules/core-motion", () => ({
 vi.mock("./modules/background-refresh", () => ({
   enableCollectionNotifications: vi.fn(() => Promise.resolve(true)),
   disableCollectionNotifications: vi.fn(),
+  retireCollectionNotifications: vi.fn(() => Promise.resolve()),
   getDiagnostics: vi.fn(() => ({ events: [], overflowCount: 0 })),
   clearDiagnostics: vi.fn(),
   scheduleRefresh: vi.fn(),

@@ -76,17 +76,31 @@ describe("recoveryRouter", () => {
     const today = new Date().toISOString().slice(0, 10);
     return rows.map((row) => {
       const durationMinutes = Number(row.duration_minutes ?? 480);
+      const providerId = String(row.provider_id ?? "apple_health");
+      const sessionId = `session-${String(row.date ?? today)}-${providerId}`;
+      // The canonical sleep reader consumes reconciled episode rows, not daily_sleep rows.
+      const episodeFields = {
+        selected_session_id: sessionId,
+        source_session_ids: [sessionId],
+        source_providers: [providerId],
+        is_nap: false,
+        sleep_kind_recorded: true,
+        sleep_onset: null,
+        source_members: [],
+        provider_id: providerId,
+        timezone: null,
+        start_utc_offset_minutes: 0,
+        end_utc_offset_minutes: 0,
+        local_time_source: "device_offset",
+        staging_available: Boolean(row.staging_available ?? true),
+      };
       if ("bedtime_hour" in row || "waketime_hour" in row) {
         const bedtimeHour = Number(row.bedtime_hour ?? 22);
         const waketimeHour = Number(row.waketime_hour ?? 6);
         const rowDate = String(row.date ?? today);
         return {
+          ...episodeFields,
           date: rowDate,
-          provider_id: String(row.provider_id ?? "apple_health"),
-          timezone: null,
-          start_utc_offset_minutes: 0,
-          end_utc_offset_minutes: 0,
-          local_time_source: "device_offset",
           started_at: hourTimestamp(rowDate, bedtimeHour),
           ended_at: hourTimestamp(rowDate, waketimeHour),
           duration_minutes: durationMinutes,
@@ -95,7 +109,6 @@ describe("recoveryRouter", () => {
           light_minutes: durationMinutes,
           awake_minutes: 0,
           efficiency_pct: null,
-          staging_available: Boolean(row.staging_available ?? true),
         };
       }
 
@@ -109,12 +122,8 @@ describe("recoveryRouter", () => {
           : sleepMinutes;
       const awakeMinutes = Math.max(0, durationMinutes - sleepMinutes);
       return {
+        ...episodeFields,
         date: String(row.date ?? today),
-        provider_id: String(row.provider_id ?? "apple_health"),
-        timezone: null,
-        start_utc_offset_minutes: 0,
-        end_utc_offset_minutes: 0,
-        local_time_source: "device_offset",
         started_at: `${String(row.date ?? today)}T04:00:00Z`,
         ended_at: `${String(row.date ?? today)}T12:00:00Z`,
         duration_minutes: durationMinutes,
@@ -123,7 +132,6 @@ describe("recoveryRouter", () => {
         light_minutes: lightMinutes,
         awake_minutes: awakeMinutes,
         efficiency_pct: row.efficiency ?? row.efficiency_pct ?? null,
-        staging_available: Boolean(row.staging_available ?? true),
       };
     });
   }
@@ -132,7 +140,12 @@ describe("recoveryRouter", () => {
     return {
       ...makeMockSensorStore([]),
       query: vi.fn(async (_schema: unknown, query: string) => {
-        if (query.includes("analytics.daily_sleep")) return toSleepRows(rows);
+        if (
+          query.includes("analytics.daily_sleep") ||
+          query.includes("postgres_fitness.sleep_session")
+        ) {
+          return toSleepRows(rows);
+        }
         if (query.includes("analytics.daily_strain")) {
           if (rows.some((row) => "daily_load" in row || "acute_load" in row)) return rows;
           return [{ load: rows[0]?.yesterday_load ?? 0 }];
@@ -311,7 +324,7 @@ describe("recoveryRouter", () => {
         rolling_avg_duration: 420,
       }));
       const caller = makeCaller(rows);
-      const result = await caller.sleepAnalytics({ days: 90 });
+      const result = await caller.sleepAnalytics({ days: 90, endDate: "2024-01-31" });
 
       expect(result.nightly).toHaveLength(14);
       expect(result.nightly[0]?.durationMinutes).toBe(480);
@@ -333,7 +346,7 @@ describe("recoveryRouter", () => {
         },
       ];
       const caller = makeCaller(rows);
-      const result = await caller.sleepAnalytics({ days: 90 });
+      const result = await caller.sleepAnalytics({ days: 90, endDate: "2024-01-31" });
 
       expect(result.nightly[0]?.deepPct).toBe(15.5);
       expect(result.nightly[0]?.remPct).toBe(20.8);
@@ -357,7 +370,7 @@ describe("recoveryRouter", () => {
         },
       ];
       const caller = makeCaller(rows);
-      const result = await caller.sleepAnalytics({ days: 90 });
+      const result = await caller.sleepAnalytics({ days: 90, endDate: "2024-01-31" });
 
       expect(result.nightly[0]?.rollingAvgDuration).toBe(420);
     });
@@ -377,14 +390,14 @@ describe("recoveryRouter", () => {
         },
       ];
       const caller = makeCaller(rows);
-      const result = await caller.sleepAnalytics({ days: 90 });
+      const result = await caller.sleepAnalytics({ days: 90, endDate: "2024-01-31" });
 
       expect(result.nightly[0]?.rollingAvgDuration).toBe(420);
     });
 
     it("returns empty analytics when no data", async () => {
       const caller = makeCaller([]);
-      const result = await caller.sleepAnalytics({ days: 90 });
+      const result = await caller.sleepAnalytics({ days: 90, endDate: "2024-01-31" });
       expect(result.nightly).toEqual([]);
       expect(result.averageSleepMinutes).toBeNull();
       expect(result.averageEfficiencyPercent).toBeNull();
@@ -422,6 +435,16 @@ describe("settingsRouter", () => {
       });
       const result = await caller.get({ key: "nonexistent" });
       expect(result).toBeNull();
+    });
+
+    it("leaves an account without a Ghost map-label setting opted out", async () => {
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
+        sensorStore: makeMockSensorStore([]),
+      });
+      await expect(caller.get({ key: "ghostMapLabels" })).resolves.toBeNull();
     });
   });
 
@@ -477,6 +500,42 @@ describe("settingsRouter", () => {
       await caller.set({ key: "unitSystem", value: "imperial" });
       expect(invalidateByPrefix).toHaveBeenCalledOnce();
       expect(invalidateByPrefix).toHaveBeenCalledWith("user-1:settings.");
+    });
+
+    it.each([true, false])(
+      "saves Ghost map-label consent %s and expires the account's labels",
+      async (value) => {
+        const setting = { key: "ghostMapLabels", value };
+        const execute = vi.fn().mockResolvedValue([setting]);
+        const invalidateByPrefix = vi.mocked(queryCache.invalidateByPrefix);
+        invalidateByPrefix.mockClear();
+        const caller = createCaller({
+          db: { execute },
+          userId: "user-1",
+          timezone: "UTC",
+          sensorStore: makeMockSensorStore([]),
+        });
+        await expect(caller.set(setting)).resolves.toEqual(setting);
+        expect(execute).toHaveBeenCalledOnce();
+        expect(invalidateByPrefix.mock.calls).toEqual([
+          ["user-1:settings."],
+          ["user-1:ghostRouteLabels."],
+        ]);
+      },
+    );
+
+    it("requires a boolean for Ghost map-label consent", async () => {
+      const execute = vi.fn();
+      const caller = createCaller({
+        db: { execute },
+        userId: "user-1",
+        timezone: "UTC",
+        sensorStore: makeMockSensorStore([]),
+      });
+      await expect(caller.set({ key: "ghostMapLabels", value: "true" })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+      expect(execute).not.toHaveBeenCalled();
     });
 
     it("invalidates all grade-dependent queries after changing climbing grade systems", async () => {
@@ -555,6 +614,7 @@ describe("sportSettingsRouter", () => {
     sport: "cycling",
     threshold_hr: 175,
     threshold_pace_per_km: null,
+    ftp: null,
     power_zone_pcts: [0.55, 0.75, 0.9, 1.05, 1.2, 1.5],
     hr_zone_pcts: [0.6, 0.7, 0.8, 0.9],
     pace_zone_pcts: null,
@@ -569,6 +629,7 @@ describe("sportSettingsRouter", () => {
     sport: "cycling",
     thresholdHr: 175,
     thresholdPacePerKm: null,
+    ftp: null,
     powerZonePcts: [0.55, 0.75, 0.9, 1.05, 1.2, 1.5],
     hrZonePcts: [0.6, 0.7, 0.8, 0.9],
     paceZonePcts: null,
@@ -630,7 +691,11 @@ describe("sportSettingsRouter", () => {
       vi.mocked(invalidateUserQueryDomains).mockClear();
       const result = await caller.upsert({ sport: "cycling", thresholdHr: 175 });
       expect(result).toEqual(returnedSettings);
-      expect(invalidateUserQueryDomains).toHaveBeenCalledWith("user-1", ["sportSettings"]);
+      expect(invalidateUserQueryDomains).toHaveBeenCalledWith("user-1", [
+        "sportSettings",
+        "activity",
+        "personalization",
+      ]);
     });
   });
 
@@ -642,7 +707,11 @@ describe("sportSettingsRouter", () => {
         id: "00000000-0000-0000-0000-000000000001",
       });
       expect(result).toEqual({ success: true });
-      expect(invalidateUserQueryDomains).toHaveBeenCalledWith("user-1", ["sportSettings"]);
+      expect(invalidateUserQueryDomains).toHaveBeenCalledWith("user-1", [
+        "sportSettings",
+        "activity",
+        "personalization",
+      ]);
     });
   });
 });

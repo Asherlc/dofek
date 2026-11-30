@@ -9,6 +9,7 @@
 
 /** How often a provider should be polled by the scheduler. */
 export type ProviderSyncTier = "realtime" | "frequent" | "daily" | "on-demand";
+export type ProviderPollingCadence = "regular" | "daily";
 
 /** BullMQ-compatible rate limiter shape. */
 export interface RateLimiterConfig {
@@ -34,6 +35,15 @@ export const DEFAULT_QUEUE_CONFIG: ProviderQueueConfig = {
   concurrency: 3,
   syncTier: "frequent",
 };
+
+export function parseSyncWorkerProviders(configured: string | undefined): Set<string> {
+  return new Set(
+    configured
+      ?.split(",")
+      .map((providerId) => providerId.trim())
+      .filter(Boolean),
+  );
+}
 
 // ── Provider configs ──
 
@@ -82,6 +92,8 @@ const PROVIDER_QUEUE_CONFIGS: ReadonlyMap<string, ProviderQueueConfig> = new Map
   ["kaya", frequentProvider(1)],
   ["oura", frequentProvider()],
   ["peloton", frequentProvider()],
+  // Intervals.icu: app-scoped budget paced by the shared fetch's 429/Retry-After handling.
+  ["intervals.icu", { concurrency: 1, syncTier: "frequent" }],
   ["ultrahuman", frequentProvider()],
   ["amazfit-zepp", frequentProvider()],
   ["trainerroad", frequentProvider()],
@@ -94,9 +106,11 @@ const PROVIDER_QUEUE_CONFIGS: ReadonlyMap<string, ProviderQueueConfig> = new Map
 
   // ── Daily tier ──
   ["fatsecret", { concurrency: 2, syncTier: "daily" }],
+  ["trailforks", { concurrency: 1, syncTier: "daily" }],
   ["thecrag", { concurrency: 1, syncTier: "daily" }],
 
   // ── On-demand tier ──
+  ["runalyze", { concurrency: 1, syncTier: "on-demand" }],
   ["garmin", { concurrency: 3, syncTier: "on-demand" }],
   ["bodyspec", { concurrency: 1, syncTier: "on-demand" }],
 ]);
@@ -106,6 +120,26 @@ const PROVIDER_QUEUE_CONFIGS: ReadonlyMap<string, ProviderQueueConfig> = new Map
 /** Get the queue configuration for a provider, falling back to the default. */
 export function getProviderQueueConfig(providerId: string): ProviderQueueConfig {
   return PROVIDER_QUEUE_CONFIGS.get(providerId) ?? DEFAULT_QUEUE_CONFIG;
+}
+
+export function getProviderPollingCadence(providerId: string): ProviderPollingCadence | null {
+  const { syncTier } = getProviderQueueConfig(providerId);
+  if (syncTier === "on-demand") return null;
+  return syncTier === "daily" ? "daily" : "regular";
+}
+
+export function providerPollingIntervalMinutes(cadence: ProviderPollingCadence): number {
+  if (cadence === "daily") return 24 * 60;
+  const regularMinutes = process.env.SYNC_INTERVAL_MINUTES;
+  if (regularMinutes === undefined) return 30;
+
+  const minutes = Number(regularMinutes);
+  if (!Number.isFinite(minutes) || minutes <= 0) {
+    throw new Error(
+      `SYNC_INTERVAL_MINUTES must be a finite positive number, received ${JSON.stringify(regularMinutes)}`,
+    );
+  }
+  return minutes;
 }
 
 /** Get all provider IDs that have explicit queue configurations. */

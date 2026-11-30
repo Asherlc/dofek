@@ -4,7 +4,8 @@ The web dashboard for Dofek. A modern React SPA built with Vite, TypeScript, and
 
 The [dashboard](src/pages/Dashboard.tsx) presents processing status, recorded
 health measurements, personal-baseline comparisons, and insights. The
-[Recovery view](src/routes/training/recovery.tsx) retains HRV and sleep analytics;
+[Recovery view](src/routes/training/recovery.tsx) presents HRV, sleep analytics,
+and existing daily skin-temperature measurements with the selected date range and units;
 custom recovery, 0–21 strain, and sleep-performance scores and their daily
 recommendations have been retired as described in the
 [removal scope](../../docs/superpowers/specs/2026-11-03-remove-daily-scores-design.md).
@@ -23,6 +24,28 @@ recommendations have been retired as described in the
 - **Layout Management**: Uses `DashboardLayoutProvider` to manage dashboard widget placement and persistent grid states.
 - **Admin tables**: Use TanStack Table v9's `useTable` with core features and render all rows in each server-provided page. Keep pagination in the admin query, following the [v9 migration guide](https://tanstack.com/table/latest/docs/framework/react/guide/migrating).
 - **Nutrition history**: The Nutrition page renders read-only nutrition history, totals, source resolution, and analytics.
+- **Strength exercise order.** The Strength page pairs estimated strength with one searchable Exercise selector fed by `strength.exerciseHistory`. The chart shows the observed estimate for the selected lift. A closed set-details table shows Crimpd order evidence aligned by set number, with loads in their recorded units and missing cells marked "Not recorded". Guidance is conditional on the lift being a priority. The disclosure links the ACSM position stand. Sources: [chart component](src/components/EstimatedMaxChart.tsx), [server contract](../server/src/contracts/strength-exercise-history.ts), [Crimpd set export](https://crimpd.com/docs/data-export/#setscsv), [ACSM position stand](https://pmc.ncbi.nlm.nih.gov/articles/PMC12965823/#T6).
+- **Sleep stages**: The [Sleep page](src/pages/SleepPage.tsx) keeps its stage timeline date independent of the trend range and uses the server's latest available sleep date for its initial selection.
+  The [stage chart](src/components/Hypnogram.tsx) uses four labeled lanes with
+  solid start/end interval blocks and blank gaps. Hover, tap, or select an exact
+  value in the data disclosure to inspect the stage, times, and server-computed
+  duration. When the server marks every asleep interval `stage_unspecified`
+  (timings recorded without stage detail), the chart shows Awake and Asleep
+  lanes instead of four stage lanes, explains that stages were unavailable, and
+  labels those intervals Asleep in the data disclosure and selection detail. The
+  recorded interval times and duration are unchanged. It uses ECharts' [custom interval rendering](https://github.com/apache/echarts-doc/blob/master/en/tutorial/custom-series.md).
+- **Late workouts & sleep**: Sleep Insights follows the selected trend range and
+  shows the effective dates, matched nights, and measured-load count. Open **View
+  nights** to compare workout finish and sleep onset with usual onset, and to
+  inspect why load may be unavailable. Source records and reference nights have
+  their own disclosure. The study suggestion appears below the observed evidence.
+  While the server rechecks the account’s history access, the card shows refresh
+  status and keeps the selected night ready for the new result.
+  [Leota et al., 2025](https://doi.org/10.1038/s41467-025-58271-x)
+- **Current findings.** The dashboard shows qualifying findings from the
+  shared Insights API. Sleep and Climbing show findings for their category.
+  Selecting a chart range affects chart data. Each current finding uses its
+  own comparison window. [Findings API](../server/README.md#current-insights-findings)
 - **Unit System**: A global `UnitProvider` handles conversion between metric and imperial units across the application.
 - **Charts**: Custom visualization components (e.g., `TimeSeriesChart`, `PmcChart`, `Hypnogram`) built on top of ECharts and `react-native-svg` (shared patterns).
 - **Route comparison**: The hiking page's [route picker](src/components/ActivityComparisonChart.tsx) shows one GPS-matched route at a time, with dated pace dots and faster pace higher on the axis. Route choices include distance, the server's attempt count, and dates to distinguish repeated generic names. The attempts disclosure includes start times, exact formatted metrics, unavailable values, and activity links. Route IDs, timestamps, counts, and nullable pace come from the [shared server-computed contract](../training/src/route-comparison.ts); the chart uses an ECharts [time axis](https://echarts.apache.org/handbook/en/concepts/axis/).
@@ -78,7 +101,9 @@ The activity panel and breakdown use named, focusable scroll sections, following
 Those two files have an approved exception for Biome's
 [`noNoninteractiveTabindex`](https://biomejs.dev/linter/rules/no-noninteractive-tabindex/javascript/)
 rule; all other rules remain enabled.
-The activity [climbing panel](src/pages/activity-detail/components/ActivityClimbingPanel.tsx)
+The activity detail page loads attached and suggested climbs through its
+[climbing hook](src/pages/activity-detail/useActivityClimbing.ts). The activity
+[climbing panel](src/pages/activity-detail/components/ActivityClimbingPanel.tsx)
 uses a single-column list grouped by Area beside its shared map; other log
 collections retain the responsive [breakdown](src/pages/activity-detail/components/ClimbingLogEntryBreakdown.tsx).
 Hovering or keyboard focusing a climb also emphasizes its existing HR chart
@@ -100,18 +125,37 @@ records fetch the selected log's complete graph and retain cached rows during
 refresh errors. See the [canonical response contract](../server/src/contracts/climbing-log-contracts.ts).
 
 
-Activity-list cards use the stored cycling modality to show training stats instead
-of distance and elevation for indoor and virtual rides, including reported zeros.
-See [the card](src/components/ActivityCardContent.tsx) and the
+Training → Cycling shows a demonstrated power profile below the Power Duration Curve.
+It follows the Training date range and links each eligible effort and its supporting
+body-weight observations to the underlying records. Configured FTP carries its
+effective date. See [server profile semantics](../server/README.md#architecture).
+
+Activity-list cards use the stored cycling modality for indoor and virtual
+rides, which display duration on the list. The ride detail summary displays
+Training Stress Score when available. See
+[the card](src/components/ActivityCardContent.tsx) and the
 [shared cycling classification](../training/src/endurance-types.ts).
 
-The [activity detail header](src/pages/ActivityDetailPage.tsx) also omits distance
+On Activities, choose **Location** and submit a gym or crag name to search
+recorded climbing areas. **Look up a place** offers public place choices for
+finding nearby GPS activities. The sport filter applies to both. Select
+**Clear search** to return to the dated activity list.
+[Activities search controls](src/pages/ActivitySearchControls.tsx)
+
+The [activity detail header](src/pages/activity-detail/components/ActivityDetailHeader.tsx) also omits distance
 for indoor and virtual cycling. Rides show **Energy Output** in kJ from the
 server's full recorded power samples, following the selected power source.
 Incomplete coverage carries a **Partial power data** qualifier. This is mechanical
 work: a watt is a joule per second ([NIST](https://www.nist.gov/glossary-term/34606)).
 The [server query](../server/src/routers/activity.ts) reuses the
 [cycling workout calculation](../training/src/cycling-workout-metrics.ts).
+
+The [Activities calendar](src/pages/ActivitiesPage.tsx) groups recorded
+activities and imported workout plans by their calendar day. The date range
+control opens the current week by default and also offers historical ranges
+and the next 90 days. Planned cards show their source and any available workout
+steps. A disconnected provider's retained plans display their last import date.
+Training totals use completed activities.
 
 The [Activities cards](src/components/ActivityCardContent.tsx) show an inset map
 panel beside activity details on wider screens and below them on narrow screens.
@@ -178,7 +222,7 @@ unconnected records appear as other matching sources. Dofek remains implicit.
 See [ActivityCardContent](src/components/ActivityCardContent.tsx) and
 [ActivitySourceDisclosure](src/components/ActivitySourceDisclosure.tsx).
 
-The [activity detail header](src/pages/ActivityDetailPage.tsx) places Lineage
+The [activity detail header](src/pages/activity-detail/components/ActivityDetailHeader.tsx) places Lineage
 beside the title and opens its tree in an anchored flyout. It reuses
 [Radix Popover](https://www.radix-ui.com/primitives/docs/components/popover)
 for positioning, outside-click dismissal, Escape, and focus restoration. Its required `sourceTree` comes from
@@ -196,15 +240,15 @@ as the detail header and stays independent of activity navigation and selection.
 
 ## Activity metric sources
 
-The [source picker](src/components/ActivityMetricSourcePicker.tsx) and its chooser
-display provider logos, short device names where needed, and attribution icons.
-Unknown sources retain identifying text. Complete source descriptions remain in
+The [source chooser](src/components/ActivityMetricSourcePicker.tsx) displays provider
+and attribution icons. The selected source button also shows readable device
+names where needed and omits raw UUIDs. Complete source descriptions remain in
 hover text and accessible names, following the [WAI accessible-name guidance](https://www.w3.org/WAI/ARIA/apg/practices/names-and-descriptions/).
 Both clients consume the same
 [structured presentation](../providers-meta/src/activity-metric-source.ts).
 
 Activity views offer independent source controls for heart rate, power, speed,
-cadence, and elevation. Each control preselects its existing priority winner
+cadence, elevation, and skin temperature. Each control preselects its existing priority winner
 without an Auto option. Choices distinguish providers and devices and apply
 only to the current view; saved priorities are unchanged. Heart-rate and power
 zones follow their respective selected sources.
@@ -216,9 +260,12 @@ The [source repository](../server/src/repositories/activity-metric-sources-repos
 and negative elevations, excludes invalid heart-rate samples, and preserves
 activity ownership and stream downsampling.
 
-The [metric and elevation charts](src/pages/activity-detail/components/ActivityDetailCharts.tsx)
+The [metric chart](src/pages/activity-detail/components/ActivityDetailCharts.tsx) and
+[elevation chart](src/pages/activity-detail/components/ElevationChart.tsx)
 position observations by elapsed time and evaluate continuity independently for
-each metric. Other metrics' timestamps do not interrupt a recording. Sparse
+each metric. Skin temperature uses selected-device decoded samples and its own
+measurement timestamps, so downsampled heart-rate times do not shift its
+observations. Other metrics' timestamps do not interrupt a recording. Sparse
 observations retain markers; dense recordings show lines with markers on hover.
 The [shared presentation policy](../training/src/activity-chart-series.ts) defines
 the cadence-based gap rule used by both clients. This follows the distinction

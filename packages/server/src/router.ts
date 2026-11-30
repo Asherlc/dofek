@@ -1,6 +1,7 @@
 import type { inferRouterInputs, inferRouterOutputs } from "@trpc/server";
 import { accountErasureRouter } from "./routers/account-erasure.ts";
 import { activityRouter } from "./routers/activity.ts";
+import { activityLocationRouter } from "./routers/activity-location.ts";
 import { adminRouter } from "./routers/admin.ts";
 import { anomalyDetectionRouter } from "./routers/anomaly-detection.ts";
 import { authRouter } from "./routers/auth.ts";
@@ -22,6 +23,7 @@ import { durationCurvesRouter } from "./routers/duration-curves.ts";
 import { efficiencyRouter } from "./routers/efficiency.ts";
 import { fileUploadRouter } from "./routers/file-upload.ts";
 import { foodRouter } from "./routers/food.ts";
+import { ghostSessionsRouter } from "./routers/ghost-sessions.ts";
 import { healthKitSyncRouter } from "./routers/health-kit-sync.ts";
 import { heartRateRouter } from "./routers/heart-rate.ts";
 import { hikingRouter } from "./routers/hiking.ts";
@@ -51,6 +53,7 @@ import { supportRouter } from "./routers/support.ts";
 import { syncRouter } from "./routers/sync.ts";
 import { tokenAuthRouter } from "./routers/token-auth.ts";
 import { trainingRouter } from "./routers/training.ts";
+import { trainingProgressionRouter } from "./routers/training-progression.ts";
 import { trendsRouter } from "./routers/trends.ts";
 import { watchAltitudeSyncRouter } from "./routers/watch-altitude-sync.ts";
 import { whoopAuthRouter } from "./routers/whoop-auth.ts";
@@ -63,6 +66,7 @@ const appRouterProcedures = {
   inertialMeasurementUnitSync: inertialMeasurementUnitSyncRouter,
   watchAltitudeSync: watchAltitudeSyncRouter,
   activity: activityRouter,
+  activityLocation: activityLocationRouter,
   anomalyDetection: anomalyDetectionRouter,
   billing: billingRouter,
   bleHeartRateSync: bleHeartRateSyncRouter,
@@ -80,6 +84,7 @@ const appRouterProcedures = {
   providerGuide: providerGuideRouter,
   sync: syncRouter,
   training: trainingRouter,
+  trainingProgression: trainingProgressionRouter,
   trends: trendsRouter,
   calendar: calendarRouter,
   clinicalRecords: clinicalRecordsRouter,
@@ -95,6 +100,7 @@ const appRouterProcedures = {
   efficiency: efficiencyRouter,
   food: foodRouter,
   fileUpload: fileUploadRouter,
+  ghostSessions: ghostSessionsRouter,
   heartRate: heartRateRouter,
   healthKitSync: healthKitSyncRouter,
   whoopAuth: whoopAuthRouter,

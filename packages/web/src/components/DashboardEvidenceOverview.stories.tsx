@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-router";
 import type { InsightEvidence } from "dofek-server/types";
 import { DashboardEvidenceOverview } from "./DashboardEvidenceOverview";
+import { QueryStatePanel } from "./QueryStatePanel.tsx";
 
 function withRouter(Story: () => React.ReactNode) {
   const rootRoute = createRootRoute({ component: Outlet });
@@ -107,6 +108,13 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
 
+export const CachedInsightWithRefreshError: Story = {
+  name: "Cached insight with refresh error",
+  args: {
+    insightError: <QueryStatePanel error={new Error("Insight service unavailable")} height={72} />,
+  },
+};
+
 export const SmoothedRecentTrend: Story = {
   name: "Smoothed 90-day resting heart rate trend",
   args: {
@@ -131,6 +139,7 @@ export const SmoothedRecentTrend: Story = {
 export const Loading: Story = {
   args: {
     topInsight: undefined,
+    insightError: <QueryStatePanel variant="loading" height={160} />,
     trend: {
       latestRestingHeartRate: undefined,
       averageRestingHeartRate: undefined,
@@ -155,6 +164,7 @@ export const Empty: Story = {
   tags: ["review-scenario", "review-scenario-empty-data"],
   args: {
     topInsight: undefined,
+    insightError: undefined,
     trend: {
       latestRestingHeartRate: null,
       averageRestingHeartRate: null,

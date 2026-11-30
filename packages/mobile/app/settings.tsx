@@ -10,6 +10,9 @@ import {
   type ClimbingGradePreference,
   resolveClimbingGradePreference,
 } from "@dofek/training/climbing-grades";
+import type { GhostSessionsGetResponse } from "@dofek/training/ghost-sessions";
+import { useQueryClient } from "@tanstack/react-query";
+import { getQueryKey } from "@trpc/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -25,7 +28,14 @@ import {
   View,
 } from "react-native";
 import { AccountErasurePanel } from "../components/AccountErasurePanel";
+import {
+  BillingPurchaseLegalLinks,
+  BillingPurchaseProductSummary,
+  BillingSubscribeButton,
+  DOFEK_PREMIUM_MONTHLY_TITLE,
+} from "../components/BillingPurchaseLegalLinks";
 import { ClimbingGradeSystemSettings } from "../components/ClimbingGradeSystemSettings";
+import { CyclingFtpSettings } from "../components/CyclingFtpSettings";
 import { DataExportSection } from "../components/DataExportSection";
 import { GoalWeightSettingsSection } from "../components/GoalWeightSettingsSection";
 import { McpClientSetupPanel } from "../components/McpClientSetupPanel";
@@ -77,7 +87,7 @@ const SETTINGS_CATEGORIES: readonly {
   {
     id: "models-units",
     label: "Models & Units",
-    searchText: "models units goal weight algorithm personalization",
+    searchText: "models units goal weight algorithm personalization cycling FTP threshold power",
   },
   {
     id: "privacy-export",
@@ -178,8 +188,16 @@ export default function SettingsScreen() {
   const router = useRouter();
   const searchParams = useLocalSearchParams<{
     tab?: string;
+    section?: string;
+    date?: string;
   }>();
-  const normalizedRequestedCategory = normalizeSettingsCategory(searchParams.tab);
+  const sectionDate =
+    searchParams.section === "cycling-ftp" && typeof searchParams.date === "string"
+      ? searchParams.date
+      : undefined;
+  const normalizedRequestedCategory =
+    normalizeSettingsCategory(searchParams.tab) ??
+    (searchParams.section === "cycling-ftp" ? "models-units" : null);
   const requestedCategory: SettingsCategory = normalizedRequestedCategory ?? "account";
   const [categorySearch, setCategorySearch] = useState("");
   const normalizedCategorySearch = categorySearch.trim().toLowerCase();
@@ -199,6 +217,7 @@ export default function SettingsScreen() {
   const { width } = useWindowDimensions();
   const isWide = width >= 600;
   const trpcUtils = trpc.useUtils();
+  const queryClient = useQueryClient();
   // ── Data Sources ──
   const providers = trpc.sync.providers.useQuery();
 
@@ -225,6 +244,15 @@ export default function SettingsScreen() {
   // ── Unit System ──
   const unitSetting = trpc.settings.get.useQuery({ key: "unitSystem" });
   const climbingGradeSetting = trpc.settings.get.useQuery({ key: "climbingGradeSystems" });
+  const ghostLabelsSetting = trpc.settings.get.useQuery(
+    { key: "ghostMapLabels" },
+    {
+      enabled: activeCategory === "privacy-export",
+      meta: { persist: false },
+      staleTime: 0,
+      refetchOnMount: "always",
+    },
+  );
   const setSettingMutation = trpc.settings.set.useMutation();
   const lastUnitReadError = useRef<unknown>(null);
   const billingStatus = trpc.billing.status.useQuery();
@@ -244,7 +272,9 @@ export default function SettingsScreen() {
   );
   const [appStoreBillingError, setAppStoreBillingError] = useState<string | null>(null);
   const [appStoreBillingMessage, setAppStoreBillingMessage] = useState<string | null>(null);
-  const [appStoreProduct, setAppStoreProduct] = useState<AppStoreProduct | null>(null);
+  const [appStoreProduct, setAppStoreProduct] = useState<AppStoreProduct | null | undefined>(
+    undefined,
+  );
 
   const currentUnitSystem: UnitSystem =
     unitSetting.data?.value === "imperial" ? "imperial" : "metric";
@@ -304,7 +334,9 @@ export default function SettingsScreen() {
       (product) => {
         if (active) setAppStoreProduct(product);
       },
-      () => undefined,
+      () => {
+        if (active) setAppStoreProduct(null);
+      },
     );
     return () => {
       active = false;
@@ -360,6 +392,41 @@ export default function SettingsScreen() {
     );
   }
 
+  function handleGhostLabelsChange(value: boolean) {
+    const key = "ghostMapLabels" as const;
+    const previous = trpcUtils.settings.get.getData({ key });
+    if (!value) {
+      trpcUtils.settings.get.setData({ key }, { key, value });
+      void trpcUtils.ghostSessions.get.cancel();
+      queryClient.setQueriesData<GhostSessionsGetResponse>(
+        { queryKey: getQueryKey(trpc.ghostSessions.get) },
+        (detail) =>
+          detail && {
+            ...detail,
+            nameStatus: "disabled",
+            mapCoverage: undefined,
+            sections: detail.sections.filter((section) => !("name" in section)),
+          },
+      );
+    }
+    setSettingMutation.mutate(
+      { key, value },
+      {
+        onSuccess: () => {
+          trpcUtils.settings.get.setData({ key }, { key, value });
+          void trpcUtils.ghostSessions.invalidate();
+        },
+        onError: (error) => {
+          trpcUtils.settings.get.setData({ key }, previous);
+          void trpcUtils.ghostSessions.invalidate();
+          captureException(error, { context: "ghost-map-label-consent" });
+          Alert.alert("Error", userFacingErrorMessage(error));
+        },
+        onSettled: () => void trpcUtils.settings.get.invalidate({ key }),
+      },
+    );
+  }
+
   function handleSetPassword() {
     if (passwordStatus.data?.hasPassword && !currentPassword) {
       setPasswordFormError("Enter your current password.");
@@ -395,7 +462,7 @@ export default function SettingsScreen() {
   function handleCategoryChange(category: SettingsCategory) {
     setCategorySearch("");
     setSelectedCategory(category);
-    router.setParams({ tab: category });
+    router.setParams({ tab: category, section: undefined, date: undefined });
   }
 
   const { refreshing, onRefresh } = useRefresh();
@@ -537,6 +604,18 @@ export default function SettingsScreen() {
           preference={climbingGradePreference}
           saving={setSettingMutation.isPending}
         />
+      ) : null}
+
+      {activeCategory === "models-units" ? (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Cycling FTP</Text>
+          <View style={styles.card}>
+            <CyclingFtpSettings
+              sectionDate={sectionDate}
+              focusSection={searchParams.section === "cycling-ftp"}
+            />
+          </View>
+        </View>
       ) : null}
 
       {/* ── Password ── */}
@@ -706,33 +785,23 @@ export default function SettingsScreen() {
                 {appStoreBillingMessage ? (
                   <Text style={styles.billingDetailText}>{appStoreBillingMessage}</Text>
                 ) : null}
+                {!billingStatus.data.hasFullAccess ? (
+                  <BillingPurchaseProductSummary
+                    productTitle={appStoreProduct?.displayName ?? DOFEK_PREMIUM_MONTHLY_TITLE}
+                    productLoading={appStoreProduct === undefined}
+                    priceUnavailable={
+                      appStoreProduct !== undefined && !appStoreProduct?.displayPrice
+                    }
+                  />
+                ) : null}
                 <View style={styles.billingActionRow}>
                   {!billingStatus.data.hasFullAccess && (
-                    <TouchableOpacity
-                      style={[
-                        styles.billingPrimaryButton,
-                        appStoreBillingAction && styles.buttonDisabled,
-                      ]}
+                    <BillingSubscribeButton
+                      displayPrice={appStoreProduct?.displayPrice}
+                      isSubscribing={appStoreBillingAction === "subscribe"}
+                      disabled={appStoreBillingAction !== null || !appStoreProduct?.displayPrice}
                       onPress={subscribeWithAppStore}
-                      activeOpacity={0.7}
-                      disabled={appStoreBillingAction !== null}
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        appStoreBillingAction === "subscribe"
-                          ? "Subscribing..."
-                          : `Subscribe for ${appStoreProduct?.displayPrice ?? "Premium"}/month`
-                      }
-                      accessibilityState={{
-                        busy: appStoreBillingAction === "subscribe",
-                        disabled: appStoreBillingAction !== null,
-                      }}
-                    >
-                      <Text style={styles.billingButtonText}>
-                        {appStoreBillingAction === "subscribe"
-                          ? "Subscribing..."
-                          : `Subscribe for ${appStoreProduct?.displayPrice ?? "Premium"}/month`}
-                      </Text>
-                    </TouchableOpacity>
+                    />
                   )}
                   <TouchableOpacity
                     style={[
@@ -783,6 +852,10 @@ export default function SettingsScreen() {
                     </TouchableOpacity>
                   )}
                 </View>
+                <BillingPurchaseLegalLinks
+                  privacyPolicyUrl={`${auth.serverUrl}/privacy`}
+                  onError={(message) => setAppStoreBillingError(message)}
+                />
               </>
             ) : null}
           </View>
@@ -804,7 +877,40 @@ export default function SettingsScreen() {
       ) : null}
 
       {activeCategory === "privacy-export" ? (
-        <DataExportSection serverUrl={auth.serverUrl} sessionToken={auth.sessionToken} />
+        <>
+          <DataExportSection serverUrl={auth.serverUrl} sessionToken={auth.sessionToken} />
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>Ghost Sessions map labels</Text>
+            <Text style={styles.sectionDescription}>
+              Dofek sends only GPS coordinates and travel mode to Geoapify to look up road and trail
+              names for eligible new workouts and older workouts you open. You can turn names off at
+              any time and keep recorded route comparisons.
+            </Text>
+            <TouchableOpacity
+              style={styles.card}
+              accessibilityRole="switch"
+              accessibilityLabel="Road and trail names"
+              accessibilityState={{
+                checked: ghostLabelsSetting.data?.value === true,
+                disabled: setSettingMutation.isPending || ghostLabelsSetting.isLoading,
+              }}
+              disabled={setSettingMutation.isPending || ghostLabelsSetting.isLoading}
+              onPress={() => handleGhostLabelsChange(ghostLabelsSetting.data?.value !== true)}
+            >
+              <View style={styles.dataSourcesRow}>
+                <Text style={styles.navigationLabel}>Road and trail names</Text>
+                <Text style={styles.navigationLabel}>
+                  {ghostLabelsSetting.data?.value === true ? "On" : "Off"}
+                </Text>
+              </View>
+            </TouchableOpacity>
+            {ghostLabelsSetting.error && (
+              <Text style={styles.sectionDescription}>
+                {userFacingErrorMessage(ghostLabelsSetting.error)}
+              </Text>
+            )}
+          </View>
+        </>
       ) : null}
 
       {/* ── Support ── */}

@@ -1,10 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type CyclingEffortContext,
   calculateCyclingEffortMetrics,
   evaluateCyclingEffortMetrics,
   prepareCyclingEffortMetrics,
 } from "./cycling-effort-metrics.ts";
+import {
+  type CyclingActivityPowerMetrics,
+  CyclingThresholdRepository,
+} from "./cycling-threshold-repository.ts";
 import { CyclingTrainingMetricsRepository } from "./cycling-training-metrics-repository.ts";
 
 vi.mock("./cycling-effort-metrics.ts", async (importOriginal) => {
@@ -45,6 +49,11 @@ const unknownIntervalSource = {
   target_power_watts: null,
   target_resistance: null,
   work_recovery_kind: null,
+  fit_source: null,
+  planned_duration_seconds: null,
+  recorded_timer_duration_seconds: null,
+  target_power_min_watts: null,
+  target_power_max_watts: null,
   raw: null,
 };
 
@@ -67,6 +76,7 @@ function settingsRow(overrides: Record<string, unknown> = {}) {
     id: "00000000-0000-4000-8000-000000000100",
     user_id: userId,
     sport: "cycling",
+    ftp: 250,
     threshold_hr: 175,
     threshold_pace_per_km: null,
     power_zone_pcts: [0.55, 0.75, 0.9, 1.05, 1.2, 1.5],
@@ -121,27 +131,44 @@ function samples() {
 }
 
 describe("CyclingTrainingMetricsRepository", () => {
-  it("renders canonical activity power metrics with computed threshold evidence", async () => {
+  beforeEach(() => {
+    vi.spyOn(CyclingThresholdRepository.prototype, "getForActivities").mockImplementation(
+      async (ids) =>
+        new Map(
+          ids.map((id) => {
+            const ftp = 250;
+            const np = 200;
+            const metrics: CyclingActivityPowerMetrics = {
+              activity_id: id,
+              started_at: "2026-06-15T15:00:00.000Z",
+              ended_at: "2026-06-15T16:00:00.000Z",
+              activity_date: "2026-06-15",
+              canonical_type: "cycling",
+              normalized_power: np,
+              power_sample_count: 3600,
+              ftp,
+              intensity_factor: np / ftp,
+              power_tss: 64,
+              threshold: {
+                value: ftp,
+                unit: "watt",
+                effective_from: "2026-01-01",
+                source_record_id: userId,
+                kind: "configured",
+              },
+            };
+            return [id, metrics] as const;
+          }),
+        ),
+    );
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("renders canonical activity power metrics with configured FTP provenance", async () => {
     const execute = vi.fn().mockResolvedValue([]);
     const query = vi.fn(async (_schema, text: string) => {
       if (text.includes("cycling-training-metrics:activities")) return [activityRow()];
       if (text.includes("cycling-training-metrics:samples")) return samples();
-      if (text.includes("analytics.cycling_activity_power_metrics"))
-        return [
-          {
-            activity_id: activityId,
-            started_at: "2026-06-15T15:00:00.000Z",
-            normalized_power: 227,
-            model_version: "test-cycling-model",
-            eftp: 275,
-            power_tss: 68.135,
-            intensity_factor: 0.825455,
-            evidence_activity_id: memberActivityId,
-            evidence_at: "2026-06-14T15:00:00.000Z",
-            evidence_duration_seconds: 600,
-            evidence_power: 320,
-          },
-        ];
       return [];
     });
     const result = await new CyclingTrainingMetricsRepository(
@@ -159,18 +186,81 @@ describe("CyclingTrainingMetricsRepository", () => {
       limit: 10,
     });
     expect(result.activities[0]?.metrics.power).toMatchObject({
-      normalized_watts: 227,
-      intensity_factor: 0.825455,
-      training_stress_score: 68.135,
+      normalized_watts: 200,
+      intensity_factor: 0.8,
+      training_stress_score: 64,
     });
     expect(result.activities[0]?.thresholds.ftp).toMatchObject({
-      value: 275,
-      kind: "computed",
-      evidence_activity_id: memberActivityId,
+      value: 250,
+      kind: "configured",
+      effective_from: "2026-01-01",
+      source_record_id: userId,
     });
   });
 
-  it("matches interval evidence by index and both clipped boundaries", async () => {
+  it("preserves a real null-valued clear snapshot in training metrics output", async () => {
+    const clear = {
+      value: null,
+      unit: "watt" as const,
+      effective_from: "2026-06-10",
+      source_record_id: "00000000-0000-4000-8000-000000000004",
+      kind: "configured" as const,
+    };
+    vi.spyOn(CyclingThresholdRepository.prototype, "getForActivities").mockResolvedValue(
+      new Map([
+        [
+          activityId,
+          {
+            activity_id: activityId,
+            started_at: "2026-06-15T15:00:00.000Z",
+            ended_at: "2026-06-15T16:00:00.000Z",
+            activity_date: "2026-06-15",
+            canonical_type: "cycling",
+            normalized_power: 200,
+            power_sample_count: 3600,
+            ftp: null,
+            intensity_factor: null,
+            power_tss: null,
+            threshold: clear,
+          },
+        ],
+      ]),
+    );
+    const execute = vi.fn().mockResolvedValue([]);
+    const query = vi.fn(async (_schema, text: string) => {
+      if (text.includes("cycling-training-metrics:activities")) return [activityRow()];
+      if (text.includes("cycling-training-metrics:samples")) return samples();
+      return [];
+    });
+    const result = await new CyclingTrainingMetricsRepository(
+      { execute },
+      { query },
+      userId,
+      "UTC",
+    ).listRange({
+      startDate: "2026-06-01",
+      endDate: "2026-06-30",
+      modalities: [],
+      providers: [],
+      durationsSeconds: [],
+      cursor: null,
+      limit: 10,
+    });
+
+    expect(result.activities[0]?.thresholds.ftp).toEqual({
+      value: null,
+      unit: "W",
+      effective_from: clear.effective_from,
+      source_record_id: clear.source_record_id,
+      kind: "configured",
+    });
+    expect(result.activities[0]?.metrics.unavailable_reasons).toContainEqual({
+      metric: "intensity_factor",
+      reason: expect.stringContaining("cleared"),
+    });
+  });
+
+  it("links interval evidence by input position when indexes and bounds repeat", async () => {
     const intervalInputs = [
       {
         index: 1,
@@ -246,17 +336,7 @@ describe("CyclingTrainingMetricsRepository", () => {
       {
         ...calculated,
         workout: calculated.workout,
-        intervals: [
-          {
-            ...first,
-            index: 2,
-            evidence: first.evidence
-              ? { ...first.evidence, sourceProvider: "wrong-index-provider" }
-              : null,
-          },
-          ...calculated.intervals.slice(0, 2),
-          { ...third, source: "inferred" },
-        ],
+        intervals: [...calculated.intervals.slice(0, 2), { ...third, source: "inferred" }],
       },
     ]);
     const execute = vi.fn().mockResolvedValue([]);
@@ -482,6 +562,171 @@ describe("CyclingTrainingMetricsRepository", () => {
       });
     },
   );
+  it("keeps each planned comparison with its own exact lap when selected buckets match", async () => {
+    const fitLap = (member: string, endedAt: string, watts: number) => ({
+      ...unknownIntervalSource,
+      member_activity_id: member,
+      interval_index: 0,
+      label: "Step 1",
+      interval_type: "lap",
+      started_at: "2026-06-15T15:00:00.000Z",
+      ended_at: endedAt,
+      source_kind: "provider_recorded",
+      source_provider: "garmin",
+      source_activity_id: member,
+      target_power_watts: watts,
+      fit_source: "workout_step_lap",
+      planned_duration_seconds: 180,
+      recorded_timer_duration_seconds: 179,
+    });
+    const execute = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        fitLap(memberActivityId, "2026-06-15T15:02:59.100Z", 200),
+        fitLap(activityId, "2026-06-15T15:02:59.200Z", 300),
+      ]);
+    const query = vi.fn(async (_schema, text: string) =>
+      text.includes(":activities") ? [activityRow()] : text.includes(":samples") ? samples() : [],
+    );
+    const result = await new CyclingTrainingMetricsRepository(
+      { execute },
+      { query },
+      userId,
+      "UTC",
+    ).listRange({
+      startDate: "2026-06-01",
+      endDate: "2026-06-30",
+      modalities: [],
+      providers: [],
+      durationsSeconds: [],
+      cursor: null,
+      limit: 10,
+    });
+
+    expect(
+      result.activities[0]?.metrics.intervals.map((interval) => [
+        interval.source_activity_id,
+        interval.planned_comparison?.target,
+        interval.planned_comparison?.end_offset_seconds,
+      ]),
+    ).toEqual([
+      [memberActivityId, { kind: "point", watts: 200 }, 179.1],
+      [activityId, { kind: "point", watts: 300 }, 179.2],
+    ]);
+  });
+
+  it("omits completion and comparison when merged laps carry conflicting plans", async () => {
+    const fitLap = (member: string, plannedSeconds: number) => ({
+      ...unknownIntervalSource,
+      member_activity_id: member,
+      interval_index: 0,
+      label: "Step 1",
+      interval_type: "lap",
+      started_at: "2026-06-15T15:00:00.000Z",
+      ended_at: "2026-06-15T15:03:00.000Z",
+      source_kind: "provider_recorded",
+      source_provider: "garmin",
+      source_activity_id: member,
+      target_power_watts: 200,
+      fit_source: "workout_step_lap",
+      planned_duration_seconds: plannedSeconds,
+      recorded_timer_duration_seconds: 179,
+    });
+    const execute = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([fitLap(memberActivityId, 180), fitLap(activityId, 120)]);
+    const query = vi.fn(async (_schema, text: string) =>
+      text.includes(":activities") ? [activityRow()] : text.includes(":samples") ? samples() : [],
+    );
+    const result = await new CyclingTrainingMetricsRepository(
+      { execute },
+      { query },
+      userId,
+      "UTC",
+    ).listRange({
+      startDate: "2026-06-01",
+      endDate: "2026-06-30",
+      modalities: [],
+      providers: [],
+      durationsSeconds: [],
+      cursor: null,
+      limit: 10,
+    });
+
+    const [interval] = result.activities[0]?.metrics.intervals ?? [];
+    expect(interval?.conflicts).toContain("plan");
+    expect(interval?.planned_comparison).toBeUndefined();
+    expect(interval?.completion_pct).toBeNull();
+  });
+
+  it("compares planned laps over the exact canonical window, not whole-second elapsed time", async () => {
+    // ClickHouse reports 2 elapsed seconds for a canonical window that actually ends at 2.4 s.
+    const execute = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          ...unknownIntervalSource,
+          member_activity_id: memberActivityId,
+          interval_index: 0,
+          label: "Step 1",
+          interval_type: "lap",
+          started_at: "2026-06-15T15:00:00.000Z",
+          ended_at: "2026-06-15T15:00:02.400Z",
+          source_kind: "provider_recorded",
+          source_provider: "garmin",
+          source_activity_id: memberActivityId,
+          target_power_watts: 200,
+          fit_source: "workout_step_lap",
+          planned_duration_seconds: 180,
+          recorded_timer_duration_seconds: 2.4,
+        },
+      ]);
+    const rampSamples = [10, 20, 30].map((power, second) => ({
+      ...samples()[0],
+      elapsed_seconds: second,
+      power,
+      heart_rate: null,
+      cadence: null,
+      stream_evidence: [["power", "peloton", "Peloton Bike", "direct"]],
+    }));
+    const query = vi.fn(async (_schema, text: string) =>
+      text.includes(":activities")
+        ? [activityRow({ ended_at: "2026-06-15T15:00:02.400Z", elapsed_seconds: 2 })]
+        : text.includes(":samples")
+          ? rampSamples
+          : [],
+    );
+    const result = await new CyclingTrainingMetricsRepository(
+      { execute },
+      { query },
+      userId,
+      "UTC",
+    ).listRange({
+      startDate: "2026-06-01",
+      endDate: "2026-06-30",
+      modalities: [],
+      providers: [],
+      durationsSeconds: [],
+      cursor: null,
+      limit: 10,
+    });
+    const [interval] = result.activities[0]?.metrics.intervals ?? [];
+
+    expect(interval?.planned_comparison).toMatchObject({
+      start_offset_seconds: 0,
+      end_offset_seconds: 2.4,
+      average_power_watts: 20,
+    });
+    // The legacy aggregate keeps its whole-second elapsed-time window.
+    expect(interval?.average_power_watts).toBe(15);
+    expect(query.mock.calls.filter(([, text]) => String(text).includes(":samples"))).toHaveLength(
+      1,
+    );
+  });
+
   it("computes a paginated activity from canonical streams and historical settings", async () => {
     const execute = vi
       .fn()
@@ -505,6 +750,11 @@ describe("CyclingTrainingMetricsRepository", () => {
           target_resistance: 38,
           work_recovery_kind: "work",
           raw: { source: "fixture" },
+          fit_source: null,
+          planned_duration_seconds: null,
+          recorded_timer_duration_seconds: null,
+          target_power_min_watts: null,
+          target_power_max_watts: null,
         },
         {
           member_activity_id: activityId,
@@ -524,27 +774,16 @@ describe("CyclingTrainingMetricsRepository", () => {
           target_resistance: null,
           work_recovery_kind: null,
           raw: null,
+          fit_source: null,
+          planned_duration_seconds: null,
+          recorded_timer_duration_seconds: null,
+          target_power_min_watts: null,
+          target_power_max_watts: null,
         },
       ]);
     const query = vi.fn(async (_schema, queryText: string) => {
       if (queryText.includes("cycling-training-metrics:activities")) return [activityRow()];
       if (queryText.includes("cycling-training-metrics:samples")) return samples();
-      if (queryText.includes("analytics.cycling_activity_power_metrics"))
-        return [
-          {
-            activity_id: activityId,
-            started_at: "2026-06-15T15:00:00.000Z",
-            normalized_power: 200,
-            model_version: "test-cycling-model",
-            eftp: 250,
-            power_tss: 64,
-            intensity_factor: 0.8,
-            evidence_activity_id: memberActivityId,
-            evidence_at: "2026-06-14T15:00:00.000Z",
-            evidence_duration_seconds: 600,
-            evidence_power: 300,
-          },
-        ];
       if (queryText.includes("cycling-training-metrics:power-curve")) {
         return [
           {
@@ -602,10 +841,9 @@ describe("CyclingTrainingMetricsRepository", () => {
       thresholds: {
         ftp: {
           value: 250,
-          effective_from: "2026-06-15T15:00:00.000Z",
-          kind: "computed",
-          method: "computed_eftp",
-          evidence_activity_id: memberActivityId,
+          effective_from: "2026-01-01",
+          kind: "configured",
+          source_record_id: userId,
         },
       },
       metrics: {
@@ -680,6 +918,7 @@ describe("CyclingTrainingMetricsRepository", () => {
   });
 
   it("retains historical heart-rate settings and explains an unpublished canonical power projection", async () => {
+    vi.spyOn(CyclingThresholdRepository.prototype, "getForActivities").mockResolvedValue(new Map());
     const execute = vi
       .fn()
       .mockResolvedValueOnce([
@@ -749,7 +988,7 @@ describe("CyclingTrainingMetricsRepository", () => {
     expect(result.activities[0]?.metrics.unavailable_reasons).toContainEqual({
       metric: "intensity_factor",
       reason:
-        "Computed cycling power metrics are not available yet. Processing may be incomplete or qualifying power evidence may be missing.",
+        "Normalized power is not available for this activity yet. Processing may be incomplete or power coverage may be insufficient.",
     });
   });
 

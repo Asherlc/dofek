@@ -1,4 +1,4 @@
-name: Build iOS Release
+name: Reusable / Build iOS Release
 
 on:
   workflow_call:
@@ -21,6 +21,9 @@ on:
       artifact_id:
         description: "Signed archive artifact ID; empty when no native build is needed"
         value: ${{ jobs.archive.outputs.artifact_id }}
+      should_deploy:
+        description: "Whether the selected source requires a native iOS release"
+        value: ${{ jobs.check.outputs.should_deploy }}
 
 permissions:
   contents: read
@@ -73,8 +76,10 @@ jobs:
     name: Archive signed iOS app
     needs: [check]
     if: needs.check.outputs.should_deploy == 'true'
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     permissions:
       contents: read
       actions: read
@@ -91,6 +96,10 @@ jobs:
       - name: Resolve checked-out commit SHA
         id: checked-out-sha
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Record release toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
       - uses: ./.github/actions/setup-node-pnpm
       - uses: ./.github/actions/load-infisical-secrets
         with:
@@ -123,6 +132,11 @@ jobs:
         # Install pods once, in the explicit step below.
         working-directory: packages/mobile
         run: pnpm expo prebuild --clean --platform ios --no-install
+      - name: Restore CocoaPods cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/mobile/ios/Pods
+          key: pods-v10-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'pnpm-lock.yaml') }}
       - name: Install CocoaPods dependencies
         run: cd packages/mobile/ios && pod install
       - name: Set build number
@@ -199,6 +213,26 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
+      - name: Validate signed archive identity
+        env:
+          EXPECTED_SHA: ${{ inputs.commit_sha }}
+          ARCHIVE_SHA: ${{ steps.checked-out-sha.outputs.sha }}
+          BUILD_NUMBER: ${{ steps.build-number.outputs.value }}
+          ARTIFACT_ID: ${{ steps.signed-archive.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ || "$ARCHIVE_SHA" != "$EXPECTED_SHA" ]]; then
+            echo "::error::Signed iOS archive source is missing or does not match the selected mobile source"
+            exit 1
+          fi
+          if [[ ! "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "::error::Signed iOS archive build number is missing or invalid"
+            exit 1
+          fi
+          if [[ ! "$ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::Signed iOS archive artifact ID is missing or invalid"
+            exit 1
+          fi
       - name: Show ccache stats
         if: always()
         run: ccache --show-stats

@@ -56,6 +56,10 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@dofek/training/training", () => ({
   CYCLING_ACTIVITY_TYPES: ["cycling"],
 }));
+vi.mock("../../components/DofekChart.tsx", () => ({
+  ChartRangeProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
+  DofekChart: ({ dataDisclosure }: { dataDisclosure: ReactNode }) => <>{dataDisclosure}</>,
+}));
 vi.mock("../../components/AerobicEfficiencyChart.tsx", () => ({
   AerobicEfficiencyChart: ({ activities }: { activities: unknown[] }) => {
     state.capturedAerobicEfficiencyActivities = activities;
@@ -64,9 +68,6 @@ vi.mock("../../components/AerobicEfficiencyChart.tsx", () => ({
 }));
 vi.mock("../../components/ChartDescriptionTooltip.tsx", () => ({
   ChartDescriptionTooltip: () => null,
-}));
-vi.mock("../../components/EftpTrendChart.tsx", () => ({
-  EftpTrendChart: () => <div data-testid="eftp-trend" />,
 }));
 vi.mock("../../components/PmcChart.tsx", () => ({
   PmcChart: () => <div data-testid="pmc-chart" />,
@@ -102,6 +103,18 @@ const emptyQuery = { data: [], isLoading: false, error: null };
 vi.mock("../../lib/trpc.ts", () => ({
   trpc: {
     cycling: {
+      decoupling: {
+        useQuery: (input: unknown) => ({
+          ...recordQuery("cycling.decoupling")(input),
+          data: { workoutName: null, rides: [] },
+        }),
+      },
+      powerProfile: {
+        useQuery: (input: unknown) => ({
+          ...recordQuery("cycling.powerProfile")(input),
+          data: undefined,
+        }),
+      },
       performance: {
         useQuery: (input: { days: number | null }) => {
           const period = (watts: number, cp: number) => ({
@@ -141,29 +154,6 @@ vi.mock("../../lib/trpc.ts", () => ({
                   pmc: {
                     data: [],
                     model: { ftp: null },
-                  },
-                  eftpTrend: {
-                    trend: [],
-                    currentEftp: null,
-                    model: null,
-                    currentEvidence: {
-                      value: null,
-                      unit: "watt",
-                      method: "computed_eftp",
-                      event_at: null,
-                      evidence_activity_id: null,
-                      evidence_at: null,
-                      evidence_duration_seconds: null,
-                      evidence_power: null,
-                      model_version: null,
-                      uncertainty: {
-                        kind: "not_quantifiable" as const,
-                        watts: null,
-                        reason:
-                          "Reference-curve estimate; individual physiological FTP uncertainty has not been quantified.",
-                      },
-                      unavailable_reason: "No qualifying sustained power effort is available.",
-                    },
                   },
                   estimateEvidence: state.estimateEvidenceAvailable
                     ? {
@@ -218,18 +208,6 @@ vi.mock("../../lib/trpc.ts", () => ({
                             pacingGuidance: "Do not use this estimate to set workout pacing.",
                           },
                         },
-                        eftp: {
-                          method:
-                            "Critical Power model for the current value; trend points use normalized power × 0.95",
-                          confidence: "limited",
-                          confidenceLabel: "Training estimate",
-                          confidenceDetail: "Based on source cycling workouts.",
-                          sourceWorkouts: [
-                            { id: "ride-1", name: "Threshold Intervals", date: "2026-03-15" },
-                          ],
-                          pacingGuidance:
-                            "Do not use this estimate to set pacing when the source ride is not representative.",
-                        },
                       }
                     : null,
                 }
@@ -248,6 +226,12 @@ vi.mock("../../lib/trpc.ts", () => ({
                 aerobicEfficiency: { activities: state.efficiencyActivities, maxHr: null },
               }
             : undefined,
+        }),
+      },
+      durability: {
+        useQuery: (input: unknown) => ({
+          ...recordQuery("cycling.durability")(input),
+          data: undefined,
         }),
       },
     },
@@ -324,7 +308,7 @@ describe("CyclingTab", () => {
     expect(screen.getByText("61")).toBeTruthy();
     expect(screen.getByText("High fit quality")).toBeTruthy();
     expect(screen.getAllByText("Indirect estimate")).toHaveLength(2);
-    expect(screen.getAllByText(/Threshold Intervals/)).toHaveLength(3);
+    expect(screen.getAllByText(/Threshold Intervals/)).toHaveLength(2);
   });
 
   it("renders unavailable time-to-exhaustion values from the server", async () => {
@@ -426,12 +410,18 @@ describe("CyclingTab", () => {
     await renderCyclingTab();
 
     expect(state.queryCalls).toEqual([
+      { name: "cycling.decoupling", input: { days: 365 } },
+      { name: "cycling.powerProfile", input: { days: 365 } },
       { name: "cycling.performance", input: { days: 365 } },
       {
         name: "cycling.activities",
         input: {
           days: 365,
         },
+      },
+      {
+        name: "cycling.durability",
+        input: { days: 365, durationSeconds: 300, minimumWorkKilojoulesPerKg: 30 },
       },
     ]);
   });
@@ -442,12 +432,18 @@ describe("CyclingTab", () => {
     await renderCyclingTab();
 
     expect(state.queryCalls).toEqual([
+      { name: "cycling.decoupling", input: { days: null } },
+      { name: "cycling.powerProfile", input: { days: null } },
       { name: "cycling.performance", input: { days: null } },
       {
         name: "cycling.activities",
         input: {
           days: null,
         },
+      },
+      {
+        name: "cycling.durability",
+        input: { days: null, durationSeconds: 300, minimumWorkKilojoulesPerKg: 30 },
       },
     ]);
   });
@@ -459,12 +455,18 @@ describe("CyclingTab", () => {
     fireEvent.click(screen.getByRole("radio", { name: "All" }));
 
     expect(state.queryCalls).toEqual([
+      { name: "cycling.decoupling", input: { days: null } },
+      { name: "cycling.powerProfile", input: { days: null } },
       { name: "cycling.performance", input: { days: null } },
       {
         name: "cycling.activities",
         input: {
           days: null,
         },
+      },
+      {
+        name: "cycling.durability",
+        input: { days: null, durationSeconds: 300, minimumWorkKilojoulesPerKg: 30 },
       },
     ]);
   });

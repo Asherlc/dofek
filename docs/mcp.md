@@ -175,14 +175,16 @@ The canonical tool names, schemas, and scope checks are defined in the [MCP tool
 | `get_health_trends` | `health:read` | Returns a structured daily or weekly metric envelope with explicit no-data diagnostics, per-series coverage, and baseline-relative recovery context. |
 | `get_data_coverage` | `health:read` | Returns first/last observed dates, observed-day counts, and providers for every supported health metric. |
 | `render_health_explorer` | `health:read` | Returns a server-computed analytics snapshot and renders the Dofek Analytics Explorer in MCP clients that support Apps UI resources. |
-| `get_sleep_summary` | `health:read` | Returns nightly sleep duration, efficiency, stages, and timing. |
-| `search_activities` | `activity:read` | Searches activities inside exact date boundaries. |
+| `get_sleep_summary` | `health:read` | Returns reconciled sleep episodes, their UTC and local timing, stages, and source IDs. |
+| `search_activities` | `activity:read` | Pages through canonical activities inside exact date boundaries. |
 | `get_activity_details` | `activity:read` | Returns one activity with its strength, climbing, and finger-loading details. |
 | `get_activity_streams` | `activity:read` | Returns a capped, downsampled activity sensor stream with caller-selected channels. |
 | `get_activity_summary` | `activity:read` | Aggregates activity volume and effort by type, ISO week, modality, or purpose, including unclassified and power coverage. |
+| `get_running_race_forecast` | `activity:read` | Estimates a 10K or half-marathon finish from a shorter imported race and returns the source evidence. |
 | `get_cycling_performance` | `activity:read` | Returns exact-range per-ride normalized power, intensity factor, standard best efforts, rolling-90-day bests, FTP estimates, elevation, and coverage. |
+| `get_cycling_training_metrics` | `activity:read` | Returns per-ride cycling metrics or compares recorded Lamberts tests when given a test protocol. |
 | `get_training_load` | `activity:read`; also `nutrition:read` when requested | Returns daily load and rolling windows; analytical detail preserves modality channels and can include aligned nutrition. |
-| `get_recovery_training_series` | Scope depends on selected streams: `health:read`, `activity:read`, and/or `nutrition:read` | Returns a selected, date-aligned recovery, sleep, weight, load, compact activity-exposure, and nutrition series without causal interpretation. |
+| `get_recovery_training_series` | Scope depends on selected fields and grain: `health:read`, `activity:read`, and/or `nutrition:read` | Aligns selected observations by local day or main sleep, with workout timing and coverage evidence. |
 | `compare_performances` | `activity:read` | Compares only explicitly or strongly evidenced equivalent workouts, routes, climbs, strength exercises, or standardized tests with contextual deltas and provenance. |
 | `find_repeated_efforts` | `activity:read` | Discovers repeated exact or strongly inferred identities, with opt-in weak name/duration candidates and canonical/source evidence. |
 | `get_effort_trend` | `activity:read` | Returns chronological repetitions and descriptive deltas for a discovered effort or explicit equivalence, preserving quality and false-fitness caveats. |
@@ -202,8 +204,26 @@ The canonical tool names, schemas, and scope checks are defined in the [MCP tool
 | `restore_food_entry` | `nutrition:read` + `nutrition:write` | Restores a deleted record while retaining its field and nutrient decisions. Returns that day's calorie/macro preview. |
 | `get_food_entry_history` | `nutrition:read` | Returns the paginated command and decision history for a food record. |
 | `get_body_metrics` | `health:read` | Returns reconciled body metrics, value kinds, source values, and 7/28-day rolling weight statistics. |
+| `get_overview_insights` | `health:read` + `activity:read` + `nutrition:read` | Returns the Overview's 90-day association and correlation candidates in computation order with confidence, effect, p-value, and evidence. |
 | `list_providers` | `providers:read` | Lists configured providers and status. |
 | `start_provider_sync` | `sync:write` | Enqueues a provider sync job. |
+
+### Running race forecast
+
+Call `get_running_race_forecast` with inclusive `start_date` and `end_date` in
+`YYYY-MM-DD` format and `target` set to `10k` or `half_marathon`. The tool uses
+the recorded local date of each race and excludes dates after today in the
+account time zone. It selects the longest eligible race shorter than the
+target. At equal distances, it prefers the newest race date and then sorts by
+provider and source activity ID. Eligible official distances are 5 km, 5 miles,
+10 km, and 10 miles.
+
+An estimated result contains the source provider, source activity ID, race
+name, date and original date-time, distance in meters, and official elapsed
+seconds. The estimate uses `finish_seconds × (target_meters / source_meters)^1.07`.
+The result preserves full precision and clients can round to whole seconds for
+display. If the date range contains no eligible finish, the result has
+`status: "unavailable"`. [Vickers and Vertosick](https://doi.org/10.1186/s13102-016-0052-y)
 
 ### Food record lifecycle
 
@@ -295,6 +315,20 @@ non-negative amount or explicit `null`; `nutrient_clear` resumes following the
 raw nutrient. A field or nutrient cannot appear in both forms, and an update
 must contain at least one decision; supplied zero-calorie evidence counts as a
 description decision ([service schema](../packages/server/src/services/food-record-service.ts)).
+
+`consumed_at` is an optional intake time for itemized Dofek food records. When
+the user reports when they ate or drank an item, pass that time to
+`create_food_entry` or in `update_food_entry` `set`. Supply an ISO 8601
+timestamp with an explicit UTC offset, such as `2026-11-21T00:15:00+02:00`.
+The server returns the validated string unchanged with its field provenance.
+The diary `date` is independent of this instant. A date-only create has unknown
+intake time. An update that omits the time preserves the current value. To
+return it to unknown, list `consumed_at` in `clear`. Effective responses omit
+unknown times, and history preserves each reported value and clear decision.
+Setting or clearing the field on an imported or non-itemized food record
+returns `PRECONDITION_FAILED`. Retrying an identical create replays it. Reusing
+the request ID with a different time returns `CONFLICT`.
+
 `delete_food_entry` hides the effective
 record and removes its contribution from canonical nutrition without deleting
 the raw provider row. `restore_food_entry` makes the same effective record
@@ -468,7 +502,12 @@ energy/macros, zero meal count, and `logging_completeness: "no_logging"`. A date
 or partial observation. Low energy intake is never used as a completeness heuristic.
 `resolution_status` remains a separate
 description of which overlapping nutrition source was selected, so completeness and source conflict
-are not conflated. See the canonical [food repository](../packages/server/src/repositories/food-repository.ts).
+are not conflated. `food_entry_count` and `recorded_meal_labels` describe the selected canonical
+contributions. `timed_food_entry_count`, `first_consumed_at`, and `last_consumed_at` use stored
+consumption starts from itemized entries.
+`missing_nutrient_inputs` lists totals for which a contributing entry lacks that nutrient, even
+when a partial numeric total is present. Date-only entries retain their recorded date. See the
+[food read repository](../packages/server/src/repositories/food-read-repository.ts).
 Dense nutrition responses are bounded to 366 inclusive days; callers split longer histories into
 date chunks. For one aligned response, call `get_training_load` with `detail: "analytical"` and
 `include_nutrition: true`. That path requires both `activity:read` and `nutrition:read` and preserves
@@ -483,38 +522,134 @@ fields.
 Analytical `get_training_load` preserves its existing analysis-timezone calendar contract and
 labels that choice as `date_policy: "analysis_timezone"`.
 
-`get_recovery_training_series` returns an inclusive local-calendar date spine capped at 366 days.
-Callers select only the needed `health`, `sleep`, `body_weight`, `training_load`,
-`activities`, and `nutrition` streams; nutrition is opt-in. Missing scalar observations remain null
-and carry `missing` status. HRV, respiratory rate, and step provider attribution is explicitly
-labeled as applying to the canonical daily row because the current daily view does not attribute
-every scalar independently. Resting HR is separately labeled as calculated from canonical
-deduplicated samples; its current read model does not expose contributing provider IDs. Sleep
-retains onset/wake timestamps, selected session, stage coverage, providers, named timezone, UTC
-offsets, and local-time source. Body weight distinguishes a direct measurement on that date from
-same-day/interpolated/nearest direct-measurement evidence and includes 7/28-day rolling coverage.
+`get_sleep_summary` reconciles episodes before assigning a wake date. It uses the existing
+provider and device priorities and consolidates cross-source overlaps with a matching wake instant,
+including shorter imports. Separate episodes retain separate IDs. The selected session ID identifies
+the stored record used for the metrics, and `source_session_ids` lists the contributing stored records.
+Supply `include_naps: true` to include naps. `sleep_kind_recorded` distinguishes stored main/nap
+evidence from classification based on the available duration. An explicit IANA `timezone` controls
+both local timestamps across daylight-saving transitions. Otherwise the summary uses the recorded
+zone or offsets where available, then the profile zone. An open episode has a null local wake date
+and uses the local start date for range selection. See the [sleep episode reader](../packages/server/src/repositories/sleep-episode-analysis.ts).
 
-Training load remains six separate modality-specific channels. Each response date also exposes the
-immediately preceding local-calendar day's load channels, calculated by calendar date rather than a
-fixed 24-hour subtraction, so load-to-next-day recovery alignment remains correct across daylight-
-saving transitions.
-Activities are returned as bounded daily aggregates rather than an unpaginated hydrated list. The
-aggregate retains canonical activity IDs/providers and counts dates attributed from authoritative
-named-zone/offset context separately from dates that required the analysis-timezone assumption.
-Activity-ID evidence is capped at 100 IDs per day with the total count and truncation flag returned.
-Duration is zero only on an observed empty day; a missing end or invalid interval makes the daily
-duration null with partial/unavailable status and supported/total counts. Activity exposure and all
-load channels use the same source-resolved start offset before falling back to analysis timezone.
-Each load channel reports authoritative-activity and analysis-timezone-activity counts. The latter
-counts activities intentionally grouped by the configured analysis timezone rather than by
-provider/device-local source context. This source-context policy is explicitly selected by the
-recovery endpoint and does not change the standalone analytical training-load tool's
-analysis-timezone default.
-Optional provider and modality filters apply to both activity exposure and all training-load
-channels; other recovery streams remain unfiltered. Stream-specific authorization and dependencies
-mean nutrition-only requests do not require the ClickHouse analytics store.
-The endpoint's interpretation block states that these observations support association analysis but do not establish causality. See the
-[series repository](../packages/server/src/repositories/recovery-training-series-repository.ts).
+`search_activities` orders results by start time descending, then canonical activity ID descending.
+An optional IANA `timezone` sets the search date boundaries. `provider` matches contributing
+providers and `canonical_type` matches the canonical activity type.
+Pass `next_cursor` as `cursor` with the same date range and filters to continue past the 25-row
+page limit. If the cursor falls outside the current results, restart from the first page.
+`detail: "compact"` returns canonical IDs and types, UTC endpoints, and contributing
+providers without reading sensor or map summaries. See the [activity list repository](../packages/server/src/repositories/activity-list-repository.ts).
+
+`get_recovery_training_series` supports up to 366 inclusive calendar days. Use `fields` for
+`health`, `sleep`, `body_weight`, `training_load`, `previous_day_training_load`,
+`activity_exposure`, or `nutrition`. The existing `streams` input selects complete streams.
+Only selected streams and streams needed for a requested filter or cohort are read. Use `limit`
+and the returned `next_cursor` to page. `eligible_count` and `observed_counts` describe the
+full filtered range on every page. Numeric counts include recorded partial totals, which carry
+their missing-input evidence separately. The sleep source-change list compares consecutive selected
+observations. Dates are the drilldown key for daily observations and main sleep rows include the
+stored selected session ID.
+
+- `grain: "local_day"` returns one row per date. Sleep displays the longest main episode on that
+  wake date and includes all main episode IDs for that date. Weight includes trailing observed
+  7-day and 28-day averages and their sample counts. The prior-day load field uses the previous
+  calendar date, including across daylight-saving transitions. Canonical nutrition retains its
+  recorded dates. The optional `required_meals` rule selects days with all the requested labels.
+- `grain: "main_sleep"` returns one row per main episode, including multiple episodes on the same
+  wake date. The activity window starts at the preceding main wake and ends at sleep onset.
+  Workout intervals are clipped to that half-open window and overlapping time is counted once.
+  A completed workout can finish exactly at onset. The last completed workout is selected by
+  end time and includes its canonical ID, type, local end time, and elapsed minutes to onset.
+  The preceding episode can come from any recorded provider, including when the returned sleep
+  observations and workouts are provider-filtered. If the preceding episode has no valid wake
+  within two calendar days of sleep onset,
+  activity coverage is `unavailable`. `no_records` means there were no recorded workouts in
+  the window and duration is unknown. `no_matching_records` reports zero matching recorded
+  duration when records exist but the filters exclude them. An invalid or missing workout end
+  yields `partial` coverage and a null duration and final workout. Activity IDs are capped at
+  100 per window, with the total and truncation flag retained.
+- An explicit `timezone` aligns sleep and activity clocks and activity-derived daily dates.
+  The default sleep series uses the profile zone. Daily activity and load retain source-local
+  date attribution when no explicit analysis timezone is provided. `providers` selects
+  sleep observations within reconciled episodes and matches contributing activity providers.
+  `canonical_activity_types` and `modalities` filter activity records and the six analytical
+  load channels. Health and body observations retain their canonical reconciliation.
+
+See the [series tool](../packages/server/src/mcp/recovery-training-series-tool.ts),
+[workout exposure repository](../packages/server/src/repositories/pre-sleep-activity-repository.ts),
+and [PostgreSQL time-zone conversion rules](https://www.postgresql.org/docs/current/functions-datetime.html).
+
+### Overview insights
+
+`get_overview_insights` requires an `end_date` in `YYYY-MM-DD` format and accepts
+an optional IANA `timezone`. It reuses the Overview's fixed 90-day window and the
+same server-side calculation as `insights.compute` for the authenticated user, so
+the tool returns the identical candidate set the app derives. An explicit
+`timezone` uses that analysis zone; otherwise the tool uses the request's
+`X-Timezone` header (default `UTC`). It requires `health:read`, `activity:read`,
+and `nutrition:read`, and no input selects another user.
+
+The result carries the `range` (`start_date`, `end_date`, `timezone`, and the
+fixed `days: 90`) and the insight candidates in the computation's order. Each
+candidate includes its `id`, `type`, `confidence`, `action`, `metric`, `message`,
+`detail`, `effect_size`, `p_value`, optional `correlation`, `explanation`,
+`confounders`, and `evidence`. Raw per-day points and grouped distributions are
+omitted from the payload. Candidates the card would hide as `insufficient` are
+retained, because the Overview card filters `insufficient` and then selects the
+largest absolute effect; returning the full ordered set lets a caller diagnose
+which candidate would surface. Every relationship is a descriptive association
+or correlation over observed data and does not establish causation. The tool is
+read-only and never changes the app's cached `insights.compute` request.
+
+#### Relationship analysis examples
+
+These are `tools/call` parameters and abbreviated structured responses from
+[synthetic MCP fixtures](../packages/server/src/mcp/relationship-analysis.integration.test.ts).
+
+**Workout finish time and sleep across 90 days**
+
+```json
+{"name":"get_recovery_training_series","arguments":{"start_date":"2026-08-23","end_date":"2026-11-20","timezone":"America/Los_Angeles","grain":"main_sleep","fields":["sleep","activity_exposure"],"workout_finish_after":"20:00"}}
+```
+
+```json
+{"result":{"calendar_day_count":90,"workout_finish_counts":[{"weekday":"Thursday","before":1,"at_or_after":1,"unknown":1}],"rows":[{"date":"2026-11-12","weekday":"Thursday","sleep":{"local_start_time":"21:30:00","local_wake_time":"07:00:00","duration_minutes":520},"activity_exposure":{"last_activity":{"local_end_time":"19:00:00"}}},{"date":"2026-11-19","weekday":"Thursday","sleep":{"selected_session_id":"91000000-0000-4000-8000-000000000011","local_start_time":"22:51:43","local_wake_time":"07:00:00","duration_minutes":448},"activity_exposure":{"last_activity":{"id":"92000000-0000-4000-8000-000000000002","local_end_time":"20:30:00"},"duration":{"value_minutes":150}}}]}}
+```
+
+The later-finish Thursday episode started 81 minutes 43 seconds later, woke at the same local
+time, and recorded 72 fewer minutes of sleep. Each group has one observed Thursday. The cutoff
+is inclusive and compares the last workout's local clock time. The response also gives its
+local date for comparisons that treat after-midnight workouts as part of the preceding evening.
+
+**Sleep timing and awake minutes for one provider**
+
+```json
+{"name":"get_recovery_training_series","arguments":{"start_date":"2026-09-01","end_date":"2026-11-20","timezone":"America/Los_Angeles","grain":"main_sleep","fields":["sleep"],"providers":["whoop"]}}
+```
+
+```json
+{"result":{"rows":[{"date":"2026-09-03","sleep":{"local_start_time":"22:00:00","local_wake_time":"08:00:00","duration_minutes":550,"stages_minutes":{"awake":50}}},{"date":"2026-11-19","sleep":{"local_start_time":"22:51:43","local_wake_time":"07:00:00","duration_minutes":448,"stages_minutes":{"awake":40},"source_session_ids":["91000000-0000-4000-8000-000000000011","91000000-0000-4000-8000-000000000012"]}}]}}
+```
+
+The shorter fixture episode started later and woke earlier while reporting less time awake.
+Select `apple_health` to inspect its own source observation. Its awake time is null. Duration is
+the stored source metric. `elapsed_minutes` measures the UTC interval between the stored endpoints.
+
+**Meal coverage and the weekly weight trend**
+
+```json
+{"name":"get_recovery_training_series","arguments":{"start_date":"2026-11-18","end_date":"2026-11-20","timezone":"America/Los_Angeles","fields":["nutrition","body_weight"],"required_meals":["lunch","dinner"]}}
+```
+
+```json
+{"result":{"eligible_count":1,"observed_counts":{"nutrition.total_calories":1,"nutrition.protein_g":1,"body_weight.rolling.average_7d_kg":1},"rows":[{"date":"2026-11-18","nutrition":{"total_calories":1700,"protein_g":110,"recorded_meal_labels":["dinner","lunch"],"food_entry_count":2,"timed_food_entry_count":1,"logging_completeness":"unknown_completeness"},"body_weight":{"rolling":{"average_7d_kg":71,"observed_days_7d":2}}}]}}
+```
+
+With `required_meals: ["dinner"]`, two days qualify. The mean of the two recorded calorie totals
+is 1,250 kcal, while the protein sample size stays at one. The second day has a missing protein
+input. These comparisons describe logged observations. The records cannot establish full-day
+intake, an unrecorded workout or rest day, awake time without stage evidence, or a causal effect
+of workouts or meals on sleep or weight.
 
 `compare_performances` requires either a canonical reference activity or an explicit equivalence
 key. Recorded reusable workout, route, segment, climb and test identities retain
@@ -530,7 +665,15 @@ workouts from being counted twice. Cycling power, heart rate, cadence, distance,
 sample coverage come from deduplicated `analytics.activity_summary_rows FINAL`; average activity
 temperature is calculated from `analytics.activity_sensor_sample FINAL`. Numeric deltas are
 candidate minus the requested reference or earliest in-range match. Missing values stay null.
-Strength volume and Epley estimates exclude suspicious or conflicting sets. Exact cross-provider climbing
+Strength volume and Epley estimates exclude suspicious or conflicting sets. The estimate uses
+`weight_kg × (1 + 0.0333 × reps)` for 2–10 completed reps of barbell bench press,
+squat, back squat, or deadlift with verified source units and a Strong text-share
+Failure tag. A single rep stays in workout history. RPE supplies no fatigue evidence.
+Comparison estimates require the caller to specify the exact exercise ID. The chart needs three qualifying workouts.
+Logged sets cannot establish form, setup, or rest protocols.
+[LeSuer et al.](https://doi.org/10.1519/00124278-199711000-00001)
+
+Exact cross-provider climbing
 observations and strength sets are consolidated, while conflicting observations are excluded and
 reported; climbing attempts and outcomes preserve partial/unavailable state and never produce exact
 deltas unless both performances have complete coverage. Strength volume and estimated-1RM values
@@ -648,6 +791,20 @@ discovery nor the report fetches provider history or refreshes models.
 Operators can generate the same analysis using the
 [TypeScript report command](../scripts/README.md#verification--tooling), which
 retains the full comparison/trend responses and their provenance.
+
+### Lamberts Submaximal Cycle Test
+
+Call `get_cycling_training_metrics` with `test_protocol: "lamberts_submaximal_cycle_test"`
+and an inclusive local date range. The result lists eligible recorded FIT tests newest first.
+Use `next_cursor` with the same dates and filters to see earlier tests. The range comparison
+reports stage 2 and stage 3 power changes between the earliest and latest eligible tests when
+both observations are available.
+
+Use the returned equipment and indoor/outdoor information as context. The response includes
+eligible tests across trainers and reports the maximum heart rate measurement method as `unknown`.
+Keep missing stage data, exertion ratings, and recovery posture unknown in the interpretation.
+Previously imported files need a fresh FIT import to capture the workout structure used for
+eligibility. [LSCT protocol and evidence](../packages/server/README.md#mcp-activity-and-cycling-analytics).
 
 ### Historical verification record — 2026-09-10
 

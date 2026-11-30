@@ -1,9 +1,27 @@
 // @vitest-environment jsdom
-import type { ActivityMetricSource } from "@dofek/providers/activity-metric-source";
+import {
+  type ActivityMetricSource,
+  activityMetricSourcePresentation,
+  activityMetricSourceSchema,
+} from "@dofek/providers/activity-metric-source";
+import { providerSourceLabel } from "@dofek/providers/providers";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { ActivityMetricSourcePicker } from "./ActivityMetricSourcePicker.tsx";
+
+const whoopBleSourceFor = (deviceId: string) => {
+  const providerId = "whoop_ble";
+  const label = providerSourceLabel(providerId, deviceId);
+  return activityMetricSourceSchema.parse({
+    id: JSON.stringify([providerId, deviceId]),
+    label,
+    presentation: activityMetricSourcePresentation(providerId, deviceId, label),
+  });
+};
+const whoopBleSource = whoopBleSourceFor("A050E4D0-67D0-4F4D-9A43-756F7D343DA1");
+const secondWhoopBleSource = whoopBleSourceFor("B160F5E1-78E1-50A5-AB54-86708E454EB2");
+const whoopBleSources = [whoopBleSource, secondWhoopBleSource];
 
 const sources: ActivityMetricSource[] = [
   {
@@ -26,16 +44,7 @@ const sources: ActivityMetricSource[] = [
       attribution: { kind: "cloud", label: "via WHOOP Cloud" },
     },
   },
-  {
-    id: "bluetooth-recording",
-    label: "WHOOP (Bluetooth)",
-    presentation: {
-      displayName: "WHOOP",
-      providerId: "whoop",
-      sourceName: null,
-      attribution: { kind: "bluetooth", label: "via Bluetooth" },
-    },
-  },
+  ...whoopBleSources,
 ];
 
 it("shows WHOOP with a Peloton delivery badge in the trigger and option", () => {
@@ -84,7 +93,7 @@ function PickerHarness({ initialId = "watch-recording" }: { initialId?: string }
 afterEach(cleanup);
 
 describe("ActivityMetricSourcePicker", () => {
-  it("opens an anchored dropdown with attribution icons in each option", () => {
+  it("opens an anchored dropdown with icons and no visible source names", () => {
     render(<PickerHarness />);
     fireEvent.click(screen.getByRole("button", { name: /Heart Rate source/ }));
     const dropdown = screen.getByRole("dialog", { name: "Heart Rate source" });
@@ -92,13 +101,10 @@ describe("ActivityMetricSourcePicker", () => {
     expect(dropdown).not.toHaveAttribute("aria-modal", "true");
     for (const source of sources) {
       const option = screen.getByRole("radio", { name: source.label }).closest("label");
-      expect(option?.textContent).toBe(
-        source.id === "watch-recording" ? "Asher’s Apple Watch" : "",
-      );
+      expect(option?.textContent).toBe("");
       expect(
         option?.querySelector(`[title="${source.presentation.attribution?.label}"]`),
       ).not.toBeNull();
-      expect(option).not.toHaveTextContent(source.label);
     }
   });
 
@@ -138,17 +144,33 @@ describe("ActivityMetricSourcePicker", () => {
     fireEvent.click(trigger);
     const dialog = screen.getByRole("dialog", { name: "Heart Rate source" });
     const cloud = within(dialog).getByRole("radio", { name: "WHOOP (Cloud)" });
-    const bluetooth = within(dialog).getByRole("radio", {
-      name: "WHOOP (Bluetooth)",
+    const bluetooth = within(dialog).getByRole("radio", { name: whoopBleSource.label });
+    const secondBluetooth = within(dialog).getByRole("radio", {
+      name: secondWhoopBleSource.label,
     });
     expect(cloud).toBeChecked();
     expect(bluetooth).not.toBeChecked();
-    expect(within(dialog).getByText("Asher’s Apple Watch")).toBeVisible();
+    expect(secondBluetooth).not.toBeChecked();
     await waitFor(() => expect(cloud).toHaveFocus());
     fireEvent.click(bluetooth);
-    expect(screen.getByLabelText("Selected recording")).toHaveTextContent("bluetooth-recording");
-    expect(screen.getByRole("button", { name: /WHOOP \(Bluetooth\)/ }).textContent).toBe("");
+    expect(screen.getByLabelText("Selected recording")).toHaveTextContent(whoopBleSource.id);
+    const bluetoothTrigger = screen.getByRole("button", {
+      name: `Heart Rate source: ${whoopBleSource.label}`,
+    });
+    expect(bluetoothTrigger.textContent).toBe("");
+    expect(bluetoothTrigger.querySelector('[title="Bluetooth"]')).not.toBeNull();
     await waitFor(() => expect(trigger).toHaveFocus());
+
+    fireEvent.click(bluetoothTrigger);
+    const secondBluetoothOption = screen.getByRole("radio", {
+      name: secondWhoopBleSource.label,
+      checked: false,
+    });
+    fireEvent.click(secondBluetoothOption);
+    expect(screen.getByLabelText("Selected recording")).toHaveTextContent(secondWhoopBleSource.id);
+    expect(
+      screen.getByRole("button", { name: `Heart Rate source: ${secondWhoopBleSource.label}` }),
+    ).not.toHaveTextContent(secondWhoopBleSource.presentation.displayName);
   });
 
   it.each(["Escape", "Enter"])(
@@ -161,17 +183,27 @@ describe("ActivityMetricSourcePicker", () => {
       const cloud = screen.getByRole("radio", { name: "WHOOP (Cloud)" });
       await waitFor(() => expect(cloud).toHaveFocus());
       fireEvent.keyDown(cloud, { key: "ArrowRight" });
-      const bluetooth = screen.getByRole("radio", { name: "WHOOP (Bluetooth)" });
+      const bluetooth = screen.getByRole("radio", { name: whoopBleSource.label });
       expect(bluetooth).toHaveFocus();
       expect(bluetooth).toBeChecked();
-      expect(screen.getByLabelText("Selected recording")).toHaveTextContent("bluetooth-recording");
+      expect(screen.getByLabelText("Selected recording")).toHaveTextContent(whoopBleSource.id);
       fireEvent.keyDown(bluetooth, { key: "ArrowDown" });
+      const secondBluetooth = screen.getByRole("radio", { name: secondWhoopBleSource.label });
+      expect(secondBluetooth).toHaveFocus();
+      expect(secondBluetooth).toBeChecked();
+      expect(screen.getByLabelText("Selected recording")).toHaveTextContent(
+        secondWhoopBleSource.id,
+      );
+      fireEvent.keyDown(secondBluetooth, { key: "ArrowDown" });
       const watch = screen.getByRole("radio", {
         name: "Asher’s Apple Watch (Apple Health)",
       });
       expect(watch).toHaveFocus();
       expect(watch).toBeChecked();
       fireEvent.keyDown(watch, { key: "ArrowUp" });
+      expect(secondBluetooth).toHaveFocus();
+      expect(secondBluetooth).toBeChecked();
+      fireEvent.keyDown(secondBluetooth, { key: "ArrowUp" });
       expect(bluetooth).toHaveFocus();
       expect(bluetooth).toBeChecked();
       fireEvent.keyDown(bluetooth, { key: "ArrowLeft" });
@@ -183,7 +215,7 @@ describe("ActivityMetricSourcePicker", () => {
     },
   );
 
-  it("shows the compact device name and retains full provenance in the tooltip", () => {
+  it("retains full provenance in the option tooltip", () => {
     render(
       <ActivityMetricSourcePicker
         label="Power"
@@ -211,10 +243,9 @@ describe("ActivityMetricSourcePicker", () => {
       "title",
       "Garmin Edge 1050 · Recorded by Garmin Edge 1050 · FIT file creator Garmin",
     );
-    expect(option.closest("label")?.textContent).toBe("Garmin Edge 1050");
   });
 
-  it("uses provider logos with device names and keeps complete source descriptions accessible", () => {
+  it("uses provider icons and keeps complete source descriptions accessible", () => {
     const pelotonSources: ActivityMetricSource[] = [
       {
         id: "peloton",
@@ -266,11 +297,11 @@ describe("ActivityMetricSourcePicker", () => {
     const strava = screen
       .getByRole("radio", { name: "Strava · recorded by Peloton Bike" })
       .closest("label");
-    expect(strava?.textContent).toBe("Peloton Bike");
+    expect(strava?.textContent).toBe("");
     expect(strava).toHaveAttribute("title", "Strava · recorded by Peloton Bike");
     expect(strava?.querySelector('img[src="/logos/strava.svg"]')).not.toBeNull();
     expect(
-      screen.getByRole("radio", { name: "Imported recording" }).closest("label"),
-    ).toHaveTextContent("Imported recording");
+      screen.getByRole("radio", { name: "Imported recording" }).closest("label")?.textContent,
+    ).toBe("U");
   });
 });

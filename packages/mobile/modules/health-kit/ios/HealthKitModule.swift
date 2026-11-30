@@ -2,6 +2,8 @@
 import ExpoModulesCore
 import HealthKit
 import RNSentry
+import UIKit
+import os
 
 private final class HealthKitModuleException: ExpoModulesCore.Exception {
     private let exceptionCode: String
@@ -164,6 +166,26 @@ public class HealthKitModule: Module {
         )
     }
 
+    private func transportQuantitySamples(
+        _ parents: [HKSample],
+        typeIdentifier: String
+    ) async throws -> [[String: Any]] {
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        let points = try await HealthKitQuantitySeriesTransport.transportSamples(
+            parents, typeIdentifier: typeIdentifier
+        ) { parents in
+            try await HealthKitQuantitySeriesTransport.read(parents, store: self.healthStore)
+        }
+        if HealthKitQuantitySeriesTransport.runningIdentifiers.contains(typeIdentifier) {
+            SentrySDK.logger.info("HealthKit quantity series transport completed", attributes: [
+                "typeIdentifier": typeIdentifier,
+                "pointCount": points.count,
+                "durationMs": (ProcessInfo.processInfo.systemUptime - startedAt) * 1_000,
+            ])
+        }
+        return points
+    }
+
     // swiftlint:disable:next cyclomatic_complexity function_body_length
     public func definition() -> ModuleDefinition {
         Name("HealthKit")
@@ -246,7 +268,20 @@ public class HealthKitModule: Module {
                 promise.resolve(false)
                 return
             }
-            Task {
+            Task { @MainActor in
+                guard UIApplication.shared.applicationState == .active else {
+                    promise.resolve(false)
+                    return
+                }
+                let didEnterBackground = OSAllocatedUnfairLock(initialState: false)
+                let backgroundObserver = NotificationCenter.default.addObserver(
+                    forName: UIApplication.didEnterBackgroundNotification,
+                    object: nil,
+                    queue: .main
+                ) { _ in
+                    didEnterBackground.withLock { $0 = true }
+                }
+                defer { NotificationCenter.default.removeObserver(backgroundObserver) }
                 do {
                     try await self.healthStore.requestAuthorization(toShare: writeTypes, read: readTypes)
                     UserDefaults.standard.set(
@@ -255,7 +290,10 @@ public class HealthKitModule: Module {
                     )
                     promise.resolve(true)
                 } catch {
-                    if isUserCanceledHealthKitAuthorization(error) {
+                    if isCanceledHealthKitAuthorization(
+                        error,
+                        didEnterBackground: didEnterBackground.withLock { $0 }
+                    ) {
                         promise.resolve(false)
                         return
                     }
@@ -323,11 +361,9 @@ public class HealthKitModule: Module {
                 }
                 Task {
                     do {
-                        let samples = try await HealthKitQuantitySeriesTransport.transportSamples(
+                        let samples = try await self.transportQuantitySamples(
                             parents, typeIdentifier: typeIdentifier
-                        ) { parents in
-                            try await HealthKitQuantitySeriesTransport.read(parents, store: self.healthStore)
-                        }
+                        )
                         promise.resolve(samples)
                     } catch {
                         self.rejectHealthKitError(
@@ -599,105 +635,6 @@ public class HealthKitModule: Module {
             self.healthStore.execute(query)
         }
 
-        // Clinical records are deliberately query-only. Do not register them for background
-        // delivery; users initiate each clinical-record sync explicitly.
-        AsyncFunction("queryClinicalRecords") { (typeIdentifier: String, startDateStr: String, endDateStr: String, promise: Promise) in
-            guard clinicalRecordType(for: typeIdentifier) != nil else {
-                self.rejectPromise(
-                    promise,
-                    code: "INVALID_TYPE",
-                    reason: "Unknown clinical record type: \(typeIdentifier)"
-                )
-                return
-            }
-            guard let clinicalType = healthKitClinicalType(for: typeIdentifier) else {
-                self.rejectPromise(
-                    promise,
-                    code: "UNAVAILABLE_TYPE",
-                    reason: "Clinical record type is unavailable on this iOS version: \(typeIdentifier)"
-                )
-                return
-            }
-            guard let startDate = HealthKitQueries.parseDate(startDateStr),
-                  let endDate = HealthKitQueries.parseDate(endDateStr) else {
-                self.rejectPromise(
-                    promise,
-                    code: "INVALID_DATE",
-                    reason: "Invalid ISO 8601 date format"
-                )
-                return
-            }
-            let queryStartDate = self.effectiveStartDate(startDate)
-            guard queryStartDate < endDate else {
-                promise.resolve([[String: Any]]())
-                return
-            }
-
-            let query = HKSampleQuery(
-                sampleType: clinicalType,
-                predicate: HealthKitQueries.datePredicate(start: queryStartDate, end: endDate),
-                limit: HKObjectQueryNoLimit,
-                sortDescriptors: [
-                    NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true),
-                ]
-            ) { _, results, error in
-                if let error {
-                    let authorizationPending = HealthKitErrorDetails
-                        .isAuthorizationNotDetermined(error)
-                    if !authorizationPending {
-                        SentrySDK.capture(error: error) { scope in
-                            scope.setTag(
-                                value: "queryClinicalRecords",
-                                key: "healthkit.operation"
-                            )
-                            scope.setTag(
-                                value: typeIdentifier,
-                                key: "healthkit.sample_type"
-                            )
-                        }
-                    }
-                    self.rejectHealthKitError(
-                        promise,
-                        operation: "queryClinicalRecords(\(typeIdentifier))",
-                        fallbackCode: authorizationPending
-                            ? "HEALTHKIT_AUTHORIZATION_NOT_DETERMINED"
-                            : "QUERY_ERROR",
-                        error: error
-                    )
-                    return
-                }
-
-                let records = (results as? [HKClinicalRecord])?
-                        .filter {
-                            self.accountStateStore.shouldInclude(sampleDate: $0.startDate)
-                        }
-                        .compactMap { sample in
-                            do {
-                                return try HealthKitQueries.mapClinicalRecord(
-                                    ClinicalRecordMappingInput(
-                                        clinicalRecordUUID: sample.uuid,
-                                        clinicalTypeIdentifier: sample.clinicalType.identifier,
-                                        clinicalDisplayName: sample.displayName,
-                                        clinicalSourceName: sample.sourceRevision.source.name,
-                                        clinicalFHIRVersion: sample.fhirResource?
-                                            .fhirVersion.stringRepresentation,
-                                        clinicalFHIRData: sample.fhirResource?.data,
-                                        clinicalDownloadDate: sample.startDate
-                                    )
-                                )
-                            } catch {
-                                SentrySDK.capture(error: error) { scope in
-                                    scope.setTag(value: "mapClinicalRecord", key: "healthkit.operation")
-                                    scope.setTag(value: typeIdentifier, key: "healthkit.sample_type")
-                                }
-                                return nil
-                            }
-                        } ?? []
-                promise.resolve(records)
-            }
-            self.healthStore.execute(query)
-        }
-
         AsyncFunction("deleteDietarySamples") { (syncIdentifiers: [String], promise: Promise) in
             guard !syncIdentifiers.isEmpty else {
                 promise.resolve(0)
@@ -803,11 +740,9 @@ public class HealthKitModule: Module {
                         let parents = objects.added.filter {
                             self.accountStateStore.shouldInclude(sampleDate: $0.startDate)
                         }
-                        let samples = try await HealthKitQuantitySeriesTransport.transportSamples(
+                        let samples = try await self.transportQuantitySamples(
                             parents, typeIdentifier: typeIdentifier
-                        ) { parents in
-                            try await HealthKitQuantitySeriesTransport.read(parents, store: self.healthStore)
-                        }
+                        )
                         return (
                             HealthKitAnchoredPayload(
                                 samples: samples,

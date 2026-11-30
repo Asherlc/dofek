@@ -232,8 +232,38 @@ export const BlockedBaseline: Story = {
 
 export const NarrowDashboardCards: Story = {
   args: {
+    grouped: true,
     metrics: [
       hrvMetric({ value: 51.5, valueText: "52 ms", baseline: 50.5, baselineText: "51 ms" }),
+      hrvMetric({
+        metric: "respiratory_rate",
+        label: "Respiratory Rate",
+        value: 15.2,
+        valueText: "15.2 breaths/min",
+        baseline: 12.7,
+        baselineText: "12.7 breaths/min",
+        deviation: 2.4,
+        direction: "above",
+        intent: "neutral",
+        statusToken: "far_from_baseline",
+        statusColor: "danger",
+        statusLabel: "Far above baseline",
+        evaluationRule:
+          "Well outside your usual range: at least 2 standard deviations from baseline",
+        explanation: "Respiratory Rate is well above your usual range.",
+      }),
+      hrvMetric({
+        metric: "resting_heart_rate",
+        label: "Resting Heart Rate",
+        value: 58,
+        valueText: "58 bpm",
+        baseline: 60,
+        baselineText: "60 bpm",
+        intent: "neutral",
+        statusToken: "near_baseline",
+        statusColor: "positive",
+        statusLabel: "Near baseline",
+      }),
       hrvMetric({
         metric: "steps",
         label: "Steps",
@@ -252,4 +282,85 @@ export const NarrowDashboardCards: Story = {
       </div>
     ),
   ],
+};
+
+export const SleepDuration: Story = {
+  parameters: {
+    layout: "padded",
+  },
+  args: {
+    grouped: true,
+    baselineRelative: [],
+    metrics: [
+      hrvMetric({
+        metric: "sleep_duration",
+        label: "Sleep Duration",
+        value: 465,
+        valueText: "7h 45m",
+        baseline: 415,
+        baselineText: "6h 55m",
+        sampleDeviation: 26.5,
+        deviation: 1.89,
+        direction: "above",
+        intent: "neutral",
+        statusToken: "notable_deviation",
+        statusColor: "warning",
+        statusLabel: "Notably above baseline",
+        evaluationRule:
+          "Outside your usual range: 1 to less than 2 standard deviations from baseline",
+        explanation: "Sleep Duration is above your usual range.",
+        provenance: {
+          latestDate: "2026-11-29",
+          sourceProviders: ["whoop"],
+          observedDays: 4,
+          windowDays: 30,
+        },
+      }),
+    ],
+  },
+};
+
+export const SleepDurationMissing: Story = {
+  parameters: {
+    layout: "padded",
+  },
+  args: {
+    grouped: true,
+    baselineRelative: [],
+    metrics: [
+      hrvMetric({
+        metric: "sleep_duration",
+        label: "Sleep Duration",
+        value: null,
+        valueText: null,
+        baseline: 425,
+        baselineText: "7h 5m",
+        sampleDeviation: 26.5,
+        deviation: null,
+        direction: "unknown",
+        intent: "neutral",
+        statusToken: "insufficient_data",
+        statusColor: "muted",
+        statusLabel: "No sleep recorded for last night",
+        evaluationRule: "Needs a current value to compare with your recorded baseline",
+        explanation:
+          "No current Sleep Duration value is available; your recorded baseline is available.",
+        provenance: {
+          latestDate: "2026-11-28",
+          sourceProviders: ["whoop"],
+          observedDays: 5,
+          windowDays: 30,
+        },
+        baselineProgress: {
+          requiredObservationDays: 3,
+          observedObservationDays: 5,
+          hasMeasurableVariation: true,
+          blocker: "missing_source_data",
+          requirement: "A current value to compare with your recorded baseline.",
+          summary: "No current Sleep Duration value is available yet.",
+          action: "Sync time asleep data again to record a current value.",
+        },
+      }),
+    ],
+  },
 };

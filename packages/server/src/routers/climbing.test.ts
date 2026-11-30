@@ -12,7 +12,7 @@ import {
 import { HangboardingRepository } from "../repositories/hangboarding-repository.ts";
 import type { ClimbingStrengthsObservation } from "../services/climbing-strengths.ts";
 import { observation } from "../services/climbing-strengths-test-helpers.ts";
-import { createTestCallerFactory, makeMockSensorStore } from "./test-helpers.ts";
+import { createTestCallerFactory, makeMockSensorStore, makeTestCaller } from "./test-helpers.ts";
 
 const { signActivityImage, readActivityImage } = vi.hoisted(() => ({
   signActivityImage: vi.fn(
@@ -93,33 +93,99 @@ vi.mock("../lib/typed-sql.ts", async (importOriginal) => {
 import { climbingRouter } from "./climbing.ts";
 
 const createCaller = createTestCallerFactory(climbingRouter);
+const callerContext = { userId: "user-1", timezone: "America/Los_Angeles" };
 
 function makeCaller(rows: Record<string, unknown>[] = []) {
   const execute = vi.fn().mockResolvedValue(rows);
-  const caller = createCaller({
-    db: { execute },
-    userId: "user-1",
-    timezone: "America/Los_Angeles",
-  });
+  const caller = createCaller({ db: { execute }, ...callerContext });
   return { caller, execute };
 }
 
 function makeCallerWithResponses(responses: Record<string, unknown>[][]) {
-  const execute = vi.fn();
-  for (const response of responses) execute.mockResolvedValueOnce(response);
-  execute.mockResolvedValue([]);
   const sensorStore = makeMockSensorStore();
-  const caller = createCaller({
-    db: { execute },
-    userId: "user-1",
-    timezone: "America/Los_Angeles",
+  const result = makeTestCaller(createCaller, responses, (db) => ({
+    db,
+    ...callerContext,
     sensorStore,
-  });
-  return { caller, execute, sensorStore };
+  }));
+  return { ...result, sensorStore };
 }
 
 const groupId = "00000000-0000-4000-8000-000000000701";
 describe("climbingRouter", () => {
+  it("exposes a visible climb record without a session date as unavailable", async () => {
+    const { caller } = makeCaller([{ throughDate: null, date: null }]);
+    await expect(caller.projectHistory({ logEntryId: groupId })).resolves.toBeNull();
+  });
+
+  it("reports a missing or inaccessible climb record as not found", async () => {
+    const { caller } = makeCaller([]);
+    await expect(caller.projectHistory({ logEntryId: groupId })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      message: "Climbing log not found",
+    });
+  });
+
+  it("serves an increase in recorded climbing attempts through its own query", async () => {
+    const { caller, execute } = makeCaller([
+      { daysAgo: 0, attempts: 20 },
+      { daysAgo: 7, attempts: 20 },
+      { daysAgo: 14, attempts: 20 },
+    ]);
+    expect(await caller.attemptIncrease()).toEqual({
+      status: "increase",
+      recentAttempts: 20,
+      baselineAttempts: 10,
+      increasePercent: 100,
+    });
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("serves the best recorded onsight for each climbing type and setting", async () => {
+    const recordId = "00000000-0000-4000-8000-000000000801";
+    const { caller, execute } = makeCallerWithResponses([
+      [{ start_date: "2025-11-22", end_date: "2026-11-21" }],
+      [
+        {
+          entry_id: recordId,
+          provider_id: "kaya",
+          climbed_on: "2026-10-01",
+          climb_kind: "boulder",
+          setting: "indoor",
+          published_grades: [{ value: "V5", system: "v_scale" }],
+          reported_grades: [],
+          attempt_observations: [{ ropeMethod: null, onsight: true }],
+        },
+      ],
+    ]);
+    const result = await caller.bestOnsight();
+    expect(result.startDate).toBe("2025-11-22");
+    expect(result.endDate).toBe("2026-11-21");
+    expect(result.rows.find((row) => row.type === "bouldering")?.gym).toEqual({
+      grade: "V5",
+      gradeSystem: "v_scale",
+      providerId: "kaya",
+      recordId,
+    });
+    expect(result.rows.find((row) => row.type === "lead")?.gym).toBeNull();
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it("serves a fixed-window climbing volume increase", async () => {
+    const { caller, execute } = makeCaller([
+      { daysAgo: 7, durationMicroseconds: 28_800_000_000 },
+      { daysAgo: 14, durationMicroseconds: 28_800_000_000 },
+      { daysAgo: 0, durationMicroseconds: 18_000_000_000 },
+    ]);
+    expect(await caller.volumeIncrease()).toEqual({
+      status: "increase",
+      recentMinutes: 300,
+      baselineMinutes: 240,
+      increasePercent: 25,
+    });
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
   it.each([undefined, 1, 2] as const)(
     "negotiates attached and suggested log traits for response version %s",
     async (responseVersion) => {
@@ -869,6 +935,11 @@ describe("climbingRouter", () => {
     await expect(caller.volumeByGrade({ days: 90 })).resolves.toEqual([]);
     await expect(caller.sessionSummary({ days: 90 })).resolves.toEqual([]);
     expect(execute).toHaveBeenCalledTimes(8);
+    const demonstrated = await caller.demonstratedGrade({ endDate: "2026-11-21" });
+    expect(demonstrated).toMatchObject({ startDate: "2026-08-22", endDate: "2026-11-21" });
+    expect(demonstrated.cells.map(({ grades }) => grades)).toEqual(
+      Array.from({ length: 8 }, () => []),
+    );
   });
 
   it("returns a controlled error when climbing data cannot load", async () => {

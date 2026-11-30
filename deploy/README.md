@@ -32,7 +32,9 @@ infrastructure has been retired.
   - **DB data path**: The `db` service bind-mounts Postgres data to `/mnt/dofek-data/postgres`.
   - **Operational UI state**: Databasus remains enabled because it owns the
     PostgreSQL backup schedule. CloudBeaver and the other optional management
-    UIs are scaled to zero by the Oracle production override.
+    UIs are scaled to zero by the Oracle production override. The explicitly
+    enabled [Pipedash dashboard](pipedash/README.md) uses its own named volume
+    for SQLite state and saved workflow views.
   - **S3 (R2)**: Cloudflare R2 buckets for training data
     (`dofek-training-data`), private direct file imports (`dofek-imports`), web
     build assets (`dofek-web-assets`), OTA updates (`dofek-ota-releases`), Storybook
@@ -63,6 +65,27 @@ infrastructure has been retired.
     production override. Host and application telemetry must be inspected
     through the active collector/Axiom path or direct diagnostics.
 - **Secrets**: Managed via **Infisical**. CI logs in with OIDC machine identity, renders `.github/templates/infisical-dotenv.tmpl` via `infisical export --template`, and writes a temporary environment-specific `.env.<env>` file on the runner for `docker stack deploy`. The server never stores secrets on disk.
+
+## AWS capacity options
+
+Pricing and limits checked November 23, 2026.
+
+- **EC2 Graviton** can run the existing [ARM64 production image](../.github/workflows/build-docker.yml).
+  The `t4g.small` has 2 vCPUs, 2 GiB RAM, and credit-based CPU bursts. AWS includes up to
+  750 instance hours per month through December 31, 2026, across eligible
+  regions including Frankfurt. Budget separately for EBS, public IPv4, and
+  surplus CPU credits. A pilot with one Kafka-to-R2 archive consumer can
+  measure consumer lag, CPU credits, and transfer before committing to a host
+  at its post-trial price. [T4g specs](https://aws.amazon.com/ec2/instance-types/t4/),
+  [trial terms](https://aws.amazon.com/ec2/faqs/), [EBS pricing](https://aws.amazon.com/ebs/pricing/),
+  [IPv4 pricing](https://aws.amazon.com/vpc/pricing/#Public_IP_Address).
+- **Lambda Event Functions with EventBridge Scheduler** fit external checks
+  and bounded jobs that can finish within the 30-minute on-demand invocation
+  limit. Lambda's recurring free tier includes 1 million requests and 400,000
+  GB-seconds per month. EventBridge Scheduler includes 14 million invocations
+  per month. [Lambda pricing](https://aws.amazon.com/lambda/pricing/),
+  [invocation timeout](https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html),
+  [Scheduler pricing](https://aws.amazon.com/eventbridge/pricing/).
 
 ## Implementation Details
 
@@ -108,6 +131,12 @@ infrastructure has been retired.
   workflow digest edits.
 - Traefik consumes the swarm provider and routes traffic from labels declared on stack services.
 - Zero-downtime updates for `web` and `worker` are configured via `deploy.update_config` (`order: start-first`, `failure_action: rollback`, healthcheck-gated `monitor` window).
+- Web startup checks Postgres, ClickHouse, and queue readiness before opening
+  its listening socket. Swarm then uses `/healthz` to check process liveness,
+  while `/readyz` continues to report dependency readiness. Existing tasks
+  can serve unaffected routes during a database restart.
+  [Server startup](../packages/server/src/index.ts) and
+  [Docker healthchecks](https://docs.docker.com/reference/dockerfile/#healthcheck).
 - The BullMQ worker has a 30-minute stop grace period. BullMQ's graceful `Worker.close()` stops accepting new jobs and waits for active jobs, while Docker otherwise sends `SIGKILL` after a 10-second default. Provider HTTP calls have a shared two-minute deadline, and provider-data deletion advances through one durable 1,000-row continuation job per batch, so the grace period covers bounded work instead of masking unbounded requests or multi-hour loops. The initial rollout convergence deadline is 35 minutes so CI can observe the full graceful-drain result. See [BullMQ graceful shutdown](https://docs.bullmq.io/guide/workers/graceful-shutdown), [Docker `stop_grace_period`](https://docs.docker.com/reference/compose-file/services/#stop_grace_period), and [Node.js `AbortSignal.timeout()`](https://nodejs.org/api/globals.html#static-method-abortsignaltimeoutdelay).
 - Analytics uses the same 30-minute stop grace so its existing consumer shutdown
   can finish the active dbt/projector cycle and release publication ownership.
@@ -210,6 +239,22 @@ infrastructure has been retired.
   headers default to `drop`; path, query, client identity, and headers are not
   exported. See the [Axiom runbook](../docs/axiom-observability-runbook.md#traefik-server-error-access-logs)
   for fields, types, and queries.
+- Traefik returns HTTP 503 from the fallback router when Swarm has no web
+  tasks to route. Both routers use the same Compose rule. Bump the immutable
+  Swarm config key `traefik_web_unavailable_v1` when the fallback file changes.
+  [Traefik fallback routing](https://doc.traefik.io/traefik/getting-started/faq/#xxx-instead-of-404)
+  · [Axiom request metrics](../docs/axiom-observability-runbook.md#traefik-request-counts).
+- During a scheduled schema change, the release enables the
+  `web-maintenance@swarm` router and verifies its HTTP 503 response before
+  draining web. It uses the same web host rule with higher priority. The
+  responder serves HTML for page requests, a tRPC error envelope under
+  `/api/trpc`, and a plain JSON error for other `/api/` paths.
+  It sends `Cache-Control: no-store`, `Retry-After`, and
+  `X-Dofek-Maintenance: 1`. Bump `web_maintenance_v2` when the response config
+  changes. [Traefik router priorities](https://doc.traefik.io/traefik/v3.6/reference/routing-configuration/http/routing/rules-and-priority/)
+  · [Swarm configs](https://docs.docker.com/engine/swarm/configs/)
+  · [Nginx response headers](https://nginx.org/en/docs/http/ngx_http_headers_module.html)
+  · [tRPC error codes](https://github.com/trpc/trpc/blob/v11.18.0/packages/server/src/unstable-core-do-not-import/rpc/codes.ts).
 
 ## Deployment
 
@@ -260,6 +305,8 @@ If direct SSH fails with `Permission denied`, verify you are using the matching 
   [digest pinning](https://docs.docker.com/reference/cli/docker/image/pull/#pull-an-image-by-digest-immutable-identifier)
   and the [registry manifest descriptor](https://docs.docker.com/reference/cli/docker/buildx/imagetools/inspect/#json-output).
 - `docker stack deploy` is the only production rollout command for web deploys. It updates `web` and `worker` together from `deploy/docker-compose.yml`.
+- The stack pins the ClickHouse image by digest so the release uses the same
+  database image in each phase. [Docker image resolution](https://docs.docker.com/reference/cli/docker/stack/deploy/).
 - Swarm rollback is **image rollback only**. It does not roll back database schema changes that were already applied.
 - Migrations run after the non-pruning pre-migration stack apply and after the
   existing PeerDB mapping identities have been reconciled and checked against
@@ -272,6 +319,28 @@ If direct SSH fails with `Permission denied`, verify you are using the matching 
   its pause/edit/resume behavior in the [mirror editing guide](https://docs.peerdb.io/features/edit-mirror)
   and its state-change API in the [state-change reference](https://docs.peerdb.io/peerdb-api/endpoints/change-mirror-state).
   See the [CDC deploy boundary and interrupted-addition recovery procedure](../docs/clickhouse-read-model-deploy-runbook.md#known-failure-new-peerdb-table-added-before-its-migration).
+
+The [main CI workflow](../.github/workflows/ci.yml) resolves the pushed source
+revision and runs applicable validation and builds. After CI completes,
+[Release / Production](../.github/workflows/deploy-web.yml) starts each publisher
+from its own successful prerequisites and the exact tested source. Server production still uses one Swarm
+release for web and worker. OTA and TestFlight use their own publication locks
+and target receipts. New client API dependencies still require a verified,
+additive server release before client activation; shared and repository safety
+checks remain common prerequisites. See the
+[independent release-gates design](../docs/superpowers/specs/2026-11-14-independent-release-gates-design.md#release-units-and-gate-ownership)
+and [check ownership map](../docs/testing.md#ci-check-ownership).
+
+**Cutover evidence snapshot (2026-11-15):** PR #3348 is still a draft and is
+not merged. Its PR Actions run verifies validation and GitHub navigation only;
+it did not run a main-branch publisher or change production. Before the first
+safe server or OTA publication, the owner must initialize the existing live
+baseline receipt from verifiable current target identity while retaining the
+admission checks. Empty history or a successful workflow alone is not a live
+baseline. Do not bypass the guards to initialize it or to produce release
+examples. The outstanding credential-exposure incident remains an owner-led
+security follow-up. Task 7 accessed no production secret values and did not
+change credentials.
 
 ### Production Secrets
 
@@ -289,12 +358,46 @@ Required app, database, ClickHouse, PeerDB, export, and mobile pipeline keys are
 listed in the deploy steps and mobile CI sections below. Missing required keys
 must fail the workflow before rollout.
 
-The renderer also creates `web-pre-migration.env` for the canonical dependency
-apply, which can still run the previously deployed web image. This artifact
+CI credentials also come directly from Infisical through
+[the shared OIDC action](../.github/actions/load-infisical-secrets/action.yml),
+which masks each selected value before exporting it to subsequent steps.
+Each consuming job and its reusable-workflow callers require
+`id-token: write`; reusable workflows load their own credentials rather than
+accepting copies of repository secrets. See
+[GitHub OIDC](https://docs.github.com/en/actions/concepts/security/openid-connect)
+and [Infisical OIDC authentication](https://infisical.com/docs/documentation/platform/identities/oidc-auth).
+The separately managed `CLOUDFLARE_TERRAFORM_R2_API_TOKEN` remains in the
+GitHub `terraform` environment, and `GITHUB_TOKEN` is provided by GitHub.
+Neither belongs to the production-root secret sync. Keep explicit
+`CLOUDFLARE_TERRAFORM_R2_API_TOKEN` declarations and pass-through at every
+reusable-workflow layer leading to Terraform: GitHub requires callers to
+pass an environment secret even when its value exists only in the called
+job's environment. See
+[reusable workflow environment secrets](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow).
+GitHub also documents
+[environment secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)
+and [automatic token authentication](https://docs.github.com/en/actions/concepts/security/github_token).
+
+Do not mirror the entire production root into GitHub: repositories have a
+[100-secret limit](https://docs.github.com/en/actions/reference/security/secrets#limits-for-secrets).
+To retire an existing mirror, first merge the OIDC consumers, verify their
+hosted credential-loading steps, and let runs using the old workflows finish.
+Then disable the Infisical GitHub sync before deleting its repository copies
+with `gh secret delete <name> --repo Asherlc/dofek`. Compare names from
+`gh secret list --repo Asherlc/dofek --json name` with a names-only Infisical
+inventory, and delete only confirmed mirror-owned keys. Preserve Infisical
+source secrets and the `terraform` environment secret. Historical workflow
+reruns can still reference the removed copies; use the current workflow's
+dispatch entry point when deploying an older source revision. Infisical
+documents [GitHub sync settings](https://infisical.com/docs/integrations/secret-syncs/github).
+
+The renderer also creates `web-pre-migration.env` for the pre-migration
+configuration of the previously deployed web image. This artifact
 contains the normal web environment plus `METRIC_STREAM_TOPIC` derived strictly
 from `METRIC_STREAM_LEGACY_TOPIC`. The workflow selects it with a command-scoped
-`WEB_ENV_FILE` assignment for that apply only; both requested-image deployment
-phases use `web.env`, whose producer contract contains only live/history keys.
+`WEB_ENV_FILE` assignment during pre-migration applies. Both requested-image
+deployment phases use `web.env`, whose producer contract contains only
+live/history keys.
 The explicit live/history values remain in the migration artifact for clean-slate
 deploys that already use the requested image. No generic producer key is required
 in Infisical. See the [renderer](../scripts/deploy-service-environment.ts) and
@@ -302,102 +405,138 @@ in Infisical. See the [renderer](../scripts/deploy-service-environment.ts) and
 [command-prefixed environment assignments](https://www.gnu.org/software/bash/manual/html_node/Environment.html).
 
 The web image build and post-rollout Sentry release step also require the
-GitHub Actions `SENTRY_AUTH_TOKEN` secret already used for browser source-map
+Infisical Production `SENTRY_AUTH_TOKEN` secret already used for browser source-map
 uploads. The token must be able to manage releases for both `dofek-web` and
 `dofek-server`; Sentry documents `org:ci` as the scope intended for CI release
 and deployment workflows:
 [Sentry API permissions](https://docs.sentry.io/api/permissions/).
 
+### Activities search
+
+`activity-search.tf` adopts the existing `dofek/dofek-opensearch` service.
+The index receives canonical activity titles from the analytics worker. The web
+service ranks matches in OpenSearch and checks current ownership, visibility,
+and history access before returning activity cards.
+
+Set a current Aiven management credential in Infisical production as
+`AIVEN_TOKEN` for Terraform. Grant its application user provisioning permissions
+in the `dofek` project and the `read_only` role required by the service plan
+metadata endpoint. Terraform creates separate index credentials and
+writes `ACTIVITY_SEARCH_READ_URL`, `ACTIVITY_SEARCH_WRITE_URL`, and
+`ACTIVITY_SEARCH_ERASE_URL` to Infisical. Supply
+`ACTIVITY_SEARCH_RETENTION_TOKEN` from a separate Aiven application user granted
+only `read_only` in the `dofek` project. The deploy renderer sends each runtime
+credential only to its owning service. The erasure worker requires its index URL
+and retention token together.
+[Aiven roles and permissions](https://aiven.io/docs/platform/concepts/permissions)
+and [OpenSearch index ACLs](https://aiven.io/docs/products/opensearch/concepts/access_control).
+The [Aiven Go client](https://pkg.go.dev/github.com/aiven/go-client-codegen/handler/project#ProjectHandler.ProjectServicePlanSpecsGet)
+lists the roles accepted by the service plan endpoint.
+
+Before setting `ACTIVITY_SEARCH_ENABLED=true` in Infisical production, verify
+the scoped credentials with synthetic activity documents. Check ranked search,
+replayed updates, account erasure through the index's segment statistics, and
+the backup-list API through the runtime retention token. Verify that the service
+is covered by the [account erasure runbook](../docs/account-erasure-runbook.md#activities-search).
+The scheduled analytics worker starts the history backfill on its next
+publication. Search becomes available after the initial backfill completes.
+Keep both erasure credentials configured while the service holds activity data,
+including periods when search and publishing are paused.
+
+Public place lookup on Activities uses `GEOAPIFY_API_KEY` in Infisical
+production. The environment renderer passes it to the web service. Verify
+setup by looking up a qualified place such as Oakland, California and selecting
+the matching result. [Geoapify API key setup](https://apidocs.geoapify.com/docs/geocoding/#getting-an-api-key)
+
 ### Flow Diagram
 
 ```text
-CI (main) -> build dofek (+ dofek-ml for local ML tooling)
-         -> Release Production requires successful push CI at its own main workflow SHA
-            |-> build-ios-release: native-change check -> signed iOS archive artifact
-            |   (runs alongside the production job below)
-         -> production job acquires deploy-web-production
-         -> deploy-terraform (shared prerequisite)
-         -> deploy-web-stack
-              -> export and validate Infisical dotenv via OIDC
-              -> render least-privilege service dotenv files
-              -> upload immutable web assets
-              -> sweep expired backups
-              -> validate host bind sources
-              -> compare deployed/requested image migration histories; select rolling or maintenance
-              -> non-pruning stack apply with analytics-worker, all metric-stream ClickHouse sinks, and processing-reconciliation quiesced
-              -> wait for quiesced tasks to stop (also web in maintenance mode)
-              -> wait for Postgres, ClickHouse, and PeerDB
-              -> reconcile live PeerDB mappings; validate the old destination schema
-              -> migrate requested image on <stack>_default
-              -> prune deploy requested image with analytics-worker, all metric-stream ClickHouse sinks, and processing-reconciliation quiesced
-              -> wait for app convergence and Postgres; run cutover
-              -> wait for ClickHouse, PeerDB, and Temporal; configure CDC
-              -> validate the final schema; write and observe exact causal markers
-              -> final deploy restores analytics-worker, all metric-stream ClickHouse sinks, and processing-reconciliation
-              -> verify backup freshness and record Sentry release
-         -> production job releases deploy-web-production
-         -> matching OTA publication under deploy-ota
-         -> matching TestFlight upload under deploy-ios, once the signed archive also succeeds
+CI pull request -> resolve candidate merge SHA -> detect changes
+                -> repository/shared/server/mobile checks and selected builds
+                -> existing protected reports aggregate the selected results
+
+CI main push -> resolve exact pushed SHA -> detect changes
+             -> repository/shared/server/mobile checks and selected builds run in parallel
+             -> upload attempt-scoped job results and immutable build identifiers
+             -> CI completes -> Release / Production validates the exact source and attempt
+                |-> server: repository + shared + server checks + immutable image
+                |   -> deploy-server-production lock -> Terraform -> one web/worker Swarm release
+                |      -> verify image, schema/CDC, backups and Sentry receipt
+                |-> OTA: repository + shared + mobile checks + OTA build
+                |   -> deploy-ota lock -> publish -> verify manifest/assets -> finalize same receipt
+                |-> TestFlight: repository + shared + mobile checks + native build gate
+                    -> exact signed archive -> deploy-ios lock -> upload -> finalize same receipt
+             -> standalone release summary reports each target separately
+
+Manual Release / Production -> resolve selected source/image before checks
+              -> web/web-stack: server checks -> server release
+              -> ota or ios: target checks and publication without server deployment
+              -> all: coordinated server-first sequence, then selected mobile targets
 ```
 
-Production web deployments are serialized and never cancel an in-progress
-deployment. The server jobs in Deploy and Release Production share the
-`deploy-web-production` concurrency group. The lock ends when the server job
-finishes; OTA and TestFlight publication use their existing `deploy-ota` and
-`deploy-ios` groups. A queued or slow mobile job cannot hold the production
-lock. GitHub's default single pending job means new requests replace pending
-work while the active deployment finishes. A rollout intentionally quiesces
+Production server deployments are serialized and never cancel an in-progress
+deployment. Automatic and manual release jobs route server mutations through the same
+environment workflow and target lock, held from admission through receipt
+finalization. Admission verifies live web and worker identity and writes a
+pending GitHub deployment before Terraform, asset upload, migration, or stack
+mutation. The stack workflow does not acquire a nested copy of that lock. OTA
+and TestFlight publication use their independent `deploy-ota` and `deploy-ios`
+groups. A queued or slow mobile job cannot hold the server lock. GitHub's
+default single pending job means new requests replace pending work while the
+active deployment finishes. A rollout intentionally quiesces
 `analytics-worker`,
 all three metric-stream ClickHouse sinks, and `processing-reconciliation` before
 migrations and restores all five only after the final stack converges, so a
 newer job must wait rather than interrupt that state transition. GitHub documents
 [job-level concurrency and pending-job replacement](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
 
-Automatic releases require successful push CI on `main` whose `head_sha` equals
-the Release Production workflow's `github.sha`. GitHub runs `workflow_run` workflows
-from the default branch and resolves local reusable workflows from their caller's
-commit. This equality keeps the executing workflows, checked-out source, and
-immutable application image aligned without release tags or another dispatched
-workflow. If main advanced while CI ran, that older completion is skipped;
-deployment waits for successful CI at the current main commit. Failed and non-push
-CI completions also skip the production job before acquiring its lock. See
-[workflow_run revision semantics](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
-and [local reusable workflow revisions](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#calling-a-reusable-workflow).
-Inspect the server deployment job's actual conclusion: skipped or cancelled
-production jobs do not establish that a release deployed.
-For a reported stale page, compare the live HTML's `web/<tag>/` asset prefix with
-the CI commit's image tag, verify the running Swarm image digest matches the
-resolved `APP_IMAGE`, and inspect the production job's actual conclusion in the
-[canonical deployment workflow](../.github/workflows/deploy-web-stack.yml).
+Automatic releases run in [Release / Production](../.github/workflows/deploy-web.yml)
+after a completed CI push run on this repository's main branch. CI keeps its
+validation and build jobs, including signed iOS archives, and uploads native job
+results/outputs as `release-inputs-<CI attempt>`. The release workflow downloads
+that exact attempt's artifact and requires its resolved source to equal
+`workflow_run.head_sha`; it never substitutes a newer default-branch head.
+GitHub documents the [workflow_run event and upstream artifacts](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run).
+
+The trigger waits for the whole CI run to finish. Each publisher still requires
+its own checks and immutable artifact rather than the overall CI conclusion;
+an unrelated target failure does not block a target whose gates passed. Missing,
+expired, or mismatched release inputs fail before publication. PR required reports
+still aggregate all selected checks. Inspect `Deploy Server Production`,
+`Publish Matching OTA`, and `Publish Matching iOS` individually: skipped or
+cancelled publisher jobs do not establish that a target changed. A successful
+server job deploys one immutable image to web and worker after the target lock,
+Terraform, migrations, and existing convergence/receipt checks. GitHub displays
+the graph through the [Actions visualization](https://docs.github.com/en/actions/how-tos/monitor-workflows/use-the-visualization-graph).
+
+For a reported stale page, compare the live HTML's `web/<tag>/` asset prefix
+with the selected CI source, verify the running Swarm image digest matches the
+resolved immutable image, and inspect the exact server publisher job and
+deployment record.
 
 ### Checking the Latest Production Deployment
 
-Start with the [Release Production workflow](../.github/workflows/deploy-web.yml).
-Automatic and manual requests call the environment and stack workflows directly.
-Inspect `Deploy Web Production / Deploy Web Stack / Deploy Web Stack` in that
-same run. `Deploy Matching OTA` and `Publish Matching iOS` report mobile
-publication separately and do not retain the server's production lock. Listing
-only `deploy-web-stack.yml` runs can miss called
-jobs; see GitHub's [reusable workflow documentation](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
+Start with [Release / Production](../.github/workflows/deploy-web.yml) for automatic
+and manual releases. Inspect the exact target job and its summary; the summary links
+its producer, immutable artifact, publisher attempt, and existing deployment
+record. Called reusable workflows may appear under the caller run, so inspect
+the job groups in that run rather than searching only for child workflow runs;
+see GitHub's [reusable workflow documentation](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
 
-If the server job is pending, inspect unfinished jobs in other Release Production and
-Deploy runs before rerunning it. Historical workflow versions can retain the
-production lock through mobile publication; changing main does not alter those
-already-started workflows. Compare the lock groups in each run's source revision
-with [GitHub's concurrency rules](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
+If a publisher is pending, inspect its exact Release / Production run and the
+target's lock group before rerunning. A slow mobile publisher does not hold the
+server lock. A server stack release intentionally retains the server lock
+through verification and receipt finalization; compare lock groups using
+[GitHub's concurrency rules](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
 
 ```bash
-gh api repos/Asherlc/dofek/actions/workflows/deploy-web.yml \
-  --jq '{name, state, updated_at, html_url}'
 gh run list --repo Asherlc/dofek --workflow deploy-web.yml --limit 10
 gh run view RUN_ID --repo Asherlc/dofek --json jobs
 ```
 
-If passing main CI runs have no subsequent deployment, check the workflow's
-`state` before investigating a queue. `disabled_manually` means automatic
-deployment is disabled; `updated_at` alone does not identify who disabled it or
-why. GitHub documents [workflow state](https://docs.github.com/en/rest/actions/workflows#get-a-workflow)
-and [disabling workflows](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows).
+If a target publisher is skipped, inspect its selected-check predicates and
+exact source/artifact summary before investigating target state. Do not infer
+deployment from a green aggregate summary or a successful unrelated publisher.
 
 Confirm the live image and each running web container's revision using read-only
 inspection. Print only the selected fields, never the complete container
@@ -417,44 +556,40 @@ ssh dofek-server 'docker ps -q --filter label=com.docker.swarm.service.name=dofe
 Container start times and service update times are supporting evidence, not proof
 of a completed deployment: tasks can restart and service specifications can
 change independently. Correlate the live revision and digest with the
-Release Production run's source commit and server stack job. Report the
+CI run's source commit, server publisher job, and deployment receipt. Report the
 server job's completion
 time separately from container start times, OTA publication, signed iOS upload,
-and the overall run conclusion. Automatic `Release Production` runs also publish matching
-mobile releases after the server succeeds; manual mobile releases use the
-separate [Deploy workflow](../.github/workflows/deploy.yml).
+and the overall run conclusion. Automatic and manual requests both use
+[Release / Production](../.github/workflows/deploy-web.yml).
 See the [production release jobs](../.github/workflows/deploy-web.yml)
 and Docker's [service inspect](https://docs.docker.com/reference/cli/docker/service/inspect/)
 and [container inspect](https://docs.docker.com/reference/cli/docker/container/inspect/)
 references.
 
-Automatic `Release Production` runs start the signed iOS build alongside the
-server rollout. The [release builder](../.github/workflows/build-ios-release.yml)
+Automatic CI runs start the signed iOS build alongside applicable validation and
+image builds. The [release builder](../.github/workflows/build-ios-release.yml)
 compares native changes with the last successful TestFlight upload and returns
 the signed archive's artifact ID, source SHA and build number. Build detection
 uses the last successful receipt, skipping unresolved intents without taking the
 publication lock. Only the publisher enters `deploy-ios` and checks unresolved
 intents immediately before upload; a build cannot replace a pending publisher.
 GitHub documents [pending-job replacement in concurrency groups](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
-A skipped native
-build produces no artifact and skips TestFlight publication. The
-[iOS publisher](../.github/workflows/deploy-ios.yml) waits for both the archive
-and successful server rollout, then rejects a source SHA mismatch before upload
-setup. OTA publication waits only for the server. These branches use GitHub's
+[iOS publisher](../.github/workflows/deploy-ios.yml) requires the selected
+repository/shared/mobile checks, the existing mobile build gate, and the exact
+signed archive. OTA publication requires its own repository/shared/mobile
+checks and validated OTA build. Neither publisher requires server rollout.
+These branches use GitHub's
 [job dependencies](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds),
 [reusable workflow outputs](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-outputs-from-a-reusable-workflow)
 and [artifact IDs](https://github.com/actions/download-artifact#download-artifacts-by-id).
-Manually dispatched
-`Release Production` runs deploy only the server. Explicit mobile releases remain available
-through the [Deploy workflow](../.github/workflows/deploy.yml) with target `ota`,
-`ios`, or `all`. Both release paths complete the matching server
-rollout before publishing and pass the server image's validated
-`SENTRY_RELEASE` commit to the selected reusable mobile publishers. Manual iOS
-releases also build after the rollout so an explicit image tag supplies the
-verified source rather than assuming the dispatch commit; human dispatches
-retain forced signed builds. Each publisher checks out that exact commit.
-A failed or cancelled server rollout prevents
-publishing. GitHub documents reusable workflow
+The manual path in [Release / Production](../.github/workflows/deploy-web.yml) resolves an
+explicit image tag to its immutable digest and source before validation. `ota`
+and `ios` release only the selected mobile target and do not implicitly deploy
+the server. `all` is the explicit coordinated server-first operation. Manual
+mobile publishers check out the selected source; manual iOS builds remain
+forced after the unresolved-intent check. A failed selected prerequisite blocks
+that target, while an unrelated target's result is reported separately. GitHub
+documents reusable workflow
 [outputs](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-outputs-from-a-reusable-workflow)
 and job [dependencies](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds).
 
@@ -482,21 +617,44 @@ come from the existing [Infisical OIDC action](../.github/actions/load-infisical
 GitHub automatically supplies the scoped `GITHUB_TOKEN` to reusable workflows,
 as documented in its [reusable workflow context](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#github-context).
 
-For a manual mobile release, dispatch **Deploy** (`deploy.yml`) with target `ota`
-or `ios` from the desired source ref. Without an `image_tag`, the workflow builds
-and deploys that commit's server image before publishing the selected mobile
-release. Target `all` publishes both mobile releases after the server. When
-reusing an existing `image_tag`, select a branch or release tag pointing to its
-matching source commit in the dispatch:
-the immutable image's `SENTRY_RELEASE` must equal the checked-out source commit,
-or deployment fails before migrations. The OTA, signed iOS, and stack workflows
-are reusable only. For a server-only manual rollout, dispatch **Deploy** with
-target `web` (including infrastructure) or `web-stack` (stack only).
+For a manual mobile release, dispatch **Release / Production** (`deploy-web.yml`) from `main` with
+target `ota` or `ios`. Without an `image_tag`, the selected source is the main
+revision that started the dispatch. Supplying an `image_tag` resolves its full
+source SHA from the immutable image's OCI revision and `SENTRY_RELEASE`, then
+runs the selected checks and build against that source. Targets `ota` and `ios`
+run the selected mobile checks and publisher without server checks, server-image
+builds, or server deployment. Target `all` runs the server release first, then
+the selected mobile publishers. The OTA, signed iOS, and stack workflows are
+reusable only. For a server-only manual rollout, dispatch **Release / Production** with target
+`web` (including infrastructure) or `web-stack` (stack only).
 Automatic and manual server jobs share the production concurrency group only
 until server deployment completes. Mobile publication uses the independent
 `deploy-ota` and `deploy-ios` groups, using GitHub's
 [job and workflow concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
 and [manual workflow ref selection](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
+
+The CI summary reports the exact source commit and validation/build lane results.
+The standalone release summary links the originating CI attempt, tested source,
+immutable image and iOS archive, publisher attempt, and each target deployment record.
+The repository environment-history
+link opens the filtered history list; the separate API deployment link names
+the exact record ID and returns that record's JSON. GitHub documents the
+[deployment REST endpoint](https://docs.github.com/en/rest/deployments/deployments#get-a-deployment)
+and the [environment history view](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/view-deployment-history).
+Superseded OTA summaries keep the requested candidate source/runtime separate
+from the source/runtime/update UUID on the successful record that superseded it.
+Each publisher also writes its own attempt summary, so an admission ID and
+incomplete verification or receipt remain visible when the parent workflow
+cannot receive outputs from a failed reusable workflow. It reports server, OTA, and
+TestFlight outcomes separately, so a failed lane does not hide a different
+target that completed. The manual release path writes the same per-target
+outcome view for the selected targets. These summaries are navigation aids;
+they do not admit a release or replace target verification. If cancellation
+prevents a summary from being written, inspect the publisher attempt and its
+existing deployment status and log URL. GitHub documents
+[workflow job summaries](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#adding-a-job-summary),
+[deployment history](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/view-deployment-history),
+and [deployment status links](https://docs.github.com/en/rest/deployments/statuses#create-a-deployment-status).
 
 Signed iOS builds and uploads run in separate macOS jobs, each with a 30-minute
 limit. The archive job packages the signed `.xcarchive` in a tar file to preserve
@@ -567,19 +725,231 @@ a visible release blocker until this reconciliation is complete. Absence from
 App Store Connect while processing is uncertain does not establish that no upload
 occurred; retain the pending record when the evidence is inconclusive.
 
-1. **Build**: GitHub Actions builds the `server` image for every `main` push and pushes it to GHCR with the commit-derived tag (`<tag>`). Successful main-push CI requests direct deployment only when its source matches the Release Production workflow's SHA; superseded CI completions wait for the current main commit to pass. The matching image tag resolves to an immutable digest before rollout. The web build inside the image uses `VITE_ASSET_BASE_URL=https://assets.dofek.fit/web/<tag>/`, so Vite-generated JavaScript and CSS references point at immutable R2-backed CDN assets instead of the Express origin; Vite's `base` option controls the public base path for built assets: https://vite.dev/config/shared-options.html#base. `<tag>` is the image tag used consistently for both the GHCR image and the web asset prefix. See GitHub's [workflow_run revision semantics](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run). The `ml` image is built only when ML image inputs change.
-   The production job calls the existing environment workflow directly and holds
-   `deploy-web-production` until the server rollout completes. Matching mobile
-   publication then runs under separate locks. Local reusable workflows resolve
-   from their caller's commit, so requiring the successful CI SHA to equal that
-   commit also aligns Terraform, stack configuration, and image source. See
-   [reusable workflow revision selection](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#calling-a-reusable-workflow)
+### Publication Recovery
+
+Server receipts use environment `server-production` and task
+`server-stack-publish`; OTA receipts use `ota-production` and task `ota-publish`.
+Each publisher reads all pages and each deployment's latest status while holding
+its target lock. A pending or otherwise unresolved record blocks later
+publication. A successful workflow conclusion alone is not target evidence.
+
+If the full stack job completed and only receipt finalization failed, rerun only
+the **Finalize verified server receipt** job from that run. It reruns the live
+web and worker image/source checks, then finalizes the same deployment record;
+it does not repeat Terraform or stack mutation. If any existing stack
+verification failed, keep the intent unresolved until the target is reconciled
+and all required verification gates pass. Do not mark it inactive while either
+service may be running the candidate.
+
+For one explicitly selected failed live candidate, the canonical `Deploy`
+workflow also supports a guarded replacement through its `web-stack` target.
+Dispatch from `main` with the exact immutable `image_tag` for a verified strict
+descendant image and `recover_failed_deployment_id` set to the one pending
+`server-stack-publish` deployment ID. Admission requires that ID to be the sole
+unresolved server receipt; its immutable payload must link to a completed failed
+server-stack job on the recorded run attempt, the current run must be completed
+with failure, and every running web/worker task must match that receipt's source
+and image digest. The run's control SHA may differ from the selected image
+source when `image_tag` is used; admission checks that control SHA consistently
+across the run, attempt, and job, while the deployment payload binds the selected
+image source and digest. The replacement candidate must be a strict descendant
+of both the failed source and the latest verified success. The `web-stack`
+target runs the migration, CDC, API, health, and stack verification gates. It
+records the new receipt as pending and links the old deployment ID in its
+payload. [Manual deploy workflow](../.github/workflows/deploy.yml).
+
+When a release stops migration readers and writers but its pre-migration web
+convergence check fails, GitHub skips migrations and the final stack apply. The
+processing services stay at zero replicas while web still serves the last
+verified image. Use the same `web-stack` dispatch with
+`recover_failed_deployment_id` set to that failed release's sole pending receipt.
+The stopped-worker path requires all of the following evidence before it writes
+a new deployment status.
+
+- The original job shows success for `Wait for migration readers and writers
+  to stop`, failure for `Wait for pre-migration web convergence`, and a skip
+  for `Run migrations`. [GitHub workflow job steps](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt).
+- All running web tasks report the last successful receipt's source and digest.
+  Both the web and worker service specs name that exact image. The worker has
+  zero desired replicas, zero running containers, and zero tasks with a
+  desired state of running. Admission collects this evidence over read-only
+  SSH. [Docker service inspection](https://docs.docker.com/reference/cli/docker/service/inspect/)
+  · [Docker service tasks](https://docs.docker.com/reference/cli/docker/service/ps/)
+  · [Docker containers](https://docs.docker.com/reference/cli/docker/container/ls/).
+
+The replacement release's final stack apply restores the processing services
+after the required deployment checks pass.
+
+Only after all stack gates pass and both live web and worker images match the
+new immutable candidate does the finalizer mark the new receipt successful and
+the replaced receipt inactive. The finalizer is safe to rerun if the new
+success write or old inactive write was only partially acknowledged: it
+verifies the live identity again, leaves an already successful new receipt
+unchanged, and completes the old inactive status only when it names that same
+verified replacement. If the recovery deployment itself fails, both receipts
+remain unresolved and later publication stays blocked. Retry only failed jobs
+in that same workflow run so the original admission outputs and receipt IDs are
+preserved. If that run cannot be safely retried, reconcile every receipt only
+after checking the current web and worker identities and the complete run
+history; do not clear a live candidate or start a second recovery dispatch.
+Admission reads GitHub's [workflow run attempt](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run-attempt)
+and [attempt job history](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
+endpoints; finalization uses the existing
+[deployment status API](https://docs.github.com/en/rest/deployments/statuses#create-a-deployment-status).
+
+Bootstrap with no successful server receipt is fail-closed whenever a live
+web/worker target exists. Matching task labels and image digests establish only
+the observed live identity; they do not prove that the prior release passed
+CDC, API, health, Sentry, and other deployment gates. Do not retry publication
+until an operator verifies the exact source commit and image digest from the
+live tasks, establishes from the original release run that every applicable
+server verification gate succeeded, and initializes a receipt for that exact
+identity. If either identity or verification evidence is unavailable, stop and
+keep the target blocked. For a never-deployed server with no live web/worker
+tasks and no history, the normal first publication path may create its pending
+intent.
+
+Read live metadata without printing container environment values:
+
+```bash
+ssh dofek-server 'docker service ps dofek_web dofek_worker --no-trunc'
+ssh dofek-server 'docker ps -q --filter label=com.docker.swarm.service.name=dofek_web --filter status=running | xargs -r docker inspect | jq '\''map({revision: .Config.Labels["org.opencontainers.image.revision"], image: .Config.Image, state: .State.Status})'\'''
+ssh dofek-server 'docker ps -q --filter label=com.docker.swarm.service.name=dofek_worker --filter status=running | xargs -r docker inspect | jq '\''map({revision: .Config.Labels["org.opencontainers.image.revision"], image: .Config.Image, state: .State.Status})'\'''
+```
+
+After recording the evidence above, initialize the existing stock GitHub
+deployment record (there is no separate baseline store). GitHub's
+[`production_environment` field](https://docs.github.com/en/rest/deployments/deployments#create-a-deployment)
+marks whether end users directly interact with the deployment environment;
+use `true` for `server-production` and `ota-production`. This request metadata
+does not create or modify repository environment protection settings. Set
+`REPOSITORY`,
+`SOURCE_SHA`, `IMAGE_DIGEST`, `RUN_ID`, `RUN_ATTEMPT`, and `RUN_URL` from the
+verified immutable task identity and the original fully verified release run.
+The payload ref must equal `source_sha`; record success only after all listed
+server verification gates have been confirmed:
+
+```bash
+deployment="$(gh api --method POST "repos/$REPOSITORY/deployments" --input - <<JSON
+{"ref":"$SOURCE_SHA","environment":"server-production","task":"server-stack-publish","auto_merge":false,"required_contexts":[],"production_environment":true,"payload":{"source_sha":"$SOURCE_SHA","image_digest":"$IMAGE_DIGEST","run_id":"$RUN_ID","run_attempt":"$RUN_ATTEMPT","run_url":"$RUN_URL"}}
+JSON
+ )"
+deployment_id="$(jq -er '.id' <<<"$deployment")"
+gh api --method POST "repos/$REPOSITORY/deployments/$deployment_id/statuses" --input - <<JSON
+{"state":"success","auto_inactive":false,"log_url":"$RUN_URL","description":"Verified server $SOURCE_SHA"}
+JSON
+```
+
+Do not create a success receipt from live identity, a green workflow summary
+alone, or an unverified previous run. The exact evidence and new receipt must
+be reviewed before retrying the blocked publisher.
+
+For OTA, the live manifest exposes an update UUID and runtime but the current
+production channel does not expose the source SHA. With no matching success
+receipt, publication therefore stops with `Operator initialization required`.
+An operator must identify the exact source commit from trustworthy immutable
+release provenance, verify the live signed manifest and complete asset set
+against the deployed update using `scripts/verify-published-ota.ts`, then create
+and finalize an `ota-production` deployment for task `ota-publish` whose ref and
+payload record `source_sha`, `update_id`, and `runtime_version`. Use
+`auto_inactive: false`; do not infer the source from the workflow that happened
+to publish or create repository environments/protection settings. If immutable
+provenance cannot establish the source commit, stop and keep publication
+blocked. Use two checkouts as the existing
+[`deploy-ota.yml` publisher](../.github/workflows/deploy-ota.yml) does:
+`SOURCE_ROOT` is an absolute checkout at the exact historical `SOURCE_SHA` and
+supplies the mobile app configuration, lockfile, dependencies, and Expo export;
+`CONTROL_ROOT="$SOURCE_ROOT/.release-tools"` is a second checkout at the
+approved current main workflow SHA (`github.workflow_sha` in Actions) and
+supplies the trusted manifest and publication-verification scripts. Use the
+trusted `setup-node-pnpm` action from `CONTROL_ROOT` at the `SOURCE_ROOT` working
+directory, so dependencies come from the candidate's lockfile; use the trusted
+`load-infisical-secrets` action from `CONTROL_ROOT` for the mobile credentials.
+Do not execute the new helper from an older source checkout or install the
+control checkout's dependencies over the candidate's. With `EXPO_APP_ID`
+available in the workflow environment and `RUNTIME_VERSION` taken from that
+release, run the manifest check from the candidate package directory as the
+publisher does:
+
+```bash
+CONTROL_ROOT="$SOURCE_ROOT/.release-tools"
+manifest_output="$(mktemp)"
+cd "$SOURCE_ROOT/packages/mobile"
+GITHUB_OUTPUT="$manifest_output" pnpm tsx "$CONTROL_ROOT/scripts/check-ota-manifest.ts" \
+  --app-id "$EXPO_APP_ID" --runtime-version "$RUNTIME_VERSION"
+update_id="$(sed -n 's/^manifest_id=//p' "$manifest_output")"
+manifest_runtime="$(sed -n 's/^manifest_runtime=//p' "$manifest_output")"
+test -n "$update_id" && test "$update_id" != none
+test "$manifest_runtime" = "$RUNTIME_VERSION"
+EXPO_NO_DOTENV=1 SENTRY_RELEASE="$SOURCE_SHA" EXPO_PUBLIC_SENTRY_RELEASE="$SOURCE_SHA" \
+  pnpm expo export --dump-sourcemap \
+    --output-dir "$RUNNER_TEMP/dofek-ota-initialization" --platform ios
+cd "$SOURCE_ROOT"
+pnpm tsx "$CONTROL_ROOT/scripts/verify-published-ota.ts" \
+  "$RUNNER_TEMP/dofek-ota-initialization/xprem-update-metadata.json" \
+  production "$RUNTIME_VERSION"
+test "$(jq -er '.[0].id' "$RUNNER_TEMP/dofek-ota-initialization/xprem-update-metadata.json")" = "$update_id"
+```
+
+The installed EOAS publisher passes `--dump-sourcemap`; Expo documents export
+and source-map options in its [CLI reference](https://docs.expo.dev/more/expo-cli/)
+and [workflow syntax](https://docs.expo.dev/eas/workflows/syntax/).
+
+After independently checking the source SHA against immutable release
+provenance, create the deployment and append its success status. The finalizer
+status description must preserve the UUID/runtime/source format that workflows
+read as the authoritative receipt:
+
+```bash
+deployment="$(gh api --method POST "repos/$GITHUB_REPOSITORY/deployments" --input - <<JSON
+{"ref":"$SOURCE_SHA","environment":"ota-production","task":"ota-publish","auto_merge":false,"required_contexts":[],"production_environment":true,"payload":{"source_sha":"$SOURCE_SHA","update_id":"$update_id","runtime_version":"$RUNTIME_VERSION"}}
+JSON
+)"
+deployment_id="$(jq -er '.id' <<<"$deployment")"
+gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses" --input - <<JSON
+{"state":"success","auto_inactive":false,"log_url":"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID","description":"OTA verified $update_id"}
+JSON
+```
+
+Once initialized, rerun the candidate workflow; it compares source ancestry and
+exact live UUID/runtime before deciding whether to publish.
+
+If target evidence proves an intent never became live, first stop or wait for
+the original publisher and verify the current target identity independently.
+Then append an `inactive` status to that exact deployment with an explanation
+and the original run URL, using `auto_inactive: false`. If the candidate is live,
+recover by rerunning the original workflow so its existing verifier finalizes
+the same receipt. If a release must be rolled back, create a new descendant
+commit that reverts the undesired changes, then publish that commit through the
+normal migration and target identity guards. The older source itself is
+superseded by design; never rewrite history or clear a pending intent to make
+an older workflow eligible. GitHub documents deployment
+[creation](https://docs.github.com/en/rest/deployments/deployments#create-a-deployment)
+and [status reporting](https://docs.github.com/en/rest/deployments/statuses#create-a-deployment-status).
+
+1. **Build and release selection**: `ci.yml` resolves the exact pushed SHA and
+   uses change selection to start applicable checks and builds concurrently.
+   The server publisher requires repository, shared, and server checks plus the
+   immutable app image. The standalone trigger waits for CI completion, while
+   each target retains its own validation predicates. The server image uses a commit-derived tag (`<tag>`), while all
+   deploy steps consume its immutable digest and verify the embedded full source
+   SHA. The web build uses
+   `VITE_ASSET_BASE_URL=https://assets.dofek.fit/web/<tag>/`, so Vite-generated
+   JavaScript and CSS references point at immutable R2-backed CDN assets
+   instead of the Express origin; Vite's `base` option controls the public base
+   path for built assets: https://vite.dev/config/shared-options.html#base. The
+   `ml` image is built only when ML image inputs change. The main CI run uploads
+   its attempt-scoped job outputs; Release / Production compares their source
+   with `workflow_run.head_sha` before automatic publication. Local reusable workflows use the caller's revision;
+   see [reusable workflow revision selection](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#calling-a-reusable-workflow)
    and [GitHub job concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
-   Manual image-tag deploys must dispatch the workflow with `--ref` set to a
-   branch or release tag pointing to the source commit for that image. After
-   pulling the app image, the workflow
-   compares its full `SENTRY_RELEASE` with the checked-out Git commit and fails
-   before asset upload, migrations, or stack deployment when they differ.
+   Manual Release / Production runs must be dispatched from `main`. To select the historical
+   source associated with an immutable image, provide its `image_tag`; source
+   resolution uses the OCI revision and full `SENTRY_RELEASE` recorded in that
+   image. The workflow rejects a mismatch before any server mutation. Targets
+   `ios` and `ota` do not run server checks, build a server image, or deploy the
+   server; only target `all` sequences the server release before both mobile
+   publishers.
 2. **Terraform apply** (if infra changed): updates Cloudflare-managed production DNS and storage. `ORACLE_SERVER_HOST` is required for production DNS and deploy targeting.
 3. **Deploy Web Stack** (`deploy-web-stack.yml`):
    1. Install the Infisical CLI, login with OIDC machine identity (`identity-id=46b66f72-0c77-4cfe-be1b-a43395e77be7`), and render `${{ github.workspace }}/.env.<env>` from `.github/templates/infisical-dotenv.tmpl`.
@@ -718,13 +1088,22 @@ occurred; retain the pending record when the evidence is inconclusive.
       absent. The workflow therefore fails before `docker stack deploy` if a
       path such as `/mnt/dofek-data/redis` is missing. See
       [Docker's bind-mount constraints and syntax](https://docs.docker.com/engine/storage/bind-mounts/#syntax).
-   7. Apply the stack configuration before migrations with a non-prune,
+   7. Apply the stack configuration before migrations with a non-pruning,
       detached `docker stack deploy`, the temporary five-service quiesce
-      overlay, and the migration quiesce overlay. On existing stacks
-      this preserves the web service's complete desired image digest, so database, ClickHouse,
-      network, config, and resource-limit changes are applied before migrations
-      without rolling new app code ahead of schema changes. The overlays keep
-      `analytics-worker`, all three metric-stream ClickHouse sinks,
+      overlay, and the migration quiesce overlay. For rolling deploys, omit web
+      from this apply so Swarm keeps the running web tasks while it updates
+      dependencies. Once Kafka is ready, Postgres is writable, and a ClickHouse
+      task matching the desired settings answers `/ping` from the overlay network, apply the web
+      configuration alone using its existing immutable image and wait for both
+      replicas to converge before migrations.
+      See [Docker stack deploy](https://docs.docker.com/reference/cli/docker/stack/deploy/).
+      Before the dependency apply, the workflow scales deployed migration
+      consumers to zero and waits for their tasks to stop. Rolling deployments
+      keep web running during the drain. Maintenance deployments include web.
+      After the apply, the workflow checks quiescence again before migrations.
+      [Deployment workflow](../.github/workflows/deploy-web-stack.yml) and
+      [Docker service scaling](https://docs.docker.com/reference/cli/docker/service/scale/).
+      The overlays keep `analytics-worker`, all three metric-stream ClickHouse sinks,
       `processing-reconciliation`, and the migration-running `worker` at zero
       replicas during the migration window; see the
       [worker entrypoint](../entrypoint.sh). On clean-slate hosts the
@@ -931,10 +1310,11 @@ Workflows using this path:
 - `.github/workflows/deploy-ota.yml`
 - `.github/workflows/mobile-preview-ota.yml`
 
-PR preview object cleanup:
+PR preview uploads and cleanup:
 
 - `.github/workflows/cleanup-pr-r2.yml` waits for the same PR’s mobile publication through [GitHub workflow concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency), loads required identity before deleting, then removes `pr-<number>/` objects from `dofek-storybook` and `<app-id>/pr-<number>/` objects from `dofek-ota-releases` when the PR closes. Both deletions can be rerun safely using [AWS recursive removal](https://docs.aws.amazon.com/cli/latest/reference/s3/rm.html). The historical `dofek-ota` bucket remains untouched.
 - R2 lifecycle rules in `deploy/storage.tf` also expire preview prefixes after 14 days as a safety net if a workflow-run cleanup is missed.
+- `.github/workflows/storybook-preview.yml` explicitly selects the AWS CLI `classic` S3 transfer client before uploading previews. In a controlled AWS CLI 2.40.0 replay, CRT returned failure after R2's HTTP 429 / `ServiceUnavailable`, while `classic` retried the same response under the default standard retry behavior; the native `classic` upload to R2 also succeeded. The pinned [CRT status classifier](https://github.com/awslabs/aws-c-s3/blob/1e5889547f1bdfd1d950829971503091e2dc91fd/source/s3_meta_request.c#L1808-L1829) and [recoverable error map](https://github.com/awslabs/aws-c-s3/blob/1e5889547f1bdfd1d950829971503091e2dc91fd/source/s3_util.c#L908-L925) explain the observed response handling; the pinned [AWS CLI 2.40.0 standard retry checker](https://github.com/aws/aws-cli/blob/2.40.0/awscli/botocore/retries/standard.py#L502-L527) recognizes an unmodeled HTTP 429. Keep the standard retry mode and attempt budget unchanged. AWS documents the [transfer-client selection](https://docs.aws.amazon.com/cli/latest/topic/s3-config.html#preferred_transfer_client); Cloudflare documents R2's [S3 API compatibility](https://developers.cloudflare.com/r2/api/s3/api/).
 
 Postgres backup status:
 
@@ -1005,16 +1385,27 @@ The [deploy workflow](../.github/workflows/deploy-web-stack.yml) handles this by
 always applying the stack configuration before migrations, using the immutable
 references selected by the [image resolver](../scripts/resolve-deploy-image.ts):
 
-- On existing stacks, the pre-migration deploy uses the web service's existing
-  desired image digest reference so infrastructure/config changes are applied
-  while app code remains on that release. The migration quiesce overlay sets `worker` to zero so
-  that old release cannot run its startup migration against a database that the
-  requested image will advance. The CDC quiesce overlay also sets
+- On a rolling deploy, the initial non-pruning dependency apply omits web.
+  ClickHouse-backed requests can fail briefly during a database restart.
+  On a stack whose web healthcheck still uses `/readyz`, first release the
+  process healthcheck with the current ClickHouse image.
+  After database and Kafka readiness checks, a separate non-pruning apply
+  refreshes web configuration with its existing immutable image. The workflow
+  verifies both web replicas before migrating. The migration quiesce overlay
+  sets `worker` to zero so the old release cannot run its startup migration
+  against a database that the requested image will advance. The CDC quiesce
+  overlay also sets
   `analytics-worker`, all three metric-stream ClickHouse sinks, and
   `processing-reconciliation` to zero so all five remain stopped until the
   final stack deploy.
 - For a pending maintenance-marked schema boundary, the pre-migration apply
   additionally stops web and verifies that all quiesced tasks actually exit.
+  When public web is already deployed, the workflow activates the notice
+  before the drain starts. It clears the route after the requested web image
+  converges and checks the public `/healthz` response. If a rollout fails while
+  the notice is active, rerun the canonical release with the requested image
+  and a source revision that supports the notice. The retry preserves the
+  route until the compatible web replicas are healthy.
   Selection uses the deployed image journal, including when the database already
   committed the migration during an earlier failed deployment. The web service's
   maintenance-target label rejects older release requests until a matching image
@@ -1047,6 +1438,13 @@ If a recent body measurement is missing from ClickHouse-backed reads, use:
 - `docs/clickhouse-body-measurement-staleness-runbook.md`
 
 ## Management UIs
+
+Pipedash is the enabled GitHub Actions dashboard at the configured hostname
+`https://pipedash.dofek.fit`. It uses native password authentication, a dedicated
+Dofek-scoped GitHub token and a persistent SQLite volume. The
+[Pipedash runbook](pipedash/README.md) covers setup, focused views, credentials,
+upgrades and access verification; see the upstream
+[self-hosting guide](https://pipedash.app/docs/deployment/docker).
 
 The base stack defines Portainer, Netdata, Databasus, CloudBeaver, pgAdmin, and
 PeerDB UI services and routes. Databasus remains active because it owns the

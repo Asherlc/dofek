@@ -1,4 +1,6 @@
 import { formatSpO2Measurement } from "@dofek/format/format";
+import { nextFindingsRefreshMs } from "@dofek/format/insights-findings";
+import { isConnectionFailure } from "@dofek/format/user-facing-error";
 import { baselineRelativeMetricSchema } from "dofek-server/baseline-relative-metrics";
 import {
   type HealthStatusMetric,
@@ -9,6 +11,7 @@ import { z } from "zod";
 import type { Insight } from "../components/CorrelationCard.tsx";
 import { DashboardEvidenceOverview } from "../components/DashboardEvidenceOverview.tsx";
 import { HealthStatusBar } from "../components/HealthStatusBar.tsx";
+import { InsightsFindingsFeed } from "../components/InsightsFindingsFeed.tsx";
 import { PageLayout } from "../components/PageLayout.tsx";
 import { ProcessingStatusWidget } from "../components/ProcessingStatusWidget.tsx";
 import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
@@ -60,15 +63,35 @@ export function Dashboard() {
   const units = useUnitConverter();
   const overviewDays = 90;
   const endDate = useTodayQueryDate();
-  const trends = trpc.dailyMetrics.trends.useQuery({ days: overviewDays, endDate });
+  const trends = trpc.dailyMetrics.trends.useQuery({
+    days: overviewDays,
+    endDate,
+    includeSleepDuration: true,
+  });
   const heartRateBaseline = trpc.dailyMetrics.hrvBaseline.useQuery({
     days: overviewDays,
     endDate,
   });
-  const insightsQuery = trpc.insights.compute.useQuery({ days: overviewDays, endDate });
+  const insightsQuery = trpc.insights.compute.useQuery(
+    { days: overviewDays, endDate },
+    { refetchOnWindowFocus: true },
+  );
+  const findingsQuery = trpc.insights.findings.useQuery(undefined, {
+    placeholderData: (previous) => previous,
+    refetchOnWindowFocus: true,
+    refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
+  });
   const processingStatus = useProcessingStatus({
     datasets: ["activity", "sleep", "recovery", "training", "body"],
   });
+  const connectionFailures = [
+    trends.error,
+    insightsQuery.error,
+    heartRateBaseline.error,
+    findingsQuery.error,
+    processingStatus.error,
+  ].filter((error) => error != null && isConnectionFailure(error));
+  const sharedConnectionFailure = connectionFailures.length > 1;
   const trendData: TrendRow | undefined = trends.data
     ? trendRowSchema.parse(trends.data)
     : undefined;
@@ -127,14 +150,26 @@ export function Dashboard() {
   );
   usePageLoadDomSection("resting-heart-rate", heartRateBaseline.error ? "error" : undefined);
 
+  const trendsErrorHidden = sharedConnectionFailure && isConnectionFailure(trends.error);
+  // A distinct heart rate failure still owns the trend card even when the
+  // grouped trend query has no data — keep the card so its error stays visible.
+  const hasDistinctHeartRateError =
+    heartRateBaseline.error != null && !isConnectionFailure(heartRateBaseline.error);
+  const hideTrendCard =
+    trendsErrorHidden &&
+    trendData == null &&
+    restingHeartRatePoints.length === 0 &&
+    !hasDistinctHeartRateError;
+  const hideHealthMonitor = trendsErrorHidden && trendData == null;
   const healthMonitor =
-    trends.error && trends.data == null ? (
+    trends.error && trends.data == null && !trendsErrorHidden ? (
       <QueryStatePanel error={trends.error} height={160} />
     ) : (
       <>
         <HealthStatusBar
           baselineRelative={trendData?.baselineRelative}
           metrics={healthMetrics}
+          grouped
           loading={trends.isLoading}
           formatters={{
             spo2: formatSpO2Measurement,
@@ -150,26 +185,46 @@ export function Dashboard() {
             sleep_efficiency: "%",
           }}
         />
-        {trends.error ? <QueryStatePanel error={trends.error} height={72} /> : null}
+        {trends.error && !trendsErrorHidden ? (
+          <QueryStatePanel error={trends.error} height={72} />
+        ) : null}
       </>
     );
   const insightStatePanel = insightsQuery.isLoading ? (
     <QueryStatePanel variant="loading" height={160} />
   ) : insightsQuery.error ? (
-    <QueryStatePanel error={insightsQuery.error} height={160} />
+    sharedConnectionFailure && isConnectionFailure(insightsQuery.error) ? null : (
+      <QueryStatePanel error={insightsQuery.error} height={topInsight ? 72 : 160} />
+    )
   ) : !insightsQuery.isFetched ? (
     <QueryStatePanel variant="loading" height={160} />
-  ) : !topInsight ? (
-    <QueryStatePanel variant="empty" message="No insights to display." height={160} />
   ) : null;
 
   return (
     <PageLayout headerChildren={undefined}>
+      {sharedConnectionFailure ? (
+        <QueryStatePanel error={connectionFailures[0]} height={72} />
+      ) : null}
       <ProcessingStatusWidget
         data={processingStatus.data}
-        error={processingStatus.error}
+        error={
+          sharedConnectionFailure && isConnectionFailure(processingStatus.error)
+            ? undefined
+            : processingStatus.error
+        }
         loading={processingStatus.isLoading}
       />
+      {findingsQuery.error &&
+      !(sharedConnectionFailure && isConnectionFailure(findingsQuery.error)) ? (
+        <QueryStatePanel error={findingsQuery.error} height={72} />
+      ) : null}
+      {findingsQuery.data?.findings ? (
+        <InsightsFindingsFeed
+          findings={findingsQuery.data.findings}
+          units={units}
+          showEmpty={false}
+        />
+      ) : null}
       <DashboardEvidenceOverview
         days={overviewDays}
         endDate={endDate}
@@ -183,8 +238,14 @@ export function Dashboard() {
           restingHeartRatePoints,
         }}
         restingHeartRateLoading={heartRateBaseline.isLoading}
-        restingHeartRateError={heartRateBaseline.error}
+        restingHeartRateError={
+          sharedConnectionFailure && isConnectionFailure(heartRateBaseline.error)
+            ? undefined
+            : heartRateBaseline.error
+        }
         healthMonitor={healthMonitor}
+        hideTrendCard={hideTrendCard}
+        hideHealthMonitor={hideHealthMonitor}
       />
     </PageLayout>
   );

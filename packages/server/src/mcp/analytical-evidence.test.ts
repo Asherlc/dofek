@@ -1,31 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { epistemicKindSchema, sourceReferenceSchema } from "./analytical-evidence.ts";
+import { sourceReferenceSchema } from "./analytical-evidence.ts";
 
 describe("analytical evidence schemas", () => {
-  it("accepts every supported epistemic kind", () => {
-    expect(
-      [
-        "measured",
-        "provider_recorded",
-        "aggregated",
-        "calculated",
-        "estimated",
-        "interpolated",
-        "inferred",
-        "unknown",
-      ].map((kind) => epistemicKindSchema.parse(kind)),
-    ).toEqual([
-      "measured",
-      "provider_recorded",
-      "aggregated",
-      "calculated",
-      "estimated",
-      "interpolated",
-      "inferred",
-      "unknown",
-    ]);
-  });
-
   it("keeps source measurement kind narrower than calculated-result evidence", () => {
     const source = {
       provider_id: "wahoo",

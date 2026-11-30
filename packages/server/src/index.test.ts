@@ -59,6 +59,7 @@ const mockCreateAppStoreWebhookRouter = vi.fn(() => {
   router.post("/", (_req, res) => res.sendStatus(204));
   return router;
 });
+const mockCreateWebhookRouter = vi.fn(() => express.Router());
 
 vi.mock("@bull-board/express", () => ({
   ExpressAdapter: vi.fn(function vitestConstructor() {
@@ -203,7 +204,7 @@ vi.mock("../routes/stripe-webhook.ts", () => ({
 vi.mock("./routes/app-store-webhook.ts", () => ({
   createAppStoreWebhookRouter: mockCreateAppStoreWebhookRouter,
 }));
-vi.mock("../routes/webhooks.ts", () => ({ createWebhookRouter: vi.fn(() => express.Router()) }));
+vi.mock("./routes/webhooks.ts", () => ({ createWebhookRouter: mockCreateWebhookRouter }));
 
 import { getSessionIdFromRequest } from "./auth/cookies.ts";
 import { validateSession } from "./auth/session.ts";
@@ -490,6 +491,26 @@ describe("createApp", () => {
     expect((await request(app, "POST", "/api/webhooks/app-store")).status).toBe(204);
   });
 
+  it("passes the Intervals.icu webhook secret into the shared webhook router", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const { createWebhookRouter } = await import("./routes/webhooks.ts");
+    const fakeDb = createDatabaseFromEnv();
+    const fakeSecret = "intervals-icu-webhook-test-secret";
+    vi.mocked(createWebhookRouter).mockClear();
+    vi.stubEnv("INTERVALS_ICU_WEBHOOK_SECRET", fakeSecret);
+
+    try {
+      createApp(fakeDb, makeMockSensorStore());
+      expect(createWebhookRouter).toHaveBeenCalledWith({
+        db: fakeDb,
+        syncQueue: mockQueue,
+        intervalsIcuWebhookSecret: fakeSecret,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("passes db to companion route modules", async () => {
     const { createCompanionPairingRouter } = await import("./routes/companion-pairing.ts");
     const { createCompanionTokenHttpRouter } = await import("./routes/companion-token.ts");
@@ -584,6 +605,7 @@ describe("createApp", () => {
     const fakeDb = createDatabaseFromEnv();
     const app = createApp(fakeDb, makeMockSensorStore([{ ok: 1 }]));
 
+    expect((await request(app, "GET", "/healthz")).status).toBe(200);
     const res = await request(app, "GET", "/readyz");
 
     expect(res.status).toBe(503);
@@ -686,6 +708,27 @@ describe("main", () => {
       expect(middlewareOptions).toBeDefined();
       const context = await middlewareOptions?.createContext({ req: { headers: {} } });
       expect(context?.metricStreamPublisher).toBe(metricStreamPublisher);
+    } finally {
+      listen.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("waits for dependency readiness before opening the listening socket", async () => {
+    vi.stubEnv("DATABASE_URL", "postgres://health:health@db:5432/health");
+    vi.stubEnv("CLICKHOUSE_URL", "http://default:health@clickhouse:8123");
+    mockGetDefaultMetricStreamEventPublisher.mockResolvedValue({ publishRows: vi.fn() });
+    mockCheckReadiness.mockResolvedValueOnce({
+      status: "error",
+      checks: { postgres: "error", clickhouse: "error", queues: "ok" },
+    });
+    const listen = vi.spyOn(express.application, "listen").mockReturnValue(new http.Server());
+
+    try {
+      await expect(main()).rejects.toThrow(
+        "Web startup dependencies are unavailable: postgres, clickhouse",
+      );
+      expect(listen).not.toHaveBeenCalled();
     } finally {
       listen.mockRestore();
       vi.unstubAllEnvs();

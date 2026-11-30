@@ -1,11 +1,24 @@
 # dofek-mobile
 
+The [sleep-stage chart](components/charts/Hypnogram.tsx) presents four labeled
+lanes with solid recorded intervals and blank gaps, matching the web chart. Tap
+a block or an interval in View chart data to inspect its stage, start, end, and
+server-computed duration. When the server marks every asleep interval
+`stage_unspecified` (timings recorded without stage detail), the chart shows
+Awake and Asleep lanes, explains that stages were unavailable, and labels those
+intervals Asleep in the data disclosure and selection detail without changing
+their recorded times. The persisted-query contract invalidates older sleep
+responses that lack interval durations.
+
 The mobile app for Dofek. Built with Expo and React Native, with native Swift modules for HealthKit and WHOOP BLE synchronization.
 
-The [Today route](<app/(tabs)/index.tsx>) retains recorded sleep and processing
-status. [Recovery](<app/(tabs)/recovery.tsx>) and
-[Training](<app/(tabs)/strain.tsx>) retain observed measurements, personal
-baselines, and descriptive workload data. Custom recovery, 0–21 strain, and
+The [Overview](<app/(tabs)/index.tsx>) shows the key relationship, resting
+heart rate trend, Health Monitor, and last recorded night. It uses the same
+evidence queries as the [web Overview](../web/src/pages/Dashboard.tsx).
+[Training](<app/(tabs)/training.tsx>) groups the existing analyses by sport and
+includes Recovery. The [More tab](<app/(tabs)/more.tsx>) opens Body, Nutrition,
+Correlation, Data Sources, and Settings. [Body](app/body.tsx) groups vitals,
+body composition, and heart rate by source. Custom recovery, 0–21 strain, and
 sleep-performance scores and their dependent recommendations are retired;
 see the [removal scope](../../docs/superpowers/specs/2026-11-03-remove-daily-scores-design.md).
 
@@ -28,6 +41,22 @@ see the [removal scope](../../docs/superpowers/specs/2026-11-03-remove-daily-sco
   synchronization from iPhone and Apple Watch sensors.
 - **Mobile Dashboard**: Simplified mobile-first health and recovery tracking with SVG-based charts (`react-native-svg`).
 - **Nutrition history**: Read-only nutrition history, totals, source resolution, and analytics.
+
+The [Sleep route](app/sleep.tsx) lets users browse stages by sleep date independently
+of the trend range and starts on the latest date returned by the server.
+Below Recent Nights, **Late workouts & sleep** follows the trend range. Tap
+**View nights** to compare recorded workout finish and sleep onset with usual onset
+and inspect load availability and source records. The card labels the effective
+date range and presents the study suggestion separately. While the server
+rechecks history access, the card shows refresh status and retains the night
+selection. [Leota et al., 2025](https://doi.org/10.1038/s41467-025-58271-x)
+
+Overview shows current findings from the same Insights API as web. Sleep and
+the Climbing section show their category, with comparisons anchored to the
+current date. Pull to refresh updates the findings alongside the screen's data.
+[Findings API](../server/README.md#current-insights-findings)
+
+- **Strength exercise order.** The Training Strength section shows the estimated strength card with the same selected range and searchable exercise selector as web. It uses the shared `strength.exerciseHistory` contract and renders the same Crimpd order evidence and recorded-unit set table. The disclosure links the ACSM position stand. Sources: [estimated strength card](components/EstimatedStrengthCard.tsx), [server contract](../server/src/contracts/strength-exercise-history.ts), [Crimpd set export](https://crimpd.com/docs/data-export/#setscsv), [ACSM position stand](https://pmc.ncbi.nlm.nih.gov/articles/PMC12965823/#T6).
 
 ## Manual HealthKit Sync
 
@@ -79,9 +108,15 @@ The separate standard Bluetooth heart-rate monitor still uses an in-memory
 
 ## Project Structure
 
-Activity-list cards use the stored cycling modality to show training stats instead
-of distance and elevation for indoor and virtual rides, including reported zeros.
-The [metric strip](components/ActivityMetricStrip.tsx) and activity accessibility
+Training → Cycling shows the demonstrated power profile for the selected range.
+Disclosed rows link to ride details and the body-weight records used for W/kg.
+The threshold point shows the effective date of the configured FTP. The
+[shared server query](../server/src/routers/cycling.ts) also serves the web screen.
+
+Activity-list cards use the stored cycling modality for indoor and virtual
+rides, which display duration on the list. The ride detail summary displays
+Training Stress Score when available. The
+[metric strip](components/ActivityMetricStrip.tsx) and activity accessibility
 labels use the [shared cycling classification](../training/src/endurance-types.ts).
 
 The [activity detail screen](<app/activity/[id].tsx>) also hides distance for
@@ -104,6 +139,23 @@ The [GPS-route preview](../../docs/screenshots/mobile-activity-route.png) and
 [climbing-location preview](../../docs/screenshots/mobile-activity-climbing.png)
 show the [Activities stories](<app-stories/(tabs)/activities.stories.tsx>) at a
 390-pixel browser viewport.
+
+The Activities date and sport controls filter planned and completed workouts
+under the same date headings. Expand **Training time** for recorded period
+comparisons and the daily training-time calendar. Choose **Location** to search
+recorded gym or crag names, or use
+**Look up a place** and select a result to find nearby GPS activities. Search
+uses the current sport filter and pages through accessible history.
+The [activity detail](<app/activity/[id].tsx>) opens on key stats and
+the activity's route, exercises, or climbs when available. Performance shows
+one metric at a time with the recording source and exact chart data. Scrubbing
+an activity with GPS still updates the route position. The actions beside the
+title open export, recompute, and delete, and Details opens recording lineage.
+A run's Performance section also shows its available form readings through
+[RunningFormStats](components/activity/RunningFormStats.tsx), including form-only
+runs without cadence; older responses simply omit the readout. A recorded positive
+server-computed pace appears in the key stats as a unit-specific Avg Pace, while
+older, zero-speed, and non-running responses keep Avg Speed.
 
 Activity details show downloaded photos in [ActivityImages](components/ActivityImages.tsx),
 with tappable thumbnails, captions, source labels, and a full-screen
@@ -145,7 +197,9 @@ viewer. Labels match web through [shared formatters](../format/src/climbing-log.
 See the
 [canonical response contract](../server/src/contracts/climbing-log-contracts.ts).
 
-Activity details compose attached climbs in [ActivityClimbingPanel](./components/ActivityClimbingPanel.tsx):
+Activity details load attached and suggested logs through the route-local
+[climbing hook](./components/activity/useActivityClimbing.ts) and compose them in
+[ActivityClimbingPanel](./components/ActivityClimbingPanel.tsx):
 one interactive map above a grouped list on narrow screens, including same-day
 attachment suggestions under Unattached. Selecting a row or
 map point highlights the same occurrence; Log details opens the existing
@@ -170,7 +224,7 @@ in [ActivityImages](./components/ActivityImages.tsx). The
 [activity tests](./app-tests/activity/[id].test.tsx) cover selection, route refresh
 states, attachments, and opening/closing the exact occurrence details.
 
-The [Training route](<app/(tabs)/strain.tsx>) requests
+The [Training route](<app/strain.tsx>) requests
 `mobileDashboard.trainingV2` using the combined climbing progression
 [output contract](../server/src/contracts/mobile-dashboard-contracts.ts).
 The [server router](../server/src/routers/mobile-dashboard.ts) retains the original
@@ -194,7 +248,7 @@ The [strengths chart](components/ClimbingStrengthsChart.tsx) offers Styles with 
 
 Page-wide filters show a compact type/setting summary. Filters opens a [native modal](https://reactnative.dev/docs/modal) with independent checkbox groups for every filter; each All checkbox selects or clears its group and exposes partial selections with the [WAI mixed checkbox state](https://www.w3.org/WAI/ARIA/apg/patterns/checkbox/). Type includes Bouldering, Lead, Top rope, Follow, and Unroped, replacing the overlapping kind/method selectors. The broader Discipline selector is omitted. Attempt scope, Solo status, Protection used, and Route protection stay under More filters with the same checkbox style. The [shared server projection](../server/src/repositories/climbing-rock-observations.ts) matches any selected value within each group and intersects groups; Whole climb remains the default scope, with both scopes selectable explicitly.
 
-Values and source-climb details use the [server-computed contract](../training/src/climbing-strengths.ts). The card offers the current training period or All time through the [Training route](<app/(tabs)/strain.tsx>), preserving its explicit end date and access restrictions in the [server query](../server/src/routers/climbing.ts).
+Values and source-climb details use the [server-computed contract](../training/src/climbing-strengths.ts). The card offers the current training period or All time through the [Training route](<app/strain.tsx>), preserving its explicit end date and access restrictions in the [server query](../server/src/routers/climbing.ts).
 Unknown angle units remain
 unclassified, while known degrees retain their recorded numeric labels.
 Source categories retain provider attribution and use the same server-computed
@@ -203,7 +257,7 @@ including unfamiliar labels, through the
 [shared presentation helper](../training/src/climbing-tag-presentation.ts).
 Catalogue tags stay inside their reference disclosure and do not affect
 strengths, as defined by the [source coverage contract](../../docs/climbing-trait-coverage.md).
-The [Training route](<app/(tabs)/strain.tsx>) includes its existing local date
+The [Training route](<app/strain.tsx>) includes its existing local date
 anchor in the query key, validates restored responses with the shared schema,
 and labels retained data while it refreshes. Successful attachment actions
 invalidate strengths alongside the affected climbing detail queries; see the
@@ -318,6 +372,22 @@ device-only hardware. Use it for navigation, rendering, API/error states, and
 software-only flows; use physical devices for BLE and motion validation. Expo
 lists current simulator hardware limitations here:
 <https://docs.expo.dev/workflow/ios-simulator/#limitations>.
+
+On Apple simulators, both Debug development builds and Release audits, the app
+skips automatic WHOOP BLE sync startup and Sentry. This covers the JavaScript
+client and native SDK on iOS, and native Sentry on watchOS. It stops local
+simulator work from creating Sentry issues. The JavaScript guards use
+`Platform.OS` and Expo's
+[`Device.isDevice`](https://docs.expo.dev/versions/latest/sdk/device/#deviceisdevice),
+which is `false` in a Simulator and `true` on web and physical devices. Only iOS
+Simulators opt out. Local logs, PostHog, and OTLP keep working. Physical devices
+keep their normal setup in Debug and Release. The native guards are compiled
+into the binary through Swift's
+[`targetEnvironment(simulator)`](https://docs.swift.org/latest/documentation/the-swift-programming-language/statements/#Conditional-Compilation-Block)
+condition in the [Expo config plugin](./plugins/with-whoop-cleanup-logging.ts)
+and the [watch target](./targets/DofekWatch/DofekWatchApp.swift). To refresh them
+in an existing simulator installation, run `pnpm prebuild` and rebuild the
+native app.
 
 ### Signed Release simulator audit
 
@@ -495,17 +565,27 @@ require a new binary with the resulting runtime, following Expo's
 [runtime compatibility guidance](https://docs.expo.dev/eas-update/runtime-versions/).
 
 The current stable [Expo SDK 58](https://expo.dev/changelog/sdk-58)
-native dependency set uses Expo 58.0.24, Expo Router 58.0.31, Expo Updates
-58.0.22, React Native 0.88.1, and React Native SVG 15.16.0, pinned in
-[package.json](./package.json). The
-[Expo dependency matrix](https://github.com/expo/expo/blob/expo%4058.0.24/packages/expo/bundledNativeModules.json)
-and the [lockfile](../../pnpm-lock.yaml) define the corresponding SDK-managed
-versions, including the updated native Modules Core and JSI packages.
-Validate SDK-managed versions with
+native dependency set uses Expo 58.1.0, Expo Router 58.0.33, Expo Updates
+58.0.23, React Native 0.88.1, and React Native SVG 15.16.0, pinned in
+[package.json](./package.json). The published
+[`expo@58.1.0` npm matrix](https://www.npmjs.com/package/expo/v/58.1.0)
+(`bundledNativeModules.json`) and the [lockfile](../../pnpm-lock.yaml) define
+the corresponding SDK-managed versions, including Modules Core 58.2.0 and the
+matching JSI packages. Validate SDK-managed versions with
 `pnpm tsx ../../scripts/with-env.ts -- pnpm expo install --check` from this package, following Expo's
 [dependency validation guidance](https://docs.expo.dev/more/expo-cli/#configuring-dependency-validation).
 The native dependency set also includes ExpoNetwork, the pnpm patch to
 `expo-apple-authentication@58.0.3`, and [MapLibre Native](https://maplibre.org/maplibre-react-native/docs/setup/expo/).
+
+The [Haptics patch](../../patches/expo-haptics@58.0.8.patch) declares
+`HapticsModule` for Apple autolinking. The
+[Modules Core 58.2.0 patch](../../patches/expo-modules-core@58.2.0.patch)
+declares an empty list because Expo initializes its internal `CoreModule`
+directly. Workspace consumers share Expo 58.1.0, so only Modules Core 58.2.0
+remains resolved and patched. These declarations let Expo generate the iOS
+provider when its source scan times out.
+[Expo module configuration](https://docs.expo.dev/modules/module-config/)
+· [Expo app context](https://github.com/expo/expo/blob/expo-modules-core%4058.2.0/packages/expo-modules-core/ios/Core/AppContext.swift).
 
 The `@expo/plist` 0.10.1 and 0.10.2 consumers share the existing
 [XML parser patch](../../patches/@expo__plist@0.10.1.patch), selected by the
@@ -548,9 +628,9 @@ verify mobile Storybook development and static export, and run the native
 Release archive. The check exercises strict web bundling and native press
 behavior; it does not replace a native build or device validation.
 
-Sentry React Native 8.29.0 and the separate watch Swift package use Cocoa 9.30.0.
+Sentry React Native 8.35.0 and the separate watch Swift package use Cocoa 9.34.0.
 The [binary podspec](./plugins/Sentry.podspec.json) pins its release URL and
-SHA256 from Sentry's [Swift package manifest](https://github.com/getsentry/sentry-cocoa/blob/9.30.0/Package.swift).
+SHA256 from Sentry's [Swift package manifest](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Package.swift).
 The RNSentry package patch declares this CocoaPod dependency, and Expo's
 [extraPods configuration](https://docs.expo.dev/versions/latest/sdk/build-properties/#extraiospoddependency)
 registers the podspec. CocoaPods selects the platform slice and exports the
@@ -574,6 +654,9 @@ into safe telemetry and presents a readable sign-in error, while preserving
 server error messages and silent user cancellation. See the
 [JavaScript diagnostic boundary](./lib/apple-auth-diagnostics.ts) and
 [Expo Apple authentication behavior](https://docs.expo.dev/versions/latest/sdk/apple-authentication/).
+Validated diagnostic fields are also [Sentry tags](https://docs.sentry.io/product/issues/issue-details/),
+which are indexed and searchable for event filtering; raw native messages and
+`userInfo` remain excluded.
 These diagnostics do not establish the cause of historical Apple failures;
 device sign-in validation remains separate from helper tests and archive validation.
 
@@ -638,6 +721,14 @@ runtime properties. These boundaries are covered by the
 [telemetry regressions](./lib/telemetry.test.ts) and
 [transport regressions](./lib/trpc-fetch.test.ts).
 
+The login Terms and Privacy links emit `legal-document` logs with the document
+and browser result. A rejected `WebBrowser.openBrowserAsync` call remains a
+Sentry exception with its operation recorded. The full URL and page contents are
+not logged. Expo's [SDK 58 iOS implementation](https://github.com/expo/expo/blob/expo%4058.0.22/packages/expo-web-browser/ios/WebBrowserModule.swift)
+resolves with presentation or dismissal outcomes; these do not establish that
+the document loaded. Android's [`openBrowserAsync` implementation](https://github.com/expo/expo/blob/expo%4058.0.22/packages/expo-web-browser/android/src/main/java/expo/modules/webbrowser/WebBrowserModule.kt)
+returns `opened` after launching the browser.
+
 Native Sentry starts in the AppDelegate with the cleanup-log callback installed
 by [the Expo plugin](./plugins/with-whoop-cleanup-logging.ts). It removes user
 attributes only from WHOOP disable/cleanup logs after Cocoa enriches them;
@@ -655,13 +746,38 @@ prior-account provenance, and cannot restore samples. See the
 [WHOOP diagnostic procedure](../../docs/whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility)
 for fields, filters, raw/serving checks, and interpretation limits.
 
-`lib/telemetry.ts` always reports exceptions to Sentry via `EXPO_PUBLIC_SENTRY_DSN`.
+`lib/telemetry.ts` reports exceptions to Sentry via `EXPO_PUBLIC_SENTRY_DSN` on
+all platforms except iOS Simulators, where the Sentry client is skipped as
+described above. Local logs and the other telemetry destinations remain active.
 Exceptions also include the current Expo Router pathname in Sentry, PostHog, and
 OTLP context. UUID and numeric path segments are normalized to `:id`, so route
 context identifies the screen without copying record identifiers into telemetry.
 Production PostHog error autocapture is limited to uncaught exceptions and
 unhandled rejections; handled application failures go through the shared
 `captureException` path so they retain the same route and source context.
+
+The mobile Sentry SDK enables experimental iOS JavaScript-hang reporting and
+the experimental watchdog-termination V2 tracker. The latter improves watchdog
+reporting when a foreground app is hung; JavaScript-hang events can include the
+Hermes stack.
+These signals do not include event-level process memory or replace an Apple
+`.ips`/Jetsam diagnostic. See the
+[8.34.0 JavaScript-hang release notes](https://github.com/getsentry/sentry-react-native/releases/tag/8.34.0)
+and the
+[8.35.0 watchdog tracker release notes](https://github.com/getsentry/sentry-react-native/releases/tag/8.35.0).
+
+MetricKit reports foreground terminations as
+`metrickit.exit.fg.memory_resource_limit` and `metrickit.exit.fg.watchdog`.
+Sentry sends positive counts timestamped at the midpoint of Apple's reporting
+interval. Query the sums by `app.build` when MetricKit supplies a build number.
+The options take effect with a new native build.
+[Apple MetricKit](https://developer.apple.com/documentation/metrickit)
+· [Sentry metric recorder](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Core/MetricKit/SentryMXMetricRecorder.swift).
+
+Individual iOS 27 memory-exception diagnostics require Sentry Cocoa compiled
+with Xcode 27 or later. The pinned Cocoa 9.34.0 binary was built with Swift
+6.1.2 and uses the legacy MetricKit API.
+[Sentry MetricKit integration](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Core/MetricKit/SentryMetricKitIntegration.swift).
 
 Release startup tracing samples the `Mobile Startup` lifecycle and Sentry's
 native `App Start` span. The lifecycle attributes time to the Expo
@@ -781,13 +897,17 @@ metadata to `null`, using a [Zod default](https://zod.dev/api#defaults) while
 retaining a required nullable field in parsed records. Older responses during
 rolling deployments can therefore use the representative activity type for an
 unnamed activity. Supplied primary titles and types keep precedence in the
-[activity card](components/ActivityCard.tsx); unrelated required response fields
-remain validated.
+[completed activity card](components/CompletedActivityCard.tsx); unrelated required
+response fields remain validated.
 
-The [persisted query contract](lib/mobile-query-persistence.ts) invalidates older
-calendar/detail responses and cycling power responses without computed threshold
-evidence before restoring activity data. Its account-specific version buster
-uses TanStack's [persisted-client invalidation](https://tanstack.com/query/latest/docs/framework/react/plugins/persistQueryClient#cache-busting),
+Cycling activities resolve dated manual FTP from `activity.powerZones`. When
+power is present and no FTP applies, **Set FTP for this date** opens Models &
+Units at the Cycling FTP input using the activity's local date. The settings
+form uses the existing sport-settings history; Estimate runs the bounded server
+suggestion query only when requested, and Save or Clear applies the selected
+date. The [persisted query contract](lib/mobile-query-persistence.ts) bumps its
+account-specific buster when the server response changes, using TanStack's
+[persisted-client invalidation](https://tanstack.com/query/latest/docs/framework/react/plugins/persistQueryClient#cache-busting),
 covered by the [upgrade regression](lib/mobile-query-persistence.test.tsx).
 
 The inline source button has its own 44-point touch target, independent of the
@@ -799,9 +919,9 @@ using React Native's [Pressable](https://reactnative.dev/docs/pressable) and
 ## Activity metric sources
 
 Activity views offer independent [source controls](components/activity/ActivityMetricSourcePicker.tsx)
-for heart rate, power, speed, cadence, and elevation. Provider logos, short device
-names where needed, and attribution icons keep the controls and chooser concise.
-Unknown sources retain identifying text; accessible names retain the complete
+for heart rate, power, speed, cadence, elevation, and skin temperature. Chooser rows
+display provider and attribution icons. The selected source button also shows readable
+device names where needed and omits raw UUIDs. Accessible names retain the complete
 source wording using React Native's [accessibility labels](https://reactnative.dev/docs/accessibility#accessibilitylabel).
 Each control preselects its existing priority winner
 without an Auto option. Choices distinguish providers and devices and apply
@@ -825,6 +945,9 @@ position observations by elapsed time and evaluate continuity independently for
 each metric. Sparse observations retain markers; dense recordings show lines
 with markers on touch. Scrubbing selects the nearest measured observation by
 time and retains its original timeline index for the map.
+Skin-temperature chart points use their separately retained decoded measurement
+times and the selected temperature unit. Daily Recovery values remain available
+in the existing skin-temperature card.
 The [shared presentation policy](../training/src/activity-chart-series.ts) defines
 the cadence-based gap rule used by both clients. This follows the distinction
 between [differing reporting intervals and missing observations](https://www.datawrapper.de/academy/patchy-data).

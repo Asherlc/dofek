@@ -62,11 +62,15 @@ Every public module is imported as `@dofek/training/<subpath>`.
 | `climbing-progression-v1` | [Supported V1 lane contract](src/climbing-progression-v1.ts) for older clients; the [versioned routers](../server/src/routers/climbing.ts) preserve its per-type/per-setting response while current clients explicitly request the combined V2 projection |
 | `climbing-strengths` | [Success-by-style response contract](src/climbing-strengths.ts): per-grade and pooled All grades profiles plus server-computed grade-adjusted strength differences, with rates from known results, total distinct-climb and unknown-result counts, baselines, nullable source outcomes, exclusion coverage, clipped monthly outcomes, and shared result/rate/count labels for web and mobile views |
 | `climbing-strengths-views` | [Shared Styles / Progress navigation and chart format definitions](src/climbing-strengths-views.ts), with fixed Styles radar and Progress views |
+| `cycling-decoupling` | Elapsed-half paired power-to-heart-rate decoupling and its paired-sample ratio |
+| `cycling-interval-power` | [Gap-aware interval power sampling](src/cycling-interval-power.ts): ceil-bounded, clamped 1 Hz index selection with mean and rounded power per interval |
 | `cycling-workout-metrics` | Coverage-aware per-activity power, heart-rate, cadence, drift, zone, load, and interval calculations |
 | `derived-cardio` | Cycling and submaximal walking/running VO2 max estimates and validation |
 | `endurance-types` | Endurance and indoor-cycling type guards |
 | `grade-adjusted-pace` | Grade cost factor and adjusted running pace |
+| `ghost-sessions` | [Shared route, pass history, and timed comparison contracts](src/ghost-sessions.ts) with default ghost selection |
 | `route-comparison` | [GPS-matched route and identified attempt response schemas](src/route-comparison.ts), shared by web and mobile; unavailable pace remains `null` |
+| `route-equivalence` | [Bounded route geometry comparison](src/route-equivalence.ts) for repeated efforts and Ghost Sessions |
 | `muscle-groups` | Muscle-group expansion, totals, intensities, and display colors |
 | `pmc` | TRIMP and power-based performance-management contracts |
 | `running-cadence` | [Cadence basis and supplied-coverage labels](src/running-cadence.ts) shared by web and mobile; values remain server-authored |
@@ -277,16 +281,17 @@ owns availability calculations and messages.
 
 ### Training distributions
 
-The Treff polarization summary uses recorded cycling time in three
-maximum-heart-rate zones and the published formula
-`log10((f1 / f2) × f3 × 100)`, where `f1`, `f2`, and `f3` are the fractions of
-total recorded cycling time in Zone 1, Zone 2, and Zone 3 respectively. Dofek
-requires recorded time in every zone instead of applying the paper's
-zero-Zone-2 substitution and follows the paper's rule that the index is invalid
-when Zone 3 exceeds Zone 1. The `> 2.00` comparison is presented as a
-descriptive training-distribution heuristic, not a physiological or medical
-assessment. See
-[Treff et al. (2019)](https://doi.org/10.3389/fphys.2019.00707).
+Dofek pools the selected cycling rides into weekly time distributions and uses
+[Treff's equation and zero-zone rules](../zones/README.md#polarization-index).
+Each valid reading covers time until the next observation, the ride end, or
+ten seconds after that reading, whichever comes first. Explicitly estimated
+heart rates do not supply zone time.
+The app uses profile maximum heart rate as a proxy for intensity. Easy is below
+80%, middle is at least 80% and below 90%, and high is at least 90% of HRmax.
+Treff describes physiological zones based on the first and second lactate or
+ventilatory thresholds. The app labels the pattern as polarized when the
+unrounded index exceeds 2.00 and time decreases from easy to high to middle.
+[Treff et al. (2019)](https://www.frontiersin.org/journals/physiology/articles/10.3389/fphys.2019.00707/full)
 
 ### Workout recommendations
 
@@ -398,3 +403,7 @@ Replace `CLIMBING_STRENGTHS_PURPOSES`, `climbingStrengthsPurpose`, and
 alternate-format selector. The renderer-level `CLIMBING_STRENGTHS_VIEWS` and
 `ClimbingStrengthsView` exports remain available. This is a breaking subpath API
 change for package consumers; both repository clients migrate together.
+
+### Cycling power-to-heart-rate decoupling
+
+The [`cycling-decoupling`](src/cycling-decoupling.ts) module (used by the workout calculation) compares paired mean watts divided by paired mean heart rate between two elapsed halves. It reports the percentage drop relative to the first-half ratio and requires at least 20 elapsed minutes, a positive first-half ratio, and paired coverage of at least 90% in each half. Recorded zero watts contribute to coverage and the mean. Missing readings and nonpositive heart rate do not contribute. A positive percentage means the ratio fell. The result describes the observed ride and can vary with conditions such as hydration. [Equation reference](https://link.springer.com/article/10.1186/s13102-026-01678-w) · [Hydration study](https://pubmed.ncbi.nlm.nih.gov/1447078/)

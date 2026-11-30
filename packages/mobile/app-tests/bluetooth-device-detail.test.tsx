@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Alert } from "react-native";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { BluetoothDevice } from "../lib/bluetooth-device-catalog";
+import type {
+  BluetoothDevice,
+  BluetoothDeviceCatalogUpdate,
+} from "../lib/bluetooth-device-catalog";
 
 const mocks = vi.hoisted(() => ({
   back: vi.fn(),
@@ -17,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   whoopConnect: vi.fn(),
   whoopDisconnect: vi.fn(),
   whoopFind: vi.fn(),
+  whoopSetManagedHistoryEnabled: vi.fn(),
   whoopStartImuStreaming: vi.fn(),
   whoopStopImuStreaming: vi.fn(),
 }));
@@ -41,6 +46,7 @@ vi.mock("../modules/whoop-ble", () => ({
   connect: mocks.whoopConnect,
   disconnect: mocks.whoopDisconnect,
   findWhoop: mocks.whoopFind,
+  setManagedHistoryEnabled: mocks.whoopSetManagedHistoryEnabled,
   startImuStreaming: mocks.whoopStartImuStreaming,
   stopImuStreaming: mocks.whoopStopImuStreaming,
 }));
@@ -82,6 +88,7 @@ describe("BluetoothDeviceDetailScreen", () => {
     mocks.whoopConnect.mockResolvedValue(true);
     mocks.whoopStartImuStreaming.mockResolvedValue(true);
     mocks.whoopStopImuStreaming.mockResolvedValue(true);
+    mocks.whoopSetManagedHistoryEnabled.mockResolvedValue(undefined);
   });
 
   it("shows a device's incoming native data and specific connection error", async () => {
@@ -93,6 +100,7 @@ describe("BluetoothDeviceDetailScreen", () => {
     expect(await screen.findByText("142 bpm")).toBeTruthy();
     expect(screen.getByText("R-R intervals: 820 ms")).toBeTruthy();
     expect(screen.getByText("Buffered samples: 3")).toBeTruthy();
+    expect(screen.queryByText("Battery")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Connect Polar H10" }));
 
     expect(await screen.findByText(connectionError.message)).toBeTruthy();
@@ -137,6 +145,67 @@ describe("BluetoothDeviceDetailScreen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Disconnect WHOOP" }));
 
     await waitFor(() => expect(mocks.whoopDisconnect).toHaveBeenCalledOnce());
+  });
+
+  it.each([
+    ["ready", { percentage: 0, isCharging: false }, "0%", "Not charging"],
+    ["ready", { percentage: null, isCharging: null }, "Battery unavailable", "Charging unknown"],
+    [
+      "disconnected",
+      { percentage: 57, isCharging: true },
+      "Battery unavailable",
+      "Charging unknown",
+    ],
+    ["connecting", { percentage: 57, isCharging: true }, "Battery unavailable", "Charging unknown"],
+  ] as const)(
+    "shows the WHOOP battery facts for %s",
+    async (connectionState, battery, level, charging) => {
+      mocks.params.id = "whoop";
+      mocks.getBluetoothDevices.mockResolvedValue([{ ...whoop, connectionState, battery }]);
+      const { default: BluetoothDeviceDetailScreen } = await import(
+        "../app/bluetooth-devices/[id]"
+      );
+      render(<BluetoothDeviceDetailScreen />);
+
+      expect(await screen.findByText("Battery")).toBeTruthy();
+      expect(screen.getByText(level)).toBeTruthy();
+      expect(screen.getByText(charging)).toBeTruthy();
+      expect(screen.queryByText("57%")).toBeNull();
+      expect(screen.queryByText("Charging", { exact: true })).toBeNull();
+    },
+  );
+
+  it("updates and clears the detail badge as the native device catalog publishes changes", async () => {
+    let publish: ((update: BluetoothDeviceCatalogUpdate) => void) | undefined;
+    mocks.params.id = "whoop";
+    const charging = { ...whoop, battery: { percentage: 49.9, isCharging: true } };
+    mocks.getBluetoothDevices.mockResolvedValue([charging]);
+    mocks.subscribeBluetoothDevices.mockImplementation((listener) => {
+      publish = listener;
+      return { remove: mocks.remove };
+    });
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+    expect(await screen.findByText("49.9%")).toBeTruthy();
+    expect(screen.getByText("Charging")).toBeTruthy();
+
+    const measuredZero = { ...whoop, battery: { percentage: 0, isCharging: false } };
+    act(() => publish?.({ state: "ready", devices: [measuredZero], error: null }));
+    expect(screen.getByText("0%")).toBeTruthy();
+    expect(screen.getByText("Not charging")).toBeTruthy();
+    expect(screen.queryByText("49.9%")).toBeNull();
+
+    act(() =>
+      publish?.({
+        state: "ready",
+        devices: [{ ...measuredZero, connectionState: "disconnected" }],
+        error: null,
+      }),
+    );
+    expect(screen.getByText("Battery unavailable")).toBeTruthy();
+    expect(screen.getByText("Charging unknown")).toBeTruthy();
+    expect(screen.queryByText("0%")).toBeNull();
+    expect(screen.queryByText("Not charging")).toBeNull();
   });
 
   it("starts WHOOP IMU streaming and renders the updated streaming status", async () => {
@@ -209,6 +278,72 @@ describe("BluetoothDeviceDetailScreen", () => {
     await waitFor(() => expect(mocks.whoopConnect).toHaveBeenCalledWith("whoop-native"));
   });
 
+  it("shows Unsupported device from the catalog without a red error panel after NO_SERVICE", async () => {
+    const unsupported = Object.assign(new Error("WHOOP service not found"), { code: "NO_SERVICE" });
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices
+      .mockResolvedValueOnce([{ ...whoop, connectionState: "disconnected" }])
+      .mockResolvedValue([
+        {
+          ...whoop,
+          name: "WHOOP",
+          connectionState: "idle",
+          peripheralId: "whoop-rejected-b",
+          unsupportedDevice: true,
+        },
+      ]);
+    mocks.whoopConnect.mockRejectedValueOnce(unsupported);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect WHOOP" }));
+
+    expect(await screen.findByText("Unsupported device")).toBeTruthy();
+    expect(screen.queryByText("idle")).toBeNull();
+    expect(screen.queryByText("Bluetooth action failed")).toBeNull();
+    expect(screen.queryByText("WHOOP service not found")).toBeNull();
+    expect(mocks.captureException).not.toHaveBeenCalled();
+  });
+
+  it("rescans with findWhoop when connecting from an unsupported rejected strap", async () => {
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices.mockResolvedValue([
+      {
+        ...whoop,
+        connectionState: "idle",
+        peripheralId: "whoop-rejected-b",
+        unsupportedDevice: true,
+      },
+    ]);
+    mocks.whoopFind.mockResolvedValue({ id: "whoop-supported", name: "WHOOP MG" });
+    mocks.whoopConnect.mockResolvedValueOnce(true);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect WHOOP" }));
+
+    await waitFor(() => expect(mocks.whoopFind).toHaveBeenCalledOnce());
+    await waitFor(() => expect(mocks.whoopConnect).toHaveBeenCalledWith("whoop-supported"));
+    expect(mocks.whoopConnect).not.toHaveBeenCalledWith("whoop-rejected-b");
+  });
+
+  it("still reports unrelated WHOOP connect failures with the red error panel", async () => {
+    const failure = Object.assign(new Error("Connection timed out"), { code: "TIMEOUT" });
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices.mockResolvedValue([{ ...whoop, connectionState: "disconnected" }]);
+    mocks.whoopConnect.mockRejectedValueOnce(failure);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect WHOOP" }));
+
+    expect(await screen.findByText("Connection timed out")).toBeTruthy();
+    expect(mocks.captureException).toHaveBeenCalledWith(failure, {
+      source: "bluetooth-device-detail-connect",
+      deviceKind: "whoop",
+    });
+  });
+
   it("keeps the WHOOP detail rendered across connect and disconnect catalog refreshes", async () => {
     let publish:
       | ((update: { state: "ready"; devices: (typeof whoop)[]; error: null }) => void)
@@ -256,6 +391,60 @@ describe("BluetoothDeviceDetailScreen", () => {
 
     await waitFor(() => expect(mocks.whoopConnect).toHaveBeenCalledWith("whoop-retained"));
     expect(mocks.whoopFind).not.toHaveBeenCalled();
+  });
+
+  it("requires confirmation before enabling managed history on the selected strap", async () => {
+    const strap = { ...whoop, peripheralId: "whoop-native", managedHistoryEnabled: false };
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices
+      .mockResolvedValueOnce([strap])
+      .mockResolvedValue([{ ...strap, managedHistoryEnabled: true }]);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    fireEvent.click(
+      await screen.findByRole("switch", { name: "Dofek-managed history", checked: false }),
+    );
+    expect(mocks.whoopSetManagedHistoryEnabled).not.toHaveBeenCalled();
+    const buttons = vi.mocked(Alert.alert).mock.lastCall?.[2];
+    expect(buttons?.find((button) => button.text === "Cancel")?.style).toBe("cancel");
+    const confirm = buttons?.find((button) => button.text === "Enable")?.onPress;
+    expect(confirm).toBeTypeOf("function");
+    act(() => confirm?.());
+
+    expect(
+      await screen.findByRole("switch", { name: "Dofek-managed history", checked: true }),
+    ).toBeTruthy();
+    expect(mocks.whoopSetManagedHistoryEnabled).toHaveBeenCalledWith("whoop-native", true);
+  });
+
+  it("disables managed history without prompting", async () => {
+    const strap = { ...whoop, peripheralId: "whoop-native", managedHistoryEnabled: true };
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices
+      .mockResolvedValueOnce([strap])
+      .mockResolvedValue([{ ...strap, managedHistoryEnabled: false }]);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    fireEvent.click(
+      await screen.findByRole("switch", { name: "Dofek-managed history", checked: true }),
+    );
+    expect(
+      await screen.findByRole("switch", { name: "Dofek-managed history", checked: false }),
+    ).toBeTruthy();
+    expect(mocks.whoopSetManagedHistoryEnabled).toHaveBeenCalledWith("whoop-native", false);
+    expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
+  it("hides managed history when the native snapshot omits support", async () => {
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices.mockResolvedValue([{ ...whoop, peripheralId: "whoop-native" }]);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    expect(await screen.findByText("WHOOP")).toBeTruthy();
+    expect(screen.queryByRole("switch", { name: "Dofek-managed history" })).toBeNull();
   });
 
   it("shows the specific initial catalog failure rather than a missing-device state", async () => {

@@ -9,6 +9,7 @@ import {
   postgresActivityLocalDate,
 } from "./activity-local-date.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
+import { CyclingThresholdRepository } from "./cycling-threshold-repository.ts";
 import { SportSettingsRepository, type SportSettingsRow } from "./sport-settings-repository.ts";
 
 const cyclingActivitySchema = z.object({
@@ -500,7 +501,11 @@ export class AnalyticalTrainingLoadRepository {
   async listRange(
     startDate: string,
     endDate: string,
-    filters: { providers: readonly string[]; modalities: readonly string[] } = {
+    filters: {
+      providers: readonly string[];
+      modalities: readonly string[];
+      canonicalTypes?: readonly string[];
+    } = {
       providers: [],
       modalities: [],
     },
@@ -535,6 +540,9 @@ export class AnalyticalTrainingLoadRepository {
             filters.modalities.map((modality) => sql`${modality}`),
             sql`, `,
           )})`;
+    const canonicalTypePredicate = filters.canonicalTypes?.length
+      ? sql`activity.canonical_type::text = ANY(${sql.param(filters.canonicalTypes)}::text[])`
+      : sql`true`;
     const settingsHistory = await new SportSettingsRepository(this.#db, this.#userId).history(
       "cycling",
     );
@@ -546,12 +554,10 @@ export class AnalyticalTrainingLoadRepository {
           SELECT
             cycling.activity_id AS activity_id,
             ${clickHouseLocalDate} AS date,
-            metrics.power_tss AS power_tss,
+            NULL AS power_tss,
             activity.source_providers AS source_providers,
             ${clickHouseDateIsAuthoritative} AS date_was_authoritative
           FROM analytics.cycling_activity AS cycling FINAL
-          LEFT JOIN analytics.cycling_activity_power_metrics AS metrics
-            ON metrics.activity_id = cycling.activity_id AND metrics.user_id = cycling.user_id
           INNER JOIN analytics.deduped_activities AS activity FINAL
             ON activity.activity_id = cycling.activity_id AND activity.user_id = cycling.user_id
           WHERE cycling.user_id = {userId:UUID}
@@ -560,6 +566,8 @@ export class AnalyticalTrainingLoadRepository {
               OR hasAny(activity.source_providers, {providers:Array(String)}))
             AND (empty({modalities:Array(String)})
               OR has({modalities:Array(String)}, activity.modality))
+            AND (empty({canonicalTypes:Array(String)})
+              OR has({canonicalTypes:Array(String)}, activity.canonical_type))
         ),
         first_observed AS (SELECT minOrNull(date) AS date FROM all_cycling)
         SELECT
@@ -583,6 +591,7 @@ export class AnalyticalTrainingLoadRepository {
           endDate,
           providers: [...filters.providers],
           modalities: [...filters.modalities],
+          canonicalTypes: [...(filters.canonicalTypes ?? [])],
         },
       ),
       executeWithSchema(
@@ -647,6 +656,7 @@ export class AnalyticalTrainingLoadRepository {
             WHERE activity.user_id = ${this.#userId}::uuid
               AND ${providerPredicate}
               AND ${modalityPredicate}
+              AND ${canonicalTypePredicate}
               AND ${postgresLocalDate}
                 BETWEEN ${calculationStart}::date AND ${endDate}::date
           ),
@@ -801,11 +811,28 @@ export class AnalyticalTrainingLoadRepository {
           WHERE activity.user_id = ${this.#userId}::uuid
             AND ${providerPredicate}
             AND ${modalityPredicate}
+            AND ${canonicalTypePredicate}
         `,
       ),
     ]);
 
-    const realCyclingRows = cyclingRows.filter(
+    const initialCyclingRows = cyclingRows.filter(
+      (row): row is typeof row & { activity_id: string; date: string } =>
+        row.activity_id != null && row.date != null,
+    );
+    const cyclingPowerMetrics = await new CyclingThresholdRepository(
+      this.#db,
+      this.#store,
+      this.#userId,
+      this.#timezone,
+    ).getForActivities(initialCyclingRows.map((row) => row.activity_id));
+    const resolvedCyclingRows = cyclingRows.map((row) => ({
+      ...row,
+      power_tss: row.activity_id
+        ? (cyclingPowerMetrics.get(row.activity_id)?.power_tss ?? null)
+        : null,
+    }));
+    const realCyclingRows = resolvedCyclingRows.filter(
       (row): row is typeof row & { activity_id: string; date: string } =>
         row.activity_id != null && row.date != null,
     );
@@ -846,7 +873,7 @@ export class AnalyticalTrainingLoadRepository {
         date,
         dateCycling.length > 0 && supportedCycling.length === 0
           ? unavailableChannel(
-              `Computed eFTP or normalized power is unavailable for ${dateCycling.length} cycling ${dateCycling.length === 1 ? "activity" : "activities"}.`,
+              `Configured FTP or normalized power is unavailable for ${dateCycling.length} cycling ${dateCycling.length === 1 ? "activity" : "activities"}.`,
               {
                 sourceActivityIds: dateCycling.map((row) => row.activity_id),
                 sourceProviders: mergeUnique(...dateCycling.map((row) => row.source_providers)),
@@ -875,7 +902,7 @@ export class AnalyticalTrainingLoadRepository {
                 reason:
                   supportedCycling.length === dateCycling.length
                     ? null
-                    : `${dateCycling.length - supportedCycling.length} cycling activities lacked computed eFTP or normalized power.`,
+                    : `${dateCycling.length - supportedCycling.length} cycling activities lacked configured FTP or normalized power.`,
                 contributingRecords: dateCycling.length,
               }
             : emptyChannel(date, cyclingFirstObserved),
@@ -975,7 +1002,11 @@ export class AnalyticalTrainingLoadRepository {
     settingsHistory: SportSettingsRow[],
     calculationStart: string,
     endDate: string,
-    filters: { providers: readonly string[]; modalities: readonly string[] },
+    filters: {
+      providers: readonly string[];
+      modalities: readonly string[];
+      canonicalTypes?: readonly string[];
+    },
     clickHouseLocalDate: string,
     clickHouseDateIsAuthoritative: string,
   ): Promise<z.infer<typeof heartRateLoadSchema>[]> {
@@ -1027,6 +1058,8 @@ export class AnalyticalTrainingLoadRepository {
                 OR hasAny(activity.source_providers, {providers:Array(String)}))
               AND (empty({modalities:Array(String)})
                 OR has({modalities:Array(String)}, activity.modality))
+              AND (empty({canonicalTypes:Array(String)})
+                OR has({canonicalTypes:Array(String)}, activity.canonical_type))
               AND ${clickHouseLocalDate}
                 BETWEEN toDate({segmentStart:String}) AND toDate({segmentEnd:String})
           ),
@@ -1060,6 +1093,7 @@ export class AnalyticalTrainingLoadRepository {
             upperPcts,
             providers: [...filters.providers],
             modalities: [...filters.modalities],
+            canonicalTypes: [...(filters.canonicalTypes ?? [])],
           },
         ),
       ),

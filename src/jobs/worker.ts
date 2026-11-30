@@ -1,8 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { validateAccountErasureLedgerKeyring } from "../account-erasure/identity.ts";
-import { createEncryptedAccountErasureSnapshot } from "../account-erasure/remote-snapshot.ts";
-import { createAccountErasureRestoreLedgerFromEnv } from "../account-erasure/restore-ledger.ts";
-import { reconcileAccountErasureRestoreIntents } from "../account-erasure/restore-reconciliation.ts";
+import { readGhostRouteLabelsWorkerConfig } from "../analytics/ghost-route-label-config.ts";
 import { createClickHouseClientFromEnv } from "../db/clickhouse.ts";
 import { refreshBodyMeasurementReadModel } from "../db/clickhouse-read-model-refresh.ts";
 import { createDatabaseFromEnv } from "../db/index.ts";
@@ -12,11 +9,10 @@ import { captureException } from "../lib/error-reporting.ts";
 import { initProductionSentry } from "../lib/sentry.ts";
 import { logger } from "../logger.ts";
 import { validateMetricStreamTopicConfiguration } from "../metric-stream/routes.ts";
-import { getAllProviders } from "../providers/index.ts";
 import { requiredR2EnvironmentVariable } from "../r2-storage.ts";
 import { startAccountErasureOutboxDispatcher } from "./account-erasure-outbox.ts";
 import { createAccountErasureRuntime } from "./account-erasure-runtime.ts";
-import { runAccountErasureRestoreStartupGate } from "./account-erasure-startup.ts";
+import { prepareProviderWorker } from "./account-erasure-startup.ts";
 import { createAccountErasureWorkLockPoolFromEnv } from "./account-erasure-work-guard.ts";
 import { createAccountErasureWorkPurgerFromEnv } from "./account-erasure-work-purger.ts";
 import { startActivityImageOutboxDispatcher } from "./activity-image-outbox.ts";
@@ -27,7 +23,7 @@ import { startFileUploadReconciler } from "./file-upload-reconciliation.ts";
 import { createGarminImportProgressCoordinator } from "./garmin-import-progress.ts";
 import { dispatchActivityImageBackfills } from "./process-activity-image-backfill-job.ts";
 import { startProviderDataDeletionOutboxDispatcher } from "./provider-data-deletion-outbox.ts";
-import { ensureProvidersRegistered } from "./provider-registration.ts";
+import { providerPollingIntervalMinutes } from "./provider-queue-config.ts";
 import {
   getAccountErasureQueue,
   getActivityImageQueue,
@@ -36,7 +32,7 @@ import {
   getProviderDataDeletionQueue,
   getRedisConnection,
 } from "./queues.ts";
-import { DEFAULT_SCHEDULED_SYNC_INTERVAL_MINUTES, setupScheduledSync } from "./scheduled-sync.ts";
+import { setupScheduledSync } from "./scheduled-sync.ts";
 import { attachWorkerEvents } from "./worker-events.ts";
 import { createWorkerLifecycle } from "./worker-lifecycle.ts";
 import { createWorkerQueues } from "./worker-queues.ts";
@@ -45,38 +41,19 @@ import { createWorkerReadinessServer } from "./worker-readiness.ts";
 const sentryDsn = process.env.SENTRY_DSN || process.env.SENTRY_DSN_unencrypted;
 initProductionSentry(sentryDsn);
 validateMetricStreamTopicConfiguration();
+const ghostRouteLabelsConfig = readGhostRouteLabelsWorkerConfig(process.env);
 
 const WORKER_READINESS_HOST = "127.0.0.1";
 const WORKER_READINESS_PORT = 3001;
 
 const db = createDatabaseFromEnv();
 const accountErasureWorkLockPool = createAccountErasureWorkLockPoolFromEnv();
-validateAccountErasureLedgerKeyring();
-const accountErasureRestoreLedger = createAccountErasureRestoreLedgerFromEnv();
-await ensureProvidersRegistered();
-await runAccountErasureRestoreStartupGate(() =>
-  reconcileAccountErasureRestoreIntents({
-    createEncryptedRemoteSnapshot: (transaction, userId) =>
-      createEncryptedAccountErasureSnapshot(transaction, userId, getAllProviders()),
-    database: db,
-    ledger: accountErasureRestoreLedger,
-  }),
-);
+await prepareProviderWorker(db);
 const connection = getRedisConnection();
 let importUploadStorage: ReturnType<typeof createImportUploadStorageFromEnv> | null = null;
 
-const rawSyncIntervalMinutes = process.env.SYNC_INTERVAL_MINUTES;
-const syncIntervalMinutes =
-  rawSyncIntervalMinutes === undefined
-    ? DEFAULT_SCHEDULED_SYNC_INTERVAL_MINUTES
-    : Number(rawSyncIntervalMinutes);
 try {
-  if (!Number.isFinite(syncIntervalMinutes) || syncIntervalMinutes <= 0) {
-    throw new Error(
-      `SYNC_INTERVAL_MINUTES must be a finite positive number, received ${JSON.stringify(rawSyncIntervalMinutes)}`,
-    );
-  }
-  await setupScheduledSync(syncIntervalMinutes);
+  await setupScheduledSync(providerPollingIntervalMinutes("regular"));
 } catch (error: unknown) {
   captureException(error, {
     tags: { workerStartupStep: "scheduledSyncRegistration" },
@@ -128,6 +105,7 @@ const { allWorkers, fitFileImportWorker, providerDataDeletionWorker } = createWo
   getClickHouseClient,
   getRefitSensorStore,
   refreshPostSyncBodyMeasurements,
+  ghostRouteLabelsConfig,
   accountErasureLeaseOwner,
   accountErasureRuntime,
 });

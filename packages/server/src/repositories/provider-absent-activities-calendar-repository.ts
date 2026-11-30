@@ -22,10 +22,6 @@ const providerAbsentActivityRowSchema = activityRowSchema.extend({
 
 const activitySummaryMetricsRowSchema = z.object({
   id: z.string(),
-  avg_hr: z.coerce.number().nullable(),
-  max_hr: z.coerce.number().nullable(),
-  avg_power: z.coerce.number().nullable(),
-  power_tss: z.coerce.number().nullable(),
   total_distance: z.coerce.number().nullable(),
   elevation_gain_m: z.coerce.number().nullable(),
   centroid_lat: z.coerce.number().nullable(),
@@ -51,19 +47,24 @@ export class ProviderAbsentActivitiesCalendarRepository extends BaseRepository {
   }
 
   async getRows(input: WeekListInput) {
-    const days = input.weeks * 7;
-    const windowStart = dateWindowStartString(input.endDate, days);
     const activityTypeFilter = input.activityType
       ? "AND activity.canonical_type = {activityType:String}"
       : "";
     const activityDate = clickHouseActivityCalendarDate("activity");
+    const explicitStartDate = input.startDate;
     const queryParams = {
       userId: this.userId,
       timezone: this.timezone,
-      windowStart,
+      ...(explicitStartDate
+        ? { windowStart: explicitStartDate, windowEnd: input.endDate }
+        : { windowStart: dateWindowStartString(input.endDate, input.weeks * 7) }),
       ...(input.activityType ? { activityType: input.activityType } : {}),
       ...this.#clickhouseTimestampAccessParams(),
     };
+    const dateBounds = explicitStartDate
+      ? `AND ${activityDate} >= toDate({windowStart:String})
+          AND ${activityDate} <= toDate({windowEnd:String})`
+      : `AND ${activityDate} >= toDate({windowStart:String})`;
 
     const activityRows = await this.#sensorStore.query(
       providerAbsentActivityRowSchema,
@@ -92,10 +93,6 @@ export class ProviderAbsentActivitiesCalendarRepository extends BaseRepository {
           activity.end_utc_offset_minutes AS end_utc_offset_minutes,
           activity.local_time_source AS local_time_source,
           dateDiff('second', activity.started_at, activity.ended_at) / 60.0 AS duration_min,
-          NULL AS avg_hr,
-          NULL AS max_hr,
-          NULL AS avg_power,
-          NULL AS power_tss,
           NULL AS total_distance,
           NULL AS elevation_gain_m,
           NULL AS centroid_lat,
@@ -108,7 +105,7 @@ export class ProviderAbsentActivitiesCalendarRepository extends BaseRepository {
           AND activity._peerdb_is_deleted = 0
           AND activity.provider_absent_at IS NOT NULL
           AND activity.ended_at IS NOT NULL
-          AND ${activityDate} >= toDate({windowStart:String})
+          ${dateBounds}
           ${activityTypeFilter}
           ${this.#clickhouseTimestampAccessClause()}
         ORDER BY activity.started_at DESC`,
@@ -137,10 +134,6 @@ export class ProviderAbsentActivitiesCalendarRepository extends BaseRepository {
       if (!summary) return row;
       return {
         ...row,
-        avg_hr: summary.avg_hr,
-        max_hr: summary.max_hr,
-        avg_power: summary.avg_power,
-        power_tss: summary.power_tss,
         total_distance: summary.total_distance,
         elevation_gain_m: summary.elevation_gain_m,
         centroid_lat: summary.centroid_lat,
@@ -196,17 +189,11 @@ export class ProviderAbsentActivitiesCalendarRepository extends BaseRepository {
       activitySummaryMetricsRowSchema,
       `SELECT
           toString(summary.activity_id) AS id,
-          metrics.power_tss AS power_tss,
-          avg_hr,
-          max_hr,
-          avg_power,
           total_distance,
           elevation_gain_m,
           centroid_lat,
           centroid_lng
         FROM analytics.activity_summary_rows AS summary FINAL
-        LEFT JOIN analytics.cycling_activity_power_metrics AS metrics
-          ON metrics.user_id = summary.user_id AND metrics.activity_id = summary.activity_id
         WHERE summary.user_id = {userId:UUID}
           AND summary.activity_id IN {activityIds:Array(UUID)}
         ORDER BY refresh_version DESC

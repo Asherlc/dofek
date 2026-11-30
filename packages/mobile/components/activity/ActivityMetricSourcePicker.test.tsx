@@ -1,7 +1,25 @@
-import type { ActivityMetricSource } from "@dofek/providers/activity-metric-source";
+import {
+  type ActivityMetricSource,
+  activityMetricSourcePresentation,
+  activityMetricSourceSchema,
+} from "@dofek/providers/activity-metric-source";
+import { providerSourceLabel } from "@dofek/providers/providers";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ActivityMetricSourcePicker } from "./ActivityMetricSourcePicker";
+
+const whoopBleSourceFor = (deviceId: string) => {
+  const providerId = "whoop_ble";
+  const label = providerSourceLabel(providerId, deviceId);
+  return activityMetricSourceSchema.parse({
+    id: JSON.stringify([providerId, deviceId]),
+    label,
+    presentation: activityMetricSourcePresentation(providerId, deviceId, label),
+  });
+};
+const whoopBleSource = whoopBleSourceFor("A050E4D0-67D0-4F4D-9A43-756F7D343DA1");
+const secondWhoopBleSource = whoopBleSourceFor("B160F5E1-78E1-50A5-AB54-86708E454EB2");
+const whoopBleSources = [whoopBleSource, secondWhoopBleSource];
 
 const sources: ActivityMetricSource[] = [
   {
@@ -24,16 +42,7 @@ const sources: ActivityMetricSource[] = [
       attribution: { kind: "cloud", label: "via WHOOP Cloud" },
     },
   },
-  {
-    id: "opaque-bluetooth",
-    label: "WHOOP (via Bluetooth)",
-    presentation: {
-      displayName: "WHOOP",
-      providerId: "whoop",
-      sourceName: null,
-      attribution: { kind: "bluetooth", label: "via Bluetooth" },
-    },
-  },
+  ...whoopBleSources,
 ];
 
 describe("ActivityMetricSourcePicker", () => {
@@ -71,7 +80,7 @@ describe("ActivityMetricSourcePicker", () => {
     ).toBeTruthy();
     expect(option.querySelector('[uri="https://api.example.test/logos/peloton.svg"]')).toBeTruthy();
   });
-  it("uses provider logos while retaining device names and complete accessible choices", () => {
+  it("uses icon-only choices and retains the selected device name", () => {
     const choices: ActivityMetricSource[] = [
       {
         id: "peloton",
@@ -118,7 +127,7 @@ describe("ActivityMetricSourcePicker", () => {
       name: "Strava · recorded by Peloton Bike",
       checked: false,
     });
-    expect(bike.textContent).toBe("Peloton Bike");
+    expect(bike.textContent).toBe("");
     expect(bike.querySelector('[uri="https://api.example.test/logos/strava.svg"]')).toBeTruthy();
     expect(bike.querySelector('[data-icon="radio-button-off"]')).toBeTruthy();
     fireEvent.click(bike);
@@ -140,7 +149,7 @@ describe("ActivityMetricSourcePicker", () => {
     ).toBe("Peloton Bike");
   });
 
-  it("shows a compact device name while keeping full provenance accessible", () => {
+  it("keeps full provenance accessible on icon-only choices", () => {
     const source: ActivityMetricSource = {
       id: "edge",
       label: "Garmin Edge 1050 · Recorded by Garmin Edge 1050 · FIT file creator Garmin",
@@ -161,7 +170,7 @@ describe("ActivityMetricSourcePicker", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: `Power source: ${source.label}` }));
-    expect(screen.getByRole("radio", { name: source.label }).textContent).toBe("Garmin Edge 1050");
+    expect(screen.getByRole("radio", { name: source.label }).textContent).toBe("");
   });
   it.each([true, false])("keeps full attribution accessible with showLabel=%s", (showLabel) => {
     render(
@@ -186,13 +195,13 @@ describe("ActivityMetricSourcePicker", () => {
     fireEvent.click(trigger);
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("radio", { name: sources[0]?.label, checked: true }).textContent).toBe(
-      sources[0]?.presentation.displayName,
+      "",
     );
   });
 
   it.each([
     ["opaque-cloud", "cloud-outline", "WHOOP (via WHOOP Cloud)"],
-    ["opaque-bluetooth", "bluetooth-outline", "WHOOP (via Bluetooth)"],
+    [whoopBleSource.id, "bluetooth-outline", whoopBleSource.label],
   ])("uses the structured attribution icon for %s", (selectedId, icon, fullLabel) => {
     render(
       <ActivityMetricSourcePicker
@@ -227,29 +236,61 @@ describe("ActivityMetricSourcePicker", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Heart Rate source: WHOOP (via WHOOP Cloud)" }),
     );
+    expect(screen.queryByRole("radio", { name: "Auto" })).toBeNull();
     expect(
       screen.getByRole("radio", { name: "WHOOP (via WHOOP Cloud)", checked: true }),
     ).toBeTruthy();
     const bluetoothChoice = screen.getByRole("radio", {
-      name: "WHOOP (via Bluetooth)",
+      name: whoopBleSource.label,
       checked: false,
     });
     expect(bluetoothChoice.style.minHeight).toBe("44px");
+    expect(
+      screen.getByRole("radio", {
+        name: secondWhoopBleSource.label,
+        checked: false,
+      }),
+    ).toBeTruthy();
     fireEvent.click(bluetoothChoice);
-    expect(onChange).toHaveBeenCalledExactlyOnceWith("opaque-bluetooth");
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(whoopBleSource.id);
     expect(screen.queryByRole("radio")).toBeNull();
     rerender(
       <ActivityMetricSourcePicker
         label="Heart Rate"
         sources={sources}
-        selectedId="opaque-bluetooth"
+        selectedId={whoopBleSource.id}
         serverUrl=""
         onChange={onChange}
       />,
     );
     expect(
-      screen.getByRole("button", { name: "Heart Rate source: WHOOP (via Bluetooth)" }).textContent,
+      screen.getByRole("button", { name: `Heart Rate source: ${whoopBleSource.label}` })
+        .textContent,
     ).toBe("Heart Rate · ");
+
+    const selectedBluetoothTrigger = screen.getByRole("button", {
+      name: `Heart Rate source: ${whoopBleSource.label}`,
+    });
+    fireEvent.click(selectedBluetoothTrigger);
+    const secondBluetoothOption = screen.getByRole("radio", {
+      name: secondWhoopBleSource.label,
+      checked: false,
+    });
+    fireEvent.click(secondBluetoothOption);
+    expect(onChange).toHaveBeenLastCalledWith(secondWhoopBleSource.id);
+    rerender(
+      <ActivityMetricSourcePicker
+        label="Heart Rate"
+        sources={sources}
+        selectedId={secondWhoopBleSource.id}
+        serverUrl=""
+        onChange={onChange}
+      />,
+    );
+    const secondBluetoothTrigger = screen.getByRole("button", {
+      name: `Heart Rate source: ${secondWhoopBleSource.label}`,
+    });
+    expect(secondBluetoothTrigger.textContent).toBe("Heart Rate · ");
   });
 
   it("dismisses the chooser without changing the selected source", () => {

@@ -4,8 +4,9 @@ import SQLite3
 enum WhoopUploadStream: String, CaseIterable {
     case imu, realtime, sensorRecords
 
+    static let maxCompressedBodyBytes = 262_144
     var batchLimit: Int { self == .sensorRecords ? 16 : 500 }
-    var bodyLimit: Int { self == .sensorRecords ? 262_144 : Int.max }
+    var bodyLimit: Int { self == .sensorRecords ? Self.maxCompressedBodyBytes : Int.max }
     var route: String {
         switch self {
         case .imu: return "inertialMeasurementUnitSync.pushSamples"
@@ -30,12 +31,51 @@ struct WhoopStoredBatch {
     let sampleCount: Int
 }
 
+struct WhoopSQLiteWriteMeasurement: Equatable {
+    let walPagesWritten: Int
+    let walPagesSpilled: Int
+
+    func delta(since previous: Self) -> Self? {
+        guard walPagesWritten >= previous.walPagesWritten,
+              walPagesSpilled >= previous.walPagesSpilled else { return nil }
+        return Self(
+            walPagesWritten: walPagesWritten - previous.walPagesWritten,
+            walPagesSpilled: walPagesSpilled - previous.walPagesSpilled
+        )
+    }
+}
+
+enum WhoopCleanupAttribute {
+    case string(String)
+    case integer(Int)
+}
+
+struct WhoopCleanupStage {
+    let name: String
+    let attributes: [String: WhoopCleanupAttribute]
+
+    init(_ name: String, attributes: [String: WhoopCleanupAttribute] = [:]) {
+        self.name = name
+        self.attributes = attributes
+    }
+}
+
+typealias WhoopCleanupStageHandler = (WhoopCleanupStage) -> Void
+
 /// The database owns samples and reservations. Transport files are disposable projections.
 final class WhoopBleSampleStore {
     private var database: OpaquePointer?
+
+    var cacheWritePages: Int? {
+        guard let database else { return nil }
+        var current: Int32 = 0
+        var highwater: Int32 = 0
+        guard sqlite3_db_status(database, SQLITE_DBSTATUS_CACHE_WRITE, &current, &highwater, 0) == SQLITE_OK else { return nil }
+        return Int(current)
+    }
     var secureDeleteToRestore: Int?
     private let lock = NSLock()
-    private let formatter: ISO8601DateFormatter = {
+    let formatter: ISO8601DateFormatter = {
         let value = ISO8601DateFormatter()
         value.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return value
@@ -45,8 +85,14 @@ final class WhoopBleSampleStore {
         init(_ message: String) { errorDescription = message }
     }
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    let inboxEncoder: PropertyListEncoder = {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return encoder
+    }()
+    let inboxDecoder = PropertyListDecoder()
 
-    init(directory: URL) throws {
+    init(directory: URL, skipInboxCutoffReconciliation: Bool = false) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var directory = directory
         var resources = URLResourceValues()
@@ -65,13 +111,43 @@ final class WhoopBleSampleStore {
             throw StoreError(message)
         }
         sqlite3_busy_timeout(database, 5000)
-        try execute("PRAGMA journal_mode = WAL")
-        try execute("PRAGMA synchronous = FULL")
+        do {
+            try prepareDatabase(skipInboxCutoffReconciliation: skipInboxCutoffReconciliation)
+            #if os(iOS)
+            try FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: path
+            )
+            #endif
+        } catch {
+            sqlite3_close(database)
+            database = nil
+            throw error
+        }
+    }
+
+    deinit { sqlite3_close(database) }
+
+    private func prepareDatabase(skipInboxCutoffReconciliation: Bool) throws {
+        try configureJournal()
         try execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         try execute("""
             CREATE TABLE IF NOT EXISTS samples (
                 id INTEGER PRIMARY KEY, stream TEXT NOT NULL, device TEXT NOT NULL,
                 timestamp REAL NOT NULL, payload BLOB NOT NULL, batch TEXT)
+            """)
+        // Staging inbox: one compressed row per retained stream of one notification.
+        // No secondary indexes; promotion drains it in rowid order into `samples`.
+        try execute("""
+            CREATE TABLE IF NOT EXISTS incoming_samples (
+                id INTEGER PRIMARY KEY, stream TEXT NOT NULL, device TEXT NOT NULL,
+                count INTEGER NOT NULL, oldest REAL NOT NULL, newest REAL NOT NULL, payload BLOB NOT NULL)
+            """)
+        // Older binaries rotate ownership with INSERT OR REPLACE on this key.
+        // Fencing the inbox here prevents their staged rows surviving a downgrade.
+        try execute("""
+            CREATE TRIGGER IF NOT EXISTS incoming_samples_clear_on_generation
+            AFTER INSERT ON metadata WHEN NEW.key = 'generation'
+            BEGIN DELETE FROM incoming_samples; END
             """)
         try execute("CREATE INDEX IF NOT EXISTS samples_stream_device ON samples(stream, device, id)")
         try execute("CREATE INDEX IF NOT EXISTS samples_stream_id ON samples(stream, id)")
@@ -93,19 +169,16 @@ final class WhoopBleSampleStore {
             try execute("INSERT OR IGNORE INTO stats(stream) VALUES (?)", [stream.rawValue])
         }
         if try metadata("generation") == nil { try setMetadata("generation", UUID().uuidString) }
-        do {
-            try finishPendingPurgeLocked()
-        } catch {
-            sqlite3_close(database)
-            database = nil
-            throw error
+        try finishPendingPurgeLocked()
+        // A previous binary could advance the durable cutoff without knowing
+        // about the inbox. Reconcile staged rows before any read or reservation.
+        // Cold whole-account cleanup skips this: it purges staged rows without
+        // decoding them and must not fail on a corrupt chunk first.
+        if !skipInboxCutoffReconciliation,
+           let cutoff = try metadata("cutoff").flatMap(Double.init) {
+            try transaction { try applyInboxErasure(cutoff: cutoff) }
         }
-        #if os(iOS)
-        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: path)
-        #endif
     }
-
-    deinit { sqlite3_close(database) }
 
     var binding: WhoopUploadBinding? { get throws { try synchronized { try readBinding() } } }
     var generation: String { get throws { try synchronized { try currentGeneration() } } }
@@ -120,47 +193,33 @@ final class WhoopBleSampleStore {
         }
     }
 
-    func append(deviceId: String, samplesByStream: [WhoopUploadStream: [[String: Any]]]) throws {
-        try transaction {
-            guard try readBinding() != nil else { throw StoreError("Configure an authenticated WHOOP account before capture") }
-            for stream in WhoopUploadStream.allCases {
-                guard let samples = samplesByStream[stream], !samples.isEmpty else { continue }
-                try appendLocked(stream: stream, deviceId: deviceId, samples: samples)
+    func reserve(
+        stream: WhoopUploadStream,
+        limit: Int = 500,
+        includeInbox: Bool = true,
+        reportWrites: ((WhoopSQLiteWriteMeasurement?) -> Void)? = nil
+    ) throws -> WhoopStoredBatch? {
+        // Promotion runs before the measured transaction so staging writes never
+        // contaminate reservation-only write telemetry. An existing reservation or
+        // a nonpositive limit must never wait on an unreadable inbox.
+        if includeInbox {
+            let shouldDrain = try synchronized {
+                guard limit > 0, try readBinding() != nil else { return false }
+                let batches = try readBatches()
+                return !batches.contains { $0.stream == stream }
             }
+            if shouldDrain { try drainInbox() }
         }
-    }
-
-    private func appendLocked(stream: WhoopUploadStream, deviceId: String, samples: [[String: Any]]) throws {
-        let cutoff = try metadata("cutoff").flatMap(Double.init)
-        try execute("UPDATE stats SET received = received + ? WHERE stream = ?", [samples.count, stream.rawValue])
-        // One prepared statement per notification, including larger replay fixtures.
-        let statement = try prepare("INSERT INTO samples(stream, device, timestamp, payload) VALUES (?, ?, ?, ?)")
-        defer { sqlite3_finalize(statement) }
-        var erased = 0
-        for sample in samples {
-            guard let timestamp = sample["timestamp"] as? String,
-                  let date = formatter.date(from: timestamp) ?? ISO8601DateFormatter().date(from: timestamp) else {
-                throw StoreError("WHOOP sample requires a valid ISO8601 timestamp")
+        var reserved = false
+        let measurementCallback: ((WhoopSQLiteWriteMeasurement?) -> Void)?
+        if let reportWrites {
+            measurementCallback = { measurement in
+                if reserved { reportWrites(measurement) }
             }
-            guard JSONSerialization.isValidJSONObject(sample) else { throw StoreError("WHOOP sample is not valid JSON") }
-            let erasureTime = stream == .sensorRecords
-                ? WhoopBleSensorRecord.erasureTime(sample: sample, receivedAt: date)
-                : date.timeIntervalSince1970
-            if let cutoff, erasureTime <= cutoff { erased += 1; continue }
-            let payload = try JSONSerialization.data(withJSONObject: sample, options: [.sortedKeys])
-            guard payload.count <= stream.bodyLimit - 2048 else {
-                throw StoreError("WHOOP sensor record exceeds the upload body limit")
-            }
-            sqlite3_reset(statement)
-            sqlite3_clear_bindings(statement)
-            try bind([stream.rawValue, deviceId, erasureTime, payload], to: statement)
-            try finish(statement)
+        } else {
+            measurementCallback = nil
         }
-        try execute("UPDATE stats SET erased = erased + ? WHERE stream = ?", [erased, stream.rawValue])
-    }
-
-    func reserve(stream: WhoopUploadStream, limit: Int = 500) throws -> WhoopStoredBatch? {
-        try transaction {
+        return try transaction(reportWrites: measurementCallback) {
             if let existing = try readBatches().first(where: { $0.stream == stream }) { return existing }
             guard limit > 0, let binding = try readBinding() else { return nil }
             let head = try rows("SELECT device FROM samples WHERE stream = ? ORDER BY id LIMIT 1", [stream.rawValue])
@@ -185,7 +244,10 @@ final class WhoopBleSampleStore {
                 let payload: Data = try field("payload", in: row)
                 return try JSONSerialization.jsonObject(with: payload)
             }
-            var input: [String: Any] = ["deviceId": device, "samples": payloads, "telemetry": ["batchId": id]]
+            var input: [String: Any] = [
+                "deviceId": device, "samples": payloads,
+                "telemetry": ["batchId": id, "bufferInstanceId": generation],
+            ]
             if stream == .imu { input["deviceType"] = "whoop" }
             let body = try JSONSerialization.data(withJSONObject: input, options: [.sortedKeys])
             guard body.count <= stream.bodyLimit else { throw StoreError("WHOOP upload body exceeds its size limit") }
@@ -194,6 +256,7 @@ final class WhoopBleSampleStore {
                 let rowId: Int = try field("id", in: row)
                 try execute("UPDATE samples SET batch = ? WHERE id = ?", [id, rowId])
             }
+            reserved = true
             return WhoopStoredBatch(
                 id: id, generation: generation, binding: binding, stream: stream,
                 deviceId: device, body: body, sampleCount: selected.count
@@ -217,20 +280,13 @@ final class WhoopBleSampleStore {
     }
 
     func pendingBatches() throws -> [WhoopStoredBatch] { try synchronized { try readBatches() } }
-    func queuedCount(stream: WhoopUploadStream, limit: Int = 500) throws -> Int {
-        guard limit > 0 else { return 0 }
-        return try synchronized {
-            let result = try rows("""
-                SELECT received - confirmed - erased - cleared AS count FROM stats WHERE stream = ?
-                """, [stream.rawValue])
-            guard let row = result.first else { throw StoreError("WHOOP queue count is missing") }
-            return min(limit, try field("count", in: row) as Int)
-        }
-    }
-    func advanceErasureCutoff(to date: Date) throws {
+    func advanceErasureCutoff(to date: Date, discardInbox: Bool = false) throws {
         try transaction {
             let cutoff = max(try metadata("cutoff").flatMap(Double.init) ?? -Double.greatestFiniteMagnitude, date.timeIntervalSince1970)
             try setMetadata("cutoff", String(cutoff))
+            // Whole-account erase covers every staged row without decoding it;
+            // indexed rows still use the supplied real cutoff.
+            try applyInboxErasure(cutoff: discardInbox ? Double.greatestFiniteMagnitude : cutoff)
             for stream in WhoopUploadStream.allCases {
                 try execute("""
                     UPDATE stats SET erased = erased +
@@ -243,38 +299,7 @@ final class WhoopBleSampleStore {
         }
     }
 
-    func statistics(stream: WhoopUploadStream) throws -> [String: Any] {
-        try synchronized {
-            let counts = try rows("""
-                SELECT
-                    (SELECT MIN(timestamp) FROM samples WHERE stream = ?) AS oldest,
-                    (SELECT MAX(timestamp) FROM samples WHERE stream = ?) AS newest
-                """, [stream.rawValue, stream.rawValue])
-            guard let row = counts.first,
-                  let counters = try rows("""
-                    SELECT *, received - confirmed - erased - cleared AS count FROM stats WHERE stream = ?
-                    """, [stream.rawValue]).first else {
-                throw StoreError("WHOOP queue diagnostics are missing")
-            }
-            func date(_ value: Any?) -> Any {
-                (value as? Double).map { formatter.string(from: Date(timeIntervalSince1970: $0)) } ?? (NSNull() as Any)
-            }
-            return [
-                "count": try field("count", in: counters) as Int,
-                "oldestTimestamp": date(row["oldest"]),
-                "newestTimestamp": date(row["newest"]),
-                "receivedCount": try field("received", in: counters) as Int,
-                "confirmedCount": try field("confirmed", in: counters) as Int,
-                "overflowDiscardedCount": 0,
-                "erasureDiscardedCount": try field("erased", in: counters) as Int,
-                "clearedCount": try field("cleared", in: counters) as Int,
-                "legacyDrainedCount": 0,
-                "lastConfirmedAt": date(counters["lastConfirmed"]),
-            ]
-        }
-    }
-
-    private func readBinding() throws -> WhoopUploadBinding? {
+    func readBinding() throws -> WhoopUploadBinding? {
         guard let value = try metadata("binding") else { return nil }
         return try JSONDecoder().decode(WhoopUploadBinding.self, from: Data(value.utf8))
     }
@@ -311,32 +336,56 @@ final class WhoopBleSampleStore {
         lock.lock(); defer { lock.unlock() }
         return try action()
     }
-    private func transaction<T>(onStage: (String) -> Void = { _ in }, _ action: () throws -> T) throws -> T {
-        onStage("store_lock_wait")
+    func transaction<T>(
+        onStage: WhoopCleanupStageHandler = { _ in },
+        reportWrites: ((WhoopSQLiteWriteMeasurement?) -> Void)? = nil,
+        _ action: () throws -> T
+    ) throws -> T {
+        onStage(WhoopCleanupStage("store_lock_wait"))
         return try synchronized {
             try restoreSecureDeleteLocked()
             try finishPendingPurgeLocked()
-            return try transactionLocked(onStage: onStage, action)
+            let countersBefore = reportWrites == nil ? nil : writeCounters()
+            let result = try transactionLocked(onStage: onStage, action)
+            if let reportWrites {
+                let measurement = countersBefore.flatMap { before in
+                    writeCounters()?.delta(since: before)
+                }
+                reportWrites(measurement)
+            }
+            return result
         }
     }
-    func transactionLocked<T>(onStage: (String) -> Void = { _ in }, _ action: () throws -> T) throws -> T {
-        onStage("store_begin")
+
+    private func writeCounters() -> WhoopSQLiteWriteMeasurement? {
+        guard let database else { return nil }
+        var cacheWrites: Int32 = 0
+        var cacheSpills: Int32 = 0
+        var highwater: Int32 = 0
+        guard sqlite3_db_status(database, SQLITE_DBSTATUS_CACHE_WRITE, &cacheWrites, &highwater, 0) == SQLITE_OK,
+              sqlite3_db_status(database, SQLITE_DBSTATUS_CACHE_SPILL, &cacheSpills, &highwater, 0) == SQLITE_OK else {
+            return nil
+        }
+        return WhoopSQLiteWriteMeasurement(walPagesWritten: Int(cacheWrites), walPagesSpilled: Int(cacheSpills))
+    }
+    func transactionLocked<T>(onStage: WhoopCleanupStageHandler = { _ in }, _ action: () throws -> T) throws -> T {
+        onStage(WhoopCleanupStage("store_begin"))
         try execute("BEGIN IMMEDIATE")
         var committed = false
         defer { if !committed { sqlite3_exec(database, "ROLLBACK", nil, nil, nil) } }
         let result = try action()
-        onStage("store_commit")
+        onStage(WhoopCleanupStage("store_commit"))
         try execute("COMMIT")
         committed = true
-        onStage("store_completed")
+        onStage(WhoopCleanupStage("store_completed"))
         return result
     }
-    private func prepare(_ sql: String) throws -> OpaquePointer {
+    func prepare(_ sql: String) throws -> OpaquePointer {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw databaseError() }
         return statement
     }
-    private func bind(_ values: [Any], to statement: OpaquePointer) throws {
+    func bind(_ values: [Any], to statement: OpaquePointer) throws {
         for (offset, value) in values.enumerated() {
             let index = Int32(offset + 1)
             let result: Int32
@@ -353,7 +402,7 @@ final class WhoopBleSampleStore {
             guard result == SQLITE_OK else { throw databaseError() }
         }
     }
-    private func finish(_ statement: OpaquePointer) throws {
+    func finish(_ statement: OpaquePointer) throws {
         var result = sqlite3_step(statement)
         while result == SQLITE_ROW { result = sqlite3_step(statement) }
         guard result == SQLITE_DONE else { throw databaseError() }
@@ -363,34 +412,39 @@ final class WhoopBleSampleStore {
         try bind(values, to: statement)
         try finish(statement)
     }
+    /// Decode the row a statement is currently positioned on. Callers step the
+    /// statement themselves so large moves never materialize every chunk.
+    func currentRow(_ statement: OpaquePointer) throws -> [String: Any] {
+        var row: [String: Any] = [:]
+        for index in 0..<sqlite3_column_count(statement) {
+            let name = String(cString: sqlite3_column_name(statement, index))
+            switch sqlite3_column_type(statement, index) {
+            case SQLITE_INTEGER: row[name] = Int(sqlite3_column_int64(statement, index))
+            case SQLITE_FLOAT: row[name] = sqlite3_column_double(statement, index)
+            case SQLITE_TEXT: row[name] = String(cString: sqlite3_column_text(statement, index))
+            case SQLITE_BLOB:
+                let count = Int(sqlite3_column_bytes(statement, index))
+                if let bytes = sqlite3_column_blob(statement, index) {
+                    row[name] = Data(bytes: bytes, count: count)
+                } else {
+                    row[name] = Data()
+                }
+            default: row[name] = NSNull()
+            }
+        }
+        return row
+    }
     func rows(_ sql: String, _ values: [Any] = []) throws -> [[String: Any]] {
         let statement = try prepare(sql); defer { sqlite3_finalize(statement) }
         try bind(values, to: statement)
         var rows: [[String: Any]] = []
         var result = sqlite3_step(statement)
         while result == SQLITE_ROW {
-            var row: [String: Any] = [:]
-            for index in 0..<sqlite3_column_count(statement) {
-                let name = String(cString: sqlite3_column_name(statement, index))
-                switch sqlite3_column_type(statement, index) {
-                case SQLITE_INTEGER: row[name] = Int(sqlite3_column_int64(statement, index))
-                case SQLITE_FLOAT: row[name] = sqlite3_column_double(statement, index)
-                case SQLITE_TEXT: row[name] = String(cString: sqlite3_column_text(statement, index))
-                case SQLITE_BLOB:
-                    let count = Int(sqlite3_column_bytes(statement, index))
-                    if let bytes = sqlite3_column_blob(statement, index) {
-                        row[name] = Data(bytes: bytes, count: count)
-                    } else {
-                        row[name] = Data()
-                    }
-                default: row[name] = NSNull()
-                }
-            }
-            rows.append(row)
+            rows.append(try currentRow(statement))
             result = sqlite3_step(statement)
         }
         guard result == SQLITE_DONE else { throw databaseError() }
         return rows
     }
-    private func databaseError() -> StoreError { StoreError("WHOOP sample storage: \(String(cString: sqlite3_errmsg(database)))") }
+    func databaseError() -> StoreError { StoreError("WHOOP sample storage: \(String(cString: sqlite3_errmsg(database)))") }
 }

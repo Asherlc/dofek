@@ -1,3 +1,4 @@
+import { climbingBestOnsightFixture } from "@dofek/training/fixtures/climbing-best-onsight";
 import { sportVolumeMetricSchema, sportVolumeMetrics } from "@dofek/training/sport-volume";
 import type { Meta, StoryObj } from "@storybook/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -8,33 +9,60 @@ import { useMemo } from "react";
 import { View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { z } from "zod";
-import StrainScreen from "../../app/(tabs)/strain";
+import { TrainingAnalysis } from "../../app/strain";
 import { createFixtureDates, type FixtureDates } from "../../app-fixtures/(tabs)/fixture-dates";
 import {
   createProcessingStatusStoryLink,
   seedReadyProcessingStatus,
 } from "../../app-fixtures/(tabs)/processing-status-story-fixture";
+import { demonstratedGradeFixture } from "../../components/climbing-demonstrated-grade-fixture";
 import { climbingLocationMapFixture } from "../../components/climbing-location-map-fixtures";
 import {
   climbingAttachmentActivities,
   climbingAttachmentSafeAreaMetrics,
 } from "../../components/climbing-log-attachment-test-helpers";
 import { climbingStrengthsFixture } from "../../components/climbing-strengths-fixtures";
+import { createClimbingRecordDetailLink } from "../../components/fixtures/climbing-best-onsight-story-helpers";
+import { climbingVolumeFinding } from "../../components/insights-findings-fixture";
 import { routeComparisonFixture } from "../../components/route-comparison-fixtures";
 import { runningData } from "../../components/running-training-test-helpers";
 import { trpc } from "../../lib/trpc";
 
 const STRAIN_COMPANION_RESPONSES = {
+  "insights.findings": {
+    evaluatedAt: new Date().toISOString(),
+    timezone: "UTC",
+    findings: [climbingVolumeFinding],
+  },
+  "cycling.decoupling": { workoutName: null, rides: [] },
   "running.dynamicsV2": runningData,
   "hiking.activityComparison": routeComparisonFixture,
   "climbing.attachmentActivities": climbingAttachmentActivities,
   "climbing.attachClimbingLogEntry": { attached: true },
   "climbing.locationMap": climbingLocationMapFixture,
   "climbing.strengths": climbingStrengthsFixture,
+  "climbing.bestOnsight": climbingBestOnsightFixture(),
+  "climbing.demonstratedGrade": demonstratedGradeFixture,
+  "climbing.volumeIncrease": {
+    status: "increase",
+    recentMinutes: 300,
+    baselineMinutes: 210,
+    increasePercent: 42.86,
+  },
   "climbing.volumeOverTime": [
     { week: "2026-09-28", attempts: 12, minutes: 120 },
     { week: "2026-10-05", attempts: 8, minutes: 90 },
   ],
+  "climbing.attemptIncrease": {
+    status: "increase",
+    recentAttempts: 50,
+    baselineAttempts: 40,
+    increasePercent: 25,
+  },
+  "strength.loggedSetComparison": {
+    exercises: [],
+    research: { summary: "", url: "https://pmc.ncbi.nlm.nih.gov/articles/pmid/30153194/" },
+  },
   "strength.volumeOverTime": [
     {
       week: "2026-09-28",
@@ -304,6 +332,11 @@ function createSeededProviders(
     climbingStrengthsFixture,
   );
 
+  queryClient.setQueryData(
+    [["climbing", "bestOnsight"], { type: "query" }],
+    climbingBestOnsightFixture(),
+  );
+
   const processingStatus = seedReadyProcessingStatus(queryClient, [
     "activity",
     "recovery",
@@ -337,6 +370,7 @@ function MockProviders({
       queryClient: seededProviders.queryClient,
       trpcClient: trpc.createClient({
         links: [
+          createClimbingRecordDetailLink(),
           createSportVolumeStoryLink(),
           ...(trainingUnavailable ? [createTrainingFailureStoryLink()] : []),
           createProcessingStatusStoryLink(
@@ -364,7 +398,8 @@ function MockProviders({
 
 const meta = {
   title: "Pages/Strain",
-  component: StrainScreen,
+  component: TrainingAnalysis,
+  args: { isFocused: true },
   parameters: {
     layout: "fullscreen",
   },
@@ -377,7 +412,7 @@ const meta = {
       </MockProviders>
     ),
   ],
-} satisfies Meta<typeof StrainScreen>;
+} satisfies Meta<typeof TrainingAnalysis>;
 
 export default meta;
 

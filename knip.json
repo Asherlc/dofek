@@ -2,23 +2,69 @@
   "workspaces": {
     ".": {
       "entry": [
-        "src/index.ts",
-        "src/server.ts",
-        "src/db/setup-clickhouse-cdc.ts",
-        "src/jobs/worker.ts",
-        "src/opentelemetry-hook.mjs",
+        "src/index.ts!",
+        "src/server.ts!",
+        "src/db/setup-clickhouse-cdc.ts!",
+        "src/jobs/worker.ts!",
+        "src/jobs/portable-sync-worker.ts!",
+        "src/instrumentation-preload.ts!",
+        "src/opentelemetry-hook.mjs!",
         "scripts/collect-clickhouse-ci-diagnostics.ts",
-        "scripts/run-analytics-build.ts",
-        "scripts/warm-query-cache.ts",
+        "scripts/export-climbing-forecast-observations.ts!",
+        "scripts/run-analytics-build.ts!",
+        "scripts/warm-query-cache.ts!",
         "scripts/check-ota-image-visibility.ts",
         "scripts/verify-published-ota.ts",
         "scripts/stack-service-image.ts",
-        "vitest.config.mutation.ts"
+        "scripts/prepare-mutation-shards.ts",
+        "vitest.config.mutation.ts",
+        "vitest.config.shared-mutation.ts",
+        "stryker.shared.config.cjs",
+        "src/db/run-migrate.ts!",
+        "scripts/migrate-raw.mjs!",
+        "src/db/run-clickhouse-cdc-contract.ts!",
+        "scripts/backfill-provider-connections.ts!",
+        "scripts/run-analytics-worker.ts!",
+        "scripts/cdc-health-state.ts!",
+        "scripts/check-clickhouse-cdc.ts!",
+        "scripts/run-clickhouse-cdc.ts!",
+        "scripts/catch-up-clickhouse-metric-stream.ts!",
+        "scripts/reconcile-pending-processing.ts!",
+        "scripts/seed-dev-db.ts!",
+        "scripts/seed-review-clickhouse.ts!",
+        "scripts/seed-openai-reviewer-demo.ts!",
+        "scripts/sweep-expired-r2-backups.ts!",
+        "scripts/check-database-backup-freshness.ts!",
+        "scripts/backfill-activity-images.ts!",
+        "scripts/retry-failed-file-upload.ts!",
+        "scripts/repair-activity-data-integrity.ts!",
+        "scripts/inspect-activity-data-integrity.ts!",
+        "scripts/backfill-sleep-quality.ts!",
+        "scripts/backfill-body-measurement-sample.ts!",
+        "scripts/backfill-record-local-time-context.ts!",
+        "scripts/migrate-climbing-log-model.ts!",
+        "scripts/backfill-activity-effort-identities.ts!",
+        "scripts/backfill-activity-overview-availability.ts!",
+        "scripts/backfill-exercise-provenance.ts!",
+        "scripts/backfill-hang-ten-workouts.ts!",
+        "scripts/ziva-smoke.ts!"
       ],
-      "project": ["src/**/*.ts", "src/**/*.mjs", "*.config.{ts,js}", "scripts/clickhouse-ci-diagnostics.ts", "scripts/verify-ota-update.ts"],
+      "project": [
+        "src/**/*.ts!",
+        "src/**/*.mjs!",
+        "*.config.{ts,js}",
+        "scripts/clickhouse-ci-diagnostics.ts",
+        "scripts/verify-ota-update.ts",
+        "!src/test/**!",
+        "!src/test-helpers.ts!",
+        "!src/**/*test-helpers.ts!",
+        "!src/**/fixtures/**!",
+        "!src/db/activity-visibility.ts!",
+        "!src/providers/provider-auth-policy.ts!"
+      ],
       "ignoreDependencies": ["supports-color"],
       "ignoreBinaries": [
-        "cmake", "dbt", "expo", "infisical", "open", "openssl", "uv",
+        "cmake", "dbt", "expo", "expo-updates", "infisical", "open", "openssl", "paseo", "sentry-expo-upload-sourcemaps", "uv",
         "GPL-2.0-or-later", "GPL-3.0-only", "GPL-3.0-or-later",
         "AGPL-1.0-only", "AGPL-3.0-only", "AGPL-3.0-or-later"
       ],
@@ -28,38 +74,72 @@
       }
     },
     "packages/server": {
-      "entry": ["src/index.ts"],
+      "entry": ["src/index.ts!"],
       "vitest": {
         "config": ["../../vitest.config.ts"],
         "entry": ["src/**/*.test.ts", "src/**/*.integration.test.ts"]
-      }
+      },
+      "project": [
+        "**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}!",
+        "!src/**/test-helpers.ts!",
+        "!src/**/*test-helpers.ts!",
+        "!src/**/*test-fixture.ts!",
+        "!src/**/*test-models.ts!",
+        "!src/**/*test-read-models-*.ts!",
+        "!src/**/fixtures/**!",
+        "!**/*.test.{ts,tsx}!"
+      ]
     },
     "packages/web": {
-      "entry": ["test-setup.ts"],
+      "entry": ["test-setup.ts", "src/main.tsx!"],
       "vitest": {
         "config": ["../../vitest.config.ts"],
         "entry": ["src/**/*.test.{ts,tsx}"]
-      }
+      },
+      "project": [
+        "**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}!",
+        "!src/**/*test-helper*.{ts,tsx}!",
+        "!src/**/test-helpers/**!",
+        "!src/**/*fixture*.{ts,tsx}!",
+        "!src/**/fixtures/**!",
+        "!**/*.test.{ts,tsx}!"
+      ]
     },
     "packages/mobile": {
       "entry": [
-        "app/**/*.{ts,tsx}",
-        "fingerprint.config.js",
-        "modules/*/index.ts",
-        "plugins/*.js",
+        "app/**/*.{ts,tsx}!",
+        "fingerprint.config.js!",
+        "modules/*/index.ts!",
         "scripts/capture-app-store-screenshots.ts",
         "scripts/test-ios-bridge.ts",
-        "types/api.ts",
-        "theme.ts",
-        "theme.ios.ts"
+        "types/api.ts!",
+        "theme.ts!",
+        "theme.ios.ts!",
+        "index.js!",
+        "plugins/*.{js,ts}!",
+        "app.config.js!",
+        "metro.config.js!",
+        "targets/*/expo-target.config.js!"
       ],
       "project": [
-        "**/*.{ts,tsx,js}",
+        "**/*.{ts,tsx,js}!",
         "!**/ios/**",
         "!**/targets/**",
         "!modules/*/Tests/**",
         "!modules/*/.build/**",
-        "!.rnstorybook/**"
+        "!.rnstorybook/**",
+        "!app-tests/**!",
+        "!app-stories/**!",
+        "!test-fixtures/**!",
+        "!.storybook/**!",
+        "!scripts/**!",
+        "!**/*test-helper*.{ts,tsx}!",
+        "!**/*test-setup.ts!",
+        "!**/*fixture*.{ts,tsx}!",
+        "!components/**/*StoryProviders.tsx!",
+        "!app-fixtures/**!",
+        "!components/fixtures/**!",
+        "!**/*.test.{ts,tsx}!"
       ],
       "ignore": [".rnstorybook/**", ".storybook/mocks/**"],
       "ignoreBinaries": ["pod", "xcrun"],
@@ -75,6 +155,13 @@
       }
     },
     "packages/eight-sleep": {},
+    "packages/oura-ble": {
+      "entry": ["src/index.ts!", "src/expo.ts!", "scripts/build-ios.ts!"],
+      "vitest": {
+        "config": ["../../vitest.config.ts"],
+        "entry": ["src/**/*.test.ts"]
+      }
+    },
     "packages/zwift-client": {
       "vitest": {
         "config": ["../../vitest.config.ts"],
@@ -102,26 +189,38 @@
     },
     "packages/zepp": {
       "entry": [
-        "build.ts",
-        "app.ts",
-        "page/index.ts",
-        "app-side/index.ts",
-        "setting/index.ts",
-        "app-service/health_service.ts",
-        "tools/decode-imu.ts",
-        "tools/zeus.ts",
-        "workout-extension/app.ts",
-        "workout-extension/build.ts",
-        "workout-extension/data-widget/index.ts",
-        "workout-extension/setting/index.ts",
-        "workout-extension/zeus.ts"
+        "build.ts!",
+        "app.ts!",
+        "page/index.ts!",
+        "app-side/index.ts!",
+        "setting/index.ts!",
+        "app-service/health_service.ts!",
+        "tools/decode-imu.ts!",
+        "tools/zeus.ts!",
+        "workout-extension/app.ts!",
+        "workout-extension/build.ts!",
+        "workout-extension/data-widget/index.ts!",
+        "workout-extension/setting/index.ts!",
+        "workout-extension/zeus.ts!"
       ],
       "ignore": ["src/__mocks__/**"],
       "ignoreDependencies": ["@zeppos/device-types", "@zos/app-access", "@zos/ui"],
       "vitest": {
         "config": ["vitest.config.ts"],
         "entry": ["src/**/*.test.ts"]
-      }
+      },
+      "project": [
+        "**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}!",
+        "!**/test-helpers.ts!",
+        "!**/e2e/**!",
+        "!**/*.test.{ts,tsx}!"
+      ]
+    },
+    "packages/climbing-catalogue": {
+      "project": [
+        "**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}!",
+        "!src/fixtures/**!"
+      ]
     }
   },
   "ignoreExportsUsedInFile": true

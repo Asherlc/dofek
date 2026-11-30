@@ -21,7 +21,7 @@ import {
  * - recovery (sleepConsistency, hrvVariability, workloadRatio, sleepAnalytics)
  * - strength (volumeOverTime, estimatedOneRepMax, muscleGroupVolume, progressiveOverload, workoutSummary)
  * - anomalyDetection (check + history)
- * - power (eFTP fallback path)
+ * - power (power-duration path)
  * - efficiency (aerobicDecoupling edge case)
  */
 describe("Router coverage", () => {
@@ -719,66 +719,9 @@ describe("Router coverage", () => {
       }
     });
 
-    it("estimatedOneRepMax returns e1RM history for qualified exercises", async () => {
-      const result = await query<
-        {
-          exerciseName: string;
-          history: {
-            date: string;
-            estimatedMax: number;
-            actualWeight: number;
-            actualReps: number;
-          }[];
-          trend: {
-            direction: "increasing" | "decreasing" | "stable";
-            summary: string;
-            changeMagnitudeKg: number;
-            firstDate: string;
-            latestDate: string;
-          };
-        }[]
-      >("strength.estimatedOneRepMax", { days: 90 });
-
-      // With 6 weeks * 2 workouts = 12 appearances, exercises should qualify (>= 3)
-      expect(result.length).toBeGreaterThan(0);
-
-      for (const exercise of result) {
-        expect(exercise.exerciseName).toBeTruthy();
-        expect(exercise.history.length).toBeGreaterThanOrEqual(3);
-        const firstEntry = exercise.history[0];
-        const latestEntry = exercise.history.at(-1);
-        expect(firstEntry).toBeDefined();
-        expect(latestEntry).toBeDefined();
-        if (!firstEntry || !latestEntry) {
-          throw new Error("Estimated max history unexpectedly had no date bounds.");
-        }
-
-        const changeKg = Math.round((latestEntry.estimatedMax - firstEntry.estimatedMax) * 10) / 10;
-        const expectedDirection =
-          changeKg > 0 ? "increasing" : changeKg < 0 ? "decreasing" : "stable";
-        const expectedSummary = {
-          increasing: "Estimated max increased from first to latest estimate.",
-          decreasing: "Estimated max decreased from first to latest estimate.",
-          stable: "Estimated max did not change from first to latest estimate.",
-        } as const;
-
-        expect(exercise.trend.direction).toBe(expectedDirection);
-        expect(exercise.trend.summary).toBe(expectedSummary[expectedDirection]);
-        expect(exercise.trend.changeMagnitudeKg).toBe(Math.abs(changeKg));
-        expect(exercise.trend.firstDate).toBe(firstEntry.date);
-        expect(exercise.trend.latestDate).toBe(latestEntry.date);
-
-        for (const entry of exercise.history) {
-          expect(entry.date).toBeTruthy();
-          expect(entry.estimatedMax).toBeGreaterThan(0);
-          expect(entry.actualWeight).toBeGreaterThan(0);
-          expect(entry.actualReps).toBeGreaterThanOrEqual(1);
-          expect(entry.actualReps).toBeLessThanOrEqual(12);
-          // Epley formula: e1RM = weight * (1 + reps/30)
-          // e1RM should be >= actualWeight
-          expect(entry.estimatedMax).toBeGreaterThanOrEqual(entry.actualWeight);
-        }
-      }
+    it("estimatedOneRepMax excludes seeded workouts with unknown fatigue", async () => {
+      const result = await query<unknown[]>("strength.estimatedOneRepMax", { days: 90 });
+      expect(result).toEqual([]);
     });
 
     it("muscleGroupVolume returns weekly sets per muscle group", async () => {
@@ -923,36 +866,6 @@ describe("Router coverage", () => {
         expect(typeof anomaly.value).toBe("number");
         expect(typeof anomaly.zScore).toBe("number");
         expect(["warning", "alert"]).toContain(anomaly.severity);
-      }
-    });
-  });
-
-  // ══════════════════════════════════════════════════════════════
-  // Power — eFTP trend (fallback path when CP model can't fit)
-  // ══════════════════════════════════════════════════════════════
-  describe("power eFTP fallback", () => {
-    it("eftpTrend returns current eFTP from trend when CP model unavailable", async () => {
-      // With limited data the CP model may or may not fit.
-      // Either way, the endpoint should return a result.
-      const result = await query<{
-        trend: { date: string; eftp: number; activityName: string | null }[];
-        currentEftp: number | null;
-        model: { cp: number; wPrime: number; r2: number } | null;
-      }>("power.eftpTrend", { days: 365 });
-
-      expect(Array.isArray(result.trend)).toBe(true);
-
-      for (const point of result.trend) {
-        expect(point.date).toBeTruthy();
-        expect(point.eftp).toBeGreaterThan(0);
-      }
-
-      // currentEftp should be estimated from either CP model or best NP
-      if (result.trend.length > 0) {
-        expect(result.currentEftp).not.toBeNull();
-        if (result.currentEftp != null) {
-          expect(result.currentEftp).toBeGreaterThan(50);
-        }
       }
     });
   });
@@ -1339,7 +1252,7 @@ describe("Router coverage", () => {
   });
 
   // ══════════════════════════════════════════════════════════════
-  // Power — powerCurve and eFTP trend
+  // Power — powerCurve
   // ══════════════════════════════════════════════════════════════
   describe("power", () => {
     it("powerCurve returns best power per duration", async () => {
@@ -1360,25 +1273,6 @@ describe("Router coverage", () => {
         expect(point.bestPower).toBeGreaterThan(0);
         expect(point.activityDate).toBeTruthy();
         expect(point.label).toBeTruthy();
-      }
-    });
-
-    it("eftpTrend returns per-activity eFTP", async () => {
-      const result = await query<{
-        trend: { date: string; eftp: number; activityName: string | null }[];
-        currentEftp: number | null;
-        model: { cp: number; wPrime: number; r2: number } | null;
-      }>("power.eftpTrend", { days: 365 });
-
-      expect(Array.isArray(result.trend)).toBe(true);
-
-      for (const point of result.trend) {
-        expect(point.date).toBeTruthy();
-        expect(point.eftp).toBeGreaterThan(0);
-      }
-
-      if (result.trend.length > 0) {
-        expect(result.currentEftp).not.toBeNull();
       }
     });
   });

@@ -1,4 +1,4 @@
-name: Deploy Web Stack
+name: Reusable / Deploy Web Stack
 
 on:
   workflow_call:
@@ -9,6 +9,10 @@ on:
     inputs:
       commit_sha:
         description: "Commit SHA to deploy (used to compute image tag if image_tag not provided)"
+        required: false
+        type: string
+      image_ref:
+        description: "Immutable image admitted by deploy-web-environment"
         required: false
         type: string
       image_tag:
@@ -99,12 +103,6 @@ on:
         required: false
         type: string
 
-concurrency:
-  # Key on the target host so deploys to different hosts (production vs staging) run in
-  # parallel, while concurrent deploys to the same host still serialize.
-  group: deploy-web-stack-${{ inputs.stack_name || 'dofek' }}-${{ inputs.server_host != '' && inputs.server_host || vars.ORACLE_SERVER_HOST }}
-  cancel-in-progress: false
-
 jobs:
   # The deploy job masks exported dotenv values. Keep public release metadata
   # in a separate runner so those masks cannot suppress its job output.
@@ -144,6 +142,30 @@ jobs:
       DOCKER_SSH_COMMAND: ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=10
       DEPLOY_ENVIRONMENT: ${{ inputs.infisical_environment || 'prod' }}
       STACK_NAME: ${{ inputs.stack_name || 'dofek' }}
+      STACK_SERVICE_FILTER: |
+        import { parse } from "yaml";
+        process.stdin.setEncoding("utf8");
+        let input = "";
+        for await (const chunk of process.stdin) input += chunk;
+        const config = parse(input);
+        const [operation, service = "web"] = process.argv.slice(1);
+        if (!config?.services?.[service]) throw new Error(`Resolved stack config is missing services.${service}`);
+        if (operation === "only") config.services = { [service]: config.services[service] };
+        else delete config.services[service];
+        // Swarm resolves env files when rendering, even with --skip-interpolation.
+        // Escape literal dollars so the deploy command preserves the resolved values.
+        process.stdout.write(JSON.stringify(config).replaceAll("$", () => "$$"));
+      APPLY_MAINTENANCE_NOTICE: |
+        stack_file_flags=()
+        read -r -a stack_file_flags <<< "$STACK_FILE_FLAGS"
+        if [ "$1" = "active" ]; then
+          stack_file_flags+=(-c deploy/stack.maintenance-notice.yml)
+        fi
+        node "$RUNNER_TEMP/run-with-dotenv-env.mjs" env APP_IMAGE="$APP_IMAGE" \
+          docker stack config "${stack_file_flags[@]}" \
+          | node --input-type=module -e "$STACK_SERVICE_FILTER" only web-maintenance \
+          | node "$RUNNER_TEMP/run-with-dotenv-env.mjs" \
+              docker stack deploy -c - --with-registry-auth --detach=true "$STACK_NAME"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,11 +189,16 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+      - name: Load credentials through Infisical OIDC
+        uses: ./.github/actions/load-infisical-secrets
+        with:
+          keys: DEPLOY_SSH_KEY,GHCR_TOKEN,SENTRY_AUTH_TOKEN
+
       - name: Setup SSH
         uses: ./.github/actions/setup-ssh-host
         with:
           host: ${{ inputs.server_host != '' && inputs.server_host || vars.ORACLE_SERVER_HOST }}
-          private_key: ${{ secrets.DEPLOY_SSH_KEY }}
+          private_key: ${{ env.DEPLOY_SSH_KEY }}
 
       - name: Export Infisical deploy secrets file via OIDC
         uses: ./.github/actions/export-infisical-dotenv
@@ -184,6 +211,95 @@ jobs:
         env:
           INFISICAL_ENV_FILE_PATH: ${{ github.workspace }}/.env.${{ inputs.infisical_environment || 'prod' }}
         run: pnpm tsx scripts/validate-deploy-env.ts "$INFISICAL_ENV_FILE_PATH"
+
+      - name: Load the Fly runner deployment credential
+        if: inputs.stack_override == 'deploy/stack.oracle.yml' && env.DEPLOY_ENVIRONMENT == 'prod'
+        uses: ./.github/actions/load-infisical-secrets
+        with:
+          keys: FLY_SYNC_APP_NAME,FLY_SYNC_DEPLOY_TOKEN
+
+      - name: Install Fly CLI for the Oracle production release
+        if: inputs.stack_override == 'deploy/stack.oracle.yml' && env.DEPLOY_ENVIRONMENT == 'prod'
+        uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
+        with:
+          version: "0.5.16"
+
+      - name: Verify the provisioned Fly runner and stage runtime credentials
+        id: fly_runner
+        if: inputs.stack_override == 'deploy/stack.oracle.yml' && env.DEPLOY_ENVIRONMENT == 'prod'
+        env:
+          FLY_API_TOKEN: ${{ env.FLY_SYNC_DEPLOY_TOKEN }}
+          OCI_ENDPOINT: ${{ inputs.server_host != '' && inputs.server_host || vars.ORACLE_SERVER_HOST }}
+          INFISICAL_ENV_FILE_PATH: ${{ github.workspace }}/.env.${{ inputs.infisical_environment || 'prod' }}
+        run: |
+          set -euo pipefail
+          machine_id="$(flyctl machines list --app "$FLY_SYNC_APP_NAME" --json | jq -er '
+            if length == 1 and .[0].name == "pipeline-runner" and .[0].region == "sjc"
+              and .[0].config.guest == {"cpu_kind":"shared","cpus":1,"memory_mb":512}
+              and (.[0].config.services // [] | length) == 0
+              and .[0].config.env.REDIS_URL == "redis://127.0.0.1:6379"
+              and .[0].config.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT == "http://127.0.0.1:4318/v1/logs"
+              and .[0].config.checks["provider-sync-ready"] != null
+            then .[0].id
+            else error("Apply deploy/fly-runner Terraform for the private 512 MB production runner in sjc with loopback Redis and OTLP endpoints")
+            end
+          ')"
+          node --input-type=module <<'NODE' | flyctl secrets import --stage --app "$FLY_SYNC_APP_NAME"
+          import { readFileSync } from "node:fs";
+          import { parseEnv } from "node:util";
+          const env = parseEnv(readFileSync(process.env.INFISICAL_ENV_FILE_PATH, "utf8"));
+          function required(key) {
+            const value = env[key];
+            if (!value) throw new Error(`Production Infisical is missing ${key}`);
+            return value;
+          }
+          const keys = [
+            "ACCOUNT_ERASURE_LEDGER_KEYRING_JSON", "BREVO_API_KEY", "CREDENTIAL_ENCRYPTION_KEY_BASE64",
+            "R2_ACCESS_KEY_ID", "R2_ENDPOINT", "R2_SECRET_ACCESS_KEY", "SYNC_WORKER_PROVIDERS",
+          ];
+          required("SYNC_WIREGUARD_GATEWAY_PRIVATE_KEY");
+          required("SYNC_WIREGUARD_RUNNER_PUBLIC_KEY");
+          const secrets = {
+            ...Object.fromEntries(keys.map(key => [key, required(key)])),
+            DATABASE_URL: `postgres://health:${encodeURIComponent(required("POSTGRES_PASSWORD"))}@127.0.0.1:5432/health`,
+            SENTRY_DSN: env.SENTRY_DSN || required("SENTRY_DSN_unencrypted"),
+            SYNC_WIREGUARD_PRIVATE_KEY: required("SYNC_WIREGUARD_RUNNER_PRIVATE_KEY"),
+            SYNC_WIREGUARD_PEER_PUBLIC_KEY: required("SYNC_WIREGUARD_GATEWAY_PUBLIC_KEY"),
+            SYNC_WIREGUARD_ENDPOINT: `${process.env.OCI_ENDPOINT}:51820`,
+          };
+          for (const key of Object.keys(secrets)) {
+            if (secrets[key].includes('"""')) throw new Error(`Unsupported Fly secret encoding for ${key}`);
+          }
+          for (const [key, value] of Object.entries(secrets)) process.stdout.write(`${key}="""${value}"""\n`);
+          NODE
+          flyctl auth docker
+          echo "machine_id=$machine_id" >> "$GITHUB_OUTPUT"
+
+      - name: Configure the portable worker image builder
+        if: steps.fly_runner.outcome == 'success'
+        uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
+        env:
+          DOCKER_HOST: unix:///var/run/docker.sock
+        with:
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      - name: Publish the portable worker image for this release
+        id: build_fly_runner
+        if: steps.fly_runner.outcome == 'success'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_HOST: unix:///var/run/docker.sock
+        with:
+          context: .
+          target: pipeline-runner
+          platforms: linux/amd64
+          push: true
+          tags: registry.fly.io/${{ env.FLY_SYNC_APP_NAME }}:${{ steps.resolve.outputs.tag }}
+          build-args: COMMIT_HASH=${{ inputs.commit_sha }}
+          cache-from: type=gha,scope=portable-sync-runner
+          cache-to: type=gha,scope=portable-sync-runner,mode=max
 
       - name: Render least-privilege service dotenv files
         env:
@@ -200,6 +316,7 @@ jobs:
             echo "COLLECTOR_ENV_FILE=$SERVICE_ENV_DIRECTORY/collector.env"
             echo "DATABASE_OPERATIONS_ENV_FILE=$SERVICE_ENV_DIRECTORY/database-operations.env"
             echo "R2_OPERATIONS_ENV_FILE=$SERVICE_ENV_DIRECTORY/r2-operations.env"
+            echo "PIPEDASH_ENV_FILE=$SERVICE_ENV_DIRECTORY/pipedash.env"
             echo "WEB_ENV_FILE=$SERVICE_ENV_DIRECTORY/web.env"
             echo "WEB_PRE_MIGRATION_ENV_FILE=$SERVICE_ENV_DIRECTORY/web-pre-migration.env"
             echo "KAFKA_ENV_FILE=$SERVICE_ENV_DIRECTORY/kafka.env"
@@ -486,11 +603,11 @@ jobs:
           echo "CLICKHOUSE_PASSWORD_ENCODED=$encoded_clickhouse_password" >> "$GITHUB_ENV"
 
       - name: Login to GHCR
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GHCR_TOKEN }}
+          password: ${{ env.GHCR_TOKEN }}
 
       - name: Reclaim Docker root disk before pull
         run: |
@@ -533,10 +650,12 @@ jobs:
         id: pull_images
         env:
           IMAGE_TAG: ${{ steps.resolve.outputs.tag }}
+          IMAGE_REF: ${{ inputs.image_ref }}
         run: |
           echo "Starting deploy with IMAGE_TAG=${IMAGE_TAG}"
+          REQUESTED_IMAGE="${IMAGE_REF:-ghcr.io/asherlc/dofek:${IMAGE_TAG}}"
           pnpm tsx scripts/resolve-deploy-image.ts \
-            "ghcr.io/asherlc/dofek:${IMAGE_TAG}" "$(git rev-parse HEAD)" "${STACK_NAME}_web"
+            "$REQUESTED_IMAGE" "$(git rev-parse HEAD)" "${STACK_NAME}_web"
 
           server_host="${DOCKER_HOST#"ssh://${SSH_USER}@"}"
           if [ -z "$server_host" ] || [ "$server_host" = "$DOCKER_HOST" ]; then
@@ -690,29 +809,160 @@ jobs:
             ' < "$exporter_path"
           rm -f "$exporter_path"
 
+      # Use the workflow revision for pre-apply drain even when a manual
+      # release selects an app image that predates the drain step. Keep the
+      # sparse checkout inside the workspace so tsx can resolve node_modules.
+      - name: Checkout control migration quiescence script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/wait-migration-quiescence.ts
+          sparse-checkout-cone-mode: false
+          path: control-checkout
+
+      - name: Drain Fly provider sync before database migrations
+        if: steps.fly_runner.outcome == 'success'
+        timeout-minutes: 6
+        env:
+          FLY_API_TOKEN: ${{ env.FLY_SYNC_DEPLOY_TOKEN }}
+          MACHINE_ID: ${{ steps.fly_runner.outputs.machine_id }}
+        run: |
+          set -euo pipefail
+          # flyctl machine stop --wait-timeout is capped at 60s by fly-go
+          # (flyctl v0.5.16). Issue one graceful stop without waiting, then poll
+          # machines list for the full shutdown window.
+          # https://github.com/superfly/flyctl/blob/fd050512152def8fc78ee1cc01ca9b0d374ee15e/internal/command/machine/stop.go
+          # https://github.com/superfly/fly-go/blob/b985840a0fb614e0145b1df06121ea5547cb280e/flaps/flaps_machines_wait.go
+          fly_machine_state() {
+            flyctl machines list --app "$FLY_SYNC_APP_NAME" --json | jq -er --arg id "$MACHINE_ID" '
+              map(select(.id == $id))
+              | if length == 1 and (.[0].state | type == "string")
+                then .[0].state
+                else error("Fly production runner \($id) is missing, duplicated, or has a malformed state")
+                end
+            '
+          }
+          deadline=$((SECONDS + 360))
+          initial_observation=true
+          while true; do
+            state="$(fly_machine_state)"
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::Fly production runner ${MACHINE_ID} did not stop before timeout (state=${state})"
+              exit 124
+            fi
+            case "$state" in
+              stopped)
+                break
+                ;;
+              started|starting)
+                if [ "$initial_observation" = true ]; then
+                  flyctl machine stop "$MACHINE_ID" --app "$FLY_SYNC_APP_NAME" --signal SIGTERM --timeout 300
+                fi
+                ;;
+              stopping)
+                ;;
+              *)
+                echo "::error::Fly production runner ${MACHINE_ID} entered unexpected state ${state}"
+                exit 1
+                ;;
+            esac
+            initial_observation=false
+            sleep 5
+          done
+          echo "Fly production runner ${MACHINE_ID} stopped"
+
+      - name: Enable scheduled maintenance notice before web drains
+        env:
+          APP_IMAGE: ${{ steps.pull_images.outputs.pre_migration_image_ref }}
+          MIGRATION_DEPLOYMENT_MODE: ${{ steps.migration_deployment.outputs.mode }}
+        run: |
+          set -euo pipefail
+          services="$(docker service ls --format '{{.Name}}')"
+          notice_was_active=false
+          if grep -Fxq "${STACK_NAME}_web-maintenance" <<< "$services"; then
+            notice_was_active="$(docker service inspect "${STACK_NAME}_web-maintenance" \
+              --format '{{index .Spec.Labels "traefik.enable"}}')"
+          fi
+
+          # Older manually selected source revisions lack the notice service.
+          if [ ! -f deploy/stack.maintenance-notice.yml ]; then
+            if [ "$notice_was_active" = "true" ]; then
+              echo "::error::An interrupted maintenance notice is active. Select a release that supports the maintenance notice."
+              exit 1
+            fi
+            exit 0
+          fi
+
+          # The first deploy has no public web service to put into maintenance.
+          if [ "$notice_was_active" != "true" ] && { \
+            [ "$MIGRATION_DEPLOYMENT_MODE" != "maintenance" ] || \
+            ! grep -Fxq "${STACK_NAME}_web" <<< "$services" || \
+            ! grep -Fxq "${STACK_NAME}_traefik" <<< "$services"; \
+          }; then
+            exit 0
+          fi
+
+          # A failed activation may have installed the route even though the
+          # public check failed. Only undo activation begun by this attempt.
+          if [ "$notice_was_active" != "true" ]; then
+            trap 'bash -euo pipefail -c "$APPLY_MAINTENANCE_NOTICE" -- inactive || echo "::error::Could not disable the unverified maintenance notice"' EXIT
+          fi
+          bash -euo pipefail -c "$APPLY_MAINTENANCE_NOTICE" -- active
+
+          deadline=$((SECONDS + 120))
+          while true; do
+            response="$(curl -sS --max-time 5 -o /dev/null \
+              -w '%{http_code}:%header{x-dofek-maintenance}' "${PUBLIC_URL%/}/api/auth/me")" || response="connection failed"
+            if [ "$response" = "503:1" ]; then
+              break
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::The maintenance notice did not become reachable through Traefik (last HTTP status and maintenance header: $response)"
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "MAINTENANCE_NOTICE_ACTIVE=true" >> "$GITHUB_ENV"
+          trap - EXIT
+
+      - name: Drain deployed migration publishers before dependency stack apply
+        id: drain_migration_publishers
+        env:
+          MIGRATION_DEPLOYMENT_MODE: ${{ steps.migration_deployment.outputs.mode }}
+        run: pnpm tsx control-checkout/scripts/wait-migration-quiescence.ts --drain "$STACK_NAME" "$MIGRATION_DEPLOYMENT_MODE"
+
       - name: Apply dependency stack before migrations
         env:
           APP_IMAGE: ${{ steps.pull_images.outputs.pre_migration_image_ref }}
           MIGRATION_DEPLOYMENT_MODE: ${{ steps.migration_deployment.outputs.mode }}
           MIGRATION_MAINTENANCE_BOUNDARY: ${{ steps.migration_deployment.outputs.maintenance_boundary }}
         run: |
+          set -euo pipefail
           stack_file_flags=()
           read -r -a stack_file_flags <<< "$STACK_FILE_FLAGS"
-          maintenance_flags=()
-          if [ "$MIGRATION_DEPLOYMENT_MODE" = "maintenance" ]; then
-            maintenance_flags=(-c deploy/stack.maintenance.yml)
+          stack_file_flags+=(-c deploy/stack.cdc-quiesce.yml -c deploy/stack.migration-quiesce.yml)
+          if [ "${MAINTENANCE_NOTICE_ACTIVE:-false}" = "true" ]; then
+            stack_file_flags+=(-c deploy/stack.maintenance-notice.yml)
           fi
-
+          web_env_file="${WEB_PRE_MIGRATION_ENV_FILE:?WEB_PRE_MIGRATION_ENV_FILE is required}"
           echo "Applying dependency changes with app image ${APP_IMAGE} before migrations (${MIGRATION_DEPLOYMENT_MODE})."
-          WEB_ENV_FILE="${WEB_PRE_MIGRATION_ENV_FILE:?WEB_PRE_MIGRATION_ENV_FILE is required}" \
+          if [ "$MIGRATION_DEPLOYMENT_MODE" = "maintenance" ]; then
             node "$RUNNER_TEMP/run-with-dotenv-env.mjs" \
-            env APP_IMAGE="$APP_IMAGE" WEB_ENV_FILE="$WEB_PRE_MIGRATION_ENV_FILE" \
-              MIGRATION_MAINTENANCE_BOUNDARY="$MIGRATION_MAINTENANCE_BOUNDARY" \
-            docker stack deploy "${stack_file_flags[@]}" \
-              -c deploy/stack.cdc-quiesce.yml \
-              -c deploy/stack.migration-quiesce.yml \
-              "${maintenance_flags[@]}" \
-              --with-registry-auth --detach=true "$STACK_NAME"
+              env APP_IMAGE="$APP_IMAGE" WEB_ENV_FILE="$web_env_file" \
+                MIGRATION_MAINTENANCE_BOUNDARY="$MIGRATION_MAINTENANCE_BOUNDARY" \
+              docker stack deploy "${stack_file_flags[@]}" -c deploy/stack.maintenance.yml \
+                --with-registry-auth --detach=true "$STACK_NAME"
+          else
+            # This non-pruning apply leaves the live web service definition untouched.
+            node "$RUNNER_TEMP/run-with-dotenv-env.mjs" \
+              env APP_IMAGE="$APP_IMAGE" WEB_ENV_FILE="$web_env_file" \
+              docker stack config "${stack_file_flags[@]}" \
+              | node --input-type=module -e "$STACK_SERVICE_FILTER" without \
+              | node "$RUNNER_TEMP/run-with-dotenv-env.mjs" \
+                env APP_IMAGE="$APP_IMAGE" WEB_ENV_FILE="$web_env_file" \
+                docker stack deploy -c - --with-registry-auth --detach=true "$STACK_NAME"
+          fi
 
       - name: Verify Kafka after dependency stack apply
         run: *kafka_api_readiness
@@ -762,42 +1012,6 @@ jobs:
           console.log('Kafka broker and worker tiered backend match');
           NODE
 
-      - name: Wait for pre-migration web convergence
-        if: steps.migration_deployment.outputs.mode == 'rolling'
-        env:
-          APP_IMAGE: ${{ steps.pull_images.outputs.pre_migration_image_ref }}
-        run: |
-          deadline=$((SECONDS + 300))
-          while true; do
-            update_state="$(
-              docker service inspect "${STACK_NAME}_web" \
-                --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}'
-            )"
-            replicas="$(
-              docker service ls --filter "name=${STACK_NAME}_web" --format '{{.Replicas}}'
-            )"
-            echo "${STACK_NAME}_web replicas=${replicas} update_state=${update_state:-none}"
-            case "$update_state" in
-              rollback_*|paused)
-                docker service ps "${STACK_NAME}_web" --no-trunc
-                echo "::error::${STACK_NAME}_web did not finish the pre-migration deployment; update_state=${update_state}"
-                exit 1
-                ;;
-            esac
-            if [ "$replicas" = "2/2" ] && {
-              [ -z "$update_state" ] || [ "$update_state" = "completed" ]
-            }; then
-              pnpm tsx scripts/verify-deploy-image.ts "$APP_IMAGE" "${STACK_NAME}_web"
-              break
-            fi
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              docker service ps "${STACK_NAME}_web" --no-trunc
-              echo "::error::${STACK_NAME}_web did not converge before migrations"
-              exit 1
-            fi
-            sleep 5
-          done
-
       - name: Wait for migration readers and writers to stop
         env:
           MIGRATION_DEPLOYMENT_MODE: ${{ steps.migration_deployment.outputs.mode }}
@@ -827,19 +1041,111 @@ jobs:
 
       - name: Wait for ClickHouse
         run: |
+          hash_task_spec() {
+            # The task API omits service defaults and lifecycle policy fields.
+            jq -ceS '
+              del(.Runtime)
+              | if .RestartPolicy == {Condition:"any", Delay:5000000000, MaxAttempts:0}
+                then del(.RestartPolicy) else . end
+              | if .ContainerSpec.StopGracePeriod == 10000000000
+                then del(.ContainerSpec.StopGracePeriod) else . end
+              | if .ContainerSpec.DNSConfig == {} then del(.ContainerSpec.DNSConfig) else . end
+            ' | sha256sum
+          }
+
+          clickhouse_service="${STACK_NAME}_clickhouse"
           for attempt in $(seq 1 36); do
-            clickhouse_output=$(timeout 15s docker run --rm --network "${STACK_NAME}_default" \
-              postgres:18-alpine sh -euc \
-              "wget -qO- http://clickhouse:8123/ping" 2>&1 || true)
-            if [ "$clickhouse_output" = "Ok." ]; then
-              echo "ClickHouse is reachable."
-              break
+            update_state="$(docker service inspect "$clickhouse_service" \
+              --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}')"
+            case "$update_state" in
+              rollback_*|paused)
+                docker service ps "$clickhouse_service" --no-trunc
+                echo "::error::ClickHouse stack update failed: $update_state"
+                exit 1
+                ;;
+            esac
+            task="$(docker service ps "$clickhouse_service" --no-trunc --filter desired-state=running \
+              --format '{{.ID}}|{{.CurrentState}}')"
+            if [[ "$task" == *"|Running "* && "$task" != *$'\n'* ]] && {
+              [ -z "$update_state" ] || [ "$update_state" = "completed" ]
+            }; then
+              # Swarm can still report the old task as running after it accepts
+              # a new service spec. Hash the templates without logging secrets.
+              desired_spec="$(docker service inspect "$clickhouse_service" \
+                --format '{{json .Spec.TaskTemplate}}' | hash_task_spec)"
+              running_spec="$(docker inspect --type task "${task%%|*}" \
+                --format '{{json .Spec}}' | hash_task_spec)"
+              if [ "$running_spec" = "$desired_spec" ]; then
+                clickhouse_output=$(timeout 15s docker run --rm --network "${STACK_NAME}_default" \
+                  postgres:18-alpine sh -euc \
+                  "wget -qO- http://clickhouse:8123/ping" 2>&1 || true)
+                if [ "$clickhouse_output" = "Ok." ]; then
+                  echo "ClickHouse is reachable after its stack update."
+                  break
+                fi
+              fi
             fi
             if [ "$attempt" -eq 36 ]; then
-              echo "::error::ClickHouse did not become reachable within 180s"
+              docker service ps "$clickhouse_service" --no-trunc
+              echo "::error::The requested ClickHouse task did not converge and become reachable before migrations"
               exit 1
             fi
             echo "ClickHouse readiness attempt ${attempt}/36: retrying in 5s..."
+            sleep 5
+          done
+
+      - name: Apply pre-migration web configuration
+        if: steps.migration_deployment.outputs.mode == 'rolling'
+        env:
+          APP_IMAGE: ${{ steps.pull_images.outputs.pre_migration_image_ref }}
+        run: |
+          set -euo pipefail
+          stack_file_flags=()
+          read -r -a stack_file_flags <<< "$STACK_FILE_FLAGS"
+          web_env_file="${WEB_PRE_MIGRATION_ENV_FILE:?WEB_PRE_MIGRATION_ENV_FILE is required}"
+          node "$RUNNER_TEMP/run-with-dotenv-env.mjs" \
+            env APP_IMAGE="$APP_IMAGE" WEB_ENV_FILE="$web_env_file" \
+            docker stack config "${stack_file_flags[@]}" \
+            | node --input-type=module -e "$STACK_SERVICE_FILTER" only \
+            | node "$RUNNER_TEMP/run-with-dotenv-env.mjs" \
+              env APP_IMAGE="$APP_IMAGE" WEB_ENV_FILE="$web_env_file" \
+              docker stack deploy -c - --with-registry-auth --detach=true "$STACK_NAME"
+
+      - name: Wait for pre-migration web convergence
+        if: steps.migration_deployment.outputs.mode == 'rolling'
+        env:
+          APP_IMAGE: ${{ steps.pull_images.outputs.pre_migration_image_ref }}
+        run: |
+          set -o pipefail
+          deadline=$((SECONDS + 300))
+          while true; do
+            update_state="$(
+              docker service inspect "${STACK_NAME}_web" \
+                --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}'
+            )"
+            replicas="$(
+              docker service ls --filter "name=${STACK_NAME}_web" --format '{{.Name}} {{.Replicas}}' \
+                | awk -v name="${STACK_NAME}_web" '$1 == name { print $2 }'
+            )"
+            echo "${STACK_NAME}_web replicas=${replicas} update_state=${update_state:-none}"
+            case "$update_state" in
+              rollback_*|paused)
+                docker service ps "${STACK_NAME}_web" --no-trunc
+                echo "::error::${STACK_NAME}_web did not finish the pre-migration deployment; update_state=${update_state}"
+                exit 1
+                ;;
+            esac
+            if [ "$replicas" = "2/2" ] && {
+              [ -z "$update_state" ] || [ "$update_state" = "completed" ]
+            }; then
+              pnpm tsx scripts/verify-deploy-image.ts "$APP_IMAGE" "${STACK_NAME}_web"
+              break
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              docker service ps "${STACK_NAME}_web" --no-trunc
+              echo "::error::${STACK_NAME}_web did not converge before migrations"
+              exit 1
+            fi
             sleep 5
           done
 
@@ -940,7 +1246,7 @@ jobs:
             --env "CLICKHOUSE_PASSWORD_ENCODED=$CLICKHOUSE_PASSWORD_ENCODED" \
             --entrypoint sh \
             "${APP_IMAGE}" \
-             -euc 'export DATABASE_URL="postgres://health:${POSTGRES_PASSWORD}@db:5432/health"; export CLICKHOUSE_URL="http://default:${CLICKHOUSE_PASSWORD_ENCODED}@clickhouse:8123"; exec node --experimental-strip-types --enable-source-maps --disable-warning=ExperimentalWarning --import ./src/opentelemetry-hook.mjs --import ./src/instrumentation.ts src/db/run-migrate.ts'
+             -euc 'export DATABASE_URL="postgres://health:${POSTGRES_PASSWORD}@db:5432/health"; export CLICKHOUSE_URL="http://default:${CLICKHOUSE_PASSWORD_ENCODED}@clickhouse:8123"; exec node --experimental-strip-types --enable-source-maps --disable-warning=ExperimentalWarning --import ./src/opentelemetry-hook.mjs --import ./src/instrumentation-preload.ts src/db/run-migrate.ts'
 
            inspect_failure_count=0
            max_inspect_failures=10
@@ -998,9 +1304,13 @@ jobs:
           APP_IMAGE: ${{ steps.pull_images.outputs.image_ref }}
           MIGRATION_DEPLOYMENT_MODE: ${{ steps.migration_deployment.outputs.mode }}
         run: |
+          set -o pipefail
           echo "web_convergence_failed=false" >> "$GITHUB_OUTPUT"
           stack_file_flags=()
           read -r -a stack_file_flags <<< "$STACK_FILE_FLAGS"
+          if [ "${MAINTENANCE_NOTICE_ACTIVE:-false}" = "true" ]; then
+            stack_file_flags+=(-c deploy/stack.maintenance-notice.yml)
+          fi
           set +e
           timeout 35m node "$RUNNER_TEMP/run-with-dotenv-env.mjs" env APP_IMAGE="$APP_IMAGE" docker stack deploy "${stack_file_flags[@]}" -c deploy/stack.cdc-quiesce.yml --with-registry-auth --prune --detach=true "$STACK_NAME"
           status=$?
@@ -1013,7 +1323,7 @@ jobs:
           fi
 
           wait_deadline_seconds=$((SECONDS + 2100))
-          for service in kafka web worker cdc-health analytics-worker metric-stream-clickhouse-sink metric-stream-live-clickhouse-sink metric-stream-history-clickhouse-sink metric-stream-r2-archive metric-stream-live-r2-archive metric-stream-history-r2-archive processing-reconciliation clickhouse databasus; do
+          for service in kafka web worker cdc-health analytics-worker metric-stream-clickhouse-sink metric-stream-live-clickhouse-sink metric-stream-history-clickhouse-sink metric-stream-r2-archive metric-stream-live-r2-archive metric-stream-history-r2-archive processing-reconciliation clickhouse databasus pipedash; do
             service_name="${STACK_NAME}_${service}"
             while true; do
               update_state="$(
@@ -1029,14 +1339,17 @@ jobs:
                   --format '{{if .Spec.Mode.Replicated}}{{.Spec.Mode.Replicated.Replicas}}{{end}}'
               )"
               replicas="$(
-                docker service ls --filter "name=${service_name}" --format '{{.Replicas}}'
+                docker service ls --filter "name=${service_name}" --format '{{.Name}} {{.Replicas}}' \
+                  | awk -v name="${service_name}" '$1 == name { print $2 }'
               )"
               echo "${service_name} image=${image} replicas=${replicas} update_state=${update_state:-none}"
-              if [ "$MIGRATION_DEPLOYMENT_MODE" = "maintenance" ] && [ "$service" = "web" ]; then
+              if [ "$service" = "web" ] && { \
+                [ "$MIGRATION_DEPLOYMENT_MODE" = "maintenance" ] || [ "${MAINTENANCE_NOTICE_ACTIVE:-false}" = "true" ]; \
+              }; then
                 case "$update_state" in
                   rollback_*|paused)
                     docker service ps "$service_name" --no-trunc
-                    echo "::error::Maintenance rollout failed; the previous web specification has zero replicas. Resolve the rollout and rerun the deployment before restoring consumers."
+                    echo "::error::Maintenance rollout failed. Resolve the web rollout and rerun the deployment before restoring consumers."
                     exit 1
                     ;;
                 esac
@@ -1103,6 +1416,21 @@ jobs:
                     pnpm tsx scripts/verify-deploy-image.ts "$APP_IMAGE" "$service_name"
                     ;;
                 esac
+                if [ "$service" = "web" ] && [ "${MAINTENANCE_NOTICE_ACTIVE:-false}" = "true" ]; then
+                  if [ "$desired_replicas" -le 0 ]; then
+                    echo "::error::Cannot clear the maintenance notice without healthy web replicas"
+                    exit 1
+                  fi
+                  bash -euo pipefail -c "$APPLY_MAINTENANCE_NOTICE" -- inactive
+                  deadline=$((SECONDS + 60))
+                  while ! curl -fsS --max-time 5 "${PUBLIC_URL%/}/healthz" | jq -e '.status == "ok"' >/dev/null; do
+                    if [ "$SECONDS" -ge "$deadline" ]; then
+                      echo "::error::The web service did not resume serving public traffic after maintenance"
+                      exit 1
+                    fi
+                    sleep 2
+                  done
+                fi
                 break
               fi
               if [ "$SECONDS" -ge "$wait_deadline_seconds" ]; then
@@ -1286,7 +1614,7 @@ jobs:
             --env "CLICKHOUSE_PASSWORD_ENCODED=$CLICKHOUSE_PASSWORD_ENCODED" \
             --entrypoint sh \
             "${APP_IMAGE}" \
-             -euc 'export DATABASE_URL="postgres://health:${POSTGRES_PASSWORD}@db:5432/health"; export CLICKHOUSE_URL="http://default:${CLICKHOUSE_PASSWORD_ENCODED}@clickhouse:8123"; exec node --experimental-strip-types --enable-source-maps --disable-warning=ExperimentalWarning --import ./src/opentelemetry-hook.mjs --import ./src/instrumentation.ts src/db/setup-clickhouse-cdc.ts'
+             -euc 'export DATABASE_URL="postgres://health:${POSTGRES_PASSWORD}@db:5432/health"; export CLICKHOUSE_URL="http://default:${CLICKHOUSE_PASSWORD_ENCODED}@clickhouse:8123"; exec node --experimental-strip-types --enable-source-maps --disable-warning=ExperimentalWarning --import ./src/opentelemetry-hook.mjs --import ./src/instrumentation-preload.ts src/db/setup-clickhouse-cdc.ts'
 
       - name: Finalize PeerDB CDC contract
         id: finalize_peerdb_cdc_contract
@@ -1411,6 +1739,9 @@ jobs:
         run: |
           stack_file_flags=()
           read -r -a stack_file_flags <<< "$STACK_FILE_FLAGS"
+          if [ -n "$FLY_SYNC_APP_NAME" ]; then
+            stack_file_flags+=(-c deploy/stack.portable-sync.yml)
+          fi
           if [ "$WEB_CONVERGENCE_FAILED" = "true" ]; then
             web_excluded_stack_config="$RUNNER_TEMP/stack-without-web.yml"
             node "$RUNNER_TEMP/run-with-dotenv-env.mjs" \
@@ -1554,6 +1885,56 @@ jobs:
           APP_IMAGE: ${{ steps.pull_images.outputs.image_ref }}
         run: *verify_kafka_topic_policy
 
+      - name: Start the verified production worker image on Fly
+        if: steps.fly_runner.outcome == 'success' && steps.deploy_stack_full.outcome == 'success' && steps.deploy_stack_quiesced.outputs.web_convergence_failed != 'true'
+        env:
+          FLY_API_TOKEN: ${{ env.FLY_SYNC_DEPLOY_TOKEN }}
+          MACHINE_ID: ${{ steps.fly_runner.outputs.machine_id }}
+          IMAGE_DIGEST: ${{ steps.build_fly_runner.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          flyctl machine update "$MACHINE_ID" --app "$FLY_SYNC_APP_NAME" \
+            --image "registry.fly.io/$FLY_SYNC_APP_NAME@$IMAGE_DIGEST" --skip-start --yes
+          staged_version="$(flyctl machines list --app "$FLY_SYNC_APP_NAME" --json | jq -er --arg id "$MACHINE_ID" '
+            map(select(.id == $id))
+            | if length == 1 and .[0].config.checks["provider-sync-ready"] != null
+              then .[0].version
+              else error("updated Fly production runner is missing or lacks provider-sync-ready")
+              end
+          ')"
+          flyctl machine start --app "$FLY_SYNC_APP_NAME" --wait "$MACHINE_ID"
+          # machine start --wait skips health checks when the start payload has no
+          # runtime check entries (pinned flyctl 0.5.16). Poll list --json for the
+          # staged Machine version after start.
+          # https://github.com/superfly/flyctl/blob/fd050512152def8fc78ee1cc01ca9b0d374ee15e/internal/command/machine/start.go#L105
+          deadline=$((SECONDS + 180))
+          while true; do
+            if flyctl machines list --app "$FLY_SYNC_APP_NAME" --json | jq -e --arg id "$MACHINE_ID" --arg version "$staged_version" '
+              map(select(.id == $id and .version == $version))
+              | length == 1
+                and .[0].state == "started"
+                and ([.[0].checks[]? | select(.name == "provider-sync-ready" and .status == "passing")] | length) == 1
+            ' >/dev/null; then
+              echo "Fly production runner ${MACHINE_ID} version ${staged_version} started"
+              break
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              flyctl machines list --app "$FLY_SYNC_APP_NAME" --json | jq --arg id "$MACHINE_ID" '
+                map(select(.id == $id))
+                | map({
+                    id,
+                    version,
+                    state,
+                    "provider-sync-ready": ([.checks[]? | select(.name == "provider-sync-ready") | .status] | first // null)
+                  })
+              '
+              echo "::error::Fly production runner did not report provider-sync-ready passing before timeout"
+              exit 124
+            fi
+            sleep 5
+          done
+
       - name: Remove unused Apple private key Swarm secrets
         if: steps.deploy_stack_full.outcome == 'success'
         run: |
@@ -1587,18 +1968,70 @@ jobs:
             --enable-source-maps \
             scripts/check-database-backup-freshness.ts
 
+      - name: Verify Pipedash health and authentication
+        if: steps.deploy_stack_full.outcome == 'success' && (env.DEPLOY_ENVIRONMENT == 'prod' || env.DEPLOY_ENVIRONMENT == 'production')
+        run: |
+          node <<'NODE'
+          (async () => {
+          const { readFileSync } = require('node:fs');
+          const { parseEnv } = require('node:util');
+          const { parse } = require('yaml');
+          // The control workflow and the deployed source can be different revisions.
+          const stack = parse(readFileSync('deploy/docker-compose.yml', 'utf8'));
+          const labels = stack.services?.pipedash?.deploy?.labels ?? [];
+          const router = labels.find(label => label.startsWith('traefik.http.routers.pipedash.rule='));
+          const host = /^traefik\.http\.routers\.pipedash\.rule=Host\(`([a-z0-9-]+\.dofek\.fit)`\)$/.exec(router ?? '')?.[1];
+          if (!host) throw new Error('Pipedash requires a single dofek.fit router hostname');
+          const environment = parseEnv(readFileSync(process.env.PIPEDASH_ENV_FILE, 'utf8'));
+          const password = environment.PIPEDASH_VAULT_PASSWORD;
+          if (!password) throw new Error('PIPEDASH_VAULT_PASSWORD is required');
+          const base = 'https://' + host;
+          const health = await fetch(base + '/api/v1/health');
+          if (health.status !== 200) throw new Error('Pipedash health failed: HTTP ' + health.status);
+          const anonymous = await fetch(base + '/api/v1/providers');
+          if (anonymous.status !== 401) throw new Error('Pipedash must reject anonymous access: HTTP ' + anonymous.status);
+          const authenticated = await fetch(base + '/api/v1/providers', {
+            headers: { Authorization: 'Bearer ' + password },
+            redirect: 'error',
+          });
+          if (authenticated.status !== 200) throw new Error('Pipedash authenticated access failed: HTTP ' + authenticated.status);
+          })();
+          NODE
+
       - name: Record Sentry production release
         if: steps.deploy_stack_full.outcome == 'success' && steps.deploy_stack_quiesced.outputs.web_convergence_failed != 'true' && (env.DEPLOY_ENVIRONMENT == 'prod' || env.DEPLOY_ENVIRONMENT == 'production')
-        uses: getsentry/action-release@e6703d0b00208e0b3687ba660d18ab5af7892821 # v3.7.2
+        uses: getsentry/action-release@d55c8c3b7375607e972b710f12926b676d89d7d2 # v3.8.0
         env:
           DOCKER_HOST: unix:///var/run/docker.sock
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_AUTH_TOKEN: ${{ env.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: east-bay-software
         with:
           environment: production
           projects: dofek-web dofek-server
           release: ${{ steps.pull_images.outputs.sentry_release }}
           set_commits: skip
+
+      - name: Report interrupted deployment after publisher drain starts
+        if: >-
+          failure() &&
+          (steps.drain_migration_publishers.conclusion == 'failure' || steps.drain_migration_publishers.conclusion == 'success') &&
+          steps.deploy_stack_quiesced.conclusion != 'success' &&
+          steps.deploy_stack_full.conclusion != 'success'
+        env:
+          DRAIN_CONCLUSION: ${{ steps.drain_migration_publishers.conclusion }}
+        run: |
+          if [ "$DRAIN_CONCLUSION" = "failure" ]; then
+            failure_summary="The pre-apply migration publisher drain failed."
+          else
+            failure_summary="A deployment step failed after migration publishers stopped."
+          fi
+          message="$failure_summary Migration publisher replicas may still be at zero. Inspect the failed step before restarting the deployment."
+          echo "::error::$message"
+          {
+            echo "### Migration publishers may still be stopped"
+            echo
+            echo "$message"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report incomplete maintenance deployment
         if: failure() && steps.migration_deployment.outputs.mode == 'maintenance' && steps.deploy_stack_full.outcome != 'success'

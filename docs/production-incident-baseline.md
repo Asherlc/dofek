@@ -1,5 +1,836 @@
 # Production Incident Baseline
 
+## 2026-11-28 — MCP activity summary rejected a noncanonical type in Postgres
+
+- **Impact.** One production `get_activity_summary` request failed at
+  14:31:22 PST on release `675528841`.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/7872590353/)
+- **Evidence and cause.** The MCP input schema accepted arbitrary strings in
+  `canonical_types`, and the repository passed them to a PostgreSQL enum
+  comparison. PostgreSQL aborted the query with
+  `invalid input value for enum fitness.canonical_activity_type: "flexibility"`.
+  The request also contained `mobility`, which is outside the canonical enum.
+  [Deployed MCP schema](https://github.com/Asherlc/dofek/blob/67552884145b39b6db77ffeaf714f83383f77db9/packages/server/src/mcp/tools.ts#L503-L534)
+- **Fix and verification.** The tool advertises the shared canonical enum and
+  rejects unsupported values before activity lookup. The MCP route regression
+  covers a filter containing valid and unsupported values. All 20
+  activity-repository integration tests passed against PostgreSQL.
+  [MCP route tests](../packages/server/src/mcp/route.test.ts)
+- **Follow-up.** Verify the next server release and watch the Sentry issue for
+  recurrence. Callers querying yoga and stretching can send `yoga` and
+  `stretching`.
+
+## 2026-11-27 — Background Apple Health upload returned HTTP 408
+
+- **Impact.** One production iOS user had a quantity-sample upload fail at
+  19:36:53 PST on build `1795711332` (release `e39a4c65b`). The app received
+  HTTP 408 with an empty body and no content type during an observer sync.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/7871672999/)
+- **Evidence and cause.** Between 03:31 and 03:42 UTC on November 28, Axiom
+  recorded six web requests for `healthKitSync.pushQuantitySamples`, all HTTP
+  200 in 16–493 ms. The Sentry trace contains mobile startup spans and no
+  matching server request. Traefik access logs retain only HTTP 5xx responses,
+  so the component that returned the 408 remains unconfirmed. The mobile
+  timeout classifier matches native fetch error messages and misses the
+  non-JSON HTTP 408 error that triggered this alert.
+  [Sentry trace](https://east-bay-software.sentry.io/explore/traces/trace/e4610b9ac01347cb83d09a0af13bc8e7)
+  [Traefik logging configuration](../deploy/docker-compose.yml#L47)
+  [Mobile timeout classifier](../packages/mobile/lib/health-kit-errors.ts#L23)
+- **Mitigation and follow-up.** The existing observer sync leaves the anchor
+  uncommitted and retains unfinished work for a later delivery. Recovery of
+  this batch remains unconfirmed. If the alert recurs, correlate the affected
+  upload across the client and ingress and confirm whether a later observer
+  delivery succeeds.
+  [Anchor handling](../packages/mobile/lib/health-kit-sync.ts#L599)
+  [Observer queue](../packages/mobile/lib/background-health-kit-sync.ts#L263)
+- **Classifier correction.** Background sync treats the non-JSON HTTP 408
+  from `healthKitSync.pushQuantitySamples` as a transient timeout. The observer
+  records the failed sync and leaves the delivery eligible for retry. The
+  mobile regression test covers the wrapped error from this alert and verifies
+  that the observer acknowledges failure without sending a Sentry exception.
+  [Observer regression test](../packages/mobile/lib/background-health-kit-sync.test.ts)
+
+## 2026-11-27 — Hard-coded activity fixture dates blocked CI
+
+- **Impact.** The ClickHouse integration gate blocked PR #3524 and had
+  already failed on main.
+  [PR integration job](https://github.com/Asherlc/dofek/actions/runs/46092357990/job/140816602189) ·
+  [Main integration job](https://github.com/Asherlc/dofek/actions/runs/46020715686/job/140580415452)
+- **Evidence and cause.** The step `pnpm exec vitest run --project integration --coverage --shard=3/5`
+  failed with `AssertionError: expected [ { …(4) } ] to deeply equal [ { …(4) }, { …(4) } ]`
+  in the missing-versus-zero measurements test. The missing-measurement row
+  had a fixed July 30 start time. By both runs it was older than the
+  [model's 120-day initial lookback](../analytics/models/read_models/activity_summary_rows.sql).
+  The July 31 zero-measurement row was still in range. The focused integration
+  test reproduced the missing row against local ClickHouse.
+- **Fix and follow-up.** The fixture derives both dates from the test run's
+  UTC date. All six focused integration tests passed against local ClickHouse.
+  Tests that exercise a rolling lookback should seed timestamps relative to
+  the run or explicitly control the evaluation time.
+
+## 2026-11-26 — Signed Archive (Release) hit the 30m job cap
+
+- **Impact.** Two signed iOS Archive (Release, signed) jobs were cancelled
+  before producing or uploading a signed `.xcarchive`. Both CI Gates passed.
+  On the latest related run, TestFlight publication was skipped and OTA
+  succeeded.
+  [run 45898582399](https://github.com/Asherlc/dofek/actions/runs/45898582399)
+- **Evidence.** Both failing steps ran `xcodebuild archive` on Xcode 27.2.
+  Job annotations reported `The job has exceeded the maximum execution time of 30m0s`.
+  The first fatal log line was `The operation was canceled.`
+  The earlier signed job spent 7m04s in setup and was still compiling when
+  cancelled. The latest signed job spent 6m19s in setup and reached the
+  Sentry debug-symbol phase. On the same commit, the unsigned iOS job
+  restored the CocoaPods cache (restore + `pod install` ~1m47s, signed
+  `pod install` ~2m45s). The cause of the compilation cache misses remains
+  unconfirmed.
+  [`timeout-minutes`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idtimeout-minutes)
+  [earlier signed job](https://github.com/Asherlc/dofek/actions/runs/45881143014/job/140121514895)
+  [latest signed job](https://github.com/Asherlc/dofek/actions/runs/45894752390/job/140166536130)
+  [unsigned iOS job](https://github.com/Asherlc/dofek/actions/runs/45894752390/job/140166215387)
+- **Root cause / status.** The job-level 30m cap cancelled in-progress
+  archives. The 30-minute cap stays. Signed Archive now restores the
+  existing unsigned CocoaPods cache key and path before unconditional
+  `pod install`.
+- **Follow-up.** After this change lands, a signed archive on main still
+  needs to finish within the job cap and upload its artifact. Treat
+  “maximum execution time” annotations and `The operation was canceled.` as
+  a job cap before chasing cache or compiler hypotheses.
+
+## 2026-11-24 — Fly drain blocked the dbt telemetry rollout
+
+- **Impact.** The server release for `11957a1` stopped before migrations at
+  20:08 UTC. The dbt model timing panel is awaiting its production telemetry.
+  Fly provider sync offload stopped. After the failure, the Oracle web, worker,
+  and analytics worker replicas were ready on the previously verified image and
+  `/healthz` returned HTTP 200.
+  [Failed server release](https://github.com/Asherlc/dofek/actions/runs/45473599071/job/138736657726).
+- **Cause.** The “Drain Fly provider sync before database migrations” step ran
+  `flyctl machine stop "$MACHINE_ID" --app "$FLY_SYNC_APP_NAME" --signal SIGTERM --timeout 300 --wait-timeout 6m`.
+  The wait request failed after 57 seconds with
+  `deadline_exceeded: machine failed to reach desired state, stopped, currently stopping`.
+  Fly CLI v0.5.16 sends one wait request from the stop command. Its Fly Go
+  dependency caps that request at 60 seconds. The API confirmed the machine
+  stopped at 20:13:04 UTC, about five minutes after the stop request.
+  [Fly CLI stop](https://github.com/superfly/flyctl/blob/v0.5.16/internal/command/machine/stop.go) ·
+  [Fly Go wait](https://github.com/superfly/fly-go/blob/v0.12.8/flaps/flaps_machines_wait.go).
+- **Mitigation and remaining risk.** The Oracle provider worker remained
+  running as the fallback. Axiom recorded 68 completed attempts across 11
+  providers from the Fly stop through the 21:01 UTC observation. Release
+  receipt `8039161770` was still pending at that point. The drain step now
+  lists the exact machine state, issues at most one graceful stop without
+  `--wait-timeout`, and polls `machines list` for up to six minutes so clear
+  API or identity failures stay fatal while transitional states are observed
+  to completion. Pending receipt reconciliation against the verified live
+  version remains.
+
+## 2026-11-24 — PR #3474 CI: deduped_sensor fixture contract and dotenv-linter install 503
+
+- **Impact.** [CI run 45336998012](https://github.com/Asherlc/dofek/actions/runs/45336998012)
+  for [PR #3474](https://github.com/Asherlc/dofek/pull/3474) failed required checks before
+  merge.
+- **Evidence / cause.**
+  [Integration shard 2/5 job 138252930888](https://github.com/Asherlc/dofek/actions/runs/45336998012/job/138252930888)
+  failed `src/db/clickhouse-deduped-sensor.integration.test.ts` with
+  `Number of columns doesn't match (source: 18 and result: 17)` on the intentional legacy
+  dbt insert path, and
+  `analytics/models/read_models/activity_sensor_dirty_keys.integration.test.ts` with
+  `Syntax error … { this }} FINAL`.
+  [Integration shard 4/5 job 138252930864](https://github.com/Asherlc/dofek/actions/runs/45336998012/job/138252930864)
+  failed `activity_heart_rate_distribution.integration.test.ts` with the same
+  `{{ this }}` residual after incremental `deduped_sensor.sql` replay.
+  [Dotenv Lint job 138251360215](https://github.com/Asherlc/dofek/actions/runs/45336998012/job/138251360215)
+  failed `Install dotenv-linter` with `curl: (22) The requested URL returned error: 503`
+  while fetching the pinned `raw.githubusercontent.com` install script.
+- **Fix.** Legacy dbt insert now `EXCEPT`s both `source_refreshed_at` and
+  `heart_rate_changed_at`. Activity performance fixtures resolve `{{ this }}` to the
+  fixture `deduped_sensor` and include `heart_rate_changed_at DateTime64(9, 'UTC')` in
+  DDL/projection. Dotenv Lint downloads the
+  [v4.0.0 linux-x86_64 release tarball](https://github.com/dotenv-linter/dotenv-linter/releases/download/v4.0.0/dotenv-linter-linux-x86_64.tar.gz)
+  into `RUNNER_TEMP`, verifies SHA-256
+  `9e2f1f6eb88a71ac15ef209f78f5a68644db82f132d2677112b4f80ec2bd2127`, extracts only
+  `dotenv-linter`, and runs `dotenv-linter check .`.
+- **Validation.** Local ClickHouse reproduced all three fixture failures. After
+  the repair, 54 integration tests, repository lint, workspace type checks, and
+  workflow lint passed. The verified Linux binary also passed dotenv lint on
+  Ubuntu 26.04. The GitHub Actions rerun is pending.
+
+## 2026-11-23 — Vitest drops the diagnostics reporter's hook event
+
+- **Impact.** The required server unit check for PR #3469 stopped at
+  `Runner did not reach the checkpoint before abort` in
+  `scripts/integration-diagnostics-reporter.test.ts`. That blocked the Fly
+  sync rollout. [Failed CI job](https://github.com/Asherlc/dofek/actions/runs/45336804769/job/138251492382)
+- **Cause and fix.** When the throttle timer fired at exactly 100 ms, Vitest
+  5.0.5 retained the expired timer and dropped the pending hook update. The
+  workspace now pins Vitest and its V8 coverage provider to 5.1.1, which
+  clears the expired timer before checking whether to flush.
+  [Upstream fix](https://github.com/vitest-dev/vitest/commit/8e837b87a219791afa554df659f6cd9b62829b63)
+- **Validation.** The reporter test failed locally on 5.0.5.
+  A deterministic timer fixture reproduced the dropped update on 5.0.5 and
+  observed it flush on 5.1.1. The real reporter test passed on 5.1.1 with V8
+  coverage enabled. The integration timing reporter also validates the selected
+  files because Vitest 5.1.1 now applies sharding before reporting the run start.
+  [Vitest 5.1.1 release notes](https://github.com/vitest-dev/vitest/releases/tag/v5.1.1)
+- **Remaining risk and follow-up.** The required server unit job passed on
+  GitHub. The first Fly release still needs to show `provider-sync-ready`
+  passing on the deployed Machine version and Axiom events from both hosts.
+  [Passing CI job](https://github.com/Asherlc/dofek/actions/runs/45409126832/job/138499652967)
+  · [Host attribution query](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs)
+
+## 2026-11-23 — Sleep heart-rate refresh consumes ClickHouse CPU
+
+- **Impact.** The scheduled sleep refresh competed with other work on the
+  four-core OCI host. At inspection the host had about 14 GiB of available
+  memory. The two main sleep heart-rate statements accounted for 21,135 of
+  38,720 CPU seconds reported by completed initial ClickHouse queries over
+  24 hours. User-facing latency and availability impact were unmeasured.
+- **Root cause.** Both models use a workout join with user and timestamp-overlap
+  predicates. In the latest profiled run of each model, the join built from
+  roughly 5,000 workout rows and took 111–123 seconds. The exact predicate
+  evaluation order remains unconfirmed. The sample model used a join to filter
+  the sensor data by user and day. On 16 recent windows, moving that filter into
+  the sensor read reduced the plan from 12,681 to 1,177 sensor granules.
+  The timings and granule counts are transcribed from the operator session.
+  Raw profiles and query plans are unavailable in the repository.
+  [Window join](../analytics/models/read_models/sleep_heart_rate_window.sql#L278)
+  · [Sample join](../analytics/models/read_models/sleep_heart_rate_sample.sql#L179)
+  · [ClickHouse query plans](https://clickhouse.com/docs/reference/statements/explain)
+  · [ClickHouse processor profiles](https://clickhouse.com/docs/reference/system-tables/processors_profile_log)
+- **Validation and mitigation.** Read-only probes first selected active
+  workouts that could overlap each sleep window, then checked exact sample
+  timestamps against those workouts. The sample probe also applied the
+  user/day filter at the sensor read. The window probe took 1.75 seconds and
+  matched stored counts for all 16 windows. The sample probe took 2.15 seconds
+  and matched the stored count and checksum of 730,989 active samples. An
+  original window query restricted to three recent windows hit the probe's
+  24-second limit. These probes left the scheduled models unchanged.
+- **Remaining risk and follow-up.** This profile predates the merged
+  [PR #3474](https://github.com/Asherlc/dofek/pull/3474) fix. See also the later
+  [Sleep heart-rate builds dominated ClickHouse query CPU](#2026-11-23--sleep-heart-rate-builds-dominated-clickhouse-query-cpu)
+  section. Measure query CPU, rows read, and refresh freshness after deploying
+  the fix. Before further model changes, cover empty windows, late data, deletions,
+  and workout overlaps at sleep boundaries in real ClickHouse tests. The probes
+  exercised active windows only.
+
+## 2026-11-18 — Vertical-Life search and detail disagree on a crag's broader area
+
+- **Impact.** Sentry reported 29 occurrences of `DOFEK-SERVER-89` from
+  November 16 through 22:46 UTC on November 18. A background climbing catalogue
+  refresh loses the Vertical-Life results for that lookup. The service caches
+  an error alongside results from other providers that succeeded. The event
+  has no user identity, so the number of affected users is unknown.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7850869599/events/93de395677114187bc90d1d099d66da4/)
+  · [Deployed cache behavior](https://github.com/Asherlc/dofek/blob/4d8f11c2644ec36a3ae75ae020508eac7eda7690/src/climbing-catalogue.ts#L116-L137)
+- **Cause and validation.** Replaying the public `Friendly` search through the
+  adapter reproduced the exception. The `Friendly fire` search hit (route
+  `133530`) identifies crag `4513` and reports a nested area slug. The route
+  and crag detail endpoints both return `areaSlug: null` and confirm the same
+  crag ID, slug, country and category.
+  The adapter treats the missing broader area as a crag identity mismatch and
+  throws before returning the provider's candidates.
+  [Public search](https://vlcapi.vertical-life.info/collection/v1/web/search?query=Friendly&pageIndex=0&pageSize=20&entityTypes%5B%5D=3)
+  · [Route detail](https://vlcapi.vertical-life.info/outdoor/v1/web/crags/sportclimbing/lebanon/beit-mery/sectors/sector-6/routes/friendly-fire)
+  · [Crag detail](https://vlcapi.vertical-life.info/outdoor/v1/web/crags/sportclimbing/lebanon/beit-mery)
+  · [Deployed identity check](https://github.com/Asherlc/dofek/blob/4d8f11c2644ec36a3ae75ae020508eac7eda7690/packages/climbing-catalogue/src/vertical-life.ts#L205-L217)
+- **Fix.** Screen 8a.nu name-search hits using the recorded area name before
+  fetching crag details. Fuzzy names require agreement with a local area label.
+  Crag detail can omit the broader area slug when the core crag identity
+  agrees. Differing non-null area slugs still trigger the identity error.
+  [Adapter](../packages/climbing-catalogue/src/vertical-life.ts)
+- **Validation and follow-up.** Replaying the public responses confirms that
+  `Friendly` skips the fuzzy hit and that an exact `Friendly fire` lookup
+  retains the verified crag without the search-only area slug. The production
+  issue remains open pending deployment and a subsequent refresh.
+
+## 2026-11-18 — TestFlight upload used the iOS 26.5 SDK
+
+- **Impact.** App Store Connect accepted Dofek 1.0.0 build `1795025515` and
+  sent `ITMS-90725`. Apple starts requiring the iOS 27 SDK in April 2027.
+  [Successful upload](https://github.com/Asherlc/dofek/actions/runs/44372372817/job/135042452011)
+  · [Apple submission requirements](https://developer.apple.com/app-store/submitting/)
+- **Cause and fix.** The signed `xcodebuild archive` step inherited Xcode 26.6
+  and its iOS 26.5 SDK from `macos-latest`. The iOS archive and export jobs
+  now select Xcode 27.2 on GitHub's `xcode-27` image. The archive job logs
+  the selected Xcode and iOS SDK versions.
+  [Original archive](https://github.com/Asherlc/dofek/actions/runs/44365854019/job/135020785278)
+  · [Runner toolchains](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md#xcode)
+- **CI follow-up.** The Xcode 27.2 CI archive passed. The WHOOP bridge test
+  host crashed at launch on the iOS 27.0 Simulator. Its result bundle recorded
+  `Application failed to launch: UIScene life cycle is required for apps built with this SDK.`
+  The CocoaPods test host now declares a window scene. Expo already generates
+  the production app's scene declaration.
+  [First iOS 27 CI run](https://github.com/Asherlc/dofek/actions/runs/44375133974/job/135052867560)
+  · [Apple's scene lifecycle requirements](https://developer.apple.com/documentation/uikit/transitioning-to-the-uikit-scene-based-life-cycle)
+- **Follow-up.** Confirm the signed archive reports the iOS 27.2 SDK and
+  check App Store Connect processing on the next TestFlight upload.
+
+## 2026-11-18 — PeerDB integration CI raced Temporal namespace readiness
+
+- **Impact.** The `Run PeerDB CDC integration tests` step on PR #3419 stopped
+  before Vitest. Compose marked `peerdb-temporal` healthy at 23:35:42 UTC, then
+  the initializer's first `temporal operator search-attribute list` failed
+  with `Namespace default is not found.` and the initializer exited 1.
+  [Failed CI job](https://github.com/Asherlc/dofek/actions/runs/44421449445/job/135215863195)
+- **Cause and fix.** The cluster health check released the initializer while
+  Temporal was still populating its `default` namespace cache. The health
+  check now lists search attributes in `default`, the same operation the
+  initializer needs before it can register `MirrorName`.
+  [Compose startup ordering](https://docs.docker.com/compose/how-tos/startup-order/)
+- **Validation.** The rendered Compose configuration and YAML lint passed.
+  The initializer exited 0 in a fresh local stack and all five cases in
+  `pnpm test:peerdb-integration` passed. The PR's next CI run verifies the
+  same startup sequence on GitHub Actions.
+
+## 2026-11-17 — Authenticated Kaya climb-detail enrichment regressed
+
+- **Impact.** Sentry grouped 45 occurrences under `DOFEK-SERVER-7V`. The
+  latest event at 21:22:39 UTC was a background refresh failure while Kaya
+  enriched a candidate found through discovery. This affects optional
+  climbing catalogue metadata. The event has no user identity, so the number
+  of affected users is unknown.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7826230732/events/51506ec2b54e4df19d6165c6a26eaaf6/)
+- **Evidence.** Axiom recorded 40 worker log entries with the same error from
+  19:47:58 to 21:23:24 UTC. The event's adapter reached response validation
+  after successful HTTP and JSON parsing. Release `8c624359d` threw the same
+  error for a validation failure and a GraphQL rejection. The log and event
+  retained neither the response classification nor the climb identity.
+  Failed refresh jobs were configured for automatic removal. The exact
+  upstream cause and affected lookup remain unresolved.
+  [Deployed response check](https://github.com/Asherlc/dofek/blob/8c624359d4591b70032d0a3bee18e9fe83ef6560/packages/climbing-catalogue/src/kaya.ts#L265-L310)
+  · [Queue settings](https://github.com/Asherlc/dofek/blob/8c624359d4591b70032d0a3bee18e9fe83ef6560/src/jobs/queues.ts#L755-L770)
+- **Mitigation and validation.** Swarm reports the worker at `d15b8a89f`
+  running since 23:09:49 UTC. It includes the existing bounded retry for
+  confirmed provider outages. Through 05:44 UTC on November 18, Axiom
+  recorded 1,717 worker log entries with zero matches for the original error
+  or a classified Kaya internal-error warning. Sentry returned zero events
+  for this issue on that release. Recovery of the original job remains
+  unverified.
+  [Retry change](https://github.com/Asherlc/dofek/pull/3384)
+  · [Axiom query runbook](axiom-observability-runbook.md#queries)
+- **Follow-up.** If the error recurs, record whether the response contained a
+  GraphQL error or failed schema validation. Safe fields for diagnosis are
+  the operation name, a recognized error code, and validation paths without
+  values. Keep tokens and response bodies out of telemetry.
+- **CI follow-up on November 18.** The first `Check Shared / Shared Stryker`
+  run failed at `Run Stryker` with a score of 17.65 against the required 75.
+  The shared suite excludes the worker service tests, so it exercised the
+  adapter without checking the new diagnostic fields. Adapter regressions in
+  the shared suite cover the diagnostic values and their bounds. Service
+  regressions verify the exact captured and cached messages. The same
+  changed-line shard scored 94.12 locally after the test changes.
+  [First mutation run](https://github.com/Asherlc/dofek/actions/runs/44325608106/job/134877388990)
+
+## 2026-11-17 — Kaya and OpenBeta failures interrupt climbing catalogue refresh
+
+- **Symptoms / impact:** A production background refresh failed at 19:46:33
+  UTC with both Kaya and OpenBeta errors. The failure affected optional
+  catalogue enrichment. The worker had one attempt per refresh, and the
+  service cached an error with any successful results from the same search,
+  or preserved the existing cached results when no source succeeded. Sentry
+  recorded no user identity for this event, so user impact is unquantified.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7853079286/events/e29c243a97374bfa8c12ed40362e71ab/)
+  · [Deployed refresh code](https://github.com/Asherlc/dofek/blob/970b1117b48b7a059b957399536f1b2e89140784/src/climbing-catalogue.ts#L54-L112)
+  · [Queue settings](https://github.com/Asherlc/dofek/blob/970b1117b48b7a059b957399536f1b2e89140784/src/jobs/queues.ts#L755-L770)
+- **Evidence / cause:** OpenBeta's GraphQL climb-detail request returned HTTP
+  `502`. Kaya returned HTTP `200` for the public search requests in the
+  breadcrumbs, and the adapter threw `Kaya catalogue returned an invalid or
+  rejected search response; retry later.` That branch handles both an invalid
+  response shape and a GraphQL error. The event does not distinguish them.
+  Axiom `dofek-logs` recorded seven `Job failed` entries involving OpenBeta
+  `502` from 19:46:33 through 19:50:12 UTC, including the combined failure.
+  The causes inside the providers remain unresolved.
+  [Kaya response check](https://github.com/Asherlc/dofek/blob/970b1117b48b7a059b957399536f1b2e89140784/packages/climbing-catalogue/src/kaya.ts#L354-L367)
+- **Mitigation / validation:** A read-only OpenBeta GraphQL health query
+  returned HTTP `200` from the workstation. Recovery of the affected
+  climb-detail request and completion of the failed refresh remain unverified.
+  The investigation made no production changes or manual retries.
+- **Retrospective / follow-up:** The Sentry event and worker logs confirmed
+  the provider failures and their scope. If Kaya public search failures recur,
+  distinguish GraphQL error responses from response schema failures in
+  telemetry without recording query text, response bodies, or credentials.
+- **Direct application fix:** Replaying a public Kaya lookup reproduced HTTP
+  `200` with GraphQL `INTERNAL_SERVER_ERROR` on a later page. The same page
+  succeeded on a repeat request. A public OpenBeta search and its detail
+  requests also succeeded on replay. The worker now retries once after 60
+  seconds when every failure is a typed provider HTTP `5xx` or a confirmed
+  Kaya GraphQL internal server error. The delay gives brief outages time to
+  recover while BullMQ releases the worker for other jobs. Known outages go
+  to logs and catalogue status, and only unexpected causes go to Sentry.
+  [Catalogue job policy](../src/jobs/README.md#configuration)
+- **Fix validation:** Regression tests reproduced both exception capture paths
+  before the change. Local BullMQ with Redis kept the job pending for the
+  delayed retry, retained the healthy source, and published all sources on
+  the second attempt. A separate Redis run confirmed that alternating provider
+  failures retain both sources and expose the terminal error. Review regressions
+  cover worker guard failures and malformed Kaya GraphQL errors. Production
+  deployment and the original lookup remain unverified. For future provider
+  incidents, trace both the operation's reporting and the worker's failed-event
+  listener before attributing an alert.
+- **CI follow-up:** The first PR run's `Run Stryker` step scored 66.67 for
+  Kaya, 72.73 for worker queues, and 74.19 for worker events against a required
+  75. The mutation report attributed the module-level Kaya error schema to
+  unrelated import-time tests. Moving validation into the response failure
+  path let the GraphQL fixtures exercise the mutations. The worker tests now
+  exercise global maintenance, refit failures, and alert reporting outside a
+  known catalogue aggregate. All three changed-line shards scored 100 locally.
+  [First PR run](https://github.com/Asherlc/dofek/actions/runs/44166944418)
+
+## 2026-11-16 — HealthKit permission request interrupted by backgrounding
+
+- **Symptoms / impact:** DOFEK-MOBILE-2P recorded one failed Apple Health Connect
+  request on an iPad running iPadOS 27.2.1. The app entered background about
+  two seconds before the `requestPermissions` code-5 error was captured.
+- **Evidence / cause:** A stock LLDB request in the unchanged Debug app on an
+  iOS 26.5 iPad Simulator displayed the HealthKit authorization sheet. After
+  opening Settings, HealthKit logged `Privacy host controller finished with
+  error` and completed that pending request with `com.apple.healthkit` code 5.
+  This demonstrates the interruption mechanism; the original event lacks an
+  authorization trace, so its attribution remains inferred. The exact 27.2.1
+  Simulator runtime was unavailable from Xcode's platform downloader.
+- **Direct fix:** Run authorization presentation on the main actor, require
+  an active app before starting, and observe actual background entry only for
+  the pending request. Code 5 following that transition returns the existing
+  not-granted result, allowing explicit retry without marking authorization
+  complete. Code 5 without that transition and all unrelated errors still fail.
+  See the [authorization behavior and Apple contract](../packages/mobile/modules/health-kit/README.md#common-failure-modes).
+- **Validation / remaining risk:** Native regression tests cover cancellation,
+  background interruption and unrelated failures; the JavaScript authorization
+  regression checks disconnected state and explicit retry. A new native build
+  is required; an OTA cannot change the affected embedded runtime 1.11 binary.
+  Installed-device recovery on iPadOS 27.2.1 remains unverified.
+- **Retrospective / proposed guidance:** A visible Connect tap without a native
+  request trace did not establish a control. For future permission audits,
+  verify the OS authorization request and callback before interpreting a
+  missing sheet or a background transition as a test result.
+
+
+## 2026-11-15 — Storybook preview upload stopped on an R2 throttle response
+
+- **Symptoms / impact:** [PR 3349 CI run 43772080646](https://github.com/Asherlc/dofek/actions/runs/43772080646), job `132990573367` (`Storybook Preview / Deploy Storybook Preview`), failed while uploading a preview object. Production was unaffected.
+- **Evidence / cause:** The first failed upload returned HTTP `429` with S3 error `ServiceUnavailable`. A controlled AWS CLI 2.40.0 protocol replay reproduced the transfer-client difference: CRT exited on that response, while `classic` retried it and succeeded on the next response using the default standard retry budget. The pinned [CRT status classifier](https://github.com/awslabs/aws-c-s3/blob/1e5889547f1bdfd1d950829971503091e2dc91fd/source/s3_meta_request.c#L1808-L1829) and [recoverable error map](https://github.com/awslabs/aws-c-s3/blob/1e5889547f1bdfd1d950829971503091e2dc91fd/source/s3_util.c#L908-L925) align with the replay; AWS CLI 2.40.0's [standard retry checker](https://github.com/aws/aws-cli/blob/2.40.0/awscli/botocore/retries/standard.py#L502-L527) treats an unmodeled HTTP 429 as a throttling response. A native AWS CLI 2.40.0 `classic` upload to R2 also succeeded. The original CI transfer-client selection is inferred from AWS CLI 2.40.0's default `auto` behavior because the original run has no client-selection trace. The reason R2 returned the initial 429 is unknown.
+- **Direct fix / validation:** The Storybook workflow now explicitly configures `default.s3.preferred_transfer_client` to `classic` after preview metadata is ready and before either upload. This uses the normal SDK classifier for the observed response; retry mode and attempt budget remain at their defaults. See AWS's [transfer-client configuration](https://docs.aws.amazon.com/cli/latest/topic/s3-config.html#preferred_transfer_client) and Cloudflare's [R2 S3 API compatibility](https://developers.cloudflare.com/r2/api/s3/api/). The controlled replay and native R2 upload passed. The preceding CI run's application checks and required checks passed; hosted validation of this workflow change remains pending.
+- **Remaining risk / follow-up:** R2 may issue future throttling responses; the existing bounded default retry behavior remains responsible for handling retryable responses. This change does not establish why the original request was throttled or increase the retry budget.
+- **Original R2 incident:** The already verified hosted success run 43775800677 at 5efffdc (unchanged workflow) remains separate from the current head CI, which is pending. The R2 throttle outcome does not claim production deployment.
+
+## 2026-11-15 — PR 3349 activity stream checks fail
+
+- **Symptoms / impact:** PR 3349 failed one ClickHouse integration assertion and the first Stryker shard. No production impact.
+- **Failing steps / root cause:** [CI run 43745318435](https://github.com/Asherlc/dofek/actions/runs/43745318435) reported `activity-dedup.integration.test.ts:831` expected eight stream fields but received ten, including the new nullable skin-temperature fields. A local real-engine reproduction failed the same assertion. Stryker reported `33.33` against the unchanged `75` threshold: the query builder conditionally assembled selected-channel projections and omitted the source UNION/parameters when selection was empty, leaving behavior-changing branches untested because unit mocks do not execute ClickHouse SQL.
+- **Direct fix / validation:** Update the API integration expectation, use the fixed six nullable channel projections and unconditional stream UNION with empty selection arrays, and add a `skin_temperature` selection predicate within the stream temperature branch. The predicate keeps HR-only activity streams from reading decoded health-sensor history; it does not change the shared health-sensor query or measured-time bounds. Four real-engine suites passed (59 tests), focused unit suites passed (85 tests), `pnpm lint` passed, and recursive all-package typecheck passed. After loading 1,000 decoded readings outside the activity measurement window, actual ClickHouse response summaries remained stable: no source `read_rows/read_bytes` `1/1` and HR-only `17/1535` before and after the history increase. The regenerated changed-line Stryker scope contains no executable mutants; the only ignored mutant is the SQL template literal under the existing `StringLiteral` exclusion, so no numeric mutation score is available. No threshold or exclusion changed.
+- **Retrospective / remaining risk:** Real-engine query summaries exposed the HR-only history scan that [`EXPLAIN ESTIMATE`](https://clickhouse.com/docs/reference/statements/explain#explain-estimate) did not establish; per-query physical counters are also available from [`system.query_log`](https://clickhouse.com/docs/reference/system-tables/query_log). For SQL changes, compare actual response summaries with and without off-window history, and preserve the generated changed-line ranges. The final refactor's SQL semantics are verified by the ClickHouse suites; the changed-line mutation score remains unavailable because the changed SQL is a string literal.
+
+## 2026-11-15 — BoardSesh activity group lacks displayed grades
+
+- **Symptoms / impact:** Activity group
+  `324ed832-9b72-4bac-b6dc-5eaa0972c1d6` has seven BoardSesh logs with no
+  displayed grade. Read-only production inspection found each tick's raw
+  `difficulty` null, no personal reported grade, and no shared published grade.
+- **Evidence / root cause:** The importer used the personal tick difficulty and
+  the board's difficulty catalogue, but did not retain consensus/model
+  grades from `userAscentsFeed`. The server therefore had no crowd grade to
+  display for these ungraded personal ticks. A read-only live feed confirmed
+  angle-specific model and consensus grades are available for the source ticks;
+  no production records were changed. See the [BoardSesh mapping and pinned
+  upstream sources](boardsesh.md#implemented-in-dofek).
+- **Direct fix / validation:** The importer now retains the board grade
+  catalogue and exact tick, climb, mirror, and angle-matched ascent fields under
+  `raw.metadata`. The server uses a trusted rounded model grade or the source
+  consensus fallback for display and sorting, while personal grades remain
+  first. Focused provider and repository tests passed 166/166; the real-engine
+  BoardSesh provider integration suite passed 20/20, and `pnpm lint` passed.
+- **Remaining risk / follow-up:** The code is not deployed and the seven
+  existing records have not been re-synced, so their stored raw metadata and
+  displayed grades remain unchanged. After a normal deployment, run a normal
+  BoardSesh re-sync and verify the activity group's returned `displayGrade`
+  values. There was no production write or deployment during diagnosis.
+
+## 2026-11-15 — Sleep stage timeline rendered empty despite recorded intervals
+
+- **Symptoms / user impact:** The web Sleep page's Last Night's Stages panel
+  showed gridlines without a visible stage timeline or axis labels. The
+  existing Firefox session at [the Sleep page](https://dofek.fit/sleep) reproduced
+  the report; its View chart data disclosure contained timestamped stage values,
+  establishing that the intervals reached the client.
+- **Evidence / root cause:** The real-ECharts regression in
+  [Hypnogram.test.tsx](../packages/web/src/components/Hypnogram.test.tsx) reproduced
+  the blank rendering. Exact-value visual-map pieces generated SVG gradients
+  with coincident color stops and transparent spans. The value axis used
+  half-integer ticks while its formatter only labeled integer stages; the time
+  axis also needed explicit visibility. These were presentation defects, not
+  evidence of failed WHOOP ingestion.
+- **Direct fix / validation:**
+  [Hypnogram](../packages/web/src/components/Hypnogram.tsx) uses bounded stage
+  color ranges, integer stage ticks, and a visible time axis. Real ECharts SVG
+  rendering and rasterized-pixel tests failed before the fix and pass afterward.
+  The existing [default Storybook fixture](../packages/web/src/components/Hypnogram.stories.tsx)
+  also displayed all four colored stages and clock labels in the user's existing
+  Firefox session after the fix.
+  The [ECharts visual-map contract](https://echarts.apache.org/en/option.html#visualMap-piecewise.pieces)
+  documents both value and interval pieces. No retries, waits, or resilience
+  settings were added.
+- **Remaining risk / follow-up:** The fix requires normal deployment; local
+  validation does not establish that production has updated. The existing
+  overlapping-source selection may use stages from a different provider than
+  the daily summary, so this diagnosis does not establish their WHOOP origin.
+
+## 2026-11-15 — Manual FTP cutover CI validation gaps
+
+- **Symptoms / impact:** [PR #3351](https://github.com/Asherlc/dofek/pull/3351) could not merge after its first complete CI run. No production migration or deployment was performed. The local focused checks had not covered every affected integration fixture, the Cypress heading expectation, or the new migration's Squawk gate.
+- **First fatal evidence / causes:** In [Migration Lint](https://github.com/Asherlc/dofek/actions/runs/43773784762/job/132995653101), Squawk rejected migration 0187's 32-bit FTP column and immediately validated check, exiting 123. The new NP view also exposed fixture setup that omitted its summary/fence dependencies; [integration shard 1](https://github.com/Asherlc/dofek/actions/runs/43773784762/job/132995828999), [shard 3](https://github.com/Asherlc/dofek/actions/runs/43773784762/job/132995828985), and [shard 5](https://github.com/Asherlc/dofek/actions/runs/43773784762/job/132995829017) failed. Shard 5 also retained an MCP tool count of 38 after two tools were intentionally removed. The [web E2E job](https://github.com/Asherlc/dofek/actions/runs/43773784762/job/132995653044) still expected the retired ongoing eFTP heading. Mutation testing exposed surviving permanent behavior, including a 45.45 score against the unchanged 75 threshold in [threshold resolution](https://github.com/Asherlc/dofek/actions/runs/43773784762/job/132995943097).
+- **Direct corrections / current validation:** The [migration correction](https://github.com/Asherlc/dofek/commit/f10b3f614) aligns bigint storage, Drizzle's number mapping and the upsert cast, and follows the existing `NOT VALID` then `VALIDATE CONSTRAINT` convention. Fresh isolated Postgres tests verify the type, validated positive check, large-value round trip and nullable clears. Both SQL linters pass. Drizzle runs these statements in one transaction, so this does not establish reduced lock duration. Upstream introduced migrations 0187 and 0188 while this PR was in validation; the unreleased FTP migration is now 0189 with unchanged SQL and ordered after those upstream entries. Fixture corrections use canonical summary/fence builders in each isolated schema and retain current NP publication, tombstone and erasure checks; six affected integration files pass locally. The final merged migration chain must pass hosted validation.
+- **Local E2E prerequisites:** The isolated test stack pulled its pinned Redis image, completed the server build, then failed before web startup with `No such image: mirror.gcr.io/redis:8.6.3-alpine`. Pulling that exact image restored the prerequisite; the removal actor remains unresolved. The next full-reset attempt failed during image build with `ERR_PNPM_ENOSPC`. Authorized build-cache, unused-image and stopped-container cleanup did not restore usable space. The owner then approved eight specifically listed, unreferenced volumes: seven were already absent when removal was attempted, and only `pulsar-foundation_kafka_data` was removed by this task. Fresh inventory confirmed all eight absent, but the Docker filesystem still reported zero available space. An existing workspace database container also failed to start with an overlay2 `no space left on device` error; it was not recreated or reset. The remaining allocation owner is unresolved. No additional volumes, running containers, image tags, timeout/retry policies or global Docker settings were changed.
+- **Additional CI evidence:** The next [CI run](https://github.com/Asherlc/dofek/actions/runs/43782664536) passed web E2E with the corrected heading expectation, all five integration shards, migration lint and SQLFluff. That run's Spell Check failed on the legitimate PostgreSQL catalog field `convalidated` in the new schema assertions. Adding that field to the existing spelling vocabulary made the exact full CSpell command pass locally, without excluding files or changing the query. The [test correction](https://github.com/Asherlc/dofek/commit/056b57a4518127a602ef18dde4d02b28473d1ebe) passes 123 focused unit tests and puts all ten affected files above the unchanged mutation threshold. Full workspace typechecks, lint and CSpell pass locally. Independent review approved the corrected fixtures and validation; hosted CI remains required on the final merged revision.
+- **Remaining risk / follow-up:** Do not treat passing assertions, a successful cleanup command or an image pull as a passing workflow. Local Cypress remains blocked before test execution. Require the complete hosted gates on the final revision before merging; retain the local validation limitation. Visual/native acceptance remains separately unverified. Proposed testing guidance: run both new-migration linters before the first push and make every current-view integration fixture create its own required source tables and erasure fence.
+
+## 2026-11-15 — Local ClickHouse memory guard blocks FTP integration tests
+
+- **Symptoms / impact:** Local `pnpm test:integration -- packages/server/src/repositories/cycling-threshold-repository.integration.test.ts` failed before assertions with ClickHouse code 241, `MEMORY_LIMIT_EXCEEDED`, at the existing 1.25 GiB server guard. Production was unaffected.
+- **Evidence / root cause:** No concurrent query workload or abandoned test databases was found. Local allocator metrics reported approximately 1.32 GB allocated and 1.70 GB resident; the container limit remained 1.5 GiB. The allocation owner is unresolved. The stock allocator purge operation also hit the guard. Diagnostic logs are retained locally under `/tmp/opencode/manual-ftp/local-clickhouse-*`.
+- **Mitigation / validation:** Restarted only this workspace's ClickHouse service once through `pnpm compose -- restart clickhouse`, then used Compose's health wait. A read query succeeded afterward, with approximately 892 MB allocated. Data, volumes and configuration were retained; no limits, retries or waits were added to application code. The integration test then reached its assertions and exposed a separate SQL alias defect.
+- **Remaining risk / retrospective:** This restored local test execution but does not establish a permanent memory fix. If the guard recurs, capture the allocating workload before further remediation. Separating service readiness from assertion failures prevented treating the resource failure as test-first evidence.
+
+## 2026-11-15 — Missing cycling power prevents stale eFTP from decaying
+
+- **Symptoms / user impact:** Current computed cycling eFTP can retain a supporting effort more than six years old with only a small modeled decrease. The same threshold feeds intensity factor and power training stress, so the stale estimate also affects those derived values.
+- **Evidence / root cause:** Read-only production queries of `analytics.cycling_threshold_history`, `analytics.activity_summary_rows`, `analytics.cycling_power_observation_rows`, and `analytics.activity_power_curve` supplied a local replay through the unchanged [threshold algorithms](../packages/cycling-power/src/threshold.ts), reproducing the stored current value exactly. The [projector](../src/analytics/cycling-power-projector.ts) includes cycling activities without power. An unavailable normalized-power value marks the day's power dose unknown; any unknown day in the preceding two comparison windows disables decay. Frequent rides without power or with incomplete power coverage therefore prevent decay indefinitely. New effort candidates only replace the ongoing estimate when higher, and supporting evidence has no age limit. This is an incorrect successful result; no fatal application error was observed.
+- **Additional difference:** The application's [reference bank and duration policy](../src/analytics/cycling-power-policy.ts) are independent of Intervals.icu. Their numerical estimates must not be presented as an exact reproduction of that service.
+- **Fix / mitigation:** Investigation only; no calculation, production data, or configuration changed. Treat the displayed value as a model estimate with stale evidence while correction policy is decided. Missing power must not silently become measured zero power.
+- **Validation / remaining risk:** Separate self-review independently checked the blocked-day calculation against exported observations. Both decay semantics and reference-curve calibration remain unresolved; changing only the minimum qualifying effort duration does not address indefinite retention. No new timeout, retry, or resilience setting was introduced.
+- **Follow-up / retrospective:** Direct observation/history queries and an exact numerical replay isolated the cause without changing production state. Add a regression covering repeated power-unavailable cycling activities, and define evidence freshness and missing-load behavior before implementing a correction. The existing systematic debugging workflow applies; no additional operational tool is needed.
+
+## 2026-11-15 — Databasus backup process killed by memory-cgroup OOM
+
+- **Symptoms / impact:** The scheduled PostgreSQL backup
+  `6cae04a7-92f8-41b3-93dd-0c699bac810e`, created at
+  `2026-11-15 06:00:54 UTC`, failed after `59,764` ms with zero reported MB and
+  `Backup failed due to application restart`. The preceding completed record
+  `d786d1dc-dd10-4d89-ae12-6d872c093486` was created at
+  `2026-11-14 06:00:54 UTC`, with recorded `last_backup_time` at
+  `2026-11-14 06:04:29 UTC`; the
+  [Database Backup Freshness run 43749045666](https://github.com/Asherlc/dofek/actions/runs/43749045666),
+  job `132918679634`, failed at **Check newest database backup**. The service
+  was observed running `1/1` after restart; that does not establish backup
+  recovery.
+- **Evidence / root cause:** The kernel recorded a `CONSTRAINT_MEMCG` OOM at
+  `2026-11-15 06:04:06 UTC`, showed `pg_dump` in the Databasus cgroup, and
+  killed the Databasus `main` process. The checked-in service limit was
+  `209715200` bytes (`200M`); Databasus documents a 500 MB minimum RAM
+  requirement ([installation requirements](https://databasus.com/installation/)).
+  The scheduler remained enabled for `DAILY` at `06:00` with retries disabled
+  and `max_failed_tries_count=0`. The host data filesystem had 64 GB available.
+  Read-only evidence copies are in
+  `/tmp/opencode/ota-followup/backup-recovery-oom-only.log`,
+  `backup-recovery-failed-backup.log`, `backup-recovery-scheduler-state.log`,
+  and `backup-recovery-service-state.log`.
+- **Direct fix / validation:** Increase only the Databasus Swarm memory limit
+  to `512M` in `deploy/docker-compose.yml`, keeping image `v3.32.1`, backup
+  schedule, encryption, storage, and the existing 24-hour freshness gate. A
+  full `docker stack config` render of `deploy/docker-compose.yml` with
+  `deploy/stack.oracle.yml` passed using canonical validated deploy
+  environment files; rendered output was discarded. Locally, Databasus
+  `v3.32.1` completed encrypted synthetic backup
+  `82990a0f-ff13-413e-9178-f7cfd16d06e5` for 750,000 rows in 86,868 ms
+  (reported size 795.03 MB). Peak container memory was 536,563,712 bytes,
+  307,200 bytes below the 536,870,912-byte limit, with no OOM or restart.
+  This narrow margin does not establish production-sized backup headroom. The
+  supported Databasus
+  restore completed into isolated synthetic database `validation_restored`
+  (restore `35619777-fdd8-43d0-b0de-2d90f79020a1`); source and restored
+  aggregates matched across all 750,000 rows (`750000|281250375000|-5087423379273388987779`).
+  The container restart count was `0`. Evidence is retained as supplemental
+  local artifacts under `/tmp/opencode/ota-followup/`. The
+  recovery runbook explains the minimum RAM requirement and that fixture
+  success does not establish production recovery.
+- **Production recovery, 2026-11-16 UTC:** The reviewed memory fix merged in
+  [PR #3354](https://github.com/Asherlc/dofek/pull/3354), but normal admission
+  correctly stopped on unresolved
+  [server deployment 7811978352](https://api.github.com/repos/Asherlc/dofek/deployments/7811978352).
+  Its original [stack job](https://github.com/Asherlc/dofek/actions/runs/43775025714/job/133004641705)
+  had already deployed source `3afa94e70e71bc0b0802d1a509c1e5d8b2b00c02`
+  before failing backup freshness and skipping the Sentry deployment record.
+  The user approved a one-time operator exception: acquire the existing server
+  concurrency group, apply the committed `512M` limit with the stock
+  `docker service update --limit-memory 512M --detach=false dofek_databasus`,
+  and verify the missing gates before reconciling that same receipt. The
+  [temporary lock-holder job](https://github.com/Asherlc/dofek/actions/runs/43805725717/job/133095945326)
+  serializes this window; it runs no deployment or backup commands and is not
+  evidence that the original failed workflow succeeded. The operator update
+  converged at 536,870,912 bytes. Allowlisted pre/post inspection preserved the
+  immutable Databasus image, mounts, placement, networks and other operational
+  fields, with only Docker's empty-reservations normalization in addition to
+  memory. Web and worker specifications remained unchanged.
+- **Production backup / restore evidence:** Backup
+  `605089cc-9d8d-4eba-bd6e-59374213c479`, created at
+  `2026-11-16 04:46:12 UTC`, completed with encryption enabled. Its R2 object
+  `Health-20261116-044612-605089cc-9d8d-4eba-bd6e-59374213c479`
+  and matching `.metadata` object were written at `04:48:16` and `04:48:17`
+  UTC; the sidecar identifies the same backup and encrypted format. The
+  unchanged 24-hour freshness checker passed. The authenticated Databasus
+  download decrypted that exact backup; a full sequential `pg_restore`
+  exited zero against an isolated local PostgreSQL 18.3 / TimescaleDB 2.26.4
+  target, with ownership and ACL restoration excluded for the scratch target.
+  Migration count/hash, 104 fitness tables, 24 fitness views, extension
+  versions, and representative counts matched. There were no invalid fitness
+  indexes or unvalidated fitness constraints. The restored activity count was
+  4,985; the later live count was 4,986, with exactly one live activity created
+  after the backup began and none in that time range in the restored snapshot.
+  This is snapshot-aware validation, not a claim of equality to a later live
+  database. The scratch database had an internal-only network and no published
+  ports. It and its volume were removed, and the decrypted download deleted.
+  Local command and aggregate artifacts supplement the durable run, job and
+  receipt links below.
+- **Other recovery gates:** Both live web replicas passed their
+  internal readiness checks for Postgres, ClickHouse and queues; the CDC
+  health-state probe and public authentication-provider API also passed. A
+  request to the public `/readyz` URL returned 404 and is not counted as an
+  external readiness pass. The finalized
+  [exact-source Sentry release](https://east-bay-software.sentry.io/releases/3afa94e70e71bc0b0802d1a509c1e5d8b2b00c02/)
+  already included both `dofek-web` and `dofek-server`; its missing production
+  deployment record `181173543` was added at `2026-11-16 04:56:37 UTC`, labeled
+  as operator recovery. Independent evidence review passed, followed by
+  immediate checks of the exact running lock, two web replicas and worker,
+  Databasus, full target history, and the original pending record. Exactly one
+  operator success status, `22286656379`, was added to that
+  [existing receipt's status history](https://api.github.com/repos/Asherlc/dofek/deployments/7811978352/statuses)
+  at `05:08:32 UTC`. Its source, image, payload and original pending status
+  were preserved; GitHub updated the record's `updated_at` timestamp. The
+  original failed workflow remains failed. The dedicated lock-holder run was
+  then cancelled and its temporary workflow reverted and pushed; no
+  maintenance workflow remains in the intended steady state.
+- **Normal deployment verification:** The resumed
+  [normal CI run, attempt 2](https://github.com/Asherlc/dofek/actions/runs/43803081599/attempts/2)
+  completed successfully at `2026-11-16 05:42:52 UTC`. Its
+  [server stack job](https://github.com/Asherlc/dofek/actions/runs/43803081599/job/133105445356)
+  passed migrations, causal CDC verification, Kafka/topic-policy checks,
+  backup freshness and Sentry. The workflow finalized
+  [new server receipt 7816103842](https://api.github.com/repos/Asherlc/dofek/deployments/7816103842)
+  with [success status 22288158993](https://api.github.com/repos/Asherlc/dofek/deployments/7816103842/statuses)
+  at `05:42:36 UTC`; this receipt required no manual status write. All nine
+  named quality contexts passed on source
+  `4af084fd1f2077174a41c4b674ac54a915ee2362`. A check after deployment found two
+  healthy web replicas and one healthy worker on that exact source and digest
+  `sha256:59be4ad26ca837fe7742a76921d1fd035a2745c050d1bd839c9346a8961cf0d3`.
+- **Scheduled validation / completion:** The next automatic daily backup,
+  `a993b099-96cc-46dd-abd0-1869d37edab8`, started at
+  `2026-11-16 06:00:41 UTC` and completed encrypted in `145,899` ms. Its R2
+  object and matching encryption sidecar identify the same backup and were
+  written at `06:03:07` and `06:03:08 UTC`. Databasus remained `1/1` with the
+  committed `512M` limit. The subsequent
+  [scheduled freshness run](https://github.com/Asherlc/dofek/actions/runs/43816981128)
+  started at `06:28:28 UTC` and passed at `06:29:30 UTC`; the
+  [checker job](https://github.com/Asherlc/dofek/actions/runs/43816981128/job/133131159701)
+  named that automatic backup's sidecar and reported an age of `0.44` hours.
+  No manual workflow dispatch substituted for this scheduled check. All
+  operational recovery acceptance passed, and the recovery-monitor heartbeat
+  was removed. The earlier credential-exposure incident still requires its
+  separate owner response; the Databasus administrator reset does not close it.
+- **Password reset privacy correction, 2026-11-16:** The authorized legacy
+  password reset kept its generated value out of chat, captured tool output
+  and shell history, but passed it in the `docker exec` command arguments.
+  Docker includes those arguments in exec events
+  ([implementation](https://github.com/moby/moby/blob/06db1734267bf7770914b417bff6556d835bf8cc/daemon/exec.go#L151-L154));
+  the reset process also receives them. The earlier privacy claim therefore
+  did not establish that privileged event or process records excluded the
+  password. These records have not been inspected, and retention or access by
+  another party is unverified. No additional password reset, log inspection or
+  cleanup was performed during the documentation correction. The runbook now
+  prefers the supported authenticated HTTPS password-change API, identifies
+  the conditional email-reset flow, and states the CLI's input limitations.
+  Any further credential rotation or event-retention investigation requires
+  separate authorization; the operational backup/deployment checks above do
+  not establish remediation of this credential exposure path.
+- **Retrospective:** Kernel/process correlation established the memory cause;
+  a real encrypted backup and isolated restore established recovery beyond
+  service liveness. Independent review and fresh target-lock/history checks
+  prevented treating the original failed workflow as successful. The access
+  recovery procedure is now in the backup runbook, with pinned supported HTTP
+  paths, legacy CLI limitations and private secret-storage guidance. `512M`
+  meets Databasus's documented minimum; no retry, timeout, schedule or freshness threshold was
+  changed to make the checks pass. The existing backup runbook and CI diagnosis
+  workflow covered the recovery; no additional operational framework is needed.
+
+## 2026-11-15 — OTA publisher rejected a nested trusted checkout
+
+- **Symptoms / impact:** Production OTA run
+  [43745526857](https://github.com/Asherlc/dofek/actions/runs/43745526857)
+  stopped before upload, so it did not publish its selected update. The
+  existing [OTA intent deployment record 7808135811](https://api.github.com/repos/Asherlc/dofek/deployments/7808135811)
+  was later reconciled once to `inactive` with `auto_inactive: false`; its
+  [deployment status list](https://api.github.com/repos/Asherlc/dofek/deployments/7808135811/statuses)
+  records exactly one inactive status. The production server baseline
+  [deployment record 7808336097](https://api.github.com/repos/Asherlc/dofek/deployments/7808336097)
+  was initialized for source `d049f86a57461e6e15e72b9f0707e26b4a085a82` and
+  image digest
+  `sha256:027b41d0f5762ef4560fdc33168cfd16a8f8ba9c060cead0c434d2906a11cdef`;
+  its [deployment status list](https://api.github.com/repos/Asherlc/dofek/deployments/7808336097/statuses)
+  records the successful baseline status. The source and digest were verified
+  in the successful original [release run, attempt 1](https://github.com/Asherlc/dofek/actions/runs/43662538842/attempts/1)
+  and [server stack verification job](https://github.com/Asherlc/dofek/actions/runs/43662538842/job/132654903427).
+  These operator-owned recovery writes have durable record and status links;
+  local recovery packets are supplemental implementation evidence.
+- **Failing job / step / evidence:** The original [OTA publisher job 132917033920](https://github.com/Asherlc/dofek/actions/runs/43745526857/job/132917033920)
+  stopped at **Publish OTA update**. Its supplemental workstation log copy
+  (`/tmp/opencode/task7/monitor-ota-publisher.log`, lines 3192–3196) showed
+  `?? ../../.release-tools/` followed by `Error: Commit all changes. Aborting...`.
+- **Root cause / direct fixes:** The workflow checked out current trusted
+  release controls as a nested `.release-tools` directory inside a historical
+  mobile candidate. EOAS treated that auxiliary checkout as candidate source
+  dirt. The workflow now adds only `/.release-tools/` to that runner clone's
+  Git `info/exclude`, found with `git rev-parse --git-path info/exclude`, before
+  candidate verification. Git documents `info/exclude` as a local exclude
+  source and `/`-anchored patterns as worktree-root paths
+  ([Git ignore documentation](https://git-scm.com/docs/gitignore)). The
+  tracked `.gitignore`, global Git configuration, and EOAS dirty-source guard
+  are unchanged. Tests execute the actual step in a historical temporary Git
+  candidate without a `.gitignore`; tracked edits and untracked candidate app
+  files independently remain dirty and are rejected by the installed EOAS
+  guard.
+  A local `expo-updates runtimeversion:resolve --platform ios --workflow
+  managed` comparison on the same isolated candidate, with identical synthetic
+  public app ID and Sentry DSN, returned the same runtime hash and identical
+  tracked fingerprint-source paths and hashes before and after the exclude
+  entry. Resolver output and its comparison are retained as supplemental local
+  implementation evidence under `/tmp/opencode/ota-followup/`.
+- **Server retry failure and parser fix:** The operator's server admission
+  retry [job 132922667909](https://github.com/Asherlc/dofek/actions/runs/43745526857/job/132922667909)
+  failed because the captured GraphQL response represented `Deployment.payload`
+  as a string containing another JSON-encoded string. GitHub documents
+  [`Deployment.payload` as `String`](https://docs.github.com/en/graphql/reference/deployments#deployment);
+  the two-layer encoding was observed in this response, not assumed as a
+  universal API format. One decode left a string, so the baseline source check
+  reported that deployment `7808336097` did not contain a full source SHA. This
+  was a parser-boundary defect, not a missing or invalid baseline. Both server
+  and OTA history readers now accept the observed two-layer encoding (and
+  existing object or one-layer object-string forms), then reject malformed,
+  triple-encoded, or non-object payloads before mutation. Source SHA, commit
+  OID, digest/runtime, UUID, current-live identity, and intent-ordering checks
+  remain in force. The captured response and decode proof under
+  `/tmp/opencode/ota-followup/` are supplemental implementation evidence.
+- **Validation boundary / remaining risk:** The aux-checkout and payload
+  regressions, workflow checks, and focused local suites validate fixtures and
+  code only. No post-fix production publisher run or production OTA republish
+  has occurred; the existing server retry used the old control source and
+  failed before the parser fix. A future production retry requires the new
+  trusted controls and fresh normal release admission. TestFlight receipt
+  deployment [7808157768](https://api.github.com/repos/Asherlc/dofek/deployments/7808157768)
+  and its [deployment status list](https://api.github.com/repos/Asherlc/dofek/deployments/7808157768/statuses)
+  record the successful upload; the corresponding [upload job](https://github.com/Asherlc/dofek/actions/runs/43745526857/job/132917033959)
+  passed without re-upload. The earlier disclosed credential exposure remains
+  a separate, unresolved operator-owned follow-up; this work did not read or
+  rotate production credentials. Local fixture, workflow, and API capture files
+  under `/tmp/opencode/` are supplemental implementation evidence, not required
+  operator instructions.
+
+## 2026-11-15 — Local Docker disk pressure during CI gate validation
+
+- **Symptoms / impact:** Local ClickHouse reported `errno 28` and restarted
+  repeatedly during Task 1 setup; there was no production impact. The Docker VM
+  filesystem was full with 18.8 MiB free and nine ClickHouse restarts.
+- **Evidence / root cause:** Inspected disk state showed disposable stopped
+  container storage had exhausted the VM. Build-cache pruning reclaimed 0 B;
+  removing 12.2 GiB of inspected stopped containers under the existing cleanup
+  approval restored 11.6 GiB free (84% used). No running container or named
+  database volume was removed.
+- **Fix / validation:** ClickHouse then stayed healthy and `SELECT 1` succeeded;
+  local validation continued. The issue was workstation Docker capacity, not
+  application behavior. No timeout or retry changes were made.
+- **Remaining risk / follow-up:** Stopped-container accumulation can fill the
+  Docker VM again. Inspect actual disk and container usage before pruning; keep
+  all running services and named database volumes intact.
+
+### Later recurrence during sleep timeline verification
+
+- **Symptoms / impact:** The sleep timeline branch's database integration suite
+  stopped at Compose readiness before Vitest ran. Analytics SQL lint also failed
+  when ClickHouse tried to write a temporary file. This blocked local validation;
+  no production impact was established.
+- **Evidence / root cause:** Postgres initialization failed at `CREATE DATABASE
+  "health"` with `could not create directory "base/16384": No space left on
+  device`; later health checks reported `database "health" does not exist`.
+  ClickHouse reported error 75 / errno 28, with 0 B available on its 78.44 GiB
+  filesystem. Builder-cache and unused-image pruning each reclaimed 0 B, and
+  there were no stopped containers to remove.
+- **Mitigation / unresolved status:** Read-only inspection identified an unused
+  `goofy-sloth_clickhouse_data` volume using 2,916,468 KiB, with no container
+  references. The user explicitly approved its deletion; it was rechecked as
+  unused and removed, consistent with the
+  [Docker recovery boundaries](testing.md#docker-disk-recovery). Docker still
+  reported 0 B available afterward, and creating the local `health` database
+  still failed with errno 28. The volume's absence was verified. The user then
+  explicitly approved a further list of 12 unused ClickHouse volumes. Each was
+  rechecked as unused and removed; disk availability reached 4.2 GiB, and the
+  local `health` database was created successfully. Before integration setup
+  could create its template database, the filesystem filled again. The first
+  failing statement was `CREATE DATABASE` in `createTemplateDatabase`, with
+  `could not create directory "base/31029": No space left on device`.
+  Analytics SQL lint again failed on ClickHouse errno 28. No volume outside
+  these approved lists was deleted.
+- **Continued investigation:** Six running ClickHouse containers from other
+  workspaces were repeatedly emitting current file-access/rotation failures
+  through Docker's `json-file` logger with no configured size/retention options.
+  A bounded two-second log read from `glorious-bobcat-clickhouse-1` returned
+  702,810 bytes. This is evidence of an ongoing log flood, but its exact share
+  of Docker disk usage was not measured. This workspace's ClickHouse data was
+  about 37 MiB and Postgres data about 92 MiB. The user separately approved
+  stopping/removing those six containers. They were stopped and removed
+  without deleting volumes; all six named ClickHouse database volumes were
+  verified to remain. Docker subsequently reported 125.7 GiB capacity and
+  47.7 GiB free; this task did not resize the VM. The workspace services were
+  restored through `pnpm compose:up` and passed their health checks. The exact
+  allocation of the original full disk remains unresolved; the log flood is
+  an observed contributor rather than a measured accounting of all usage.
+- **Validation / remaining risk:** Disk space and service health recovered;
+  analytics SQL lint and all seven sleep-router real-engine integration tests
+  passed. The new regression's lookup was corrected to match its independently
+  seeded overnight window: the chosen record is not necessarily present in
+  the separate overlapping-record list. No application behavior was changed
+  to satisfy that fixture correction. The
+  removed containers' workspaces must recreate their ClickHouse services when
+  needed. Unbounded container logs remain a separate local-environment
+  follow-up. No timeouts, retries, or ignored checks were added.
+
+## 2026-11-15 — CI release refactor startup and fixture failures
+
+- **Symptoms / impact:** Several CI attempts during PR #3348's workflow refactor
+  failed before useful validation or at a workflow/test gate. PR preview
+  publishing ran, but no production publisher ran; there was no production
+  impact. Runs
+  [43700412759](https://github.com/Asherlc/dofek/actions/runs/43700412759) and
+  [43701761919](https://github.com/Asherlc/dofek/actions/runs/43701761919)
+  created zero jobs. GitHub's workflow validation banner identified the
+  reserved `GITHUB_TOKEN` name in a custom `workflow_call` secret declaration.
+- **Direct fixes / validation:** Removed the conflicting reusable-workflow
+  secret declarations and caller mappings while preserving automatic token
+  use and job permissions. The next run,
+  [43703141677](https://github.com/Asherlc/dofek/actions/runs/43703141677),
+  started jobs and exposed a missing checkout before loading the local OTA
+  composite action; adding the trusted workflow checkout fixed that startup
+  error. Run [43712342423](https://github.com/Asherlc/dofek/actions/runs/43712342423)
+  exposed a missing `ENVIRONMENT_URL` in the summary fixture's Node environment;
+  the existing variable destructuring was corrected and the focused publication
+  tests passed.
+- **WHOOP test-fixture failure:** Run
+  [43714049423](https://github.com/Asherlc/dofek/actions/runs/43714049423)
+  failed an iOS bridge assertion that expected one matching Sentry event and
+  observed two. Local targeted reproduction traced these to two distinct
+  operations: constructor-queued background uploader reconciliation and the
+  explicit purge failure. The test had installed a failing filesystem path
+  while startup reconciliation could still be running. This was a test-setup
+  race; the CI artifact did not prove a production privacy defect. The fixture
+  now uses its existing SQLite cutoff-failure trigger to isolate the explicit
+  purge while preserving account attribution, the exactly-one purge assertion,
+  queued-configuration blocking, and recovery checks. The corrected bridge
+  passed five consecutive Xcode iterations, the WHOOP suite passed 213 tests,
+  and the current-head run
+  [43728671501](https://github.com/Asherlc/dofek/actions/runs/43728671501)
+  passed.
+- **Outcome / remaining risk:** These causes were corrected separately; no
+  failed run was treated as fixed by rerunning it. The local Docker issue and
+  these CI failures caused validation delays only. The earlier credential
+  exposure incident remains a separate owner-led follow-up and is not claimed
+  mitigated by this work.
+
 ## 2026-11-09 — Cycling training stress unavailable after history publication fails
 
 - **Symptoms / impact:** A cycling activity has normalized power but no Training Stress Score. Read-only production queries found normalized power of 165.397 W in `analytics.cycling_power_observation_rows`, no corresponding `cycling_activity_power_metrics` row, and no published history for the affected account. Its completed cycling activities span 2009–2026, producing approximately 7,492 daily and activity history events.
@@ -35437,6 +36268,24 @@ Integration shard 1 subsequently reported one remaining case: `healthspan.integr
 - **Scope / impact:** [SERVER-7Y](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-7Y) and [SERVER-7M](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-7M) remain unresolved. These are operator admission failures, separate from Wahoo source failures and Strava job recovery. Each has two recorded events, last seen November 3.
 - **Original failures:** Both events identify `checkCapacity` in `/app/operator-full-activity-resync.ts`. SERVER-7M event `f70e9060cec4419091fbfd33f6bb50c8` failed with `Website health returned HTTP 503; no further providers will start` at 06:14:53.218 UTC. Its breadcrumbs show HTTP 200 at 06:14:23.154, then 503 at 06:14:53.214 while observing a delayed Strava job. SERVER-7Y event `b8c34f0bdfeb46f4b48be482818567ad` failed with `Data disk has less than 15 GiB free; no further providers will start` at 15:43:17.241. Its retained controller log records Ride with GPS starting at 15:23:42.855 with rounded headroom of 19 GiB and stopping at 15:43:17.254; no completion event follows. Health was HTTP 200 immediately before the disk failure.
 - **Current exact-context validation:** At 15:38:28.402 UTC, read-only inspection found original container `c0fed2c1704e` running/unpaused with `/mnt/dofek-data` mounted at `/host-data`. Its source exists at `/app/operator-full-activity-resync.ts`, rather than `/app/scripts/`. Evaluating only its unchanged `checkCapacity` function in an isolated Node context passed; no provider loop, database initialization or enqueue function ran. `statfs` reported **37,424,902,144 available bytes (34.85 GiB)** against the unchanged **16,106,127,360-byte (15 GiB)** threshold. A separate same-container public `/healthz` request returned HTTP 200 JSON `status:ok`; web replicas were 2/2. Container liveness does not prove controller completion.
+- **Current operation startup blocker (November 16):** Read-only inspection of
+  `dofek-full-activity-resync-20261103-independent` at 17:23 UTC found it still
+  running since November 12 with `OpenStdin=true`, `StdinOnce=true`, and
+  `AttachStdin=true`. Its only process is
+  `node /app/operator-full-activity-resync.ts`, with three seconds of
+  accumulated CPU and no terminal log output. The live script first reads all
+  of stdin to EOF and parses that JSON before loading `.env`, initializing
+  services, or emitting its `plan` event; `/proc/1/wchan` reported `ep_poll`
+  and fd 0 was a pipe. Startup is still waiting for stdin to close, before any
+  provider pass. A fresh public `/healthz` request returned HTTP 200 in 0.318
+  seconds. No input was sent because supplying the startup payload would start
+  the full 17-provider history pass. If the full-history pass is still
+  intended, the authorized operator must provide its intended payload through
+  the attached launcher and retain the resulting provider and terminal events
+  before operation acceptance. This current
+  startup finding does not establish the missing response body or backend
+  identity for the historical November 3 HTTP 503; keep that attribution
+  unknown.
 - **Historical correlation / limits:** Axiom retains web startup records at 06:14:34.501 and 06:14:47.953 UTC. The [production stack job](https://github.com/Asherlc/dofek/actions/runs/41586091167/job/125758695276) reports web `update_state=updating` at 06:14:53.579, correlating SERVER-7M with rollout. The historical response body/routing decision is absent from the inspected evidence, so the exact 503 source remains unproven. The [earlier storage investigation](#2026-11-03--storage-headroom-blocks-full-history-recovery) documented process-held ClickHouse parts and successful maintenance before 01:00 UTC; that does not establish the cause of SERVER-7Y's later 15:43 disk drop. Current headroom does not establish a durable remedy for that drop. Recent Axiom records confirm ingestion is working; queries followed the [observability runbook](axiom-observability-runbook.md).
 - **Disposition / next decision:** No runtime code/configuration, provider replay, service restart, deployment, disk cleanup or Sentry status change was made. Both guard conditions currently pass, but original full-pass completion and the underlying historical causes remain unresolved. Escalate for direction before further diagnosis or a coordinated recovery with the provider owners. No resilience knob was introduced; preserve the existing disk threshold, health endpoint and provider-stop behavior.
 - **Retrospective / proposed improvement:** Exact Sentry frame paths and controller logs prevented confusing a live container with successful ingestion. Next time use systematic debugging and the Sentry workflow, and record guard output plus the controller's terminal event separately. Proposed addition to the processing-status runbook, for operator agreement: “For operator resync closure, retain the exact guard function/path, same-container disk and health evidence, terminal controller event, and affected provider completion; a passing preflight or running container alone is insufficient.”
@@ -35460,6 +36309,48 @@ Integration shard 1 subsequently reported one remaining case: `healthspan.integr
 - **Local verification:** Approved cleanup removed13 bridge networks, each rechecked for zero attached containers. No existing container or volume was removed by that cleanup. Full lint and root/server/web typechecks passed; the one-worker unit/mobile tier passed1,468files/24,370tests (2files/19tests skipped). Qualification containers, empty test volumes and HTTP services/tunnels were removed. The workspace ClickHouse service was stopped after lint, preserving its database volume.
 - **Read-only health snapshot:** November11 at20:59UTC, public health returned200/statusok; core containers and CDC health checks were healthy, with web2/2. Data-disk availability was30,315,843,584bytes (28.23GiB), above the unchanged15GiB admission threshold. Recent Axiom logs still showed the separate theCrag HTTP400 access denial; service availability does not establish complete provider recovery. No additional storage capacity is indicated by this snapshot.
 - **Release boundary / retrospective:** Merge follows the existing automatic current-main CI/release workflow; disk-directory provisioning and OCI planning are no longer prerequisites. Preserve the canonical drain, migration and CDC gates, and coordinate the paused Strava queue before worker interruption. Native runtime checks and review made the restricted log contract concrete; use the [observability runbook](axiom-observability-runbook.md) for future failures and retain response/router evidence at the first failed health check. No timeout, retry, sampler or custom validation machinery was added.
+
+## 2026-11-16 — Peloton null summaries reject a full-history graph response
+
+- **Symptoms / impact:** During the user-authorized SERVER-7Y provider pass,
+  Peloton processed 604 workouts and 238,440 metric-stream records. The parent
+  BullMQ job completed at 21:55:42.701 UTC, but its provider result and matching
+  manual `fitness.sync_log` row at 21:55:42.673 UTC explicitly reported an error.
+  Queue completion did not establish successful full-history ingestion; no
+  later provider was admitted.
+- **Evidence / cause:** The first fatal worker line at 21:55:42.648 UTC was
+  `Peloton returned an invalid performance-graph response`. One authorized
+  read-only GET of the exact failed graph at 22:03:44.800 UTC returned HTTP 200
+  JSON. Schema validation rejected six `null` values at
+  `average_summaries[0..3].value` and `summaries[0..1].value`, where the
+  [summary schema](../packages/peloton-client/src/types.ts) required numbers.
+  Output, cadence, resistance and speed each had an empty values array.
+  The [metric parser](../packages/peloton-client/src/parsing.ts) consumes those
+  arrays and does not ingest summary aggregates. The response inspection used
+  existing credentials without refresh/save or retries; its raw body is retained
+  privately with mode `0600`, and shared evidence contains only status, schema
+  paths, types and counts.
+- **Direct correction / validation:** Accept `number | null` for summary
+  values while retaining validation of other types. A sanitized schema regression
+  failed before the correction because it expected a number and received null.
+  Numeric summaries and empty metric arrays remain unchanged; strings, objects,
+  arrays, booleans and missing summary values remain invalid. Missing values
+  are never converted to zeros, and no sensor samples are invented.
+  All 174 focused package/provider tests passed, as did full lint, workspace
+  typechecks and the full unit/mobile tier (24,789 passed, 19 skipped). Offline
+  replay of the retained response passed without another upstream request.
+- **Production status / remaining risk:** This local parser correction is not
+  deployed. The full pass remains incomplete; no retry, merge or release was
+  performed for this correction. Empty upstream metric arrays remain unavailable
+  data. The separate historical SERVER-7Y disk-growth cause remains unknown,
+  and its correct 15 GiB fail-fast guard is retained. The accepted incomplete
+  Wahoo source was not fetched or imported again.
+- **Retrospective / proposed guidance:** Comparing the queue state with the
+  manual sync result prevented a false success claim. A single targeted response
+  identified the schema mismatch without replaying the full provider. Proposed
+  provider-runbook addition: “When an HTTP 200 response fails validation, retain
+  a private payload and share schema paths/types before changing the boundary.”
+  No retry, timeout, suppression or fallback was introduced.
 
 ## 2026-11-02 — theCrag scheduled sync warning after upstream gateway failures
 
@@ -37240,6 +38131,7 @@ Final review also identified a classification-priority regression: the new trans
 - **CI qualification blocked by Expo package alignment (unresolved):** On `1b27d2ea5`, [Metro Bundle job 131355721456](https://github.com/Asherlc/dofek/actions/runs/43267532613/job/131355721456) failed at `cd packages/mobile && pnpm expo install --check`. Its first fatal diagnostic at 17:17:46 UTC is `Found outdated dependencies`, followed by exit 1. The diagnostic expects Expo `~58.0.25` and `expo-dev-client` `~58.0.20`, while this repository pins `58.0.24` and `58.0.19`. This is an SDK dependency-validation failure before bundle export; Expo documents the [compatibility check](https://docs.expo.dev/more/expo-cli/#version-validation). No package pin, gate, exclusion, retry, or timeout was changed. The restarted broad local unit/mobile run was interrupted after this prerequisite failed, and is not counted as passing. Dependency alignment and matching-head CI remain outstanding; the PR is not ready to merge. Proposed preflight improvement: run the documented Expo compatibility check before long mobile validation.
 - **Approved CI correction:** The user requested fixing CI. The [latest failed Metro job](https://github.com/Asherlc/dofek/actions/runs/43268391881/job/131359331451) reproduced the same dependency diagnostic on `11dde9ff2` at 17:23:25 UTC. The live [Expo registry record](https://registry.npmjs.org/expo/latest) and [development-client registry record](https://registry.npmjs.org/expo-dev-client/latest) confirmed `58.0.25` and `58.0.20` as the latest stable releases at correction time. Stock `pnpm add --save-exact` updates those two pins and the launcher's matching transitive patch, regenerating peer references and the existing version-specific release-age entries. Other package versions and patch hashes are unchanged. The [PR validation record](https://github.com/Asherlc/dofek/pull/3284) captures the same compatibility command failing before and passing afterward, plus frozen-lockfile installation. No compatibility gate, SDK exclusion, broad release-age policy, retry, or timeout was changed; matching-head CI remains the acceptance gate.
 - **CI correction local checks:** The [same validation record](https://github.com/Asherlc/dofek/pull/3284) records passing root/server/web/mobile TypeScript checks and full repository lint after alignment. Independent read-only review found no dependency-diff issues. Full unit/mobile tests and matching-head bundling/native CI are still pending at push time; no release or Sentry resolution has occurred.
+- **Telemetry follow-up (2026-11-16):** The login screen now emits structured `legal-document` logs for browser requests and the resolved `WebBrowserResult.type`; rejected calls add `operation=WebBrowser.openBrowserAsync` to the existing Sentry exception. The logs omit the full URL and page contents. Expo's [SDK 58 iOS implementation](https://github.com/expo/expo/blob/expo%4058.0.22/packages/expo-web-browser/ios/WebBrowserModule.swift) resolves on presentation or dismissal outcomes, while Android's [implementation](https://github.com/expo/expo/blob/expo%4058.0.22/packages/expo-web-browser/android/src/main/java/expo/modules/webbrowser/WebBrowserModule.kt) returns `opened` after launch. Neither result verifies document loading or affected-device presentation. The regression test failed before instrumentation and passed afterward; production rollout and affected-device acceptance remain outstanding.
 
 ## 2026-11-12 — Apple Health sync recording deadlocks with a concurrent sync-log write (unresolved)
 
@@ -38125,3 +39017,1909 @@ Local qualification and CI are separate from production throughput acceptance. T
   tasks reproduced transport races without another administrator prompt.
   Proposed runbook wording: “Host and Simulator regressions validate ownership
   and formatting; verify background scheduling and CPU recovery on the device.”
+
+## 2026-11-15 — Skin temperature absent from web Recovery
+
+- **Symptoms and impact:** the user could not find WHOOP skin temperature on
+  Recovery or alongside activity heart rate. Web Recovery did not offer the
+  metric; activity charts did not expose the decoded temperature channel.
+- **Evidence:** working Axiom logs showed current `sensorRecords`
+  `upload_published` events with matching accepted/published counts and no
+  filtered records. Read-only production queries found cloud temperatures and
+  decoded BLE temperatures through November 15. The live `dailyMetrics.list`
+  cache contained temperatures, and the existing signed-in Firefox session
+  rendered the Body temperature chart after the pending query completed.
+- **Root cause:** the web Recovery route never requested or rendered skin
+  temperature; the activity source/stream contract omitted it. Missing ingestion
+  was not established. The [Recovery route](../packages/web/src/routes/training/recovery.tsx)
+  and [activity metric contract](../packages/server/src/contracts/activity-metric-sources.ts)
+  define these UI boundaries. Sanitized traceable evidence:
+  [whoop-skin-temperature-evidence.md](whoop-skin-temperature-evidence.md).
+- **Remediation:** the approved [design](superpowers/specs/2026-11-15-whoop-skin-temperature-design.md)
+  reuses existing decoded samples, activity source controls, and daily metrics.
+  Activity charts now expose a selectable skin-temperature channel with original
+  measurement times, fractional units, and source/device priority. Web Recovery
+  queries and charts the existing daily values. Implementation is tracked in
+  the [plan](superpowers/plans/2026-11-15-whoop-skin-temperature.md); production
+  release acceptance remains separate.
+- **Local validation and resource blocker:** the canonical integration command
+  initially stopped before test collection because Redpanda could not allocate
+  an asynchronous I/O slot: `aio-nr = aio-max-nr = 65536`. With explicit user
+  approval, a transient local container raised only the Docker VM's runtime
+  `fs.aio-max-nr` to `1048576`, verified by readback; no persistent configuration
+  or other workspaces were changed. Redpanda's
+  [readiness checklist](https://docs.redpanda.com/streaming/25.3/deploy/redpanda/manual/production/production-readiness/)
+  documents that AIO ceiling. The unchanged integration wrapper then ran the
+  source-selection, hardware-label, and stream-lifecycle suites: 26 tests passed.
+  Amended unit/mobile tests, repository lint, and recursive typechecks passed.
+  Independent review caught and corrected SQL quoting, source priority,
+  inconsistent fixtures, fractional formatting, and mobile chart interactions.
+  No retry, timeout, or product resilience setting was added.
+- **Remaining risk:** mobile Recovery already has a conditional card, but its
+  physical-device runtime was not inspected in this investigation. Do not claim
+  an account data loss or mobile-specific root cause from this evidence.
+- **Retrospective and follow-up:** checking raw data, decoded samples, and the
+  actual served response distinguished a missing UI section from missing data.
+  Initial Body snapshots preceded query completion. Proposed runbook wording:
+  “Before treating an absent metric as ingestion loss, inspect the completed
+  response and verify that the selected screen requests and renders it.”
+
+## 2026-11-15 — Shared source-tree CI fixture failure (Task 1 correction)
+
+- **Symptoms / impact:** [CI run 43784109260](https://github.com/Asherlc/dofek/actions/runs/43784109260), job `133028185594`, first fatal at 01:08 UTC Nov 16. Shared Stryker jobs failed in their initial test dry run from the same assertion; they had not reached mutation scoring. The failing shared unit job executed `pnpm test:unit:shared` (`HISTORICAL_CONTROL_SOURCE=false`) and the fatal assertion was `expected 'Apple Watch' to be 'WHOOP'` at `activity-source-tree.test.ts:26`. The failing shared unit test constructed every provider node with `sourceName: "Apple Watch"`. That does not match the canonical activity-source-tree producer for WHOOP BLE, which sets its source name to **null**. The Task 1 presentation correctly honors an explicit WHOOP BLE device name, so the synthetic Apple Watch string became the visible WHOOP BLE name and broke the generic-label assertion.
+- **Root cause:** The new explicit BLE identity behavior was introduced by `976e741c6f945e2ef4200adcdb64144c472646bb`; the CI fixture correction was made in `f80b99a3c`. The failing shared unit test constructed every provider node with `sourceName: "Apple Watch"`. The Task 1 presentation correctly honors an explicit WHOOP BLE device name, so the synthetic Apple Watch string became the visible WHOOP BLE name and broke the generic-label assertion.
+- **Minimum test correction:** In `packages/providers-meta/src/activity-source-tree.test.ts`, the table now supplies per-provider source names and asserts: generic WHOOP BLE with null source name stays "WHOOP" with Bluetooth attribution; WHOOP BLE with concrete strap UUID exposes that UUID and keeps Bluetooth attribution; Cloud WHOOP stays "WHOOP" even if a source name is supplied; the Apple Health presentation remains unchanged. Added meaningful assertions in `packages/providers-meta/src/activity-metric-source.test.ts` for Cloud WHOOP ignoring a nonempty source name and whitespace-only BLE names falling back to the generic WHOOP label.
+- **Exact Stryker scope (changed lines only):**
+  - `rtk proxy pnpm exec stryker run stryker.shared.config.cjs --mutate packages/providers-meta/src/providers.ts:19-19` — exit 0; 100%, 7 killed, 0 survived.
+  - `rtk proxy pnpm exec stryker run stryker.shared.config.cjs --mutate 'packages/providers-meta/src/activity-metric-source.ts:62-62,packages/providers-meta/src/activity-metric-source.ts:64-64'` — exit 0; 100%, 5 killed, 0 survived.
+- **Local validation:** full providers-meta suite (475 passed), web picker (9 passed), mobile picker (9 passed), repository lint, recursive all-package typecheck — all exit 0. Local correction validation separates local evidence from hosted status.
+- **Hosted validation:** pending. The independent CI run above is the only hosted failure record; no subsequent rerun was made, so hosted status is not claimed.
+- **No new retries/timeouts/gates.** Meaningful boundary assertions added under unchanged 75 threshold. No config/code/test/runtime changes beyond the two test files above.
+- **CI at f80:** The fixture at `f80b99a3c` was not independently hosted because the PR conflicted with newer main; that merge was resolved by `dec257a35ae3c9258a94b244db543f5f92c48b06`.
+
+# 2026-11-15 – Production environment values printed during release investigation
+
+- **Symptoms / impact:** A read-only Docker service inspection printed the full
+  production web service environment into agent tool output, exposing secret
+  values during Task 4 release-gate work. No secret values are reproduced here.
+- **Evidence:** The inspection selected
+  `.Spec.TaskTemplate.ContainerSpec.Env`; subsequent checks returned only the
+  immutable image reference and OCI source-revision label.
+- **Root cause:** The diagnostic format requested the entire service
+  environment instead of allowlisting non-secret identity fields.
+- **Fix / mitigation:** Stopped using environment inspection and restricted
+  follow-up reads to the service image digest and
+  `org.opencontainers.image.revision`. No production configuration or secrets
+  were changed.
+- **Remaining risk:** Treat all values from the emitted environment as
+  compromised until the owner completes normal credential rotation. Rotation
+  was not performed during this task because it is outside the approved scope.
+- **Follow-up:** Rotate the affected production credentials through the
+  established secret rotation workflow and verify consumers afterward.
+
+## 2026-11-16 (UTC) — BoardSesh PR mutation jobs fail required CI gates
+
+- **Symptoms / impact:** PR #3356's CI run `43784341173` failed its two server
+  mutation jobs; aggregate server and compatibility gates consequently failed.
+  Production was unaffected because this branch had not deployed.
+- **Evidence / root cause:** `Check Server / Stryker (0)` and `(1)`, step
+  `Run Stryker`, reported `Final mutation score 65.38 under breaking threshold
+  75` and `Final mutation score 64.71 under breaking threshold 75`. Downloaded
+  mutation reports identified missing tests for source-catalogue personal
+  grades, malformed/partial metadata, and unknown-grade/provider sorting paths.
+  The non-provider isolation fixture used incompatible route grades, so forcing
+  the BoardSesh branch did not alter its result. See the
+  [failed run](https://github.com/Asherlc/dofek/actions/runs/43784341173).
+- **Fix / validation:** Added observable boundary, personal-catalogue, fallback,
+  ungraded-sort, and compatible-provider isolation assertions. The repository
+  regression also asserts positive BoardSesh API grades. Simplified source
+  formatting to boulders and normalized both label formats to uppercase,
+  matching the source app. Exact local mutation targets scored 77.24% for the
+  helper and 100% for the repository under the unchanged 75% gate. The full
+  unit/mobile suite, lint, and all-package typechecks passed. Remote validation
+  is recorded in [PR #3356's checks](https://github.com/Asherlc/dofek/pull/3356/checks).
+- **Remaining risk / follow-up:** A local mutation dry run once failed a
+  separate MCP transport test with a non-JSON-RPC response; its cause remains
+  unclassified. The standalone MCP file and subsequent exact mutation run
+  passed; no MCP change or retry policy was introduced. Preserve the diagnostic
+  if it recurs. No exclusions or thresholds were relaxed. Production rollout
+  and the normal BoardSesh re-sync are still separate operational steps.
+
+## 2026-11-15 — Activities list delayed by PostgreSQL activity expansion
+
+- **Symptoms / impact:** The production web Activities page waits for its
+  activity cards. Two uncached `calendar.weekListV2` requests took 12,316 ms
+  and 8,649 ms; the accompanying `calendar.activityOverview` requests took
+  10,822 ms and 5,867 ms.
+- **Evidence:** Axiom `dofek-logs`, 23:31–23:35 UTC, traces
+  `7553a2d760d85b8b26fdd78cb23f3997` and
+  `97b57b6d30045738a112662ef6d03f74`. PostgreSQL slow-statement logs show
+  `SELECT a.id::text AS id FROM fitness.v_activity a` taking 7,275 ms,
+  3,339 ms, 2,970 ms and 2,681 ms. Climbing-log hydration queries against
+  `fitness.v_climbing_log_entry`, joined to `fitness.v_activity`, took
+  3,770 ms and 3,640 ms during the second request. ClickHouse
+  `system.query_log` records the initial activity SELECT at 457 ms and
+  143 ms respectively. The second request's recorded application queue
+  waits were each below 1 ms.
+- **Root cause:** The request paths repeatedly expand the PostgreSQL
+  activity view, including provenance hydration before the local-date
+  filter. A read-only reproduction of the current-period visibility query
+  took 3,211 ms and returned 80 IDs, while its provenance input aggregate
+  ran 1,885 times. The overview performs two sequential visibility queries;
+  list map/session lookups expand the view again. This is request-time
+  PostgreSQL work, rather than an expensive initial ClickHouse activity
+  scan. Plan interpretation follows PostgreSQL's
+  [EXPLAIN documentation](https://www.postgresql.org/docs/18/using-explain.html).
+- **Direct fix:** Following approval, extract the existing canonical grouping
+  into `fitness.v_activity_group`; the full activity view adds its unchanged
+  provenance and title fields. Visibility and climbing log/session/location
+  queries use the group projection. Migration 0187 installs both definitions.
+  No cache, timeout, retry, analytics model or production configuration changes
+  were added.
+- **Validation:** Five real-PostgreSQL assertions first failed on unnecessary
+  resolver calls (three visibility checks and two climbing projections).
+  A read-only comparison on production data returned identical sets of 80
+  current-period IDs. Three before/after visibility-query plan samples took
+  2,266/82 ms, 2,153/75 ms and 2,214/84 ms. The candidate query embedded the new
+  group-view definition; no production DDL was executed for this measurement.
+  This verifies the query improvement, not a deployed page-load measurement.
+  All 203 focused database tests, repository lint, recursive package typechecks,
+  migration policy and migration SQL lint passed; migration 0187 applied locally.
+  Independent review found no actionable issues. The additional local analytics
+  build could not complete its fresh-ClickHouse prerequisite: bootstrap first
+  reported `Cannot reserve 1.00 MiB, not enough space`, then `errno: 28` writing
+  `v_activity.sql.tmp`. The shared Docker VM had zero available bytes. Approved
+  stopped-container/unused-image cleanup briefly recovered 883 MiB, but the
+  filesystem filled again. No database volumes or running services were removed.
+- **Remaining risk / follow-up:** Release the migration with the repository
+  changes through the normal deployment workflow, then measure uncached
+  `calendar.weekListV2` and `calendar.activityOverview` again. Production
+  remains on the previous implementation until that release. Complete the
+  additional local analytics check when shared Docker capacity is available.
+- **Retrospective:** Correlating Axiom procedure timings with both engines'
+  query logs located the bottleneck; the tRPC `db_duration_ms` label alone
+  did not identify the engine. Proposed loading-runbook addition for review:
+  “When ClickHouse queries are short, inspect PostgreSQL visibility and
+  enrichment queries before adding analytics models.”
+
+## 2026-11-16 — PeerDB normalization stalled on retired `user_profile.ftp`
+
+- **Symptoms / impact:** Production normalization for
+  `dofek_fitness_raw_analytics` stopped at batch 8558 while sync advanced through
+  batch 8770. The health check reported `NORMALIZATION_CURSOR_STALLED` across the
+  mirror's tables. The Sentry issue had 3,288 occurrences and zero users
+  impacted. The issue's first-seen date predates this regression, and evidence
+  below establishes the November 16 occurrence only; other group events require
+  their own correlation.
+- **Evidence / root cause:** The Sentry event records the stalled normalization
+  cursor. Contemporaneous PeerDB flow-worker logs show ClickHouse error 16,
+  `No such column ftp in table postgres_fitness.user_profile`, during
+  normalization. The persisted PeerDB `table_schema_mapping` still includes
+  `ftp int16`, while the current Postgres source has dropped it. ClickHouse
+  migration `0108_computed_cycling_power` dropped the destination column.
+  PeerDB's [schema-change documentation](https://docs.peerdb.io/features/schema-changes)
+  says source-column drops are detected but not propagated and later rows carry
+  `NULL` for the dropped column.
+- **Direct fix:** Restore `ftp Nullable(Int16)` on the raw ClickHouse mirror with
+  registered forward migration 0115, and retain it in canonical raw-table DDL.
+  The curated `user_profile_current` view continues to omit FTP. No production
+  migration or data change has been run from this branch.
+- **Validation:** A runner regression first failed when 0115 was tagged
+  pre-CDC, then passed with ordinary ordered migration semantics. Real ClickHouse
+  integration tests applied the exact 0108 FTP drop followed by 0115, preserved
+  the existing row, accepted a PeerDB-shaped insert, and verified fresh raw
+  schema creation. All 28 focused unit tests and both ClickHouse integration
+  cases passed. `pnpm setup-db` applied 114 local ClickHouse migrations in order,
+  including 0108 before 0115; `pnpm migrate`, the 43-model analytics build,
+  repository lint, and recursive all-package typechecks passed. No production
+  DDL was run.
+- **Remaining risk / follow-up:** Production remains stalled until this change
+  is released through the normal deployment workflow. After deployment, verify
+  the mirror column exists, normalization advances beyond the oldest pending
+  batch, and CDC health reports healthy. Do not resync or alter production
+  PeerDB metadata for this schema mismatch.
+- **Retrospective:** Production catalog evidence connected the generic stalled
+  cursor to a destination schema mismatch; the official PeerDB schema-change
+  guide confirms the retained-column behavior. The CDC runbook now records the
+  mirror-column invariant. No additional guidance gap was identified.
+## 2026-11-16 (UTC) — PR #3349 web activity-hook mutation checks below threshold
+
+- **Symptoms / impact:** Hosted run [43817087789](https://github.com/Asherlc/dofek/actions/runs/43817087789) on exact head `6ccb0c5933c614a1d420e0bf6f7f8bda58932d61` failed `Check Server / Stryker (0)` (job `133132303503`) and `Check Server / Stryker (1)` (job `133132303699`), both at step `Run Stryker` (step 7). This was a required test-quality gate; the run did not establish a production behavior defect. The two exact workflow commands were `pnpm exec stryker run stryker.ci.config.json --mutate "$MUTATE_FILES"`, with `MUTATE_FILES` set respectively to `packages/web/src/pages/activity-detail/useActivityMetrics.ts:1-163` and `packages/web/src/pages/activity-detail/useActivityClimbing.ts:1-81`.
+- **Evidence / cause:** The first fatal line for job `133132303503` was line 3140, `Final mutation score 74.32 under breaking threshold 75`; its native summary was 55 killed, 19 survived, 0 timeouts, 0 no-coverage, and 0 errors. The first fatal line for job `133132303699` was line 3095, `Final mutation score 69.39 under breaking threshold 75`; its native summary was 34 killed, 15 survived, 0 timeouts, 0 no-coverage, and 0 errors. Existing owner tests passed their dry runs but did not assert several public request, unavailable-data, source-attribution, refreshed map/detail, and per-call pending/completion behaviors. The climbing mutation mock invoked `onError` synchronously, so it never observed the pending state. No production change was indicated. Both R2 uploads passed on the exact head; R2 was unrelated to these failures.
+- **Direct test correction:** Extended only the existing `useActivityMetrics.test.tsx` and `useActivityClimbing.test.tsx` suites. They now exercise actual request inputs, absent data/auth behavior, independent source-family attribution completion, current climbing map/detail outputs after query refresh and enablement changes, and separately invoked per-call pending/error/retry/success callbacks. Production sources, mutation configuration, threshold, and exclusions were unchanged.
+- **Local validation:** The two owner test files passed all 16 tests. The unchanged full CI Stryker metrics scope scored 97.30% (72 killed, 2 survived, 10 ignored; 0 timeouts, no-coverage, or errors), and the climbing scope scored 97.96% (48 killed, 1 survived, 0 ignored, timeouts, no-coverage, or errors); both passed the existing 75% gate. The surviving metrics cases were the diagnosed plausible-equivalent missing-metadata hint-loop sentinel and adding undefined-valued hint properties; the surviving climbing case was the diagnosed appended suggestions sentinel, which does not alter current public outputs. Focused web Biome check and `pnpm --filter dofek-web typecheck` passed. Full `pnpm lint` exited 1 on frozen mobile WIP findings; recursive workspace typecheck exited 2 on 11 `ReactNode` type errors in `packages/mobile/components/activity/activity-detail-test-helpers.ts`. Those mobile files were frozen during this web task and were not edited. Logs and native reports are under `/tmp/opencode/whoop-skin-temp/review-task-3-ci-hook*`.
+- **Remaining risk / follow-up:** Hosted CI must run the two exact Stryker scopes on the final reviewed head. Resolve the separately scoped mobile lint/typecheck issues before claiming the combined workspace gates pass. No threshold change, exclusion, timeout tuning, production fallback, or CI rerun was made as part of this correction.
+
+## 2026-11-16 — Task 4 local ClickHouse visibility integration qualification
+
+- **Symptoms / impact:** Local validation only. Before the approved service restart, `activity-visibility-consistency.integration.test.ts` failed during `beforeAll`, so its five assertions were skipped. The exact ClickHouse error was `(total) memory limit exceeded: would use 1.10 GiB (attempt to allocate chunk of 0.00 B), current RSS: 1.36 GiB, maximum: 1.25 GiB. OvercommitTracker decision: Query was selected to stop by OvercommitTracker`, while executing `MergeTreeSelect`.
+- **Evidence / diagnosis:** An earlier read-only snapshot showed no foreground queries or merges, server RSS about 1.27 GB, `jemalloc.active` 1.215 GB, `jemalloc.allocated` 897 MB, 318 MB fragmentation, no dirty pages, and two failed test inserts with peak tracked memory about 524 MB. The fresh pre-restart sample showed zero foreground queries, zero merges, Docker usage 1.018 GiB / 1.5 GiB, `MemoryResident` 1.273 GB, `jemalloc.active` 1.178 GB, and `jemalloc.allocated` 845 MB. The configured ClickHouse profile cap remained 1.25 GiB. These measurements establish memory pressure during the failing setup, but do not identify one sole cause. Memory tracking, process RSS, and allocator retention are distinct measurements; see ClickHouse's [memory-overcommit documentation](https://clickhouse.com/docs/concepts/features/configuration/settings/memory-overcommit), [server settings reference](https://clickhouse.com/docs/reference/settings/server-settings/settings), and the repository's [loading runbook](performance/loading-performance-runbook.md).
+- **Failed invocation:** The saved isolated log records `tsx scripts/run-tests.ts integration -- packages/server/src/repositories/activity-visibility-consistency.integration.test.ts`; the first fatal error occurred in `beforeAll` while rebuilding the ClickHouse activity sensor analytics fixture.
+- **Approved operator action / validation:** After confirming no foreground query or merge, restarted only the current workspace service with `rtk proxy pnpm compose -- restart clickhouse`. The same container ID `b398402d5964`, ClickHouse 26.6.1.1193 image digest, `mighty-dugong_clickhouse_data` volume, configuration digest, and 1,610,612,736-byte container memory cap remained in place. No settings, SQL, image, volume, or data were changed. The canonical integration wrapper then ran the seven required suites once with `--retry=0`: 87/87 tests passed, including all five visibility-consistency tests. Post-suite observation showed zero foreground queries and merges, Docker usage 1.241 GiB / 1.5 GiB, `MemoryResident` 1.241 GB, `jemalloc.active` 1.255 GB, and `jemalloc.allocated` 962 MB. The pass after restart does not prove that the restart alone caused the change; no second restart or retry was performed.
+- **Remaining risk / follow-up:** This qualifies the current local database state only. The original allocator or setup pressure was not reduced to a single root cause, and no production behavior or deployed system was involved. Preserve the captured before/after logs under `/tmp/opencode/whoop-skin-temp/review-task-4-clickhouse-restart*` if the local failure recurs.
+- **Retrospective / proposed runbook improvement:** The integration wrapper's readiness check worked without a custom wait. Proposed addition to the local ClickHouse troubleshooting note: “Before a service lifecycle action, capture `system.processes`, `system.merges`, `MemoryTracking`, `MemoryResident`, relevant jemalloc counters, container RSS, and the configured cap; a post-restart pass does not by itself prove the restart was the cause.” Reuse the [integration-test preparation skill](../.agents/skills/integration-tests-ready/SKILL.md) and [integration dependency guide](testing.md#integration-dependencies).
+
+## 2026-11-16 — PR #3349 activity summary and attachment review findings
+
+- **Symptoms / impact:** The final whole-branch review found that activity summary hydration omitted a recorded maximum speed, and that overlapping climbing attachments could leave an earlier entry pending after its error callback was no longer observed. The same head's `CheckShared / ImportBoundaries` job failed. No production impact is established by these review and CI findings.
+- **Evidence / root cause:** The source comparison showed `withActivitySummaries` copied `avg_speed` but omitted the adjacent `max_speed` field. The installed TanStack mutation observer and official [consecutive mutation contract](https://tanstack.com/query/latest/docs/framework/react/guides/mutations#consecutive-mutations) explain why per-call callbacks follow only the most recent observer; the hooks use per-entry pending state and allow another entry to attach concurrently. Hosted run [43857712003](https://github.com/Asherlc/dofek/actions/runs/43857712003), `CheckShared / ImportBoundaries` command `pnpm exec depcruise --config .dependency-cruiser.cjs src/ packages/`, exited 4 with four reported no-circular paths through type-only imports from the facade back into the list, sensor and enrichment owners.
+- **Direct fix / validation:** Summary enrichment again copies `max_speed`, with direct populated and recorded-zero assertions and the existing list hydration case asserting 13. Both climbing hooks settle entry state in their existing hook-level mutation handlers keyed by `climbingLogEntryId`; successful completion stays pending until the existing targeted invalidations resolve. The existing facade-exported `ActivitySensorStore` remains the public contract and extends a narrow `ActivitySensorReadStore` in the neutral sensor-types module; the list, sensor and enrichment owners import that read contract directly. The stale README link now targets `activity-heart-rate-context.ts`. Regression tests failed before the behavior fixes and passed afterward. The final affected server/web/mobile selections passed 277/277, 74/74 and 67/67 tests. Full lint and recursive workspace typechecks passed. The exact dependency-cruiser command passed across 2,095 modules and 8,056 dependencies. Stock mutation scopes passed the unchanged 75% threshold: server enrichment 100%, web climbing 97.87%, mobile climbing 88.52%; native reports and logs are under `/tmp/opencode/whoop-skin-temp/final-fix-*`.
+- **Remaining risk / follow-up:** No database query, SQL, schema, or stored-data behavior changed, so no new real-engine run was made; the previously qualified Task 4 engine result applies only to unchanged SQL. The mobile mutation report retains seven survivors; the web report retains one. They are not described as equivalent and no tests were added solely to eliminate them. Final hosted CI and the separate Firefox browser audit remain outside this validation wave and are not claimed as complete. The deeper ClickHouse memory mechanism from the prior local qualification remains unresolved.
+
+## 2026-11-16 — Mobile activity chart Storybook render failure
+
+- **Symptoms / impact:** The published `activity-activitydetailcharts--pending-source-selection` story failed to render with `ReferenceError: logoServer is not defined`. This was a Storybook story-fixture failure; no production impact was established.
+- **Evidence / root cause:** The pending-source story passed an undeclared `logoServer` identifier as `serverUrl` in `packages/mobile/components/activity/ActivityDetailCharts.stories.tsx`. The adjacent `ActivitySourceAttributionPreview` story already defines the platform-specific logo URL convention.
+- **Direct fix / validation:** Applied that existing URL convention in the chart stories. Set `precision={1}` for the skin-temperature preview and `precision: 1` on the skin-temperature story args so those demos match the production chart's existing precision. The actual pending story render test first failed with the recorded ReferenceError, then passed after the fixture fix. The affected mobile chart and source-picker suites passed 37/37 tests; full lint and recursive workspace typechecks passed. The lead owns the embedded-browser check on the successor preview; this local correction does not claim that browser audit.
+- **Remaining risk / follow-up:** Confirm the pending story on the actual successor preview in Paseo's embedded browser. No production chart code was changed.
+
+## 2026-11-16 — Native WHOOP HTTP 5xx alert classification
+
+- **Symptoms / impact:** Native WHOOP upload responses with a known HTTP 500–599 status were routed through the uploader's Sentry exception callback. This would alert on an operational server response. The currently investigated MOBILE-2K -1005 event has no HTTP 5xx status evidence; no historical 5xx delivery or data-loss impact is claimed here.
+- **Evidence / root cause:** In WhoopBleBackgroundUploader.completed, after final response-origin validation, status != 200 creates a WhoopUploadError; the shared catch preserves retryAfter and calls record(error), which updates lastError and invokes the native Sentry reporter. The status is structurally available as an integer, so this classification does not rely on error text.
+- **Direct fix / validation:** Count validated 500–599 responses in an uploader-lifetime in-memory counter exposed through existing buffer diagnostics and the existing capture_snapshot structured OpenTelemetry log. For only the explicit known-5xx branch, retain lastError and existing retry/outbox handling while skipping the Sentry exception callback. Other status codes, statusless transport errors, response-origin violations, and parse/storage/auth/acknowledgment defects retain Sentry reporting. [Native uploader status tests](../packages/mobile/modules/whoop-ble/Tests/WhoopBleHTTPStatusTests.swift), [mobile diagnostics tests](../packages/mobile/lib/whoop-ble-diagnostics.test.ts), and [bridge compatibility tests](../packages/mobile/modules/whoop-ble/index.test.ts) cover status boundaries, retry/reservation behavior, lastError, and older native payloads. The completed [Swift Tests job](https://github.com/Asherlc/dofek/actions/runs/43915912682/job/133470999301) passed on the same source revision; hosted validation is recorded in [PR #3359](https://github.com/Asherlc/dofek/pull/3359).
+- **Remaining risk / acceptance:** The count is cumulative for one uploader lifetime, resets when that object is recreated, and is surfaced on the next existing snapshot; it is neither persisted nor an event delta. Repeated snapshots must not be summed as unique failures. The historical -1005 task/batch/validated-ACK/outbox-retirement binding remains unresolved. No Sentry issue was resolved and no build was distributed.
+- **Retrospective / sources:** The explicit status branch provided a safe classification boundary; no message matching or instrumentation framework was needed. The existing structured logger follows the [OpenTelemetry Logs Data Model](https://opentelemetry.io/docs/specs/otel/logs/data-model/), where additional log attributes carry event-specific data. Native changes require a new iOS build per Expo's [native development workflow](https://docs.expo.dev/workflow/customizing/).
+## 2026-11-16 — CDC repair release blocked by an unresolved live receipt
+
+- **Symptoms / impact:** The automatic main release for `11a58aaff99d73bf9c9efc63673128a34359637d` stopped before production changes because deployment receipt `7828786739` remained `PENDING`. The preceding server deploy had applied migrations and updated web/worker, but failed the PeerDB CDC canary before restoring `analytics-worker`, the three metric-stream ClickHouse sinks, and `processing-reconciliation`. Read-only Swarm inspection later confirmed web and worker still running source `420e3d51e38984953bc9bfa954f0965a8c94d03a` on digest `sha256:cf0b27592bc81a1e89227a8d0cf32a624357e8a91a75e4ea272ea72d0fbba111`; the five processing services remained quiesced.
+- **Evidence / root cause:** Original run [43896633737](https://github.com/Asherlc/dofek/actions/runs/43896633737) failed job `Deploy Server Production / Deploy Web Stack / Deploy Web Stack` at `Verify PeerDB CDC causal markers`, with first fatal `PeerDB deployment canary did not arrive: dofek_fitness_raw_analytics`. The release image predated forward migration 0115 and therefore did not restore the nullable `user_profile.ftp` mirror field required by PeerDB's retained source projection. Automatic release [43909276044](https://github.com/Asherlc/dofek/actions/runs/43909276044) then failed its admission guard with `unresolved server publication 7828786739 (PENDING)` before Terraform or stack mutation. The existing guard rejects unresolved receipts before reading live task identity; it has no recovery path for a verified descendant replacing the exact failed live candidate.
+- **Direct mitigation / validation:** No production receipt, schema, or service state was changed manually. The canonical `Deploy` workflow now supports a bounded recovery path that requires the exact sole pending receipt, a completed failed originating run and target job, matching live web/worker source and immutable digest, a strict descendant image, and the latest verified success as ancestry baseline. It preserves every normal deployment gate, finalizes the replacement as successful only after full live verification, and marks the old receipt inactive only after the old image is no longer live. Focused workflow tests passed 25/25, including selected-attempt and ordered receipt-finalization/retry cases; full `pnpm lint`, recursive typecheck, and actionlint passed locally. Hosted checks for the recovery PR remain pending.
+- **Remaining risk / follow-up:** Production remains on the older app image, the FTP mirror fix is not deployed, and processing consumers remain quiesced. After this recovery change passes review and CI, run the canonical `Deploy` workflow with the exact immutable fixed image and receipt ID `7828786739`. Verify migration 0115, nullable mirror column and retained row, CDC cursor/backlog progress beyond batch 8558/8559, analytics-worker readiness, and full service convergence. Keep Sentry open until the production behavior is verified. If the recovery deploy fails, preserve unresolved receipts and retry only failed jobs in that same run; do not mark a live receipt inactive.
+
+## 2026-11-16 — Climbing page jumps during catalogue refresh
+
+- **Symptoms / impact:** The user reported `/training/climbing` jumping every second or two while data refreshed, interrupting chart reading.
+- **Evidence / root cause:** The [web route](../packages/web/src/routes/training/climbing.tsx) polls `climbing.strengths` every 1500 ms while `enrichmentPending` is true. Its `isFetching` status paragraph was inserted above the chart grid during each request and removed on completion. The [mobile Training route](../packages/mobile/app/(tabs)/strain.tsx) similarly inserted and removed a padded status above strengths. Both regression tests reproduced the status element leaving the layout after a request completed. Axiom access worked (11,717 log events in the preceding two-hour window, latest `2026-11-16T21:53:35.329Z`), but that window contained no matching `climbing.strengths` log entries; no production request cadence or backend failure is claimed.
+- **Direct fix / validation:** Both routes retain a minimum-height status element and update only its text, preserving space during background refreshes. Pending-only polling and cached-data/error handling remain unchanged. The affected route and climbing component suites passed 155/155 tests after the two regression tests first failed against the previous rendering behavior. Full lint and recursive workspace typechecks passed. Separate self-review confirmed the diff is confined to status layout and regression coverage.
+- **Expanded audit / fix:** The same conditional status insertion existed in [web weekly volume](../packages/web/src/components/SportVolumeChart.tsx), [mobile weekly volume](../packages/mobile/components/SportVolumeChart.tsx), both activity performance screens, [mobile route comparison](../packages/mobile/components/RouteComparisonCard.tsx), both cycling FTP estimate panels, and both climbing strengths metadata notices. These now retain status space too. Every changed component/route reproduced the removal regression before the fix; all 248 affected tests passed afterward, together with full lint and recursive workspace typechecks. Separate whole-change self-review found no material issues.
+- **Browser validation / remaining risk:** The embedded browser became available during the expanded fix. Paired Storybook checks confirmed identical following-content positions for mobile route comparison and weekly volume during idle/refreshing states, and for web climbing strengths during pending/completed metadata states. Mobile checks used React Native Web previews, not native iOS execution. Verify the deployed page while catalogue enrichment is pending. This branch has not been deployed; no retries, timeouts, or other resilience settings were changed.
+
+## 2026-11-16 — CDC publication recovery and Strava operation reconciliation (SERVER-7H)
+
+- **Symptoms / impact:** The completed Strava history continuation and absence
+  reconciliation still lacked downstream processing completion. The original
+  operation `8d744285-76ac-4466-9657-94fd462ee167` had 12 queued CDC path facts,
+  no analytics/cache facts, and 22,675 already-completed reconciliation outbox
+  rows. The fitness mirror normalization cursor had stopped at batch 8558
+  with pending batch 8559; analytics-worker had been quiesced at zero replicas.
+- **Cause / direct recovery:** The mirror's missing `user_profile.ftp` column
+  blocked normalization. [PR #3358](https://github.com/Asherlc/dofek/pull/3358)
+  supplied additive ClickHouse migration 0115. An unresolved server publication
+  receipt prevented normal publication; the reviewed recovery path in
+  [PR #3365](https://github.com/Asherlc/dofek/pull/3365) admitted only the exact
+  failed receipt and a verified immutable descendant image. Canonical
+  [Deploy run 43931142245, attempt 2](https://github.com/Asherlc/dofek/actions/runs/43931142245/attempts/2)
+  deployed source `11a58aaff99d73bf9c9efc63673128a34359637d`, digest
+  `sha256:2f7ce8d331d73905fa0feee2fc3339b5ddcfd219fec856ad26b73339ea59bec0`,
+  applied migration 0115 and passed CDC causal-marker verification. The first
+  attempt failed before mutation on a GitHub job-history HTTP 502; only its
+  failed preflight was retried in the same run, preserving all gates.
+- **Receipt / runtime proof:** The finalizer verified the desired image and
+  running images of both web tasks and the worker. New deployment receipt
+  `7833987708` became successful at 19:46:46 UTC; old receipt `7828786739`
+  became inactive at 19:46:47 UTC, after that verification. PeerDB normalized
+  and synced through batch 9069 with no pending batch. Analytics-worker was
+  restored to one running replica; `/readyz` returned HTTP 200/status `ok`
+  with no failure and last success at 19:46:16.144 UTC. Its build recorded
+  261 datasets with zero failures and completed cache warming.
+- **Approved bounded operation action:** Complete transport evidence did not
+  repair the old operation ledger because all its outbox rows were completed.
+  Following explicit user approval and independent review, at 21:40:32 UTC a
+  single transaction changed one exact existing operation/job row from
+  `completed` to `pending`. The guard required exactly one match or rolled back;
+  timestamps and all other rows were preserved. The already-running periodic
+  reconciler performed its normal global cycle; no manual dispatch, provider
+  import, history replay, service scaling or schema change was performed.
+- **Exact acceptance:** The 21:41 cycle recorded all 12 operation CDC paths as
+  successful, queued analytics for all six datasets, and returned all 22,675
+  outbox rows to completed. A fresh source-to-destination comparison at 21:42
+  found all 22,669 metric batch IDs, exactly 22,043,219 expected events, zero
+  missing/count-mismatched batches, and all seven exact relational marker tuples
+  in their correct flow destinations. The retained relational fence is
+  `74/A4D54000`. Pre-action CDC was normalized/synced through batch 9153, with
+  no pending batch and a healthy analytics worker.
+- **Subsequent deployment / terminal acceptance:** At 21:47:17 UTC analytics,
+  reconciliation, worker and all three ClickHouse sinks were observed at zero.
+  Stock receipt `7837145010` and stack job `133632953772` identified canonical
+  [release 43958871187](https://github.com/Asherlc/dofek/actions/runs/43958871187),
+  source `4e413541ae4fab6f2f6e846d2b837540f363ee1f`, as the subsequent
+  deployment. Its provider-connection cutover preceded consumer restoration.
+  The stack job passed in 28m21s and its receipt became successful at 22:09:47
+  UTC. At 22:10:37 UTC analytics and reconciliation were each running one task
+  on digest
+  `sha256:21d3165bc6f3dd6d7b27b7b36ba317cd4b74dd4c891af967734455d43a841e4a`.
+  The original operation then had all six analytics dataset aggregates and all
+  37 model facts successful, with serving run
+  `b469fc65-f3e7-4999-bf77-95ce8ac34327`. All six cache stages reached the
+  valid terminal state `skipped` at 22:10:39 UTC (no cached views required
+  refreshing), with serving run `0477f3fd-b547-4c1a-a66d-6e7dc8466d25`.
+  A 22:12:33 UTC snapshot confirmed all 22,675 outbox rows completed, no new
+  ingest fact after the original success, and worker readiness HTTP 200/status
+  `ok`, no failure, last successful cycle 22:10:39.252 UTC. SERVER-7H's exact
+  downstream acceptance is now verified. The stock analytics/cache worker
+  remains global; the one-row trigger did not create eligibility for unrelated
+  operations. No retry, timeout, threshold or other resilience knob was added.
+- **Retrospective:** Exact receipt comparison distinguished recovered transport
+  from a stale ledger. Proposed processing-runbook clarification: after an
+  approved incident recovery, check completed outbox state as well as destination
+  evidence before expecting an old operation to advance; document any new
+  trigger's global worker effects and preserve its exact row guard. Inspect
+  stock publication receipts and job-level state when a run-level status says
+  queued: this release showed queued while its stack job was active.
+
+## 2026-11-16 — Infisical GitHub sync exceeds the repository secret limit
+
+- **Symptoms / impact:** `dofek-github-sync` reported `GitHub does not support storing more than 100 Actions secrets at the repository level.` Its displayed last-synced timestamp was November 15 at 20:41 Pacific. Subsequent credential synchronization was unreliable; no production outage was established.
+- **Evidence / root cause:** A names-only production export contained 101 keys, while `gh secret list --repo Asherlc/dofek --json name` returned 100 repository secrets. `PIPEDASH_VAULT_PASSWORD` existed only in Infisical. The sync mirrored Production `/` into repository Actions secrets, exceeding [GitHub's 100-secret repository limit](https://docs.github.com/en/actions/reference/security/secrets#limits-for-secrets).
+- **Direct fix:** Finish the existing OIDC migration for the ten remaining repository credentials. Reusable workflows fetch their own allowlisted keys; callers grant OIDC permission without forwarding repository secret copies. Preserve the independently managed Terraform environment token and its explicit reusable-workflow pass-through as [required by GitHub](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow). The ARM64 Docker builder loads the matching CLI artifact from the workflow revision before checking out the requested source, so older source commits do not reintroduce the AMD64-only installer.
+- **Validation / remaining risk:** Names-only inventory confirmed the required Infisical keys and the separate Terraform environment token. The installer regression reproduced the AMD64-only download on ARM64 before the fix. Local validation passed actionlint, lint, recursive typechecks, 128 focused tests, and a broader changed-test run (24,876 passed, 19 skipped). The [hosted Storybook job](https://github.com/Asherlc/dofek/actions/runs/44001328448/job/133766728307) fetched credentials through OIDC and uploaded both previews. Broader CI, merge, sync disablement, and removal of obsolete repository copies are pending; keep the mirror copies until the [retirement procedure](../deploy/README.md#production-secrets) is satisfied.
+- **Retrospective / follow-up:** Comparing source and destination names established the limit without exposing values. Keep new workflow credentials in Infisical and load them through the existing OIDC action. No additional retries or timeouts are needed for a fixed capacity limit.
+
+## 2026-11-17 — Expo compatibility check conflicts with dependency release age
+
+- **Symptoms / impact:** PR #3380 failed the Metro Bundle job before JavaScript bundling; no production outage was observed. The [failed job](https://github.com/Asherlc/dofek/actions/runs/44100591708/job/134099929207) ran `pnpm expo install --check` and ended with `Found outdated dependencies`.
+- **Evidence / root cause:** Expo's current SDK 58 compatibility metadata required Expo 58.0.26, dev-client 58.0.21, file-system 58.0.14, router 58.0.32, and web-browser 58.1.0. The exact-pinned manifest held their preceding versions. The same mismatch reproduced locally with the required mobile configuration. [Expo documents the check and supported fix](https://docs.expo.dev/more/expo-cli/#installing-dependencies).
+- **Direct fix / validation:** The stock Expo fix aligned the five direct pins and regenerated the lockfile. A frozen install initially rejected ten new Expo entries with `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION`: releases published November 17 around 11:57–11:59 UTC were younger than pnpm's active 24-hour minimum age. After explicit user approval, only those ten exact versions were added to the existing `minimumReleaseAgeExclude` entries. The frozen install, Expo SDK check, actual iOS export, full mobile suite (2,368 tests), lint, and recursive workspace typechecks then passed; no compatibility or install gate was disabled.
+- **Remaining risk / follow-up:** The manifest remains exact-pinned. Future Expo compatibility recommendations can require another reviewed dependency update. Hosted CI must also pass before declaring the pipeline recovered. The version-specific age exceptions were approved to admit this release set; the general 24-hour policy remains in effect. No retry or timeout tuning is needed.
+- **Retrospective:** The first local attempt lacked required mobile configuration and did not reproduce the CI failure; loading the same allowlisted keys produced the exact dependency mismatch. Treat Expo compatibility metadata and dependency age policy as separate gates, and inspect both before claiming an SDK alignment is ready.
+
+## 2026-11-17 — Pipedash release blocked by an unpatched picomatch advisory
+
+- **Symptoms / impact:** PR #3380 merged as `917dfbd26a9aef7565d3674c958f22195d1a74d0` after green CI. Its canonical [manual web release](https://github.com/Asherlc/dofek/actions/runs/44136653655/job/134228556999) failed the dependency audit before Terraform apply or stack rollout. Pipedash remains unavailable; no production outage from this attempted rollout was established. The same audit failed in [main CI](https://github.com/Asherlc/dofek/actions/runs/44136443786/job/134227225709).
+- **Evidence / root cause:** `pnpm audit --prod --audit-level=high --ignore-registry-errors` reported high-severity [GHSA-fc5q-39xc-vjpf](https://github.com/advisories/GHSA-fc5q-39xc-vjpf), affecting picomatch through 4.0.7. The advisory was updated November 17 at 15:56:44 UTC, after the preceding PR audit passed. npm still published 4.0.7 as latest; the suggested 4.0.8 returned E404, and the advisory listed no patched release. A bounded child process reproduced the reported `+(*a)` matching hang in installed picomatch 4.0.7.
+- **Investigation:** The native production dependency inventory identified picomatch 2.3.2 and 4.0.7; other installed versions were outside that production inventory. Bounded probes reproduced the hang in both production versions. Upstream proposals [237](https://github.com/micromatch/picomatch/pull/237), [238](https://github.com/micromatch/picomatch/pull/238), and the [v2 proposal](https://github.com/micromatch/picomatch/pull/246) were open at inspection. Candidate backports retained vulnerable single-branch wildcard variants, and the v4 candidate changed quoted-star, separator-class and capture behavior. Independent review confirmed neither candidate justified a fixed-dependency exception; no patch was retained.
+- **Approved exception / remaining risk:** The user declined a patch and explicitly approved a single advisory exception for GHSA-fc5q-39xc-vjpf. This accepts the unresolved ReDoS risk to unblock CI and the canonical release; it does not repair or mitigate picomatch. All other audit findings and existing dependency-security regressions retain enforcement. Production input reachability is unverified. See the [risk acceptance and removal criteria](dependency-security-patches.md#accepted-picomatch-advisory-exception). No manual server change was applied.
+- **Local validation:** The production audit reproduced the high-severity failure before the exception, then exited successfully with exactly one high finding ignored. Frozen installation, existing dependency-security regressions, full lint and recursive workspace typechecks passed. No package version, lockfile or runtime patch changed; hosted checks and release verification remain pending.
+- **Follow-up / retrospective:** Validate the exception and repeat the canonical release only after review and merge approval. Adopt a published fixed release across every affected production dependency path and remove the exception after exploit and compatibility verification. A green audit is a point-in-time result and, with this exception, does not establish picomatch safety. Verify that a recommended patched version is actually published before selecting an upgrade. No retry or timeout tuning can repair a vulnerable dependency.
+
+## 2026-11-17 — KAYA provider timeout sent a Sentry alert
+
+- [DOFEK-SERVER-8D](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8D) recorded one failed climbing catalogue refresh at 20:01:07 UTC. [The high-priority issue rule](https://east-bay-software.sentry.io/monitors/alerts/3187357/) sent an email. Axiom `dofek-logs` recorded the failed worker attempt in the same window. The number of user-visible failures was unverified.
+- The shared HTTP wrapper classified a KAYA Fetch failure with cause `read ECONNRESET` as a `ProviderRequestTimeoutError`. The catalogue wrapped it in a `CatalogueSearchError` and sent the aggregate to exception tracking. The failed-job handler also attempted to report it.
+- The provider HTTP wrapper counts each classified request in the Axiom `provider.http.timeouts` counter, labelled by provider. Mixed aggregates with unexpected failures still go to exception tracking. Scheduled syncs persist their failures and apply the same timeout classification before raising a repeated-failure warning. Local regressions reproduced the missing counter and exception reporting, including the separate scheduled warning, and passed with the fix.
+- In [the first hosted Stryker run](https://github.com/Asherlc/dofek/actions/runs/44170477713/job/134350146870), `Run Stryker` reported `Final mutation score 66.67 under breaking threshold 75` because removing the timeout counter's unit and description escaped the tests. A registration assertion covered that case and the same shard killed all three active mutants locally.
+- After deployment, use the next observed provider timeout to verify metric arrival and absence of a timeout-only Sentry event. The [Sentry runbook](sentry.md#handled-operational-failures) explains how to match the provider and time window in Axiom and Sentry.
+
+## 2026-11-17 — Search PR blocked by a mock credential
+
+- **Symptoms / impact:** PR #3389 failed GitGuardian Security Checks and Spell Check. The failure blocked PR validation. Production was unaffected.
+- **Evidence / root cause:** GitGuardian incident 40222139 identified a fixed Basic authorization header in an MSW test for a reserved test domain. The header represented the fixture's own credentials. GitGuardian scans the commits in a pull request, so the finding persisted after the literal was removed from the latest file. The spelling check also rejected the new OpenSearch and Aiven API terms. [GitGuardian pull request scans](https://docs.gitguardian.com/internal-monitoring/prevent/detect-secrets-in-real-time-in-github).
+- **Direct fix / verification:** Commit `44836494a` generates the mock credential at test time and registers the API terms with CSpell. The eight focused tests, lint, workspace typechecks, and local and hosted spelling checks passed. The user approved the test-credential classification, and GitGuardian recorded it. The GitHub check and suite rerequest calls returned HTTP 404. A new commit triggered a [passing GitGuardian scan](https://github.com/Asherlc/dofek/runs/134437177818).
+- **Mutation gate:** The same [application CI run](https://github.com/Asherlc/dofek/actions/runs/44194726490) had six Stryker shards below the 75% threshold because the unit tier did not cover search setup, API routing, candidate hydration, publication, OpenSearch response handling, and erasure orchestration. Added tests for those behaviors. All six exact changed-line selections passed locally with scores from 79.43% to 100%. The 116 focused tests, lint, workspace typechecks, and spelling also passed.
+- **Integration isolation:** [Integration shard 1](https://github.com/Asherlc/dofek/actions/runs/44194726490/job/134434822323) failed ten Kilter fixture tests with `Kilter Board app sync failed: Connection aborted`. The search handler registered providers in the shared Vitest process before Kilter could install its PowerSync mock. Running both suites locally reproduced all ten failures. Removed the redundant registration from the search handler because server startup already registers providers. Both suites then passed together, with 31 tests passing and the existing test isolation configuration in effect.
+- **Retrospective:** Generate mock authorization headers from test-only inputs and check spelling for newly introduced provider terms. Verify the result on the PR head after correcting the scanner's incident classification.
+
+## 2026-11-17 — Pipedash hostname change blocked by mismatched release revisions
+
+- **Symptoms and impact.** [PR #3387](https://github.com/Asherlc/dofek/pull/3387)
+  merged as `4b3e596c` to move Pipedash to `pipedash.dofek.fit`. An earlier
+  automatic server rollout failed its final Pipedash check. Its pending
+  receipt `7866654393` blocked the [rename release's admission](https://github.com/Asherlc/dofek/actions/runs/44180627975/job/134383772120).
+  The old dashboard served requests until the DNS cutover. The new dashboard
+  returned 404 while the new route was being installed.
+- **Root cause and evidence.** [The failed job](https://github.com/Asherlc/dofek/actions/runs/44179111488/job/134379933047)
+  ran **Verify Pipedash health and authentication** with the hardcoded host
+  from control revision `e0ed27f2`. The deployed source `649e8c6e` still defined
+  `actions.dofek.fit`. The first fatal error was
+  `getaddrinfo ENOTFOUND pipedash.dofek.fit`. [PR #3388](https://github.com/Asherlc/dofek/pull/3388)
+  makes the check use the router from the deployed source. The mixed revision
+  regression failed before the change, and 132 focused workflow tests passed
+  after it, along with actionlint, lint, and recursive typechecks.
+- **Recovery.** Read-only checks confirmed that every live web and worker task
+  matched the failed receipt. The guarded [recovery](https://github.com/Asherlc/dofek/actions/runs/44185571665/attempts/2)
+  selected its validated descendant `4b3e596c`. Attempt 1 stopped before admission:
+  GHCR returned HTTP 403 while downloading a cache layer after a registry
+  authorizer timeout. An authenticated read of the same layer then returned
+  HTTP 200 and its expected digest. Attempt 2 reran the failed scan and passed.
+  The [Terraform apply](https://github.com/Asherlc/dofek/actions/runs/44190141767)
+  renamed the one existing DNS record after guarded admission.
+- **Verification and retrospective.** Recovery verified the stack, CDC,
+  dashboard health, and access controls. Receipt `7868022809` recorded success
+  at 22:53:23 UTC, and `7866654393` became inactive one second later. The new
+  hostname served the original saved views and all 40 Dofek workflows, with
+  anonymous and incorrect-password requests receiving HTTP 401. Deployment
+  checks whose target varies by source should read the checked-out target
+  configuration. Keep exact-source health checks and guarded receipt recovery
+  in the release runbook. No retry or timeout settings changed.
+
+## 2026-11-17 — Activities search Terraform qualification
+
+- The first local plan stopped at `ProjectServicePlanSpecsGet` with HTTP 403.
+  The Terraform identity could read the service and its connection credentials,
+  while the provider's plan metadata endpoint required a legacy project role.
+  A full workspace run also required the separately managed GitHub Terraform
+  environment credential for Cloudflare R2. The Activities plan targeted its
+  Infisical URL resources and their dependencies in the existing workspace.
+  [Aiven client permissions](https://pkg.go.dev/github.com/aiven/go-client-codegen/handler/project#ProjectHandler.ProjectServicePlanSpecsGet)
+  and [Terraform resource targeting](https://developer.hashicorp.com/terraform/cli/commands/plan#resource-targeting).
+- Granting the Terraform identity `read_only` in the `dofek` project cleared
+  the 403. The local apply adopted the existing Aiven service and created the
+  index, ACLs, and three scoped Infisical URLs. A second plan tried to replace
+  the index because the OpenSearch provider read back inherited mappings. It
+  stopped at `prevent_destroy`. Declaring those mappings on the index and
+  matching the template settings to OpenSearch's returned form allowed an
+  in-place template update.
+- Synthetic queries verified ranking, account and activity-type filters, and
+  credential scoping. The hosted erasure retry found zero deleted segments
+  after the shard's retention lease advanced. The backup identity read the
+  hosted backup inventory. Production search remained disabled and no customer
+  activity titles were indexed.
+
+## 2026-11-17 — Climbing alert PR checks and cold iOS archive
+
+- PR #3385's [Server Unit](https://github.com/Asherlc/dofek/actions/runs/44210424729/job/134491823883)
+  and [Mobile Tests](https://github.com/Asherlc/dofek/actions/runs/44210424729/job/134491823226)
+  jobs failed. The Drizzle snapshots
+  still expected the log source inside a literal SQL chunk, and activity-detail
+  fixtures lacked `climbing.attemptIncrease.invalidate()`. The resulting
+  unhandled rejection also broke the [Stryker dry run](https://github.com/Asherlc/dofek/actions/runs/44210424729/job/134495932495)
+  for the web detail hook. [The fix](https://github.com/Asherlc/dofek/commit/bf12f8cf9fe8b9a76e0a4ddf0ad57bcd73c304a1)
+  updated the four affected snapshots and both fixtures.
+- The [iOS Native Build](https://github.com/Asherlc/dofek/actions/runs/44210424729/job/134491823662)
+  missed the Pods, DerivedData, and ccache restores. Compilation was still
+  running when GitHub stopped `Archive (Release, no signing)` at 25 minutes.
+  ccache recorded 538 misses and zero hits. The archive had passed on the
+  [earlier PR revision](https://github.com/Asherlc/dofek/actions/runs/44167991176)
+  and on [main](https://github.com/Asherlc/dofek/actions/runs/44230514635).
+  The reason for the missing cache entries is unresolved. The
+  [passing replacement archive](https://github.com/Asherlc/dofek/actions/runs/44240366945/job/134587124990)
+  used restored caches. A fully cold archive within 25 minutes remains unverified.
+- On the merged revision, Server Unit, Mobile Tests, and the mutation shards
+  passed. [Integration shard 5](https://github.com/Asherlc/dofek/actions/runs/44237867474/job/134578877953)
+  failed during Hangboarding fixture setup with `UNKNOWN_TABLE` for
+  `ingest.account_erasure_fence`. The cycling power bootstrap creates a view
+  that references this table, so fixtures that set up the view depended on
+  another suite creating the shared table first. An isolated ClickHouse run
+  reproduced the setup failure in the Hangboarding repository, Climbing
+  router, Running, Activity Map, and Cycling Analytics suites. The first
+  three fixtures now create the observations table they use. Activity Map
+  and Cycling Analytics create their own fence before the view. All 38 tests
+  across the five suites passed locally with [the fixture changes](https://github.com/Asherlc/dofek/commit/84e41e34f1689e9ca07ded5386910cf5e34c4e57).
+  The [replacement CI run](https://github.com/Asherlc/dofek/actions/runs/44240366945)
+  passed all required checks.
+- During merge validation, two local unit/mobile runs failed with
+  `UND_ERR_SOCKET` in the MSW and Garmin webhook fixtures. Their clients
+  connected over IPv4 to ports 58023 and 59250. `lsof` and Docker's port
+  inventory identified both listeners as other workspaces' Postgres ports.
+  The fixtures now bind to the same IPv4 loopback address as the clients,
+  following the [prior listener diagnosis](#2026-10-11--local-http-test-reached-a-docker-postgres-listener).
+
+## 2026-11-18 — OpenSearch Terraform state blocked web releases
+
+- The 03:03 UTC [automatic release for `cff8ac3b`](https://github.com/Asherlc/dofek/actions/runs/44227403347/attempts/1)
+  failed before the Swarm rollout. Four subsequent server releases were blocked
+  by pending deployment `7872858882`. The homepage and auth API returned HTTP
+  200, and both web replicas and the worker stayed healthy on the previously
+  [verified release `d15b8a89`](https://github.com/Asherlc/dofek/actions/runs/44190360444).
+- The [Terraform Apply job](https://github.com/Asherlc/dofek/actions/runs/44227403347/job/134544652156)
+  ran `terraform apply -auto-approve -lock-timeout=5m` from `cff8ac3b`.
+  Its first fatal error was `The argument "url" is required, but was not set.`
+  The production workspace already tracked the OpenSearch resources from
+  local qualification. The selected source predated the configuration in
+  [PR #3389](https://github.com/Asherlc/dofek/pull/3389), so Terraform could
+  not configure the provider for those resources. The [next release](https://github.com/Asherlc/dofek/actions/runs/44228055525)
+  contained the OpenSearch configuration and stopped at the pending receipt.
+- The [read-only production plan](https://github.com/Asherlc/dofek/actions/runs/44340472652)
+  for `d344324a` reported no changes. The exact failed attempt was complete
+  and had skipped its stack and finalization jobs. Swarm task revisions and
+  digests matched the last verified receipt. At 15:53:38 UTC, the operator
+  appended an inactive status to `7872858882` with the original attempt URL.
+  [GitHub deployment status API](https://docs.github.com/en/rest/deployments/statuses#create-a-deployment-status).
+- The [next automatic release](https://github.com/Asherlc/dofek/actions/runs/44343743471/attempts/1)
+  passed admission and Terraform Apply. The dependency stack applied the
+  ClickHouse 26.10.3.7 upgrade and restarted web on its previous image in the
+  same phase. The web logs first showed `ECONNREFUSED` on port 8123, then
+  `getaddrinfo ENOTFOUND clickhouse` and a task startup failure. The [stack job](https://github.com/Asherlc/dofek/actions/runs/44343743471/job/134942094952)
+  stopped at **Wait for pre-migration web convergence** with
+  `dofek_web did not finish the pre-migration deployment; update_state=rollback_started`.
+  Swarm briefly reported zero ready web replicas. It restored both replicas
+  on the previous image by 16:18:25 UTC. The worker, analytics worker,
+  reconciliation service, and three ClickHouse sinks remained quiesced.
+- ClickHouse reached its requested version and completed its update at
+  16:17:38 UTC. After verifying its health and the completed web rollback, the
+  operator restarted only the failed stack job in the [same release](https://github.com/Asherlc/dofek/actions/runs/44343743471/attempts/2)
+  to preserve the validated source and pending receipt `7888915927`.
+- The second attempt passed the web convergence, migrations, replication
+  canary, and full stack checks. The stack job finished at 16:49:36 UTC and
+  the receipt recorded success at 16:50:50 UTC. Both web replicas and the
+  worker were healthy on the receipt's source `a6961e4` and image digest.
+  The analytics worker, ClickHouse sinks, and reconciliation service resumed.
+  The homepage and auth API returned HTTP 200.
+- Before applying a new provider configuration to production Terraform state,
+  merge the configuration and let releases using earlier revisions finish.
+  For the next ClickHouse image change, qualify the order of the database and
+  pre-migration web updates. Starting them together can cause another web
+  rollback. The recovery used the existing checks with their original limits.
+- The rollout follow-up pins the ClickHouse image across stack phases and
+  checks the desired task settings before probing readiness. Web checks its
+  dependencies before listening and uses process health while running so
+  ClickHouse downtime does not recycle serving tasks. In a local Swarm, two
+  stand-in web tasks stayed running through a ClickHouse version upgrade and
+  a same-image config update. The rollout gate also waited for a
+  stop-grace-period change and passed immediately on an unchanged spec.
+  [Deployment runbook](../deploy/README.md#deployment-runbook-cold-start-and-db-availability).
+
+## 2026-11-18 — Kilter Board app sync connection aborted
+
+- The 04:00 UTC scheduled sync failed at 04:01:29 with
+  `Kilter Board app sync failed: Connection aborted`. Postgres recorded zero
+  records for the failed run. Dofek fetches the full logbook before writing
+  climbing records. Sentry grouped four occurrences from November 14 through 18.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7848218332/events/bf0294ed5c444ec3beaf02a5cc45471a/)
+  and [climbing sync write path](../src/lib/climbing-board-account.ts#L62).
+- Sentry breadcrumbs showed repeated HTTP 101 upgrades to the PowerSync stream.
+  Swarm worker logs showed repeated stream completions and a duplicate close
+  immediately before the failure. PowerSync 1.58.0 can replace an RSocket error
+  with `Connection aborted` when it closes a stream before the first payload.
+  The worker loaded a token with nine seconds left, and the SDK can reuse its
+  cached credential across connection attempts. The original close reason is
+  unresolved, so token expiry remains a possible cause.
+  [PowerSync 1.58.0 source](https://github.com/powersync-ja/powersync-js/blob/643875c64de3169ac6f7d73d1876cb71a3073360/packages/common/src/client/sync/stream/AbstractRemote.ts).
+- The 04:30 UTC scheduled sync refreshed the token and completed with two
+  records. The 05:00 UTC run also completed with two. These outcomes were
+  verified in `fitness.sync_log`. The scheduled sync recovered without a
+  deployment. Recurrence remains possible. On recurrence, correlate the
+  credential expiry with the first stream completion and capture the RSocket
+  error or close reason before the SDK wraps it.
+
+## 2026-11-18 — theCrag logbook access denied after a successful sync
+
+- The connected logbook last synced successfully at 10:30:16 UTC. Dofek's
+  read-only provider status recorded seven consecutive failures through
+  14:00:15 UTC and flagged the connection for reauthorization. The latest
+  error says theCrag requires logbook access for the saved key (HTTP 400).
+- The [11:30:15 UTC production event](https://east-bay-software.sentry.io/issues/7748564988/events/a9654c0f2f434823aa20302e71a9cd23/)
+  fired after two scheduled failures. The [issue](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-6E)
+  contains 19 occurrences across several providers and failure types. The
+  deployed [alert](https://github.com/Asherlc/dofek/blob/d15b8a89fc31a815a7bf9f183b87217d3a9541cd/src/db/sync-log.ts#L158-L170)
+  captures them at a shared stack frame with a provider tag and no explicit
+  fingerprint. Use the [provider-filtered events](https://east-bay-software.sentry.io/explore/discover/homepage/?dataset=errors&queryDataset=error-events&query=issue%3ADOFEK-SERVER-6E+environment%3Aproduction+provider%3Athecrag&project=4511073388593152&statsPeriod=90d)
+  and Dofek sync health to assess the current failure streak.
+- The upstream denial identifies the access boundary. The key's current
+  status, the account's supporter status, and its weekly budget remain
+  unverified. The owner can check them in theCrag **Settings > API Keys**.
+  Verify a successful Dofek sync after access is restored and keep the issue
+  open until then. This investigation used read-only Sentry and Dofek queries.
+  [theCrag personal API guide](https://www.thecrag.com/article/logbookreadapi).
+
+- The follow-up found the affected account's weekly token budget at **100% used**
+  and marked **exhausted** in the signed-in [theCrag API Keys settings](https://www.thecrag.com/settings/apikey/).
+  The owner confirmed the listed Logbook Read key is the one configured in
+  Dofek. Its listed expiration date was in the future. The exhausted budget
+  independently accounts for denied access under theCrag's documented checks.
+  The HTTP 400 response leaves the specific failed check unstated. The
+  14:30 UTC Dofek attempt recorded the eighth consecutive denial. Supporter
+  status and sync recovery after the weekly reset remain unverified.
+- The deployed [sync](https://github.com/Asherlc/dofek/blob/d15b8a89fc31a815a7bf9f183b87217d3a9541cd/src/providers/thecrag/provider.ts#L119-L135)
+  uses `since` once it has a saved cursor. Each incremental request still
+  consumes tokens from the account-wide budget. Check the signed-in budget
+  before interpreting a generic HTTP 400 as a key problem. No sync behavior,
+  credential, or account setting changed.
+- A read-only production query confirmed the cursor was saved at 10:30:16 UTC
+  under the current authorization. Its source epoch is `1791745301`. A bounded
+  sync using that cursor requests `since=1791745300` to replay the boundary
+  second. This verifies saved progress. It does not measure the request's cost.
+
+## 2026-11-18 — Provider sync PR blocked by mutation coverage
+
+- The [provider sync PR](https://github.com/Asherlc/dofek/pull/3412) was blocked
+  by six failures in GitHub Actions. The first fatal line in the shared
+  presentation shard's `Run Stryker` step was `Final mutation score 29.17 under
+  breaking threshold 75, setting exit code to 1 (failure)`. The failing shared
+  and server mutation shards also caused the downstream required test checks
+  to fail. Production continued running the existing release.
+  [Failing run](https://github.com/Asherlc/dofek/actions/runs/44344135952).
+- The affected suites lacked direct assertions for several new branches, and
+  the worker registration assertion relied on a module-level constructor call
+  that Stryker excludes as static. The repair adds coverage for logbook denial
+  messages, `Retry-After` parsing, scheduled alert grouping, outage status,
+  and sync failure metrics and classification. The registration test now
+  constructs the workers during the test. All six original shard ranges
+  passed locally and in GitHub Actions with scores from 79.66 to 100. All
+  required PR checks passed with the existing threshold of 75.
+  [Passing checks](https://github.com/Asherlc/dofek/actions/runs/44349246480).
+
+## 2026-11-18 — WHOOP capture disk-write warnings recur on iOS
+
+- [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/)
+  recorded three MetricKit disk-write warnings for one user on November 17–18.
+  Sentry tagged them with native builds `1794882574` (`5666ea479`) and
+  `1794972877` (`6882926ac`). The reports measured approximately 4.29 GB,
+  17.18 GB, and 1.07 GB written during their respective diagnostic periods.
+  The events recorded no crashed thread. Effects on capture or upload were
+  unverified. [Apple MetricKit write totals](https://developer.apple.com/documentation/metrickit/mxdiskwriteexceptiondiagnostic/totalwritescaused).
+- All three stacks pass from the WHOOP Bluetooth notification handler through
+  `WhoopBleBackgroundUploader.append` into a SQLite write-ahead log commit.
+  This is the capture path seen in the earlier
+  [DOFEK-MOBILE-27](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-27)
+  reports. Both reporting builds contain [PR #3188](https://github.com/Asherlc/dofek/pull/3188),
+  which grouped the streams from each notification into one durable transaction.
+  The store still commits synchronously for every notification that yields
+  samples. The relative contributions of notification frequency, pages written
+  per transaction, and checkpoint activity remain unmeasured on the device.
+  [Capture call site](../packages/mobile/modules/whoop-ble/ios/WhoopBleModule+ConnectionManagerDelegate.swift#L137)
+  and [SQLite append](../packages/mobile/modules/whoop-ble/ios/WhoopBleSampleStore.swift#L162).
+- **Fix and verification.** SQLite writes complete pages to the WAL. A
+  1,000-notification replay using the queue schema produced 58–61% fewer WAL
+  bytes with 1 KiB pages versus 4 KiB pages. The native queue now uses 1 KiB
+  pages. The first open of an older queue rebuilds it in place with SQLite's
+  rollback journal and EXTRA synchronous mode, then restores WAL and FULL
+  synchronous mode. Native SQLite regressions verify lower WAL bytes, preserved
+  samples and reservations that were still in the WAL, preserved erasure state,
+  restart on either side of the rebuild, and retry after a reader releases the
+  WAL.
+  [SQLite WAL format](https://www.sqlite.org/fileformat2.html#wal_file_format) and
+  [SQLite database rebuilds](https://www.sqlite.org/lang_vacuum.html).
+- **Remaining risk.** A physical iPhone trace could not attach to the running
+  app. Keep the issue open until the rebuilt app is verified on hardware.
+  Compare writes per captured sample under sustained WHOOP capture and check
+  whether MetricKit warnings recur on a build with the fix. The first open of a
+  large older queue needs temporary free space for the rebuild.
+  [Apple disk-write profiling guidance](https://developer.apple.com/documentation/xcode/reducing-disk-writes).
+
+## 2026-11-18 — WHOOP uploads rejected during a failed web rollout
+
+- At 16:15:24 UTC a realtime WHOOP batch received HTTP 408 and stayed in the
+  mobile outbox. At 16:15:58.769, Axiom recorded `upload_published` for the same
+  batch, with 31 input samples and 62 rows published to Redpanda. The source of
+  the 408 is unresolved. The uploader's `attempt` value is a submission
+  sequence across streams. [Sentry 408 event](https://east-bay-software.sentry.io/issues/7828344976/events/f7827c4249b4494a84a97d5a584bee1a/)
+  and [uploader source](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift).
+- At 16:17:03–08, mobile breadcrumbs and Traefik logs record three HTTP 503s.
+  Traefik recorded `OriginStatus=0` for each. At 16:17:35–40, the same three
+  upload streams received HTTP 404. The iOS uploader blocks each stream on
+  that status and keeps the batch pending. The observed interval overlaps zero
+  ready web replicas. Axiom exports only Traefik 5xx access logs, so the precise
+  source of the 404s remains unverified. No publish was found for the three
+  affected batches through 16:23. [Sentry 404 event and breadcrumbs](https://east-bay-software.sentry.io/issues/7828344976/events/d636ebfac25d43d494d6c42b97d82430/)
+  and [Traefik log coverage](axiom-observability-runbook.md#traefik-server-error-access-logs).
+- The pre-migration `docker stack deploy` rolled the web and ClickHouse
+  tasks together. Swarm recorded the old ClickHouse task shut down at
+  16:16:47.195 and the new task running at 16:17:33.607. In that gap the
+  replacement web task exited after logging its first fatal startup error,
+  `[web] Failed to start: Error: getaddrinfo ENOTFOUND clickhouse`, at
+  16:17:24.217. `Wait for pre-migration web convergence` then saw `0/2`
+  replicas and failed with `dofek_web did not finish the pre-migration
+  deployment; update_state=rollback_started`. [Failed deployment job](https://github.com/Asherlc/dofek/actions/runs/44343743471/job/134942094952).
+- Swarm completed the web rollback at 16:18:25. Public `/healthz` returned
+  HTTP 200 and web had `2/2` replicas. The worker, analytics worker, three
+  ClickHouse sinks and processing reconciliation still had zero desired
+  replicas at the time of inspection. A second release attempt was already
+  running. Verify restored processing replicas and watch for publication of
+  the three pending batch IDs after the client reconfigures its uploader.
+  [Deployment runbook](../deploy/README.md#deployment) and
+  [release attempt 2](https://github.com/Asherlc/dofek/actions/runs/44343743471/attempts/2).
+- During the second attempt, web returned HTTP 200 at `/healthz` with `2/2`
+  replicas. The worker, analytics worker, ClickHouse sinks and reconciliation
+  each returned to `1/1`. Axiom recorded `upload_published` to Redpanda for
+  all three affected batch IDs at 16:38:09–10. The paired phone's Dofek build
+  `1794972877` was also relaunched through CoreDevice.
+- The workflow fix omits web during the rolling dependency apply. It waits
+  for ClickHouse convergence and overlay-network readiness before refreshing
+  the previous web image's configuration and verifying both replicas. The
+  regression fixtures and a Docker CLI configuration round trip cover the
+  rolling and maintenance paths. [Deployment workflow](../.github/workflows/deploy-web-stack.yml).
+
+## 2026-11-19 — Metric-stream ownership still blocks analytics after rollout
+
+- Axiom recorded 44 analytics admission failures from November 18 at
+  16:38:17 UTC through November 19 at 03:43:49 UTC. The first fatal message was
+  `Analytics resource metric-stream-source is BLOCKED: verified recovery must establish that the previous executor and ClickHouse requests terminated`.
+  New builds stop before dbt and affected read models can go stale. Sentry
+  showed 426 lifetime events and regressed status. These background events
+  carry no user IDs, so direct user impact is unmeasured. The November 19
+  deployment of `35500faed` succeeded and the same error recurred.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/7838431803/) and
+  [November 19 release](https://github.com/Asherlc/dofek/actions/runs/44447473156).
+- The November 19 03:45 UTC read-only Postgres check found owner
+  `6dda562e-bebd-47ee-abff-16b993141bf8` with a metric-stream intent and a
+  November 18 16:16:35.134335 UTC reservation. Backend `833191` was absent
+  and both `quiescent` and `query_terminal` were false. ClickHouse returned
+  no matching active process or query-log entry for
+  `b28a1138-c915-4a68-9c86-a749557019be`. That leaves the original request
+  outcome unverified. Swarm showed the analytics worker and all three
+  ClickHouse sinks at one replica each. The replacement analytics worker
+  returned HTTP 200 with `status=starting` and `lastSuccessAt=null`.
+  [Ownership guard](../src/analytics/analytics-query-owner.ts) and
+  [analytics recovery requirements](plans/2026-11-09-erasure-safety-decisions.md#recovery-cutover-and-key-changes).
+- The retained intent hashes to live Kafka partition 0, offset 57,376,735,
+  immediately after the last completed batch on sink `8f44ab44158d` at
+  16:16:27 UTC. The rollout requested the ClickHouse service update at
+  16:16:25 UTC and the live-sink update at 16:16:39. Docker recorded a forced
+  stop and task deletion for the old ClickHouse container at 16:16:39, while
+  the sink's task was still present. Containerd recorded the sink's task
+  deletion at 16:16:47. The dependency apply began while publishers could
+  still acquire ownership and stopped ClickHouse during the batch. The
+  original request's exact outcome remains unverified.
+  [November 18 deploy log](https://github.com/Asherlc/dofek/actions/runs/44343743471/job/134942094952).
+- The operator approved a brief web interruption for exact-owner recovery.
+  All seven managed services and the standalone activity resync were
+  stopped. The old sink task and Postgres backend had terminated, no account
+  erasure was unfinished, and ClickHouse reported zero other processes,
+  outstanding mutations, distribution files, and asynchronous inserts. One
+  advisory-locked conditional update marked the exact owner terminal and
+  quiescent while preserving the intent and its original reservation. The
+  live sink replayed offsets 57,376,735 through 57,378,483 at 03:56:50 UTC,
+  retired the intent, and moved the Kafka commit to 57,423,897 on the first
+  post-replay check. The original images and replica counts were restored,
+  the standalone resync restarted, and public web health returned HTTP 200.
+  The live sink had about 5.7 million queued records at the start of recovery.
+  The first analytics build passed 42 models at 04:07:13 UTC and the
+  downstream model at 04:07:25 UTC. Processing recorded 188 datasets with
+  zero failures at 04:07:35 UTC. The worker reported `status=ok` and
+  `lastSuccessAt=2026-11-19T04:08:13.679Z` after warming the query cache.
+  [Prior exact-owner recovery](evidence/kafka-retention-20261112/owner-recovery-notes.md).
+- The deployment change moves publisher drain ahead of dependency updates
+  and retains the post-apply quiescence check. Replica counts and HTTP 200
+  with analytics status `starting` did not establish processing progress.
+  The exact intent hash, Docker task journal, Kafka group position and Axiom
+  publication record established the interruption and the replay. Before
+  future deployments, consider recording the active owner, executor identity
+  and last successful publication before quiescence and checking them after
+  rollout while task history is still available.
+  [Production log skill](../.agents/skills/check-logs/SKILL.md).
+
+## 2026-11-19 — WHOOP uploads paused while production web was scaled to zero
+
+- From 03:55:17 to 03:55:45 UTC, three uploads from one iPhone received HTTP
+  404 on the sensor-records, inertial, and realtime routes. All three batches
+  (548 samples total) stayed in the device outbox. The uploader pauses a
+  stream on HTTP 404 and resumes it when the app configures the uploader again.
+  [Sentry events](https://east-bay-software.sentry.io/issues/7828344976/)
+  · [Uploader source](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift).
+- Swarm's previous web service spec recorded zero desired replicas on the
+  same image. Docker's journal recorded both serving containers exiting at
+  03:55:28. The same-image scale-up was recorded at 03:57:01, and both
+  replacement tasks reached the running state at 03:57:23. The latest GitHub
+  production release completed at 03:26:13. The source of the scale change
+  is unresolved. Traefik's exported access logs cover 5xx responses, so the
+  proxy has no retained access record for these 404s.
+  [Latest production release](https://github.com/Asherlc/dofek/actions/runs/44447473156)
+  · [Traefik log coverage](axiom-observability-runbook.md#traefik-server-error-access-logs).
+- After scale-up, web reported 2/2 replicas and public `/healthz` returned
+  HTTP 200. Axiom had no `upload_published` match for the three affected batch
+  IDs at inspection. An earlier HTTP 408 affected a different inertial batch,
+  which Axiom recorded publishing all 500 samples to Redpanda at 00:19:29.
+  For follow-up, correlate any later publication by the batch IDs in Sentry
+  after the phone reconfigures its uploader. To attribute the scale-down,
+  check the deployment or operator record for the Swarm service update.
+  [Earlier 408 event](https://east-bay-software.sentry.io/issues/7828344976/events/017f143cd1db4dbb8e4961954531c623/)
+  · [Axiom query runbook](axiom-observability-runbook.md#queries).
+
+## 2026-11-19 — Resync capacity guard rechecked after November 3 stops
+
+- **Symptoms and impact:** The full-history operator resync stopped admitting providers twice on November 3. The 14:17:22 UTC occurrence was observing Wahoo, and the 15:43:17 UTC occurrence was observing Ride with GPS. Public health returned HTTP 200 immediately before each stop. The latest retained controller log records a stop, and full-pass completion remains unverified. The fresh 30-day Sentry search found only these two events.
+  [First event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-7Y/events/11b7683402ad423fba5f22fd178ffd76/) and [second event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-7Y/events/b8c34f0bdfeb46f4b48be482818567ad/).
+- **Cause and evidence:** The one-off controller correctly halted admission when available blocks on its read-only data mount represented less than 15 GiB. The specific source of the disk growth remains unresolved. The earlier ClickHouse cleanup predates both events, and retained I/O and ingestion measurements cannot attribute filesystem allocation.
+  [Original guard and historical investigation](#2026-11-11--resync-guards-pass-original-operator-pass-remains-incomplete).
+- **Validation and disposition:** A read-only Node filesystem probe in the original container reported 68,056,494,080 available bytes (63.38 GiB) on `/host-data`, above the 16,106,127,360-byte threshold. Public health returned `status: ok`, and both web replicas were healthy. The latest observation establishes available headroom. Controller completion requires terminal and per-provider evidence. Keep the historical issue open and retain the guard. The investigation made no production changes and added no resilience settings.
+- **Retrospective and proposed follow-up:** Comparing the Sentry breadcrumbs with a filesystem probe on the exact same mount distinguished the disk stop from a website outage. If the guard fires again, record UTC time, exact mount and available bytes, per-store size readings, and active provider and controller status before intervention. Use the [Axiom observability runbook](axiom-observability-runbook.md) and production log checks to align those observations.
+- **Alert and storage follow-up:** A fresh 30-day exact-text Sentry search still found only the two November 3 events, with no recurrence in 14 days and the high-priority email rule enabled. The connected mailbox contained no later matching email; other recipients were not checked. Across 583,413 ClickHouse filesystem readings from November 13–19, available space never fell below 42.82 GiB. A later mount check showed 63.56 GiB available. Verified Redpanda retirement on November 12 reclaimed 28.85 GiB, and Kafka tiered retention on November 13 reclaimed another 7.03 GiB. [Issue rule](https://east-bay-software.sentry.io/monitors/alerts/3187357/) · [Retired Redpanda cleanup](../deploy/kafka/retention-policy.md#retired-redpanda-cleanup).
+- **Later merge evidence:** On November 15, a ClickHouse merge wrote a 9.99 GiB replacement part. At 11:32:59.731938 UTC, removal records matched all 10 original parts (21,211,232,779 logged bytes). Available space increased by 19.80 GiB over the surrounding 2 seconds. This attributes that later storage swing to retaining merge inputs until cleanup. The corresponding November 3 logs have expired, so this does not establish the allocator for the original capacity stops. For recurrence, align free-space samples with named MergeParts/RemovePart events before attribution. [Part event fields](https://clickhouse.com/docs/reference/system-tables/part_log) · [Filesystem metric history](https://clickhouse.com/docs/reference/system-tables/asynchronous_metric_log).
+
+## 2026-11-19 — WHOOP Bluetooth timed out during startup subscription
+
+- At 14:52:56.757 UTC, Sentry recorded one handled `whoop-ble-init-sync` exception on a background launch of iOS build `1795054733`, release `35500faed741c072e19bd9e614082a24581960d9`. New Bluetooth capture was interrupted during startup for one device. Sentry recorded HTTP 200 responses and acknowledged outbox retirements during the interruption.
+  [Sentry event](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2Y/events/5e6249d5508d47a7a5e8c62bec281f5d/).
+- Axiom's journal for the event's JavaScript runtime showed a single native session, process and peripheral in the incident window. CoreBluetooth disconnected the link with `CBErrorDomain` code 6 at 14:52:56.561 UTC in `subscribing`. The disconnect handler rejected the startup `connect` promise with `DISCONNECTED` and preserved CoreBluetooth's error message. The journal recorded zero `handshake_aborted` events. The underlying reason for the link timeout is unresolved. After CoreBluetooth restoration, the manager requested automatic reconnect at 14:52:46.717 UTC. Startup issued an explicit connect for the same strap at 14:52:46.719 UTC. The sequence establishes overlapping requests, and the available evidence cannot attribute the timeout to that overlap.
+  [Apple timeout code](https://developer.apple.com/documentation/corebluetooth/cberror-swift.struct/code/connectiontimeout) · [Disconnect handler](../packages/mobile/modules/whoop-ble/ios/WhoopBleConnectionManager+CoreBluetooth.swift) · [Startup connection](../packages/mobile/lib/background-whoop-ble-sync.ts).
+- Existing native recovery requested a reconnect at 14:52:56.760 UTC, reached `ready` at 14:53:06.773 UTC and `streaming` at 14:53:06.861 UTC, then recorded 100 more received IMU samples. No operator action or runtime change was needed. The scoped startup, bridge and connection sources were identical from the event's release to `c5f266146`. On current main, 34 mobile tests and 21 native connection-manager tests passed. A temporary callback test injected code 6 during subscription and confirmed one rejection, automatic reconnect, and streaming restoration. The test does not reproduce the physical link failure. No retry, timeout or reporting policy changed.
+- The Axiom exception query found one initial or foreground WHOOP sync exception since November 14. If a future timeout leaves capture stopped, correlate the native state and error at callback time, then check for fresh samples after recovery. For an ownership change, first reproduce loss of recovery from overlapping startup and restoration on the same peripheral. The native occurrence time was essential because the last journal entries were exported after the exception. Proposed runbook wording for approval: “For startup timeouts, compare `disconnected` with `handshake_aborted` by native occurrence time, then verify capture with received-sample deltas.”
+  [WHOOP diagnostic procedure](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility).
+
+## 2026-11-19 — WHOOP native upload connection loss recovered
+
+- **Symptoms and impact.** [DOFEK-MOBILE-2K](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2K) recorded a lost connection (`NSURLErrorDomain -1005`) on the live path of six WHOOP uploads from one backgrounded iPhone on cellular, on native release `35500faed741c072e19bd9e614082a24581960d9`. Each event reported `path_failed_fallback_active` with its background task still pending. Exact batch correlation shows 35–58 seconds between each live failure and successful publication of all 2,047 samples across the six batches. Sentry shows 111 lifetime occurrences in total. This correlation covered the six latest-release events in the trace.
+- **Evidence and cause.** At `16:40:01.927Z`, the latest live IMU request failed with its 500-sample reservation pending. Axiom matched the exact reservation `8AF62401-EE1A-437B-B4F3-592C20D99F7F` to server receipt at `16:40:37.042Z`, Redpanda publication of all 500 samples at `16:40:37.092Z`, and HTTP 200 at `16:40:37.094Z`. The next distinct IMU reservation from the same buffer generation reached the server at `16:40:39.253Z`, continuing the sample timestamps from `15:31:03.130Z` to `15:31:03.140Z`. The [shipped SQLite reservation code](https://github.com/Asherlc/dofek/blob/35500faed741c072e19bd9e614082a24581960d9/packages/mobile/modules/whoop-ble/ios/WhoopBleSampleStore.swift#L206-L278) reuses a stream's existing reservation, and the [shipped uploader](https://github.com/Asherlc/dofek/blob/35500faed741c072e19bd9e614082a24581960d9/packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift#L329-L384) validates the response before normal retirement. The contiguous successor strongly corroborates native retirement. The retained telemetry does not directly contain the exact batch's native terminal outcome, so it cannot identify whether the existing background task or a replenished live task delivered it. Three different streams lost their live connections within 44 ms at `15:13:41Z`. [Apple documents -1005 as a connection severed during a load](https://developer.apple.com/documentation/foundation/nsurlerrornetworkconnectionlost-swift.var). The underlying cause of the disconnect remains unresolved.
+- **Recovery and validation.** The existing durable delivery recovered without an operator action or application change. The same generation published 9,085 distinct IMU batches from `14:52:46Z` through `17:12:21Z`, with one repeated publication in that window and none for the six correlated batches. The 49 focused Swift uploader and outcome tests passed on the exact shipped source, including one-path failure, reservation retention, existing backoff and acknowledgment retirement. This run used the standalone macOS SwiftPM target. Physical iOS scheduling and the network interruption itself were not reproduced. A separate WHOOP sensor-record batch in [DOFEK-MOBILE-2B](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2B) received HTTP 408 in the same app trace. The shared trace establishes a shared app session and no common application defect was reproduced.
+- **Remaining risk and follow-up.** Connection losses can recur. If a batch remains pending or a stream stops progressing, correlate the native generation and batch ID with server receipt, publication and the next reservation. Use an exact native `outbox_retired` outcome or on-device diagnostics when successful transport-path attribution matters. Sentry breadcrumbs are attached to later captured events, and Axiom capture snapshots report only the most recent native outcome at snapshot time.
+
+## 2026-11-19 — WHOOP sensor batch published after an HTTP 408
+
+- At 16:15:45.918 UTC, a live WHOOP sensor-record upload from a backgrounded iPhone received an empty HTTP 408, 29.58 seconds after request start. Its 16 samples remained pending with no validated acknowledgment. The preceding sensor batch on the same phone completed successfully.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7828344976/events/5f57798a3bfa455582b4d428a3e4605b/).
+- Axiom matched the exact queue generation and batch F990EC9E-94AA-4424-A99D-942846B73CB5 to a later request. The server published all 16 records to Redpanda at 16:16:29.526 UTC and returned HTTP 200 in 28 ms, about 44 seconds after the rejection (trace bde4cdf5016d46d082446b89772e100c). The next sensor batch in the same queue generation published at 16:16:47.751 UTC. The shipped uploader reuses a pending stream reservation until it is removed, so the contiguous batch sequence supports retirement. The exact acknowledgment breadcrumb and the later transport path were unavailable.
+  [Uploader](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift) · [Outbox](../packages/mobile/modules/whoop-ble/ios/WhoopBleSampleStore.swift) · [Axiom query runbook](axiom-observability-runbook.md#queries).
+- The original 408's issuer remains unresolved. There was no matching application ingest record around the first attempt. Traefik exports access logs for 5xx responses only, and Cloudflare request-level logs were unavailable on this zone's plan. This event was distinct from the earlier scale-down 404s. No application or production change was made. For recurrence, correlate the exact response and upload timing across the device and the edge or origin before attributing the timeout.
+  [Traefik log coverage](axiom-observability-runbook.md#traefik-server-error-access-logs) · [Cloudflare 408 behavior](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-408/) · [Request-log availability](https://developers.cloudflare.com/logs/logpull/).
+- A local test of the shipped Swift uploader and SQLite outbox confirmed that an injected 408 preserves the batch and that a later valid acknowledgment retires the same reservation. It used a stub transport, so the production response issuer was outside the test's scope.
+- Retrospective: matching the wire batch UUID and queue generation across Sentry and Axiom exposed later delivery that the error record alone could not show. For recurrence, compare native outcomes and server publication for that batch, and use the original response's correlation metadata to identify its issuer. See the [WHOOP diagnostic procedure](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility).
+
+## 2026-11-19 — WHOOP Bluetooth connection timeout classified as handled
+
+- **Symptoms and impact.** At 02:47:51.122Z on November 20 (November 19 local), Sentry recorded one handled `whoop-ble-init-sync` exception on iOS release `3d69545d3fa55363af02f82a31c7dad825ccebf9`, from one device after a Bluetooth connection attempt. The high-priority issue rule emailed `DOFEK-MOBILE-30` after that single occurrence. Sentry observed HTTP 200 responses during the interruption. [Sentry event](https://east-bay-software.sentry.io/issues/7857845230/events/64ebfa06de5a4cc093f770e69e73abc3/) · [Alert rule](https://east-bay-software.sentry.io/monitors/alerts/3187351/).
+- **Evidence and cause.** Axiom's map journal for the same JavaScript runtime export shows native restoration at 02:47:41.093Z, `discoveringServices` at 02:47:41.094Z, and an explicit connect at 02:47:41.117Z. `handshake_aborted` with reason `TIMEOUT` occurred in `discoveringServices` at native occurrence 02:47:51.115Z, and the matching exception log was reported via `whoop-ble-init-sync` at 02:47:51.124Z. The app's 10-second timer expired while the peripheral was in service discovery. The reason for the delay is unresolved. [WHOOP diagnostic procedure](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility).
+- **Recovery and validation.** The existing automatic reconnect from 02:47:51.136Z reached `ready` at 02:47:54.121Z and `streaming` at 02:47:54.127Z. The capture snapshot counted 151 notifications in both `connecting` and `streaming`, with the last notification at 02:47:42.929Z, so Bluetooth state recovery is verified and fresh notifications after recovery remain unestablished. The scoped reporting fix classifies only the native `TIMEOUT` under the two approved connection sources. Two regression cases failed before the fix, and all 49 classifier and 73 mobile tests pass locally. The changed reporting is pending release. [Classifier](../packages/telemetry/src/handled-failure.ts) · [Reporting policy](sentry.md#handled-operational-failures).
+- **Remaining risk and follow-up.** Unexpected Bluetooth failures still report. For recurrence, align events by native occurrence time and check notification deltas after `streaming` in the map journal. [Alert rule](https://east-bay-software.sentry.io/monitors/alerts/3187351/).
+
+## 2026-11-19 — Oura package PR CI failures
+
+- **Impact.** The required CI gate failed on [PR #3429](https://github.com/Asherlc/dofek/pull/3429). The failures blocked branch validation for the Oura npm package. Production releases and workloads were outside the affected PR.
+- **Native mutation preparation.** `Prepare verified native candidate partitions` failed with `No owning Package.swift for packages/oura-ble/ios/OuraBleModule.swift`. The runner encountered a CocoaPods-only package while resolving SwiftPM source inventory. A macOS SwiftPM target now compiles and tests the transport and pairing sources. It uses the shared MutantKit configuration and leaves Expo bridge verification with the iOS build. The change detector selects mobile checks for Oura native sources, tests, and configuration. [Failed preparation](https://github.com/Asherlc/dofek/actions/runs/44630683735/job/135937182505).
+- **Unit runner diagnostics.** `pnpm exec vitest run --project unit --coverage` failed three attempts of the same hard-stop fixture with `Runner pipes did not close; hook observed: false; stderr empty: true`. A local probe reproduced the pipe state when a runner exits and its test descendant retains the pipes. The fixture now launches that descendant at the real hook and reports a premature runner exit directly. The original missing hook remains unattributed. The fixture passed in isolation and in the local coverage run before the change. [Failed unit job](https://github.com/Asherlc/dofek/actions/runs/44630683735/job/135937182648).
+- **Metro build.** `Export Infisical secrets` exited on the GitHub OIDC request with `curl: (22) The requested URL returned error: 503`, before the Expo export. The same step and Metro build succeeded on a subsequent `main` run. The package branch also exported the iOS bundle locally. [Failed request](https://github.com/Asherlc/dofek/actions/runs/44630683735/job/135937182343) · [Successful main build](https://github.com/Asherlc/dofek/actions/runs/44640945129/job/135972020937).
+- **Verification and follow-up.** Check the new CI run against the PR head. A new reporter failure should identify the runner exit code and signal or the status at the original deadline. The package uses the existing mutation and functional checks.
+
+## 2026-11-19 — WHOOP capture disk-write warning recurred after the page-size reduction
+
+- At 00:18:11 UTC on November 20, MetricKit reported 4.29 GB written on iOS
+  build `1795128463` (release `d474d1255`), which already contained the 1 KiB
+  SQLite page change. This was the fourth warning for one user. The stack shows
+  the Bluetooth capture callback committing to the SQLite write-ahead log.
+  No thread crashed. Later upload acknowledgments appeared in Sentry. Any
+  effect on sample completeness remains unverified.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7852012407/events/00ad62ccaff34f4999c3dcad47e846b5/)
+  · [Prior page-size fix](https://github.com/Asherlc/dofek/pull/3413)
+  · [Apple MetricKit](https://developer.apple.com/documentation/metrickit/mxdiskwriteexceptiondiagnostic).
+- The capture transaction updated the secondary indexes and counters for
+  every notification that produced samples. Axiom snapshots before the
+  warning, from 23:55:20.643 to 23:56:18.830 UTC, recorded 5,800 additional
+  IMU samples and 58 each for realtime and raw sensor records. That workload
+  guided the replay. An uncompressed inbox that copied one row per sample
+  increased bytes written in the IMU-heavy replay.
+  [Axiom query runbook](axiom-observability-runbook.md#queries)
+  · [Previous capture path](https://github.com/Asherlc/dofek/blob/d474d125519892391a46f796f8b0d3343d6badc5/packages/mobile/modules/whoop-ble/ios/WhoopBleSampleStore.swift#L167-L203).
+- The fix commits each notification to a compressed SQLite inbox before the
+  callback returns. The existing capture schedule batches index and counter
+  updates. The move, counters, and inbox deletion commit together. The SQLite
+  generation trigger clears staged rows when earlier binaries change the queue
+  owner. Native tests cover reopening, failed moves, erasure across both tables,
+  and cold whole-account cleanup with an unreadable payload.
+  [Queue implementation](../packages/mobile/modules/whoop-ble/README.md)
+  · [SQLite WAL](https://www.sqlite.org/wal.html).
+- With indexing every five notifications, the native replay measured 83 versus
+  150 WAL frames for the low-fanout fixture (44.7% fewer) and 6,224 versus 7,457
+  for the 120-notification fixture with 100 IMU samples per notification (16.5%
+  fewer). The IMU fixture uses the production serializer. These measurements
+  cover capture and indexing. A physical iPhone was offline during validation.
+  Use a sustained capture on the rebuilt app and compare disk writes per
+  received sample in Instruments before closing the Sentry issue.
+  [Native WAL replay](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BInboxWriteTests.swift)
+  · [Apple disk-write profiling](https://developer.apple.com/documentation/xcode/reducing-disk-writes).
+
+## 2026-11-21 — Local Docker pressure delayed climbing forecast verification
+
+- `pnpm compose:up` first stopped at an unhealthy Redpanda container. The
+  focused `pnpm test:integration` run stopped at an unhealthy ClickHouse
+  container. Several other worktrees showed the same ClickHouse probe
+  timeouts. No production impact was observed.
+- The user authorized a focused run against this worktree’s PostgreSQL.
+  Its standard fixture still timed out during template migration before the
+  regression assertion. `pg_stat_activity` showed `CREATE EXTENSION IF NOT
+  EXISTS postgis` waiting on `DataFileExtend`. A Docker stats snapshot showed
+  about 670 threads per running ClickHouse instance across multiple worktrees.
+  The source of the shared storage delay remains unresolved. On 2026-11-22,
+  the normal integration wrapper passed both climbing forecast cases after
+  the workspace services recovered. If the delay recurs, profile PostgreSQL
+  and Docker I/O while it is present.
+  [Test database setup](../src/db/test-helpers.ts) ·
+  [Shared Docker resource runbook](testing.md#shared-docker-vm-resource-pressure)
+- Stopped the unused services in the forecast worktree and kept its PostgreSQL
+  and volumes. The standard fixture still exceeded its setup budget. A
+  one-time PostgreSQL diagnostic using the same fixture setup completed that
+  setup in 326 seconds and passed the regression assertions and read-only
+  export check.
+- After ClickHouse recovered, the standard wrapper failed again at Redpanda.
+  Its startup log identified `advertised_kafka_api` validation and the
+  command showed `external://127.0.0.1:0`. Redpanda became healthy after
+  supplying a free `REDPANDA_PORT` through the Compose wrapper’s existing
+  environment input. The regular integration runner then started and again
+  hit its 120-second `beforeAll` timeout in test database setup, before any
+  assertions. The focused PostgreSQL diagnostic is the successful local
+  evidence for the query behavior.
+  [Local test wrapper](testing.md#integration-dependencies)
+
+## 2026-11-21 — Local late-workouts integration baseline blocked by Docker AIO capacity
+
+- **Impact.** The workspace integration wrapper stopped before Vitest. The existing sleep and pre-sleep matching unit baseline passed all 73 tests. Production was outside the affected workspace.
+- **Evidence and cause.** `rtk pnpm test:integration -- packages/server/src/repositories/recovery-training-series-repository.integration.test.ts` stopped during `compose:up` with `container insights-late-workouts-and-sleep-redpanda-1 is unhealthy`. The broker's first fatal log line reported `Could not setup Async I/O` at `aio-max-nr 65536`. Both `/proc/sys/fs/aio-nr` and `/proc/sys/fs/aio-max-nr` read `65536` inside the healthy workspace Postgres container, establishing that the Docker VM had exhausted its shared allocation. Postgres, ClickHouse, and Redis were healthy. [Linux AIO counters](https://docs.kernel.org/admin-guide/sysctl/fs.html#aio-nr-aio-max-nr).
+- **Mitigation and follow-up.** Stopped this workspace's restarting broker with `rtk pnpm compose -- stop redpanda`, preserving its volume. Integration validation remains pending capacity recovery. Measure the VM's allocation and rerun the original integration command after capacity is available. [Shared Docker VM resource procedure](testing.md#shared-docker-vm-resource-pressure).
+- **Direct fixture results.** A direct, workspace-local Vitest run separated the database fixtures from the broker requirement. The PostgreSQL and ClickHouse timing suite timed out during its normal 60-second setup before issuing any ClickHouse requests. The ClickHouse container also failed repeated native `SELECT 1` health checks. Its log reported 99% CPU busy for at least 600 seconds when the Docker VM had 75 running containers on 10 CPUs. The intermittent health recovery allowed the isolated FIT model suite to reach and diagnose a SQL identifier error, then pass four lifecycle tests after the query was corrected. No other workspace services, test deadlines, or VM settings changed. Re-run the normal caller and timing fixtures after the workspace services stay healthy.
+- **Broker restart after capacity recovered.** The VM later reported `aio-nr=142718` against `aio-max-nr=1048576`. The wrapper still stopped at broker startup. This time Redpanda reported `Node property 'advertised_kafka_api' validation error` and the container command advertised `external://127.0.0.1:0`. The generated workspace environment contained `REDPANDA_PORT=0`. Stopped and removed only the exited workspace broker container, preserved its named volume, and passed an available loopback port to the existing wrapper. Compose then reported all four workspace services healthy and Vitest started. No source configuration or readiness settings changed.
+- **Final validation.** The normal wrapper passed five FIT model cases and three real Sleep API and timing cases in focused runs. The shared timing and API fixture mirrors only the three raw tables required for episode reconciliation. It completed with 31 ClickHouse requests and zero transport errors. The broad unit and mobile run passed 25,498 tests and timed out twice in unchanged test files. Both files passed in isolation with the original deadlines. A future troubleshooting update could check for a zero advertised broker port after AIO capacity is available and recommend narrowing fixtures to the tables used by their readers.
+
+## 2026-11-21 — Docker VM AIO exhaustion during cycling durability validation
+
+- The local command `pnpm test:integration -- src/db/cycling-durability-effort.integration.test.ts`
+  stopped during `compose:up`, before test collection. Redpanda repeatedly exited
+  with code 133. PostgreSQL and Redis were healthy when inspected. The failure
+  interrupted local validation. Production was unaffected.
+- Redpanda’s first fatal message began `Could not setup Async I/O: unknown error`.
+  A read-only check in the workspace PostgreSQL container returned `65536` for
+  both `aio-nr` and `aio-max-nr`, confirming that the shared Docker Desktop Linux
+  VM could not allocate another AIO slot. [Linux kernel AIO settings](https://www.kernel.org/doc/html/latest/admin-guide/sysctl/fs.html#aio-nr-aio-max-nr).
+- With user authorization, set the local VM runtime ceiling to `1048576` and
+  confirmed it from the workspace container. The unchanged command then
+  reported Redpanda healthy. The change used a disposable container and leaves
+  the repository and persistent Docker configuration untouched.
+- The unchanged command still stopped before test collection with `container
+  insights-cycling-durability-clickhouse-1 is unhealthy`. The health-check log
+  repeatedly reported `Health check exceeded timeout (5s)`. A manual `SELECT 1`
+  succeeded over both HTTP and the native client. At inspection, the ten-CPU VM
+  reported a one-minute load of 855.41 and 95.59 percent CPU waiting over the
+  last ten seconds. The ClickHouse health gate and rebuilt feature tests remain
+  pending. [Shared Docker VM resource checks](testing.md#shared-docker-vm-resource-pressure).
+- At 18:42 UTC, the unchanged integration command passed service health and
+  all ten model fixtures with its standard test timeout. The earlier direct
+  run isolated inefficient array processing in the draft SQL, which was
+  corrected before this run. The temporary AIO ceiling is the only VM change.
+
+## 2026-11-21 — Integration diagnostics reporter fixture deadline
+
+- **Impact.** The required CI gate on [PR #3437](https://github.com/Asherlc/dofek/pull/3437) failed during `pnpm exec vitest run --project unit --coverage`. Production was unaffected. The failing test reported `Runner pipes did not close; hook observed: false; stderr empty: true`. The same test required a retry on another branch that morning. [Failed unit job](https://github.com/Asherlc/dofek/actions/runs/44930189502/job/136925408470) · [Unit job with a retry](https://github.com/Asherlc/dofek/actions/runs/44927966697/job/136918401004).
+- **Cause and repair.** The fixture started a separate 10-second watchdog before the nested Vitest runner loaded its config and executed the tests. Under local load the real hook arrived after 10.8 seconds, within the fixture's 15-second Vitest deadline. A controlled late hook reproduced the hosted error. The fixture now uses Vitest's test cancellation signal to stop the detached process group. It still requires the real checkpoint and a hard stop before inspecting output. The hosted failure log lacks child startup timings. [Reporter tests](../scripts/integration-diagnostics-reporter.test.ts) · [Vitest cancellation](https://main.vitest.dev/guide/test-context#signal).
+- **Validation and follow-up.** A controlled replay delayed the real hook by 10.75 seconds from fixture setup. The old fixture failed and the repaired fixture passed with retries disabled. Suppressing the hook entirely still failed at 15 seconds and stopped both the runner and its descendant. Monitor the new PR head for recurring startup delays.
+
+## 2026-11-21 — Local Docker capacity delayed race forecast validation
+
+- `pnpm test:integration` stopped before Vitest when the workspace's Redpanda
+  service reported `Could not setup Async I/O`. The shared Docker VM had
+  `aio-nr=65536` and `aio-max-nr=65536`. Exhausting the VM-wide AIO limit
+  prevented the broker from starting. The impact was limited to local validation.
+  [Linux kernel AIO limits](https://docs.kernel.org/admin-guide/sysctl/fs.html#aio-nr-aio-max-nr)
+- Later the limit was `1048576` and usage was `131692`. The workspace services
+  passed their health checks and the standard runner passed the forecast and
+  import integration tests on PostgreSQL. The provider-deletion suite still
+  hit the existing 120-second fixture setup deadline before assertions. A
+  rollback-only PostgreSQL check verified owner-scoped deletion. The cause of the
+  remaining fixture timeout was unresolved. The implementation left the shared
+  runner and service configuration intact.
+- When local Redpanda logs report AIO exhaustion, record both counters and check
+  the workspace service status before retrying. Keep the full integration suite
+  as a GitHub CI gate. [Shared Docker VM resource pressure](testing.md#shared-docker-vm-resource-pressure)
+
+## 2026-11-21 — Late-workout PR coverage and spelling gates
+
+- The shared unit assertions passed on PR #3444. The changed-line coverage step reported `Failure. Coverage is below 80%.` Its test project did not exercise the new Sleep response schema, leaving seven of 22 applicable changed lines uncovered and the total at 68%. Seven colocated tests now exercise valid evidence, unavailable load, empty access, and invalid input. The focused shared run covered all seven schema lines. [Shared unit job](https://github.com/Asherlc/dofek/actions/runs/44957479605/job/137009557871).
+- The spell check rejected `massagetherapy`, the normalized activity key, and `Leota`, the study author's surname. Both terms belong in the existing dictionary. The coverage threshold and spell-check scope are unchanged. The failures delayed PR validation. Production was unaffected. [Spell check job](https://github.com/Asherlc/dofek/actions/runs/44957479605/job/137008857843).
+
+## 2026-11-22 — iOS background battery usage during Apple Health sync failures
+
+- **Impact.** A phone reported 43% battery usage for Dofek by 14:25 Pacific,
+  with 10 hours 19 minutes of background activity, zero on-screen time, and
+  poor cellular coverage. The user reported that Dofek was idle without a
+  workout recording. [Apple battery usage guide](https://support.apple.com/guide/iphone/understand-iphone-battery-usage-health-iphd453d043a/ios).
+- **Evidence.** Axiom's `dofek-logs` dataset recorded 895 HealthKit observer
+  update events and 42 sync starts from one account between 08:00 and 22:25
+  UTC. Thirty-three attempts failed with `queryWorkouts.effort failed` and
+  `com.apple.healthkit:0`. The first and last of those failures occurred at
+  14:08 and 22:09 UTC. The same query failure appeared 44 times on November 21
+  Pacific time, after the cycling-effort import merged, and zero times on
+  November 19 or 20. [Axiom query guide](axiom-observability-runbook.md#queries) ·
+  [Cycling-effort import PR](https://github.com/Asherlc/dofek/pull/3437).
+- **Cause and unresolved questions.** The native workout query rejects the
+  result when the workout-effort relationship query throws. The observer
+  queue retains an all-types catch-up after the failure, so subsequent
+  deliveries can repeat broad work. The reason HealthKit returned code zero
+  and the energy attributable to each background path remain unresolved.
+  [Original native workout query](https://github.com/Asherlc/dofek/blob/cbb3f591803f34bfc82bed6326d874149c9dd6e6/packages/mobile/modules/health-kit/ios/HealthKitModule.swift#L529) ·
+  [Observer queue](../packages/mobile/lib/background-health-kit-sync.ts#L201).
+- **Follow-up.** Reproduce the failing effort query on a physical iPhone
+  before restoring effort acquisition. Compare locked-device background
+  activity before and after the rollback under similar coverage.
+- **Code mitigation.** Restored the prior iOS workout query and removed the
+  effort read permission. A workout resync preserves existing ratings. The
+  fix requires a new native iOS build. Physical-device validation of the
+  battery impact remains pending.
+
+## 2026-11-22 — Overview retained an empty relationship card
+
+- **Impact and evidence.** A signed-in web Overview showed “No insights to
+  display.” Reloading the same tab populated the card for the same 90-day
+  window. At 01:51:31 UTC on November 23, Axiom recorded a cache miss for
+  `insights.compute` with a total procedure duration of 2,806 ms and HTTP 200
+  for the enclosing tRPC request. The report covered one account. iOS was
+  inspected in code.
+- **Cause and mitigation.** Both clients disable refresh on focus by default,
+  and the Overview insight query inherits this setting. A local query-observer
+  reproduction retained the cached empty result on focus and fetched the
+  available result after enabling focus refresh for the query. The input
+  state that produced the original empty result is unknown. Reloading the
+  production tab cleared the observed symptom. [Web query defaults](../packages/web/src/lib/query-client.ts) ·
+  [iOS query defaults](../packages/mobile/lib/query-client.ts).
+- **Fix and validation.** The Overview refreshes insights when its web tab
+  becomes visible, when the iOS app returns to the foreground, or when iOS
+  opens the Overview with stale results. Completing an iOS health sync also
+  refreshes insights and restarts an overlapping initial request.
+  Focused web and mobile tests passed, including the empty and error states.
+  Verify the change in production after deployment.
+  [Web Overview](../packages/web/src/pages/Dashboard.tsx) ·
+  [iOS Overview](../packages/mobile/app/(tabs)/index.tsx) ·
+  [iOS sync refresh list](../packages/mobile/lib/invalidate-synced-health-data.ts).
+
+## 2026-11-23 — Overview calculation returned no qualifying relationship
+
+- **Impact and evidence.** One signed-in web Overview showed an empty Key
+  relationship card for August 26 through November 23. Production served
+  the web build from PR #3461. Axiom trace `0427d18404f25c0ebf95e68ebe3bcbfa`
+  records a 3,230 ms cache miss for `insights.compute` at 14:44:51 UTC and
+  HTTP 200 for the enclosing batch. In Axiom, filter `dofek-logs` and
+  `dofek-traces` by that `trace_id` in the November 23 14:44:45–14:45:00 UTC
+  window. The log contains `procedure=insights.compute` and the HTTP span is
+  `POST /api/trpc`.
+  [Axiom trace and log queries](axiom-observability-runbook.md#queries) ·
+  [Refresh PR](https://github.com/Asherlc/dofek/pull/3461) ·
+  [Production release](https://github.com/Asherlc/dofek/actions/runs/45118269517).
+- **Cause and validation.** The integration regression reproduces date
+  assignment and filtering across an inclusive historical window. The
+  previous queries used UTC dates for workouts and sleep, and workouts and
+  nutrition could include inputs after the requested end date. An empty
+  result can occur when the engine finds no relationship that meets the
+  evidence threshold.
+  [Repository](../packages/server/src/repositories/insights-repository.ts) ·
+  [Executable replay](../packages/server/src/repositories/insights-repository.integration.test.ts) ·
+  [Statistical filters](../packages/server/src/insights/engine.ts).
+- **Fix awaiting release.** The Overview reads workouts by their canonical
+  local start date and sleep by local wake date, and caps nutrition at the same
+  inclusive end date. The server cache key changed so refreshes use the
+  corrected calculation. The web and iOS cards explain when no
+  relationship meets the evidence threshold. The regression fixture
+  crosses a daylight-saving change and includes workouts and nutrition
+  after the historical end date. A ClickHouse minmax index on the UTC wake
+  date prunes older sleep data while the exact local filter controls which
+  nights qualify. The regression also verifies that an older version stays
+  excluded when a correction moves its wake date outside the window.
+  [Repository regression](../packages/server/src/repositories/insights-repository.integration.test.ts) ·
+  [Indexed sleep regression](../packages/server/src/repositories/clickhouse-sleep-repository.integration.test.ts) ·
+  [ClickHouse index materialization](https://clickhouse.com/docs/reference/statements/alter/skipping-index#materialize-index).
+
+## 2026-11-23 — Overview evidence cutoff changed across 90-day windows
+
+- **Impact and evidence.** One Overview still showed the empty Key relationship
+  card after the refresh and date-window fixes shipped. A read-only replay of the
+  deployed repository at `4d047b49` joined 90 dates for both reported windows.
+  The unmodified engine returned zero relationships for the window ending
+  November 23 and one for the window ending November 16.
+  [Production release](https://github.com/Asherlc/dofek/actions/runs/45288590785) ·
+  [Date-window fix](https://github.com/Asherlc/dofek/pull/3465).
+- **Cause.** The engine filters predefined correlations by observed effect size
+  before applying the Benjamini–Hochberg correction. A second comparison crossed
+  the effect-size floor in the newer window. Adding it moved the first-ranked
+  cutoff from 0.05 to 0.025. The second comparison also failed the correction.
+  The first-ranked comparison's p-value stayed between those cutoffs. The
+  conditional, monthly, and discovery analyses also returned zero qualifying
+  relationships for the newer window.
+  [Engine filters](../packages/server/src/insights/engine.ts) ·
+  [Correction implementation](../packages/server/src/insights/stats.ts).
+- **Fix and validation.** The conditional, predefined correlation, and
+  exploratory families now correct across all testable comparisons before
+  applying the display filters. The server versions its cache key to refresh
+  results after release. Synthetic regressions failed with the deployed engine
+  and passed with the corrected engine. A read-only calculation with the
+  corrected code returned zero qualifying relationships for both windows.
+  Confirm the new cache version after deployment.
+  [Engine regressions](../packages/server/src/insights/engine.test.ts) ·
+  [Overview evidence contract](../packages/server/README.md#overview-relationship-evidence).
+
+## 2026-11-23 — Overview PR validation failed in unit and integration checks
+
+- **Impact and evidence.** PR #3465 was blocked. The server unit run expected
+  `insights-evidence-v1` and `AND started_at >` after the route had changed to
+  `insights-evidence-v2` and local calendar dates. The stale expectations
+  also prevented the three Stryker jobs from starting mutation testing.
+  [Unit log](https://github.com/Asherlc/dofek/actions/runs/45204343013/job/137796538544) ·
+  [Stryker log](https://github.com/Asherlc/dofek/actions/runs/45204343013/job/137797168711).
+- **Independent integration failure.** Shard 1 reported
+  `Kilter Board app sync failed: Connection aborted` in ten
+  climbing-board persistence tests. The server API suite registered
+  providers first in the shared Vitest worker. The climbing-board suite
+  reused the cached Kilter module bound to the real SDK, bypassing its
+  approved PowerSync fixture. The same two-file order reproduced all ten
+  failures locally.
+  [Integration log](https://github.com/Asherlc/dofek/actions/runs/45204343013/job/137797003483) ·
+  [Vitest module cache API](https://vitest.dev/api/vi.html#vi-resetmodules).
+- **Fix and local verification.** The Overview unit tests now cover the
+  current cache key and local date query contract. The initial persistence
+  suite fix reset the module cache and imported Kilter after installing the
+  existing SDK fixture. The ordered integration pair passed all 60 tests, and
+  600 focused unit and mobile tests passed. All three changed-line
+  Stryker selections completed locally. The sleep query scored 100% on
+  its five active mutants. The final branch uses the equivalent module cache
+  reset before provider imports from PR #3464. Include the router tests in
+  future Overview cache or range changes and validate the climbing-board
+  fixture after the server suite. [Progression PR](https://github.com/Asherlc/dofek/pull/3464).
+
+## 2026-11-22 — WHOOP Bluetooth startup reconnect on a new iOS build
+
+- **Impact.** At 19:29:32 Pacific, TestFlight build `1795402168` reported one
+  handled `Error: Disconnected` during background WHOOP startup sync. The
+  startup connection request failed for one user. Native streaming resumed
+  345 ms after the disconnect. [Sentry event](https://east-bay-software.sentry.io/issues/7862510884/events/be99543b8b874956a8442b5840695ce5/)
+  · [TestFlight upload](https://github.com/Asherlc/dofek/actions/runs/45104042610/job/137461189371).
+- **Cause and evidence.** Axiom's `dofek-logs` recorded the restored connection
+  timing out in service discovery at `03:29:32.326 UTC`. The explicit startup
+  connection request reached the native manager in `disconnecting` at
+  `03:29:32.334 UTC`, where the manager rejects the request with `Disconnected`.
+  The same launch finished downloading an Expo update about one second before
+  the error and was still running the build's embedded bundle. The reason
+  service discovery stalled is unresolved. [Axiom query guide](axiom-observability-runbook.md#queries)
+  · [Deployed connection guard](https://github.com/Asherlc/dofek/blob/b69aa23852017d61b79f0f859d2a9dee7ee073be/packages/mobile/modules/whoop-ble/ios/WhoopBleConnectionManager.swift#L168-L178)
+  · [Expo update behavior](https://docs.expo.dev/eas-update/download-updates/).
+- **Recovery and follow-up.** The existing automatic reconnect restored
+  streaming at `03:29:32.686 UTC` on the same bundle. Axiom's next capture
+  snapshot recorded fresh Bluetooth samples. If the alert recurs, inspect
+  whether native streaming recovers and whether uploads catch up. [Deployed reconnect path](https://github.com/Asherlc/dofek/blob/b69aa23852017d61b79f0f859d2a9dee7ee073be/packages/mobile/modules/whoop-ble/ios/WhoopBleConnectionManager%2BCoreBluetooth.swift#L113-L132).
+
+## 2026-11-23 — Progression PR exposed Kilter test isolation
+
+- Integration shard 1 on PR #3464 reported ten Kilter persistence failures
+  with `Kilter Board app sync failed: Connection aborted`. The failures blocked
+  PR validation. Production was unaffected. [Failed integration job](https://github.com/Asherlc/dofek/actions/runs/45198554695/job/137777375758).
+- The shard ran the server entry-point suite before the board fixture. The
+  server suite loaded Kilter in the shared Vitest worker before the fixture
+  mocked the PowerSync database. A local run in the same order reproduced
+  all ten failures.
+- The board fixture now captures the setup-owned MSW instance before resetting
+  the module cache. Its provider imports then pick up the approved PowerSync
+  mock. Both suites passed all 60 tests in the failing order with retries
+  disabled, real PostgreSQL, and the original MSW listener.
+  [Board fixture](../src/lib/climbing-board-account.integration.test.ts).
+- **Remaining risk and follow-up.** Other fixtures that mock dependencies
+  already imported into a shared worker can still depend on suite order. If the
+  failure recurs, reproduce the shard order and check mock and MSW ownership.
+
+## 2026-11-23 — WHOOP upload queue checkpoints caused excessive iOS disk writes
+
+- **Impact.** MetricKit reported three disk-write warnings for one user from
+  November 20 to 23. The two earlier events reported about 4.29 GB written and
+  ran during upload acknowledgment. The latest reported 1.07 GB and ran during
+  upload scheduling. All three stacks show a SQLite automatic checkpoint. No
+  thread crashed. The effect on sample delivery is unverified.
+  [Sentry DOFEK-MOBILE-31](https://east-bay-software.sentry.io/issues/7859388787/).
+- **Cause and fix.** The switch from 4 KiB to 1 KiB pages shrank SQLite's
+  1,000-page checkpoint threshold from roughly 4 MiB to 1 MiB. More frequent
+  checkpoints wrote more versions of the same database pages. The native store
+  now uses a 4,000-page threshold and keeps fully synchronous commits.
+  [Page-size change](https://github.com/Asherlc/dofek/pull/3413)
+  · [SQLite automatic checkpoints](https://www.sqlite.org/wal.html#automatic_checkpoint).
+- **Validation and follow-up.** A native macOS replay acknowledged all 12,240
+  samples in each run. Writes to the main database dropped from 6.09 MB to
+  2.03 MB and total SQLite writes from 23.10 MB to 19.04 MB, including the final
+  checkpoint. The real SQLite regression failed before the fix when a 2 MiB
+  commit checkpointed early, then passed with the restored target. Profile a
+  sustained capture and upload on a rebuilt iPhone app before closing the Sentry
+  issue. The phone was locked during diagnosis.
+  [Apple disk-write profiling](https://developer.apple.com/documentation/xcode/reducing-disk-writes).
+- **Recurrence and device follow-up (2026-11-28 PST).** Sentry recorded six
+  warnings for one user between November 20 and 28. The November 24 and 28
+  builds both contain the checkpoint change. The latest warning reports 17.18 GB
+  written during the MetricKit diagnostic period and shows an automatic SQLite
+  checkpoint in the background uploader. The diagnostic gives no byte count
+  for that individual checkpoint. No thread crashed, and sample loss remains
+  unverified.
+  [Latest event](https://east-bay-software.sentry.io/issues/7859388787/events/9d28a84a8b7a404fb4b66edc08f7e791/)
+  · [Checkpoint change](https://github.com/Asherlc/dofek/pull/3472)
+  · [MetricKit disk-write diagnostic](https://developer.apple.com/documentation/metrickit/mxdiskwriteexceptiondiagnostic).
+- **Profiling evidence.** The paired iPhone had the affected TestFlight build
+  `1795834130` installed. Axiom showed the strap streaming and the server
+  publishing seven distinct batches with 6,561 input samples around the capture
+  attempt. `xcrun xctrace record --template 'File Activity' --launch -- com.dofek.app`
+  reported `Permission to debug com.dofek.app was denied`. TestFlight signing
+  lacks `get-task-allow`, so the saved trace has no run data. On-device file
+  metadata showed a 5.76 GB main database and a 6.6 MB WAL. File size alone
+  does not establish write volume or how much of the queue is pending.
+- **Follow-up.** The exact Release archive exported successfully for debugging
+  with automatic signing and the project’s App Store Connect credentials. The
+  exported app has `get-task-allow` and matches the affected build number and
+  symbol UUID. In-place installation and profiling await an unlocked iPhone
+  and operator confirmation. Verify persistence of the queue and measure
+  writes to the main database, WAL, and upload bodies across a background upload
+  and acknowledgment. The cause of the remaining write volume is unresolved.
+  [Release build](https://github.com/Asherlc/dofek/actions/runs/46101353267/job/140844313834)
+  · [Apple debugging export](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices).
+
+## 2026-11-23 — Climbing schema maintenance interrupted Dofek web access
+
+- **Impact and evidence.** Dofek web displayed `Auth bootstrap failed: 503`
+  when `/api/auth/me` was unavailable. Direct requests to `/` and
+  `/api/auth/me` reproduced HTTP 503 with `no available server`. Axiom logged
+  85 web-router 503 responses with origin status `0` from 23:33:01 through
+  23:40:14 UTC. The count is requests, and the number of affected users is
+  unknown. [Release job](https://github.com/Asherlc/dofek/actions/runs/45288590785/job/138092541142)
+  · [Traefik log query](axiom-observability-runbook.md#traefik-server-error-access-logs).
+- **Cause.** The release drained both web replicas before migration
+  `0197_remove_climbing_area_groups`, which drops the old grouping column and
+  table. Swarm reported `0/0` web replicas and the maintenance target matched
+  the migration. Traefik returned 503 while no web replica was available.
+  [Migration](../drizzle/0197_remove_climbing_area_groups.sql)
+  · [Maintenance overlay](../deploy/stack.maintenance.yml)
+  · [Traefik fallback](../deploy/traefik-web-unavailable.yml).
+- **Recovery and validation.** The migration step succeeded at 23:40:03 UTC.
+  By 23:40:59 UTC, the rollout had restored both web replicas and the worker.
+  `/`, `/healthz`, and `/api/auth/providers` returned HTTP 200. An unauthenticated
+  `/api/auth/me` request returned the expected HTTP 401. The release workflow
+  was still running its remaining checks at the recovery verification.
+  [Production release](https://github.com/Asherlc/dofek/actions/runs/45288590785).
+- **Remaining risk and follow-up.** Future maintenance-mode releases can
+  present the same session error. Consider showing a maintenance message at
+  the proxy and in the web session screen when the fallback route handles
+  the request.
+
+## 2026-11-23 — Maintenance notice PR failed two deploy workflow tests
+
+- **Impact and evidence.** PR #3470's `Check Server / Unit Tests` job failed
+  during `pnpm exec vitest run --project unit --coverage`. The first failing
+  test reported `STACK_SERVICE_FILTER: unbound variable`. The failure was
+  confined to PR validation. The focused deploy workflow suite reproduced
+  both failures locally. [CI job](https://github.com/Asherlc/dofek/actions/runs/45298874681/job/138126527690).
+- **Cause and fix.** The workflow renamed the stack filter to select the
+  maintenance service as well as web. Two fixtures still injected the old
+  variable. The fixtures now use the renamed variable and require the filter
+  to be present in the workflow. All 88 deploy workflow tests passed locally
+  after the fix. Run that suite before pushing changes to a workflow
+  environment variable it consumes.
+
+## 2026-11-23 — Sleep heart-rate builds dominated ClickHouse query CPU
+
+- **Symptoms and impact.** The November 21–23 UTC production window showed
+  recurring ClickHouse load from the sleep heart-rate window and sample builds.
+  Peak tracked server memory was 5.34 GiB against the 13 GiB container limit.
+  The profile establishes a recurring processing cost. Its effect on request
+  latency remains unmeasured. [Stack configuration](../deploy/docker-compose.yml)
+  · [ClickHouse query log](https://clickhouse.com/docs/operations/system-tables/query_log).
+- **Evidence.** `system.query_log` recorded 120,825 CPU seconds across initial
+  queries that finished or failed during execution. The calculation sums
+  `ProfileEvents` user and system CPU time and groups dbt queries by `node_id`.
+  dbt accounted for 91% of the total. `sleep_heart_rate_window` and
+  `sleep_heart_rate_sample` accounted for 67,398 CPU seconds together (56%).
+  Each insert ran 284 times, with a p95 duration of 157 and 155 seconds,
+  respectively. Application-table merges accounted for roughly 1,262 CPU
+  seconds in `system.part_log`. [ClickHouse part log](https://clickhouse.com/docs/operations/system-tables/part_log).
+- **Confirmed source of repeat work.** The day-change materialized view stamps
+  heart-rate inserts with the current wall clock. `deduped_sensor` reprocesses
+  daily batches with a one-day lookback, so reinserts can mark old logical
+  samples as changed. At 02:04 UTC on November 24, the view advanced markers
+  used by 11 rebuilt sleep windows. Four of those windows contained 202,208
+  heart-rate rows in total, and the latest heart-rate, sleep, and overlapping
+  activity source timestamps for those four all predated 01:34 UTC.
+  [Day-change view](../src/db/clickhouse-migrations/0060_heart_rate_day_change.ts)
+  · [Deduplication model](../analytics/models/read_models/deduped_sensor.sql)
+  · [Window model](../analytics/models/read_models/sleep_heart_rate_window.sql).
+- **Status and follow-up.** The investigation used read-only production queries.
+  Measure the effect of deriving sleep invalidation from logical input changes
+  while preserving late samples, priority corrections, and deletes. Validate
+  unchanged replay and genuine updates against ClickHouse, then compare model
+  CPU and output parity. The separate processing pause is tracked by
+  [deploy recovery PR #3473](https://github.com/Asherlc/dofek/pull/3473).
+  [Workflow tests](../.github/workflows/deploy-web-stack.test.ts).
+
+## 2026-11-23 — Pre-migration web check left health-data processing stopped
+
+- **Impact.** Dofek reported that updates to activities, sleep, recovery,
+  training, and body were taking longer than expected. Production web had
+  two running replicas. The sync worker, reconciliation service, analytics
+  worker, and three ClickHouse metric-stream sinks each had zero desired and
+  running replicas. A read-only Postgres query found 15 pending reconciliation
+  outbox entries. Some predated the release. The number of affected users is
+  unknown. [Processing lifecycle](processing-status-runbook.md#runtime-progression).
+- **Cause.** Release 45309490985 drained publishers starting at 02:10:53 UTC
+  on November 24 and applied the quiesced dependency stack. The rolling
+  deploy's `Wait for pre-migration web convergence` step ran
+  `docker service ls --filter name=dofek_web --format '{{.Replicas}}'`.
+  Docker returned one line for `dofek_web` and another for
+  `dofek_web-maintenance`. The resulting two-line value never equaled
+  `2/2`, even after the web update completed at 02:15:19 UTC. The first
+  fatal line at 02:18:24 UTC was `dofek_web did not converge before migrations`.
+  GitHub skipped migrations and the final stack rollout, leaving the
+  processing services at zero.
+  [Failed deployment job](https://github.com/Asherlc/dofek/actions/runs/45309490985/job/138162305677)
+  · [Docker service name filter](https://docs.docker.com/reference/cli/docker/service/ls/#name).
+- **Recovery.** The next automatic release stopped at
+  `live web and worker identities cannot be reconciled` because no worker
+  task was running. Both service definitions still named the last verified
+  image from receipt 8013867171. Receipt 8016422783 remained pending for the
+  failed candidate. The fix matched service names exactly in both web rollout
+  checks and added an explicit recovery path that verifies the pre-migration
+  failure and last verified image. The protected release recovered receipt
+  8016422783 with the validated `e46b8ee8f` image. It verified receipt
+  8019679486 and marked the failed receipt inactive.
+  [Admission failure](https://github.com/Asherlc/dofek/actions/runs/45313848197/job/138175857623)
+  · [Recovery fix](https://github.com/Asherlc/dofek/pull/3473)
+  · [Verified release](https://github.com/Asherlc/dofek/actions/runs/45332102234)
+  · [Publication recovery runbook](../deploy/README.md#publication-recovery).
+- **Validation and remaining backlog.** Swarm reported both web replicas and
+  all six processing services running. The public health check returned HTTP
+  200. The analytics worker reported its first successful refresh at 06:03:40
+  UTC. The processing ledger recorded successful analytics for 13 operations
+  after restart. The first three reconciliation passes recorded 14 completions
+  and classified three older operations as stalled under the existing cutoff.
+  Pending operations fell from 22 to 15 after the third pass. The outbox
+  included work queued after the sync worker restarted. Continue monitoring
+  reconciliation for the pending operations.
+  [Deployment verification](https://github.com/Asherlc/dofek/actions/runs/45332102234/job/138243564133)
+  · [Reconciliation and stalled-operation cutoff](processing-status-runbook.md#runtime-progression).
+
+## 2026-11-24 — Semgrep flags the Fly runner's privileged entry point
+
+- **Impact and cause.** The [Semgrep OSS check](https://github.com/Asherlc/dofek/runs/138563273681)
+  on PR #3469 reported `dockerfile.security.missing-user-entrypoint` at
+  `Dockerfile:237`. The image started as root to configure kernel WireGuard
+  before dropping privileges for the worker. The Machine was parked.
+- **Fix.** Build Wireproxy from the upstream revision that includes the
+  [listener permission fix](https://github.com/windtf/wireproxy/pull/219).
+  The tunnel and worker now start as UID/GID 1000. Terraform configures
+  loopback Redis and OTLP endpoints on the existing Machine. The release
+  stages the matching PostgreSQL endpoint for the same Oracle peer.
+- **Validation.** The Dockerfile scan went from one finding to zero. The native
+  Linux ARM64 fixture completed both queue jobs, delivered both execution
+  events, and peaked at 267 MiB in a 512 MiB container with swap disabled.
+  SIGTERM exited cleanly, and tunnel termination stopped the container with
+  exit code 1. Terraform applied one in-place update and the follow-up plan
+  found no drift. The Machine remained stopped.
+- **Follow-up.** The amd64 image built successfully. The emulated amd64
+  extraction run reached the memory cap and used swap. Verify memory and
+  metered transfer on native amd64 after the first Fly release.
+
+## 2026-11-24 — Large Redis requests stalled in the Fly tunnel
+
+- **Impact.** Fly passed its HTTP readiness check after the first
+  [production release](https://github.com/Asherlc/dofek/actions/runs/45466663320).
+  Its Redis capacity lease was missing when checked, and Oracle handled the
+  one-day Kilter verification sync. Axiom recorded 35 Oracle completions and
+  zero Fly completions in the observed window after startup.
+- **Evidence and cause.** A read-only 1,450-byte Redis request from Fly got
+  no reply in one write and succeeded when split into smaller writes. A
+  1,450-byte response from Oracle reached Fly. Both peers used a 1,420-byte
+  tunnel MTU, and Fly's outer interface reported 1,420 bytes. A local relay
+  that drops datagrams above the 1,280-byte outer IP limit reproduced the
+  stall with `4 KiB Redis round trip stalled`. The matching size-dependent
+  failures point to insufficient room for WireGuard encapsulation.
+  [WireGuard MTU handling](https://git.zx2c4.com/wireguard-tools/tree/src/wg-quick/linux.bash)
+- **Fix and validation.** Set both tunnel peers to an inner MTU of 1,200
+  bytes. The constrained fixture passed 4 KiB Redis and PostgreSQL round
+  trips. The Kilter and Tension queue fixtures completed and exported their
+  host-attributed events. The native ARM64 runner stayed within its 512 MiB
+  cap with swap disabled and drained on SIGTERM.
+- **Follow-up.** Verify the same large Redis request and a completed
+  Fly-attributed sync after the production release. The readiness check
+  reports that the worker started. Its HTTP response alone cannot establish
+  that the Redis lease is renewing.
+
+## 2026-11-24 — Archived Paseo workspaces retained Docker containers
+
+- **Impact and evidence.** Local Docker Desktop had 14 running containers
+  owned by seven archived Dofek workspaces. Docker's Compose working-directory
+  labels matched Paseo's archived workspace records. The containers accounted
+  for about 2.2 GiB in `docker stats`, including 1.1 GiB from the unhealthy
+  ClickHouse instance in `placid-armadillo`.
+  [Docker memory accounting](https://docs.docker.com/reference/cli/docker/container/stats/).
+- **Cause.** The archive script's project list omitted
+  `noxious-goat-deletion-qualification`, a custom project created from the
+  `noxious-goat` worktree. The other six projects used names covered by the
+  hook. Their archive requests predated the retained daemon logs, leaving
+  the reason for the missed cleanup unresolved. Paseo can record the archive
+  even when teardown fails. The containers were created before archive and
+  configured with the `unless-stopped` restart policy.
+  [Archive script](../scripts/workspace-archive.ts)
+  · [Paseo teardown](https://paseo.sh/docs/worktrees#setup-and-teardown).
+- **Recovery and validation.** Stopped and removed the 14 containers by ID.
+  After confirming the volumes had no container references, removed 23 named
+  volumes with matching Compose project labels. Docker listed no containers
+  from the seven workspaces afterward and retained the other 75 volumes.
+  [Docker container removal](https://docs.docker.com/reference/cli/docker/container/rm/)
+  · [Docker volume removal](https://docs.docker.com/reference/cli/docker/volume/rm/).
+- **Follow-up.** Discover additional Compose projects by exact workspace
+  directory during teardown and check for remaining containers after shutdown.
+  A read-only check against Paseo's active workspace list can detect leftovers
+  when teardown fails before that verification runs. A regression test should
+  cover a custom-suffix project and a neighboring workspace.
+  [Docker container label filters](https://docs.docker.com/reference/cli/docker/container/ls/#label)
+  · [Workspace lifecycle runbook](development-environment.md#workspace-setup-and-archive).
+
+## 2026-11-24 — Knip rejected the Paseo CLI in the workspace doctor
+
+- **Impact and cause.** PR #3476 failed the repository checks at `Run pnpm knip`.
+  The first fatal diagnostic was `Unlisted binaries (1)`, which identified
+  `paseo` in `scripts/dev-environment.ts`. The doctor uses the locally installed
+  Paseo CLI in a Paseo worktree, and pnpm does not provide that executable.
+  The repository and CI gates inherited the Knip failure.
+  [Failing job](https://github.com/Asherlc/dofek/actions/runs/45416888076/job/138525495384).
+- **Fix and validation.** Added `paseo` to the root Knip configuration's
+  `ignoreBinaries` list for external commands. The same `pnpm knip` command
+  passed locally with the CI fixture environment. Future checks that invoke
+  externally installed tools should run Knip with that fixture before push.
+  [Knip configuration](https://knip.dev/reference/configuration#ignorebinaries).
+
+## 2026-11-24 — Overview relationship card empty after the evidence fix
+
+- **Reported behavior and production evidence.** One account saw the empty
+  Key relationship card. Both web replicas were running the revision with the
+  evidence filtering fix. Axiom recorded fresh authenticated
+  `insights.compute` calculations around 14:26 UTC and HTTP 200 responses.
+  [Deployment verification](https://github.com/Asherlc/dofek/actions/runs/45332102234/job/138243564133)
+  · [Axiom query guide](axiom-observability-runbook.md#queries).
+- **Replay and conclusion.** A read-only replay of the deployed calculation
+  for the 90-day Pacific time windows ending November 23 and 24 joined 90
+  dates in each window. Hundreds of comparisons had enough observations to
+  run, and none passed the statistical correction in either window. Both
+  replays returned zero relationships, so the empty card was expected for
+  these windows. The investigation required no mitigation.
+  [Overview evidence contract](../packages/server/README.md#overview-relationship-evidence).
+- **Follow-up.** The current message covers both untestable windows and
+  windows where comparisons ran and none qualified. On a repeat report,
+  check the date range, time zone, and number of testable comparisons before
+  diagnosing the empty card as a refresh or ingestion failure.
+
+## 2026-11-24 — Overview PR server integration fixture could not start ClickHouse
+
+- **Impact and evidence.** PR #3477's server integration shard 3 of 5 failed
+  in `Run pnpm exec vitest run --project integration --coverage --shard=3/5`.
+  The setup hook for `analytics-microbatch-bounds.integration.test.ts` failed
+  with `No such image: mirror.gcr.io/clickhouse/clickhouse-server:26.6.1.1193-alpine`.
+  The other 82 suites in that shard passed. The failure blocked PR validation.
+  [Failing integration job](https://github.com/Asherlc/dofek/actions/runs/45433379669/job/138585872259).
+- **Cause and fix.** The fixture used a separate mirror reference from the
+  digest-pinned ClickHouse image that the job had already pulled for its
+  service. It now uses the same registry, tag, and digest as the CI service
+  and workspace Compose. The test still starts a disposable ClickHouse
+  container for the empty database it exercises.
+  [Integration fixture](../src/processing/analytics-microbatch-bounds.integration.test.ts)
+  · [CI service image](../.github/workflows/check-server.yml).
+- **Validation and follow-up.** The focused integration test passed against
+  the pinned image locally. The next CI run validates the fixture in the
+  complete integration shard. When updating the ClickHouse version, keep
+  the fixture aligned with the CI and workspace image references.
+
+## 2026-11-24 — Dofek rejected an Intervals.icu grant with Update selected
+
+- **Impact and evidence.** A user selected Read and Update for Activities,
+  Wellness Data, and Calendar, then Dofek reported all three Read permissions
+  missing. The production web logs recorded the Intervals.icu token exchange
+  at 03:02:14 UTC on November 25. The grant was rejected before Dofek saved a
+  connection.
+- **Cause and fix.** Dofek required literal `:READ` entries from the token
+  exchange. Intervals.icu returns `:WRITE` for Update, which includes Read
+  access to the same category. Dofek now accepts either entry for each required
+  category and continues to request Read access.
+  [Intervals.icu OAuth scopes](https://forum.intervals.icu/t/intervals-icu-oauth-support/2759).
+- **Validation and follow-up.** The OAuth regression reproduced the rejection
+  with the documented Write grants. With the fix, the token exchange accepts
+  that grant and still rejects a grant missing Calendar access. Verify a new
+  production connection and its first sync after the fix deploys.
+
+## 2026-11-24 — Sleep widget App Group blocked the signed iOS archive
+
+- **Impact and evidence.** `xcodebuild archive` failed in
+  `Archive (Release, signed)` with exit code 65. The first fatal diagnostic
+  reported that the widget provisioning profile did not match the
+  `com.apple.security.application-groups` entitlement. Xcode reported the
+  same mismatch for the host app. The signed archive could not be published
+  to TestFlight. The separate production run completed its server and OTA jobs.
+  [Archive job](https://github.com/Asherlc/dofek/actions/runs/45546568431/job/138978260518)
+  · [Production run](https://github.com/Asherlc/dofek/actions/runs/45542750545).
+- **Cause.** Both targets request `group.com.dofek.app.sleep-widget`. Apple
+  listed App Groups as enabled on `com.dofek.app` and
+  `com.dofek.app.sleep-widget`, but the Developer Portal group list for team
+  `68LEL35DQ9` lacked that identifier. The App Store Connect API returned only
+  invalid App Store profiles for the host app and no profiles for the widget.
+  [Host configuration](../packages/mobile/app.config.js)
+  · [Widget configuration](../packages/mobile/targets/DofekSleepWidget/expo-target.config.js).
+- **Recovery.** Registered the group and assigned it to both App IDs.
+  Generated active App Store profiles for both targets with the existing
+  distribution certificate and verified the exact App Group entitlement in
+  each profile. Xcode used automatic signing on the rerun.
+  [Apple capability and profile guidance](https://developer.apple.com/help/account/identifiers/enable-app-capabilities/)
+  · [Signed archive workflow](../.github/workflows/build-ios-release.yml).
+- **Validation.** CI attempt 2 completed successfully and uploaded the signed
+  archive for build `1795582958`. Both profiles embedded in the archive matched
+  their target bundle IDs and contained `group.com.dofek.app.sleep-widget`.
+  The automatic release exported the archive and uploaded the build to
+  TestFlight.
+  [Successful archive job](https://github.com/Asherlc/dofek/actions/runs/45546568431/job/138989297712)
+  · [Signed archive artifact](https://github.com/Asherlc/dofek/actions/runs/45546568431/artifacts/14993799347)
+  · [Successful TestFlight upload](https://github.com/Asherlc/dofek/actions/runs/45553311753/job/138999408844).
+- **Follow-up.** For future App Groups signing failures, verify the assignment
+  of the specific group on each App ID and inspect the regenerated profiles
+  before retrying the archive.
+
+## 2026-11-25 — Pending HealthKit authorization interrupts running-step sync
+
+- **Impact and evidence.** Sentry grouped four handled exceptions across three
+  users. Three events were tagged development. The production-tagged event
+  occurred at 07:06 UTC on iOS 26.5, build `1795546204`, and reported device
+  identifier `iPhone99,7`. Its observer sync completed the workout and sleep query
+  stages before `queryRunningStepSamples` failed with
+  `Authorization not determined (com.apple.healthkit:5)`. Customer impact
+  remains unconfirmed.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/7853311049/)
+  · [Latest event](https://east-bay-software.sentry.io/issues/7853311049/events/42931df2d013468890e7826666cf08f9/).
+- **Cause.** The native bridge classifies HealthKit code 5 as
+  `HEALTHKIT_AUTHORIZATION_NOT_DETERMINED`. Observer sync can run whenever
+  HealthKit is available, and the running-step query propagates that code as
+  a batch failure. The Swift method wraps workout, step sample, and quantity
+  series reads under one operation, so the event cannot identify the
+  individual read that returned code 5.
+  [Apple error definition](https://developer.apple.com/documentation/healthkit/hkerror/code/errorauthorizationnotdetermined)
+  · [Native query](../packages/mobile/modules/health-kit/ios/HealthKitModule.swift#L381)
+  · [Running-step sync](../packages/mobile/lib/health-kit-running-steps-sync.ts#L84).
+- **Remaining risk and follow-up.** TypeScript now defers both running-step
+  native queries on `HEALTHKIT_AUTHORIZATION_NOT_DETERMINED`, preserves
+  committed uploads, and retries on the next observer delivery or startup.
+  Device and release validation of that deferral remain pending.
+
+## 2026-11-25 (UTC) — Intervals.icu mobile handoff returned HTTP 502
+
+- **Impact and evidence.** At 05:28:18 UTC, one iOS user tapped Connect for
+  Intervals.icu and received “Provider connection failed.” The app's
+  `POST /auth/provider/intervals.icu/hand-off` failed before it could open the
+  OAuth browser. Axiom recorded a Traefik POST with status 502 on `web@swarm`
+  at 05:28:18.177 UTC. [Sentry event](https://east-bay-software.sentry.io/issues/7866433045/events/61c9be1f73e04b2185a0535b226ac1cb/)
+  · [Traefik log fields](axiom-observability-runbook.md#traefik-server-error-access-logs).
+- **Cause and recovery.** The precise gateway failure is unresolved. Traefik's
+  `OriginStatus` was also 502, and the web logs have no matching failed request.
+  Both web replicas were already running the new image by 05:19:53 UTC. The
+  same endpoint returned 200 at 05:28:20 UTC. OAuth saved the affected user's
+  Intervals.icu connection at 05:28:33 UTC, and the worker logged that the
+  first sync attempt finished at 05:28:49 UTC. Recovery required no intervention.
+  [Server deployment](https://github.com/Asherlc/dofek/actions/runs/45549902222/job/138989135231).
+- **Follow-up.** Sentry recorded one occurrence. If it recurs, compare the
+  mobile breadcrumb timestamp with Traefik's error access log, then check
+  whether the web process recorded the same request.
+
+## 2026-11-25 — Stryker found a gap in upload status coverage
+
+- **Impact and evidence.** PR #3514 failed `Run Stryker` in
+  `Check Server / Stryker (2)`. Its first fatal line was
+  `Final mutation score 0.00 under breaking threshold 75`. The only mutant
+  removed the throw for a failed upload part response. The existing mock 503
+  also lacked an ETag, so the later ETag check forced a retry even with the
+  HTTP status check removed. [Mutation job](https://github.com/Asherlc/dofek/actions/runs/45648749828/job/139328015570).
+- **Fix and verification.** The existing retry fixture now gives the 503 its
+  own ETag and checks that completion receives only successful parts. With
+  the throw removed, the test observed two authorizations instead of three.
+  All 35 focused tests passed with the production code present. The CI command
+  passed locally with a 100% mutation score and killed the reported mutant.
+- **Other failed jobs.** CodeQL reached SARIF upload after analysis. The
+  Storybook and mobile preview jobs published their artifacts, then failed
+  while posting PR comments. The complete logs and annotations contain no
+  error response for these three operations, leaving the remote cause
+  unresolved. Recheck those operations on the updated PR revision.
+  [CodeQL](https://github.com/Asherlc/dofek/actions/runs/45648749559/job/139327002639)
+  · [Storybook](https://github.com/Asherlc/dofek/actions/runs/45648749828/job/139328072227)
+  · [Mobile preview](https://github.com/Asherlc/dofek/actions/runs/45648749569/job/139327002736).
+
+## 2026-11-25 (UTC) — Uncached Activities loads blocked by PostgreSQL enrichment
+
+- **Impact.** Signed-in web requests for the Activities list returned HTTP
+  200 after 18,661 ms at 17:30:37 UTC and 16,660 ms at 17:31:18 UTC.
+  Both `calendar.weekListV2` calls missed the query cache and held up their
+  tRPC batches. The user reported a long wait for Activities. The production
+  logs do not identify the selected date range or filters.
+- **Evidence.** Axiom `dofek-logs` traces
+  `a9ed3561ef2a7c038b5acf72b6d1a015` and
+  `022158a9d0d4b7819f2ad720c346899a` record the list procedure at
+  18,650 ms and 16,645 ms. The earliest of the two slow-list records is
+  `procedure=calendar.weekListV2` with `db_duration_ms=18641` and
+  `cache_hit=false` at 17:30:37.638 UTC. PostgreSQL slow-statement logs
+  from 17:30:18 to 17:31:21 UTC show the dated cycling FTP lookup taking
+  10,987 ms and 10,094 ms, followed by climbing-log hydration at 6,222 ms
+  and 5,760 ms. ClickHouse `system.query_log` shows the corresponding initial
+  list reads at 241 ms and 191 ms. Axiom trace
+  `c1d15986f535f0b4a55c1d2b9266d344` shows the same two PostgreSQL queries
+  taking 7,393 ms and 4,132 ms on November 24 at 18:21 UTC, before the
+  [combined Activities agenda](https://github.com/Asherlc/dofek/pull/3484)
+  reached production.
+- **Cause.** On a cache miss, the Activities list waits for a PostgreSQL
+  cycling FTP lookup through the full activity view before pagination,
+  then waits for PostgreSQL to hydrate climbing-log details for map
+  locations on the displayed page.
+  [Calendar repository](../packages/server/src/repositories/activities-calendar-repository.ts)
+  · [Cycling threshold repository](../packages/server/src/repositories/cycling-threshold-repository.ts)
+  · [Climbing log repository](../packages/server/src/repositories/climbing-activity-log-entry-repository.ts).
+- **Fix.** The Activities list and search results now load without FTP
+  or normalized-power enrichment. The ride detail summary on web and
+  iOS displays the existing cycling score from the power-zones request.
+  iOS refreshes its persisted query cache once on update.
+  A paginated-list regression first failed when the dated FTP lookup
+  threw and then passed after its removal.
+- **Remaining work.** The climbing-log query was a separate source of
+  delay in both samples. Compare signed-in, uncached list timings after
+  release and use fresh evidence to assess the remaining query cost.
+- **Retrospective.** Axiom identified the slow batch. The two current trace
+  IDs were available only in Axiom's log dataset. PostgreSQL logs and
+  ClickHouse query history supplied the individual query timings. Adding
+  this fallback to the loading runbook would help on the next recurrence.
+
+## 2026-11-25 (UTC) — Fly handoff triggered an Oracle worker readiness alert
+
+- **Impact and evidence.** At 23:18:20 UTC, Oracle's worker `GET /readyz`
+  returned HTTP 503 and reported `BullMQ worker is not running: sync-tension`.
+  Sentry grouped one occurrence. Axiom recorded the Tension Board sync
+  starting at 23:18:20.043 UTC and the Fly processor returning at
+  23:18:20.801 UTC. Other sync attempts continued around the alert. Customer
+  impact was unconfirmed.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7867911710/events/6f824126969e4780938e6099bf3e3af0/)
+  · [Axiom query for sync execution sites](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs).
+- **Cause.** Oracle intentionally pauses its local provider worker for three
+  seconds when it yields a job to Fly. The paused BullMQ run loop exits once
+  its active work drains, and `isRunning()` returns false until resume. The
+  readiness check treats that temporary state as a worker failure and reports
+  it to Sentry.
+  [Oracle handoff](../src/jobs/portable-sync-slot.ts#L73)
+  · [Readiness check](../src/jobs/worker-readiness.ts#L81)
+  · [BullMQ 6.7.7 worker](https://github.com/taskforcesh/bullmq/blob/v6.7.7/src/classes/worker.ts).
+- **Recovery and validation.** The same Oracle container was healthy with
+  zero restarts, and its local readiness endpoint reported 51 workers.
+  Recovery required no operator action. A local reproduction with real Redis,
+  the handoff function, and the readiness server returned 200 before the
+  pause, 503 during it, and 200 after the `resumed` event.
+- **Fix and remaining risk.** `/readyz` now accepts the intentional Fly handoff
+  pause while still probing Redis. A different worker, a closing worker, an
+  expired window, or a Redis failure during the mark still returns 503. Focused
+  unit and Redis integration coverage exercise those branches. For a recurrence,
+  correlate the alert timestamp with the Fly sync completion event and the
+  Oracle task's health and restart count before intervening.
+- **CI follow-up (2026-11-26 UTC).** Codecov failed PR #3516 at 86.95% patch
+  coverage against its 90% target. The server coverage job identified two
+  unexecuted lines in the handoff cleanup and error reporting. Regression
+  tests now cover a failed pause before the worker pauses, a rejected resume,
+  and a closing worker when the resume timer fires. Local V8 coverage
+  confirmed both lines and both outcomes of the closing check executed.
+  [Codecov report](https://github.com/Asherlc/dofek/pull/3516#issuecomment-7178801041)
+  · [Server coverage job](https://github.com/Asherlc/dofek/actions/runs/45727494074/job/139607856098).
+
+## 2026-11-26 (UTC) — Dofek foreground termination reported on iPad
+
+- **Impact and evidence.** Sentry grouped three inferred foreground
+  terminations across two users. In the November 26 event for build
+  `1795546204`, startup completed at 14:16:47 UTC and Expo finished
+  downloading an update at 14:16:50. The last breadcrumb was a successful
+  analytics request at 14:16:57. The November 16 event on build `1792449826`
+  also recorded startup completing, with an update check and no download
+  breadcrumb. Neither event trace supplied spans or a stack. A targeted
+  Axiom search around the latest event found no mobile logs tagged with its
+  build. [Sentry issue](https://east-bay-software.sentry.io/issues/7739732316/)
+  · [November 26 event](https://east-bay-software.sentry.io/issues/7739732316/events/4383be58c06c4c5ea02df94d651e0cb0/).
+- **Cause.** Unresolved. Sentry infers the termination on a later launch and
+  uses the last persisted breadcrumb as the event timestamp. App Store
+  Connect returned no TestFlight crash submissions, diagnostic signatures,
+  or performance data for build `1795546204`. Its TestFlight usage
+  aggregates also returned zero sessions. The investigation has no matching
+  device termination report to identify why iOS ended the process.
+  [Sentry watchdog tracker](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Integrations/WatchdogTerminations/SentryWatchdogTerminationTracker.swift)
+  · [Apple device diagnostics](https://developer.apple.com/documentation/xcode/acquiring-crash-reports-and-diagnostic-logs).
+- **Telemetry and follow-up.** The native Sentry configuration now selects
+  Apple's foreground memory-limit and watchdog exit counters. Expo prebuild
+  and Sentry's Xcode copy script placed both options in a test app bundle.
+  After a native build ships, compare the counts by build in Sentry Metrics.
+  The SDK records positive counts over Apple's reporting interval. A device
+  `.ips` or `JetsamEvent` report remains necessary to qualify an individual
+  recurrence. The pinned Cocoa xcframework was compiled with Swift 6.1.2,
+  which excludes the newer iOS 27 memory-exception reporter. Verify the
+  compiler of the shipped binary before relying on compiler-gated MetricKit
+  capabilities.
+  [Mobile telemetry](../packages/mobile/README.md)
+  · [Sentry MetricKit integration](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Core/MetricKit/SentryMetricKitIntegration.swift).
+
+- **CI follow-up.** The unsigned Release archive failed with exit 65 after
+  `[Expo] Configure project` reported `ExpoModulesMacros scan-modules` timing
+  out after 5000 ms. Expo could not generate a complete provider because
+  Haptics and Modules Core lacked declared Apple module lists. This blocked
+  the telemetry PR's native build gate. The version-pinned pnpm patches now
+  declare `HapticsModule` and an empty list for Modules Core, which initializes
+  its internal module itself. The same forced scanner failure reproduced the
+  CI error before the patches and generated the expected registrations after
+  them. A successful scan produced the same provider as before. Compare both
+  generation paths when updating these dependency patches.
+  [Failed archive](https://github.com/Asherlc/dofek/actions/runs/45842609730/job/139988572646)
+  · [Expo module configuration](https://docs.expo.dev/modules/module-config/).
+
+## 2026-11-26 — WHOOP Bluetooth service discovery failed on iPad
+
+- **Impact and evidence.** Sentry recorded one handled foreground sync error,
+  `WHOOP service not found`, for one production user on iPad build `1795546204`.
+  Axiom logs for the same app runtime recorded three native `NO_SERVICE`
+  aborts at 14:21:26, 14:24:43, and 14:26:37 UTC across two Bluetooth
+  peripheral identifiers. All nine capture snapshots showed zero Bluetooth
+  data notifications. The last snapshot at 14:27:16 UTC still showed `idle`.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7869017196/events/1e94da4c78fe4630b8100c9f8dc88ee2/)
+  · [Axiom query guide](axiom-observability-runbook.md#queries).
+- **Failure path and recovery.** Core Bluetooth connected and called back
+  without a discovery error. The discovery result contained none of
+  the WHOOP service UUIDs Dofek supports, so the native handshake cancelled
+  the connection, cleared automatic reconnect intent, and returned to idle.
+  Later foreground attempts reached the same failure. Recovery remains
+  unverified, and the investigation made no production changes.
+  [Service discovery callback](https://developer.apple.com/documentation/corebluetooth/cbperipheraldelegate/peripheral%28_%3Adiddiscoverservices%3A%29)
+  · [Dofek service check](../packages/mobile/modules/whoop-ble/ios/WhoopBleConnectionManager%2BCoreBluetooth.swift#L146)
+  · [Handshake cleanup](../packages/mobile/modules/whoop-ble/ios/WhoopBleConnectionManager%2BHandshake.swift#L33).
+- **Remaining evidence.** The reason the expected services were absent is
+  unresolved. The exported native journal records the abort reason and state,
+  while the discovered UUIDs are available only in the local device log.
+  For a recurrence, correlate Sentry and Axiom by app runtime and use
+  `nativeOccurredAt` for the handshake sequence. Capture the advertised and
+  returned service UUIDs on a physical device to investigate the mismatch.
+
+## 2026-11-26 — Expo compatibility update blocked the WHOOP PR's Metro build
+
+- **Impact and evidence.** PR #3520's `Build Mobile / Metro Bundle` job failed
+  before exporting an iOS bundle. `Verify dependencies match Expo SDK` ran
+  `pnpm expo install --check` and exited 1 with `Found outdated dependencies`.
+  The same command reproduced the mismatch locally.
+  [Failed Metro job](https://github.com/Asherlc/dofek/actions/runs/45870197728/job/140083795705).
+- **Cause and fix.** Expo's SDK 58 compatibility metadata now expects
+  `expo@58.1.0` and eight newer companion package versions. Updated those
+  exact pins and regenerated the lockfile with the approved exact-version
+  release-age exceptions. The existing native scanner fallback also applies
+  to `expo-modules-core@58.2.0`, whose published module config still lacks
+  an explicit Apple module list.
+  [Expo dependency validation](https://docs.expo.dev/more/expo-cli/#version-validation)
+  · [pnpm release-age exceptions](https://pnpm.io/settings/dependency-resolution#minimumreleaseageexclude).
+- **Validation and follow-up.** The frozen install, online Expo compatibility
+  check, both iOS exports, and all 2,715 mobile tests passed locally. The
+  installed Core and Haptics config files contain their expected Apple
+  module declarations. Check compatibility metadata and package release age
+  separately on the next recurrence.
+- **CI follow-up.** The hosted Metro job passed. The repository's
+  `pnpm exec sherif` check then reported `Dependency expo has multiple
+  versions defined in the workspace` because the Oura BLE development
+  dependency still pinned `58.0.26`. Updating it to `58.1.0` cleared the
+  local check and removed the old Expo Modules Core patch's last consumer.
+  The Oura typecheck and all six unit tests passed. Align the workspace
+  Expo pins together on the next SDK compatibility update.
+  [Passing Metro job](https://github.com/Asherlc/dofek/actions/runs/45872324515/job/140091567020)
+  · [Failed Sherif job](https://github.com/Asherlc/dofek/actions/runs/45872324515/job/140091081972).
+- **Swift mutation CI follow-up.** The next run passed Metro and Sherif.
+  Three Swift mutation shards were canceled mid-run, so the required CI
+  gate failed and blocked the merge. The handshake shard 2 log reported
+  `The operation was canceled.` while testing six candidates. The run logs
+  did not identify what initiated the cancellation. The PR was updated
+  against the current main branch to resolve its incident log conflict
+  and start CI for the updated revision.
+  [Canceled Swift mutation job](https://github.com/Asherlc/dofek/actions/runs/45873276211/job/140097269843).
+
+## 2026-11-26 (UTC) — Strava photo discovery failed for one activity
+
+- **Impact and evidence.** At 08:00:37 UTC, the request to the Strava photos
+  endpoint returned HTTP 597. The activity detail and streams requests both
+  returned HTTP 200, and the worker wrote 2,700 metric stream rows. The
+  gallery could be incomplete until the next scheduled sync. Sentry recorded
+  one handled `gallery_incomplete` event at 08:01:05 UTC.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/7868520221/?environment=production).
+- **Cause.** The failed first page left discovery incomplete. The provider
+  recorded partial coverage and kept the activity eligible for retry. It
+  reported the discovery reason as the exception, which dropped the HTTP
+  status from the alert. The source of the HTTP 597 response remains unknown.
+  [Gallery discovery](../src/activity-images/providers.ts#L233) ·
+  [Strava sync](../src/providers/strava/provider.ts#L862).
+- **Recovery and remaining risk.** Axiom recorded HTTP 200 for the same photos
+  endpoint at 08:30:36 UTC and no further Strava sync errors through the
+  14:00 UTC run. A read-only Postgres check confirmed complete coverage and
+  one stored photo out of one expected. The scheduled sync recovered without
+  operator action. If this recurs, correlate Sentry's HTTP breadcrumbs with
+  Axiom response statuses and verify stored photo counts before intervening.
+  Replace `<activity-id>` with the external ID from the Sentry HTTP breadcrumb.
+  For a recurrence, use the new incident's UTC time window in both Axiom
+  queries.
+  [Axiom query guide](axiom-observability-runbook.md#queries) ·
+  [Discovery storage](../src/db/activity-images.ts#L77).
+
+  ```apl
+  ['dofek-traces']
+  | where _time between (datetime(2026-11-26T07:55:00Z) .. datetime(2026-11-26T14:30:00Z))
+  | where ['attributes.url.full'] contains '/activities/<activity-id>/photos'
+      or ['attributes.url.path'] == '/api/v3/activities/<activity-id>/photos'
+  | project _time, ['attributes.http.response.status_code']
+  ```
+
+  Sampled redacted rows were `08:00:37.272Z` `597`, `08:30:36.728Z` `200`, and
+  `10:30:37.483Z` `200`.
+
+  ```apl
+  ['dofek-logs']
+  | where _time between (datetime(2026-11-26T07:55:00Z) .. datetime(2026-11-26T14:30:00Z))
+  | where body startswith '[worker] Strava sync error'
+  | project _time
+  ```
+
+  That query returned one error at `08:01:05.280Z`.
+
+  ```sql
+  SELECT
+    d.coverage,
+    d.expected_count,
+    d.checked_at,
+    count(i.object_id) FILTER (WHERE i.retired_at IS NULL) AS stored_count
+  FROM fitness.activity a
+  JOIN fitness.activity_image_discovery d
+    ON d.activity_id = a.id
+   AND d.user_id = a.user_id
+   AND d.provider_id = a.provider_id
+  LEFT JOIN fitness.activity_image i
+    ON i.activity_id = a.id
+   AND i.user_id = a.user_id
+   AND i.provider_id = a.provider_id
+  WHERE a.provider_id = 'strava'
+    AND a.external_id = '<activity-id>'
+  GROUP BY d.coverage, d.expected_count, d.checked_at;
+  ```
+
+  The redacted result was `coverage = complete`, `expected_count = 1`,
+  `stored_count = 1`, and `checked_at = 2026-11-26 14:00:38.864224+00`.
+- **Follow-up fix.** Strava keeps the original HTTP 5xx in the error's cause
+  chain so the existing Sentry filter recognizes it. A regression test sends
+  HTTP 597 through the Strava client and checks that the filter suppresses
+  the alert and the next sync retries discovery.
+  [Sentry filter](../src/lib/provider-error-reporting.ts#L37) ·
+  [Strava regression test](../src/providers/strava/provider.test.ts#L2440).
+- **CI follow-up (2026-11-26 UTC).** Stryker (0) failed PR #3517 at 66.67%
+  against break threshold 75. Two unconditional-true mutants survived in the
+  new photo-cause path. The regression now asserts a non-5xx timeout is not
+  retained as cause, and the failure metadata spread carries cause without a
+  separate branch.
+  [Failed Stryker job](https://github.com/Asherlc/dofek/actions/runs/45842259526/job/139987818458).
+  Diff-cover also failed at 66% against its 80% threshold. V8 reported the
+  inline error creation as branch coverage. Constructing the error in a
+  separate statement gave the executed line a statement coverage record.
+  Local mutation and diff-coverage checks reached 100% on the affected lines.
+  [Failed coverage job](https://github.com/Asherlc/dofek/actions/runs/45842259526/job/139996674744).
+  The PR's Metro job later failed `cd packages/mobile && pnpm expo install
+  --check` with `expo@58.0.26 - expected version: ~58.1.0` and `Found outdated
+  dependencies`. Nine package pins fell outside Expo's published compatibility
+  ranges. Those pins, the lockfile, and the Modules Core `modules: []` patch on
+  58.2.0 restore the check. Local frozen install, `expo install --check`, and
+  an iOS Metro export succeeded after the update.
+  [Failed Metro job](https://github.com/Asherlc/dofek/actions/runs/45870232959/job/140083997903).
+  Sherif then failed `multiple-dependency-versions` for Expo because mobile used
+  58.1.0 while the Oura BLE package still pinned Expo 58.0.26 as a
+  `devDependency`. Aligning the development pin at 58.1.0 satisfies Sherif
+  and preserves the public peer range of `>=58.0.0`. Both workspace consumers
+  now resolve Modules Core 58.2.0 with the existing patch.
+  [Failed Sherif job](https://github.com/Asherlc/dofek/actions/runs/45872621027/job/140092018057).
+
+## 2026-11-26 (UTC) — iOS collection-alert cleanup stalls the main thread
+
+- **Impact and evidence.** At 18:46:20 UTC, Sentry recorded a 2.2–3.0 second
+  foreground hang on one iPhone running Dofek build `1795711332` on iOS
+  `27.2.1`, about eight seconds after app start. A 90-day search of production
+  app hangs found one occurrence in this issue. The trace contains the error
+  and zero spans. [Sentry event](https://east-bay-software.sentry.io/issues/7869392668/events/837b20850328449d979ca9935157b8e0/)
+  · [Sentry trace](https://east-bay-software.sentry.io/explore/traces/trace/85eb0bd845224f1aac11c53fec9ddef9).
+- **Cause.** The main-queue cancellation callback called
+  `removePendingNotificationRequests(withIdentifiers:)` and waited for a
+  synchronous XPC reply from Apple's notification service. Launch, foregrounding,
+  WHOOP connection changes, and session cleanup can all request cancellation.
+  The captured stack identifies the removal callback. The initiating lifecycle
+  event and the reason Apple's service took that long remain unknown.
+  [Cancellation service](../packages/mobile/modules/background-refresh/ios/CollectionNotificationService.swift#L173)
+  · [Apple adapter](../packages/mobile/modules/background-refresh/ios/AppleCollectionNotificationCenter.swift#L59).
+- **Mitigation and follow-up.** `CollectionNotificationService` now initiates
+  pending/delivered lookups and Apple removals on one private serial cleanup
+  queue while keeping lifecycle state, active-identifier filtering, and
+  `center.add` (including termination scheduling) on their existing paths. A
+  focused service test fails when removal runs on main and passes while a fake
+  pending removal is held off-main without blocking main-queue progress; full
+  background-refresh Swift tests cover late adds, reconnect, old-process cleanup,
+  ordering, and sign-out. Physical-iPhone validation of alert cleanup and watching
+  Sentry for the same stack by build remain pending. Apple documents that the
+  shared notification center can be called from any app thread.
+  [Apple notification center documentation](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter).
+- **Durable cancellation follow-up (2026-11-27).** Confirmed session retirement
+  now persists one opaque generation UUID under Application Support and resolves
+  the Expo/bridge promise after that local write, without waiting on Apple
+  enumeration or removal. Logout, rejected saved credentials, and current-owner
+  erasure start retirement from `clearSessionToken`, serialize adoption behind
+  the write, and still delete credentials when the write fails. A process that
+  stops after the write while Apple cleanup is blocked recovers on the next
+  native start or foreground by reconciling retired generations. Remaining
+  platform limit: if `UNUserNotificationCenter` is stalled or the app is
+  suspended/force-quit before reconciliation runs, an already-due alert can
+  still appear until a later successful scan removes it; Apple controls final
+  delivery timing. A failed write can also leave old alerts pending if ordinary
+  cleanup misses them. Generation reconciliation can remove those alerts after
+  a successful retry, and authenticated enable checks wait for that write after
+  a failed retirement.
+  [Generation store](../packages/mobile/modules/background-refresh/ios/CollectionNotificationGenerationStore.swift)
+  · [Session cleanup](../packages/mobile/lib/auth-session.ts).
+- **CI validation (2026-11-27).** The unsigned iOS Release archive and
+  simulator bridge tests passed. The merge was held by
+  `pnpm tsx scripts/run-swift-mutation.ts --merge`, which reported
+  `No finite positive measured mutation denominator`. The sole iOS adapter
+  mutation was marked `notMaterialized` by the macOS Swift package.
+  The shared service initializer now supplies the default store, so the iOS
+  adapter uses the same production wiring through its existing call.
+  [Failed mutation verification](https://github.com/Asherlc/dofek/actions/runs/46028842251/job/140621311884).
+- **Retrospective.** The native stack identified the blocking API directly. If
+  the hang recurs, correlating its timestamp with the lifecycle events that request
+  cancellation would help identify the initiating path.

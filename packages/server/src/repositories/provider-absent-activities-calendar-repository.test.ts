@@ -11,18 +11,16 @@ import { ProviderAbsentActivitiesCalendarRepository } from "./provider-absent-ac
 describe("ProviderAbsentActivitiesCalendarRepository", () => {
   it("includes provider-absent activities from ClickHouse when requested", async () => {
     const database = makeDatabase([]);
+    const hiddenId = "00000000-0000-4000-8000-000000000010";
     const sensorStore = makeSensorStore([
       [
         {
-          id: "hidden-1",
+          id: hiddenId,
           name: "Hidden Ride",
           canonical_type: "cycling",
           started_at: "2026-03-18T07:00:00.000Z",
           ended_at: "2026-03-18T08:00:00.000Z",
           duration_min: 60,
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
           total_distance: null,
           elevation_gain_m: null,
           centroid_lat: null,
@@ -36,6 +34,7 @@ describe("ProviderAbsentActivitiesCalendarRepository", () => {
           local_time_source: "unknown",
         },
       ],
+      [],
       [],
       [],
     ]);
@@ -59,7 +58,7 @@ describe("ProviderAbsentActivitiesCalendarRepository", () => {
         date: "2026-03-18",
         activities: [
           expect.objectContaining({
-            id: "hidden-1",
+            id: hiddenId,
             name: "Hidden Ride",
             isProviderAbsent: true,
             providerId: "strava",
@@ -85,7 +84,7 @@ describe("ProviderAbsentActivitiesCalendarRepository", () => {
       expect.stringContaining("FROM analytics.activity_summary_rows AS summary FINAL"),
       expect.objectContaining({
         userId: "user-1",
-        activityIds: ["hidden-1"],
+        activityIds: [hiddenId],
       }),
     );
     expect(sensorStore.query).toHaveBeenNthCalledWith(
@@ -98,7 +97,11 @@ describe("ProviderAbsentActivitiesCalendarRepository", () => {
         windowStart: "2026-03-13",
       }),
     );
-    expect(database.execute).not.toHaveBeenCalled();
+    expect(result[0]?.activities[0]).toMatchObject({
+      isProviderAbsent: true,
+      tss: null,
+      stats: [],
+    });
   });
 
   it("enriches hidden activities with summary metrics and route previews", async () => {
@@ -118,9 +121,6 @@ describe("ProviderAbsentActivitiesCalendarRepository", () => {
           started_at: "2026-03-18T07:00:00.000Z",
           ended_at: "2026-03-18T08:00:00.000Z",
           duration_min: 60,
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
           total_distance: null,
           elevation_gain_m: null,
           centroid_lat: null,
@@ -133,9 +133,6 @@ describe("ProviderAbsentActivitiesCalendarRepository", () => {
       [
         {
           id: "hidden-outdoor",
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
           total_distance: 5000,
           elevation_gain_m: 125,
           centroid_lat: 37.8,
@@ -188,9 +185,6 @@ describe("ProviderAbsentActivitiesCalendarRepository", () => {
           started_at: "2026-03-18T07:00:00.000Z",
           ended_at: "2026-03-18T08:00:00.000Z",
           duration_min: 60,
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
           total_distance: null,
           elevation_gain_m: null,
           centroid_lat: null,
@@ -235,9 +229,6 @@ describe("ProviderAbsentActivitiesCalendarRepository", () => {
           started_at: "2026-03-18T07:00:00.000Z",
           ended_at: "2026-03-18T08:00:00.000Z",
           duration_min: 60,
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
           total_distance: null,
           elevation_gain_m: null,
           centroid_lat: null,
@@ -289,9 +280,6 @@ describe("ProviderAbsentActivitiesCalendarRepository", () => {
           started_at: "2026-03-18T07:00:00.000Z",
           ended_at: "2026-03-18T08:00:00.000Z",
           duration_min: 45,
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
           total_distance: null,
           elevation_gain_m: null,
           centroid_lat: null,
@@ -342,9 +330,6 @@ describe("ProviderAbsentActivitiesCalendarRepository", () => {
           started_at: "2026-03-18T07:00:00.000Z",
           ended_at: "2026-03-18T08:00:00.000Z",
           duration_min: 60,
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
           total_distance: null,
           elevation_gain_m: null,
           centroid_lat: null,
@@ -389,6 +374,36 @@ describe("ProviderAbsentActivitiesCalendarRepository", () => {
       }),
     );
   });
+
+  it("passes inclusive windowStart and windowEnd for explicit agenda ranges", async () => {
+    const database = makeDatabase([]);
+    const sensorStore = makeSensorStore([[]]);
+    const repository = new ProviderAbsentActivitiesCalendarRepository(
+      database,
+      "user-1",
+      "UTC",
+      sensorStore,
+    );
+
+    await repository.getWeekList({
+      weeks: 1,
+      startDate: "2026-03-01",
+      endDate: "2026-03-20",
+      includeProviderAbsent: true,
+    });
+
+    expect(sensorStore.query).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.stringMatching(
+        />= toDate\(\{windowStart:String\}\).*<= toDate\(\{windowEnd:String\}\)/s,
+      ),
+      expect.objectContaining({
+        windowStart: "2026-03-01",
+        windowEnd: "2026-03-20",
+      }),
+    );
+  });
+
   it.each([
     ["processing", { kind: "processing" }],
     ["awaiting_summary", null],
@@ -451,9 +466,6 @@ describe("ProviderAbsentActivitiesCalendarRepository", () => {
         }),
       ),
       coordinates.map((row) => ({
-        avg_hr: null,
-        max_hr: null,
-        avg_power: null,
         total_distance: null,
         elevation_gain_m: null,
         ...row,

@@ -71,6 +71,10 @@ import { createIngestZosImuRouter } from "./routes/ingest-zos-imu.ts";
 import { createOpenAiAppsChallengeRouter } from "./routes/openai-apps-challenge.ts";
 import { createStripeWebhookRouter } from "./routes/stripe-webhook.ts";
 import { createWebhookRouter } from "./routes/webhooks.ts";
+import {
+  mountTrpcWithWhoopEncoding,
+  whoopUploadResponseMeta,
+} from "./routes/whoop-upload-encoding.ts";
 import type { Context } from "./trpc.ts";
 
 export function onUnhandledRejection(reason: unknown): void {
@@ -258,7 +262,7 @@ function setupRoutes(
     let logPathSearch = req.originalUrl;
     try {
       const logUrl = new URL(req.originalUrl, "http://localhost");
-      for (const sensitiveParameter of ["session", "code", "token"]) {
+      for (const sensitiveParameter of ["session", "code", "token", "input"]) {
         if (logUrl.searchParams.has(sensitiveParameter)) {
           logUrl.searchParams.set(sensitiveParameter, "[REDACTED]");
         }
@@ -302,6 +306,7 @@ function setupRoutes(
       new BullMQAdapter(zipEntryExtractQueue),
       new BullMQAdapter(exportQueue),
       new BullMQAdapter(scheduledSyncQueue),
+      new BullMQAdapter(createScheduledSyncQueue(undefined, "daily")),
       new BullMQAdapter(postSyncQueue),
       new BullMQAdapter(activityDeleteAnalyticsQueue),
     ],
@@ -347,7 +352,14 @@ function setupRoutes(
       },
     }),
   );
-  app.use("/api/webhooks", createWebhookRouter({ db, syncQueue }));
+  app.use(
+    "/api/webhooks",
+    createWebhookRouter({
+      db,
+      syncQueue,
+      intervalsIcuWebhookSecret: process.env.INTERVALS_ICU_WEBHOOK_SECRET,
+    }),
+  );
   app.use("/api/export", createExportRouter({ db, exportQueue }));
   app.use(
     "/api/developer/clients",
@@ -394,8 +406,8 @@ function setupRoutes(
   app.use(createAuthRouter(db));
 
   // tRPC API
-  app.use(
-    "/api/trpc",
+  mountTrpcWithWhoopEncoding(
+    app,
     createExpressMiddleware({
       router: appRouter,
       createContext: async ({ req }): Promise<Context> => {
@@ -440,6 +452,7 @@ function setupRoutes(
           captureException(error.cause ?? error, { tags: { trpcPath: path } });
         }
       },
+      responseMeta: whoopUploadResponseMeta,
       allowMethodOverride: true,
     }),
   );
@@ -515,6 +528,13 @@ export async function main(): Promise<MainResult> {
   const clickHouseClient = createClickHouseClientFromEnv();
   await bootstrapClickHouseFromEnv(clickHouseClient);
   const sensorStore = new ClickHouseActivitySensorStore(clickHouseClient);
+  const readiness = await checkReadiness({ db, sensorStore });
+  if (readiness.status === "error") {
+    const unavailable = Object.entries(readiness.checks)
+      .filter(([, status]) => status === "error")
+      .map(([name]) => name);
+    throw new Error(`Web startup dependencies are unavailable: ${unavailable.join(", ")}`);
+  }
   let shuttingDown = false;
   const app = createApp(db, sensorStore, {
     accountErasureRestoreLedger,

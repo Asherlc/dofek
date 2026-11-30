@@ -1,10 +1,13 @@
 import { formatDateMedium, formatNumber } from "@dofek/format/format";
 import { TRAINING_TERMINOLOGY } from "@dofek/training/terminology";
+import { keepPreviousData } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
+import type { ComponentProps } from "react";
 import { AerobicEfficiencyChart } from "../../components/AerobicEfficiencyChart.tsx";
 import { ChartDescriptionTooltip } from "../../components/ChartDescriptionTooltip.tsx";
-import { CyclingThresholdDetails } from "../../components/CyclingThresholdDetails.tsx";
-import { EftpTrendChart } from "../../components/EftpTrendChart.tsx";
+import { CyclingDecouplingChart } from "../../components/CyclingDecouplingChart.tsx";
+import { CyclingDurability } from "../../components/CyclingDurability.tsx";
+import { CyclingPowerProfile } from "../../components/CyclingPowerProfile.tsx";
 import { PmcChart } from "../../components/PmcChart.tsx";
 import { PowerCurveChart } from "../../components/PowerCurveChart.tsx";
 import { QueryStatePanel } from "../../components/QueryStatePanel.tsx";
@@ -55,10 +58,40 @@ interface PeriodEstimateEvidence {
 
 function CyclingTab() {
   const { days } = useTrainingDays();
-  return <CyclingContent key={days ?? "all"} days={days} />;
+  const decoupling = trpc.cycling.decoupling.useQuery(
+    { days },
+    {
+      ...TRAINING_SLOW_QUERY_OPTIONS,
+      placeholderData: (previousData) => previousData,
+    },
+  );
+  const profile = trpc.cycling.powerProfile.useQuery(
+    { days },
+    { ...TRAINING_SLOW_QUERY_OPTIONS, placeholderData: keepPreviousData },
+  );
+  return (
+    <>
+      <CyclingContent
+        key={days ?? "all"}
+        days={days}
+        profile={{ profile: profile.data, error: profile.error, loading: profile.isLoading }}
+      />
+      <CyclingDecouplingChart
+        data={decoupling.data}
+        error={decoupling.error}
+        loading={decoupling.isLoading}
+      />
+    </>
+  );
 }
 
-function CyclingContent({ days }: { days: TimeRangeDays }) {
+function CyclingContent({
+  days,
+  profile,
+}: {
+  days: TimeRangeDays;
+  profile: ComponentProps<typeof CyclingPowerProfile>;
+}) {
   const performance = trpc.cycling.performance.useQuery({ days }, TRAINING_SLOW_QUERY_OPTIONS);
   const activityAnalytics = trpc.cycling.activities.useQuery({ days }, TRAINING_SLOW_QUERY_OPTIONS);
 
@@ -94,52 +127,54 @@ function CyclingContent({ days }: { days: TimeRangeDays }) {
       {performanceUnavailable ? (
         <QueryStatePanel contextLabel="Cycling performance" error={performance.error} />
       ) : (
-        <>
-          {/* Power Duration Curve with comparison */}
-          <Section title="Power Duration Curve">
-            <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto] gap-6">
-              <PowerCurveChart
-                data={performance.data?.powerCurve.recent.points ?? []}
-                comparisonData={performance.data?.powerCurve.season.points ?? []}
-                model={recentModel}
-                availability={performance.data?.availability?.powerCurve}
-                loading={loading}
-              />
-              <PowerSummaryTable
-                recentByDuration={recentByDuration}
-                seasonByDuration={seasonByDuration}
-                recentModel={recentModel}
-                seasonModel={seasonModel}
-                recentMap={recentSummary?.maximalAerobicPower ?? null}
-                seasonMap={seasonSummary?.maximalAerobicPower ?? null}
-                recentVo2max={recentSummary?.vo2Max ?? null}
-                seasonVo2max={seasonSummary?.vo2Max ?? null}
-                recentTte={recentSummary?.timeToExhaustionSeconds ?? null}
-                seasonTte={seasonSummary?.timeToExhaustionSeconds ?? null}
-                loading={loading}
-                recentDays={days}
-              />
-            </div>
-            {/* Period labels */}
-            <div className="mt-3 flex flex-wrap gap-4 text-xs">
-              <PeriodLabel
-                color={chartColors.purple}
-                label={formatTimeRangeLabel(days)}
-                model={recentModel}
-              />
-              <PeriodLabel
-                color={chartThemeColors.axisLabel}
-                label="This season"
-                model={seasonModel}
-              />
-            </div>
-          </Section>
+        <Section title="Power Duration Curve">
+          <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto] gap-6">
+            <PowerCurveChart
+              data={performance.data?.powerCurve.recent.points ?? []}
+              comparisonData={performance.data?.powerCurve.season.points ?? []}
+              model={recentModel}
+              availability={performance.data?.availability?.powerCurve}
+              loading={loading}
+            />
+            <PowerSummaryTable
+              recentByDuration={recentByDuration}
+              seasonByDuration={seasonByDuration}
+              recentModel={recentModel}
+              seasonModel={seasonModel}
+              recentMap={recentSummary?.maximalAerobicPower ?? null}
+              seasonMap={seasonSummary?.maximalAerobicPower ?? null}
+              recentVo2max={recentSummary?.vo2Max ?? null}
+              seasonVo2max={seasonSummary?.vo2Max ?? null}
+              recentTte={recentSummary?.timeToExhaustionSeconds ?? null}
+              seasonTte={seasonSummary?.timeToExhaustionSeconds ?? null}
+              loading={loading}
+              recentDays={days}
+            />
+          </div>
+          {/* Period labels */}
+          <div className="mt-3 flex flex-wrap gap-4 text-xs">
+            <PeriodLabel
+              color={chartColors.purple}
+              label={formatTimeRangeLabel(days)}
+              model={recentModel}
+            />
+            <PeriodLabel
+              color={chartThemeColors.axisLabel}
+              label="This season"
+              model={seasonModel}
+            />
+          </div>
+        </Section>
+      )}
 
+      <CyclingPowerProfile {...profile} />
+      <CyclingDurability days={days} />
+      {!performanceUnavailable && (
+        <>
           {estimateEvidence && (
             <EstimateEvidencePanel
               recent={estimateEvidence.recent}
               season={estimateEvidence.season}
-              eftp={estimateEvidence.eftp}
               recentDays={days}
             />
           )}
@@ -153,19 +188,6 @@ function CyclingContent({ days }: { days: TimeRangeDays }) {
               data={performance.data?.pmc.data ?? []}
               model={performance.data?.pmc.model}
               availability={performance.data?.availability?.pmc}
-              loading={performance.isLoading}
-            />
-          </Section>
-
-          {/* eFTP Trend */}
-          <Section title="Ongoing Estimated Threshold Power">
-            {performance.data && (
-              <CyclingThresholdDetails evidence={performance.data.eftpTrend.currentEvidence} />
-            )}
-            <EftpTrendChart
-              data={performance.data?.eftpTrend.trend ?? []}
-              currentEftp={performance.data?.eftpTrend.currentEftp ?? null}
-              availability={performance.data?.availability?.eftpTrend}
               loading={performance.isLoading}
             />
           </Section>
@@ -363,12 +385,10 @@ function PeriodLabel({
 function EstimateEvidencePanel({
   recent,
   season,
-  eftp,
   recentDays,
 }: {
   recent: PeriodEstimateEvidence;
   season: PeriodEstimateEvidence;
-  eftp: EstimateEvidence;
   recentDays: TimeRangeDays;
 }) {
   return (
@@ -398,7 +418,6 @@ function EstimateEvidencePanel({
           title="Estimated aerobic capacity · Season"
           evidence={season.vo2Max}
         />
-        <EstimateEvidenceBlock title="Estimated Threshold Power trend" evidence={eftp} />
       </div>
     </section>
   );

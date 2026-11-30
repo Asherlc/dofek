@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
+import { readGhostRouteLabelsWorkerConfig } from "../src/analytics/ghost-route-label-config.ts";
 
 const KAFKA_TIERED_STORAGE_KEYS = [
   "KAFKA_TIERED_STORAGE_BUCKET",
@@ -25,6 +26,7 @@ const DEPLOY_SERVICE_NAMES = [
   "collector",
   "databaseOperations",
   "r2Operations",
+  "pipedash",
   "web",
   "webPreMigration",
   "worker",
@@ -46,6 +48,7 @@ export const DEPLOY_SERVICE_ENVIRONMENT_FILE_NAMES = {
   collector: "collector.env",
   databaseOperations: "database-operations.env",
   r2Operations: "r2-operations.env",
+  pipedash: "pipedash.env",
   web: "web.env",
   webPreMigration: "web-pre-migration.env",
   worker: "worker.env",
@@ -90,6 +93,8 @@ const APPLICATION_ENVIRONMENT_KEYS = [
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
   "GOOGLE_REDIRECT_URI",
+  "INTERVALS_ICU_CLIENT_ID",
+  "INTERVALS_ICU_CLIENT_SECRET",
   "KOMOOT_CLIENT_ID",
   "KOMOOT_CLIENT_SECRET",
   "MAPMYFITNESS_CLIENT_ID",
@@ -125,6 +130,7 @@ const APPLICATION_ENVIRONMENT_KEYS = [
   "XERT_CLIENT_ID",
   "XERT_CLIENT_SECRET",
   "ZEPP_API_BASE_URL",
+  "TRAILFORKS_CLIENT_ID",
   "ZIVA_CLIENT_ID",
   "ZIVA_CLIENT_SECRET",
   "ZOHO_DESK_CLIENT_ID",
@@ -135,7 +141,11 @@ const APPLICATION_ENVIRONMENT_KEYS = [
   "ZOHO_DESK_REFRESH_TOKEN",
 ] as const;
 
-const WEB_ONLY_ENVIRONMENT_KEYS = ["MCP_OIDC_COOKIE_KEY", "OPENAI_APPS_CHALLENGE_TOKEN"] as const;
+const WEB_ONLY_ENVIRONMENT_KEYS = [
+  "INTERVALS_ICU_WEBHOOK_SECRET",
+  "MCP_OIDC_COOKIE_KEY",
+  "OPENAI_APPS_CHALLENGE_TOKEN",
+] as const;
 
 const APP_STORE_ENVIRONMENT_KEYS = [
   "APP_STORE_ISSUER_ID",
@@ -178,6 +188,7 @@ const CDC_ENVIRONMENT_KEYS = [
 interface DeployServiceEnvironmentPolicy {
   allowedKeys: readonly string[];
   requiredKeys: readonly string[];
+  activitySearchKeys?: readonly string[];
   metricStreamRoute?: {
     topicKey:
       | "METRIC_STREAM_LEGACY_TOPIC"
@@ -220,13 +231,23 @@ const DEPLOY_SERVICE_ENVIRONMENT_POLICIES: Record<
   DeployServiceName,
   DeployServiceEnvironmentPolicy
 > = {
+  pipedash: {
+    allowedKeys: ["PIPEDASH_VAULT_PASSWORD", "PIPEDASH_GITHUB_TOKEN"],
+    requiredKeys: ["PIPEDASH_VAULT_PASSWORD", "PIPEDASH_GITHUB_TOKEN"],
+  },
   kafka: {
     allowedKeys: ["KAFKA_CLUSTER_ID", ...KAFKA_TIERED_STORAGE_KEYS],
     requiredKeys: ["KAFKA_CLUSTER_ID", ...KAFKA_TIERED_STORAGE_KEYS],
   },
   analyticsWorker: {
-    allowedKeys: ["CLICKHOUSE_PASSWORD", "SENTRY_DSN", "SENTRY_DSN_unencrypted"],
+    allowedKeys: [
+      "CLICKHOUSE_PASSWORD",
+      "GHOST_MAP_LABELS_REGION",
+      "SENTRY_DSN",
+      "SENTRY_DSN_unencrypted",
+    ],
     requiredKeys: ["CLICKHOUSE_PASSWORD"],
+    activitySearchKeys: ["ACTIVITY_SEARCH_ENABLED", "ACTIVITY_SEARCH_WRITE_URL"],
   },
   cdcHealth: {
     allowedKeys: [...CDC_ENVIRONMENT_KEYS, "SENTRY_DSN", "SENTRY_DSN_unencrypted"],
@@ -253,13 +274,22 @@ const DEPLOY_SERVICE_ENVIRONMENT_POLICIES: Record<
     allowedKeys: ["R2_ACCESS_KEY_ID", "R2_ENDPOINT", "R2_SECRET_ACCESS_KEY"],
     requiredKeys: ["R2_ACCESS_KEY_ID", "R2_ENDPOINT", "R2_SECRET_ACCESS_KEY"],
   },
-  web: WEB_ENVIRONMENT_POLICY,
+  web: {
+    ...WEB_ENVIRONMENT_POLICY,
+    allowedKeys: [
+      ...WEB_ENVIRONMENT_POLICY.allowedKeys,
+      "GEOAPIFY_API_KEY",
+      "GHOST_MAP_LABELS_REGION",
+    ],
+    activitySearchKeys: ["ACTIVITY_SEARCH_ENABLED", "ACTIVITY_SEARCH_READ_URL"],
+  },
   webPreMigration: {
     ...WEB_ENVIRONMENT_POLICY,
     requiredKeys: [...WEB_ENVIRONMENT_POLICY.requiredKeys, "METRIC_STREAM_LEGACY_TOPIC"],
     metricStreamRoute: { topicKey: "METRIC_STREAM_LEGACY_TOPIC" },
   },
   worker: {
+    activitySearchKeys: ["ACTIVITY_SEARCH_ERASE_URL", "ACTIVITY_SEARCH_RETENTION_TOKEN"],
     allowedKeys: [
       "KAFKA_CLUSTER_ID",
       ...KAFKA_TIERED_STORAGE_KEYS,
@@ -269,6 +299,7 @@ const DEPLOY_SERVICE_ENVIRONMENT_POLICIES: Record<
       "AXIOM_LOG_DATASET",
       "AXIOM_ORG_ID",
       "CLICKHOUSE_PASSWORD",
+      "GHOST_MAP_LABELS_REGION",
       ...METRIC_STREAM_ENVIRONMENT_KEYS,
       "PEERDB_STAGE_S3_ACCESS_KEY_ID",
       "PEERDB_STAGE_S3_BUCKET",
@@ -354,6 +385,7 @@ export interface DeployServiceEnvironmentPaths {
   collector: string;
   databaseOperations: string;
   r2Operations: string;
+  pipedash: string;
   web: string;
   webPreMigration: string;
   worker: string;
@@ -390,6 +422,7 @@ function resolvePaths(outputDirectory: string): DeployServiceEnvironmentPaths {
       DEPLOY_SERVICE_ENVIRONMENT_FILE_NAMES.databaseOperations,
     ),
     r2Operations: join(outputDirectory, DEPLOY_SERVICE_ENVIRONMENT_FILE_NAMES.r2Operations),
+    pipedash: join(outputDirectory, DEPLOY_SERVICE_ENVIRONMENT_FILE_NAMES.pipedash),
     web: join(outputDirectory, DEPLOY_SERVICE_ENVIRONMENT_FILE_NAMES.web),
     webPreMigration: join(outputDirectory, DEPLOY_SERVICE_ENVIRONMENT_FILE_NAMES.webPreMigration),
     worker: join(outputDirectory, DEPLOY_SERVICE_ENVIRONMENT_FILE_NAMES.worker),
@@ -427,9 +460,21 @@ export function renderDeployServiceEnvironmentFiles(
   const source = readFileSync(sourcePath, "utf8");
   const environment = parseEnv(source);
   const assignments = readRawAssignments(source);
+  const ghostMapLabelsEnabled = readGhostRouteLabelsWorkerConfig(environment) !== undefined;
+  const searchEnabled = environment.ACTIVITY_SEARCH_ENABLED;
+  if (searchEnabled !== undefined && searchEnabled !== "true" && searchEnabled !== "false") {
+    throw new Error("ACTIVITY_SEARCH_ENABLED must be true or false.");
+  }
+  const searchErasureConfigured = Boolean(
+    environment.ACTIVITY_SEARCH_ERASE_URL || environment.ACTIVITY_SEARCH_RETENTION_TOKEN,
+  );
 
   for (const serviceName of DEPLOY_SERVICE_NAMES) {
-    const missingKeys = DEPLOY_SERVICE_ENVIRONMENT_POLICIES[serviceName].requiredKeys.filter(
+    const { requiredKeys, activitySearchKeys = [] } =
+      DEPLOY_SERVICE_ENVIRONMENT_POLICIES[serviceName];
+    const requireSearchKeys =
+      searchEnabled === "true" || (serviceName === "worker" && searchErasureConfigured);
+    const missingKeys = [...requiredKeys, ...(requireSearchKeys ? activitySearchKeys : [])].filter(
       (key) => !environment[key]?.trim(),
     );
     if (missingKeys.length > 0) {
@@ -451,7 +496,14 @@ export function renderDeployServiceEnvironmentFiles(
   const paths = resolvePaths(outputDirectory);
 
   for (const serviceName of DEPLOY_SERVICE_NAMES) {
-    const lines = DEPLOY_SERVICE_ENVIRONMENT_POLICIES[serviceName].allowedKeys.flatMap((key) => {
+    const {
+      allowedKeys,
+      activitySearchKeys = [],
+      metricStreamRoute: route,
+    } = DEPLOY_SERVICE_ENVIRONMENT_POLICIES[serviceName];
+    const keys = [...allowedKeys, ...activitySearchKeys];
+    if (serviceName === "worker" && ghostMapLabelsEnabled) keys.push("GEOAPIFY_API_KEY");
+    const lines = keys.flatMap((key) => {
       if (key === "KAFKA_CLUSTER_ID") {
         const targetKey = serviceName === "kafka" ? "CLUSTER_ID" : key;
         return [`${targetKey}=${environment.KAFKA_CLUSTER_ID}`];
@@ -464,7 +516,6 @@ export function renderDeployServiceEnvironmentFiles(
     if (serviceName === "kafka") {
       lines.push(`KAFKA_RSM_CONFIG_KEY_PREFIX=${environment.KAFKA_CLUSTER_ID}/`);
     }
-    const route = DEPLOY_SERVICE_ENVIRONMENT_POLICIES[serviceName].metricStreamRoute;
     if (route) {
       const assignment = assignments.get(route.topicKey);
       if (!assignment) throw new Error(`Missing validated assignment: ${route.topicKey}`);

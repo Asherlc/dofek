@@ -1,5 +1,11 @@
+import {
+  ProviderRequestTimeoutError,
+  ProviderServiceUnavailableError,
+} from "@dofek/provider-http/rate-limit";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ProviderStreamAbortedError } from "../lib/provider-error-reporting.ts";
+import { ProviderAccessDeniedError } from "../providers/auth-errors.ts";
 import { createMockDatabase } from "../providers/test-helpers.ts";
 import { AccountErasureUserFencedError } from "./account-erasure.ts";
 import type { SyncLogEntry } from "./sync-log.ts";
@@ -123,6 +129,7 @@ describe("logSync", () => {
       dataType: "sync",
       status: "error",
       errorMessage: "access token expired",
+      authFailureReason: "access_token_expired",
       userId: "user-123",
       origin: "scheduled",
     });
@@ -138,12 +145,213 @@ describe("logSync", () => {
         user_id: "user-123",
       },
       level: "warning",
+      fingerprint: ["scheduled-provider-sync", "amazfit-zepp", "authorization"],
       tags: {
         consecutive_failures: "2",
+        failure_kind: "authorization",
         operation: "scheduled-provider-sync",
         provider: "amazfit-zepp",
       },
     });
+  });
+
+  it("fingerprints a repeated typed access denial as access_denied", async () => {
+    db = createMockDatabase({ executeResult: [{ consecutive_failures: "2" }] });
+    const denial = new ProviderAccessDeniedError(
+      "theCrag denied logbook access (403). Check your API key.",
+    );
+
+    await logSync(db.db, {
+      providerId: "thecrag",
+      dataType: "sync",
+      status: "error",
+      errorMessage: denial.message,
+      errorCauses: [denial],
+      userId: "user-123",
+      origin: "scheduled",
+    });
+
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+      level: "warning",
+      fingerprint: ["scheduled-provider-sync", "thecrag", "access_denied"],
+      tags: {
+        provider: "thecrag",
+        operation: "scheduled-provider-sync",
+        consecutive_failures: "2",
+        failure_kind: "access_denied",
+      },
+      extra: { user_id: "user-123", error_message: denial.message },
+    });
+  });
+
+  it("fingerprints repeated distinct causes as mixed", async () => {
+    db = createMockDatabase({ executeResult: [{ consecutive_failures: "2" }] });
+
+    await logSync(db.db, {
+      providerId: "provider",
+      dataType: "sync",
+      status: "error",
+      errorMessage: "Provider failed",
+      errorCauses: [
+        new ProviderServiceUnavailableError({
+          message: "Provider returned HTTP 503",
+          providerId: "provider",
+          statusCode: 503,
+          responseBody: "unavailable",
+        }),
+        new SyntaxError("Invalid response JSON"),
+      ],
+      userId: "user-123",
+      origin: "scheduled",
+    });
+
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+      level: "warning",
+      fingerprint: ["scheduled-provider-sync", "provider", "mixed"],
+      tags: {
+        provider: "provider",
+        operation: "scheduled-provider-sync",
+        consecutive_failures: "2",
+        failure_kind: "mixed",
+      },
+      extra: { user_id: "user-123", error_message: "Provider failed" },
+    });
+  });
+
+  it("fingerprints a legacy failure row without recorded causes as unknown", async () => {
+    db = createMockDatabase({ executeResult: [{ consecutive_failures: "2" }] });
+
+    await logSync(db.db, {
+      providerId: "whoop",
+      dataType: "sync",
+      status: "error",
+      errorMessage: "legacy failure",
+      userId: "user-123",
+      origin: "scheduled",
+    });
+
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+      level: "warning",
+      fingerprint: ["scheduled-provider-sync", "whoop", "unknown"],
+      tags: {
+        provider: "whoop",
+        operation: "scheduled-provider-sync",
+        consecutive_failures: "2",
+        failure_kind: "unknown",
+      },
+      extra: { user_id: "user-123", error_message: "legacy failure" },
+    });
+  });
+
+  it("does not escalate a repeated typed HTTP 5xx response to Sentry", async () => {
+    db = createMockDatabase({ executeResult: [{ consecutive_failures: "2" }] });
+    const errorCause = new Error("wrapped", {
+      cause: new ProviderServiceUnavailableError({
+        message: "Provider returned HTTP 503",
+        providerId: "provider",
+        statusCode: 503,
+        responseBody: "unavailable",
+      }),
+    });
+
+    await logSync(db.db, {
+      providerId: "provider",
+      dataType: "sync",
+      status: "error",
+      errorMessage: "Provider is unavailable",
+      errorCauses: [errorCause],
+      userId: "user-123",
+      origin: "scheduled",
+    });
+
+    expect(db.spies.values).toHaveBeenCalledWith(
+      expect.objectContaining({ errorMessage: "Provider is unavailable", status: "error" }),
+    );
+    expect(db.spies.values.mock.calls[0]?.[0]).not.toHaveProperty("errorCauses");
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    new ProviderServiceUnavailableError({
+      message: "Provider returned HTTP 503",
+      providerId: "provider",
+      statusCode: 503,
+      responseBody: "unavailable",
+    }),
+    new ProviderRequestTimeoutError({ providerId: "provider", timeoutMs: 1000 }),
+    new ProviderStreamAbortedError("Kilter Board app sync failed: Connection aborted"),
+  ])(
+    "keeps the repeated-failure alert when $name is mixed with an unexpected cause",
+    async (error) => {
+      db = createMockDatabase({ executeResult: [{ consecutive_failures: "2" }] });
+
+      await logSync(db.db, {
+        providerId: "provider",
+        dataType: "sync",
+        status: "error",
+        errorMessage: "Provider failed",
+        errorCauses: [error, new SyntaxError("Invalid response JSON")],
+        userId: "user-123",
+        origin: "scheduled",
+      });
+
+      expect(captureException).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({
+          level: "warning",
+          tags: expect.objectContaining({ operation: "scheduled-provider-sync" }),
+        }),
+      );
+    },
+  );
+
+  it("keeps repeated typed provider timeouts in sync status without a Sentry warning", async () => {
+    db = createMockDatabase({ executeResult: [{ consecutive_failures: "2" }] });
+
+    await logSync(db.db, {
+      providerId: "provider",
+      dataType: "sync",
+      status: "error",
+      errorMessage: "Provider request timed out",
+      errorCauses: [
+        new Error("Wrapped timeout", {
+          cause: new ProviderRequestTimeoutError({ providerId: "provider", timeoutMs: 1000 }),
+        }),
+      ],
+      userId: "user-123",
+      origin: "scheduled",
+    });
+
+    expect(db.spies.values).toHaveBeenCalledWith(
+      expect.objectContaining({ errorMessage: "Provider request timed out", status: "error" }),
+    );
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it("keeps repeated Kilter stream aborts in sync status without a Sentry warning", async () => {
+    db = createMockDatabase({ executeResult: [{ consecutive_failures: "2" }] });
+    const error = new ProviderStreamAbortedError(
+      "Kilter Board app sync failed: Connection aborted",
+    );
+
+    await logSync(db.db, {
+      providerId: "kilter",
+      dataType: "sync",
+      status: "error",
+      errorMessage: error.message,
+      errorCauses: [error],
+      userId: "user-123",
+      origin: "scheduled",
+    });
+
+    expect(db.spies.values).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "kilter",
+        status: "error",
+        errorMessage: error.message,
+      }),
+    );
+    expect(captureException).not.toHaveBeenCalled();
   });
 
   it.each([1, 3])("does not alert at consecutive-failure count %i", async (consecutiveFailures) => {

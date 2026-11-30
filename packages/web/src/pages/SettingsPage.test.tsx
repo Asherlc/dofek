@@ -14,6 +14,8 @@ type SettingsSearch = {
     | "medications"
     | "billing"
     | "advanced";
+  section?: "cycling-ftp";
+  date?: string;
 };
 
 type SettingsNavigation = {
@@ -52,7 +54,9 @@ function applySearch(
 }
 
 vi.mock("@tanstack/react-router", () => ({
-  Link: ({ children }: { children: ReactNode }) => <a href="/support">{children}</a>,
+  Link: ({ children, to }: { children: ReactNode; to?: string }) => (
+    <a href={to ?? "/support"}>{children}</a>
+  ),
   useNavigate: () => mockNavigate,
   useSearch: () => mockSearch,
 }));
@@ -78,8 +82,22 @@ vi.mock("../components/PageSection.tsx", () => ({
 vi.mock("../components/DataSourcesPanel.tsx", () => ({
   DataSourcesPanel: () => <div>DataSourcesPanel</div>,
 }));
+vi.mock("../components/CyclingFtpSettings.tsx", () => ({
+  CyclingFtpSettings: ({
+    sectionDate,
+    focusSection,
+  }: {
+    sectionDate?: string;
+    focusSection?: boolean;
+  }) => (
+    <div data-testid="cycling-ftp" data-date={sectionDate} data-focused={String(focusSection)} />
+  ),
+}));
 vi.mock("../components/ExportPanel.tsx", () => ({
   ExportPanel: () => <div>ExportPanel</div>,
+}));
+vi.mock("../components/GhostMapLabelsSetting.tsx", () => ({
+  GhostMapLabelsSetting: () => <div>GhostMapLabelsSetting</div>,
 }));
 vi.mock("../components/LinkedAccountsPanel.tsx", () => ({
   LinkedAccountsPanel: () => <div>LinkedAccountsPanel</div>,
@@ -194,6 +212,16 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("SettingsPage categories", () => {
+  it("places route-label consent in Privacy/Export", async () => {
+    const { SettingsPage } = await import("./SettingsPage.tsx");
+    mockSearch = { tab: "privacy-export" };
+    render(<SettingsPage />);
+    expect(
+      within(screen.getByRole("region", { name: "Ghost Sessions map labels" })).getByText(
+        "GhostMapLabelsSetting",
+      ),
+    ).toBeVisible();
+  });
   it("renders the complete settings category contract in order", async () => {
     const { SettingsPage } = await import("./SettingsPage.tsx");
 
@@ -213,6 +241,16 @@ describe("SettingsPage categories", () => {
       { id: "settings-tab-billing", label: "Billing" },
       { id: "settings-tab-advanced", label: "Advanced" },
     ]);
+  });
+
+  it("opens the FTP section and passes its activity date to the form", async () => {
+    mockSearch = { tab: "models-units", section: "cycling-ftp", date: "2026-03-18" };
+    const { SettingsPage } = await import("./SettingsPage.tsx");
+
+    render(<SettingsPage />);
+
+    expect(screen.getByTestId("cycling-ftp")).toHaveAttribute("data-date", "2026-03-18");
+    expect(screen.getByTestId("cycling-ftp")).toHaveAttribute("data-focused", "true");
   });
 
   it("shows searchable categories with Account selected by default", async () => {
@@ -457,6 +495,12 @@ describe("SettingsPage categories", () => {
 
     expect(screen.getByText(/Your access is limited to your most recent 7 days/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Subscribe to Full Access" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Terms of Service" }).getAttribute("href")).toBe(
+      "/terms",
+    );
+    expect(screen.getByRole("link", { name: "Privacy Policy" }).getAttribute("href")).toBe(
+      "/privacy",
+    );
     expect(screen.queryByRole("button", { name: "Manage Billing" })).toBeNull();
   });
 
@@ -479,6 +523,12 @@ describe("SettingsPage categories", () => {
     expect(screen.getByText("Stripe subscription status: past_due")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Manage Billing" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Subscribe to Full Access" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Terms of Service" }).getAttribute("href")).toBe(
+      "/terms",
+    );
+    expect(screen.getByRole("link", { name: "Privacy Policy" }).getAttribute("href")).toBe(
+      "/privacy",
+    );
   });
 
   it("shows generic full-access copy without Stripe controls for an App Store subscription", async () => {
