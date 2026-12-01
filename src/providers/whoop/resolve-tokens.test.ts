@@ -7,6 +7,7 @@ import {
   parseWhoopUserIdFromScopes,
   resolveWhoopTokens,
   saveWhoopAuthTokens,
+  WhoopNotConnectedError,
 } from "./resolve-tokens.ts";
 
 vi.mock("../../db/tokens.ts", () => ({
@@ -169,6 +170,23 @@ describe("resolveWhoopTokens", () => {
 
     await expect(resolveWhoopTokens({ db: makeDb(), userId: "user-1" })).rejects.toBe(refreshError);
 
+    expect(saveTokens).not.toHaveBeenCalled();
+  });
+
+  it("throws WhoopNotConnectedError when no stored refresh token exists", async () => {
+    vi.mocked(loadTokens).mockResolvedValue({
+      accessToken: "stored-access",
+      refreshToken: null,
+      expiresAt: new Date("2099-01-01T00:00:00Z"),
+      scopes: "userId:12345",
+    });
+
+    const result = resolveWhoopTokens({ db: makeDb(), userId: "user-1" });
+    await expect(result).rejects.toBeInstanceOf(WhoopNotConnectedError);
+    await expect(result).rejects.toMatchObject({
+      name: "Error",
+      message: "WHOOP not connected — authenticate via the web UI",
+    });
     expect(saveTokens).not.toHaveBeenCalled();
   });
 
