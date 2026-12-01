@@ -120,7 +120,7 @@ The collector forwards the following application counters to
 | --- | --- | --- |
 | `sync.errors.total` | `provider`, `data_type`, `failure_kind`, `origin` | Recorded sync failure causes. Retries and multiple failed steps can each contribute. |
 | `sync.operations.total` | `provider`, `data_type`, `status` | Recorded success and error outcomes. Recorded provider deferrals count as errors. |
-| `sync.records.total` | `provider`, `data_type`, `status` | Records reported by final sync results, including results with errors. Continued runs report their accumulated count in the final result. |
+| `sync.records.total` | `provider`, `data_type`, `status` | Records reported at finalization, including partial results with errors. Results that throw before reporting contribute no records. Continued runs report an accumulated total. |
 | `provider.http.authorization_rejections` | `provider`, `status_code` | Upstream HTTP 401 and 403 responses. |
 | `provider.http.timeouts` | `provider` | Requests classified as provider timeouts. |
 | `provider.auth.events` | `provider`, `event` | Credential lifecycle events. Filter for `sign_in_failed` or `refresh_failed` to see failures. |
@@ -140,8 +140,9 @@ and downstream analytics jobs fall outside that interval.
 
 The outcome, record, and failure panels use native metrics. Success rate is
 successful operations divided by all recorded successes and errors from
-`sync.operations.total` with `data_type` set to `sync`. The operation and
-record counters start at deployment.
+`sync.operations.total` with `data_type` set to `sync`. Attempts that retry
+before an outcome is recorded count in attempt volume and fall outside the
+success-rate denominator. The operation and record counters start at deployment.
 
 After releasing a change that moves a provider outcome from Sentry to metrics,
 find an observed occurrence in the production logs and verify the matching
