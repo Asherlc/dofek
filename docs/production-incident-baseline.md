@@ -20,6 +20,31 @@
   recurrence. Callers querying yoga and stretching can send `yoga` and
   `stretching`.
 
+## 2026-11-30 — WHOOP alarm PR blocked by mobile CI
+
+- **Impact.** Required checks blocked PR #3568 after the watchOS job
+  failed and the pull-request workflow was canceled. Two of 31 Swift
+  mutation shards completed before cancellation. The running shard logged
+  `The operation was canceled.` The cancellation initiator is unconfirmed.
+  [Pull-request CI](https://github.com/Asherlc/dofek/actions/runs/46503398299)
+  · [Canceled shard](https://github.com/Asherlc/dofek/actions/runs/46503398299/job/142193489699).
+- **Evidence.** In `Validate Watch target`, `xcodebuild -list -json`
+  failed during Swift package resolution. The first fatal diagnostic
+  reported `badResponseStatusCode(618)` downloading the MapLibre dynamic
+  framework. The same head commit passed the Watch build in the later
+  manual run. The source of the HTTP 618 remains unconfirmed.
+  [Failing watchOS job](https://github.com/Asherlc/dofek/actions/runs/46503398299/job/142148285483)
+  · [Manual CI](https://github.com/Asherlc/dofek/actions/runs/46527665841).
+- **Recovery and follow-up.** The unsigned iOS archive passed in PR CI.
+  The manual run reached the existing 25-minute archive deadline and
+  skipped the PR-only mutation campaign. Its separate integration failure,
+  `expected 203 to be 204`, was the join row-count assertion already
+  corrected on main. Validate the Watch build, unsigned archive, and
+  complete mutation campaign in a fresh pull-request run against main.
+  [Manual archive](https://github.com/Asherlc/dofek/actions/runs/46527665841/job/142233584925)
+  · [Manual integration shard](https://github.com/Asherlc/dofek/actions/runs/46527665841/job/142234108431)
+  · [Verified correction on main](https://github.com/Asherlc/dofek/actions/runs/46503642882/job/142156639350).
+
 ## 2026-11-27 — Background Apple Health upload returned HTTP 408
 
 - **Impact.** One production iOS user had a quantity-sample upload fail at
