@@ -119,7 +119,7 @@ The collector forwards the following application counters to
 | Counter | Dimensions | Counts |
 | --- | --- | --- |
 | `sync.errors.total` | `provider`, `data_type`, `failure_kind`, `origin` | Recorded sync failure causes. Retries and multiple failed steps can each contribute. |
-| `sync.operations.total` | `provider`, `data_type`, `status` | Recorded sync operation outcomes. Counts success and error outcomes, including deferrals where recorded. |
+| `sync.operations.total` | `provider`, `data_type`, `status` | Recorded success and error outcomes. Recorded provider deferrals count as errors. |
 | `sync.records.total` | `provider`, `data_type`, `status` | Records reported by final sync results, including results with errors. Continued runs report their accumulated count in the final result. |
 | `provider.http.authorization_rejections` | `provider`, `status_code` | Upstream HTTP 401 and 403 responses. |
 | `provider.http.timeouts` | `provider` | Requests classified as provider timeouts. |
