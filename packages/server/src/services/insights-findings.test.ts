@@ -1,6 +1,22 @@
 import { sql } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 
+type BodyWeightRow = { date: string; weight_kg: number; body_fat_pct: number | null };
+type BodyCompRow = {
+  date: string;
+  recorded_at: string;
+  weight_kg: number | null;
+  body_fat_pct: number | null;
+};
+
+function emptyBodyRows(): BodyWeightRow[] {
+  return [];
+}
+
+function emptyBodyCompRows(): BodyCompRow[] {
+  return [];
+}
+
 const mocks = vi.hoisted(() => ({
   loadSleepChangeFindings: vi.fn(),
   checkAnomalies: vi.fn(),
@@ -13,7 +29,11 @@ const mocks = vi.hoisted(() => ({
   listRange: vi.fn(),
   getSmoothedWeight: vi.fn(),
   getRecomposition: vi.fn(),
+  fetchBodyWeightRows: vi.fn(),
+  fetchBodyCompRows: vi.fn(),
   getStrengthProgression: vi.fn(),
+  weightBodyRows: emptyBodyRows(),
+  bodyCompRows: emptyBodyCompRows(),
 }));
 
 vi.mock("../repositories/sleep-change-findings.ts", async (importOriginal) => {
@@ -62,12 +82,23 @@ vi.mock("../repositories/recovery-baseline-repository.ts", async (importOriginal
   };
 });
 
+// Only the isolated-spike regression below populates these; the current
+// service reads canonical rows through fetchBodyWeightRows instead.
 vi.mock("../repositories/body-analytics-repository.ts", () => ({
   BodyAnalyticsRepository: class {
     getSmoothedWeight = mocks.getSmoothedWeight;
     getRecomposition = mocks.getRecomposition;
   },
 }));
+
+vi.mock("../repositories/body-clickhouse.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../repositories/body-clickhouse.ts")>();
+  return {
+    ...original,
+    fetchBodyWeightRows: mocks.fetchBodyWeightRows,
+    fetchBodyCompRows: mocks.fetchBodyCompRows,
+  };
+});
 
 vi.mock("../repositories/strength-progression-repository.ts", () => ({
   StrengthProgressionRepository: class {
@@ -89,6 +120,34 @@ function dateDaysBefore(days: number): string {
   const date = new Date(`${endDate}T00:00:00.000Z`);
   date.setUTCDate(date.getUTCDate() - days);
   return date.toISOString().slice(0, 10);
+}
+
+// Every other local date, so each seven-day half of a 14-day window has
+// at least three actual measurements.
+const BODY_TREND_OFFSETS = Array.from({ length: 35 }, (_, index) => index * 2);
+
+function bodySeries(valueFor: (daysAgo: number) => number) {
+  return BODY_TREND_OFFSETS.map((daysAgo) => ({ daysAgo, value: valueFor(daysAgo) }));
+}
+
+function setBodyObservations(
+  weight: ReadonlyArray<{ daysAgo: number; value: number }>,
+  bodyFat: ReadonlyArray<{ daysAgo: number; value: number }>,
+) {
+  mocks.weightBodyRows = weight.map(({ daysAgo, value }) => ({
+    date: dateDaysBefore(daysAgo),
+    weight_kg: value,
+    body_fat_pct: null,
+  }));
+  mocks.bodyCompRows = bodyFat.map(({ daysAgo, value }) => {
+    const date = dateDaysBefore(daysAgo);
+    return {
+      date,
+      recorded_at: `${date}T00:00:00.000Z`,
+      weight_kg: null,
+      body_fat_pct: value,
+    };
+  });
 }
 
 function baseInput(overrides: Record<string, unknown> = {}) {
@@ -182,8 +241,20 @@ beforeEach(() => {
   mocks.getAttemptIncrease.mockResolvedValue({ status: "insufficient_data" });
   mocks.getTrends.mockResolvedValue(baseTrends());
   mocks.listRange.mockResolvedValue([]);
-  mocks.getSmoothedWeight.mockResolvedValue([]);
-  mocks.getRecomposition.mockResolvedValue([]);
+  // The weight-keyed reader excludes body-fat rows whose weight is null.
+  mocks.fetchBodyWeightRows.mockImplementation(
+    async (
+      _store: unknown,
+      _userId: string,
+      _timezone: string,
+      _endDate: string,
+      _days: number,
+      options: { requireBodyFat?: boolean } = {},
+    ) => (options.requireBodyFat ? [] : mocks.weightBodyRows),
+  );
+  mocks.fetchBodyCompRows.mockImplementation(async () => mocks.bodyCompRows);
+  mocks.weightBodyRows = emptyBodyRows();
+  mocks.bodyCompRows = emptyBodyCompRows();
   mocks.getStrengthProgression.mockResolvedValue([]);
 });
 
@@ -375,60 +446,239 @@ describe("loadInsightsFindings", () => {
     });
   });
 
-  it("maps body statuses to the body category with precise observation dates", async () => {
+  it("omits body findings for an isolated spike and stale readings", async () => {
+    // The old single-reading detector found this spike; the trend path must not.
     mocks.getSmoothedWeight.mockResolvedValue(
       [80, 80, 80, 80, 80, 80, 80, 95].map((smoothedWeight, index) => ({
-        date: index === 7 ? endDate : `2026-11-${String(21 + index).padStart(2, "0")}`,
+        date: index === 7 ? endDate : `2026-11-${String(22 + index).padStart(2, "0")}`,
+        rawWeight: smoothedWeight,
+        rawWeightStatus: null,
         smoothedWeight,
+        smoothedWeightStatus: "estimated",
+        weeklyChange: null,
+        interpolated: false,
       })),
     );
-    mocks.getRecomposition.mockResolvedValue(
-      [20, 20, 20, 20, 20, 20, 20, 28].map((bodyFatPct, index) => ({
-        date: index === 7 ? endDate : `2026-11-${String(21 + index).padStart(2, "0")}`,
-        bodyFatPct,
-      })),
+    mocks.getRecomposition.mockResolvedValue([]);
+    setBodyObservations(
+      bodySeries((daysAgo) => (daysAgo === 0 ? 95 : 80)),
+      bodySeries((daysAgo) => (daysAgo === 0 ? 28 : 20)),
     );
+    expect((await loadInsightsFindings(baseInput({ category: "body" }))).findings).toEqual([]);
+    mocks.getSmoothedWeight.mockResolvedValue([]);
+    mocks.getRecomposition.mockResolvedValue([]);
 
-    const result = await loadInsightsFindings(baseInput({ category: "body" }));
+    setBodyObservations(
+      bodySeries((daysAgo) => (daysAgo >= 14 ? 84 : 80)).filter(({ daysAgo }) => daysAgo >= 14),
+      bodySeries((daysAgo) => (daysAgo >= 14 ? 24 : 20)).filter(({ daysAgo }) => daysAgo >= 14),
+    );
+    expect((await loadInsightsFindings(baseInput({ category: "body" }))).findings).toEqual([]);
+  });
 
-    expect(result.findings.map((finding) => finding.id)).toEqual([
+  it("omits a finding when one recent half is exactly one measurement short", async () => {
+    // Full baseline coverage; recent half one (days 7-13) has only two dates.
+    const eligibleBaseline = (daysAgo: number) => daysAgo >= 14;
+    const sparseRecent = [0, 2, 4, 6, 10, 12];
+    setBodyObservations(
+      [
+        ...bodySeries((daysAgo) => (daysAgo < 14 ? 84 : 80)).filter(({ daysAgo }) =>
+          eligibleBaseline(daysAgo),
+        ),
+        ...sparseRecent.map((daysAgo) => ({ daysAgo, value: 84 })),
+      ],
+      [
+        ...bodySeries((daysAgo) => (daysAgo < 14 ? 24 : 20)).filter(({ daysAgo }) =>
+          eligibleBaseline(daysAgo),
+        ),
+        ...sparseRecent.map((daysAgo) => ({ daysAgo, value: 24 })),
+      ],
+    );
+    expect((await loadInsightsFindings(baseInput({ category: "body" }))).findings).toEqual([]);
+  });
+
+  it("detects sustained upward and downward changes for weight and body fat", async () => {
+    setBodyObservations(
+      bodySeries((daysAgo) => (daysAgo < 14 ? 84 : 80)),
+      bodySeries((daysAgo) => (daysAgo < 14 ? 24 : 20)),
+    );
+    const up = await loadInsightsFindings(baseInput({ category: "body" }));
+    expect(up.findings).toEqual([
+      expect.objectContaining({
+        id: "baseline_deviation:trend_weight",
+        category: "body",
+        evidence: expect.objectContaining({
+          value: 84,
+          baselineMean: 80,
+          observedOn: null,
+          deviation: null,
+          statusToken: "notable_deviation",
+        }),
+      }),
+      expect.objectContaining({
+        id: "baseline_deviation:body_fat_percentage",
+        category: "body",
+        evidence: expect.objectContaining({ value: 24, baselineMean: 20, observedOn: null }),
+      }),
+    ]);
+    expect(up.findings[0]?.evidence).toMatchObject({ trend: { change: 4 } });
+    expect(up.findings[1]?.evidence).toMatchObject({ trend: { change: 4 } });
+
+    setBodyObservations(
+      bodySeries((daysAgo) => (daysAgo < 14 ? 76 : 80)),
+      bodySeries((daysAgo) => (daysAgo < 14 ? 16 : 20)),
+    );
+    const down = await loadInsightsFindings(baseInput({ category: "body" }));
+    expect(down.findings.map((finding) => finding.id)).toEqual([
       "baseline_deviation:trend_weight",
       "baseline_deviation:body_fat_percentage",
     ]);
-    expect(result.findings.every((finding) => finding.category === "body")).toBe(true);
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        id: "baseline_deviation:trend_weight",
-        evidence: expect.objectContaining({ observedOn: endDate }),
-      }),
-      expect.objectContaining({
-        id: "baseline_deviation:body_fat_percentage",
-        evidence: expect.objectContaining({ observedOn: endDate }),
-      }),
-    ]);
-    expect(mocks.getSmoothedWeight).toHaveBeenCalledWith(90, endDate);
-    expect(mocks.getRecomposition).toHaveBeenCalledWith(90, endDate);
+    expect(down.findings[0]?.evidence).toMatchObject({ trend: { change: -4 } });
+    expect(down.findings[1]?.evidence).toMatchObject({ trend: { change: -4 } });
   });
 
-  it("dates body evidence from the last usable row when the newest row is null", async () => {
-    mocks.getSmoothedWeight.mockResolvedValue([]);
-    mocks.getRecomposition.mockResolvedValue([
-      ...[20, 20, 20, 20, 20, 20].map((bodyFatPct, index) => ({
-        date: `2026-11-${String(21 + index).padStart(2, "0")}`,
-        bodyFatPct,
-      })),
-      { date: "2026-11-27", bodyFatPct: 28 },
-      { date: endDate, bodyFatPct: null },
-    ]);
-
+  it("requires both recent halves on the indicated side of the baseline", async () => {
+    setBodyObservations(
+      bodySeries((daysAgo) => (daysAgo >= 7 ? 79 : 83)),
+      bodySeries((daysAgo) => (daysAgo >= 7 ? 19 : 23)),
+    );
     const result = await loadInsightsFindings(baseInput({ category: "body" }));
+    expect(result.findings).toEqual([]);
+  });
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        id: "baseline_deviation:body_fat_percentage",
-        evidence: expect.objectContaining({ observedOn: "2026-11-27" }),
-      }),
+  it("applies the change floor exactly and rejects a smaller change", async () => {
+    setBodyObservations(
+      bodySeries((daysAgo) => (daysAgo < 14 ? 81 : 80)),
+      bodySeries((daysAgo) => (daysAgo < 14 ? 21 : 20)),
+    );
+    const exact = await loadInsightsFindings(baseInput({ category: "body" }));
+    expect(exact.findings).toHaveLength(2);
+    expect(exact.findings[0]?.evidence).toMatchObject({ trend: { change: 1 } });
+
+    setBodyObservations(
+      bodySeries((daysAgo) => (daysAgo < 14 ? 80.9 : 80)),
+      bodySeries((daysAgo) => (daysAgo < 14 ? 20.9 : 20)),
+    );
+    const below = await loadInsightsFindings(baseInput({ category: "body" }));
+    expect(below.findings).toEqual([]);
+  });
+
+  it("accepts an exact floor after rounding Float32 body percentages to four decimals", async () => {
+    setBodyObservations(
+      bodySeries((daysAgo) => (daysAgo < 14 ? 81 : 80)),
+      bodySeries((daysAgo) => (daysAgo < 14 ? Math.fround(16.4) : Math.fround(15.4))),
+    );
+    const result = await loadInsightsFindings(baseInput({ category: "body" }));
+    const bodyFat = result.findings.find(
+      (finding) => finding.id === "baseline_deviation:body_fat_percentage",
+    );
+    expect(bodyFat?.evidence).toMatchObject({
+      value: Math.fround(16.4),
+      baselineMean: Math.fround(15.4),
+    });
+    expect(bodyFat?.evidence).toMatchObject({
+      trend: { change: Math.fround(16.4) - Math.fround(15.4) },
+    });
+  });
+
+  it("reads body fat from body-composition rows whose weight is null", async () => {
+    mocks.weightBodyRows = emptyBodyRows();
+    setBodyObservations(
+      [],
+      bodySeries((daysAgo) => (daysAgo < 14 ? 24 : 20)),
+    );
+    const result = await loadInsightsFindings(baseInput({ category: "body" }));
+    expect(result.findings.map((finding) => finding.id)).toEqual([
+      "baseline_deviation:body_fat_percentage",
     ]);
+    expect(mocks.bodyCompRows.every((row) => row.weight_kg === null)).toBe(true);
+  });
+
+  it("keeps a meaningful change within historical variation out of the feed", async () => {
+    setBodyObservations(
+      bodySeries((daysAgo) =>
+        daysAgo < 14 ? 82 : Math.floor((daysAgo - 14) / 14) % 2 === 0 ? 79 : 81,
+      ),
+      bodySeries((daysAgo) =>
+        daysAgo < 14 ? 22 : Math.floor((daysAgo - 14) / 14) % 2 === 0 ? 19 : 21,
+      ),
+    );
+    const result = await loadInsightsFindings(baseInput({ category: "body" }));
+    expect(result.findings).toEqual([]);
+  });
+
+  it("requires the entire 70-day access window", async () => {
+    setBodyObservations(
+      bodySeries((daysAgo) => (daysAgo < 14 ? 84 : 80)),
+      bodySeries((daysAgo) => (daysAgo < 14 ? 24 : 20)),
+    );
+    const limited = {
+      kind: "limited" as const,
+      paid: false,
+      reason: "free_recent_week" as const,
+      startDate: dateDaysBefore(68),
+      endDateExclusive: dateDaysBefore(-1),
+    };
+    const result = await loadInsightsFindings(
+      baseInput({ category: "body", accessWindow: limited }),
+    );
+    expect(result.findings).toEqual([]);
+    expect(mocks.fetchBodyWeightRows).not.toHaveBeenCalled();
+    expect(mocks.fetchBodyCompRows).not.toHaveBeenCalled();
+  });
+
+  it("suppresses goal-aligned weight movement but keeps an independent body-fat trend", async () => {
+    mocks.lookupGoalWeightKg.mockResolvedValue(76);
+    setBodyObservations(
+      bodySeries((daysAgo) => (daysAgo < 14 ? 78 : 80)),
+      bodySeries((daysAgo) => (daysAgo < 14 ? 24 : 20)),
+    );
+    const lowering = await loadInsightsFindings(baseInput({ category: "body" }));
+    expect(lowering.findings.map((finding) => finding.id)).toEqual([
+      "baseline_deviation:body_fat_percentage",
+    ]);
+
+    mocks.lookupGoalWeightKg.mockResolvedValue(86);
+    setBodyObservations(
+      bodySeries((daysAgo) => (daysAgo < 14 ? 82 : 80)),
+      bodySeries((daysAgo) => (daysAgo < 14 ? 20 : 20)),
+    );
+    const raising = await loadInsightsFindings(baseInput({ category: "body" }));
+    expect(raising.findings).toEqual([]);
+  });
+
+  it("asserts exact window dates and eligible measurement counts", async () => {
+    setBodyObservations(
+      bodySeries((daysAgo) => (daysAgo < 14 ? 84 : 80)),
+      bodySeries((daysAgo) => (daysAgo < 14 ? 24 : 20)),
+    );
+    const result = await loadInsightsFindings(baseInput({ category: "body" }));
+    expect(result.findings[0]?.evidence).toMatchObject({
+      trend: {
+        recent: { startDate: "2026-11-16", endDate: "2026-11-29", median: 84, observationCount: 7 },
+        baseline: {
+          startDate: "2026-09-21",
+          endDate: "2026-11-15",
+          median: 80,
+          observationCount: 28,
+        },
+        change: 4,
+      },
+    });
+    expect(mocks.fetchBodyWeightRows).toHaveBeenCalledWith(
+      expect.anything(),
+      "user-1",
+      "UTC",
+      endDate,
+      70,
+      expect.objectContaining({ requireBodyFat: false, accessWindow: fullAccess }),
+    );
+    expect(mocks.fetchBodyCompRows).toHaveBeenCalledWith(
+      expect.anything(),
+      "user-1",
+      "UTC",
+      endDate,
+      70,
+    );
   });
 
   it("keeps only qualified strength rows with identity-based ids", async () => {
@@ -559,7 +809,7 @@ describe("loadInsightsFindings", () => {
     expect(mocks.checkAnomalies).toHaveBeenCalledTimes(2);
     expect(mocks.getIncrease).toHaveBeenCalled();
     expect(mocks.getTrends).toHaveBeenCalled();
-    expect(mocks.getSmoothedWeight).toHaveBeenCalled();
+    expect(mocks.fetchBodyWeightRows).toHaveBeenCalled();
     expect(mocks.getStrengthProgression).toHaveBeenCalled();
     expect(result.findings.map((finding) => finding.category)).toContain("strength");
   });

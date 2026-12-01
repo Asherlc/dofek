@@ -61,6 +61,21 @@ export const dailyAnomalyFindingSchema = z.object({
   }),
 });
 
+const trendPeriodSchema = z.object({
+  startDate: dateSchema,
+  endDate: dateSchema,
+  median: z.number(),
+  observationCount: z.number().int().nonnegative(),
+});
+
+/** Additive evidence for a sustained change; shipped clients ignore it. */
+export const bodyTrendEvidenceSchema = z.object({
+  recent: trendPeriodSchema,
+  baseline: trendPeriodSchema,
+  change: z.number(),
+});
+export type BodyTrendEvidence = z.infer<typeof bodyTrendEvidenceSchema>;
+
 export const baselineDeviationFindingSchema = z.object({
   id: z.string().startsWith("baseline_deviation:"),
   category: z.enum(["sleep", "recovery", "body"]),
@@ -75,6 +90,7 @@ export const baselineDeviationFindingSchema = z.object({
     statusToken: z.enum(["notable_deviation", "far_from_baseline"]),
     intent: healthMetricIntentSchema,
     comparison: healthMetricComparisonSchema.nullable(),
+    trend: bodyTrendEvidenceSchema.optional(),
   }),
 });
 

@@ -2,6 +2,7 @@ import { formatDateYmdInTimeZone } from "@dofek/format/format";
 import type { Database } from "dofek/db";
 import type { AccessWindow } from "../billing/entitlement.ts";
 import {
+  type BodyTrendEvidence,
   type FindingsCategory,
   type InsightFinding,
   type InsightsFindingsResponse,
@@ -18,7 +19,7 @@ import {
   BASELINE_LOOKBACK_DAYS,
   checkAnomalies,
 } from "../repositories/anomaly-detection-repository.ts";
-import { BodyAnalyticsRepository } from "../repositories/body-analytics-repository.ts";
+import { fetchBodyCompRows, fetchBodyWeightRows } from "../repositories/body-clickhouse.ts";
 import {
   climbingVolumeDaysPerWeek,
   climbingVolumeWindowDays,
@@ -36,11 +37,12 @@ import {
 import { loadSleepChangeFindings } from "../repositories/sleep-change-findings.ts";
 import { StrengthProgressionRepository } from "../repositories/strength-progression-repository.ts";
 import { lookupGoalWeightKg } from "./body-status.ts";
+import { BODY_TREND_HISTORY_DAYS, evaluateBodyTrend } from "./body-trend-finding.ts";
 import {
   buildDailyMetricHealthStatuses,
   buildHealthStatusFromBaselineMetric,
-  buildHealthStatusFromValues,
-  buildWeightHealthStatus,
+  type HealthMetricIntent,
+  resolveWeightGoalIntent,
 } from "./health-status.ts";
 
 const HEALTH_STATUS_RHR_LOOKBACK_DAYS = 90;
@@ -64,6 +66,13 @@ function hasFullBaselineAccess(accessWindow: AccessWindow, endDate: string): boo
   if (accessWindow.kind === "full") return true;
   const baselineStart = dateWindowStartString(endDate, BASELINE_LOOKBACK_DAYS);
   return accessWindow.startDate <= baselineStart && accessWindow.endDateExclusive > endDate;
+}
+
+/** A body trend needs every local date in the evaluator's history window. */
+function hasFullBodyTrendAccess(accessWindow: AccessWindow, endDate: string): boolean {
+  if (accessWindow.kind === "full") return true;
+  const trendStart = dateWindowStartString(endDate, BODY_TREND_HISTORY_DAYS - 1);
+  return accessWindow.startDate <= trendStart && accessWindow.endDateExclusive > endDate;
 }
 
 export interface LoadInsightsFindingsInput {
@@ -97,6 +106,35 @@ function baselineDeviationFinding(
       comparison: status.comparison,
     },
   });
+}
+
+function bodyTrendFinding(
+  metric: "trend_weight" | "body_fat_percentage",
+  trend: BodyTrendEvidence,
+  intent: HealthMetricIntent,
+): InsightFinding {
+  return insightFindingSchema.parse({
+    id: `baseline_deviation:${metric}`,
+    category: "body",
+    kind: "baseline_deviation",
+    evidence: {
+      metric,
+      observedOn: null,
+      value: trend.recent.median,
+      baselineMean: trend.baseline.median,
+      baselineStddev: null,
+      deviation: null,
+      statusToken: "notable_deviation",
+      intent,
+      comparison: null,
+      trend,
+    },
+  });
+}
+
+/** Movement toward an explicit weight goal is not a deviation worth reporting. */
+function goalAlignedWeightChange(intent: HealthMetricIntent, change: number): boolean {
+  return (intent === "lower" && change < 0) || (intent === "higher" && change > 0);
 }
 
 export async function loadInsightsFindings(
@@ -399,44 +437,56 @@ async function loadBodyFindings(
   input: LoadInsightsFindingsInput,
   endDate: string,
 ): Promise<InsightFinding[]> {
-  const repository = new BodyAnalyticsRepository(
-    input.db,
-    input.userId,
-    input.timezone,
-    input.accessWindow,
-    input.sensorStore,
-  );
-  const [smoothedWeight, recomposition, goalWeightKg] = await Promise.all([
-    repository.getSmoothedWeight(90, endDate),
-    repository.getRecomposition(90, endDate),
+  if (!hasFullBodyTrendAccess(input.accessWindow, endDate)) return [];
+
+  // Read each metric independently: a missing body-fat value must not hide a
+  // qualifying weight trend, or the other way around.
+  const [goalWeightKg, weightRows, bodyFatRows] = await Promise.all([
     lookupGoalWeightKg(input.db, input.userId),
-  ]);
-  const statuses = [
-    buildWeightHealthStatus(
-      smoothedWeight.map((row) => row.smoothedWeight),
-      goalWeightKg,
+    fetchBodyWeightRows(
+      input.sensorStore,
+      input.userId,
+      input.timezone,
+      endDate,
+      BODY_TREND_HISTORY_DAYS,
+      { requireBodyFat: false, accessWindow: input.accessWindow },
     ),
-    buildHealthStatusFromValues({
-      metric: "body_fat_percentage",
-      label: "Body Fat %",
-      values: recomposition.flatMap((row) => (row.bodyFatPct == null ? [] : [row.bodyFatPct])),
-      intent: "neutral",
-      processingStatus: null,
-    }),
-  ];
-  const weightMeasuredOn =
-    [...smoothedWeight].reverse().find((row) => Number.isFinite(row.smoothedWeight))?.date ?? null;
-  const bodyFatMeasuredOn =
-    [...recomposition].reverse().find((row) => row.bodyFatPct != null)?.date ?? null;
-  return statuses
-    .filter((status) => NOTABLE_TOKENS.has(status.statusToken))
-    .map((status) =>
-      baselineDeviationFinding(
-        status,
-        "body",
-        status.metric === "trend_weight" ? weightMeasuredOn : bodyFatMeasuredOn,
-      ),
-    );
+    fetchBodyCompRows(
+      input.sensorStore,
+      input.userId,
+      input.timezone,
+      endDate,
+      BODY_TREND_HISTORY_DAYS,
+    ),
+  ]);
+  const weightTrend = evaluateBodyTrend({
+    observations: weightRows.map((row) => ({ date: row.date, value: row.weight_kg })),
+    evaluationDate: endDate,
+    minimumChange: 1,
+  });
+  const bodyFatTrend = evaluateBodyTrend({
+    observations: bodyFatRows.flatMap((row) =>
+      row.body_fat_pct == null ? [] : [{ date: row.date, value: row.body_fat_pct }],
+    ),
+    evaluationDate: endDate,
+    minimumChange: 1,
+  });
+
+  const findings: InsightFinding[] = [];
+  if (weightTrend) {
+    const intent = resolveWeightGoalIntent({
+      goalWeightKg,
+      currentWeightKg: weightTrend.recent.median,
+      baselineKg: weightTrend.baseline.median,
+    });
+    if (!goalAlignedWeightChange(intent, weightTrend.change)) {
+      findings.push(bodyTrendFinding("trend_weight", weightTrend, intent));
+    }
+  }
+  if (bodyFatTrend) {
+    findings.push(bodyTrendFinding("body_fat_percentage", bodyFatTrend, "neutral"));
+  }
+  return findings;
 }
 
 async function loadStrengthFindings(input: LoadInsightsFindingsInput): Promise<InsightFinding[]> {

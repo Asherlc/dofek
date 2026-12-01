@@ -68,6 +68,34 @@ export const hrvDeviationFinding: InsightFindingLike = {
   },
 };
 
+/** One fixture shared by the format tests and both client feeds. */
+export const bodyTrendFinding = {
+  id: "baseline_deviation:trend_weight",
+  category: "body",
+  kind: "baseline_deviation",
+  evidence: {
+    metric: "trend_weight",
+    observedOn: null,
+    value: 84,
+    baselineMean: 80,
+    baselineStddev: null,
+    deviation: null,
+    statusToken: "notable_deviation",
+    intent: "lower",
+    comparison: null,
+    trend: {
+      recent: { startDate: "2026-11-16", endDate: "2026-11-29", median: 84, observationCount: 7 },
+      baseline: {
+        startDate: "2026-09-21",
+        endDate: "2026-11-15",
+        median: 80,
+        observationCount: 28,
+      },
+      change: 4,
+    },
+  },
+} as const;
+
 export const strengthFinding: InsightFindingLike = {
   id: "strength_progression:bench-press|barbell",
   kind: "strength_progression",

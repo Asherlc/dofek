@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { bodyTrendFinding } from "@dofek/format/insights-findings-fixtures";
 import { UnitConverter } from "@dofek/format/units";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,6 +31,14 @@ describe("InsightsFindingsFeed", () => {
     expect(within(sleep).queryByText("Sleep duration changed:")).toBeNull();
     expect(within(feed).getByRole("heading", { name: "Sleep onset changed" })).toBeTruthy();
     expect(within(feed).getByRole("heading", { name: "Climbing volume increased" })).toBeTruthy();
+  });
+
+  it("renders the shared body trend evidence with its dated periods", () => {
+    render(<InsightsFindingsFeed findings={[bodyTrendFinding]} units={units} locale="en-US" />);
+    const card = screen.getByRole("article", { name: "Trend weight" });
+    expect(within(card).getByRole("heading", { name: "Trend weight" })).toBeTruthy();
+    expect(within(card).getByText(/84\.0 kg across Nov 16–Nov 29/)).toBeTruthy();
+    expect(within(card).getByText(/up 4\.0 kg/)).toBeTruthy();
   });
 
   it("labels only grouped comparisons by method, not single findings", () => {

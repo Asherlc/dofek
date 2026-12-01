@@ -120,6 +120,49 @@ describe("insights findings contract", () => {
     ]);
   });
 
+  it("accepts additive trend evidence on body baseline deviations", () => {
+    const finding = {
+      id: "baseline_deviation:trend_weight",
+      category: "body",
+      kind: "baseline_deviation",
+      evidence: {
+        metric: "trend_weight",
+        observedOn: null,
+        value: 84,
+        baselineMean: 80,
+        baselineStddev: null,
+        deviation: null,
+        statusToken: "notable_deviation",
+        intent: "lower",
+        comparison: null,
+      },
+    };
+    const trend = {
+      recent: { startDate: "2026-11-16", endDate: "2026-11-29", median: 84, observationCount: 7 },
+      baseline: {
+        startDate: "2026-09-21",
+        endDate: "2026-11-15",
+        median: 80,
+        observationCount: 28,
+      },
+      change: 4,
+    };
+
+    expect(insightFindingSchema.parse(finding).evidence).not.toHaveProperty("trend");
+    expect(
+      insightFindingSchema.parse({
+        ...finding,
+        evidence: { ...finding.evidence, trend },
+      }).evidence,
+    ).toMatchObject({ trend });
+    expect(
+      insightFindingSchema.safeParse({
+        ...finding,
+        evidence: { ...finding.evidence, trend: { ...trend, change: "up" } },
+      }).success,
+    ).toBe(false);
+  });
+
   it("rejects missing evidence and unknown kinds", () => {
     expect(
       insightFindingSchema.safeParse({ id: "x", category: "sleep", kind: "sleep_duration" })

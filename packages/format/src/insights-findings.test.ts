@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatClimbingAttemptIncrease, formatClimbingVolumeIncrease } from "./climbing-volume.ts";
 import {
+  bodyTrendFinding,
   climbingVolumeFinding,
   hrvAnomalyFinding,
   hrvDeviationFinding,
@@ -75,6 +76,56 @@ describe("insights findings formatting", () => {
         increasePercent: 42.86,
       }),
     );
+  });
+
+  it("describes body trend evidence with dated periods and unit-aware change", () => {
+    const metric = formatFindingDetail(bodyTrendFinding, "en-US", new UnitConverter("metric"));
+    expect(metric).toContain("84.0 kg across Nov 16–Nov 29");
+    expect(metric).toContain("80.0 kg across Sep 21–Nov 15");
+    expect(metric).toContain("up 4.0 kg");
+
+    const imperial = new UnitConverter("imperial");
+    expect(formatFindingDetail(bodyTrendFinding, "en-US", imperial)).toContain("up 8.8 lb");
+
+    const british = formatFindingDetail(bodyTrendFinding, "en-GB", new UnitConverter("metric"));
+    expect(british).toContain("16 Nov–29 Nov");
+
+    const bodyFat: InsightFindingLike = {
+      id: "baseline_deviation:body_fat_percentage",
+      kind: "baseline_deviation",
+      evidence: {
+        metric: "body_fat_percentage",
+        observedOn: null,
+        value: 24,
+        baselineMean: 20,
+        baselineStddev: null,
+        deviation: null,
+        statusToken: "notable_deviation",
+        intent: "neutral",
+        comparison: null,
+        trend: {
+          recent: {
+            startDate: "2026-11-16",
+            endDate: "2026-11-29",
+            median: 24,
+            observationCount: 7,
+          },
+          baseline: {
+            startDate: "2026-09-21",
+            endDate: "2026-11-15",
+            median: 20,
+            observationCount: 28,
+          },
+          change: 4,
+        },
+      },
+    };
+    expect(formatFindingDetail(bodyFat, "en-US", imperial)).toContain("up 4.0 percentage points");
+    expect(formatFindingTitle(bodyFat)).toBe("Body fat percentage change");
+  });
+
+  it("keeps the single-reading wording when trend evidence is absent", () => {
+    expect(formatFindingDetail(hrvDeviationFinding, "en-US")).toContain("outside your usual range");
   });
 
   it("groups anomaly and health status findings by metric while keeping both", () => {

@@ -5,6 +5,7 @@ import {
   formatClimbingVolumeIncrease,
 } from "./climbing-volume.ts";
 import {
+  formatDateShort,
   formatDateYmdInTimeZone,
   formatDurationMinutes,
   formatHour,
@@ -64,6 +65,19 @@ interface DailyAnomalyFindingLike {
   };
 }
 
+interface TrendPeriodLike {
+  startDate: string;
+  endDate: string;
+  median: number;
+  observationCount: number;
+}
+
+interface TrendEvidenceLike {
+  recent: TrendPeriodLike;
+  baseline: TrendPeriodLike;
+  change: number;
+}
+
 interface BaselineDeviationFindingLike {
   id: string;
   kind: "baseline_deviation";
@@ -77,6 +91,7 @@ interface BaselineDeviationFindingLike {
     statusToken: "notable_deviation" | "far_from_baseline";
     intent: string;
     comparison: unknown;
+    trend?: TrendEvidenceLike;
   };
 }
 
@@ -166,6 +181,27 @@ function formatMetricValue(
   return unit ? `${formatNumber(value)} ${unit}` : formatNumber(value);
 }
 
+function formatTrendPeriod(
+  period: TrendPeriodLike,
+  metric: string,
+  units: UnitConverter | undefined,
+  locale?: string,
+): string {
+  const range = `${formatDateShort(period.startDate, { locale, timeZone: "UTC" })}–${formatDateShort(period.endDate, { locale, timeZone: "UTC" })}`;
+  return `${formatMetricValue(metric, period.median, units)} across ${range} (${period.observationCount} measurements)`;
+}
+
+function formatTrendChange(metric: string, change: number, units?: UnitConverter): string {
+  const direction = change >= 0 ? "up" : "down";
+  if (metric === "trend_weight" && units) {
+    return `${direction} ${units.formatWeight(Math.abs(change)).text}`;
+  }
+  if (metric === "body_fat_percentage") {
+    return `${direction} ${formatNumber(Math.abs(change))} percentage points`;
+  }
+  return `${direction} ${formatNumber(Math.abs(change))}`;
+}
+
 /** One plain-language evidence line; UTC dates are the server's canonical dates. */
 export function formatFindingDetail(
   finding: InsightFindingLike,
@@ -200,7 +236,10 @@ export function formatFindingDetail(
       return `${findingMetricLabel(metric)}: ${formatMetricValue(metric, value, units)}${when}; typical ${formatMetricValue(metric, baselineMean, units)}.`;
     }
     case "baseline_deviation": {
-      const { metric, observedOn, value, baselineMean } = finding.evidence;
+      const { metric, observedOn, value, baselineMean, trend } = finding.evidence;
+      if (trend) {
+        return `${findingMetricLabel(metric)}: ${formatTrendPeriod(trend.recent, metric, units, locale)} versus ${formatTrendPeriod(trend.baseline, metric, units, locale)}; ${formatTrendChange(metric, trend.change, units)}.`;
+      }
       const when = observedOn ? ` on ${observedOn}` : "";
       return `${findingMetricLabel(metric)}: ${formatMetricValue(metric, value, units)}${when}; typical ${formatMetricValue(metric, baselineMean, units)}, outside your usual range.`;
     }

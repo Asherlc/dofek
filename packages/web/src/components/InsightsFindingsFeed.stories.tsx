@@ -1,3 +1,4 @@
+import { bodyTrendFinding } from "@dofek/format/insights-findings-fixtures";
 import { UnitConverter } from "@dofek/format/units";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import {
@@ -55,9 +56,14 @@ export const AllFindings: Story = {
       climbingVolumeFinding,
       hrvAnomalyFinding,
       hrvDeviationFinding,
+      bodyTrendFinding,
       strengthFinding,
     ],
   },
+};
+
+export const BodyTrendOnly: Story = {
+  args: { findings: [bodyTrendFinding], showEmpty: false },
 };
 
 export const SleepOnly: Story = {

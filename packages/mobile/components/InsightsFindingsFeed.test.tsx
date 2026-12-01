@@ -1,4 +1,5 @@
 /** @vitest-environment jsdom */
+import { bodyTrendFinding } from "@dofek/format/insights-findings-fixtures";
 import { UnitConverter } from "@dofek/format/units";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -24,6 +25,13 @@ describe("InsightsFindingsFeed", () => {
     expect(screen.getByText("Sleep duration changed")).toBeTruthy();
     expect(screen.getByText(/Typically/)).toBeTruthy();
     expect(screen.queryByText(/Daily check/)).toBeNull();
+  });
+
+  it("renders the shared body trend evidence with its dated periods", () => {
+    render(<InsightsFindingsFeed findings={[bodyTrendFinding]} units={units} />);
+    expect(screen.getByText("Trend weight")).toBeTruthy();
+    expect(screen.getByText(/84\.0 kg across Nov 16–Nov 29/)).toBeTruthy();
+    expect(screen.getByText(/up 4\.0 kg/)).toBeTruthy();
   });
 
   it("groups both status signals for one metric with separate method labels", () => {
