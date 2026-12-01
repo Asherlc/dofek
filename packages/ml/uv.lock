@@ -422,6 +422,7 @@ matching = [
     { name = "transformers" },
 ]
 training = [
+    { name = "duckdb" },
     { name = "scipy" },
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux'" },
     { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
@@ -443,6 +444,7 @@ requires-dist = [
     { name = "btrees", marker = "extra == 'matching'", specifier = "==6.4" },
     { name = "dedupe", marker = "extra == 'matching'", specifier = "==3.0.3" },
     { name = "duckdb", marker = "extra == 'matching'", specifier = "==2.0.1" },
+    { name = "duckdb", marker = "extra == 'training'", specifier = "==2.0.1" },
     { name = "leuvenmapmatching", marker = "extra == 'matching'", specifier = "==1.1.4" },
     { name = "numpy", specifier = ">=2.5.1" },
     { name = "pandas", specifier = ">=2.2.3" },

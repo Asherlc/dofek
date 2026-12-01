@@ -85,9 +85,61 @@ coverage and at least 0.5 intersection over union. Low-confidence predictions
 and missing minutes break bouts. Sleep bouts can start at eight minutes.
 Recall is unavailable for classes with zero covered references.
 
-The pipeline starts at the reconciled Parquet input. The raw R2 archive is
-an event log, and export preparation must preserve account eligibility and
-account deletion. [Metric-stream archive and projection](../../docs/clickhouse-metric-stream.md)
+### Prepare the corpus from R2
+
+The archive exporter performs read-only R2 operations and writes local
+files. Run it in a private directory. Use the archive prefix for the
+intended time range or `metric-stream/v1/` for the retained history.
+The snapshot records object ETags and sizes. The scan checks both before
+retaining events. Completed groups carry checksums bound to the source,
+inventory and account roster. Rerun the same scan command to resume.
+[Metric-stream archive layout](../../docs/metric-stream-redpanda-r2-runbook.md#r2-object-layout)
+
+Prepare three private JSON inputs for the same account roster.
+
+- `eligible-accounts.json` is an array of current account UUIDs. Exclude
+  accounts with an active erasure request.
+- `generations.json` is an array of records with `account`, `provider` and
+  `generation` from the active provider generation table.
+- `references.json` is an array of `account`, `kind`, `start_minute` and
+  `end_minute` records from canonical sleep and completed activities.
+
+```sh
+rtk proxy mise exec -- infisical run --env=prod -- rtk proxy pnpm exec tsx \
+  scripts/offline-wearable-archive.ts snapshot metric-stream/v1/ /private/archive.ndjson
+rtk proxy mise exec -- infisical run --env=prod -- rtk proxy pnpm exec tsx \
+  scripts/offline-wearable-archive.ts scan /private/archive.ndjson \
+  /private/eligible-accounts.json /private/chunks
+rtk proxy uv run --project packages/ml --locked --extra training \
+  python -m dofek_ml.wearable_corpus reconcile /private/eligible-accounts.json \
+  /private/generations.json /private/samples.duckdb /private/chunks
+rtk proxy uv run --project packages/ml --locked --extra training \
+  python -m dofek_ml.wearable_corpus export /private/samples.duckdb \
+  /private/references.json /private/corpus \
+  --cutoff-minute 29921760 --end-minute 29936074
+```
+
+Reconciliation also accepts multiple completed scan directories. The export
+writes `/private/corpus/corpus.json` and separate sensor shards and labels for
+each account. Each CNN input window and its labels come from that same
+account. It includes only independent measurements in the model inputs
+and uses 20 ms bins for the six-axis Apple Motion stream. It aligns interval
+readings by their reported availability and chooses the device with the most
+readings within each account, source and day. It stops when an unresolved
+archive ordering could change which readings survive a deletion.
+
+For inventories containing the retired direct Postgres backfill, pass
+`--historical-ranges /private/historical-ranges.ndjson` to reconciliation.
+List unique objects of the form
+`{"topic":"metric-stream-v1","partition":0,"firstOffset":"0","lastOffset":"123"}`
+for the verified historical ranges in the frozen inventory. These indices
+restart within each UTC hour. Confirm that the supplied ranges identify
+only historical objects, including when multiple historical objects share
+a range. Reconciliation treats the snapshot rows as preceding live changes.
+[Historical metric-stream export](../../docs/metric-stream-postgres-retirement.md#historical-backfill-postgres--r2-direct-export)
+
+Use a cutoff before the snapshot end and recheck account eligibility before
+fitting. Both values in the command are UTC epoch minutes.
 
 ## Offline climbing send forecasts
 
