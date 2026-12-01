@@ -48,7 +48,7 @@ overrides:
   undici@>=7.0.0 <7.30.1: 7.30.1
   undici@>=8.0.0 <8.12.3: 8.12.3
   uuid: 11.1.1
-  ws: 8.21.0
+  ws: 8.23.1
   yaml: 2.9.0
 
 packageExtensionsChecksum: sha256-fO9HymUlYWgNyVUBC8JSVNfpJ2K38bLEkAHKjI8IzCk=
@@ -3436,7 +3436,7 @@ packages:
   '@expo/ws-tunnel@2.0.1':
     resolution: {integrity: sha512-mljsRffbOHzmSimYQbQu9h9NR3alwCCwEEouRGFL4QRTt8dNvsNtKEPa/5jHmtDLDtsh4xXsWKwzjN9BTpeXHQ==}
     peerDependencies:
-      ws: 8.21.0
+      ws: 8.23.1
 
   '@expo/xcpretty@4.4.7':
     resolution: {integrity: sha512-EbxYllZ7/ozONVZd425cm4XnolfW+AmSFT5aP7Jdno6oc3WrYQcHz2CO20z/2rwWwYgztmV2PXvYH+BQ8YFjqg==}
@@ -17409,8 +17409,8 @@ packages:
     resolution: {integrity: sha512-/lg70HAjtkUgWPVZhZcm+T4hkL8Zbtp1nFNOn3lRrxnlv50SRBv7cR7RqR+GMsd3hUXy9hWBo4CHTbFTcOYwig==}
     engines: {node: '>=4'}
 
-  ws@8.21.0:
-    resolution: {integrity: sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -20227,7 +20227,7 @@ snapshots:
       '@expo/router-server': 58.0.24(@expo/metro-runtime@58.0.17)(expo-constants@58.0.16)(expo-font@58.0.12)(expo-router@58.0.33)(expo-server@58.1.0)(expo@58.1.0)(react-dom@19.3.0)(react@19.3.0)(supports-color@11.0.0)
       '@expo/schema-utils': 58.0.3
       '@expo/spawn-async': 1.8.0
-      '@expo/ws-tunnel': 2.0.1(ws@8.21.0)
+      '@expo/ws-tunnel': 2.0.1(ws@8.23.1)
       '@expo/xcpretty': 4.4.7
       '@react-native/asset-utils': 0.88.1
       '@react-native/dev-middleware': 0.88.1(supports-color@11.0.0)
@@ -20265,7 +20265,7 @@ snapshots:
       tinyglobby: 0.2.17
       toqr: 0.1.1
       wrap-ansi: 7.0.0
-      ws: 8.21.0
+      ws: 8.23.1
     optionalDependencies:
       expo-router: 58.0.33(@expo/log-box@58.0.15)(@expo/metro-runtime@58.0.17)(@react-native-masked-view/masked-view@0.3.2)(@types/react-dom@19.3.0)(@types/react@19.3.0)(expo-constants@58.0.16)(expo-linking@58.0.17)(expo@58.1.0)(react-dom@19.3.0)(react-native-gesture-handler@3.3.0)(react-native-reanimated@4.7.1)(react-native-safe-area-context@5.11.1)(react-native-screens@4.30.1)(react-native-web@0.21.4)(react-native-worklets@0.13.0)(react-native@0.88.1)(react@19.3.0)
       react-native: 0.88.1(patch_hash=c0ff9e0fcf80e735c03aa7925f5d6094c6beb680cc41e39f0857caedb443d60d)(@babel/core@7.29.7)(@react-native/metro-config@0.88.1)(@types/react@19.3.0)(react@19.3.0)(supports-color@11.0.0)
@@ -20831,9 +20831,9 @@ snapshots:
       react: 19.3.0
       react-native: 0.88.1(patch_hash=c0ff9e0fcf80e735c03aa7925f5d6094c6beb680cc41e39f0857caedb443d60d)(@babel/core@7.29.7)(@react-native/metro-config@0.88.1)(@types/react@19.3.0)(react@19.3.0)(supports-color@11.0.0)
 
-  '@expo/ws-tunnel@2.0.1(ws@8.21.0)':
+  '@expo/ws-tunnel@2.0.1(ws@8.23.1)':
     dependencies:
-      ws: 8.21.0
+      ws: 8.23.1
 
   '@expo/xcpretty@4.4.7':
     dependencies:
@@ -23650,7 +23650,7 @@ snapshots:
       nullthrows: 1.1.1
       open: 8.4.2
       serve-static: 1.16.3(supports-color@11.0.0)
-      ws: 8.21.0
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -26671,7 +26671,7 @@ snapshots:
       storybook: 10.6.2(@types/react@19.3.0)(prettier@3.9.5)(react@19.3.0)
       tmcp: 1.19.4(typescript@6.0.3)
       valibot: 1.5.0(typescript@6.0.3)
-      ws: 8.21.0
+      ws: 8.23.1
     optionalDependencies:
       '@gorhom/bottom-sheet': 5.2.8(@types/react@19.3.0)(react-native-gesture-handler@3.3.0)(react-native-reanimated@4.7.1)(react-native@0.88.1)(react@19.3.0)
       react-native-gesture-handler: 3.3.0(react-native@0.88.1)(react@19.3.0)
@@ -27589,7 +27589,7 @@ snapshots:
       update-notifier: 5.1.0
       uuid: 11.1.1
       vorpal: 1.12.0
-      ws: 8.21.0
+      ws: 8.23.1
       yargs: 17.7.3
       yargs-parser: 20.2.9
       yeoman-environment: 3.19.3(@types/node@26.6.6)(bluebird@3.7.2)(supports-color@11.0.0)
@@ -29513,7 +29513,7 @@ snapshots:
       '@socket.io/component-emitter': 3.1.2
       debug: 4.4.3(supports-color@11.0.0)
       engine.io-parser: 5.2.3
-      ws: 8.21.0
+      ws: 8.23.1
       xmlhttprequest-ssl: 2.1.2
     transitivePeerDependencies:
       - bufferutil
@@ -32786,7 +32786,7 @@ snapshots:
       serialize-error: 2.1.0
       source-map: 0.5.7
       throat: 5.0.0
-      ws: 8.21.0
+      ws: 8.23.1
       yargs: 17.7.3
     transitivePeerDependencies:
       - bufferutil
@@ -34384,7 +34384,7 @@ snapshots:
   react-devtools-core@6.1.5:
     dependencies:
       shell-quote: 1.12.0
-      ws: 8.21.0
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -34588,7 +34588,7 @@ snapshots:
       stacktrace-parser: 0.1.11
       tinyglobby: 0.2.17
       whatwg-fetch: 3.6.20
-      ws: 8.21.0
+      ws: 8.23.1
       yargs: 17.7.3
     optionalDependencies:
       '@types/react': 19.3.0
@@ -34630,7 +34630,7 @@ snapshots:
       stacktrace-parser: 0.1.11
       tinyglobby: 0.2.17
       whatwg-fetch: 3.6.20
-      ws: 8.21.0
+      ws: 8.23.1
       yargs: 17.7.3
     optionalDependencies:
       '@types/react': 19.3.0
@@ -35655,7 +35655,7 @@ snapshots:
       recast: 0.23.21
       semver: 7.8.5
       use-sync-external-store: 1.7.0(react@19.3.0)
-      ws: 8.21.0
+      ws: 8.23.1
     optionalDependencies:
       '@types/react': 19.3.0
       prettier: 3.9.5
@@ -37016,7 +37016,7 @@ snapshots:
     dependencies:
       mkdirp: 0.5.6
 
-  ws@8.21.0: {}
+  ws@8.23.1: {}
 
   wsl-utils@0.1.0:
     dependencies:

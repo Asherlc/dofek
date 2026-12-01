@@ -41188,3 +41188,22 @@ Local qualification and CI are separate from production throughput acceptance. T
   two low and 22 moderate findings. Comparing the first fatal CI step on
   `main` with the PR isolated the inherited dependency failure. Record the
   failing command and resolved version before adjusting the lockfile.
+
+## 2026-12-01 — A newly reported dependency advisory blocked publication after merge
+
+- **Symptoms and impact.** The Sentry remediation PR passed CI and merged as
+  `e0ffaa92`. At 20:16 UTC, the production dependency audit for the identical
+  Git tree on `main` exited 1. Production continued serving the earlier image,
+  and the analytics publication guard remained in place.
+  [Passing PR CI](https://github.com/Asherlc/dofek/actions/runs/46727421910)
+  · [Failing main audit](https://github.com/Asherlc/dofek/actions/runs/46735699448/job/142958907100).
+- **Cause and correction.** The audit reported one high-severity finding for
+  the existing workspace override of `ws` 8.21.0. The advisory identifies
+  8.23.0 as the first patched 8.x release. The follow-up updates the existing
+  override and production resolution to 8.23.1. A fresh local audit cleared
+  the high-severity finding without changing the audit gate.
+  [GitHub advisory](https://github.com/advisories/GHSA-37g9-w4hg-h9qr).
+- **Retrospective.** Comparing the Git tree hashes established that the change
+  in audit results came from registry data. Use the exact main audit and
+  production publisher result to confirm release eligibility before starting
+  analytics recovery.
