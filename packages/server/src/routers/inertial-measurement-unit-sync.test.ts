@@ -571,10 +571,15 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const publishedRows = getPublishedRows(metricStreamPublisher);
       expect(publishedRows).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ channel: "accel", vector: [0.012, -0.981, 0.043] }),
+          expect.objectContaining({
+            channel: "accel",
+            vector: [0.012, -0.981, 0.043],
+            metadata: { deviceType: "apple_watch" },
+          }),
           expect.objectContaining({
             channel: "imu",
             vector: [0.012, -0.981, 0.043, 0.1, 0.2, 0.3],
+            metadata: { deviceType: "apple_watch" },
           }),
         ]),
       );

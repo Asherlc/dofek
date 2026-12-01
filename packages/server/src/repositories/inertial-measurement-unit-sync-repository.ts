@@ -44,7 +44,7 @@ export class InertialMeasurementUnitSyncRepository {
 
   async insertBatch(
     deviceId: string,
-    _deviceType: string,
+    deviceType: string,
     samples: InertialMeasurementUnitSample[],
   ): Promise<number> {
     if (samples.length === 0) return 0;
@@ -79,6 +79,7 @@ export class InertialMeasurementUnitSyncRepository {
           sourceType: SOURCE_TYPE_API,
           channel,
           vector,
+          metadata: { deviceType },
         };
       });
 
