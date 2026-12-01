@@ -120,7 +120,7 @@ The collector forwards the following application counters to
 | --- | --- | --- |
 | `sync.errors.total` | `provider`, `data_type`, `failure_kind`, `origin` | Recorded sync failure causes. Retries and multiple failed steps can each contribute. |
 | `sync.operations.total` | `provider`, `data_type`, `status` | Recorded sync operation outcomes. Counts success and error outcomes, including deferrals where recorded. |
-| `sync.records.total` | `provider`, `data_type`, `status` | Sum of records reported by the sync result. Can include outcomes that also report errors. |
+| `sync.records.total` | `provider`, `data_type`, `status` | Records reported by final sync results, including results with errors. Continued runs report their accumulated count in the final result. |
 | `provider.http.authorization_rejections` | `provider`, `status_code` | Upstream HTTP 401 and 403 responses. |
 | `provider.http.timeouts` | `provider` | Requests classified as provider timeouts. |
 | `provider.auth.events` | `provider`, `event` | Credential lifecycle events. Filter for `sign_in_failed` or `refresh_failed` to see failures. |
