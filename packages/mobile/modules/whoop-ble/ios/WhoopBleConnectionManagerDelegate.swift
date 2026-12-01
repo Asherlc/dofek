@@ -26,6 +26,9 @@ protocol WhoopBleConnectionManagerDelegate: AnyObject {
     /// Called when a command response arrives on CMD_FROM_STRAP.
     func connectionManager(_ manager: WhoopBleConnectionManager, didReceiveCommandResponse data: Data)
 
+    /// Called on the BLE queue with a validated frame from the active event characteristic.
+    func connectionManager(_ manager: WhoopBleConnectionManager, didReceiveEventFrame frame: WhoopFrame)
+
     /// Called on the BLE queue when either observed battery fact changes or clears.
     func connectionManager(_: WhoopBleConnectionManager, didUpdateBatteryStatus: WhoopBleBatteryStatus)
 
@@ -43,4 +46,6 @@ extension WhoopBleConnectionManagerDelegate {
 
 extension WhoopBleConnectionManagerDelegate {
     func connectionManagerDidSelectPeripheral(_ manager: WhoopBleConnectionManager) {}
+
+    func connectionManager(_: WhoopBleConnectionManager, didReceiveEventFrame _: WhoopFrame) {}
 }

@@ -87,6 +87,48 @@ let sampleTask = Task {
 try await client.startImuStreaming()
 ```
 
+### Haptic alarms
+
+On WHOOP 5.0 and MG straps that expose the `fd4b0001` Bluetooth service,
+the Swift client can program one wake time, read it back, clear it, and stop
+a vibration in progress. Connect to an already bonded strap with a current
+strap clock. The wake time is stored as an absolute Unix timestamp at
+whole-second precision. [Alarm protocol and capture provenance](https://github.com/Asherlc/dofek/blob/main/docs/whoop-ble-protocol.md#haptic-alarms)
+
+```swift
+import Foundation
+import WhoopBLE
+
+let wakeTime = Date().addingTimeInterval(60 * 60)
+try await client.setAlarm(at: wakeTime)
+let programmedWakeTime = try await client.scheduledAlarm()
+
+// The property reports whether the strap event characteristic is notifying.
+let eventsAreAvailable = client.alarmEventsAvailable
+let events = client.alarmEvents()
+let eventTask = Task {
+    for await event in events where event.kind == .doubleTap {
+        print("Strap tapped at \(event.timestamp)")
+    }
+}
+```
+
+Each alarm command waits at most five seconds from the write for a terminal
+reply. A result-2 reply is nonterminal and leaves that deadline in effect. A
+timeout means the strap's state is unknown. The strap may finish after the
+client reports a timeout. Call `scheduledAlarm()` to read back the wake time
+the strap currently reports.
+
+`scheduledAlarm()` throws `WhoopBleAlarmError.alarmStateUnknown` when the strap
+returns a zero-time record. Firmware uses that record for both an empty slot
+and a failed read. `clearScheduledAlarm()` requires a clear acknowledgement and
+fails if the strap still reports a wake time. `stopAlarmVibration()`
+stops the active haptic. The event stream delivers live strap reports,
+including double taps, alarm execution, and haptic termination. A client can
+associate those events by strap and timestamp when it needs to infer a tap
+dismissal. Keep recurrence and any one-day skip in the calling application's
+schedule. [Alarm lifecycle](https://github.com/Asherlc/dofek/blob/main/docs/whoop-ble-protocol.md#haptic-alarms)
+
 ## Public API
 
 - `WhoopBleClient` — discovery, connection, state, streaming, and disconnection.

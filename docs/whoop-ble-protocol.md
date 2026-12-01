@@ -169,6 +169,54 @@ From `cm0/EnumC6478e.java` in decompiled APK:
 | 0x7B | 123 | SELECT_WRIST |
 | 0x91 | 145 | GET_HELLO (Maverick/Puffin) |
 
+## Haptic alarms
+
+The Swift client supports format-1 alarm controls on WHOOP 5.0 and MG over the
+`fd4b0001` service. A scheduled wake is an absolute timestamp in the strap's
+clock domain. The strap checks the time and can fire autonomously. Use a
+clock-synchronized strap and confirm the stored wake time through readback.
+[WHOOP alarm reference](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_ALARMS.md) · [Official-app HCI capture findings](https://github.com/OpenStrap/edge/pull/194)
+
+| Command | Swift client request |
+| --- | --- |
+| `SET_ALARM_TIME` (66) | Revision 4, slot 1, little-endian epoch seconds, fractional ticks, and a haptic pattern. The client uses zero fractional ticks. |
+| `GET_ALARM_TIME` (67) | Revision 4, slot 1. A successful, recognized reply contains the alarm record. The firmware can return a zero time for an empty record or a storage read fallback. |
+| `DISABLE_ALARM` (69) | Revision 2, slot 1. Clears the scheduled alarm in that slot. |
+| `STOP_HAPTICS` (122) | Revision 1. Await the final command response to stop an active vibration. |
+
+The client matches responses to the command and originating sequence. Every
+command has a fixed five-second deadline measured from the write. A result-2
+reply is nonterminal and leaves that deadline in effect. A timeout means the
+strap's state is unknown. The strap may finish after the client reports a
+timeout. Setting an alarm requires a matching nonzero readback. A zero-time read
+returns an explicit unknown alarm state. Clearing requires a correlated
+successful revision-2 acknowledgement, and a wake time still reported
+afterward raises a verification error. The zero-time reply cannot
+independently confirm erasure. Clients can read back the reported schedule to
+see which wake time the strap currently holds. These checks cannot measure
+when the haptic motor physically runs.
+[Format-1 response contract](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_TRANSPORT.md#responses-and-correlation) · [Alarm command reference](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_ALARMS.md)
+
+On the supported service, the `0004` event stream reports double taps (14),
+alarm scheduling (56), alarm firing (57), alarm cleared (59), haptic start
+(60), and haptic termination (100). The Swift client's
+`alarmEventsAvailable` reports the current subscription status. One
+WHOOP MG capture reports a double tap and haptic termination in the same
+second while an alarm was active. The tap alone also occurs outside alarms.
+[Event layout](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_IMPLEMENTATION.md#4-eventnumber-event-type-48) · [WHOOP MG capture](https://github.com/ryanbr/noop/pull/864#issuecomment-5406370698)
+
+### Skipping a wake-up in the official app
+
+Static inspection of the WHOOP Android 5.479.1 app found a temporary override
+in the early-wake flow. The app sends `disable_until` as today's scheduled
+local wake time converted to UTC, with `triggered_at` null, to
+`PUT /smart-alarm-service/v1/smartalarm/override`. After a successful response
+it refreshes its alarm info and sends `DISABLE_ALARM` to the strap. For the
+revision-2 transport, the official app uses the all-slots sentinel `0xff`.
+The Swift client exposes the strap operation for its own slot. The calling
+application owns the schedule override and programming later occurrences.
+[WHOOP early-wake action](https://support.whoop.com/s/article/The-Haptic-Alarm-Dashboard?language=en_US) · [Inspected Android build](https://www.apkmirror.com/apk/whoop/whoop/whoop-5-479-1-release/whoop-5-479-1-2-android-apk-download/)
+
 ## Command Payload Format
 
 ```

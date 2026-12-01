@@ -55,6 +55,7 @@ extension WhoopBleConnectionManager {
                 if let update = WhoopBleFrameParser.extractBatteryStatus(from: frame) {
                     mergeBatteryUpdate(update)
                 }
+                delegate?.connectionManager(self, didReceiveEventFrame: frame)
             }
         }
         return true

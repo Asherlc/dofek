@@ -68,4 +68,38 @@ final class WhoopBlePublicAPITests: XCTestCase {
             "Wait for the connection to become ready, then start streaming again."
         )
     }
+
+    func testAlarmOperationsRequireAReadyStrap() async {
+        let client = WhoopBleClient()
+        let commands: [() async throws -> Void] = [
+            { try await client.setAlarm(at: Date().addingTimeInterval(600)) },
+            { _ = try await client.scheduledAlarm() },
+            { try await client.clearScheduledAlarm() },
+            { try await client.stopAlarmVibration() },
+        ]
+
+        for command in commands {
+            do {
+                try await command()
+                XCTFail("A disconnected alarm operation must fail")
+            } catch WhoopBleAlarmError.notReady {
+                // The public API distinguishes a disconnected strap from a rejected command.
+            } catch {
+                XCTFail("Unexpected alarm error: \(error)")
+            }
+        }
+    }
+
+    func testAlarmEventChannelIsInactiveBeforeConnection() {
+        XCTAssertFalse(WhoopBleClient().alarmEventsAvailable)
+    }
+
+    func testAlarmEventsFinishWhenClientIsReleased() async {
+        var client: WhoopBleClient? = WhoopBleClient()
+        var events = client?.alarmEvents().makeAsyncIterator()
+        XCTAssertNotNil(events)
+        client = nil
+        let event = await events?.next()
+        XCTAssertNil(event)
+    }
 }

@@ -110,6 +110,7 @@ public enum WhoopBleError: Error, LocalizedError, Sendable {
 /// no samples are missed.
 public final class WhoopBleClient: @unchecked Sendable {
     private let connectionManager: WhoopBleConnectionManager
+    private let alarms: WhoopBleAlarmSession
     private let frameParser = WhoopBleFrameParser()
     private let commandFrameParser = WhoopBleFrameParser()
     private lazy var watchdog = WhoopBleDataWatchdog(queue: connectionManager.bleQueue)
@@ -123,6 +124,7 @@ public final class WhoopBleClient: @unchecked Sendable {
 
     public init() {
         connectionManager = WhoopBleConnectionManager()
+        alarms = WhoopBleAlarmSession(connectionManager: connectionManager)
         connectionManager.delegate = self
         watchdog.delegate = self
     }
@@ -130,6 +132,7 @@ public final class WhoopBleClient: @unchecked Sendable {
     deinit {
         connectionManager.syncOnBleQueue {
             watchdog.stop()
+            alarms.finishEvents()
             realtimeContinuations.values.forEach { $0.finish() }
             imuContinuations.values.forEach { $0.finish() }
         }
@@ -192,6 +195,7 @@ public final class WhoopBleClient: @unchecked Sendable {
         connectionManager.syncOnBleQueue {
             isRealtimeStreaming = false
             isImuStreaming = false
+            alarms.connectionEnded()
             watchdog.stop()
             frameParser.reset()
             commandFrameParser.reset()
@@ -279,7 +283,6 @@ public final class WhoopBleClient: @unchecked Sendable {
             )
             self.isImuStreaming = true
             self.frameParser.reset()
-            self.commandFrameParser.reset()
             self.watchdog.start()
         }
     }
@@ -315,7 +318,6 @@ public final class WhoopBleClient: @unchecked Sendable {
                 connectionManager.stopStreaming()
                 watchdog.stop()
                 frameParser.reset()
-                commandFrameParser.reset()
                 continuation.resume()
             }
         }
@@ -386,7 +388,43 @@ public final class WhoopBleClient: @unchecked Sendable {
     }
 }
 
+extension WhoopBleClient {
+    /// Programs one wake instant on the connected WHOOP 5.0 or MG and verifies it by reading the slot back.
+    public func setAlarm(at date: Date) async throws {
+        try await alarms.setAlarm(at: date)
+    }
+
+    /// Reads the programmed wake instant. A zero-time reply throws `WhoopBleAlarmError.alarmStateUnknown`.
+    public func scheduledAlarm() async throws -> Date {
+        try await alarms.scheduledAlarm()
+    }
+
+    /// Clears the client’s slot and awaits the strap’s acknowledgement.
+    /// A wake time still reported after the acknowledgement causes verification to fail.
+    public func clearScheduledAlarm() async throws {
+        try await alarms.clearScheduledAlarm()
+    }
+
+    /// Stops the strap's active vibration.
+    public func stopAlarmVibration() async throws {
+        try await alarms.stopAlarmVibration()
+    }
+
+    /// Reports whether the connected alarm event channel is currently notifying.
+    public var alarmEventsAvailable: Bool { alarms.eventsAvailable }
+
+    /// Receives live alarm and double-tap events. Check `alarmEventsAvailable` for subscription status.
+    public func alarmEvents() -> AsyncStream<WhoopBleAlarmEvent> {
+        alarms.events()
+    }
+}
+
 extension WhoopBleClient: WhoopBleConnectionManagerDelegate {
+    func connectionManagerDidSelectPeripheral(_: WhoopBleConnectionManager) {
+        alarms.connectionEnded()
+        commandFrameParser.reset()
+    }
+
     func connectionManagerDidBecomeReady(
         _ manager: WhoopBleConnectionManager,
         peripheral _: any WhoopBlePeripheralConnection,
@@ -411,6 +449,7 @@ extension WhoopBleClient: WhoopBleConnectionManagerDelegate {
         error _: Error?
     ) {
         watchdog.stop()
+        alarms.connectionEnded()
         frameParser.reset()
         commandFrameParser.reset()
     }
@@ -439,11 +478,14 @@ extension WhoopBleClient: WhoopBleConnectionManagerDelegate {
         }
     }
 
-    func connectionManager(
-        _: WhoopBleConnectionManager,
-        didReceiveCommandResponse data: Data
-    ) {
-        _ = commandFrameParser.feed(data)
+    func connectionManager(_: WhoopBleConnectionManager, didReceiveCommandResponse data: Data) {
+        for frame in commandFrameParser.feed(data) {
+            alarms.receiveResponse(frame)
+        }
+    }
+
+    func connectionManager(_: WhoopBleConnectionManager, didReceiveEventFrame frame: WhoopFrame) {
+        alarms.receiveEvent(frame)
     }
 }
 
