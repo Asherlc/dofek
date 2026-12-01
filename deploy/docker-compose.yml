@@ -123,6 +123,8 @@ services:
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${DEPLOY_ENVIRONMENT:-production}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://collector:4318/v1/logs
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: http://collector:4318/v1/metrics
+      OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: delta
       OTEL_TRACES_SAMPLER: parentbased_traceidratio
       OTEL_TRACES_SAMPLER_ARG: "0.1"
       EXPORT_R2_BUCKET: dofek-exports
@@ -187,6 +189,8 @@ services:
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${DEPLOY_ENVIRONMENT:-production}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://collector:4318/v1/logs
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: http://collector:4318/v1/metrics
+      OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: delta
       OTEL_TRACES_SAMPLER: parentbased_traceidratio
       OTEL_TRACES_SAMPLER_ARG: "0.1"
       EXPORT_R2_BUCKET: dofek-exports
@@ -610,7 +614,7 @@ services:
     # service's own name deadlocks the first start (the task cannot resolve
     # itself and never becomes a task). The S3 API still binds 0.0.0.0:9000.
     # https://github.com/seaweedfs/seaweedfs/releases/tag/4.47
-    image: chrislusf/seaweedfs:4.53@sha256:ccad23e18639c8b98cee17e7100b95830a06077b56d8e5b006d6dcf8ec5e94a0
+    image: chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9
     environment:
       # Credential names retained for PeerDB client env wiring; SeaweedFS accepts
       # these as S3 access/secret keys for path-style clients.
@@ -716,7 +720,7 @@ services:
           memory: 256M
 
   peerdb-flow-snapshot-worker:
-    image: ghcr.io/peerdb-io/flow-snapshot-worker:stable-v0.37.15
+    image: ghcr.io/peerdb-io/flow-snapshot-worker:stable-v0.37.17
     environment: *peerdb-flow-environment
     deploy:
       resources:
@@ -735,7 +739,7 @@ services:
           memory: 2G
 
   peerdb:
-    image: ghcr.io/peerdb-io/peerdb-server:stable-v0.37.15
+    image: ghcr.io/peerdb-io/peerdb-server:stable-v0.37.17
     stop_signal: SIGINT
     environment:
       PEERDB_CATALOG_HOST: peerdb-catalog
@@ -850,7 +854,7 @@ services:
     volumes:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     configs:
-      - source: otel_collector_config_v5
+      - source: otel_collector_config_v7
         target: /etc/otelcol-contrib/config.yaml
 
   ota:
@@ -993,7 +997,7 @@ configs:
   # Swarm config objects are immutable: when otel-collector-config.yaml changes,
   # bump this key's version suffix (e.g. _v2) so a new config object is created
   # and the collector rolls onto it — same convention as netdata_db_limits_v2.
-  otel_collector_config_v5:
+  otel_collector_config_v7:
     file: ./otel-collector-config.yaml
   kafka_jmx_exporter_v1:
     file: ./kafka/jmx-exporter.yaml

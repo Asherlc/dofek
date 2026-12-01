@@ -64,6 +64,7 @@ vi.mock("./routers/training-progression.ts", () => ({
 }));
 vi.mock("./routers/trends.ts", () => ({ trendsRouter: mockRouter }));
 vi.mock("./routers/watch-altitude-sync.ts", () => ({ watchAltitudeSyncRouter: mockRouter }));
+vi.mock("./routers/whoop-alarm.ts", () => ({ whoopAlarmRouter: mockRouter }));
 vi.mock("./routers/whoop-auth.ts", () => ({ whoopAuthRouter: mockRouter }));
 vi.mock("./routers/whoop-ble-sync.ts", () => ({ whoopBleSyncRouter: mockRouter }));
 vi.mock("./routers/admin.ts", () => ({ adminRouter: mockRouter }));
@@ -157,6 +158,7 @@ describe("appRouter", () => {
       "ghostSessions",
       "heartRate",
       "healthKitSync",
+      "whoopAlarm",
       "whoopAuth",
       "whoopBleSync",
       "strength",

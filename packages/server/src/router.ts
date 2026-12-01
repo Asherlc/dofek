@@ -56,6 +56,7 @@ import { trainingRouter } from "./routers/training.ts";
 import { trainingProgressionRouter } from "./routers/training-progression.ts";
 import { trendsRouter } from "./routers/trends.ts";
 import { watchAltitudeSyncRouter } from "./routers/watch-altitude-sync.ts";
+import { whoopAlarmRouter } from "./routers/whoop-alarm.ts";
 import { whoopAuthRouter } from "./routers/whoop-auth.ts";
 import { whoopBleSyncRouter } from "./routers/whoop-ble-sync.ts";
 import { router } from "./trpc.ts";
@@ -103,6 +104,7 @@ const appRouterProcedures = {
   ghostSessions: ghostSessionsRouter,
   heartRate: heartRateRouter,
   healthKitSync: healthKitSyncRouter,
+  whoopAlarm: whoopAlarmRouter,
   whoopAuth: whoopAuthRouter,
   whoopBleSync: whoopBleSyncRouter,
   strength: strengthRouter,

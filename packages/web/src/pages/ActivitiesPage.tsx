@@ -1,6 +1,7 @@
 import {
   type ActivityAgendaPreset,
   activityAgendaRange,
+  DEFAULT_COMPLETED_ACTIVITY_PRESET,
   filterUpcomingActivityAgenda,
   formatActivityAgendaCaption,
   upcomingActivityAgendaRange,
@@ -46,7 +47,6 @@ import { ActivitySearchControls, type ActivitySearchSelection } from "./Activity
 
 const ACTIVITY_PAGE_SIZE = 20;
 const ALL_ACTIVITY_TYPES = "all";
-const DEFAULT_PRESET: ActivityAgendaPreset = "this-week";
 const ACTIVITY_VIEWS = [
   { id: "completed", title: "Completed" },
   { id: "upcoming", title: "Upcoming" },
@@ -57,7 +57,7 @@ export function ActivitiesPage() {
   const tabsId = useId();
   const [view, setView] = useState<ActivityView>("completed");
   const [upcomingSport, setUpcomingSport] = useState<string>();
-  const [preset, setPreset] = useState<ActivityAgendaPreset>(DEFAULT_PRESET);
+  const [preset, setPreset] = useState<ActivityAgendaPreset>(DEFAULT_COMPLETED_ACTIVITY_PRESET);
   const [activityType, setActivityType] = useState(ALL_ACTIVITY_TYPES);
   const [showHidden, setShowHidden] = useState(false);
   const [searchSelection, setSearchSelection] = useState<ActivitySearchSelection>();

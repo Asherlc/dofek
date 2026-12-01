@@ -11,6 +11,7 @@ import {
   processGhostRouteLabelsJob,
 } from "./process-ghost-route-labels-job.ts";
 import { processSyncJob } from "./process-sync-job.ts";
+import { processWhoopAlarmJob } from "./process-whoop-alarm-job.ts";
 import { getConfiguredProviderIds, getProviderQueueConfig } from "./provider-queue-config.ts";
 import { createWorkerQueues } from "./worker-queues.ts";
 import {
@@ -36,6 +37,10 @@ vi.mock("./process-ghost-route-labels-job.ts", () => ({
   processGhostRouteClimbsJob: vi.fn(),
   processGhostRouteLabelsJob: vi.fn(),
 }));
+vi.mock("./process-whoop-alarm-job.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./process-whoop-alarm-job.ts")>()),
+  processWhoopAlarmJob: vi.fn(),
+}));
 
 describe("worker queues", () => {
   it("creates per-provider workers plus standard workers", async () => {
@@ -49,6 +54,10 @@ describe("worker queues", () => {
     // Legacy sync worker
     expect(Worker).toHaveBeenCalledWith("sync-queue", expect.any(Function), expect.any(Object));
     // Standard workers
+    expect(Worker).toHaveBeenCalledWith("whoop-alarm", expect.any(Function), {
+      autorun: false,
+      connection: dependencies.connection,
+    });
     expect(Worker).toHaveBeenCalledWith("import-queue", expect.any(Function), expect.any(Object));
     expect(Worker).toHaveBeenCalledWith(
       "fit-file-import-queue",
@@ -96,6 +105,41 @@ describe("worker queues", () => {
       expect.any(Function),
       expect.objectContaining({ concurrency: 1 }),
     );
+  });
+
+  it("returns the WHOOP alarm job result through the account erasure guard", async () => {
+    const processor = workerProcessors["whoop-alarm"];
+    if (!processor) throw new Error("WHOOP alarm processor was not registered");
+    const data = {
+      userId: "user-1",
+      operation: { action: "read", timezone: "America/Los_Angeles" },
+    };
+    const job = { id: "alarm-job", data };
+    const result = { error: "requestExpired" } as const;
+    vi.mocked(processWhoopAlarmJob).mockResolvedValueOnce(result);
+
+    await expect(processor(job)).resolves.toEqual(result);
+    expect(runQueuedUserWorkUnlessAccountErasing).toHaveBeenLastCalledWith(
+      dependencies.accountErasureWorkLockPool,
+      mockDatabase,
+      data.userId,
+      "WHOOP alarm changes",
+      expect.any(Function),
+      "whoop",
+    );
+    expect(processWhoopAlarmJob).toHaveBeenLastCalledWith(data, mockDatabase);
+  });
+
+  it("reports an unavailable account when the erasure guard declines WHOOP alarm work", async () => {
+    const processor = workerProcessors["whoop-alarm"];
+    if (!processor) throw new Error("WHOOP alarm processor was not registered");
+    vi.mocked(processWhoopAlarmJob).mockClear();
+    vi.mocked(runQueuedUserWorkUnlessAccountErasing).mockResolvedValueOnce(null);
+
+    await expect(processor({ data: { userId: "user-1" } })).resolves.toEqual({
+      error: "accountUnavailable",
+    });
+    expect(processWhoopAlarmJob).not.toHaveBeenCalled();
   });
 
   it("rejects invalid provider deletion jobs at the Redis boundary", () => {

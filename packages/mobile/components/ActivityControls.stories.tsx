@@ -1,3 +1,4 @@
+import { DEFAULT_COMPLETED_ACTIVITY_PRESET } from "@dofek/format/activity-agenda";
 import type { Meta, StoryObj } from "@storybook/react-native";
 import { View } from "react-native";
 import { fn } from "storybook/test";
@@ -10,7 +11,7 @@ const meta = {
   args: {
     activityTypes: ["cycling", "running"],
     activityType: "all",
-    preset: "this-week",
+    preset: DEFAULT_COMPLETED_ACTIVITY_PRESET,
     searching: false,
     canSelect: true,
     selectMode: false,

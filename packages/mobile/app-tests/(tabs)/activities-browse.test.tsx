@@ -133,6 +133,8 @@ describe("Activities browsing and search", () => {
 
     render(<ActivitiesScreen />);
 
+    fireEvent.click(screen.getByRole("button", { name: /^Date range/ }));
+    fireEvent.click(screen.getByRole("button", { name: "This week" }));
     expect(activityMocks.calendarDataInput).toEqual({ days: 7 });
     expect(activityMocks.calendarDataOptions?.placeholderData?.([])).toBeUndefined();
     const previousCalendarData = [{ date: "2026-03-10" }];
@@ -395,7 +397,7 @@ describe("Activities browsing and search", () => {
     fireEvent.click(screen.getByText("Running"));
 
     expect(activityMocks.weekListInput).toEqual({
-      weeks: 1,
+      weeks: 4,
       startDate: expect.any(String),
       endDate: expect.any(String),
       dateOrder: "newest",
@@ -404,7 +406,7 @@ describe("Activities browsing and search", () => {
       pageSize: 20,
     });
     expect(activityMocks.overviewInput).toEqual({
-      weeks: 1,
+      weeks: 4,
       endDate: expect.any(String),
       activityType: "running",
     });

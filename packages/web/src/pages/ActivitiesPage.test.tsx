@@ -1152,7 +1152,7 @@ describe("ActivitiesPage", () => {
     fireEvent.click(screen.getByLabelText("Show hidden activities"));
 
     expect(weekListInput).toEqual({
-      weeks: 1,
+      weeks: 4,
       startDate: expect.any(String),
       endDate: expect.any(String),
       dateOrder: "newest",
@@ -1612,7 +1612,7 @@ describe("ActivitiesPage", () => {
     fireEvent.click(screen.getByText("Ride 20"));
     expect(screen.getByRole("button", { name: "Merge" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByText("Select activities of one type to merge.")).toBeDefined();
-    expect(overviewInput).toEqual({ weeks: 1, endDate: expect.any(String) });
+    expect(overviewInput).toEqual({ weeks: 4, endDate: expect.any(String) });
   });
 
   it("paginates the activity card history", () => {
@@ -1773,6 +1773,34 @@ describe("ActivitiesPage", () => {
 
     afterEach(() => {
       vi.useRealTimers();
+    });
+
+    it("shows Sunday activity in the default four-week range on Monday", () => {
+      vi.setSystemTime(new Date(2026, 10, 30, 12));
+      mockQuery = {
+        data: [
+          {
+            date: "2026-11-29",
+            activities: [activity({ name: "Sunday ride", startedAt: "2026-11-29T18:00:00.000Z" })],
+          },
+        ],
+        isLoading: false,
+        isError: false,
+        error: null,
+      };
+
+      render(<ActivitiesPage />);
+
+      expect(weekListInput).toMatchObject({
+        weeks: 4,
+        startDate: "2026-11-03",
+        endDate: "2026-11-30",
+        dateOrder: "newest",
+        page: 0,
+      });
+      expect(overviewInput).toEqual({ weeks: 4, endDate: "2026-11-30" });
+      expect(screen.getByLabelText("Date range")).toHaveValue("4-weeks");
+      expect(screen.getByRole("link", { name: "Sunday ride" })).toBeDefined();
     });
 
     it("defaults to newest completed timestamps and switches to all of today's and future plans", () => {
@@ -1975,7 +2003,6 @@ describe("ActivitiesPage", () => {
       };
 
       const { rerender } = render(<ActivitiesPage />);
-      fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "4-weeks" } });
       expect(weekListInput).toMatchObject({
         startDate: "2026-10-28",
         endDate: "2026-11-24",
@@ -2049,6 +2076,7 @@ describe("ActivitiesPage", () => {
       mockUpcomingQuery = { ...mockUpcomingQuery, data: [], isSuccess: true };
 
       render(<ActivitiesPage />);
+      fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "this-week" } });
       expect(weekListInput).toMatchObject({
         startDate: "2026-11-23",
         endDate: "2026-11-29",
@@ -2087,7 +2115,6 @@ describe("ActivitiesPage", () => {
         error: null,
       };
       const { rerender } = render(<ActivitiesPage />);
-      fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "4-weeks" } });
       expect(screen.getByText("Historical ride")).toBeDefined();
       mockQuery = { ...mockQuery, isPlaceholderData: true, isSuccess: true };
       fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "this-week" } });

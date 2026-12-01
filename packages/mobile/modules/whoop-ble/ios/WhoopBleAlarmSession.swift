@@ -136,7 +136,8 @@ final class WhoopBleAlarmSession: @unchecked Sendable {
     }
 
     func receiveEvent(_ frame: WhoopFrame) {
-        guard let id = manager.connectedPeripheral?.identifier,
+        guard manager.whoopService?.uuid == WhoopBleConstants.maverickServiceUUID,
+              let id = manager.connectedPeripheral?.identifier,
               let event = WhoopBleAlarmEvent(frame, peripheralID: id) else { return }
         for continuation in eventContinuations.values {
             continuation.yield(event)

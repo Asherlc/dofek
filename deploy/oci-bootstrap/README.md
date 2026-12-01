@@ -4,13 +4,15 @@ This root manages the private, versioned `dofek-terraform-state` OCI bucket,
 the OCI deploy identity and its public signing key, and the dedicated
 `Dofek OCI Terraform` Infisical project and GitHub OIDC identity. The bootstrap
 state uses `bootstrap/terraform.tfstate`. The host root uses
-`host/terraform.tfstate` in the same bucket. Terraform acquires locks through
-the native OCI Object Storage backend. [Terraform OCI backend](https://developer.hashicorp.com/terraform/language/backend/oci)
+`host/terraform.tfstate` and the [Fly runner](../fly-runner/README.md) uses
+`fly-runner/terraform.tfstate`. Terraform acquires locks through the native
+OCI Object Storage backend. [Terraform OCI backend](https://developer.hashicorp.com/terraform/language/backend/oci)
 
 The deploy identity can read compute, volume, and network resources and update
-existing security lists in the production compartment. Its storage permissions
-allow it to read and write the host state and acquire and release its lock.
-The bootstrap state is reserved for administrators. [OCI IAM object policies](https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/managingobjects.htm#iam-policies-for-objects)
+existing security lists in the production compartment. It can read and write
+the host and Fly runner state objects and acquire and release their locks.
+The bootstrap state requires administrator access.
+[OCI IAM object policies](https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/managingobjects.htm#iam-policies-for-objects)
 
 ## Routine operations
 

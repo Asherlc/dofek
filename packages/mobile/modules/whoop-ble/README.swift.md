@@ -96,6 +96,10 @@ strap clock. The wake time is stored as an absolute Unix timestamp at
 whole-second precision. [Alarm protocol and capture provenance](https://github.com/Asherlc/dofek/blob/main/docs/whoop-ble-protocol.md#haptic-alarms)
 
 ```swift
+import Foundation
+import WhoopBLE
+
+let wakeTime = Date().addingTimeInterval(60 * 60)
 try await client.setAlarm(at: wakeTime)
 let programmedWakeTime = try await client.scheduledAlarm()
 
@@ -108,6 +112,12 @@ let eventTask = Task {
     }
 }
 ```
+
+Each alarm command waits at most five seconds from the write for a terminal
+reply. A result-2 reply is nonterminal and leaves that deadline in effect. A
+timeout means the strap's state is unknown. The strap may finish after the
+client reports a timeout. Call `scheduledAlarm()` to read back the wake time
+the strap currently reports.
 
 `scheduledAlarm()` throws `WhoopBleAlarmError.alarmStateUnknown` when the strap
 returns a zero-time record. Firmware uses that record for both an empty slot

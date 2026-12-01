@@ -107,6 +107,50 @@ a successful build, confirm that the dbt table lists its model runtimes. Use the
 and [custom log fields](https://axiom.co/docs/apl/data-types/map-fields)
 documentation when editing the panel.
 
+## Provider failure metrics
+
+The Oracle web and worker services export OpenTelemetry metrics to the Swarm
+collector. The Fly worker exports through its existing WireGuard tunnel.
+The collector forwards the following application counters to
+`dofek-host-metrics`. See the [Swarm configuration](../deploy/docker-compose.yml),
+[Fly configuration](../deploy/fly-runner/main.tf), and
+[Axiom OpenTelemetry metrics ingestion](https://axiom.co/docs/send-data/opentelemetry).
+
+| Counter | Dimensions | Counts |
+| --- | --- | --- |
+| `sync.errors.total` | `provider`, `data_type`, `failure_kind`, `origin` | Recorded sync failure causes. Retries and multiple failed steps can each contribute. |
+| `sync.operations.total` | `provider`, `data_type`, `status` | Recorded success and error outcomes. Recorded provider deferrals count as errors. |
+| `sync.records.total` | `provider`, `data_type`, `status` | Records reported at finalization, including partial results with errors. Results that throw before reporting contribute no records. Continued runs report an accumulated total. |
+| `provider.http.authorization_rejections` | `provider`, `status_code` | Upstream HTTP 401 and 403 responses. |
+| `provider.http.timeouts` | `provider` | Requests classified as provider timeouts. |
+| `provider.auth.events` | `provider`, `event` | Credential lifecycle events. Filter for `sign_in_failed` or `refresh_failed` to see failures. |
+
+The app exporters send delta values. Use `sum` over the selected interval to
+count recorded increments. An empty panel means the query found no samples in
+that interval. See the [OTLP temporality setting](https://opentelemetry.io/docs/languages/sdk-configuration/otlp-exporter/#otel_exporter_otlp_metrics_temporality_preference)
+and [Axiom metrics queries](https://axiom.co/docs/query-data/metrics).
+
+### Dofek Provider Health
+
+The attempt volume and duration panels in
+[Dofek Provider Health](https://app.axiom.co/asherlc/dashboards/uid/dofek-provider-failures)
+read `provider.sync_attempt` worker logs, including retries and continuations.
+The timer covers worker execution and result handling. Queue wait, cooldown,
+and downstream analytics jobs fall outside that interval.
+
+The outcome, record, and failure panels use native metrics. Success rate is
+successful operations divided by all recorded successes and errors from
+`sync.operations.total` with `data_type` set to `sync`. Attempts that retry
+before an outcome is recorded count in attempt volume and fall outside the
+success-rate denominator. The operation and record counters start at deployment.
+
+After releasing a change that moves a provider outcome from Sentry to metrics,
+find an observed occurrence in the production logs and verify the matching
+counter and dimensions in Axiom for that release and time window. Record the
+query and sample with the release evidence. This checks delivery from the
+provider code through the deployed exporter and collector to Axiom.
+See the [provider failure reporting policy](sentry.md#provider-sync-failures).
+
 ## Traefik server-error access logs
 
 Traefik sends only `500`–`599` access-log records as OTLP logs to `dofek-logs`

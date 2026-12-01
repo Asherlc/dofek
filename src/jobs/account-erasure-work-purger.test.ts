@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => {
     createProviderQueue: vi.fn((providerId: string) => queue(`sync-${providerId}`)),
     createScheduledQueue: vi.fn(() => queue("scheduled-sync")),
     createSyncQueue: vi.fn(() => queue("sync")),
+    createWhoopAlarmQueue: vi.fn(() => queue("whoop-alarm")),
     createZipQueue: vi.fn(() => queue("zip-entry-extract")),
     deleteImportObject: vi.fn(async () => undefined),
     deleteProviderArtifactsForUser: vi.fn(async () => undefined),
@@ -119,6 +120,10 @@ vi.mock("./queues.ts", () => ({
   createSyncQueue: mocks.createSyncQueue,
   createZipEntryExtractQueue: mocks.createZipQueue,
   getRedisConnection: vi.fn(() => ({ host: "redis" })),
+}));
+
+vi.mock("./enqueue-whoop-alarm.ts", () => ({
+  createWhoopAlarmQueue: mocks.createWhoopAlarmQueue,
 }));
 
 import { createAccountErasureWorkPurgerFromEnv } from "./account-erasure-work-purger.ts";
@@ -216,6 +221,7 @@ describe("createAccountErasureWorkPurgerFromEnv", () => {
       "activity-images",
       "import",
       "fit-file-import",
+      "whoop-alarm",
       "fit-file-import-batch",
       "zip-entry-extract",
       "export",
@@ -273,7 +279,7 @@ describe("createAccountErasureWorkPurgerFromEnv", () => {
 
     await purger.close();
 
-    expect(mocks.closeByQueue).toHaveLength(13);
+    expect(mocks.closeByQueue).toHaveLength(14);
     for (const close of mocks.closeByQueue.values()) {
       expect(close).toHaveBeenCalledOnce();
     }

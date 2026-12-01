@@ -85,7 +85,7 @@ services:
   peerdb-minio:
     # SeaweedFS S3 API stand-in; service hostname kept for PeerDB endpoint URLs.
     # https://github.com/seaweedfs/seaweedfs/releases/tag/4.47
-    image: chrislusf/seaweedfs:4.53@sha256:ccad23e18639c8b98cee17e7100b95830a06077b56d8e5b006d6dcf8ec5e94a0
+    image: chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9
     environment:
       # Credential names retained for PeerDB client env wiring; SeaweedFS accepts
       # these as S3 access/secret keys for path-style clients.
@@ -214,7 +214,7 @@ services:
         condition: service_completed_successfully
 
   peerdb-flow-snapshot-worker:
-    image: ghcr.io/peerdb-io/flow-snapshot-worker:stable-v0.37.15
+    image: ghcr.io/peerdb-io/flow-snapshot-worker:stable-v0.37.17
     environment: *peerdb-flow-environment
     restart: unless-stopped
     depends_on:
@@ -234,7 +234,7 @@ services:
         condition: service_started
 
   peerdb:
-    image: ghcr.io/peerdb-io/peerdb-server:stable-v0.37.15
+    image: ghcr.io/peerdb-io/peerdb-server:stable-v0.37.17
     stop_signal: SIGINT
     environment:
       PEERDB_CATALOG_HOST: peerdb-catalog

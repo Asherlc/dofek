@@ -1,4 +1,8 @@
-import { activityAgendaRange, upcomingActivityAgendaRange } from "@dofek/format/activity-agenda";
+import {
+  activityAgendaRange,
+  DEFAULT_COMPLETED_ACTIVITY_PRESET,
+  upcomingActivityAgendaRange,
+} from "@dofek/format/activity-agenda";
 import { formatDateYmd, shiftDateYmd } from "@dofek/format/format";
 import type { ActivitySourceTree } from "@dofek/providers/activity-source-tree";
 import { providerLabel } from "@dofek/providers/providers";
@@ -65,7 +69,7 @@ function createStoryData(
 ) {
   const today = formatDateYmd();
   const yesterday = shiftDateYmd(today, -1);
-  const agendaRange = activityAgendaRange("this-week", today);
+  const agendaRange = activityAgendaRange(DEFAULT_COMPLETED_ACTIVITY_PRESET, today);
   const queryInput = {
     weeks: agendaRange.weeks,
     startDate: agendaRange.startDate,

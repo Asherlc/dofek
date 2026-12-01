@@ -140,9 +140,11 @@ The [GPS-route preview](../../docs/screenshots/mobile-activity-route.png) and
 show the [Activities stories](<app-stories/(tabs)/activities.stories.tsx>) at a
 390-pixel browser viewport.
 
-The Activities date and sport controls filter planned and completed workouts
-under the same date headings. Expand **Training time** for recorded period
-comparisons and the daily training-time calendar. Choose **Location** to search
+The Activities calendar groups workouts by day. Completed opens to the last
+four weeks, including today. Choose **This week** for the current Monday–Sunday
+week. Upcoming shows imported workout plans for the next 90 days, including
+today. Expand **Training time** for recorded period comparisons and the daily
+training-time calendar. Choose **Location** to search
 recorded gym or crag names, or use
 **Look up a place** and select a result to find nearby GPS activities. Search
 uses the current sport filter and pages through accessible history.

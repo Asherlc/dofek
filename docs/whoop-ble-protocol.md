@@ -184,17 +184,22 @@ clock-synchronized strap and confirm the stored wake time through readback.
 | `DISABLE_ALARM` (69) | Revision 2, slot 1. Clears the scheduled alarm in that slot. |
 | `STOP_HAPTICS` (122) | Revision 1. Await the final command response to stop an active vibration. |
 
-The client matches responses to the command and originating sequence. A
-pending response keeps the request open. Setting an alarm requires a matching
-nonzero readback. A zero-time read returns an explicit unknown alarm state.
-Clearing requires a correlated successful revision-2 acknowledgement, and a
-wake time still reported afterward raises a verification error. The zero-time
-reply cannot independently confirm erasure. These checks cannot measure when
-the haptic motor physically runs.
+The client matches responses to the command and originating sequence. Every
+command has a fixed five-second deadline measured from the write. A result-2
+reply is nonterminal and leaves that deadline in effect. A timeout means the
+strap's state is unknown. The strap may finish after the client reports a
+timeout. Setting an alarm requires a matching nonzero readback. A zero-time read
+returns an explicit unknown alarm state. Clearing requires a correlated
+successful revision-2 acknowledgement, and a wake time still reported
+afterward raises a verification error. The zero-time reply cannot
+independently confirm erasure. Clients can read back the reported schedule to
+see which wake time the strap currently holds. These checks cannot measure
+when the haptic motor physically runs.
 [Format-1 response contract](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_TRANSPORT.md#responses-and-correlation) · [Alarm command reference](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_ALARMS.md)
 
-The live `0004` event characteristic reports double taps (14), scheduled
-alarm execution (57), haptic start (60), and haptic termination (100). The Swift client's
+On the supported service, the `0004` event stream reports double taps (14),
+alarm scheduling (56), alarm firing (57), haptic start (60), and haptic
+termination (100). The Swift client's
 `alarmEventsAvailable` reports the current subscription status. One
 WHOOP MG capture reports a double tap and haptic termination in the same
 second while an alarm was active. The tap alone also occurs outside alarms.

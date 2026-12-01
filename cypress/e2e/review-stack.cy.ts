@@ -21,9 +21,7 @@ describe("Review stack canonical activity routes", () => {
     cy.url().should("include", "/activities");
     cy.contains("h1", "Activities").should("be.visible");
 
-    // The fixture starts yesterday and the current week is empty on Mondays.
-    cy.contains("label", "Date range").find("select").select("4-weeks");
-    cy.wait("@activityCalendar").its("response.statusCode").should("eq", 200);
+    cy.contains("label", "Date range").find("select").should("have.value", "4-weeks");
 
     cy.get('a[href^="/activity/"]')
       .should("have.length.greaterThan", 0)
