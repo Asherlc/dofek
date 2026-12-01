@@ -1,3 +1,7 @@
+import {
+  bodyTrendFinding,
+  dashboardFindingsFixture,
+} from "@dofek/format/insights-findings-fixtures";
 import { UnitConverter } from "@dofek/format/units";
 import type { Meta, StoryObj } from "@storybook/react-native";
 import { InsightsFindingsFeed } from "./InsightsFindingsFeed";
@@ -19,8 +23,11 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+export const DashboardCards: Story = { args: dashboardFindingsFixture };
+
 export const Empty: Story = { args: { findings: [] } };
 export const SleepChange: Story = {};
+export const BodyTrend: Story = { args: { findings: [bodyTrendFinding] } };
 export const OverlappingSignals: Story = {
   args: { findings: [hrvAnomalyFinding, hrvDeviationFinding] },
 };

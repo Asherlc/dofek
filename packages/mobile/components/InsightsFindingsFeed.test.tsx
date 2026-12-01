@@ -1,4 +1,5 @@
 /** @vitest-environment jsdom */
+import { bodyTrendFinding } from "@dofek/format/insights-findings-fixtures";
 import { UnitConverter } from "@dofek/format/units";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +16,30 @@ const units = new UnitConverter("metric");
 afterEach(cleanup);
 
 describe("InsightsFindingsFeed", () => {
+  it("shows dashboard findings with an accessible, initially closed comparison", () => {
+    render(
+      <InsightsFindingsFeed
+        findings={[hrvAnomalyFinding, bodyTrendFinding]}
+        units={units}
+        locale="en-US"
+        evaluation={{ evaluatedAt: "2026-11-30T02:30:00Z", timezone: "America/Los_Angeles" }}
+      />,
+    );
+    expect(screen.getByText("As of Nov 29")).toBeTruthy();
+    expect(screen.getByText("Overnight")).toBeTruthy();
+    expect(screen.getByText("Body trends")).toBeTruthy();
+    expect(screen.getByText("Heart rate variability").getAttribute("role")).toBe("header");
+    expect(screen.getByText("Trend weight").getAttribute("role")).toBe("header");
+    expect(screen.getByLabelText("42 ms, lower than usual")).toBeTruthy();
+    expect(screen.getByText("+4.0")).toBeTruthy();
+    const trigger = screen.getByRole("button", { name: "View comparison for Trend weight" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("28 measurements")).toBeNull();
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("28 measurements")).toBeTruthy();
+  });
+
   it("renders one heading and preserves server order", () => {
     render(
       <InsightsFindingsFeed findings={[sleepDurationFinding, hrvAnomalyFinding]} units={units} />,
@@ -24,6 +49,13 @@ describe("InsightsFindingsFeed", () => {
     expect(screen.getByText("Sleep duration changed")).toBeTruthy();
     expect(screen.getByText(/Typically/)).toBeTruthy();
     expect(screen.queryByText(/Daily check/)).toBeNull();
+  });
+
+  it("renders the shared body trend evidence with its dated periods", () => {
+    render(<InsightsFindingsFeed findings={[bodyTrendFinding]} units={units} locale="en-US" />);
+    expect(screen.getByText("Trend weight")).toBeTruthy();
+    expect(screen.getByText(/84\.0 kg across Nov 16–Nov 29/)).toBeTruthy();
+    expect(screen.getByText(/up 4\.0 kg/)).toBeTruthy();
   });
 
   it("groups both status signals for one metric with separate method labels", () => {

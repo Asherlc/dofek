@@ -221,6 +221,7 @@ export function Dashboard() {
       {findingsQuery.data?.findings ? (
         <InsightsFindingsFeed
           findings={findingsQuery.data.findings}
+          evaluation={findingsQuery.data}
           units={units}
           showEmpty={false}
         />

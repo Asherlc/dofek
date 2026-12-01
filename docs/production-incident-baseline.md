@@ -41072,6 +41072,31 @@ Local qualification and CI are separate from production throughput acceptance. T
   Wait for required CI on the correction, then recheck affected dependency
   branches on the corrected base.
 
+## 2026-12-01 (UTC) — Findings PR blocked by shared CI and dependency audit
+
+- **Impact.** PR #3574 failed required CI. The audit also failed on main.
+  [PR CI](https://github.com/Asherlc/dofek/actions/runs/46714430026) ·
+  [Main audit](https://github.com/Asherlc/dofek/actions/runs/46584559341/job/142427203393)
+- **Cause.** `diff-cover` reported 59.3% on changed Findings formatter lines,
+  below 80%. Stryker reported `Final mutation score 49.14 under breaking
+  threshold 75`. Shared tests omitted card formatting cases and dashboard
+  grouping. `pnpm audit --prod --audit-level=high --ignore-registry-errors`
+  independently failed on the critical `cross-spawn` advisory.
+  [Shared unit job](https://github.com/Asherlc/dofek/actions/runs/46714430026/job/142883264038) ·
+  [Shared mutation job](https://github.com/Asherlc/dofek/actions/runs/46714430026/job/142883990639) ·
+  [GitHub advisory](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)
+- **Fix and verification.** Added shared unit tests for the missing behaviors
+  and resolved affected `cross-spawn` versions to patched releases 6.0.10
+  and 7.1.2. A frozen install passed locally. The rerun passed the production
+  audit and all 4,251 shared tests, with 100% changed-line coverage and an
+  86.21% mutation score.
+  [Audit job](https://github.com/Asherlc/dofek/actions/runs/46727372457/job/142929027359) ·
+  [Shared unit and coverage job](https://github.com/Asherlc/dofek/actions/runs/46727372457/job/142929878928) ·
+  [Shared mutation job](https://github.com/Asherlc/dofek/actions/runs/46727372457/job/142930521414)
+- **Remaining risk and follow-up.** The audit still reports low and moderate
+  advisories. Remove overrides when the transitive dependency constraints
+  resolve to patched releases on their own.
+
 ## 2026-12-01 — Activity sample replay blocked analytics publication
 
 - **Symptoms and impact.** At 22:20 UTC on November 30, the analytics worker

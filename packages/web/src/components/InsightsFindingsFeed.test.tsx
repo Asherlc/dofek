@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
+import { bodyTrendFinding } from "@dofek/format/insights-findings-fixtures";
 import { UnitConverter } from "@dofek/format/units";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InsightsFindingsFeed } from "./InsightsFindingsFeed.tsx";
-import { insightsFindingsFixture, strengthFinding } from "./insights-findings-fixture.ts";
+import {
+  hrvAnomalyFinding,
+  insightsFindingsFixture,
+  strengthFinding,
+} from "./insights-findings-fixture.ts";
 
 const findings = insightsFindingsFixture;
 const units = new UnitConverter("metric");
@@ -21,6 +26,28 @@ vi.mock("../lib/unitContext.ts", () => ({
 afterEach(cleanup);
 
 describe("InsightsFindingsFeed", () => {
+  it("shows the dashboard cards and discloses the comparison on demand", () => {
+    render(
+      <InsightsFindingsFeed
+        findings={[hrvAnomalyFinding, bodyTrendFinding]}
+        units={units}
+        locale="en-US"
+        evaluation={{ evaluatedAt: "2026-11-30T02:30:00Z", timezone: "America/Los_Angeles" }}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "Current findings" })).toBeTruthy();
+    expect(screen.getByText("As of Nov 29")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Overnight" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Body trends" })).toBeTruthy();
+    const card = screen.getByRole("article", { name: "Trend weight" });
+    expect(within(card).getByText("+4.0")).toBeTruthy();
+    const trigger = within(card).getByText("View comparison");
+    expect(trigger.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(trigger);
+    expect(trigger.closest("details")).toHaveAttribute("open");
+    expect(within(card).getByText("28 measurements")).toBeVisible();
+  });
+
   it("renders a single heading and one evidence sentence per finding", () => {
     render(<InsightsFindingsFeed findings={findings} units={units} locale="en-US" />);
     const feed = screen.getByRole("region", { name: "Current findings" });
@@ -30,6 +57,14 @@ describe("InsightsFindingsFeed", () => {
     expect(within(sleep).queryByText("Sleep duration changed:")).toBeNull();
     expect(within(feed).getByRole("heading", { name: "Sleep onset changed" })).toBeTruthy();
     expect(within(feed).getByRole("heading", { name: "Climbing volume increased" })).toBeTruthy();
+  });
+
+  it("renders the shared body trend evidence with its dated periods", () => {
+    render(<InsightsFindingsFeed findings={[bodyTrendFinding]} units={units} locale="en-US" />);
+    const card = screen.getByRole("article", { name: "Trend weight" });
+    expect(within(card).getByRole("heading", { name: "Trend weight" })).toBeTruthy();
+    expect(within(card).getByText(/84\.0 kg across Nov 16–Nov 29/)).toBeTruthy();
+    expect(within(card).getByText(/up 4\.0 kg/)).toBeTruthy();
   });
 
   it("labels only grouped comparisons by method, not single findings", () => {

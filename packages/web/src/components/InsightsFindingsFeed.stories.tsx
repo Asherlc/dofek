@@ -1,3 +1,7 @@
+import {
+  bodyTrendFinding,
+  dashboardFindingsFixture,
+} from "@dofek/format/insights-findings-fixtures";
 import { UnitConverter } from "@dofek/format/units";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import {
@@ -47,6 +51,8 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+export const DashboardCards: Story = { args: dashboardFindingsFixture };
+
 export const AllFindings: Story = {
   args: {
     findings: [
@@ -55,9 +61,14 @@ export const AllFindings: Story = {
       climbingVolumeFinding,
       hrvAnomalyFinding,
       hrvDeviationFinding,
+      bodyTrendFinding,
       strengthFinding,
     ],
   },
+};
+
+export const BodyTrendOnly: Story = {
+  args: { findings: [bodyTrendFinding], showEmpty: false },
 };
 
 export const SleepOnly: Story = {

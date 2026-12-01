@@ -458,6 +458,25 @@ notable baseline deviations, and qualified strength statuses reuse their
 existing detection rules. [Sleep evaluator](src/repositories/sleep-change-findings.ts) ·
 [Findings service](src/services/insights-findings.ts)
 
+Weight and body-fat findings share a 14-day evaluator. It compares the median
+of the latest 14 local dates with the median of up to four earlier
+non-overlapping 14-day windows. Each window needs at least three measured dates
+in each half, at least three baseline windows must be comparable, and the full
+70-day access window is required. Both recent halves must sit on the same side
+of the baseline, and the change must clear both a metric floor (1 kg or 1
+percentage point) and three times the unscaled median absolute deviation of the
+baseline window medians. An explicit weight goal suppresses movement toward
+that goal; the two metrics are read independently, with body fat from canonical
+body-composition rows even when weight is null. The feed adds typed trend
+evidence without changing existing finding ids or removing legacy fields, and
+web and iOS share the same formatter. Calibration used synthetic stable,
+one-off spike, and sustained-shift replays of 224 daily observations; both
+14- and 28-day candidates produced no stable or spike findings, while the 14-day
+candidate detected a sustained shift sooner. Representative real history was
+unavailable, so the 14-day default is provisional.
+[Design](../../docs/superpowers/specs/2026-12-01-findings-timescales-design.md) ·
+[Trend evaluator](src/services/body-trend-finding.ts)
+
 ### Overview relationship evidence
 
 [Overview Insights](src/routers/insights.ts) joins data in the selected date

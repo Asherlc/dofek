@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Current findings · Dofek</title>
+  <link rel="stylesheet" href="findings.css">
+</head>
+<body>
+  <main aria-labelledby="findings-title">
+    <header class="section-header" data-dc-id="findings-heading">
+      <h1 id="findings-title" data-dc-id="findings-title">Current findings</h1>
+      <time datetime="2026-11-30">As of Nov 30</time>
+    </header>
+
+    <section class="findings-group" aria-labelledby="overnight-title" data-dc-id="overnight-group">
+      <h2 class="group-title" id="overnight-title" data-dc-id="overnight-title">Overnight</h2>
+      <div class="card-grid">
+        <article class="finding overnight" aria-labelledby="hrv-title" data-dc-id="hrv-card">
+          <header class="card-header">
+            <span class="indicator" aria-hidden="true">↓</span>
+            <h3 id="hrv-title" data-dc-id="hrv-title">Heart rate variability</h3>
+          </header>
+          <p class="reading" data-dc-id="hrv-reading">48 <span class="unit">ms</span></p>
+          <p class="comparison" data-dc-id="hrv-comparison">Usually 63 ms</p>
+        </article>
+        <article class="finding overnight" aria-labelledby="rhr-title" data-dc-id="rhr-card">
+          <header class="card-header">
+            <span class="indicator" aria-hidden="true">↑</span>
+            <h3 id="rhr-title" data-dc-id="rhr-title">Resting heart rate</h3>
+          </header>
+          <p class="reading" data-dc-id="rhr-reading">62 <span class="unit">bpm</span></p>
+          <p class="comparison" data-dc-id="rhr-comparison">Usually 56 bpm</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="findings-group" aria-labelledby="trends-title" data-dc-id="body-trends-group">
+      <h2 class="group-title" id="trends-title" data-dc-id="trends-title">Body trends</h2>
+      <div class="card-grid trend-grid">
+        <article class="finding trend" aria-labelledby="weight-title" data-dc-id="weight-card">
+          <header class="card-header">
+            <span class="indicator" aria-hidden="true">↓</span>
+            <h3 id="weight-title" data-dc-id="weight-title">Trend weight</h3>
+          </header>
+          <p class="reading" data-dc-id="weight-change">−1.3 <span class="unit">kg</span></p>
+          <p class="comparison" data-dc-id="weight-comparison">78.4 kg over the last 14 days</p>
+          <details data-dc-id="weight-evidence">
+            <summary data-dc-id="weight-evidence-trigger">View comparison<span class="chevron" aria-hidden="true"></span></summary>
+            <dl class="evidence">
+              <div data-dc-id="weight-recent">
+                <dt>Nov 17–30</dt><dd>78.4 kg<small>10 measurements</small></dd>
+              </div>
+              <div data-dc-id="weight-baseline">
+                <dt>Sep 22–Nov 16</dt><dd>79.7 kg<small>32 measurements</small></dd>
+              </div>
+            </dl>
+          </details>
+        </article>
+        <article class="finding trend" aria-labelledby="fat-title" data-dc-id="body-fat-card">
+          <header class="card-header">
+            <span class="indicator" aria-hidden="true">↑</span>
+            <h3 id="fat-title" data-dc-id="fat-title">Body fat percentage</h3>
+          </header>
+          <p class="reading" data-dc-id="body-fat-change">+1.2 <span class="unit">percentage points</span></p>
+          <p class="comparison" data-dc-id="body-fat-comparison">18.4% over the last 14 days</p>
+          <details data-dc-id="body-fat-evidence">
+            <summary data-dc-id="body-fat-evidence-trigger">View comparison<span class="chevron" aria-hidden="true"></span></summary>
+            <dl class="evidence">
+              <div data-dc-id="body-fat-recent">
+                <dt>Nov 17–30</dt><dd>18.4%<small>8 measurements</small></dd>
+              </div>
+              <div data-dc-id="body-fat-baseline">
+                <dt>Sep 22–Nov 16</dt><dd>17.2%<small>25 measurements</small></dd>
+              </div>
+            </dl>
+          </details>
+        </article>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { formatClimbingAttemptIncrease, formatClimbingVolumeIncrease } from "./climbing-volume.ts";
 import {
+  bodyTrendFinding,
   climbingVolumeFinding,
+  dashboardFindingsFixture,
   hrvAnomalyFinding,
   hrvDeviationFinding,
   sleepDurationFinding,
@@ -9,15 +11,65 @@ import {
   strengthFinding,
 } from "./insights-findings.fixtures.ts";
 import {
+  formatFindingCard,
   formatFindingDetail,
   formatFindingTitle,
   groupInsightFindings,
   type InsightFindingLike,
   nextFindingsRefreshMs,
+  sectionInsightFindings,
 } from "./insights-findings.ts";
 import { UnitConverter } from "./units.ts";
 
+const respiratoryRateFinding = {
+  id: "baseline_deviation:respiratory_rate",
+  kind: "baseline_deviation",
+  evidence: {
+    metric: "respiratory_rate",
+    observedOn: "2026-04-18",
+    value: 14.6,
+    baselineMean: 13.2,
+    baselineStddev: 2,
+    deviation: 1.8,
+    statusToken: "notable_deviation",
+    intent: "neutral",
+    comparison: null,
+  },
+} satisfies InsightFindingLike;
+
+const metricUnits = new UnitConverter("metric");
+
 describe("insights findings formatting", () => {
+  it("formats an overnight reading and its earlier observation date", () => {
+    assert(hrvAnomalyFinding.kind === "daily_anomaly");
+    const finding = {
+      ...hrvAnomalyFinding,
+      evidence: { ...hrvAnomalyFinding.evidence, value: 42.4, baselineMean: 59.8 },
+    };
+    expect(formatFindingCard(finding, metricUnits, "en-US", "2026-04-19")).toMatchObject({
+      value: "42",
+      unit: "ms",
+      context: "Usually 60 ms · Apr 18",
+      direction: "down",
+      periods: null,
+    });
+  });
+
+  it("formats the signed change and both trend periods in the preferred units", () => {
+    expect(
+      formatFindingCard(bodyTrendFinding, new UnitConverter("imperial"), "en-US"),
+    ).toMatchObject({
+      value: "+8.8",
+      unit: "lb",
+      direction: "up",
+      context: "185.2 lb · Nov 16–Nov 29",
+      periods: [
+        { range: "Nov 16–Nov 29", value: "185.2 lb", count: "7 measurements" },
+        { range: "Sep 21–Nov 15", value: "176.4 lb", count: "28 measurements" },
+      ],
+    });
+  });
+
   it("titles each kind with plain language and keeps the existing climbing titles", () => {
     expect(formatFindingTitle(sleepDurationFinding)).toBe("Sleep duration changed");
     expect(formatFindingTitle(sleepOnsetFinding)).toBe("Sleep onset changed");
@@ -75,6 +127,56 @@ describe("insights findings formatting", () => {
         increasePercent: 42.86,
       }),
     );
+  });
+
+  it("describes body trend evidence with dated periods and unit-aware change", () => {
+    const metric = formatFindingDetail(bodyTrendFinding, "en-US", new UnitConverter("metric"));
+    expect(metric).toContain("84.0 kg across Nov 16–Nov 29");
+    expect(metric).toContain("80.0 kg across Sep 21–Nov 15");
+    expect(metric).toContain("up 4.0 kg");
+
+    const imperial = new UnitConverter("imperial");
+    expect(formatFindingDetail(bodyTrendFinding, "en-US", imperial)).toContain("up 8.8 lb");
+
+    const british = formatFindingDetail(bodyTrendFinding, "en-GB", new UnitConverter("metric"));
+    expect(british).toContain("16 Nov–29 Nov");
+
+    const bodyFat: InsightFindingLike = {
+      id: "baseline_deviation:body_fat_percentage",
+      kind: "baseline_deviation",
+      evidence: {
+        metric: "body_fat_percentage",
+        observedOn: null,
+        value: 24,
+        baselineMean: 20,
+        baselineStddev: null,
+        deviation: null,
+        statusToken: "notable_deviation",
+        intent: "neutral",
+        comparison: null,
+        trend: {
+          recent: {
+            startDate: "2026-11-16",
+            endDate: "2026-11-29",
+            median: 24,
+            observationCount: 7,
+          },
+          baseline: {
+            startDate: "2026-09-21",
+            endDate: "2026-11-15",
+            median: 20,
+            observationCount: 28,
+          },
+          change: 4,
+        },
+      },
+    };
+    expect(formatFindingDetail(bodyFat, "en-US", imperial)).toContain("up 4.0 percentage points");
+    expect(formatFindingTitle(bodyFat)).toBe("Body fat percentage change");
+  });
+
+  it("keeps the single-reading wording when trend evidence is absent", () => {
+    expect(formatFindingDetail(hrvDeviationFinding, "en-US")).toContain("outside your usual range");
   });
 
   it("groups anomaly and health status findings by metric while keeping both", () => {
@@ -139,6 +241,113 @@ describe("insights findings formatting", () => {
     };
     expect(formatFindingDetail(temperature, "en-US", imperial)).toContain("97.7°F");
     expect(formatFindingDetail(temperature, "en-US", imperial)).toContain("96.8°F");
+  });
+
+  it("keeps each dashboard section at its first finding and preserves card order", () => {
+    const [, restingHeartRate, weight, bodyFat] = dashboardFindingsFixture.findings;
+    const groups = groupInsightFindings<InsightFindingLike>([
+      sleepDurationFinding,
+      respiratoryRateFinding,
+      weight,
+      climbingVolumeFinding,
+      restingHeartRate,
+      bodyFat,
+    ]);
+    expect(
+      sectionInsightFindings(groups, true).map(({ key, title, groups }) => [
+        key,
+        title,
+        groups.map((group) => group.title),
+      ]),
+    ).toEqual([
+      ["finding:sleep_duration", null, ["Sleep duration changed"]],
+      ["Overnight", "Overnight", ["Respiratory rate", "Resting heart rate"]],
+      ["Body trends", "Body trends", ["Trend weight", "Body fat percentage"]],
+      ["finding:climbing_volume", null, ["Climbing volume increased"]],
+    ]);
+    expect(sectionInsightFindings(groups, false)).toEqual(
+      groups.map((group) => ({ key: group.key, title: null, groups: [group] })),
+    );
+  });
+
+  it("uses percentage points for the change and percent for each dated body-fat period", () => {
+    const bodyFat = dashboardFindingsFixture.findings[3];
+    expect(formatFindingCard(bodyFat, metricUnits, "en-GB")).toEqual({
+      value: "+1.2",
+      unit: "percentage points",
+      context: "18.4% · 16 Nov–29 Nov",
+      direction: "up",
+      periods: [
+        { range: "16 Nov–29 Nov", value: "18.4%", count: "8 measurements" },
+        { range: "21 Sept–15 Nov", value: "17.2%", count: "25 measurements" },
+      ],
+    });
+    expect(formatFindingDetail(bodyFat, "en-US", metricUnits)).toContain(
+      "up 1.2 percentage points",
+    );
+  });
+
+  it("shows declining weight and formats unsigned comparison values", () => {
+    const base = bodyTrendFinding.evidence.trend;
+    const fallingWeight = {
+      ...bodyTrendFinding,
+      evidence: {
+        ...bodyTrendFinding.evidence,
+        value: 78,
+        trend: { ...base, recent: { ...base.recent, median: 78 }, change: -2 },
+      },
+    };
+    expect(formatFindingCard(fallingWeight, metricUnits, "en-US")).toMatchObject({
+      value: "-2.0",
+      unit: "kg",
+      direction: "down",
+      periods: [{ value: "78.0 kg" }, { value: "80.0 kg" }],
+    });
+    expect(formatFindingDetail(fallingWeight, "en-US")).toContain("down 2.0");
+  });
+
+  it("keeps fractional values and a rising direction on the current overnight date", () => {
+    expect(formatFindingCard(respiratoryRateFinding, metricUnits, "en-US", "2026-04-18")).toEqual({
+      value: "14.6",
+      unit: "breaths/min",
+      context: "Usually 13.2 breaths/min",
+      direction: "up",
+      periods: null,
+    });
+  });
+
+  it.each([0, null])(
+    "omits the arrow for deviation %s and leaves an unknown date unlabeled",
+    (deviation) => {
+      const finding = {
+        ...respiratoryRateFinding,
+        evidence: { ...respiratoryRateFinding.evidence, observedOn: null, deviation },
+      };
+      expect(formatFindingCard(finding, metricUnits, "en-US")).toMatchObject({
+        context: "Usually 13.2 breaths/min",
+        direction: null,
+      });
+    },
+  );
+
+  it.each(["value", "baselineMean"])("falls back when %s is missing", (missing) => {
+    const finding = {
+      ...respiratoryRateFinding,
+      evidence: { ...respiratoryRateFinding.evidence, [missing]: null },
+    };
+    expect(formatFindingCard(finding, metricUnits)).toBeNull();
+  });
+
+  it("leaves ordinary findings and legacy body readings to the detail formatter", () => {
+    const legacyWeight = {
+      ...bodyTrendFinding,
+      evidence: { ...bodyTrendFinding.evidence, trend: undefined },
+    };
+    expect(formatFindingCard(sleepDurationFinding, metricUnits)).toBeNull();
+    expect(formatFindingCard(legacyWeight, metricUnits)).toBeNull();
+    expect(formatFindingDetail(legacyWeight, "en-US", metricUnits)).toBe(
+      "Trend weight: 84.0 kg; typical 80.0 kg, outside your usual range.",
+    );
   });
 });
 

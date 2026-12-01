@@ -68,6 +68,87 @@ export const hrvDeviationFinding: InsightFindingLike = {
   },
 };
 
+/** One fixture shared by the format tests and both client feeds. */
+export const bodyTrendFinding = {
+  id: "baseline_deviation:trend_weight",
+  category: "body",
+  kind: "baseline_deviation",
+  evidence: {
+    metric: "trend_weight",
+    observedOn: null,
+    value: 84,
+    baselineMean: 80,
+    baselineStddev: null,
+    deviation: null,
+    statusToken: "notable_deviation",
+    intent: "lower",
+    comparison: null,
+    trend: {
+      recent: { startDate: "2026-11-16", endDate: "2026-11-29", median: 84, observationCount: 7 },
+      baseline: {
+        startDate: "2026-09-21",
+        endDate: "2026-11-15",
+        median: 80,
+        observationCount: 28,
+      },
+      change: 4,
+    },
+  },
+} as const;
+
+export const dashboardFindingsFixture = {
+  evaluation: { evaluatedAt: "2026-11-29T15:00:00Z", timezone: "America/Los_Angeles" },
+  findings: [
+    {
+      id: "daily_anomaly:hrv",
+      category: "recovery",
+      kind: "daily_anomaly",
+      evidence: {
+        metric: "hrv",
+        observedOn: "2026-11-29",
+        value: 48,
+        baselineMean: 63,
+        baselineStddev: 6,
+        zScore: -2.5,
+      },
+    },
+    {
+      id: "daily_anomaly:resting_heart_rate",
+      category: "recovery",
+      kind: "daily_anomaly",
+      evidence: {
+        metric: "resting_heart_rate",
+        observedOn: "2026-11-29",
+        value: 62,
+        baselineMean: 56,
+        baselineStddev: 2.5,
+        zScore: 2.4,
+      },
+    },
+    bodyTrendFinding,
+    {
+      ...bodyTrendFinding,
+      id: "baseline_deviation:body_fat_percentage",
+      evidence: {
+        ...bodyTrendFinding.evidence,
+        metric: "body_fat_percentage",
+        intent: "neutral",
+        value: 18.4,
+        baselineMean: 17.2,
+        trend: {
+          recent: { ...bodyTrendFinding.evidence.trend.recent, median: 18.4, observationCount: 8 },
+          baseline: {
+            ...bodyTrendFinding.evidence.trend.baseline,
+            median: 17.2,
+            observationCount: 25,
+          },
+          change: 1.2,
+        },
+      },
+    },
+  ],
+} as const;
+
 export const strengthFinding: InsightFindingLike = {
   id: "strength_progression:bench-press|barbell",
   kind: "strength_progression",

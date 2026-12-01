@@ -42,9 +42,13 @@ const mockTrendsSetData = vi.fn();
 const mockHeartRateQuery = vi.fn();
 const mockInsightsQuery = vi.fn();
 const mockTodayQueryDate = vi.hoisted(() => ({ current: "" }));
+const findingsEvaluation = {
+  evaluatedAt: "2026-11-30T02:30:00Z",
+  timezone: "America/Los_Angeles",
+};
 const mockFindingsQuery = vi.fn(
   (): { data: unknown; isLoading: boolean; error: unknown; refetch: () => Promise<void> } => ({
-    data: { findings: [] },
+    data: { ...findingsEvaluation, findings: [] },
     isLoading: false,
     error: null,
     refetch: mockFindingsRefetch,
@@ -244,7 +248,7 @@ describe("TodayScreen independent loading states", () => {
     mockDashboardError = null;
     mockRouterPush.mockClear();
     mockFindingsQuery.mockReset().mockReturnValue({
-      data: { findings: [] },
+      data: { ...findingsEvaluation, findings: [] },
       isLoading: false,
       error: null,
       refetch: mockFindingsRefetch,
@@ -263,13 +267,17 @@ describe("TodayScreen independent loading states", () => {
   };
   it("shows every qualified finding and opens the strength evidence", async () => {
     mockFindingsQuery.mockReturnValue({
-      data: { findings: [sleepDurationFinding, readyStrengthFinding] },
+      data: {
+        ...findingsEvaluation,
+        findings: [sleepDurationFinding, readyStrengthFinding],
+      },
       isLoading: false,
       error: null,
       refetch: mockFindingsRefetch,
     });
     const { default: OverviewScreen } = await import("../../app/(tabs)/index");
     render(<OverviewScreen />);
+    expect(screen.getByText("As of Nov 29")).toBeTruthy();
     expect(screen.getByText("Sleep duration changed")).toBeTruthy();
     expect(screen.getByLabelText("Training status: Ready to progress")).toBeTruthy();
     expect(
@@ -309,7 +317,7 @@ describe("TodayScreen independent loading states", () => {
 
   it("discloses dated strength evidence from the feed without navigating", async () => {
     mockFindingsQuery.mockReturnValue({
-      data: { findings: [readyStrengthFinding] },
+      data: { ...findingsEvaluation, findings: [readyStrengthFinding] },
       isLoading: false,
       error: null,
       refetch: mockFindingsRefetch,
@@ -324,7 +332,7 @@ describe("TodayScreen independent loading states", () => {
 
   it("shows a findings refresh error while keeping cached evidence visible", async () => {
     mockFindingsQuery.mockReturnValue({
-      data: { findings: [readyStrengthFinding] },
+      data: { ...findingsEvaluation, findings: [readyStrengthFinding] },
       isLoading: false,
       error: new Error("Could not refresh findings"),
       refetch: mockFindingsRefetch,
@@ -563,7 +571,7 @@ describe("TodayScreen independent loading states", () => {
     });
     mockDataHealthError = new Error("Failed to fetch");
     mockFindingsQuery.mockReturnValue({
-      data: { findings: [] },
+      data: { ...findingsEvaluation, findings: [] },
       isLoading: false,
       error: new Error("Network request failed"),
       refetch: mockFindingsRefetch,
@@ -951,7 +959,7 @@ describe("TodayScreen independent loading states", () => {
   it("shows findings from the feed rather than a single anomaly banner", async () => {
     mockDashboardData = { ...mockDashboardData, anomalies: null };
     mockFindingsQuery.mockReturnValue({
-      data: { findings: [sleepDurationFinding] },
+      data: { ...findingsEvaluation, findings: [sleepDurationFinding] },
       isLoading: false,
       error: null,
       refetch: mockFindingsRefetch,

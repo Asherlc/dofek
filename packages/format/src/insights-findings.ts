@@ -5,10 +5,14 @@ import {
   formatClimbingVolumeIncrease,
 } from "./climbing-volume.ts";
 import {
+  formatBodyCompositionNumber,
+  formatDateShort,
   formatDateYmdInTimeZone,
   formatDurationMinutes,
   formatHour,
+  formatHRVMeasurement,
   formatNumber,
+  formatSigned,
 } from "./format.ts";
 import type { UnitConverter } from "./units.ts";
 
@@ -64,6 +68,19 @@ interface DailyAnomalyFindingLike {
   };
 }
 
+interface TrendPeriodLike {
+  startDate: string;
+  endDate: string;
+  median: number;
+  observationCount: number;
+}
+
+interface TrendEvidenceLike {
+  recent: TrendPeriodLike;
+  baseline: TrendPeriodLike;
+  change: number;
+}
+
 interface BaselineDeviationFindingLike {
   id: string;
   kind: "baseline_deviation";
@@ -77,6 +94,7 @@ interface BaselineDeviationFindingLike {
     statusToken: "notable_deviation" | "far_from_baseline";
     intent: string;
     comparison: unknown;
+    trend?: TrendEvidenceLike;
   };
 }
 
@@ -166,6 +184,98 @@ function formatMetricValue(
   return unit ? `${formatNumber(value)} ${unit}` : formatNumber(value);
 }
 
+const overnightMetrics = new Set(["hrv", "resting_heart_rate", "respiratory_rate"]);
+const bodyTrendMetrics = new Set(["trend_weight", "body_fat_percentage"]);
+
+function formatPeriodRange(period: TrendPeriodLike, locale?: string): string {
+  const options = { locale, timeZone: "UTC" };
+  return `${formatDateShort(period.startDate, options)}–${formatDateShort(period.endDate, options)}`;
+}
+
+export function formatFindingCard(
+  finding: InsightFindingLike,
+  units: UnitConverter,
+  locale?: string,
+  evaluationDate?: string,
+) {
+  if (finding.kind !== "daily_anomaly" && finding.kind !== "baseline_deviation") return null;
+  const { metric, value, baselineMean, observedOn } = finding.evidence;
+  if (
+    finding.kind === "baseline_deviation" &&
+    finding.evidence.trend &&
+    bodyTrendMetrics.has(metric)
+  ) {
+    const { recent, baseline, change } = finding.evidence.trend;
+    const weight = metric === "trend_weight";
+    const weightUnit = weight
+      ? (units.formatWeight(change).parts.find((part) => part.type === "unit")?.value ??
+        units.weightLabel)
+      : null;
+    const formatPeriod = (period: TrendPeriodLike) => ({
+      range: formatPeriodRange(period, locale),
+      value: weight
+        ? units.formatWeight(period.median).text
+        : `${formatBodyCompositionNumber(period.median)}%`,
+      count: `${period.observationCount} measurements`,
+    });
+    const recentPeriod = formatPeriod(recent);
+    const displayChange = weight
+      ? formatSigned(units.convertWeight(change))
+      : `${change > 0 && Number.isFinite(change) ? "+" : ""}${formatBodyCompositionNumber(change)}`;
+    return {
+      value: displayChange,
+      unit: weightUnit ?? "percentage points",
+      context: `${recentPeriod.value} · ${recentPeriod.range}`,
+      direction: change > 0 ? "up" : "down",
+      periods: [recentPeriod, formatPeriod(baseline)],
+    };
+  }
+  if (!overnightMetrics.has(metric) || value == null || baselineMean == null) return null;
+  const unit = METRIC_UNITS[metric];
+  const formatReading = (reading: number) =>
+    metric === "hrv"
+      ? formatHRVMeasurement(reading).text.replace(/ ms$/, "")
+      : formatNumber(reading, Number.isInteger(reading) ? 0 : 1);
+  const dateLabel =
+    observedOn && observedOn !== evaluationDate
+      ? ` · ${formatDateShort(observedOn, { locale, timeZone: "UTC" })}`
+      : "";
+  const direction =
+    finding.kind === "daily_anomaly" ? finding.evidence.zScore : finding.evidence.deviation;
+  return {
+    value: formatReading(value),
+    unit,
+    context: `Usually ${formatReading(baselineMean)} ${unit}${dateLabel}`,
+    direction: direction == null || direction === 0 ? null : direction > 0 ? "up" : "down",
+    periods: null,
+  };
+}
+
+function formatTrendPeriod(
+  period: TrendPeriodLike,
+  metric: string,
+  units: UnitConverter | undefined,
+  locale?: string,
+): string {
+  const range = formatPeriodRange(period, locale);
+  const value =
+    metric === "body_fat_percentage"
+      ? `${formatBodyCompositionNumber(period.median)} %`
+      : formatMetricValue(metric, period.median, units);
+  return `${value} across ${range} (${period.observationCount} measurements)`;
+}
+
+function formatTrendChange(metric: string, change: number, units?: UnitConverter): string {
+  const direction = change >= 0 ? "up" : "down";
+  if (metric === "trend_weight" && units) {
+    return `${direction} ${units.formatWeight(Math.abs(change)).text}`;
+  }
+  if (metric === "body_fat_percentage") {
+    return `${direction} ${formatBodyCompositionNumber(Math.abs(change))} percentage points`;
+  }
+  return `${direction} ${formatNumber(Math.abs(change))}`;
+}
+
 /** One plain-language evidence line; UTC dates are the server's canonical dates. */
 export function formatFindingDetail(
   finding: InsightFindingLike,
@@ -200,7 +310,10 @@ export function formatFindingDetail(
       return `${findingMetricLabel(metric)}: ${formatMetricValue(metric, value, units)}${when}; typical ${formatMetricValue(metric, baselineMean, units)}.`;
     }
     case "baseline_deviation": {
-      const { metric, observedOn, value, baselineMean } = finding.evidence;
+      const { metric, observedOn, value, baselineMean, trend } = finding.evidence;
+      if (trend) {
+        return `${findingMetricLabel(metric)}: ${formatTrendPeriod(trend.recent, metric, units, locale)} versus ${formatTrendPeriod(trend.baseline, metric, units, locale)}; ${formatTrendChange(metric, trend.change, units)}.`;
+      }
       const when = observedOn ? ` on ${observedOn}` : "";
       return `${findingMetricLabel(metric)}: ${formatMetricValue(metric, value, units)}${when}; typical ${formatMetricValue(metric, baselineMean, units)}, outside your usual range.`;
     }
@@ -209,11 +322,17 @@ export function formatFindingDetail(
   }
 }
 
+interface FindingGroup<T> {
+  key: string;
+  title: string;
+  findings: T[];
+}
+
 /** Preserve server order while placing both signals for one metric in one card. */
 export function groupInsightFindings<T extends InsightFindingLike>(
   findings: readonly T[],
-): Array<{ key: string; title: string; findings: T[] }> {
-  const groups = new Map<string, { key: string; title: string; findings: T[] }>();
+): FindingGroup<T>[] {
+  const groups = new Map<string, FindingGroup<T>>();
   for (const finding of findings) {
     const metric =
       finding.kind === "daily_anomaly" || finding.kind === "baseline_deviation"
@@ -232,6 +351,37 @@ export function groupInsightFindings<T extends InsightFindingLike>(
     });
   }
   return [...groups.values()];
+}
+
+export function sectionInsightFindings<T extends InsightFindingLike>(
+  groups: FindingGroup<T>[],
+  dashboard: boolean,
+): Array<{ key: string; title: string | null; groups: FindingGroup<T>[] }> {
+  const sections = new Map<
+    string,
+    { key: string; title: string | null; groups: FindingGroup<T>[] }
+  >();
+  for (const group of groups) {
+    const finding = group.findings[0];
+    let title = null;
+    if (
+      dashboard &&
+      (finding?.kind === "daily_anomaly" || finding?.kind === "baseline_deviation")
+    ) {
+      if (
+        finding.kind === "baseline_deviation" &&
+        finding.evidence.trend &&
+        bodyTrendMetrics.has(finding.evidence.metric)
+      )
+        title = "Body trends";
+      else if (overnightMetrics.has(finding.evidence.metric)) title = "Overnight";
+    }
+    const key = title ?? group.key;
+    const section = sections.get(key);
+    if (section) section.groups.push(group);
+    else sections.set(key, { key, title, groups: [group] });
+  }
+  return [...sections.values()];
 }
 
 /**

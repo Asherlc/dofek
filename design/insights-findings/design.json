@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "title": "Current findings · Dofek",
+  "kind": "prototype",
+  "description": "A dashboard Findings section for web and iOS. Fictional readings show overnight comparisons and sustained body trends.",
+  "artboards": [
+    {
+      "id": "web",
+      "title": "Web",
+      "file": "web.html",
+      "width": 1040,
+      "group": "Dashboard findings"
+    },
+    {
+      "id": "ios",
+      "title": "iOS",
+      "file": "ios.html",
+      "width": 390,
+      "group": "Dashboard findings"
+    }
+  ]
+}
