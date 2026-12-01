@@ -41104,6 +41104,12 @@ Local qualification and CI are separate from production throughput acceptance. T
   216,000 and 432,000 inputs. Materializing the replay keys alone gave no
   speedup. Full production scale remains unverified.
   [ClickHouse materialized CTE release notes](https://clickhouse.com/blog/clickhouse-release-26-03).
+- **Model correction.** The dbt model materializes both CTEs during
+  incremental replay and enables the feature through its statement settings.
+  The membership replay regression measured 16 sample-table read steps
+  before the change and two afterward. The four append reconciliation
+  cases also passed against the production ClickHouse version in isolation.
+  [Remediation PR](https://github.com/Asherlc/dofek/pull/3575).
 - **Remaining risk and recovery.** The durable owner remains blocked. A
   read-only check found that its PostgreSQL session had ended and observed
   zero active dbt writes, unfinished mutations, queued distributed files,
@@ -41162,3 +41168,23 @@ Local qualification and CI are separate from production throughput acceptance. T
   Codex's manual MCP callback completed authorization when the remote
   browser could not reach the loopback URL.
   [Codex CLI reference](https://developers.openai.com/codex/cli/reference/#codex-mcp).
+
+## 2026-12-01 — Dependency Audit blocked CI
+
+- **Symptoms and impact.** `pnpm audit --prod --audit-level=high
+  --ignore-registry-errors` exited 1 in Dependency Audit on `main` and
+  the Sentry remediation PR. CI qualification was blocked. The deployed
+  release continued to run.
+  [Main audit job](https://github.com/Asherlc/dofek/actions/runs/46584559341/job/142427203393)
+  · [PR audit job](https://github.com/Asherlc/dofek/actions/runs/46722455171/job/142911353822).
+- **Cause and correction.** The audit found the locked production
+  dependency `cross-spawn@7.0.6` affected by a critical Windows advisory.
+  The workspace override resolves affected 7.x dependency ranges to
+  7.1.2. The production dependency listing now shows only 7.1.2, and the
+  same audit command exits 0 locally with zero high or critical findings.
+  [GitHub advisory](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)
+  · [Remediation PR](https://github.com/Asherlc/dofek/pull/3575).
+- **Remaining risk and retrospective.** The production audit still lists
+  two low and 22 moderate findings. Comparing the first fatal CI step on
+  `main` with the PR isolated the inherited dependency failure. Record the
+  failing command and resolved version before adjusting the lockfile.
