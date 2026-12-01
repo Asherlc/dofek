@@ -41071,3 +41071,94 @@ Local qualification and CI are separate from production throughput acceptance. T
   `activity-sensor-sample-read-model.integration.test.ts` passed afterward.
   Wait for required CI on the correction, then recheck affected dependency
   branches on the corrected base.
+
+## 2026-12-01 — Activity sample replay blocked analytics publication
+
+- **Symptoms and impact.** At 22:20 UTC on November 30, the analytics worker
+  reported partial success for `activity_sensor_sample`. Six datasets failed
+  processing, and dependent cycling models did not run. At 18:25 UTC on
+  December 1, reconciliation reported 72 waiting operations. The number of
+  affected users is unknown.
+  [Build failure](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8M)
+  · [Child failure](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8N)
+  · [Publication block](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-83).
+- **Cause and evidence.** At 22:16:31 UTC, ClickHouse query
+  `8309eca1-bfdd-4b67-8fbf-6039124b232e` failed with code 159,
+  `Timeout exceeded`, after reaching its 240-second limit and reading
+  677,138,271 rows. The processor profile attributed 63.9 million rows
+  and 55.27 seconds to repeated reads of published activity samples for
+  historical replay. The daily sensor deduplication step emitted 136,450 rows.
+  A read-only comparison found 1,927 canonical groups refreshed in the
+  same minute, so narrower time windows would still contain that replay.
+  Applying the predicate during the initial column read selected the same
+  2,883 granules.
+  [Activity sensor model](../analytics/models/read_models/activity_sensor_sample.sql)
+  · [ClickHouse query log](https://clickhouse.com/docs/operations/system-tables/query_log).
+- **Validation.** The full captured dbt INSERT ran on synthetic data using
+  the production ClickHouse 26.10.3.7 image. On 432,000 input samples,
+  materializing both replay keys and the combined sample input reduced
+  rows read from 13.0 million to 8.2 million, elapsed time from 4.10 to
+  3.19 seconds, and measured query memory from 1.11 GB to 0.86 GB. Both
+  runs wrote 290,880 rows. Comparing final payloads in both directions,
+  excluding the wall-clock revision, yielded zero differences at
+  216,000 and 432,000 inputs. Materializing the replay keys alone gave no
+  speedup. Full production scale remains unverified.
+  [ClickHouse materialized CTE release notes](https://clickhouse.com/blog/clickhouse-release-26-03).
+- **Remaining risk and recovery.** The durable owner remains blocked. A
+  read-only check found that its PostgreSQL session had ended and observed
+  zero active dbt writes, unfinished mutations, queued distributed files,
+  or asynchronous inserts. Repeat these checks after pausing the affected
+  publishers during an approved window and preserve the retained ingestion
+  reservation. Verify analytics completion and reconciliation progress before
+  resolving the three Sentry issues.
+  [Prior verified recovery](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
+- **Retrospective.** The per-processor profile identified historical replay
+  as the expensive step. Add a query-log and processor-profile comparison
+  to the recovery runbook for partial microbatch failures.
+
+## 2026-12-01 — Sentry sweep verified nine recoveries and isolated open failures
+
+- **Scope and closure.** The 90-day Sentry search found 20 unresolved
+  groups across the Dofek projects. Nine closure updates were verified
+  by a fresh search. MCP activity validation, provider reporting,
+  Fly readiness, HealthKit error handling and notification cleanup were
+  resolved against release `361014009`. The Intervals.icu handoff and
+  processing-reconciliation connection failure were closed after
+  documented recovery. Reconciliation completed five operations at
+  18:06 UTC on December 1 without PostgreSQL admission errors. The
+  activity-sample incident above explains the separate ongoing block.
+  [Unresolved issue search](https://east-bay-software.sentry.io/issues/?query=is%3Aunresolved)
+  · [Production release](https://github.com/Asherlc/dofek/actions/runs/46566717897).
+- **WHOOP cloud alarm failure.** At 16:53:47 UTC, the worker raised an
+  exception when a signed-in Dofek account had no stored WHOOP refresh
+  credential. The same request returned HTTP 502 from
+  `whoopAlarm.schedule`. SERVER-84 also contains earlier BullMQ failures
+  from a separate analytics abort. Retain the issue until both paths
+  have verified recovery or released corrections.
+  [Alarm worker event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8P)
+  · [Grouped router event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-84)
+  · [Earlier analytics events](incidents/2026-11-10-sentry-remediation.md).
+- **Mobile requests and device evidence.** Sentry's mobile JSON error
+  at 17:42:44 UTC matches the `insights.findings` HTTP 400 and
+  `Unexpected end of JSON input` server log. Where the request body became
+  incomplete is unresolved. At 17:43:09 UTC, the mobile app recorded
+  concurrent timeouts on reads and background uploads. The trace search
+  yielded no matching server span. The November 30 WHOOP Bluetooth timeout
+  matches a native disconnect during service discovery. It reentered
+  streaming at 14:39:14 UTC, disconnected again at 14:39:25 UTC, and
+  remained connecting in the last observed snapshot. The newest disk-write
+  event still points to a SQLite checkpoint during upload scheduling.
+  Stable service discovery, sustained capture recovery, and the reason
+  for the watchdog termination remain unverified.
+  [Mobile request errors](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-38)
+  · [Mobile timeout](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-39)
+  · [Bluetooth timeout](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2Y)
+  · [Disk writes](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-31)
+  · [Service discovery](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-35)
+  · [Watchdog termination](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-1N).
+- **Retrospective.** Matching the native event time and app runtime
+  distinguished an initial Bluetooth reconnection from later disconnects.
+  Add this join to the Sentry triage runbook for delayed native journals.
+  Codex's manual MCP callback completed authorization when the remote
+  browser could not reach the loopback URL.
+  [Codex CLI reference](https://developers.openai.com/codex/cli/reference/#codex-mcp).
