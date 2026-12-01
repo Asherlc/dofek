@@ -229,6 +229,7 @@ export default function OverviewScreen() {
       {findings != null ? (
         <InsightsFindingsFeed
           findings={findings}
+          evaluation={findingsQuery.data}
           units={units}
           showEmpty={false}
           onOpenStrength={() =>

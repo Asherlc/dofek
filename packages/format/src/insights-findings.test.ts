@@ -10,6 +10,7 @@ import {
   strengthFinding,
 } from "./insights-findings.fixtures.ts";
 import {
+  formatFindingCard,
   formatFindingDetail,
   formatFindingTitle,
   groupInsightFindings,
@@ -19,6 +20,31 @@ import {
 import { UnitConverter } from "./units.ts";
 
 describe("insights findings formatting", () => {
+  it("formats an overnight reading and its earlier observation date", () => {
+    expect(
+      formatFindingCard(hrvAnomalyFinding, new UnitConverter("metric"), "en-US", "2026-04-19"),
+    ).toMatchObject({
+      value: "42",
+      unit: "ms",
+      context: "Usually 60 ms · Apr 18",
+      direction: "down",
+    });
+  });
+
+  it("formats the signed change and both trend periods in the preferred units", () => {
+    expect(
+      formatFindingCard(bodyTrendFinding, new UnitConverter("imperial"), "en-US"),
+    ).toMatchObject({
+      value: "+8.8",
+      unit: "lb",
+      direction: "up",
+      periods: [
+        { range: "Nov 16–Nov 29", value: "185.2 lb", count: "7 measurements" },
+        { range: "Sep 21–Nov 15", value: "176.4 lb", count: "28 measurements" },
+      ],
+    });
+  });
+
   it("titles each kind with plain language and keeps the existing climbing titles", () => {
     expect(formatFindingTitle(sleepDurationFinding)).toBe("Sleep duration changed");
     expect(formatFindingTitle(sleepOnsetFinding)).toBe("Sleep onset changed");

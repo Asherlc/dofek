@@ -16,6 +16,27 @@ const units = new UnitConverter("metric");
 afterEach(cleanup);
 
 describe("InsightsFindingsFeed", () => {
+  it("shows dashboard findings with an accessible, initially closed comparison", () => {
+    render(
+      <InsightsFindingsFeed
+        findings={[hrvAnomalyFinding, bodyTrendFinding]}
+        units={units}
+        locale="en-US"
+        evaluation={{ evaluatedAt: "2026-11-30T02:30:00Z", timezone: "America/Los_Angeles" }}
+      />,
+    );
+    expect(screen.getByText("As of Nov 29")).toBeTruthy();
+    expect(screen.getByText("Overnight")).toBeTruthy();
+    expect(screen.getByText("Body trends")).toBeTruthy();
+    expect(screen.getByText("+4.0")).toBeTruthy();
+    const trigger = screen.getByRole("button", { name: "View comparison for Trend weight" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("28 measurements")).toBeNull();
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("28 measurements")).toBeTruthy();
+  });
+
   it("renders one heading and preserves server order", () => {
     render(
       <InsightsFindingsFeed findings={[sleepDurationFinding, hrvAnomalyFinding]} units={units} />,
