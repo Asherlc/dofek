@@ -41071,3 +41071,25 @@ Local qualification and CI are separate from production throughput acceptance. T
   `activity-sensor-sample-read-model.integration.test.ts` passed afterward.
   Wait for required CI on the correction, then recheck affected dependency
   branches on the corrected base.
+
+## 2026-12-01 (UTC) — Findings PR blocked by shared CI and dependency audit
+
+- **Impact.** PR #3574 failed required CI. The audit also failed on main.
+  [PR CI](https://github.com/Asherlc/dofek/actions/runs/46714430026) ·
+  [Main audit](https://github.com/Asherlc/dofek/actions/runs/46584559341/job/142427203393)
+- **Cause.** `diff-cover` reported 59.3% on changed Findings formatter lines,
+  below 80%. Stryker reported `Final mutation score 49.14 under breaking
+  threshold 75`. Shared tests omitted card formatting cases and dashboard
+  grouping. `pnpm audit --prod --audit-level=high --ignore-registry-errors`
+  independently failed on the critical `cross-spawn` advisory.
+  [Shared unit job](https://github.com/Asherlc/dofek/actions/runs/46714430026/job/142883264038) ·
+  [Shared mutation job](https://github.com/Asherlc/dofek/actions/runs/46714430026/job/142883990639) ·
+  [GitHub advisory](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)
+- **Fix and verification.** Add shared unit tests for the missing behaviors
+  and resolve affected `cross-spawn` versions to patched releases 6.0.10
+  and 7.1.2. The frozen install and production audit passed locally. The
+  repaired shared suite passed 4,251 tests, with 100% changed-line coverage
+  and an 86.21% mutation score using the original CI ranges.
+- **Remaining risk and follow-up.** The audit still reports low and moderate
+  advisories. Confirm the corrected CI run and remove overrides when the
+  transitive dependency constraints resolve to patched releases on their own.
