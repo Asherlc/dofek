@@ -12,5 +12,5 @@ Use the Redpanda R2 archive or ClickHouse metric-stream data for any future ML
 training export implementation.
 
 ## Testing
-- **Contract Validation**: `tests/test_contract_validation.py` ensures the export schema matches the main application expectations.
+- **Wearable model**: Run the corpus pipeline and episode scoring tests on synthetic Parquet shards and references.
 - **Export retirement**: `tests/test_export.py` verifies the retired CLI/export entrypoints fail with the migration message.

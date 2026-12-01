@@ -1,30 +1,93 @@
 # Dofek ML
 
-Machine Learning and data export pipeline for Dofek.
+Offline model training and evaluation for Dofek.
 
-## Features
-- **Training Export**: The old Postgres-backed `metric_stream` export is retired.
-- **Data Loading**: Utilities for loading exported Parquet data into Python environments.
-- **Training**: Core model training logic.
+## Wearable event detection
 
-## Technical Details
-- **Architecture**:
-  - Local ML training scripts and Parquet loading utilities for R2/ClickHouse-derived datasets.
-- **Infrastructure**:
-  - Container image kept for local ML workflows (`packages/ml/Dockerfile`).
-  - Uses `uv` for dependency management.
-- **Data Model**:
-  - Parquet files are organized by athlete and date range.
-  - Stored in a directory structure defined by `JOB_FILES_DIR`.
+The fused CNN takes ordered physiological and motion
+samples, learns one class per minute, and converts consecutive predictions into
+sleep and workout episodes. Sleep and nap references teach the same sleep
+state. Evaluation reports overnight sleep and 10–20 minute naps separately.
+Missing readings carry an observation mask. The model learns normalization and
+class weights from labeled training minutes. [PyTorch documentation](https://docs.pytorch.org/docs/stable/generated/torch.nn.Conv1d.html)
 
-## Usage
-Postgres `fitness.metric_stream` training export is retired. Use the Redpanda R2
-archive or ClickHouse metric-stream data for ML training datasets.
+Prepare private Parquet shards from reconciled Redpanda R2 or ClickHouse
+sensor data. Resolve duplicates, revisions and deletions before writing
+Parquet. Use one sensor source per stream within a timeline. Each file has
+`recorded_at_ms` as a nonnegative UTC Unix timestamp in milliseconds and wide
+numeric sensor columns. For delayed or derived readings, set `available_at_ms`
+to the time the reading became available, at or after `recorded_at_ms`. The
+trainer uses that timestamp for alignment. Each file's Parquet metadata must
+include `dofek_account` and `dofek_stream` matching the manifest. Use each
+account's ID or a stable alias as its timeline ID, once per account.
+Use chronological, disjoint minute ranges across
+shards within an account. Keep shard sizes bounded, for example one account
+and UTC day per shard. The trainer reads one shard at a time. It averages
+multiple readings in a sample slot and preserves missing slots and minutes.
 
-The retired CLI entrypoint still reports the migration path clearly:
-```bash
-dofek-export --output-dir /tmp/unused
+The private manifest lists accounts eligible for the run, their reference
+files, and available shard streams. Parquet paths are relative to the
+manifest. The `metric` branch uses 1 Hz, and additional named branches use
+their configured sample rate of at least 2 Hz. Keep each stream's sensor
+units, device placement and axes consistent. Supply independent power and
+cadence when a sensor records them outside logged-workout imports. Keep
+IDs, activity-derived fields and target labels out of the sensor columns.
+
+```json
+{
+  "cutoff_minute": 29928000,
+  "streams": {
+    "metric": {
+      "rate_hz": 1,
+      "channels": ["sensor_heart_rate", "sensor_skin_temperature"]
+    },
+    "whoop": {
+      "rate_hz": 50,
+      "channels": ["sensor_acceleration_x", "sensor_acceleration_y", "sensor_acceleration_z"]
+    }
+  },
+  "timelines": [
+    {
+      "id": "eligible-account",
+      "references": "reference-events.json",
+      "shards": [{"metric": "metrics.parquet", "whoop": "motion.parquet"}],
+      "evaluation_only": false
+    }
+  ]
+}
 ```
+
+Reference files are JSON objects with `account` matching the timeline ID and
+an `events` array. Each event has `kind`, `start_minute` and `end_minute`.
+Use UTC epoch minutes and an exclusive end. Use `overnight`,
+`nap`, `quiet_awake`, or the activity label. Supply only observed labels.
+Unlabeled or conflicting training minutes are left out. The cutoff divides
+whole reference intervals into earlier training and later evaluation.
+Set `evaluation_only` for an account to keep its entire timeline out of fitting
+and score the observed minutes at and after the cutoff.
+
+Run from the repository root. Choose a new output directory each time.
+
+```sh
+rtk proxy uv run --project packages/ml --locked --extra training \
+  python -m dofek_ml.event_detection_pipeline /private/corpus.json /private/wearable-run
+```
+
+Use `--device` to select an accelerator supported by the installed PyTorch.
+The locked Linux build uses CPU.
+The output directory is private. It holds `model.pt` with weights, stream
+layout, class names and normalization, plus `evaluation.json` with coverage,
+matches, missed events, candidate intervals and boundary errors by account.
+Sensor coverage counts observations by channel. Observed holdout minutes
+count the minutes with at least one channel that also appeared in training.
+The evaluator matches episodes one-to-one with at least 80% reference
+coverage and at least 0.5 intersection over union. Low-confidence predictions
+and missing minutes break bouts. Sleep bouts can start at eight minutes.
+Recall is unavailable for classes with zero covered references.
+
+The pipeline starts at the reconciled Parquet input. The raw R2 archive is
+an event log, and export preparation must preserve account eligibility and
+account deletion. [Metric-stream archive and projection](../../docs/clickhouse-metric-stream.md)
 
 ## Offline climbing send forecasts
 

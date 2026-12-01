@@ -13,8 +13,7 @@ dependencies = [
 
 [project.optional-dependencies]
 training = [
-    "boto3>=1.43.48",
-    "scikit-learn>=1.9.0",
+    "scipy==1.18.1",
     "torch>=2.13.0",
 ]
 matching = [
@@ -101,7 +100,6 @@ testpaths = ["tests"]
 
 [tool.coverage.run]
 source = ["src/dofek_ml"]
-omit = ["src/dofek_ml/training.py"]
 
 [tool.coverage.report]
 fail_under = 80
