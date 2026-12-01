@@ -18,7 +18,7 @@
 
 ## Initial settings and calibration
 
-Use the latest 14 local dates including the evaluation date and four preceding non-overlapping windows of 14 dates each. Require at least three actual measurements in each half of a comparable window, and at least three comparable baseline windows. Require the entire 70-day access window. Use the median of the eligible baseline medians and three times their unscaled median absolute deviation as the variation threshold. The change in recent median must meet or exceed the larger of that threshold and an initial floor of 1 kg or 1 percentage point. Compare at four decimal places to account for floating-point storage and arithmetic. Both recent half-window medians must be strictly on the indicated side of the baseline. These floors and the multiplier are product defaults.
+Use the latest 14 local dates including the evaluation date and four preceding non-overlapping windows of 14 dates each. Require at least three actual measurements in each half of a comparable window, and at least three comparable baseline windows. Require the entire 70-day access window. Use the median of the eligible baseline medians and three times their unscaled median absolute deviation as the variation threshold. Round the absolute median shift and the larger of the variation threshold and metric floor to four decimal places before comparison. The rounded shift must meet or exceed the rounded threshold. The initial floors are 1 kg and 1 percentage point. Both recent half-window medians must be strictly on the indicated side of the baseline. These floors and the multiplier are product defaults.
 
 A synthetic replay used 224 daily observations with repeating daily and weekly variation. Both 14- and 28-day candidates yielded zero episodes in the stable and one-off spike cases. Both yielded one episode for a sustained shift. The first detection was on observation 8 after the change for 14 days and on observation 15 for 28 days. The Dofek connector required reauthentication, so real-history calibration remains unverified. The shorter default is provisional.
 
@@ -31,11 +31,15 @@ A synthetic replay used 224 daily observations with repeating daily and weekly v
 - [x] Add optional typed `trend` evidence to `baseline_deviation` in `packages/server/src/contracts/insights-findings.ts`. Keep legacy required fields for shipped clients. Set `value` and `baselineMean` to the corresponding trend medians, leave observation date and single-reading deviation fields null, and use `notable_deviation`. Supply the existing intent value. Cover the additive evidence in `packages/server/src/contracts/insights-findings.test.ts`.
 - [x] Run the service and contract unit tests and verify recovery and sleep results still pass.
 
+The first service and contract run had seven failures covering trend evidence, threshold and count assertions, goal suppression, and the detector's data read. The final focused run passed all 27 tests. The isolated-spike regression also failed against the original detector and passed against the shared evaluator.
+
 ## Task 2 — Display the comparison
 
 - [x] Add failing formatter tests in `packages/format/src/insights-findings.test.ts` and cover rendering the finding on web and mobile in their `InsightsFindingsFeed.test.tsx` files. Include imperial weight and body-fat change in percentage points.
 - [x] Extend `packages/format/src/insights-findings.ts` with optional trend evidence on the existing finding type. Render its two periods, medians and signed change using shared date and weight formatters. Preserve the existing wording for findings without trend evidence. Use one shared fixture for the two clients and show it in the existing feed stories.
 - [x] Verify the fixture renders on both clients and run the affected unit and mobile suites. Document the behavior and calibration limits in `packages/server/README.md`.
+
+Before implementation, two formatter/web assertions and one mobile feed assertion failed. The same suites subsequently passed all 16 formatter/web tests and all five mobile feed tests.
 
 ## Task 3 — Verify and push
 

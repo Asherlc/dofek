@@ -1,6 +1,7 @@
 /// <reference lib="esnext.temporal" />
 
 import { WhoopClient } from "@dofek/whoop/client";
+import type { WhoopAuthToken } from "@dofek/whoop/types";
 import { z } from "zod";
 import type { SyncDatabase } from "../db/index.ts";
 import {
@@ -12,7 +13,7 @@ import {
   whoopAlarmTimezoneSchema,
   whoopAlarmWakeSchema,
 } from "../providers/whoop/alarm-schedule.ts";
-import { resolveWhoopTokens } from "../providers/whoop/resolve-tokens.ts";
+import { resolveWhoopTokens, WhoopNotConnectedError } from "../providers/whoop/resolve-tokens.ts";
 import { getSharedRedisConnection } from "./queues.ts";
 
 const readAlarmInput = z.object({ timezone: whoopAlarmTimezoneSchema });
@@ -43,7 +44,13 @@ export const whoopAlarmJobDataSchema = z.object({
 export const whoopAlarmJobResultSchema = z.union([
   z.object({ state: whoopAlarmStateSchema }),
   z.object({
-    error: z.enum(["scheduleChanged", "cannotSkip", "requestExpired", "accountUnavailable"]),
+    error: z.enum([
+      "scheduleChanged",
+      "cannotSkip",
+      "requestExpired",
+      "accountUnavailable",
+      "connectionRequired",
+    ]),
   }),
 ]);
 
@@ -71,7 +78,16 @@ export async function processWhoopAlarmJob(
   const key = whoopAlarmSkipKey(job.userId);
   const rawSkip = await connection.get(key);
   const record = rawSkip === null ? null : skipRecordSchema.parse(JSON.parse(rawSkip));
-  const token = await resolveWhoopTokens({ db, userId: job.userId });
+  let token: WhoopAuthToken;
+  try {
+    token = await resolveWhoopTokens({ db, userId: job.userId });
+  } catch (error) {
+    if (error instanceof WhoopNotConnectedError) {
+      return { error: "connectionRequired" };
+    }
+    throw error;
+  }
+
   if (Date.now() >= job.expiresAt) return { error: "requestExpired" };
 
   return processWhoopAlarm(new WhoopClient(token), job.operation, {

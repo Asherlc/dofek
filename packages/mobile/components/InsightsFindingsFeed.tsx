@@ -31,6 +31,7 @@ function HighlightedFinding({
   stackPeriods: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const overnightDirection = !card.periods && card.direction;
   return (
     <View style={styles.highlighted}>
       <View style={styles.highlightHeading}>
@@ -45,9 +46,18 @@ function HighlightedFinding({
             {card.direction === "up" ? "↑" : "↓"}
           </Text>
         ) : null}
-        <Text style={styles.groupTitle}>{title}</Text>
+        <Text accessibilityRole="header" style={styles.groupTitle}>
+          {title}
+        </Text>
       </View>
-      <Text style={styles.reading}>
+      <Text
+        accessibilityLabel={
+          overnightDirection
+            ? `${card.value} ${card.unit}, ${overnightDirection === "up" ? "higher" : "lower"} than usual`
+            : undefined
+        }
+        style={styles.reading}
+      >
         {card.value}
         <Text style={styles.readingUnit}> {card.unit}</Text>
       </Text>

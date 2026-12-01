@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  bodyTrendEvidenceSchema,
   findingsCategorySchema,
   insightFindingSchema,
   insightsFindingsResponseSchema,
@@ -161,6 +162,27 @@ describe("insights findings contract", () => {
         evidence: { ...finding.evidence, trend: { ...trend, change: "up" } },
       }).success,
     ).toBe(false);
+  });
+
+  it("requires positive counts and a signed change consistent with the medians", () => {
+    const trend = {
+      recent: { startDate: "2026-11-16", endDate: "2026-11-29", median: 16.4, observationCount: 7 },
+      baseline: {
+        startDate: "2026-09-21",
+        endDate: "2026-11-15",
+        median: 15.4,
+        observationCount: 28,
+      },
+      change: 1,
+    };
+    expect(bodyTrendEvidenceSchema.safeParse(trend).success).toBe(true);
+    expect(
+      bodyTrendEvidenceSchema.safeParse({
+        ...trend,
+        recent: { ...trend.recent, observationCount: 0 },
+      }).success,
+    ).toBe(false);
+    expect(bodyTrendEvidenceSchema.safeParse({ ...trend, change: -1 }).success).toBe(false);
   });
 
   it("rejects missing evidence and unknown kinds", () => {

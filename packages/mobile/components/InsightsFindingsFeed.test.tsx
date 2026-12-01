@@ -28,6 +28,9 @@ describe("InsightsFindingsFeed", () => {
     expect(screen.getByText("As of Nov 29")).toBeTruthy();
     expect(screen.getByText("Overnight")).toBeTruthy();
     expect(screen.getByText("Body trends")).toBeTruthy();
+    expect(screen.getByText("Heart rate variability").getAttribute("role")).toBe("header");
+    expect(screen.getByText("Trend weight").getAttribute("role")).toBe("header");
+    expect(screen.getByLabelText("42 ms, lower than usual")).toBeTruthy();
     expect(screen.getByText("+4.0")).toBeTruthy();
     const trigger = screen.getByRole("button", { name: "View comparison for Trend weight" });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
@@ -49,7 +52,7 @@ describe("InsightsFindingsFeed", () => {
   });
 
   it("renders the shared body trend evidence with its dated periods", () => {
-    render(<InsightsFindingsFeed findings={[bodyTrendFinding]} units={units} />);
+    render(<InsightsFindingsFeed findings={[bodyTrendFinding]} units={units} locale="en-US" />);
     expect(screen.getByText("Trend weight")).toBeTruthy();
     expect(screen.getByText(/84\.0 kg across Nov 16–Nov 29/)).toBeTruthy();
     expect(screen.getByText(/up 4\.0 kg/)).toBeTruthy();

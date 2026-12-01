@@ -5,10 +5,12 @@ import {
   formatClimbingVolumeIncrease,
 } from "./climbing-volume.ts";
 import {
+  formatBodyCompositionNumber,
   formatDateShort,
   formatDateYmdInTimeZone,
   formatDurationMinutes,
   formatHour,
+  formatHRVMeasurement,
   formatNumber,
   formatSigned,
 } from "./format.ts";
@@ -211,12 +213,17 @@ export function formatFindingCard(
       : null;
     const formatPeriod = (period: TrendPeriodLike) => ({
       range: formatPeriodRange(period, locale),
-      value: weight ? units.formatWeight(period.median).text : `${formatNumber(period.median)}%`,
+      value: weight
+        ? units.formatWeight(period.median).text
+        : `${formatBodyCompositionNumber(period.median)}%`,
       count: `${period.observationCount} measurements`,
     });
     const recentPeriod = formatPeriod(recent);
+    const displayChange = weight
+      ? formatSigned(units.convertWeight(change))
+      : `${change > 0 && Number.isFinite(change) ? "+" : ""}${formatBodyCompositionNumber(change)}`;
     return {
-      value: formatSigned(weight ? units.convertWeight(change) : change),
+      value: displayChange,
       unit: weightUnit ?? "percentage points",
       context: `${recentPeriod.value} · ${recentPeriod.range}`,
       direction: change > 0 ? "up" : "down",
@@ -225,6 +232,10 @@ export function formatFindingCard(
   }
   if (!overnightMetrics.has(metric) || value == null || baselineMean == null) return null;
   const unit = METRIC_UNITS[metric];
+  const formatReading = (reading: number) =>
+    metric === "hrv"
+      ? formatHRVMeasurement(reading).text.replace(/ ms$/, "")
+      : formatNumber(reading, Number.isInteger(reading) ? 0 : 1);
   const dateLabel =
     observedOn && observedOn !== evaluationDate
       ? ` · ${formatDateShort(observedOn, { locale, timeZone: "UTC" })}`
@@ -232,9 +243,9 @@ export function formatFindingCard(
   const direction =
     finding.kind === "daily_anomaly" ? finding.evidence.zScore : finding.evidence.deviation;
   return {
-    value: formatNumber(value, Number.isInteger(value) ? 0 : 1),
+    value: formatReading(value),
     unit,
-    context: `Usually ${formatNumber(baselineMean, Number.isInteger(baselineMean) ? 0 : 1)} ${unit}${dateLabel}`,
+    context: `Usually ${formatReading(baselineMean)} ${unit}${dateLabel}`,
     direction: direction == null || direction === 0 ? null : direction > 0 ? "up" : "down",
     periods: null,
   };
@@ -247,7 +258,11 @@ function formatTrendPeriod(
   locale?: string,
 ): string {
   const range = formatPeriodRange(period, locale);
-  return `${formatMetricValue(metric, period.median, units)} across ${range} (${period.observationCount} measurements)`;
+  const value =
+    metric === "body_fat_percentage"
+      ? `${formatBodyCompositionNumber(period.median)} %`
+      : formatMetricValue(metric, period.median, units);
+  return `${value} across ${range} (${period.observationCount} measurements)`;
 }
 
 function formatTrendChange(metric: string, change: number, units?: UnitConverter): string {
@@ -256,7 +271,7 @@ function formatTrendChange(metric: string, change: number, units?: UnitConverter
     return `${direction} ${units.formatWeight(Math.abs(change)).text}`;
   }
   if (metric === "body_fat_percentage") {
-    return `${direction} ${formatNumber(Math.abs(change))} percentage points`;
+    return `${direction} ${formatBodyCompositionNumber(Math.abs(change))} percentage points`;
   }
   return `${direction} ${formatNumber(Math.abs(change))}`;
 }

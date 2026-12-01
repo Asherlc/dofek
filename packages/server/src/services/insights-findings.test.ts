@@ -545,6 +545,16 @@ describe("loadInsightsFindings", () => {
     expect(result.findings).toEqual([]);
   });
 
+  it("rejects opposite-direction halves even when the overall change meets the floor", async () => {
+    const changeByDate = (daysAgo: number) => (daysAgo >= 14 ? 0 : daysAgo >= 7 ? -1 : 3);
+    setBodyObservations(
+      bodySeries((daysAgo) => 80 + changeByDate(daysAgo)),
+      bodySeries((daysAgo) => 20 + changeByDate(daysAgo)),
+    );
+    const result = await loadInsightsFindings(baseInput({ category: "body" }));
+    expect(result.findings).toEqual([]);
+  });
+
   it("applies the change floor exactly and rejects a smaller change", async () => {
     setBodyObservations(
       bodySeries((daysAgo) => (daysAgo < 14 ? 81 : 80)),
@@ -591,6 +601,25 @@ describe("loadInsightsFindings", () => {
       "baseline_deviation:body_fat_percentage",
     ]);
     expect(mocks.bodyCompRows.every((row) => row.weight_kg === null)).toBe(true);
+  });
+
+  it("uses the first canonical body-fat reading on each local date", async () => {
+    setBodyObservations(
+      [],
+      bodySeries((daysAgo) => (daysAgo < 14 ? 24 : 20)),
+    );
+    mocks.bodyCompRows = mocks.bodyCompRows
+      .reverse()
+      .flatMap((row) =>
+        row.date >= dateDaysBefore(13)
+          ? [row, { ...row, recorded_at: `${row.date}T12:00:00.000Z`, body_fat_pct: 18 }]
+          : [row],
+      );
+    const result = await loadInsightsFindings(baseInput({ category: "body" }));
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.evidence).toMatchObject({
+      trend: { recent: { median: 24, observationCount: 7 }, change: 4 },
+    });
   });
 
   it("keeps a meaningful change within historical variation out of the feed", async () => {

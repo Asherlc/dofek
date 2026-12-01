@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { formatClimbingAttemptIncrease, formatClimbingVolumeIncrease } from "./climbing-volume.ts";
 import {
   bodyTrendFinding,
@@ -41,9 +41,12 @@ const metricUnits = new UnitConverter("metric");
 
 describe("insights findings formatting", () => {
   it("formats an overnight reading and its earlier observation date", () => {
-    expect(
-      formatFindingCard(hrvAnomalyFinding, new UnitConverter("metric"), "en-US", "2026-04-19"),
-    ).toMatchObject({
+    assert(hrvAnomalyFinding.kind === "daily_anomaly");
+    const finding = {
+      ...hrvAnomalyFinding,
+      evidence: { ...hrvAnomalyFinding.evidence, value: 42.4, baselineMean: 59.8 },
+    };
+    expect(formatFindingCard(finding, metricUnits, "en-US", "2026-04-19")).toMatchObject({
       value: "42",
       unit: "ms",
       context: "Usually 60 ms · Apr 18",

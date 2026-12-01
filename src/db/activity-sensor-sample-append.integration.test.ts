@@ -180,6 +180,37 @@ describe("activity sensor sample append reconciliation", () => {
     });
     expect(removed.get(unrelatedGroupId)).toEqual(initial.get(unrelatedGroupId));
 
+    // Inlining batch_samples alone expands this replay to eight read steps.
+    await client.command({ query: "SYSTEM FLUSH LOGS query_log, processors_profile_log" });
+    const profileQuery = await client.query({
+      query: `
+        SELECT toUInt32(uniqExact(plan_step)) AS scanSteps
+        FROM system.processors_profile_log
+        WHERE plan_step_name = 'ReadFromMergeTree'
+          AND plan_step_description IN ({table_name:String}, {deduped_table_name:String})
+          AND startsWith(name, 'MergeTreeSelect')
+          AND query_id = (
+            SELECT query_id
+            FROM system.query_log
+            WHERE type = 'QueryFinish'
+              AND has(tables, {table_name:String})
+              AND query_kind = 'Insert'
+              AND position(query, 'model.dofek_analytics.activity_sensor_sample') > 0
+            ORDER BY event_time_microseconds DESC
+            LIMIT 1
+          )
+      `,
+      query_params: {
+        table_name: `${database}.activity_sensor_sample`,
+        deduped_table_name: `${database}.deduped_sensor`,
+      },
+      format: "JSONEachRow",
+    });
+    const [{ scanSteps }] = z
+      .tuple([z.object({ scanSteps: z.number().int().positive() })])
+      .parse(await profileQuery.json());
+    expect(scanSteps).toBeLessThan(8);
+
     await updateMembers("2026-09-08", 3, [movedMemberId, retainedMemberId]);
     await build("2026-09-08", "2026-09-09");
     const restored = await readSamples();

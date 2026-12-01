@@ -465,6 +465,8 @@ async function loadBodyFindings(
     minimumChange: 1,
   });
   const bodyFatTrend = evaluateBodyTrend({
+    // The reader orders canonical observations by recorded_at. The evaluator
+    // keeps the first finite body-fat reading on each local date.
     observations: bodyFatRows.flatMap((row) =>
       row.body_fat_pct == null ? [] : [{ date: row.date, value: row.body_fat_pct }],
     ),
