@@ -26,7 +26,8 @@
     }],
     query_settings={
         'max_threads': 1,
-        'join_use_nulls': 1
+        'join_use_nulls': 1,
+        'enable_materialized_cte': 1
     }
 ) }}
 
@@ -71,7 +72,7 @@ sensor_batch_samples AS (
 {% if replay_canonical_changes %}
 -- A canonical change can affect a published key without a new sensor event.
 -- Replay only keys already published for groups changed during this batch.
-activity_replay_keys AS (
+activity_replay_keys AS MATERIALIZED (
     SELECT published.*
     FROM {{ this }} AS published FINAL
     WHERE (published.user_id, published.activity_id) IN (
@@ -83,7 +84,7 @@ activity_replay_keys AS (
 ),
 {% endif %}
 
-batch_samples AS (
+batch_samples AS {% if replay_canonical_changes %}MATERIALIZED {% endif %}(
     SELECT
         sensor_batch_samples.*,
         CAST(NULL AS Nullable(UUID)) AS replay_activity_id

@@ -92,6 +92,21 @@ describe("whoopAlarmRouter", () => {
     });
   });
 
+  it("maps connectionRequired to PRECONDITION_FAILED", async () => {
+    captureException.mockClear();
+    enqueue.mockResolvedValueOnce({ error: "connectionRequired" });
+    const caller = whoopAlarmRouter.createCaller({ userId: "signed-in-user" });
+    await expect(caller.schedule({ timezone })).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+      message: "Connect WHOOP in Dofek before using cloud alarm controls.",
+    });
+    expect(enqueue).toHaveBeenLastCalledWith("signed-in-user", {
+      action: "read",
+      timezone,
+    });
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
   it("reports queue failures and returns a gateway error", async () => {
     const failure = new Error("Queue connection failed");
     enqueue.mockRejectedValueOnce(failure);

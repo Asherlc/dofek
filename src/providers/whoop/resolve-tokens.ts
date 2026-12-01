@@ -7,6 +7,16 @@ import { deleteTokens, loadTokens, saveTokens } from "../../db/tokens.ts";
 import { logger } from "../../logger.ts";
 import { ProviderStoredIdentityMissingError, RefreshTokenRevokedError } from "../auth-errors.ts";
 
+/**
+ * Thrown when WHOOP has no stored refresh credential, so no cloud alarm
+ * operation can proceed without reconnecting first.
+ */
+export class WhoopNotConnectedError extends Error {
+  constructor() {
+    super("WHOOP not connected — authenticate via the web UI");
+  }
+}
+
 export const WHOOP_PROVIDER_ID = "whoop";
 
 type FetchFn = typeof globalThis.fetch;
@@ -60,7 +70,7 @@ export async function resolveWhoopTokens(options: {
 
   const stored = await loadTokens(db, WHOOP_PROVIDER_ID, userId);
   if (!stored?.refreshToken) {
-    throw new Error("WHOOP not connected — authenticate via the web UI");
+    throw new WhoopNotConnectedError();
   }
 
   const storedUserId = parseWhoopUserIdFromScopes(stored.scopes);

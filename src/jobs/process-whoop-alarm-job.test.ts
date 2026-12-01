@@ -1,7 +1,7 @@
 import type { WhoopSmartAlarmScheduleResponse } from "@dofek/whoop/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockDatabase } from "../providers/test-helpers.ts";
-import { resolveWhoopTokens } from "../providers/whoop/resolve-tokens.ts";
+import { resolveWhoopTokens, WhoopNotConnectedError } from "../providers/whoop/resolve-tokens.ts";
 import {
   processWhoopAlarm,
   processWhoopAlarmJob,
@@ -15,7 +15,10 @@ const { createClient, redis } = vi.hoisted(() => ({
 }));
 
 vi.mock("@dofek/whoop/client", () => ({ WhoopClient: createClient }));
-vi.mock("../providers/whoop/resolve-tokens.ts", () => ({ resolveWhoopTokens: vi.fn() }));
+vi.mock(import("../providers/whoop/resolve-tokens.ts"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  resolveWhoopTokens: vi.fn(),
+}));
 vi.mock("./queues.ts", () => ({
   getSharedRedisConnection: vi.fn(() => ({ client: Promise.resolve(redis) })),
 }));
@@ -297,4 +300,19 @@ describe("processWhoopAlarmJob", () => {
       }
     },
   );
+
+  it("handles WhoopNotConnectedError and returns connectionRequired", async () => {
+    vi.mocked(resolveWhoopTokens).mockRejectedValueOnce(new WhoopNotConnectedError());
+    await expect(processWhoopAlarmJob(job, db)).resolves.toEqual({
+      error: "connectionRequired",
+    });
+    expect(createClient).not.toHaveBeenCalled();
+  });
+
+  it("propagates unexpected token lookup failures", async () => {
+    const error = new Error("Token lookup failed");
+    vi.mocked(resolveWhoopTokens).mockRejectedValueOnce(error);
+    await expect(processWhoopAlarmJob(job, db)).rejects.toBe(error);
+    expect(createClient).not.toHaveBeenCalled();
+  });
 });

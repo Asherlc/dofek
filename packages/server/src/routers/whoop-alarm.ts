@@ -40,6 +40,11 @@ async function runAlarmOperation(userId: string, operation: WhoopAlarmJobData["o
         code: "FORBIDDEN",
         message: "This Dofek account cannot change WHOOP alarms.",
       });
+    case "connectionRequired":
+      throw new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message: "Connect WHOOP in Dofek before using cloud alarm controls.",
+      });
   }
 }
 
