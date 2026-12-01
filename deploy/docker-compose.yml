@@ -854,7 +854,7 @@ services:
     volumes:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     configs:
-      - source: otel_collector_config_v6
+      - source: otel_collector_config_v7
         target: /etc/otelcol-contrib/config.yaml
 
   ota:
@@ -997,7 +997,7 @@ configs:
   # Swarm config objects are immutable: when otel-collector-config.yaml changes,
   # bump this key's version suffix (e.g. _v2) so a new config object is created
   # and the collector rolls onto it — same convention as netdata_db_limits_v2.
-  otel_collector_config_v6:
+  otel_collector_config_v7:
     file: ./otel-collector-config.yaml
   kafka_jmx_exporter_v1:
     file: ./kafka/jmx-exporter.yaml
