@@ -1766,6 +1766,27 @@ describe("WhoopClient.getSmartAlarmSchedules", () => {
     const client = new WhoopClient(makeToken(), globalThis.fetch);
     await expect(client.getSmartAlarmSchedules()).rejects.toThrow();
   });
+
+  it("throws generic error for non-rate-limit non-service-unavailable status", async () => {
+    smartAlarmServer.use(
+      http.get("https://api.prod.whoop.com/smart-alarm-bff/v1/schedule/all", () =>
+        HttpResponse.text("forbidden", { status: 403 }),
+      ),
+    );
+
+    const client = new WhoopClient(makeToken(), globalThis.fetch);
+    const error = await client.getSmartAlarmSchedules().catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(WhoopRateLimitError);
+    expect(error).not.toBeInstanceOf(ProviderServiceUnavailableError);
+    expect(error).toSatisfy(
+      (value: unknown) =>
+        value instanceof Error &&
+        value.message.includes("403") &&
+        !value.message.includes("forbidden"),
+    );
+  });
 });
 
 describe("WhoopClient.overrideSmartAlarm", () => {
