@@ -60,6 +60,34 @@ Full API documentation is in [`whoop-api.openapi.yaml`](whoop-api.openapi.yaml) 
   [workout activity types](https://developer.apple.com/documentation/healthkit/hkworkoutactivitytype)
   and [workout session location type](https://developer.apple.com/documentation/healthkit/hkworkoutsessionlocationtype).
 
+## Wake alarms
+
+Wrist Alarm uses the signed-in Dofek account and its connected WHOOP
+credentials. The Dofek API sends alarm requests through the WHOOP alarm
+worker so the iPhone can keep Bluetooth and WHOOP account operations
+separate.
+
+| Dofek procedure | Behavior |
+| --- | --- |
+| `whoopAlarm.schedule` | Reads fixed wake schedules and calculates the next occurrence in the requested IANA time zone. |
+| `whoopAlarm.save` | Creates or edits one fixed wake schedule with a local time and repeat days. |
+| `whoopAlarm.setEnabled` | Enables or disables the account’s WHOOP wake schedule. |
+| `whoopAlarm.skipNext` | Verifies the expected next occurrence and applies a temporary override. |
+
+The skip requires the expected occurrence’s schedule ID and UTC timestamp.
+The worker rejects a changed occurrence and avoids an account-wide
+override when another active alarm would be affected. It retains the
+applied occurrence in Redis until that wake time so a refresh can return
+the following wake. The iPhone then programs the following wake over
+Bluetooth and verifies the stored wake time. A disconnect during that step
+leaves the cloud schedule available for the next strap sync.
+
+The upstream paths and field names come from the WHOOP Android 5.479.1
+alarm client and its serialized schedule models. Fixed schedules use
+`EXACT_TIME`, a local `HH:mm:ss` time, and UTC offset `+HHMM` or `-HHMM`.
+Smart wake modes remain managed by WHOOP.
+[Inspected Android build](https://www.apkmirror.com/apk/whoop/whoop/whoop-5-479-1-release/whoop-5-479-1-2-android-apk-download/) · [Bluetooth alarm details](https://github.com/Asherlc/dofek/blob/5c00ca2c6f3f9ca2e68ed8596666548416a37bd3/docs/whoop-ble-protocol.md#haptic-alarms)
+
 ## Strength Trainer Data (exercises, sets, reps, weight)
 
 ### Status: Discovered via APK decompilation (March 2026)

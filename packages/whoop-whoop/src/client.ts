@@ -16,6 +16,7 @@ import type {
   WhoopMetricValue,
   WhoopSignInResult,
   WhoopSleepRecord,
+  WhoopSmartAlarmScheduleResponse,
   WhoopVerificationMethod,
   WhoopWeightliftingWorkoutResponse,
 } from "./types.ts";
@@ -129,6 +130,19 @@ const whoopDeveloperWorkoutListResponseSchema = z
     next_token: z.string().nullable().optional(),
   })
   .passthrough();
+
+const whoopSmartAlarmScheduleSchema = z.object({
+  schedule_id: z.string(),
+  alarm_mode: z.string(),
+  latest_wake_time: z.string(),
+  alarm_on: z.boolean(),
+  scheduled_days: z.array(z.string()),
+});
+
+const whoopSmartAlarmScheduleResponseSchema = z.object({
+  schedule_enabled: z.boolean(),
+  alarm_schedule_list: z.array(whoopSmartAlarmScheduleSchema),
+});
 
 /** Safely extract a nested record from an untyped record */
 function getRecord(obj: Record<string, unknown>, key: string): Record<string, unknown> | undefined {
@@ -420,7 +434,7 @@ export class WhoopClient {
     return userId;
   }
 
-  async #get<T>(url: string, params?: Record<string, string>, attempt = 0): Promise<T> {
+  #buildApiUrl(url: string, params?: Record<string, string>): URL {
     const requestUrl = new URL(url);
     if (params) {
       for (const [key, value] of Object.entries(params)) {
@@ -428,6 +442,64 @@ export class WhoopClient {
       }
     }
     requestUrl.searchParams.set("apiVersion", WHOOP_API_VERSION);
+    return requestUrl;
+  }
+
+  async #requestAlarm(
+    method: "GET" | "POST" | "PUT",
+    url: string,
+    body?: unknown,
+  ): Promise<Response> {
+    const requestUrl = this.#buildApiUrl(url);
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.#accessToken}`,
+      "User-Agent": "WHOOP/4.0",
+    };
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+
+    const response = await this.#fetchFn(requestUrl.toString(), {
+      method,
+      headers,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+
+    const retryAfterSeconds =
+      response.status === 429 ? parseRetryAfterHeader(response.headers.get("Retry-After")) : null;
+
+    this.#onRequest?.({
+      userId: this.#userId,
+      endpoint: requestUrl.pathname,
+      status: response.status,
+      attempt: 0,
+      retryAfterSeconds,
+      timestamp: new Date(),
+    });
+
+    if (response.ok) {
+      return response;
+    }
+
+    // Consume the body without exposing it in thrown messages or error fields.
+    await response.text().catch(() => "");
+    if (response.status === 429) {
+      throw new WhoopRateLimitError(`WHOOP API rate limit exceeded (429)`, "", retryAfterSeconds);
+    }
+    if (isServiceUnavailableStatus(response.status)) {
+      throw new ProviderServiceUnavailableError({
+        message: `WHOOP API service unavailable (${response.status})`,
+        providerId: "whoop",
+        statusCode: response.status,
+        responseBody: "",
+        retryAfterSeconds: parseRetryAfterHeader(response.headers.get("Retry-After")),
+      });
+    }
+    throw new Error(`WHOOP API error (${response.status})`);
+  }
+
+  async #get<T>(url: string, params?: Record<string, string>, attempt = 0): Promise<T> {
+    const requestUrl = this.#buildApiUrl(url, params);
 
     const response = await this.#fetchFn(requestUrl.toString(), {
       headers: {
@@ -625,6 +697,56 @@ export class WhoopClient {
     return this.#get<WhoopSleepRecord>(`${WHOOP_API_BASE}/sleep-service/v1/sleep-events`, {
       activityId: String(sleepId),
     });
+  }
+
+  async getSmartAlarmSchedules(): Promise<WhoopSmartAlarmScheduleResponse> {
+    const response = await this.#requestAlarm(
+      "GET",
+      `${WHOOP_API_BASE}/smart-alarm-bff/v1/schedule/all`,
+    );
+    const data: unknown = await response.json();
+    return whoopSmartAlarmScheduleResponseSchema.parse(data);
+  }
+
+  async overrideSmartAlarm(disableUntil: string): Promise<void> {
+    await this.#requestAlarm(
+      "PUT",
+      `${WHOOP_API_BASE}/smart-alarm-service/v1/smartalarm/override`,
+      {
+        disable_until: disableUntil,
+        triggered_at: null,
+      },
+    );
+  }
+
+  async saveSmartAlarmSchedule(input: {
+    id?: string;
+    wakeTime: string;
+    days: string[];
+    enabled: boolean;
+    timezoneOffset: string;
+  }): Promise<void> {
+    const url = input.id
+      ? `${WHOOP_API_BASE}/smart-alarm-bff/v1/schedule/${encodeURIComponent(input.id)}`
+      : `${WHOOP_API_BASE}/smart-alarm-bff/v1/schedule`;
+    const method = input.id ? "PUT" : "POST";
+    await this.#requestAlarm(method, url, {
+      latest_wake_time: input.wakeTime,
+      alarm_mode: "EXACT_TIME",
+      enabled: input.enabled,
+      day_of_week_list: input.days,
+      // Protocol-documented field required by create/edit payload.
+      sleep_goal: "",
+      time_zone_offset: input.timezoneOffset,
+    });
+  }
+
+  async setSmartAlarmSchedulesEnabled(enabled: boolean): Promise<void> {
+    const action = enabled ? "enable" : "disable";
+    await this.#requestAlarm(
+      "PUT",
+      `${WHOOP_API_BASE}/smart-alarm-service/v1/alarm-schedule/${action}`,
+    );
   }
 
   /**
