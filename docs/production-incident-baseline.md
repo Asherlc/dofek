@@ -41214,17 +41214,21 @@ Local qualification and CI are separate from production throughput acceptance. T
   `main` with the PR isolated the inherited dependency failure. Record the
   failing command and resolved version before adjusting the lockfile.
 
-## 2026-12-01 (UTC) — Updated ws advisory blocked the production audit
+## 2026-12-01 — A newly reported dependency advisory blocked publication after merge
 
-- **Impact and cause.** The production dependency audit failed on `main`
-  and in the Findings merge worktree. The existing override selected `ws`
-  8.21.0, and the December 1 advisory update raised the affected 8.x range
-  to versions earlier than 8.23.0. The failure blocked CI. Runtime impact
-  was unverified. [Main audit](https://github.com/Asherlc/dofek/actions/runs/46735699448/job/142958907100)
-  · [GitHub advisory](https://github.com/advisories/GHSA-37g9-w4hg-h9qr).
-- **Fix and verification.** Updated the existing override to 8.23.1 and
-  regenerated the lockfile. Frozen installation, the dependency security
-  verifier, and the same production audit command passed locally.
-- **Remaining risk and follow-up.** The audit still reported three low
-  and 24 moderate findings. Recheck the override when upstream dependencies
-  resolve to a patched version.
+- **Symptoms and impact.** The Sentry remediation PR passed CI and merged as
+  `e0ffaa92`. At 20:16 UTC, the production dependency audit for the identical
+  Git tree on `main` exited 1. Production continued serving the earlier image,
+  and the analytics publication guard remained in place.
+  [Passing PR CI](https://github.com/Asherlc/dofek/actions/runs/46727421910)
+  · [Failing main audit](https://github.com/Asherlc/dofek/actions/runs/46735699448/job/142958907100).
+- **Cause and correction.** The audit reported one high-severity finding for
+  the existing workspace override of `ws` 8.21.0. The advisory identifies
+  8.23.0 as the first patched 8.x release. The follow-up updates the existing
+  override and production resolution to 8.23.1. A fresh local audit cleared
+  the high-severity finding without changing the audit gate.
+  [GitHub advisory](https://github.com/advisories/GHSA-37g9-w4hg-h9qr).
+- **Retrospective.** Comparing the Git tree hashes established that the change
+  in audit results came from registry data. Use the exact main audit and
+  production publisher result to confirm release eligibility before starting
+  analytics recovery.
