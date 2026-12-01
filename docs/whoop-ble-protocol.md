@@ -198,8 +198,8 @@ when the haptic motor physically runs.
 [Format-1 response contract](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_TRANSPORT.md#responses-and-correlation) · [Alarm command reference](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_ALARMS.md)
 
 On the supported service, the `0004` event stream reports double taps (14),
-alarm scheduling (56), alarm firing (57), haptic start (60), and haptic
-termination (100). The Swift client's
+alarm scheduling (56), alarm firing (57), alarm cleared (59), haptic start
+(60), and haptic termination (100). The Swift client's
 `alarmEventsAvailable` reports the current subscription status. One
 WHOOP MG capture reports a double tap and haptic termination in the same
 second while an alarm was active. The tap alone also occurs outside alarms.
