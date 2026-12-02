@@ -39,9 +39,7 @@ interface BareDatabaseContext {
 }
 
 async function setupBareDatabase(): Promise<BareDatabaseContext> {
-  const container = await new DiagnosticContainer(
-    "mirror.gcr.io/timescale/timescaledb-ha:pg18.3-ts2.26.4-all",
-  )
+  const container = await new DiagnosticContainer("timescale/timescaledb-ha:pg18.3-ts2.26.4-all")
     .withEnvironment({
       POSTGRES_DB: "test",
       POSTGRES_USER: "test",

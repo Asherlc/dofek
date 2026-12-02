@@ -575,7 +575,8 @@ native dependency set uses Expo 58.1.0, Expo Router 58.0.33, Expo Updates
 [`expo@58.1.0` npm matrix](https://www.npmjs.com/package/expo/v/58.1.0)
 (`bundledNativeModules.json`) and the [lockfile](../../pnpm-lock.yaml) define
 the corresponding SDK-managed versions, including Modules Core 58.2.0 and the
-matching JSI packages. Validate SDK-managed versions with
+matching JSI packages. CI validates compatibility using the installed SDK's
+bundled table. When qualifying dependency updates, run the online check with
 `pnpm tsx ../../scripts/with-env.ts -- pnpm expo install --check` from this package, following Expo's
 [dependency validation guidance](https://docs.expo.dev/more/expo-cli/#configuring-dependency-validation).
 The native dependency set also includes ExpoNetwork, the pnpm patch to
