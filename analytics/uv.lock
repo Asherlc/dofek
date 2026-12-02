@@ -237,17 +237,19 @@ wheels = [
 
 [[package]]
 name = "dbt-clickhouse"
-version = "1.10.3"
+version = "1.10.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "agate" },
     { name = "clickhouse-connect" },
     { name = "clickhouse-driver" },
     { name = "dbt-adapters" },
+    { name = "dbt-common" },
     { name = "dbt-core" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/97/a4/045bdaadf59066510c780351b592ad04ec5ca0e067128e2b535317857c01/dbt_clickhouse-1.10.3.tar.gz", hash = "sha256:cf1dd5787ab83c97548dcbbc7bb580434eab9de52f538aa78d3bf6a54342915d", size = 58828, upload-time = "2026-09-15T17:57:40.128Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cf/89/2a947de2c65bfada3e7789a7f300efbdab3c272d4259b49e7587e6411118/dbt_clickhouse-1.10.4.tar.gz", hash = "sha256:d304b281652a65ba75fc2a860e55f949712286725f7efa8e8bac5272ee83fa63", size = 62756, upload-time = "2026-11-24T11:35:56.277Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b3/9e/5c362e9b4b9cceda077ac9914c85f411a798a03dce81cec090fb6fd56597/dbt_clickhouse-1.10.3-py3-none-any.whl", hash = "sha256:2f377515ae0dc3e36b524ca6c0f70dd5993a1d87ca8152dec543bb6efd88b1cf", size = 74000, upload-time = "2026-09-15T17:57:37.197Z" },
+    { url = "https://files.pythonhosted.org/packages/2a/31/ac55adcc4162d63532d598fdfdba276f7b08f2853a744ae544e9fd33c91e/dbt_clickhouse-1.10.4-py3-none-any.whl", hash = "sha256:59c44932b15397af25d9c46ebcd8f0fd21ad1c2c8f6b48a312e87a2759cf0d0b", size = 78203, upload-time = "2026-11-24T11:35:55.039Z" },
 ]
 
 [[package]]
@@ -390,7 +392,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "dbt-clickhouse", specifier = ">=1.10.3,<1.11" },
+    { name = "dbt-clickhouse", specifier = ">=1.10.4,<1.11" },
     { name = "sqlfluff", git = "https://github.com/sqlfluff/sqlfluff.git?rev=f59543a25e13a9932a8eacc97bdcb6ede35bc011" },
     { name = "sqlfluff-templater-dbt", git = "https://github.com/sqlfluff/sqlfluff.git?subdirectory=plugins%2Fsqlfluff-templater-dbt&rev=f59543a25e13a9932a8eacc97bdcb6ede35bc011" },
 ]
