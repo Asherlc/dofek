@@ -42,6 +42,8 @@ jobs:
             EXPO_PUBLIC_OTEL_ENDPOINT
             EXPO_PUBLIC_OTEL_HEADERS
       - name: Verify dependencies match Expo SDK
+        env:
+          EXPO_OFFLINE: "1"
         run: cd packages/mobile && pnpm expo install --check
       - name: Export iOS bundle
         run: cd packages/mobile && pnpm expo export --platform ios --clear
