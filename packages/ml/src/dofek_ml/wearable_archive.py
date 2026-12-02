@@ -17,6 +17,13 @@ if TYPE_CHECKING:
 
 _CHUNKS_PER_COPY = 4
 _ROWS_PER_WINDOW = 8_000_000
+STANDALONE_READING = """
+    sample.activity IS NULL AND NOT coalesce(sample.workout_conditioned, false)
+        AND NOT (sample.provider = 'apple_health' AND sample.channel = 'step_count'
+                 AND sample.available_at = sample.recorded_at)
+        AND NOT regexp_matches(lower(sample.channel),
+        'calori|(^|_)energy($|_)|(^|_)kilocalorie|sleep_(stage|state|score)|activity_(type|mode|state)')
+"""
 _SCOPE = """
     (deletion.account IS NULL OR sample.account = deletion.account)
     AND (deletion.provider IS NULL OR sample.provider = deletion.provider)
@@ -307,14 +314,17 @@ def _reconcile_partition(connection: duckdb.DuckDBPyConnection, *, create: bool)
     connection.execute(
         "CREATE OR REPLACE TEMP TABLE scope_matches AS " + " UNION ALL ".join(scope_queries)
     )
-    unordered = connection.execute(f"""
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE unordered_identities AS
         WITH scoped AS (
             SELECT DISTINCT account, provider, recorded_at, id,
                 delete_topic AS topic, delete_partition AS partition,
                 delete_position AS event_position
             FROM scope_matches
         )
-        SELECT 1 FROM archive_rows AS sample INNER JOIN scoped
+        SELECT sample.account, sample.provider, sample.recorded_at, sample.id,
+            bool_or({STANDALONE_READING}) AS usable_for_training
+        FROM archive_rows AS sample INNER JOIN scoped
             USING (account, provider, recorded_at, id)
         INNER JOIN archive_deletes AS deletion
             ON scoped.topic = deletion.topic AND scoped.partition = deletion.partition
@@ -326,10 +336,17 @@ def _reconcile_partition(connection: duckdb.DuckDBPyConnection, *, create: bool)
                 max(coalesce(sample.revision, 0)) < deletion.revision
                 AND bool_or(NOT coalesce(({_SCOPE}), false))
             ))
-        LIMIT 1
-        """).fetchone()
-    if unordered is not None:
+        """)
+    unordered = connection.execute("""
+        SELECT count(*), count(*) FILTER (WHERE usable_for_training)
+        FROM unordered_identities
+        """).fetchall()[0]
+    if unordered[1]:
         raise ValueError("Archive positions do not order a deletion and a mutable or legacy row")
+    if unordered[0]:
+        print(
+            f"Excluded {unordered[0]} unordered deletion matches outside model inputs", flush=True
+        )
 
     # Resolve the full latest row before testing its potentially mutable scope.
     connection.execute(f"""
@@ -398,6 +415,11 @@ def _reconcile_partition(connection: duckdb.DuckDBPyConnection, *, create: bool)
         LEFT JOIN archive_tombstones USING (account, provider, recorded_at, id)
         WHERE sample.generation >= coalesce(generations.generation, 0)
           AND coalesce(tombstone_version, -1) < coalesce(2 * sample.revision + 1, 0)
+          AND NOT EXISTS (
+              SELECT 1 FROM unordered_identities AS unordered
+              WHERE unordered.account = sample.account AND unordered.provider = sample.provider
+                AND unordered.recorded_at = sample.recorded_at AND unordered.id = sample.id
+          )
           AND NOT EXISTS (
               SELECT 1 FROM scope_matches AS scoped
               WHERE scoped.account = sample.account AND scoped.provider = sample.provider

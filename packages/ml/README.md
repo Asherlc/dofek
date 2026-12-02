@@ -125,8 +125,9 @@ each account. Each CNN input window and its labels come from that same
 account. It includes only independent measurements in the model inputs
 and uses 20 ms bins for the six-axis Apple Motion stream. It aligns interval
 readings by their reported availability and chooses the device with the most
-readings within each account, source and day. It stops when an unresolved
-archive ordering could change which readings survive a deletion.
+readings within each account, source and day. Reconciliation omits ambiguously
+ordered identities whose revisions are all outside the model inputs. It stops
+if an ambiguously ordered identity could contribute a model input.
 
 For inventories containing the retired direct Postgres backfill, pass
 `--historical-ranges /private/historical-ranges.ndjson` to reconciliation.

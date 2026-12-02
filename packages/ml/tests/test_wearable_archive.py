@@ -174,9 +174,10 @@ def test_reconciles_scoped_changes_without_crossing_account_boundaries(
         ]
 
 
-def test_rejects_ambiguous_delete_after_activity_revision_moves(tmp_path: Path) -> None:
+@pytest.mark.parametrize("standalone", [True, False])
+def test_ambiguous_delete_after_activity_revision_moves(tmp_path: Path, standalone: bool) -> None:
     accounts = tmp_path / "accounts.json"
-    accounts.write_text(json.dumps(["owner"]))
+    accounts.write_text(json.dumps(["owner", "other"]))
     generations = tmp_path / "generations.json"
     generations.write_text("[]")
     archive = tmp_path / "chunk.jsonl.gz"
@@ -191,7 +192,7 @@ def test_rejects_ambiguous_delete_after_activity_revision_moves(tmp_path: Path) 
         "scalar": 75,
     }
     events = (
-        (0, {**sample, "operationRevision": "2", "activityId": "after"}),
+        (0, {**sample, "operationRevision": "2", "activityId": None if standalone else "after"}),
         (1, {**sample, "operationRevision": "1", "activityId": "before"}),
         (
             0,
@@ -202,6 +203,7 @@ def test_rejects_ambiguous_delete_after_activity_revision_moves(tmp_path: Path) 
                 "scope": {"userId": "owner", "activityId": "before"},
             },
         ),
+        (1, {**sample, "operationRevision": "2", "userId": "other"}),
     )
     with gzip.open(archive, "wt") as output:
         for position, (partition, event) in enumerate(events):
@@ -214,8 +216,16 @@ def test_rejects_ambiguous_delete_after_activity_revision_moves(tmp_path: Path) 
                 "event": event,
             }
             output.write(json.dumps(record) + "\n")
-    with pytest.raises(ValueError, match="Archive positions do not order"):
-        reconcile_archive([archive], accounts, generations, tmp_path / "archive.duckdb")
+    database = tmp_path / "archive.duckdb"
+    if standalone:
+        with pytest.raises(ValueError, match="Archive positions do not order"):
+            reconcile_archive([archive], accounts, generations, database)
+    else:
+        reconcile_archive([archive], accounts, generations, database)
+        with duckdb.connect(str(database), read_only=True) as connection:
+            assert connection.execute("SELECT account FROM wearable_samples").fetchall() == [
+                ("other",)
+            ]
 
 
 def test_orders_historical_rows_before_live_changes_within_each_account(

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 import duckdb
 import pyarrow.parquet as pq
 
-from dofek_ml.wearable_archive import reconcile_archive
+from dofek_ml.wearable_archive import STANDALONE_READING, reconcile_archive
 
 if TYPE_CHECKING:
     from datetime import date
@@ -23,13 +23,6 @@ if TYPE_CHECKING:
     import pyarrow as pa
 
 
-_STANDALONE = """
-    activity IS NULL AND NOT coalesce(workout_conditioned, false)
-        AND NOT (provider = 'apple_health' AND channel = 'step_count'
-                 AND available_at = recorded_at)
-        AND NOT regexp_matches(lower(channel),
-        'calori|(^|_)energy($|_)|(^|_)kilocalorie|sleep_(stage|state|score)|activity_(type|mode|state)')
-"""
 _MOTION = "provider = 'apple_motion' AND channel = 'imu' AND length(vector) = 6"
 _AXES = (
     "acceleration_x",
@@ -70,10 +63,10 @@ def _day_readings(
         f"""
         CREATE OR REPLACE TEMP TABLE account_day AS
         SELECT provider, source_type, channel, device, available_at AS feature_at, scalar, vector
-        FROM wearable_samples
+        FROM wearable_samples AS sample
         WHERE account = ? AND available_at >= CAST(? AS TIMESTAMPTZ)
           AND available_at < CAST(? AS TIMESTAMPTZ) AND available_at < to_timestamp(?)
-          AND {_STANDALONE}
+          AND {STANDALONE_READING}
         """,
         [account, day, day + _DAY, end_minute * 60],
     )
@@ -144,9 +137,9 @@ def export_corpus(
             account_days = connection.execute(
                 f"""
                 SELECT DISTINCT account, CAST(available_at AS DATE) AS day
-                FROM wearable_samples
+                FROM wearable_samples AS sample
                 WHERE available_at >= '1970-01-01T00:00:00Z'::TIMESTAMPTZ
-                  AND available_at < to_timestamp(?) AND {_STANDALONE}
+                  AND available_at < to_timestamp(?) AND {STANDALONE_READING}
                 ORDER BY account, day
                 """,
                 [end_minute * 60],
