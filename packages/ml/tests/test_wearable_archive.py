@@ -307,3 +307,101 @@ def test_orders_historical_rows_before_live_changes_within_each_account(
         assert connection.execute(
             "SELECT account, scalar FROM wearable_samples ORDER BY account, scalar"
         ).fetchall() == [("second", 64.0), ("second", 65.0)]
+
+
+def _reconcile(tmp_path: Path, records: list[dict[str, object]]) -> duckdb.DuckDBPyConnection:
+    accounts = tmp_path / "accounts.json"
+    accounts.write_text('["owner", "other"]')
+    generations = tmp_path / "generations.json"
+    generations.write_text("[]")
+    archive = tmp_path / "chunk.jsonl.gz"
+    with gzip.open(archive, "wt") as output:
+        for line, record in enumerate(records):
+            location = {
+                "topic": "archive",
+                "partition": 0,
+                "firstOffset": "0",
+                "lastOffset": str(len(records)),
+                "line": line,
+            }
+            output.write(json.dumps(location | record) + "\n")
+    database = tmp_path / "archive.duckdb"
+    reconcile_archive([archive], accounts, generations, database)
+    return duckdb.connect(str(database), read_only=True)
+
+
+def _frame(
+    identifier: str,
+    *,
+    account: str = "owner",
+    revision: str = "1",
+    recorded_at: str = "2026-11-20T03:00:00Z",
+) -> dict[str, object]:
+    return {
+        "event": {
+            "version": 2,
+            "operationRevision": revision,
+            "userId": account,
+            "id": identifier,
+            "providerId": "whoop_ble",
+            "deviceId": "whoop-1",
+            "sourceType": "ble",
+            "channel": "sensor_record",
+            "recordedAt": recorded_at,
+        }
+    }
+
+
+def _temperature(value: float, hour: str) -> dict[str, object]:
+    return {"skinTemperature": {"value": value, "measuredAt": f"2026-11-20T{hour}:00Z"}}
+
+
+def test_temperature_projection_preserves_replay_identity_and_availability(tmp_path: Path) -> None:
+    records: list[dict[str, object]] = [
+        _frame("held") | _temperature(33.5, "01:00"),
+        _frame("held", account="other") | _temperature(34.5, "05:00"),
+        _frame("dropped", recorded_at="2026-11-20T01:30:00Z") | _temperature(35.5, "05:00"),
+        _frame("dropped", account="other", recorded_at="2026-11-20T01:30:00Z")
+        | _temperature(36.5, "05:00"),
+        _frame("replaced") | _temperature(37.5, "02:00"),
+        _frame("replaced", revision="2"),
+        {
+            "event": {
+                "version": 3,
+                "eventType": "metric_stream_deleted",
+                "eventId": "delete-owner-frame",
+                "operationRevision": "3",
+                "scope": {
+                    "userId": "owner",
+                    "channel": "sensor_record",
+                    "recordedAtStart": "2026-11-20T01:15:00Z",
+                    "recordedAtEnd": "2026-11-20T01:45:00Z",
+                },
+            }
+        },
+    ]
+    with _reconcile(tmp_path, records) as connection:
+        assert connection.execute("""
+            SELECT account, id, channel, scalar,
+                   strftime(recorded_at AT TIME ZONE 'UTC', '%H:%M'),
+                   strftime(available_at AT TIME ZONE 'UTC', '%H:%M')
+            FROM wearable_samples ORDER BY account, id
+        """).fetchall() == [
+            ("other", "dropped", "skin_temperature", 36.5, "05:00", "05:00"),
+            ("other", "held", "skin_temperature", 34.5, "05:00", "05:00"),
+            ("owner", "held", "skin_temperature", 33.5, "01:00", "03:00"),
+            ("owner", "replaced", "sensor_record", None, "03:00", "03:00"),
+        ]
+
+
+@pytest.mark.parametrize("enriched_first", [False, True])
+def test_overlapping_legacy_and_enriched_scans_keep_the_decoded_temperature(
+    tmp_path: Path, enriched_first: bool
+) -> None:
+    legacy = _frame("shared") | {"line": 0}
+    enriched = legacy | _temperature(33.5, "02:00")
+    records = [enriched, legacy] if enriched_first else [legacy, enriched]
+    with _reconcile(tmp_path, records) as connection:
+        assert connection.execute("SELECT channel, scalar FROM wearable_samples").fetchall() == [
+            ("skin_temperature", 33.5)
+        ]

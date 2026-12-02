@@ -1,8 +1,8 @@
 import { type WhoopSensorSnapshot, whoopSensorRecordSchema } from "@dofek/providers/whoop-sensors";
 import { z } from "zod";
+import { decodeWhoopSensorRecord } from "../../../../src/metric-stream/whoop-sensor-decoder.ts";
 import { dateWindowStartString, type RangeDays } from "../lib/date-window.ts";
 import { dateStringSchema, timestampStringSchema } from "../lib/typed-sql.ts";
-import { decodeWhoopSensorRecord } from "../services/whoop-sensor-decoder.ts";
 import type { ActivitySensorQueryStore } from "./activity-sensor-types.ts";
 import { healthSensorSamplesSql } from "./health-sensor-query.ts";
 

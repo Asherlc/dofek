@@ -5,6 +5,7 @@ import {
 } from "@dofek/providers/whoop-sensors";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
+import { decodeWhoopSensorRecord } from "../../../../src/metric-stream/whoop-sensor-decoder.ts";
 import {
   SensorUploadTelemetry,
   sensorUploadTelemetrySchema,
@@ -12,7 +13,6 @@ import {
 import { logger } from "../logger.ts";
 import { WhoopBleSyncRepository } from "../repositories/whoop-ble-sync-repository.ts";
 import { WhoopSensorRepository } from "../repositories/whoop-sensor-repository.ts";
-import { decodeWhoopSensorRecord } from "../services/whoop-sensor-decoder.ts";
 import { protectedProcedure, router } from "../trpc.ts";
 import { filterFutureSamples } from "./sample-validation.ts";
 

@@ -19,6 +19,7 @@ import {
   type MetricStreamRedpandaEvent,
   type MetricStreamRowEvent,
 } from "./events.ts";
+import { isMetricStreamChannelAdmitted, normalizeMetricStreamRow } from "./normalization.ts";
 import type { MetricStreamConsumerBatchContext } from "./redpanda-consumer.ts";
 
 export interface ClickHouseMetricStreamInsertClient {
@@ -63,43 +64,31 @@ export interface ClickHouseMetricStreamRow {
 
 const MAX_METRIC_STREAM_ROWS_PER_WRITE = 1_000;
 const METRIC_STREAM_HEARTBEAT_INTERVAL_MS = 3_000;
+const CLICKHOUSE_CHANNEL_POLICY = { exclude: ["imu"] };
 
 function isClickHouseReplicatedEvent(event: MetricStreamRowEvent): boolean {
-  return event.channel !== "imu";
-}
-
-function normalizePointForClickHouse(point: string | null | undefined): string | null {
-  if (!point) return null;
-
-  const ewktMatch = /^SRID=4326;POINT\((-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)\)$/.exec(point);
-  if (!ewktMatch) return point;
-
-  const longitude = Number(ewktMatch[1]);
-  const latitude = Number(ewktMatch[2]);
-  return JSON.stringify({
-    type: "Point",
-    coordinates: [longitude, latitude],
-  });
+  return isMetricStreamChannelAdmitted(event.channel, CLICKHOUSE_CHANNEL_POLICY);
 }
 
 export function mapMetricStreamEventToClickHouseRow(
   event: MetricStreamRowEvent,
 ): ClickHouseMetricStreamRow {
+  const row = normalizeMetricStreamRow(event);
   return {
-    recorded_at: event.recordedAt,
-    user_id: event.userId,
-    provider_id: event.providerId,
-    generation: event.generation,
-    external_id: event.externalId ?? null,
-    device_id: event.deviceId ?? null,
-    source_type: event.sourceType,
-    channel: event.channel,
-    activity_id: event.activityId ?? null,
-    scalar: event.scalar ?? null,
-    vector: event.vector ?? [],
-    point: normalizePointForClickHouse(event.point),
-    metadata: JSON.stringify(event.metadata ?? null),
-    id: event.id,
+    recorded_at: row.recordedAt,
+    user_id: row.userId,
+    provider_id: row.providerId,
+    generation: row.generation,
+    external_id: row.externalId,
+    device_id: row.deviceId,
+    source_type: row.sourceType,
+    channel: row.channel,
+    activity_id: row.activityId,
+    scalar: row.scalar,
+    vector: row.vector ?? [],
+    point: row.point,
+    metadata: JSON.stringify(row.metadata),
+    id: row.id,
     ingested_at: new Date().toISOString(),
     is_deleted: 0,
     version: event.version === 1 ? 0 : (BigInt(event.operationRevision) * 2n + 1n).toString(),

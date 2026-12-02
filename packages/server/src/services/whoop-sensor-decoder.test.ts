@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { crc32 } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { decodeWhoopSensorRecord } from "./whoop-sensor-decoder.ts";
+import { decodeWhoopSensorRecord } from "../../../../src/metric-stream/whoop-sensor-decoder.ts";
 
 // Original repository PacketLogger capture, not a generated physiological fixture.
 const capturedFrames = readFileSync(

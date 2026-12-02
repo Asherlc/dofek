@@ -140,6 +140,22 @@ only historical objects, including when multiple historical objects share
 a range. Reconciliation treats the snapshot rows as preceding live changes.
 [Historical metric-stream export](../../docs/metric-stream-postgres-retirement.md#historical-backfill-postgres--r2-direct-export)
 
+A scan may attach an optional top-level `skinTemperature` object
+(`{"value": <degrees Celsius>, "measuredAt": <ISO timestamp>}`) to a chunk
+envelope beside the original validated event, as in the
+[skin-temperature design](../../docs/superpowers/specs/2026-11-15-whoop-skin-temperature-design.md).
+Reconciliation keeps the original event's ID, channel and recorded time for
+revision order, scope matching and tombstones. Only after those filters does a
+surviving projection become a `skin_temperature` sample: `scalar` is the
+temperature, `vector` is null, `recorded_at` is `measuredAt`, and `available_at`
+is the later of receipt and `measuredAt`. Provider, device and account are
+unchanged and `wearable_samples` keeps its existing columns, so chunks without
+the projection and existing reconciled databases still work.
+
+Enriched chunks change the scan format. Give an enriched scan a fresh, empty
+scan destination and checkpoint rather than resuming a plain scan, so a
+checkpoint cannot mix the two formats.
+
 Use a cutoff before the snapshot end and recheck account eligibility before
 fitting. Both values in the command are UTC epoch minutes.
 

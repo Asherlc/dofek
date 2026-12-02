@@ -8,6 +8,8 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { createGunzip, createGzip } from "node:zlib";
 import { GetObjectCommand, paginateListObjectsV2, type S3Client } from "@aws-sdk/client-s3";
+import { WHOOP_BLE_PROVIDER_ID } from "@dofek/providers/push-providers";
+import { SENSOR_RECORD_CHANNEL, whoopSensorRecordSchema } from "@dofek/providers/whoop-sensors";
 import { z } from "zod";
 import { readMetricStreamArchiveLines } from "../src/metric-stream/archive-lines.ts";
 import {
@@ -20,11 +22,17 @@ import {
   metricStreamEventV1Schema,
   metricStreamEventV2Schema,
 } from "../src/metric-stream/events.ts";
+import {
+  isMetricStreamChannelAdmitted,
+  normalizeMetricStreamRow,
+} from "../src/metric-stream/normalization.ts";
 import { parseMetricStreamArchiveObjectKey } from "../src/metric-stream/r2-replay.ts";
+import { decodeWhoopSensorRecord } from "../src/metric-stream/whoop-sensor-decoder.ts";
 import { createR2Client, requiredR2EnvironmentVariable } from "../src/r2-storage.ts";
 
 const rootPrefix = "metric-stream/v1/";
 const groupSize = 512;
+const FRAME_CHANNEL_POLICY = { include: [SENSOR_RECORD_CHANNEL] };
 const objectSchema = z.object({
   key: z.string().min(1),
   etag: z.string().min(1),
@@ -91,6 +99,21 @@ async function writeSnapshot(client: S3Client, bucket: string, prefix: string, o
   }
 }
 
+function projectSkinTemperature(event: ReturnType<typeof normalizeMetricStreamRow>) {
+  if (
+    event.providerId !== WHOOP_BLE_PROVIDER_ID ||
+    !isMetricStreamChannelAdmitted(event.channel, FRAME_CHANNEL_POLICY) ||
+    !event.metadata ||
+    typeof event.metadata !== "object" ||
+    !("frameHex" in event.metadata)
+  ) {
+    return;
+  }
+  const reading = decodeWhoopSensorRecord(whoopSensorRecordSchema.parse(event.metadata));
+  if (reading.skinTemperatureC === null || reading.measuredAt === null) return;
+  return { value: reading.skinTemperatureC, measuredAt: reading.measuredAt };
+}
+
 function retainedEvent(raw: unknown, eligible: ReadonlySet<string>) {
   const header = headerSchema.parse(raw);
   if (header.eventType === METRIC_STREAM_BATCH_COMPLETED_EVENT_TYPE) {
@@ -112,10 +135,11 @@ function retainedEvent(raw: unknown, eligible: ReadonlySet<string>) {
   if (header.eventType !== undefined || (header.version !== 1 && header.version !== 2)) {
     throw new Error("Unsupported archive event");
   }
-  const event = (
+  const parsed = (
     header.version === 1 ? metricStreamEventV1Schema : metricStreamEventV2Schema
   ).parse(raw);
-  if (!eligible.has(event.userId.toLowerCase())) return;
+  if (!eligible.has(parsed.userId.toLowerCase())) return;
+  const event = normalizeMetricStreamRow(parsed);
   // Keep revisions even if one changes a measurement to a non-sensor payload.
   const { metadata, point: _point, ...sensor } = event;
   const context = typeof metadata === "object" && metadata !== null ? metadata : {};
@@ -128,6 +152,7 @@ function retainedEvent(raw: unknown, eligible: ReadonlySet<string>) {
     event: sensor,
     workoutConditioned: Boolean(event.activityId || "workout_uuids" in context),
     availableAt,
+    skinTemperature: projectSkinTemperature(event),
   };
 }
 
@@ -285,7 +310,7 @@ async function scan(
   await mkdir(output, { recursive: true, mode: 0o700 });
   await chmod(output, 0o700);
   const fingerprint = createHash("sha256")
-    .update("wearable-export-v2\0")
+    .update("wearable-export-v3\0")
     .update(requiredR2EnvironmentVariable("R2_ENDPOINT"))
     .update("\0")
     .update(bucket)

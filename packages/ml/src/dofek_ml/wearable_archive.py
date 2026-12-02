@@ -55,13 +55,19 @@ _BEFORE_DELETE = f"""
 _READ_ARCHIVE = """
     SELECT topic, partition, firstOffset AS first_offset, lastOffset AS last_offset,
         (firstOffset, line) AS event_position, event,
+        skinTemperature AS skin_temperature,
         workoutConditioned AS workout_conditioned, availableAt AS available_at,
         event->>'eventType' AS event_type
     FROM read_json(?, format = 'newline_delimited', compression = 'gzip',
         columns = {topic: 'VARCHAR', partition: 'UINTEGER', firstOffset: 'UBIGINT',
                     lastOffset: 'UBIGINT', line: 'UBIGINT', event: 'JSON',
+                    skinTemperature: 'STRUCT(value FLOAT, measuredAt TIMESTAMPTZ)',
                     workoutConditioned: 'BOOLEAN', availableAt: 'TIMESTAMPTZ'})
 """
+_VALID_PROJECTION = (
+    "sample.skin_temperature IS NOT NULL AND sample.skin_temperature.value IS NOT NULL "
+    "AND sample.skin_temperature.measuredAt IS NOT NULL"
+)
 
 
 def reconcile_archive(
@@ -152,10 +158,11 @@ def _reconcile(
                coalesce(fields.generation, 0) AS generation, fields.sourceType AS source_type,
                fields.channel, fields.externalId AS external_id, fields.deviceId AS device,
                lower(fields.activityId) AS activity, fields.scalar, fields.vector,
-               workout_conditioned, coalesce(available_at, fields.recordedAt) AS available_at
+               workout_conditioned, coalesce(available_at, fields.recordedAt) AS available_at,
+               skin_temperature
         FROM (
             SELECT topic, partition, first_offset, last_offset, event_position,
-              workout_conditioned, available_at,
+              skin_temperature, workout_conditioned, available_at,
               historical_ranges.topic IS NOT NULL AS historical,
               CASE WHEN historical_ranges.topic IS NOT NULL
                     AND (event->>'version' IS DISTINCT FROM '1'
@@ -416,15 +423,29 @@ def _reconcile_partition(
     connection.execute(f"""
         {destination}
         WITH latest AS (
-            SELECT * FROM archive_rows
+            SELECT * FROM archive_rows AS sample
             QUALIFY row_number() OVER (
                 PARTITION BY {_IDENTITY}
+                -- An enriched scan can repeat the same archived source event.
                 ORDER BY revision DESC NULLS LAST, historical, topic DESC, partition DESC,
-                         event_position DESC
+                         event_position DESC, ({_VALID_PROJECTION}) DESC
             ) = 1
         )
         SELECT sample.* EXCLUDE (
-            topic, partition, first_offset, last_offset, event_position, revision, historical
+            topic, partition, first_offset, last_offset, event_position, revision, historical,
+            skin_temperature
+        ) REPLACE (
+            CASE WHEN {_VALID_PROJECTION}
+                THEN sample.skin_temperature.value::FLOAT ELSE sample.scalar END AS scalar,
+            CASE WHEN {_VALID_PROJECTION}
+                THEN NULL ELSE sample.vector END AS vector,
+            CASE WHEN {_VALID_PROJECTION}
+                THEN 'skin_temperature' ELSE sample.channel END AS channel,
+            CASE WHEN {_VALID_PROJECTION}
+                THEN sample.skin_temperature.measuredAt ELSE sample.recorded_at END AS recorded_at,
+            CASE WHEN {_VALID_PROJECTION}
+                THEN greatest(sample.available_at, sample.skin_temperature.measuredAt)
+                ELSE sample.available_at END AS available_at
         )
         FROM latest AS sample
         LEFT JOIN generations USING (account, provider)
