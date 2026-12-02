@@ -1,6 +1,6 @@
 services:
   peerdb-catalog:
-    image: postgres:18-alpine
+    image: postgres:19-alpine
     environment:
       PGUSER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-health}
