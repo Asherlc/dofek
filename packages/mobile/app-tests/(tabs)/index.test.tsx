@@ -290,12 +290,12 @@ describe("TodayScreen independent loading states", () => {
     });
   });
 
-  it("requests findings without chart-range input", async () => {
+  it("requests findings with explicit empty input", async () => {
     mockTodayQueryDate.current = "2026-03-21";
     const { default: OverviewScreen } = await import("../../app/(tabs)/index");
     render(<OverviewScreen />);
     expect(mockFindingsQuery).toHaveBeenCalledWith(
-      undefined,
+      {},
       expect.objectContaining({ meta: { persist: false }, staleTime: 0 }),
     );
   });
@@ -878,7 +878,7 @@ describe("TodayScreen independent loading states", () => {
     render(<TodayScreen />);
 
     expect(mockFindingsQuery).toHaveBeenCalledWith(
-      undefined,
+      {},
       expect.objectContaining({ refetchOnMount: "always", refetchOnWindowFocus: "always" }),
     );
   });

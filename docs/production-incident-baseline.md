@@ -41232,3 +41232,38 @@ Local qualification and CI are separate from production throughput acceptance. T
   in audit results came from registry data. Use the exact main audit and
   production publisher result to confirm release eligibility before starting
   analytics recovery.
+
+## 2026-12-01 — Analytics publication replay exceeded the production query deadline
+
+- **Impact and recovery.** Following the successful production release, the
+  controlled recovery paused web and background publishers. After confirming
+  that the old database session and ClickHouse work had ended, the operator
+  released the abandoned publication guard at 3:02 PM PT. Web was back to
+  two healthy replicas with HTTP 200 by 3:06 PM PT. An existing queue rate
+  limit delayed the next analytics claim until 3:16 PM PT. The analytics
+  backlog remained after that attempt.
+  [Production release](https://github.com/Asherlc/dofek/actions/runs/46758358715).
+- **Evidence.** ClickHouse query `145b72bd-8794-4bd4-b590-4dc006b1501d`
+  timed out at 3:25 PM PT with code 159 after 241 seconds. It materialized
+  17,961,224 historical replay keys, read 565,950,562 rows, used 9.78 GB of
+  tracked query memory, and wrote zero rows. The earlier timed-out attempt
+  read 677,138,271 rows. With the deployed materialized common table
+  expressions, the daily replay still exceeded its deadline. The
+  replacement guard remained in place after its executor exited.
+- **Follow-up.** On isolated fixtures, the existing scoped dbt path used
+  less memory per query and omitted 94 and 245 tombstones at two fixture
+  sizes. A replay limited to historical data matched the full model on
+  that fixture. The production batch also included daily sensor changes.
+  Check the analytics queue limiter before scheduling the next controlled
+  recovery so its timing accounts for the next eligible claim.
+
+## 2026-12-01 — Mobile home findings sent an empty POST body
+
+- **Impact and cause.** The mobile home screen failed to load findings.
+  The reported build force-posted `insights.findings` with an undefined input.
+  This produced an empty HTTP request body. The tRPC adapter returned HTTP
+  400 with `Unexpected end of JSON input` before procedure input validation.
+- **Correction and evidence.** The home screen supplies `{}` as input. A
+  loopback run with the mobile link and tRPC adapter returned HTTP 400 for
+  the empty body and HTTP 200 for `{}`. The home-screen test checks the input
+  passed to the query. Verify MOBILE-38 after its mobile release.

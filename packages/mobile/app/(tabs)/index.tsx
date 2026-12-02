@@ -103,13 +103,16 @@ export default function OverviewScreen() {
     datasets: ["activity", "sleep", "recovery", "training", "body"],
   });
   const dashboardData = dashboardQuery.data;
-  const findingsQuery = trpc.insights.findings.useQuery(undefined, {
-    meta: { persist: false },
-    staleTime: 0,
-    refetchOnMount: "always",
-    refetchOnWindowFocus: "always",
-    refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
-  });
+  const findingsQuery = trpc.insights.findings.useQuery(
+    {},
+    {
+      meta: { persist: false },
+      staleTime: 0,
+      refetchOnMount: "always",
+      refetchOnWindowFocus: "always",
+      refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
+    },
+  );
 
   const queryClient = useQueryClient();
   useFocusEffect(
