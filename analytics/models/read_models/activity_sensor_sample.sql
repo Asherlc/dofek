@@ -62,9 +62,55 @@ activity_group_state AS (
         {% endif %}
 ),
 
+current_activity AS (
+    SELECT
+        activity_group_state.group_activity_id AS activity_id,
+        activity_group_state.user_id,
+        activity_group_state.started_at,
+        activity_group_state.ended_at,
+        activity_group_state.effective_ended_at,
+        activity_group_state.source_synced_at,
+        activity_group_state.refreshed_at AS group_refreshed_at,
+        activity_group_state.member_activity_ids,
+        activity_group_state.active_member_activity_ids
+    FROM activity_group_state
+    WHERE activity_group_state.is_deleted = 0 AND NOT activity_group_state.is_point_only
+),
+
+activity_days AS (
+    SELECT
+        activity_id,
+        user_id,
+        started_at,
+        ended_at,
+        effective_ended_at,
+        source_synced_at,
+        group_refreshed_at,
+        member_activity_ids,
+        active_member_activity_ids,
+        arrayJoin(arrayMap(
+            day_offset -> addDays(toDate(started_at), day_offset),
+            range(toUInt64(dateDiff('day', started_at, effective_ended_at)) + 1)
+        )) AS recorded_date
+    FROM current_activity
+),
+
 sensor_batch_samples AS (
     SELECT *
     FROM {{ ref('deduped_sensor') }}
+    {% if activity_refresh_scoped %}
+    {% if replay_canonical_changes %}
+    WHERE user_id = toUUID('{{ var("activity_refresh_user_id") }}')
+        AND recorded_date IN (
+            SELECT recorded_date FROM activity_days
+            UNION DISTINCT
+            SELECT published.recorded_date
+            FROM {{ this }} AS published
+            WHERE published.user_id = toUUID('{{ var("activity_refresh_user_id") }}')
+                AND published.activity_id IN (SELECT group_activity_id FROM activity_group_state)
+        )
+    {% endif %}
+    {% endif %}
     ORDER BY refresh_version DESC
     LIMIT 1 BY user_id, channel, recorded_date, recorded_at
 ),
@@ -162,39 +208,6 @@ fallback_candidates AS {% if replay_canonical_changes %}MATERIALIZED {% endif %}
         ) AS candidates
     FROM fallback_source AS samples
     GROUP BY samples.user_id, samples.recorded_date, samples.recorded_at, samples.channel
-),
-
-current_activity AS (
-    SELECT
-        activity_group_state.group_activity_id AS activity_id,
-        activity_group_state.user_id,
-        activity_group_state.started_at,
-        activity_group_state.ended_at,
-        activity_group_state.effective_ended_at,
-        activity_group_state.source_synced_at,
-        activity_group_state.refreshed_at AS group_refreshed_at,
-        activity_group_state.member_activity_ids,
-        activity_group_state.active_member_activity_ids
-    FROM activity_group_state
-    WHERE activity_group_state.is_deleted = 0 AND NOT activity_group_state.is_point_only
-),
-
-activity_days AS (
-    SELECT
-        activity_id,
-        user_id,
-        started_at,
-        ended_at,
-        effective_ended_at,
-        source_synced_at,
-        group_refreshed_at,
-        member_activity_ids,
-        active_member_activity_ids,
-        arrayJoin(arrayMap(
-            day_offset -> addDays(toDate(started_at), day_offset),
-            range(toUInt64(dateDiff('day', started_at, effective_ended_at)) + 1)
-        )) AS recorded_date
-    FROM current_activity
 ),
 
 resolved_samples AS (

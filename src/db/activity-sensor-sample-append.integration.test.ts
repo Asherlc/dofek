@@ -344,4 +344,124 @@ describe("activity sensor sample append reconciliation", () => {
     },
     120_000,
   );
+
+  it("prunes daily sensor reads while preserving old keys and live windows", async () => {
+    await seedSensorFixture(client, database);
+
+    const build = (start: string, end: string, activityIds?: readonly string[]) =>
+      runDbtBatch(database, artifactDirectory, ["activity_sensor_sample"], start, end, activityIds);
+
+    await build("2026-09-04", "2026-09-05");
+
+    // The move predates the replay batch, so the old key is reconciled through the daily input.
+    await client.command({
+      query: `INSERT INTO ${database}.deduped_activities VALUES
+        ('${oldGroupId}', '${userId}',
+         toDateTime64('2026-09-06 23:59:00', 6, 'UTC'),
+         toDateTime64('2026-09-07 00:02:00', 6, 'UTC'),
+         toDateTime64('2026-09-06 12:00:00', 9, 'UTC'),
+         ['${movedMemberId}', '${retainedMemberId}'],
+         ['${movedMemberId}', '${retainedMemberId}'], 2, 0,
+         toDateTime64('2026-09-06 12:00:00', 9, 'UTC'), NULL)`,
+    });
+
+    // The current window includes an ambient sample at each cross-midnight endpoint.
+    await client.command({
+      query: `INSERT INTO ${database}.deduped_sensor
+        (user_id, recorded_at, recorded_date, channel, scalar, source_activity_id,
+         refresh_version, is_deleted, refreshed_at) VALUES
+        ('${userId}', toDateTime64('2026-09-04 10:30:00', 9, 'UTC'), toDate('2026-09-04'),
+         'heart_rate', 100, '${movedMemberId}', 2, 0,
+         toDateTime64('2026-09-08 12:00:00', 9, 'UTC')),
+        ('${userId}', toDateTime64('2026-09-06 23:59:00', 9, 'UTC'), toDate('2026-09-06'),
+         'heart_rate', 110, NULL, 2, 0,
+         toDateTime64('2026-09-08 12:00:00', 9, 'UTC')),
+        ('${userId}', toDateTime64('2026-09-07 00:02:00', 9, 'UTC'), toDate('2026-09-07'),
+         'heart_rate', 115, NULL, 2, 0,
+         toDateTime64('2026-09-08 12:00:00', 9, 'UTC'))`,
+    });
+
+    // Put unrelated dates for the same user in the daily batch.
+    await client.command({
+      query: `INSERT INTO ${database}.deduped_sensor
+        (user_id, recorded_at, recorded_date, channel, scalar, source_activity_id,
+         refresh_version, is_deleted, refreshed_at)
+        SELECT
+          '${userId}',
+          toDateTime64('2026-08-01 00:00:00', 9, 'UTC') + toIntervalSecond(number) AS sample_time,
+          toDate(sample_time),
+          'heart_rate',
+          toUInt8(number % 200) + 40,
+          '${unrelatedMemberId}',
+          1, 0,
+          toDateTime64('2026-09-08 12:00:00', 9, 'UTC')
+        FROM numbers(131072)`,
+    });
+
+    const databaseClock = await client.query({
+      query: "SELECT toString(now64(6, 'UTC')) AS replayStartedAt",
+      format: "JSONEachRow",
+    });
+    const [{ replayStartedAt }] = z
+      .tuple([z.object({ replayStartedAt: z.string() })])
+      .parse(await databaseClock.json());
+    await build("2026-09-08", "2026-09-09", [oldGroupId]);
+
+    const samplesResult = await client.query({
+      query: `SELECT toString(samples.activity_id) AS activity_id, scalar, is_deleted,
+        toString(samples.recorded_at) AS recorded_at
+        FROM ${database}.activity_sensor_sample AS samples FINAL
+        WHERE samples.activity_id = toUUID('${oldGroupId}')
+        ORDER BY samples.recorded_at`,
+      format: "JSONEachRow",
+    });
+    const sampleRows = z
+      .array(sampleRowSchema.extend({ recorded_at: z.string() }))
+      .parse(await samplesResult.json());
+    expect(sampleRows).toEqual([
+      {
+        activity_id: oldGroupId,
+        scalar: 100,
+        is_deleted: 1,
+        recorded_at: "2026-09-04 10:30:00.000000000",
+      },
+      {
+        activity_id: oldGroupId,
+        scalar: 110,
+        is_deleted: 0,
+        recorded_at: "2026-09-06 23:59:00.000000000",
+      },
+      {
+        activity_id: oldGroupId,
+        scalar: 115,
+        is_deleted: 0,
+        recorded_at: "2026-09-07 00:02:00.000000000",
+      },
+    ]);
+
+    await client.command({ query: "SYSTEM FLUSH LOGS query_log" });
+    const queryLogResult = await client.query({
+      query: `
+        SELECT toUInt32(read_rows) AS readRows
+        FROM system.query_log
+        WHERE type = 'QueryFinish'
+          AND query_kind = 'Insert'
+          AND position(query, 'model.dofek_analytics.activity_sensor_sample') > 0
+          AND has(tables, {table_name:String})
+          AND query_start_time_microseconds >= {replay_started_at:DateTime64(6, 'UTC')}
+        ORDER BY event_time_microseconds DESC
+        LIMIT 1
+      `,
+      query_params: {
+        table_name: `${database}.activity_sensor_sample`,
+        replay_started_at: replayStartedAt,
+      },
+      format: "JSONEachRow",
+    });
+    const [{ readRows }] = z
+      .tuple([z.object({ readRows: z.number().int().positive() })])
+      .parse(await queryLogResult.json());
+
+    expect(readRows).toBeLessThan(65_536);
+  }, 120_000);
 });

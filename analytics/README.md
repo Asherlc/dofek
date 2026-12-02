@@ -149,6 +149,10 @@ combined batch samples, and fallback candidates once per statement. The live
 and stale sample branches reuse the fallback candidates. The model opts in
 to materialized CTEs through its dbt `query_settings`.
 [ClickHouse materialized CTEs](https://clickhouse.com/blog/clickhouse-release-26-03).
+Scoped incremental replay bounds the daily sensor input by the selected user
+and the union of current activity dates and dates with already-published
+samples in the scope. The published dates keep stale keys eligible for
+tombstones when an activity moves or is deleted.
 `activity_location_sample` is an append-incremental current-state
 reconciliation: changed activity, membership, and scoped repair keys identify
 affected stable groups, then provider selection reads each affected group's
