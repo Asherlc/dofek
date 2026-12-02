@@ -414,6 +414,25 @@ describe("activity sensor sample append reconciliation", () => {
       { samples: 65_536, tombstones: 6_554, updated: 58_982 },
     ]);
 
+    const sampledKeys = await client.query({
+      query: `SELECT toString(activity_id) AS activity_id, scalar, is_deleted
+        FROM ${database}.activity_sensor_sample FINAL
+        WHERE recorded_at IN (
+          toDateTime64('2016-01-01 10:00:00', 9, 'UTC'),
+          toDateTime64('2016-01-01 10:00:01', 9, 'UTC'),
+          toDateTime64('2016-01-02 10:00:00', 9, 'UTC'),
+          toDateTime64('2016-01-02 10:00:02', 9, 'UTC')
+        )
+        ORDER BY recorded_at`,
+      format: "JSONEachRow",
+    });
+    expect(z.array(sampleRowSchema).parse(await sampledKeys.json())).toEqual([
+      { activity_id: "00000000-0000-2710-0000-000000000000", scalar: 100, is_deleted: 1 },
+      { activity_id: "00000000-0000-2710-0000-000000000000", scalar: 111, is_deleted: 0 },
+      { activity_id: "00000000-0000-2711-0000-000000000000", scalar: 117, is_deleted: 0 },
+      { activity_id: "00000000-0000-2711-0000-000000000000", scalar: 100, is_deleted: 1 },
+    ]);
+
     await client.command({ query: "SYSTEM FLUSH LOGS query_log, processors_profile_log" });
     const profile = await client.query({
       query: `SELECT toUInt32(max(join_rows)) AS largestJoin
