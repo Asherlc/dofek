@@ -218,7 +218,10 @@ def test_rejects_ambiguous_delete_after_activity_revision_moves(tmp_path: Path) 
         reconcile_archive([archive], accounts, generations, tmp_path / "archive.duckdb")
 
 
-def test_orders_historical_rows_before_live_changes_within_each_account(tmp_path: Path) -> None:
+def test_orders_historical_rows_before_live_changes_within_each_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(wearable_archive, "_ROWS_PER_WINDOW", 1)
     accounts = tmp_path / "accounts.json"
     accounts.write_text('["first", "second"]')
     generations = tmp_path / "generations.json"

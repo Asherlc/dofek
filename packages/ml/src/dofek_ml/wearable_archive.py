@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 from shutil import rmtree
 from tempfile import TemporaryDirectory
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
 
 
 _CHUNKS_PER_COPY = 4
+_ROWS_PER_WINDOW = 8_000_000
 _SCOPE = """
     (deletion.account IS NULL OR sample.account = deletion.account)
     AND (deletion.provider IS NULL OR sample.provider = deletion.provider)
@@ -83,6 +85,7 @@ def reconcile_archive(
                 "memory_limit": "16GB",
                 "temp_directory": str(spill),
                 "preserve_insertion_order": False,
+                "TimeZone": "UTC",
             },
         ) as connection:
             _reconcile(
@@ -228,14 +231,59 @@ def _reconcile_partitions(
     if not slices:
         raise ValueError("The archive does not contain samples for the eligible accounts")
     for index, partition in enumerate(slices):
-        connection.read_parquet(str(partition / "*.parquet"), hive_partitioning=True).project(
-            "* EXCLUDE (recording_month)"
-        ).create_view("archive_rows", replace=True)
-        _reconcile_partition(connection, create=create and index == 0)
-        connection.execute("DROP VIEW archive_rows")
+        _reconcile_month(connection, partition, create=create and index == 0)
         rmtree(partition)
         if (index + 1) % 25 == 0:
             print(f"Reconciled {index + 1}/{len(slices)} account-months", flush=True)
+
+
+def _reconcile_month(
+    connection: duckdb.DuckDBPyConnection, partition: Path, *, create: bool
+) -> None:
+    files = sorted(str(file) for file in partition.glob("*.parquet"))
+    rows = connection.execute(
+        "SELECT sum(num_rows) FROM parquet_file_metadata(?)", [files]
+    ).fetchall()[0][0]
+    month = connection.read_parquet(files, hive_partitioning=True).project(
+        "* EXCLUDE (recording_month)"
+    )
+    if rows <= _ROWS_PER_WINDOW:
+        month.create_view("archive_rows", replace=True)
+        _reconcile_partition(connection, create=create)
+        connection.execute("DROP VIEW archive_rows")
+        return
+
+    month.create_view("archive_month", replace=True)
+    hours = connection.execute("""
+        SELECT date_trunc('hour', recorded_at), count(*)
+        FROM archive_month GROUP BY 1 ORDER BY 1
+        """).fetchall()
+    # Revisions of an identity share its exact recorded timestamp. Preserve
+    # that timestamp in a single work window while bounding each sort/join.
+    windows = []
+    start = hours[0][0]
+    buffered = 0
+    for hour, count in hours:
+        if buffered and buffered + count > _ROWS_PER_WINDOW:
+            windows.append((start, hour))
+            start = hour
+            buffered = 0
+        buffered += count
+    windows.append((start, hours[-1][0] + timedelta(hours=1)))
+    connection.execute("BEGIN TRANSACTION")
+    try:
+        for index, (start, end) in enumerate(windows):
+            connection.from_query(
+                "SELECT * FROM archive_month WHERE recorded_at >= ? AND recorded_at < ?",
+                params=[start, end],
+            ).create_view("archive_rows", replace=True)
+            _reconcile_partition(connection, create=create and index == 0)
+            connection.execute("DROP VIEW archive_rows")
+        connection.execute("COMMIT")
+    except Exception:
+        connection.execute("ROLLBACK")
+        raise
+    connection.execute("DROP VIEW archive_month")
 
 
 def _reconcile_partition(connection: duckdb.DuckDBPyConnection, *, create: bool) -> None:
