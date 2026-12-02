@@ -41257,6 +41257,29 @@ Local qualification and CI are separate from production throughput acceptance. T
   Check the analytics queue limiter before scheduling the next controlled
   recovery so its timing accounts for the next eligible claim.
 
+## 2026-12-01 — Grouped activity replay dropped shared sensor deletion markers
+
+- **Impact and cause.** Isolated replay omitted a deletion marker when
+  published rows from multiple activity groups shared a daily sensor key.
+  The stale-sample `INNER ANY JOIN` retained one left row for the shared
+  key. If a later activity scope filtered that row out, the selected group
+  lost its deletion marker. The same join could also omit a marker in an
+  unscoped replay for two unchanged groups with the same sensor key.
+  [ClickHouse JOIN semantics](https://clickhouse.com/docs/reference/statements/select/join#supported-types-of-join).
+- **Correction.** Preserve each matching published row in the stale-sample
+  join. The batch has one row per complete join key, including the activity
+  ID for historical replay. Materialize the fallback candidates during
+  incremental replay so the live and stale branches reuse the aggregate.
+- **Validation and remaining risk.** On ClickHouse 26.10.3.7, the full replay
+  and six scoped replays over 1,296,000 published rows produced identical
+  stored rows and appended payloads before merges, excluding the generated
+  refresh version. Both produced 174,934 deletion markers. With 2,592,000
+  published rows, the unscoped query exceeded the isolated 3 GiB limit.
+  Twelve scoped queries completed with a peak of 0.76 GB per query and
+  185.95 million total rows read. Production had 17.96 million historical
+  replay keys. Its effective scopes, total cost, and backlog recovery remain
+  to be verified before another attempt.
+
 ## 2026-12-01 — Mobile home findings sent an empty POST body
 
 - **Impact and cause.** The mobile home screen failed to load findings.

@@ -135,7 +135,7 @@ fallback_source AS (
     )
 ),
 
-fallback_candidates AS (
+fallback_candidates AS {% if replay_canonical_changes %}MATERIALIZED {% endif %}(
     SELECT
         samples.user_id AS user_id,
         samples.recorded_date AS recorded_date,
@@ -364,7 +364,7 @@ stale_activity_samples AS (
         existing_samples.measurement_kind AS stale_measurement_kind,
         greatest(existing_samples.refreshed_at, activity_group_state.refreshed_at) AS stale_refreshed_at
     FROM existing_activity_samples AS existing_samples
-    INNER ANY JOIN batch_samples AS samples
+    INNER ALL JOIN batch_samples AS samples
         ON samples.user_id = existing_samples.user_id
         AND samples.channel = existing_samples.channel
         AND samples.recorded_date = existing_samples.recorded_date
