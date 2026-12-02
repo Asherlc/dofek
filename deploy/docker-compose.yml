@@ -384,7 +384,7 @@ services:
           memory: 2G
 
   clickhouse:
-    image: clickhouse/clickhouse-server:26.10.3.7-alpine@sha256:1b09f476eb1109522cfc0e8e4ddf6a4305263e7cdd310f7bd1d3fd29dfcb8b33
+    image: clickhouse/clickhouse-server:26.11.1.2942-alpine@sha256:88fbd6fa721bc039313dac7d72121568d99bfc446bb631e4d557417cab3309cb
     environment:
       CLICKHOUSE_DB: fitness
       CLICKHOUSE_USER: default
