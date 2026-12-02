@@ -144,9 +144,10 @@ changes need explicit schema migrations. Aggregating readers resolve current
 versions before filtering tombstones using [FINAL](https://clickhouse.com/docs/engines/table-engines/mergetree-family/replacingmergetree)
 or an explicit latest-version selection. Existing projectionless deleted parts
 need the separately approved [operator repair](../docs/clickhouse-read-model-deploy-runbook.md#activity-sensor-parts-blocked-by-missing-projections).
-During incremental replay, ClickHouse evaluates the historical replay rows and
-the combined batch samples once per statement using two materialized CTEs.
-The model opts in through its dbt `query_settings`.
+During incremental replay, ClickHouse evaluates the historical replay rows,
+combined batch samples, and fallback candidates once per statement. The live
+and stale sample branches reuse the fallback candidates. The model opts in
+to materialized CTEs through its dbt `query_settings`.
 [ClickHouse materialized CTEs](https://clickhouse.com/blog/clickhouse-release-26-03).
 `activity_location_sample` is an append-incremental current-state
 reconciliation: changed activity, membership, and scoped repair keys identify

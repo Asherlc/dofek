@@ -362,9 +362,6 @@ describe("production analytics read-model build", () => {
     expect(normalizedSql).toContain(
       "FROM batch_samples AS samples INNER JOIN activity_days",
     );
-    expect(normalizedSql).toContain(
-      "FROM existing_activity_samples AS existing_samples INNER ANY JOIN batch_samples AS samples",
-    );
     expect(normalizedSql).toContain("samples.is_deleted = 1");
     expect(normalizedSql).toContain("activity_group_state.is_deleted = 1");
     expect(normalizedSql).toContain(

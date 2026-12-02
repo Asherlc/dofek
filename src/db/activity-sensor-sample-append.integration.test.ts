@@ -10,8 +10,10 @@ import {
   oldGroupId,
   retainedMemberId,
   runDbtBatch,
+  sampleRowSchema,
   seedSensorFixture,
   unrelatedGroupId,
+  unrelatedMemberId,
   userId,
 } from "./activity-payload-dbt-microbatch-test-helpers.ts";
 
@@ -267,4 +269,79 @@ describe("activity sensor sample append reconciliation", () => {
       { activity_id: unrelatedGroupId, scalar: 150, is_deleted: 0 },
     ]);
   }, 120_000);
+
+  // Two groups share one unlinked daily sensor key. Both published rows carry a
+  // null replay ID, so the stale-row join sees them as not distinct.
+  it.each(["full", "scoped"] as const)(
+    "tombstones every matching group sharing a daily sensor key (%s)",
+    async (mode) => {
+      await seedSensorFixture(client, database);
+      // Move the unrelated group into the seeded old group's September 4 window
+      // at a higher version, keeping its seeded membership.
+      await client.command({
+        query: `INSERT INTO ${database}.deduped_activities VALUES
+          ('${unrelatedGroupId}', '${userId}', '2026-09-04 10:00:00', '2026-09-04 11:00:00',
+           '2026-09-04 12:00:00', ['${unrelatedMemberId}'], ['${unrelatedMemberId}'], 2, 0,
+           '2026-09-04 12:00:00', NULL)`,
+      });
+      const insertAmbientSample = (day: string, version: number, deleted: number) =>
+        client.command({
+          query: `INSERT INTO ${database}.deduped_sensor
+            (user_id, recorded_at, recorded_date, channel, scalar, refresh_version, is_deleted, refreshed_at)
+            VALUES ('${userId}', '2026-09-04 10:45:00', '2026-09-04',
+              'power', 100, {version:UInt64}, {deleted:UInt8},
+              {refreshedAt:DateTime64(9, 'UTC')})`,
+          query_params: { version, deleted, refreshedAt: `${day} 13:00:00` },
+        });
+      const readPowerRows = async () => {
+        const result = await client.query({
+          query: `SELECT toString(activity_id) AS activity_id, scalar, is_deleted
+            FROM ${database}.activity_sensor_sample FINAL
+            WHERE channel = 'power' ORDER BY activity_id`,
+          format: "JSONEachRow",
+        });
+        return z.array(sampleRowSchema).parse(await result.json());
+      };
+
+      await insertAmbientSample("2026-09-04", 1, 0);
+      await runDbtBatch(
+        database,
+        artifactDirectory,
+        ["activity_sensor_sample"],
+        "2026-09-04",
+        "2026-09-05",
+      );
+      expect(await readPowerRows()).toEqual([
+        { activity_id: oldGroupId, scalar: 100, is_deleted: 0 },
+        { activity_id: unrelatedGroupId, scalar: 100, is_deleted: 0 },
+      ]);
+
+      await insertAmbientSample("2026-09-07", 2, 1);
+      const build = (activityIds?: readonly string[]) =>
+        runDbtBatch(
+          database,
+          artifactDirectory,
+          ["activity_sensor_sample"],
+          "2026-09-07",
+          "2026-09-08",
+          activityIds,
+        );
+
+      if (mode === "full") {
+        await build();
+      } else {
+        await build([oldGroupId]);
+        expect(await readPowerRows()).toEqual([
+          { activity_id: oldGroupId, scalar: 100, is_deleted: 1 },
+          { activity_id: unrelatedGroupId, scalar: 100, is_deleted: 0 },
+        ]);
+        await build([unrelatedGroupId]);
+      }
+      expect(await readPowerRows()).toEqual([
+        { activity_id: oldGroupId, scalar: 100, is_deleted: 1 },
+        { activity_id: unrelatedGroupId, scalar: 100, is_deleted: 1 },
+      ]);
+    },
+    120_000,
+  );
 });
