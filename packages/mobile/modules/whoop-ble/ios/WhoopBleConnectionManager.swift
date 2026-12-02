@@ -353,14 +353,16 @@ final class WhoopBleConnectionManager {
         error: Error? = nil,
         reason: String? = nil,
         previousConnectionState: String? = nil,
-        restoredPeripheralCount: Int? = nil
+        restoredPeripheralCount: Int? = nil,
+        serviceDiscovery: WhoopBleServiceDiscovery? = nil
     ) {
         connectionDiagnostics.record(
             event: event, connectionState: state.rawValue, centralState: centralState,
             reconnectIntent: autoReconnect,
             peripheralId: peripheralId ?? connectedPeripheral?.identifier.uuidString,
             error: error, reason: reason, previousConnectionState: previousConnectionState,
-            restoredPeripheralCount: restoredPeripheralCount
+            restoredPeripheralCount: restoredPeripheralCount,
+            serviceDiscovery: serviceDiscovery
         )
     }
 

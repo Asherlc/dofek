@@ -3,6 +3,46 @@ import CoreBluetooth
 @testable import WhoopBLE
 
 final class WhoopBleUnsupportedDeviceTests: XCTestCase {
+    func testServiceNotFoundRecordsBoundedDiscoveryResults() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let journal = WhoopBleConnectionDiagnostics(diagnosticDefaults: defaults)
+        let manager = WhoopBleConnectionManager(connectionDiagnostics: journal)
+        let known = WhoopBleConstants.deviceInformationServiceUUID
+        let battery = WhoopBleConstants.batteryServiceUUID
+        let cases: [([CBService]?, String, Int?, [String])] = [
+            (nil, "unavailable", nil, []),
+            ([], "empty", 0, []),
+            ([CBMutableService(type: battery, primary: true),
+              CBMutableService(type: CBUUID(string: "DEAD"), primary: true),
+              CBMutableService(type: known, primary: true)], "returned", 3, [known.uuidString, battery.uuidString]),
+        ]
+
+        try manager.syncOnBleQueue {
+            for (services, result, count, knownUUIDs) in cases {
+                let peripheral = TestWhoopPeripheralConnection()
+                peripheral.services = services
+                if result == "returned" {
+                    manager.findCompletion = { _ in }
+                    manager.setState(.scanning)
+                    manager.handlePeripheralDiscovered(peripheral)
+                }
+                manager.setConnectedPeripheral(peripheral)
+                manager.setState(.discoveringServices)
+                manager.handleServicesDiscovered(peripheral)
+
+                let events = try XCTUnwrap(journal.payload["events"] as? [[String: Any]])
+                let entry = try XCTUnwrap(events.last { $0["reason"] as? String == "NO_SERVICE" })
+                XCTAssertEqual(entry["serviceDiscoveryResult"] as? String, result)
+                XCTAssertEqual(entry["discoveredServiceCount"] as? Int, count)
+                XCTAssertEqual(entry["discoveredRequestedServiceUUIDs"] as? [String], knownUUIDs)
+                XCTAssertEqual(entry["lastFindSource"] as? String, result == "returned" ? "scan" : nil)
+                XCTAssertEqual(manager.state, .idle)
+            }
+        }
+    }
+
     func testServiceNotFoundMarksUnsupportedDeviceAndPublishesEvenForPassiveFailures() {
         let manager = WhoopBleConnectionManager()
         let observer = UnsupportedDeviceObserver()

@@ -59,6 +59,9 @@ extension WhoopBleConnectionManager {
                 "id": peripheral.identifier.uuidString,
                 "name": peripheral.name,
             ]
+            if findCompletion != nil {
+                connectionDiagnostics.lastFindResult = (peripheral.identifier, .scan)
+            }
             findCompletion?(result)
             findCompletion = nil
             return

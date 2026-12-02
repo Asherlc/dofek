@@ -1,14 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { identifyUser, resetUser } from "./telemetry";
 import { createTrpcFetch } from "./trpc-fetch";
 
 const mockCaptureException = vi.hoisted(() => vi.fn());
 const mockLogInfo = vi.hoisted(() => vi.fn());
+const mockLogWarn = vi.hoisted(() => vi.fn());
 
 vi.mock("./telemetry", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./telemetry")>()),
   captureException: mockCaptureException,
-  logger: { info: mockLogInfo },
+  logger: { info: mockLogInfo, warn: mockLogWarn },
 }));
 
 describe("createTrpcFetch", () => {
@@ -16,6 +18,7 @@ describe("createTrpcFetch", () => {
     resetUser();
     mockCaptureException.mockClear();
     mockLogInfo.mockClear();
+    mockLogWarn.mockClear();
   });
 
   it("throws an actionable error when tRPC receives a non-JSON response", async () => {
@@ -208,6 +211,184 @@ describe("createTrpcFetch", () => {
     await expect(
       trpcFetch("https://dofek.test/api/trpc/whoopBleSync.pushRealtimeData"),
     ).resolves.toBe(response);
+    expect(mockLogWarn).not.toHaveBeenCalled();
+  });
+
+  it("warns with safe metadata when the fetch request rejects", async () => {
+    const requestError = new Error("Network request failed");
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(requestError);
+    const trpcFetch = createTrpcFetch(fetchImpl);
+
+    const canParse = vi.spyOn(URL, "canParse").mockImplementation(() => {
+      throw new Error("The native URL implementation has no canParse method");
+    });
+    try {
+      await expect(
+        trpcFetch(
+          "https://dofek.test/api/trpc/insights.compute,processing.status?batch=1&input=%7B%7D",
+        ),
+      ).rejects.toBe(requestError);
+    } finally {
+      canParse.mockRestore();
+    }
+
+    expect(mockLogWarn).toHaveBeenCalledWith(
+      "trpc",
+      "trpc_request_failed",
+      expect.objectContaining({
+        trpcProcedures: "insights.compute,processing.status",
+        phase: "request",
+        elapsedMs: expect.any(Number),
+      }),
+    );
+    const metadata = z.record(z.string(), z.unknown()).parse(mockLogWarn.mock.calls[0]?.[2]);
+    expect(metadata).not.toHaveProperty("trpcPath");
+    expect(JSON.stringify(metadata)).not.toContain("https://");
+    expect(JSON.stringify(metadata)).not.toContain("input=");
+  });
+
+  it("omits procedure metadata for invalid or non-tRPC request URLs", async () => {
+    const requestError = new Error("Network request failed");
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(requestError);
+    const trpcFetch = createTrpcFetch(fetchImpl);
+
+    await expect(trpcFetch("https://dofek.test/not-trpc/insights.compute")).rejects.toBe(
+      requestError,
+    );
+    await expect(trpcFetch("http://[::1")).rejects.toBe(requestError);
+
+    for (const call of mockLogWarn.mock.calls) {
+      expect(call[0]).toBe("trpc");
+      expect(call[1]).toBe("trpc_request_failed");
+      const metadata = z.record(z.string(), z.unknown()).parse(call[2]);
+      expect(metadata).toMatchObject({ phase: "request" });
+      expect(metadata).not.toHaveProperty("trpcProcedures");
+      expect(metadata).not.toHaveProperty("trpcPath");
+      expect(JSON.stringify(metadata)).not.toContain("not-trpc");
+      expect(JSON.stringify(metadata)).not.toContain("[::1");
+    }
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it("preserves the transport rejection if the diagnostic logger throws", async () => {
+    const requestError = new Error("Network request failed");
+    const trpcFetch = createTrpcFetch(vi.fn<typeof fetch>().mockRejectedValue(requestError));
+    mockLogWarn.mockImplementationOnce(() => {
+      throw new Error("Diagnostic logger failed");
+    });
+
+    await expect(trpcFetch("/api/trpc/insights.compute")).rejects.toBe(requestError);
+  });
+
+  it("warns with safe metadata when reading the JSON body rejects", async () => {
+    const bodyError = new Error("body stream interrupted");
+    const response = new Response(null, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+    vi.spyOn(response, "text").mockRejectedValue(bodyError);
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(response);
+    const trpcFetch = createTrpcFetch(fetchImpl);
+
+    const result = await trpcFetch("https://dofek.test/api/trpc/insights.compute");
+    await expect(result.json()).rejects.toBe(bodyError);
+
+    expect(mockLogWarn).toHaveBeenCalledWith(
+      "trpc",
+      "trpc_request_failed",
+      expect.objectContaining({
+        trpcProcedures: "insights.compute",
+        phase: "response_body",
+        elapsedMs: expect.any(Number),
+      }),
+    );
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it("does not warn for caller-cancelled request when session is current", async () => {
+    identifyUser({ id: "first-account", name: "First User", email: null });
+    const abortError = Object.assign(new Error("Aborted"), { name: "AbortError" });
+    const controller = new AbortController();
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(abortError);
+    const trpcFetch = createTrpcFetch(fetchImpl);
+
+    controller.abort();
+    await expect(
+      trpcFetch("https://dofek.test/api/trpc/insights.compute", { signal: controller.signal }),
+    ).rejects.toBe(abortError);
+
+    expect(mockLogWarn).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it("does not warn for a rejection from a retired session", async () => {
+    identifyUser({ id: "first-account", name: "First User", email: null });
+    const requestError = new Error("Network request failed");
+    let rejectFetch: ((error: unknown) => void) | undefined;
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(
+      () =>
+        new Promise<Response>((_resolve, reject) => {
+          rejectFetch = reject;
+        }),
+    );
+    const trpcFetch = createTrpcFetch(fetchImpl);
+    const request = trpcFetch("https://dofek.test/api/trpc/insights.compute");
+
+    await vi.waitFor(() => {
+      expect(rejectFetch).toBeTypeOf("function");
+    });
+    identifyUser({ id: "second-account", name: "Second User", email: null });
+    rejectFetch?.(requestError);
+
+    await expect(request).rejects.toBe(requestError);
+    expect(mockLogWarn).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it("inherits an aborted Request signal when the override is null", async () => {
+    const abortError = Object.assign(new Error("Aborted"), { name: "AbortError" });
+    const controller = new AbortController();
+    const request = new Request("https://dofek.test/api/trpc/insights.compute", {
+      signal: controller.signal,
+    });
+    controller.abort();
+    const trpcFetch = createTrpcFetch(vi.fn<typeof fetch>().mockRejectedValue(abortError));
+
+    await expect(trpcFetch(request, { signal: null })).rejects.toBe(abortError);
+    expect(mockLogWarn).not.toHaveBeenCalled();
+  });
+
+  it("does not warn for retired-session response body rejection when caller cancelled", async () => {
+    identifyUser({ id: "first-account", name: "First User", email: null });
+    const abortError = Object.assign(new Error("Aborted"), { name: "AbortError" });
+    const controller = new AbortController();
+    const response = new Response(null, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+    let rejectBody: ((error: unknown) => void) | undefined;
+    vi.spyOn(response, "text").mockImplementation(
+      () =>
+        new Promise<string>((_resolve, reject) => {
+          rejectBody = reject;
+        }),
+    );
+    const trpcFetch = createTrpcFetch(vi.fn<typeof fetch>().mockResolvedValue(response));
+    const result = await trpcFetch("https://dofek.test/api/trpc/insights.compute", {
+      signal: controller.signal,
+    });
+    const body = result.json();
+
+    await vi.waitFor(() => {
+      expect(rejectBody).toBeTypeOf("function");
+    });
+    controller.abort();
+    identifyUser({ id: "second-account", name: "Second User", email: null });
+    rejectBody?.(abortError);
+
+    await expect(body).rejects.toBe(abortError);
+    expect(mockLogWarn).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it("records actual HTTP status with upload correlation before response diagnostics", async () => {

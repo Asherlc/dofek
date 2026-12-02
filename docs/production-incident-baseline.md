@@ -41290,3 +41290,24 @@ Local qualification and CI are separate from production throughput acceptance. T
   loopback run with the mobile link and tRPC adapter returned HTTP 400 for
   the empty body and HTTP 200 for `{}`. The home-screen test checks the input
   passed to the query. Verify MOBILE-38 after its mobile release.
+
+## 2026-12-01 — Mobile request timeout and WHOOP service discovery lacked failure context
+
+- **Impact and evidence.** MOBILE-39 reports an `insights.compute` timeout
+  while the app was in the background. A nearby Axiom trace had a slow response
+  and a different trace ID. MOBILE-35 reports that an iPad could not connect
+  to a WHOOP strap. The native journal showed three `NO_SERVICE` aborts and
+  zero frames. Both causes remain unresolved.
+  [MOBILE-39](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-39)
+  · [MOBILE-35](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-35).
+- **Diagnostics.** The mobile transport records the failed phase, elapsed
+  time, and bounded procedure names for active requests. It preserves the
+  original exception and omits request contents and URLs. The existing WHOOP
+  journal entry records whether discovery returned services, the known
+  service UUIDs it returned, and the last selection path for that peripheral
+  when available. The JavaScript and Swift regressions cover these fields.
+- **Follow-up.** Verify the transport warning on the next failure and the
+  discovery fields on the next affected native build. Correlate any new
+  timeout with the originating operation before changing load behavior.
+  A device capture is still needed to identify services outside the
+  app's requested UUID list.

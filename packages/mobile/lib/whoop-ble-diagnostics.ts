@@ -71,6 +71,15 @@ export class WhoopBleDiagnostics {
         reason: nativeEvent.reason,
         previousConnectionState: nativeEvent.previousConnectionState,
         restoredPeripheralCount: nativeEvent.restoredPeripheralCount,
+        ...(nativeEvent.serviceDiscoveryResult
+          ? {
+              serviceDiscoveryResult: nativeEvent.serviceDiscoveryResult,
+              discoveredServiceCount: nativeEvent.discoveredServiceCount,
+              discoveredRequestedServiceUUIDs:
+                nativeEvent.discoveredRequestedServiceUUIDs?.join(",") || undefined,
+              lastFindSource: nativeEvent.lastFindSource,
+            }
+          : {}),
         connectionAccountProvenance: "unknown",
         connectionHistoryOverflowCount: stats.connectionDiagnostics.overflowCount,
         trigger,

@@ -146,6 +146,44 @@ describe("WhoopBleDiagnostics", () => {
     ).toHaveLength(4);
   });
 
+  it("exports the optional NO_SERVICE discovery details in the existing journal event", () => {
+    const stats = makeWhoopCaptureStats();
+    Object.assign(stats, {
+      connectionDiagnostics: {
+        overflowCount: 0,
+        events: [
+          {
+            eventId: "11111111-1111-4111-8111-111111111111",
+            occurredAt: "2026-10-23T01:00:00.000Z",
+            nativeSessionId: "22222222-2222-4222-8222-222222222222",
+            processId: 4321,
+            event: "handshake_aborted",
+            reason: "NO_SERVICE",
+            connectionState: "discoveringServices",
+            centralState: "poweredOn",
+            reconnectIntent: false,
+            serviceDiscoveryResult: "returned",
+            discoveredServiceCount: 2,
+            discoveredRequestedServiceUUIDs: ["180A", "180F"],
+            lastFindSource: "scan",
+          },
+        ],
+      },
+    });
+    new WhoopBleDiagnostics().snapshot(stats, "initial", "active");
+    expect(logger.info).toHaveBeenCalledWith(
+      "whoop-ble",
+      "native_connection_event",
+      expect.objectContaining({
+        reason: "NO_SERVICE",
+        serviceDiscoveryResult: "returned",
+        discoveredServiceCount: 2,
+        discoveredRequestedServiceUUIDs: "180A,180F",
+        lastFindSource: "scan",
+      }),
+    );
+  });
+
   it("reports capture, queue ranges and counters", () => {
     const stats = makeWhoopCaptureStats();
     Object.assign(stats, { lastCommandResponse: "private-native-response" });
