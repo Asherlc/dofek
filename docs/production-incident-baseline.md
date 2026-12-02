@@ -41232,3 +41232,31 @@ Local qualification and CI are separate from production throughput acceptance. T
   in audit results came from registry data. Use the exact main audit and
   production publisher result to confirm release eligibility before starting
   analytics recovery.
+
+## 2026-12-02 (UTC) — Activity heart rate waiting in Kafka
+
+- **Impact and evidence.** A December 1 climbing activity had its workout
+  metadata and WHOOP heart-rate summary in the PostgreSQL mirror, with no
+  samples for the activity window in ClickHouse ingest or chart rows. A
+  read-only scan of the live Kafka partition found 146 heart-rate events
+  for the affected account and workout window. At 00:25 UTC, the live
+  ClickHouse consumer was 12,717,833 offsets behind the log end.
+  [Metric stream freshness checks](metric-stream-redpanda-r2-runbook.md#freshness-checks).
+- **Cause.** The November 30 activity-sample replay reached the 240-second
+  ClickHouse limit and left an unresolved `metric-stream-source` publication
+  owner. The next analytics build and live Kafka sink both fail at
+  `withOwnedQueries`, reporting `Analytics resource metric-stream-source is
+  BLOCKED: verified recovery must establish that the previous executor and
+  ClickHouse requests terminated`. The live sink has retained its offset.
+  [Publication guard](../src/analytics/analytics-query-owner.ts)
+  · [Original replay failure](#2026-12-01--activity-sample-replay-blocked-analytics-publication).
+- **Recovery status.** Production release `3445689e4` contains the replay
+  correction from PR #3575. The retained owner's PostgreSQL backend was
+  absent during read-only inspection. Recovery still requires an approved
+  service pause, fresh termination checks, and replay of the retained build
+  reservation. Verify live consumer progress, the workout's chart rows, and
+  analytics completion before closing the incident. Comparing the same
+  workout window across the mirror, broker, ingest table, and chart rows
+  established where the samples were waiting.
+  [Production release](https://github.com/Asherlc/dofek/actions/runs/46767045623)
+  · [Prior verified recovery](incidents/2026-11-10-sentry-remediation.md#approved-owner-recovery-after-deployment--november-11-utc).
