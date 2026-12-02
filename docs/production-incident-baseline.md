@@ -41260,3 +41260,27 @@ Local qualification and CI are separate from production throughput acceptance. T
   established where the samples were waiting.
   [Production release](https://github.com/Asherlc/dofek/actions/runs/46767045623)
   · [Prior verified recovery](incidents/2026-11-10-sentry-remediation.md#approved-owner-recovery-after-deployment--november-11-utc).
+
+- **Approved recovery.** At 00:31 UTC the seven affected services had drained
+  and the standalone resync was paused. The old PostgreSQL backend was absent,
+  no account erasure was pending, and ClickHouse had no active queries,
+  unfinished mutations, distributed writes, or asynchronous inserts. An
+  advisory-locked update marked exactly one abandoned owner terminal and
+  preserved its original build reservation. The worker's startup enqueued
+  the build. The existing BullMQ rate limit delayed admission past the
+  observation window, so web returned before admission and the remaining
+  services returned at their original replica counts and image digest.
+  At 00:36 UTC public health returned HTTP 200. The standalone resync resumed.
+  [Analytics queue rate limit](../src/analytics-refresh-queue.ts).
+
+- **Replay and backlog.** The replacement worker admitted the retained
+  build at 00:42 UTC. Both activity-sample batches passed in 66 seconds,
+  and the main phase passed all 45 models. The follow-up coverage passes
+  outlasted the first-build readiness budget. The worker completed the
+  active build during graceful shutdown and recorded 52 datasets with
+  zero failures at 01:05 UTC. The live ClickHouse consumer resumed from
+  its retained Kafka offset and advanced 167,337 offsets by 01:07 UTC.
+  Serving validation for the affected workout depends on the backlog reaching
+  its samples and the next analytics build publishing its chart points.
+  [Worker readiness and drain](../src/analytics-worker.ts)
+  · [Ordered backlog recovery](metric-stream-redpanda-r2-runbook.md#incident-triage).
