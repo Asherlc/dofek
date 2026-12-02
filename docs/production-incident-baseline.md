@@ -41311,3 +41311,40 @@ Local qualification and CI are separate from production throughput acceptance. T
   timeout with the originating operation before changing load behavior.
   A device capture is still needed to identify services outside the
   app's requested UUID list.
+
+## 2026-12-02 (UTC) — Unscoped activity sample replay blocked publication again
+
+- **Impact.** The analytics worker reported `activity_sensor_sample: PARTIAL
+  SUCCESS (1/2)` at 08:56:33. Seven datasets failed processing, and the
+  dependent `cycling_activity_power_metrics` model did not run. At 09:01:33,
+  the next build failed before dbt with `Analytics resource metric-stream-source
+  is BLOCKED`. Axiom and Swarm logs still showed the same refusal at 20:53:04.
+  Sentry counted 576 occurrences across the issue's lifetime. The number of
+  affected users remains unknown.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7838431803/events/4f3a6da81abe4fe3b5d3949f29059af4/).
+- **Cause and evidence.** ClickHouse query
+  `b5c0c603-4b74-4c27-b55b-ad2fb74d42e2` failed at 08:55:39 with code 159,
+  `Timeout exceeded: elapsed 240010.079 ms, maximum: 240000.000 ms`.
+  It read 613,508,485 rows and reported 4,581 written rows. The compiled
+  SQL had no packed activity scope. The failed dbt child left the
+  `analytics-build` owner admitted at 08:47:23.671329 with `quiescent=false`,
+  `query_terminal=false`, and no individual query ID. The next worker
+  refused admission at the ownership guard.
+  [ClickHouse query log](https://clickhouse.com/docs/operations/system-tables/query_log)
+  · [Ownership guard](../src/analytics/analytics-query-owner.ts).
+- **Mitigation and remaining risk.** Read-only checks found the recorded
+  PostgreSQL backend absent and observed zero active non-read ClickHouse
+  queries, unfinished mutations, distributed write files, or buffered
+  asynchronous inserts. The owner remains blocked. These snapshots were
+  taken with publishers running. Verified recovery requires a controlled
+  publisher pause and proof that the previous executor and its requests
+  have terminated. PR #3595 bounds daily sensor input only when an explicit
+  activity scope is supplied. The scheduled replay that timed out still
+  needs a production-scale qualification before another recovery attempt.
+  [Scoped replay PR](https://github.com/Asherlc/dofek/pull/3595)
+  · [Verified recovery procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
+- **Retrospective and follow-up.** The owner reservation narrowed the Axiom
+  and ClickHouse search to the failed build. Add the compiled SQL's scope
+  check to replay qualification so scoped test results can be matched to
+  the recovery command. Verify a successful analytics cycle and advancing
+  processing backlog before closing the issue.
