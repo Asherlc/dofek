@@ -6,6 +6,9 @@ import { createClient } from "@clickhouse/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
+  createActivitySensorSampleSql,
+  createDedupedActivitiesSql,
+  createDedupedSensorSql,
   movedMemberId,
   oldGroupId,
   retainedMemberId,
@@ -16,6 +19,7 @@ import {
   unrelatedMemberId,
   userId,
 } from "./activity-payload-dbt-microbatch-test-helpers.ts";
+import { createSensorScalarSampleSql } from "./activity-payload-dbt-source-test-helpers.ts";
 
 describe("activity sensor sample append reconciliation", () => {
   const database = `activity_sensor_append_${randomBytes(6).toString("hex")}`;
@@ -344,6 +348,97 @@ describe("activity sensor sample append reconciliation", () => {
     },
     120_000,
   );
+
+  it("bounds same-user joins during unscoped stale sample reconciliation", async () => {
+    const groupCount = 512;
+    const samplesPerGroup = 128;
+    const dailySamples = 67_000;
+    const publishedSamples = groupCount * samplesPerGroup;
+    const recordedDate = `toDate('2016-01-01') + toInt32(intDiv(number, ${samplesPerGroup}))`;
+    const recordedAt = `toDateTime64(${recordedDate}, 9, 'UTC') + INTERVAL 10 HOUR
+      + toIntervalSecond(number % ${samplesPerGroup})`;
+    const priorFreshness = "toDateTime64('2026-09-06 12:00:00', 9, 'UTC')";
+    const batchFreshness = "toDateTime64('2026-09-07 12:00:00', 9, 'UTC')";
+
+    for (const query of [
+      `DROP DATABASE IF EXISTS ${database} SYNC`,
+      `CREATE DATABASE ${database}`,
+      createDedupedActivitiesSql(database),
+      createDedupedSensorSql(database),
+      createSensorScalarSampleSql(database),
+      createActivitySensorSampleSql(database),
+      `INSERT INTO ${database}.deduped_activities
+        SELECT reinterpretAsUUID(toUInt128(number + 10000)), toUUID('${userId}'),
+          toDateTime64(toDate('2016-01-01') + toInt32(number), 6, 'UTC') + INTERVAL 10 HOUR AS started,
+          started + INTERVAL 1 HOUR, ${priorFreshness}, [], [], 1, 0, ${priorFreshness}, NULL
+        FROM numbers(${groupCount})`,
+      `INSERT INTO ${database}.deduped_sensor
+        (user_id, recorded_at, recorded_date, channel, scalar, provider_id, refresh_version, is_deleted, refreshed_at)
+        SELECT toUUID('${userId}'), ${recordedAt}, ${recordedDate}, 'power', 110 + number % 11,
+          'synthetic', 2, toUInt8(number % 10 = 0), ${batchFreshness}
+        FROM numbers(${dailySamples})`,
+      `INSERT INTO ${database}.sensor_scalar_sample
+        (id, user_id, recorded_at, recorded_date, channel, provider_id, measurement_kind, scalar,
+          provider_priority, _peerdb_synced_at, _peerdb_is_deleted, _peerdb_version)
+        SELECT reinterpretAsUUID(toUInt128(number * 3 + revision + 1000000)), toUUID('${userId}'),
+          ${recordedAt}, ${recordedDate}, 'power', 'synthetic', 'measured', 110 + number % 11,
+          revision, ${batchFreshness}, toUInt8(number % 10 = 0), 1
+        FROM numbers(${dailySamples}) ARRAY JOIN [1, 2, 3] AS revision`,
+      `INSERT INTO ${database}.activity_sensor_sample
+        (activity_id, user_id, recorded_at, recorded_date, channel, scalar, provider_id,
+          refresh_version, is_deleted, refreshed_at)
+        SELECT reinterpretAsUUID(toUInt128(intDiv(number, ${samplesPerGroup}) + 10000)),
+          toUUID('${userId}'), ${recordedAt}, ${recordedDate}, 'power', 100, 'synthetic',
+          1, 0, ${priorFreshness}
+        FROM numbers(${publishedSamples})`,
+    ]) {
+      await client.command({ query });
+    }
+
+    await runDbtBatch(
+      database,
+      artifactDirectory,
+      ["activity_sensor_sample"],
+      "2026-09-07",
+      "2026-09-08",
+    );
+
+    const servingRows = await client.query({
+      query: `SELECT toUInt32(count()) AS samples,
+          toUInt32(countIf(is_deleted = 1 AND scalar = 100)) AS tombstones,
+          toUInt32(countIf(is_deleted = 0 AND scalar BETWEEN 110 AND 120)) AS updated
+        FROM ${database}.activity_sensor_sample FINAL`,
+      format: "JSONEachRow",
+    });
+    expect(await servingRows.json()).toEqual([
+      { samples: 65_536, tombstones: 6_554, updated: 58_982 },
+    ]);
+
+    await client.command({ query: "SYSTEM FLUSH LOGS query_log, processors_profile_log" });
+    const profile = await client.query({
+      query: `SELECT toUInt32(max(join_rows)) AS largestJoin
+        FROM (
+          SELECT sum(output_rows) AS join_rows
+          FROM system.processors_profile_log
+          WHERE name = 'JoiningTransform' AND query_id = (
+            SELECT query_id
+            FROM system.query_log
+            WHERE type = 'QueryFinish' AND query_kind = 'Insert'
+              AND has(tables, {table_name:String})
+              AND position(query, 'model.dofek_analytics.activity_sensor_sample') > 0
+            ORDER BY event_time_microseconds DESC LIMIT 1
+          )
+          GROUP BY plan_step
+        )`,
+      query_params: { table_name: `${database}.activity_sensor_sample` },
+      format: "JSONEachRow",
+    });
+    const [{ largestJoin }] = z
+      .tuple([z.object({ largestJoin: z.number().int().positive() })])
+      .parse(await profile.json());
+    // A keyed join visits sample rows, with headroom for intermediate join steps.
+    expect(largestJoin).toBeLessThan(dailySamples * 4);
+  }, 120_000);
 
   it("prunes daily sensor reads while preserving old keys and live windows", async () => {
     await seedSensorFixture(client, database);

@@ -41342,6 +41342,15 @@ Local qualification and CI are separate from production throughput acceptance. T
   payload and deletion marker correctness at smaller cardinalities.
   [ClickHouse processor profile](https://clickhouse.com/docs/operations/system-tables/processors_profile_log)
   · [Activity sensor model](../analytics/models/read_models/activity_sensor_sample.sql).
+- **Model correction and qualification.** Compare user ID and activity ID
+  as one tuple in the stale-sample group join. The real dbt regression
+  reduced the largest join from 34,304,000 to 65,536 rows and produced the
+  expected 6,554 tombstones. A synthetic batch with 2,847 same-user groups
+  and 371,106 daily samples exhausted workspace ClickHouse memory in the old
+  model. The corrected insert finished in 2.533 seconds under the same
+  240-second query deadline. The largest join emitted 364,416 rows. Both
+  the appended and final payloads matched all 364,416 expected rows,
+  including 36,442 tombstones. Production replay remains to be verified.
 - **Mitigation and remaining risk.** Read-only checks found the recorded
   PostgreSQL backend absent and observed zero active non-read ClickHouse
   queries, unfinished mutations, distributed write files, or buffered
