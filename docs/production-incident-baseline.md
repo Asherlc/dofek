@@ -41332,6 +41332,16 @@ Local qualification and CI are separate from production throughput acceptance. T
   refused admission at the ownership guard.
   [ClickHouse query log](https://clickhouse.com/docs/operations/system-tables/query_log)
   · [Ownership guard](../src/analytics/analytics-query-owner.ts).
+- **Replay bottleneck.** The processor profile recorded 2,847 input rows
+  expanding to 1,055,972,586 rows in one join. A filter passed more than a
+  billion rows to the next join, which took 155 seconds before the timeout.
+  `EXPLAIN PLAN` on the captured SELECT showed stale-sample reconciliation
+  joining activity groups to batch samples on user ID alone before applying
+  the activity and sample keys. The seven existing append reconciliation
+  tests passed on workspace ClickHouse 26.11.1.2942. Those fixtures exercise
+  payload and deletion marker correctness at smaller cardinalities.
+  [ClickHouse processor profile](https://clickhouse.com/docs/operations/system-tables/processors_profile_log)
+  · [Activity sensor model](../analytics/models/read_models/activity_sensor_sample.sql).
 - **Mitigation and remaining risk.** Read-only checks found the recorded
   PostgreSQL backend absent and observed zero active non-read ClickHouse
   queries, unfinished mutations, distributed write files, or buffered
