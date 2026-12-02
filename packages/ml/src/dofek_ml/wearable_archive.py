@@ -275,23 +275,26 @@ def _reconcile_month(
             buffered = 0
         buffered += count
     windows.append((start, hours[-1][0] + timedelta(hours=1)))
-    connection.execute("BEGIN TRANSACTION")
-    try:
-        for index, (start, end) in enumerate(windows):
-            window = connection.from_query(
-                "SELECT * FROM archive_month WHERE recorded_at >= ? AND recorded_at < ?",
-                params=[start, end],
-            )
-            _reconcile_window(connection, window, create=create and index == 0)
-        connection.execute("COMMIT")
-    except Exception:
-        connection.execute("ROLLBACK")
-        raise
+    for index, (start, end) in enumerate(windows):
+        window = connection.from_query(
+            "SELECT * FROM archive_month WHERE recorded_at >= ? AND recorded_at < ?",
+            params=[start, end],
+        )
+        _reconcile_window(connection, window, create=index == 0, stage_month=True)
+    # Each window releases working tables before the next one. Publish the
+    # month's admitted rows with one statement so interruption can retry it.
+    destination = _sample_destination(create=create, stage_month=False)
+    connection.execute(f"{destination} SELECT * FROM completed_month")
+    connection.execute("DROP TABLE completed_month")
     connection.execute("DROP VIEW archive_month")
 
 
 def _reconcile_window(
-    connection: duckdb.DuckDBPyConnection, window: duckdb.DuckDBPyRelation, *, create: bool
+    connection: duckdb.DuckDBPyConnection,
+    window: duckdb.DuckDBPyRelation,
+    *,
+    create: bool,
+    stage_month: bool = False,
 ) -> None:
     window.create_view("archive_window", replace=True)
     # A later non-standalone version can supersede an earlier eligible version.
@@ -303,12 +306,20 @@ def _reconcile_window(
             SELECT {_IDENTITY} FROM archive_window AS sample WHERE {STANDALONE_READING}
         ) AS eligible USING ({_IDENTITY})
         """)
-    _reconcile_partition(connection, create=create)
+    _reconcile_partition(connection, create=create, stage_month=stage_month)
     connection.execute("DROP TABLE archive_rows")
     connection.execute("DROP VIEW archive_window")
 
 
-def _reconcile_partition(connection: duckdb.DuckDBPyConnection, *, create: bool) -> None:
+def _sample_destination(*, create: bool, stage_month: bool) -> str:
+    if stage_month:
+        return "CREATE TEMP TABLE completed_month AS" if create else "INSERT INTO completed_month"
+    return "CREATE TABLE wearable_samples AS" if create else "INSERT INTO wearable_samples"
+
+
+def _reconcile_partition(
+    connection: duckdb.DuckDBPyConnection, *, create: bool, stage_month: bool
+) -> None:
     # Each deletion has at least one scope anchor. Give DuckDB an equality key
     # so it can avoid comparing every reading with every deletion.
     scope_queries = []
@@ -401,7 +412,7 @@ def _reconcile_partition(connection: duckdb.DuckDBPyConnection, *, create: bool)
         SELECT {_IDENTITY}, max(tombstone_version) AS tombstone_version
         FROM tombstones GROUP BY {_IDENTITY}
         """)
-    destination = "CREATE TABLE wearable_samples AS" if create else "INSERT INTO wearable_samples"
+    destination = _sample_destination(create=create, stage_month=stage_month)
     connection.execute(f"""
         {destination}
         WITH latest AS (
