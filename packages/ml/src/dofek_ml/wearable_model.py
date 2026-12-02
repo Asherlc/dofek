@@ -156,20 +156,12 @@ class FusedActivityModel(nn.Module):
             print(f"  Device branch '{dt}': {device_channel_counts[dt]} channels -> 128 features")
         print(f"  Classifier: {total_features} features -> {num_classes} classes")
 
-    def forward(
+    def encode(
         self,
         metric_input: torch.Tensor,
         device_inputs: dict[str, torch.Tensor],
     ) -> torch.Tensor:
-        """
-        Args:
-            metric_input:  (batch, metric_channels, 60)
-            device_inputs: Dict[device_type -> (batch, device_channels, 3000)]
-
-        Returns:
-            (batch, num_classes) -- raw logits (no softmax)
-        """
-        # Run each branch independently
+        """Return one fused feature vector per input minute."""
         features: list[torch.Tensor] = [self.metric_branch(metric_input)]
 
         for device_type in self.device_type_order:
@@ -177,9 +169,12 @@ class FusedActivityModel(nn.Module):
             device_input: torch.Tensor = device_inputs[device_type]
             features.append(branch(device_input))
 
-        # Concatenate all branch outputs along the feature dimension
-        fused: torch.Tensor = torch.cat(features, dim=1)
+        return torch.cat(features, dim=1)
 
-        # Classify based on fused features
-        result: torch.Tensor = self.classifier(fused)
+    def forward(
+        self,
+        metric_input: torch.Tensor,
+        device_inputs: dict[str, torch.Tensor],
+    ) -> torch.Tensor:
+        result: torch.Tensor = self.classifier(self.encode(metric_input, device_inputs))
         return result

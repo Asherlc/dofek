@@ -85,6 +85,38 @@ coverage and at least 0.5 intersection over union. Low-confidence predictions
 and missing minutes break bouts. Sleep bouts can start at eight minutes.
 Recall is unavailable for classes with zero covered references.
 
+Pass an earlier run's `model.pt` through `--encoder-checkpoint` to train a
+classifier on frozen CNN features. Keep older checkpoints alongside their
+original `evaluation.json` so the trainer can check the cutoff and evaluation-only accounts.
+New checkpoints store the encoder's original training cutoff and account roster with its weights.
+Use the same stream layout for both runs. This mode keeps the source encoder's
+normalization and shuffles labeled features across training accounts before
+forming batches. It runs the classifier on CPU and uses the selected device
+to encode waveforms.
+
+`--context-minutes` includes the current minute and up to that many total
+contiguous minutes from the same account and split. Missing history is masked.
+Use one minute for a control. `--class-weight-power` controls how strongly the
+classifier weights rare classes. The default of one uses inverse frequency.
+With `--workout-threshold`, the evaluation groups minutes by the combined
+workout probability and assigns each resulting bout a type using its mean
+class probabilities. Sleep and quiet awake retain their own probabilities.
+
+`--sensor-summaries` adds the mean, standard deviation and observation
+fraction of each channel, plus rhythm features from three-axis acceleration
+when available. Summary normalization uses earlier labeled minutes.
+
+```sh
+rtk proxy uv run --project packages/ml --locked --extra training \
+  python -m dofek_ml.event_detection_pipeline /private/corpus.json /private/context-run \
+  --encoder-checkpoint /private/wearable-run/model.pt --context-minutes 5 \
+  --batch-size 256 --class-weight-power 0.5 --workout-threshold 0.75
+```
+
+The context checkpoint also saves the context classifier's weights and
+settings. Choose context lengths and thresholds using an earlier development
+split, then score the chosen settings on a separate later split.
+
 ### Prepare the corpus from R2
 
 The archive exporter performs read-only R2 operations and writes local
