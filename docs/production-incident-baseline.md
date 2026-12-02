@@ -41311,3 +41311,59 @@ Local qualification and CI are separate from production throughput acceptance. T
   timeout with the originating operation before changing load behavior.
   A device capture is still needed to identify services outside the
   app's requested UUID list.
+
+## 2026-12-02 (UTC) — Unscoped activity sample replay blocked publication again
+
+- **Impact.** The analytics worker reported `activity_sensor_sample: PARTIAL
+  SUCCESS (1/2)` at 08:56:33. Seven datasets failed processing, and the
+  dependent `cycling_activity_power_metrics` model did not run. At 09:01:33,
+  the next build failed before dbt with `Analytics resource metric-stream-source
+  is BLOCKED`. Axiom and Swarm logs still showed the same refusal at 20:53:04.
+  Sentry counted 576 occurrences across the issue's lifetime. The number of
+  affected users remains unknown.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7838431803/events/4f3a6da81abe4fe3b5d3949f29059af4/).
+- **Cause and evidence.** ClickHouse query
+  `b5c0c603-4b74-4c27-b55b-ad2fb74d42e2` failed at 08:55:39 with code 159,
+  `Timeout exceeded: elapsed 240010.079 ms, maximum: 240000.000 ms`.
+  It read 613,508,485 rows and reported 4,581 written rows. The compiled
+  SQL had no packed activity scope. The failed dbt child left the
+  `analytics-build` owner admitted at 08:47:23.671329 with `quiescent=false`,
+  `query_terminal=false`, and no individual query ID. The next worker
+  refused admission at the ownership guard.
+  [ClickHouse query log](https://clickhouse.com/docs/operations/system-tables/query_log)
+  · [Ownership guard](../src/analytics/analytics-query-owner.ts).
+- **Replay bottleneck.** The processor profile recorded 2,847 input rows
+  expanding to 1,055,972,586 rows in one join. A filter passed more than a
+  billion rows to the next join, which took 155 seconds before the timeout.
+  `EXPLAIN PLAN` on the captured SELECT showed stale-sample reconciliation
+  joining activity groups to batch samples on user ID alone before applying
+  the activity and sample keys. The seven existing append reconciliation
+  tests passed on workspace ClickHouse 26.11.1.2942. Those fixtures exercise
+  payload and deletion marker correctness at smaller cardinalities.
+  [ClickHouse processor profile](https://clickhouse.com/docs/operations/system-tables/processors_profile_log)
+  · [Activity sensor model](../analytics/models/read_models/activity_sensor_sample.sql).
+- **Model correction and qualification.** Compare user ID and activity ID
+  as one tuple in the stale-sample group join. The real dbt regression
+  reduced the largest join from 34,304,000 to 65,536 rows and produced the
+  expected 6,554 tombstones. A synthetic batch with 2,847 same-user groups
+  and 371,106 daily samples exhausted workspace ClickHouse memory in the old
+  model. The corrected insert finished in 2.533 seconds under the same
+  240-second query deadline. The largest join emitted 364,416 rows. Both
+  the appended and final payloads matched all 364,416 expected rows,
+  including 36,442 tombstones. Production replay remains to be verified.
+- **Mitigation and remaining risk.** Read-only checks found the recorded
+  PostgreSQL backend absent and observed zero active non-read ClickHouse
+  queries, unfinished mutations, distributed write files, or buffered
+  asynchronous inserts. The owner remains blocked. These snapshots were
+  taken with publishers running. Verified recovery requires a controlled
+  publisher pause and proof that the previous executor and its requests
+  have terminated. PR #3595 bounds daily sensor input only when an explicit
+  activity scope is supplied. The scheduled replay that timed out still
+  needs a production-scale qualification before another recovery attempt.
+  [Scoped replay PR](https://github.com/Asherlc/dofek/pull/3595)
+  · [Verified recovery procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
+- **Retrospective and follow-up.** The owner reservation narrowed the Axiom
+  and ClickHouse search to the failed build. Add the compiled SQL's scope
+  check to replay qualification so scoped test results can be matched to
+  the recovery command. Verify a successful analytics cycle and advancing
+  processing backlog before closing the issue.

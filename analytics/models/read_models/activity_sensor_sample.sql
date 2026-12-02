@@ -386,8 +386,9 @@ stale_activity_samples AS (
         AND isNotDistinctFrom(samples.replay_activity_id, existing_samples.replay_activity_id)
         {% endif %}
     INNER JOIN activity_group_state
-        ON activity_group_state.group_activity_id = existing_samples.activity_id
-        AND activity_group_state.user_id = existing_samples.user_id
+        -- Keep both group key columns together during join planning.
+        ON (activity_group_state.user_id, activity_group_state.group_activity_id)
+        = (existing_samples.user_id, existing_samples.activity_id)
     LEFT JOIN fallback_candidates AS fallback
         ON fallback.user_id = existing_samples.user_id
         AND fallback.channel = existing_samples.channel

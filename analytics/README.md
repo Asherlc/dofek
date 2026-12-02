@@ -326,6 +326,13 @@ on every day batch. ClickHouse documents that `FINAL` forces query-time
 replacement and that `LIMIT BY` keeps the first rows per key after ordering:
 <https://clickhouse.com/docs/engines/table-engines/mergetree-family/replacingmergetree>,
 <https://clickhouse.com/docs/sql-reference/statements/select/limit-by>.
+Stale sample reconciliation uses the full `(user_id, activity_id)` group key.
+The tuple and two separate equality predicates match the same rows. With
+separate predicates, ClickHouse 26.11 planned an intermediate join between
+batch samples and activity groups on user ID alone. The tuple plan uses both
+group key columns in one join condition. The integration regression measures
+the executed insert's join output in the
+[ClickHouse processor profile](https://clickhouse.com/docs/reference/system-tables/processors_profile_log).
 `activity_sensor_summary_rows` enables ClickHouse materialized CTE execution
 for its reused dirty-key, latest-sample, and cumulative-power stages so each
 stage is evaluated once per build instead of being inlined into every aggregate
