@@ -24,6 +24,12 @@ _SCOPE = """
     AND (deletion.recorded_start IS NULL OR sample.recorded_at >= deletion.recorded_start)
     AND (deletion.recorded_end IS NULL OR sample.recorded_at < deletion.recorded_end)
 """
+_SCOPE_ANCHORS = (
+    ("activity", "deletion.activity IS NOT NULL"),
+    ("external_id", "deletion.has_external AND deletion.external_id IS NOT NULL"),
+    ("provider", "deletion.provider IS NOT NULL"),
+    ("account", "deletion.account IS NOT NULL"),
+)
 _IDENTITY = "account, provider, recorded_at, id"
 _SAME_POSITION_STREAM = """
     (sample.topic = deletion.topic AND sample.partition = deletion.partition
@@ -164,6 +170,11 @@ def _reconcile(
         connection.execute(stage_rows, [paths[start:end], str(partitions)])
         if end == len(paths) or end % (_CHUNKS_PER_COPY * 16) == 0:
             print(f"Staged {end}/{len(paths)} archive chunks for reconciliation", flush=True)
+    _load_archive_deletes(connection, paths)
+    _reconcile_partitions(connection, partitions, create=True)
+
+
+def _load_archive_deletes(connection: duckdb.DuckDBPyConnection, paths: list[str]) -> None:
     connection.execute(
         f"""
         CREATE TEMP TABLE delete_events AS
@@ -208,6 +219,11 @@ def _reconcile(
             PARTITION BY event_id ORDER BY topic, partition, event_position
         ) = 1
         """)
+
+
+def _reconcile_partitions(
+    connection: duckdb.DuckDBPyConnection, partitions: Path, *, create: bool
+) -> None:
     slices = sorted(partitions.glob("account=*/recording_month=*"))
     if not slices:
         raise ValueError("The archive does not contain samples for the eligible accounts")
@@ -215,7 +231,7 @@ def _reconcile(
         connection.read_parquet(str(partition / "*.parquet"), hive_partitioning=True).project(
             "* EXCLUDE (recording_month)"
         ).create_view("archive_rows", replace=True)
-        _reconcile_partition(connection, create=index == 0)
+        _reconcile_partition(connection, create=create and index == 0)
         connection.execute("DROP VIEW archive_rows")
         rmtree(partition)
         if (index + 1) % 25 == 0:
@@ -223,12 +239,32 @@ def _reconcile(
 
 
 def _reconcile_partition(connection: duckdb.DuckDBPyConnection, *, create: bool) -> None:
+    # Each deletion has at least one scope anchor. Give DuckDB an equality key
+    # so it can avoid comparing every reading with every deletion.
+    scope_queries = []
+    earlier_anchors: list[str] = []
+    for anchor, available in _SCOPE_ANCHORS:
+        selected = " AND ".join([available, *earlier_anchors])
+        earlier_anchors.append(f"NOT ({available})")
+        scope_queries.append(f"""
+            SELECT sample.account, sample.provider, sample.recorded_at, sample.id,
+                sample.historical, sample.topic, sample.partition,
+                sample.first_offset, sample.last_offset, sample.event_position, sample.revision,
+                deletion.topic AS delete_topic, deletion.partition AS delete_partition,
+                deletion.event_position AS delete_position, deletion.revision AS delete_revision
+            FROM archive_rows AS sample
+            INNER JOIN archive_deletes AS deletion
+                ON sample.{anchor} = deletion.{anchor} AND {selected} AND {_SCOPE}
+            """)
+    connection.execute(
+        "CREATE OR REPLACE TEMP TABLE scope_matches AS " + " UNION ALL ".join(scope_queries)
+    )
     unordered = connection.execute(f"""
         WITH scoped AS (
-            SELECT DISTINCT sample.account, sample.provider, sample.recorded_at, sample.id,
-                deletion.topic, deletion.partition, deletion.event_position
-            FROM archive_rows AS sample
-            INNER JOIN archive_deletes AS deletion ON {_SCOPE}
+            SELECT DISTINCT account, provider, recorded_at, id,
+                delete_topic AS topic, delete_partition AS partition,
+                delete_position AS event_position
+            FROM scope_matches
         )
         SELECT 1 FROM archive_rows AS sample INNER JOIN scoped
             USING (account, provider, recorded_at, id)
@@ -253,9 +289,12 @@ def _reconcile_partition(connection: duckdb.DuckDBPyConnection, *, create: bool)
         WITH candidates AS (
             SELECT DISTINCT sample.account, sample.provider, sample.recorded_at, sample.id,
                 deletion.topic, deletion.partition, deletion.event_position
-            FROM archive_rows AS sample
-            INNER JOIN archive_deletes AS deletion ON
-                {_BEFORE_DELETE} AND {_SCOPE}
+            FROM scope_matches AS sample
+            INNER JOIN archive_deletes AS deletion
+                ON sample.delete_topic = deletion.topic
+                    AND sample.delete_partition = deletion.partition
+                    AND sample.delete_position = deletion.event_position
+            WHERE {_BEFORE_DELETE}
         ), latest_before_delete AS (
             SELECT sample.*, deletion.topic AS delete_topic,
                 deletion.partition AS delete_partition, deletion.event_position AS delete_position
@@ -282,10 +321,12 @@ def _reconcile_partition(connection: duckdb.DuckDBPyConnection, *, create: bool)
             UNION ALL
             SELECT sample.account, sample.provider, sample.recorded_at, sample.id,
                 2 * deletion.revision AS tombstone_version
-            FROM archive_rows AS sample INNER JOIN archive_deletes AS deletion ON
-                {_SAME_POSITION_STREAM} AND {_SCOPE}
+            FROM scope_matches AS sample INNER JOIN archive_deletes AS deletion
+                ON sample.delete_topic = deletion.topic
+                    AND sample.delete_partition = deletion.partition
+                    AND sample.delete_position = deletion.event_position
             WHERE NOT sample.historical AND sample.event_position > deletion.event_position
-                AND coalesce(sample.revision, 0) < deletion.revision
+                AND ({_SAME_POSITION_STREAM}) AND coalesce(sample.revision, 0) < deletion.revision
         )
         SELECT {_IDENTITY}, max(tombstone_version) AS tombstone_version
         FROM tombstones GROUP BY {_IDENTITY}
@@ -310,8 +351,13 @@ def _reconcile_partition(connection: duckdb.DuckDBPyConnection, *, create: bool)
         WHERE sample.generation >= coalesce(generations.generation, 0)
           AND coalesce(tombstone_version, -1) < coalesce(2 * sample.revision + 1, 0)
           AND NOT EXISTS (
-              SELECT 1 FROM archive_deletes AS deletion
-              WHERE deletion.revision > coalesce(sample.revision, 0) AND {_SCOPE}
+              SELECT 1 FROM scope_matches AS scoped
+              WHERE scoped.account = sample.account AND scoped.provider = sample.provider
+                AND scoped.recorded_at = sample.recorded_at AND scoped.id = sample.id
+                AND scoped.topic = sample.topic AND scoped.partition = sample.partition
+                AND scoped.last_offset = sample.last_offset
+                AND scoped.event_position = sample.event_position
+                AND scoped.delete_revision > coalesce(sample.revision, 0)
           )
         ORDER BY account, available_at
         """)
