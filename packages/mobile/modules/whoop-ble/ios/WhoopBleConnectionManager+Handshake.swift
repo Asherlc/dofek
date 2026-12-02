@@ -40,7 +40,21 @@ extension WhoopBleConnectionManager {
                 || state == .discoveringServices
                 || state == .subscribing
         else { return }
-        recordConnectionEvent("handshake_aborted", error: underlyingError, reason: error.rejection.code)
+        let serviceDiscovery: WhoopBleServiceDiscovery?
+        if case .serviceNotFound = error {
+            let lastFindResult = connectionDiagnostics.lastFindResult
+            let lastFindSource = lastFindResult?.id == connectedPeripheral?.identifier
+                ? lastFindResult?.source : nil
+            serviceDiscovery = WhoopBleServiceDiscovery(
+                services: connectedPeripheral?.services, lastFindSource: lastFindSource
+            )
+        } else {
+            serviceDiscovery = nil
+        }
+        recordConnectionEvent(
+            "handshake_aborted", error: underlyingError, reason: error.rejection.code,
+            serviceDiscovery: serviceDiscovery
+        )
         if autoReconnect && connectCompletion == nil && error.isTransientSetupFailure {
             // Keep the peripheral until CoreBluetooth confirms cancellation. Its
             // disconnect callback owns cleanup and the next pending connection.

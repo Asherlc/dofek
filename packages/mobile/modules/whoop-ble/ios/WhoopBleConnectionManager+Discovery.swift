@@ -27,7 +27,9 @@ extension WhoopBleConnectionManager {
         manager: any WhoopBleCentralManaging,
         completion: @escaping ([String: Any?]?) -> Void
     ) {
+        connectionDiagnostics.lastFindResult = nil
         if let peripheral = connectedPeripheral {
+            connectionDiagnostics.lastFindResult = (peripheral.identifier, .activeConnection)
             completion([
                 "id": peripheral.identifier.uuidString,
                 "name": peripheral.name,
@@ -39,6 +41,7 @@ extension WhoopBleConnectionManager {
         for serviceUUID in WhoopBleConstants.allServiceUUIDs {
             let connected = manager.retrieveConnectedPeripherals(withServices: [serviceUUID])
             if let peripheral = connected.first {
+                connectionDiagnostics.lastFindResult = (peripheral.identifier, .systemConnected)
                 NSLog("[WhoopBLE] performFind: found connected peripheral %@ (%@)",
                       peripheral.identifier.uuidString, peripheral.name ?? "unnamed")
                 completion([

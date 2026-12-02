@@ -195,6 +195,25 @@ describe("WhoopBle native bridge", () => {
     await expect(getDataPathStats()).resolves.toEqual(stats);
   });
 
+  it("preserves discovery metadata on a native NO_SERVICE event", async () => {
+    const stats = makeDataPathStats();
+    const event = {
+      ...stats.connectionDiagnostics.events[0],
+      event: "handshake_aborted",
+      reason: "NO_SERVICE",
+      serviceDiscoveryResult: "returned",
+      discoveredServiceCount: 2,
+      discoveredRequestedServiceUUIDs: ["180A"],
+      lastFindSource: "scan",
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      connectionDiagnostics: { events: [event], overflowCount: 0 },
+    });
+    const diagnostics = (await getDataPathStats()).connectionDiagnostics;
+    expect(diagnostics.events[0]).toMatchObject(event);
+  });
+
   it.each([
     { field: "connectionDiagnostics", value: undefined },
     { field: "overflowCount", value: { events: [], overflowCount: -1 } },

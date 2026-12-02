@@ -206,6 +206,10 @@ const WhoopConnectionEventSchema = z.object({
   reason: z.string().optional(),
   previousConnectionState: z.string().optional(),
   restoredPeripheralCount: DiagnosticCountSchema.optional(),
+  serviceDiscoveryResult: z.enum(["unavailable", "empty", "returned"]).optional(),
+  discoveredServiceCount: DiagnosticCountSchema.optional(),
+  discoveredRequestedServiceUUIDs: z.array(z.string().max(36)).max(8).optional(),
+  lastFindSource: z.enum(["active_connection", "system_connected", "scan"]).optional(),
 });
 
 const WhoopDataPathStatsSchema = z.object({

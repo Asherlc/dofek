@@ -1,4 +1,28 @@
+import CoreBluetooth
 import Foundation
+
+enum WhoopBleFindSource: String {
+    case activeConnection = "active_connection"
+    case systemConnected = "system_connected"
+    case scan
+}
+
+struct WhoopBleServiceDiscovery {
+    let result: String
+    let serviceCount: Int?
+    let requestedServiceUUIDs: [String]
+    let lastFindSource: WhoopBleFindSource?
+
+    init(services: [CBService]?, lastFindSource: WhoopBleFindSource?) {
+        self.lastFindSource = lastFindSource
+        serviceCount = services?.count
+        result = serviceCount.map { $0 == 0 ? "empty" : "returned" } ?? "unavailable"
+        requestedServiceUUIDs = WhoopBleConstants.connectionServiceUUIDs
+            .filter { uuid in services?.contains { $0.uuid == uuid } == true }
+            .map(\.uuidString)
+            .sorted()
+    }
+}
 
 /// Queue-confined metadata journal. No samples, packet bytes, or credentials are accepted.
 final class WhoopBleConnectionDiagnostics {
@@ -11,6 +35,7 @@ final class WhoopBleConnectionDiagnostics {
     private let formatter: ISO8601DateFormatter
     private var events: [[String: Any]]
     private var overflowCount: Int
+    var lastFindResult: (id: UUID, source: WhoopBleFindSource)?
 
     init(diagnosticDefaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
         self.diagnosticDefaults = diagnosticDefaults
@@ -35,7 +60,8 @@ final class WhoopBleConnectionDiagnostics {
         error: Error? = nil,
         reason: String? = nil,
         previousConnectionState: String? = nil,
-        restoredPeripheralCount: Int? = nil
+        restoredPeripheralCount: Int? = nil,
+        serviceDiscovery: WhoopBleServiceDiscovery? = nil
     ) {
         var entry: [String: Any] = [
             "eventId": UUID().uuidString,
@@ -51,6 +77,10 @@ final class WhoopBleConnectionDiagnostics {
         entry["reason"] = reason
         entry["previousConnectionState"] = previousConnectionState
         entry["restoredPeripheralCount"] = restoredPeripheralCount
+        entry["serviceDiscoveryResult"] = serviceDiscovery?.result
+        entry["discoveredServiceCount"] = serviceDiscovery?.serviceCount
+        entry["discoveredRequestedServiceUUIDs"] = serviceDiscovery?.requestedServiceUUIDs
+        entry["lastFindSource"] = serviceDiscovery?.lastFindSource?.rawValue
         if let error = error as NSError? {
             entry["errorDomain"] = error.domain
             entry["errorCode"] = error.code
@@ -68,6 +98,7 @@ final class WhoopBleConnectionDiagnostics {
     func clear() {
         events.removeAll()
         overflowCount = 0
+        lastFindResult = nil
         diagnosticDefaults.removeObject(forKey: Self.historyKey)
     }
 }
