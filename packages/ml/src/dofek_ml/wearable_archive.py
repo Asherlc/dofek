@@ -255,9 +255,7 @@ def _reconcile_month(
         "* EXCLUDE (recording_month)"
     )
     if rows <= _ROWS_PER_WINDOW:
-        month.create_view("archive_rows", replace=True)
-        _reconcile_partition(connection, create=create)
-        connection.execute("DROP VIEW archive_rows")
+        _reconcile_window(connection, month, create=create)
         return
 
     month.create_view("archive_month", replace=True)
@@ -280,17 +278,34 @@ def _reconcile_month(
     connection.execute("BEGIN TRANSACTION")
     try:
         for index, (start, end) in enumerate(windows):
-            connection.from_query(
+            window = connection.from_query(
                 "SELECT * FROM archive_month WHERE recorded_at >= ? AND recorded_at < ?",
                 params=[start, end],
-            ).create_view("archive_rows", replace=True)
-            _reconcile_partition(connection, create=create and index == 0)
-            connection.execute("DROP VIEW archive_rows")
+            )
+            _reconcile_window(connection, window, create=create and index == 0)
         connection.execute("COMMIT")
     except Exception:
         connection.execute("ROLLBACK")
         raise
     connection.execute("DROP VIEW archive_month")
+
+
+def _reconcile_window(
+    connection: duckdb.DuckDBPyConnection, window: duckdb.DuckDBPyRelation, *, create: bool
+) -> None:
+    window.create_view("archive_window", replace=True)
+    # A later non-standalone version can supersede an earlier eligible version.
+    # Retain all versions of identities that could contribute an input.
+    connection.execute(f"""
+        CREATE TEMP TABLE archive_rows AS
+        SELECT sample.* FROM archive_window AS sample
+        SEMI JOIN (
+            SELECT {_IDENTITY} FROM archive_window AS sample WHERE {STANDALONE_READING}
+        ) AS eligible USING ({_IDENTITY})
+        """)
+    _reconcile_partition(connection, create=create)
+    connection.execute("DROP TABLE archive_rows")
+    connection.execute("DROP VIEW archive_window")
 
 
 def _reconcile_partition(connection: duckdb.DuckDBPyConnection, *, create: bool) -> None:
@@ -314,17 +329,14 @@ def _reconcile_partition(connection: duckdb.DuckDBPyConnection, *, create: bool)
     connection.execute(
         "CREATE OR REPLACE TEMP TABLE scope_matches AS " + " UNION ALL ".join(scope_queries)
     )
-    connection.execute(f"""
-        CREATE OR REPLACE TEMP TABLE unordered_identities AS
+    unordered = connection.execute(f"""
         WITH scoped AS (
             SELECT DISTINCT account, provider, recorded_at, id,
                 delete_topic AS topic, delete_partition AS partition,
                 delete_position AS event_position
             FROM scope_matches
         )
-        SELECT sample.account, sample.provider, sample.recorded_at, sample.id,
-            bool_or({STANDALONE_READING}) AS usable_for_training
-        FROM archive_rows AS sample INNER JOIN scoped
+        SELECT 1 FROM archive_rows AS sample INNER JOIN scoped
             USING (account, provider, recorded_at, id)
         INNER JOIN archive_deletes AS deletion
             ON scoped.topic = deletion.topic AND scoped.partition = deletion.partition
@@ -336,17 +348,10 @@ def _reconcile_partition(connection: duckdb.DuckDBPyConnection, *, create: bool)
                 max(coalesce(sample.revision, 0)) < deletion.revision
                 AND bool_or(NOT coalesce(({_SCOPE}), false))
             ))
-        """)
-    unordered = connection.execute("""
-        SELECT count(*), count(*) FILTER (WHERE usable_for_training)
-        FROM unordered_identities
-        """).fetchall()[0]
-    if unordered[1]:
+        LIMIT 1
+        """).fetchone()
+    if unordered is not None:
         raise ValueError("Archive positions do not order a deletion and a mutable or legacy row")
-    if unordered[0]:
-        print(
-            f"Excluded {unordered[0]} unordered deletion matches outside model inputs", flush=True
-        )
 
     # Resolve the full latest row before testing its potentially mutable scope.
     connection.execute(f"""
@@ -414,12 +419,8 @@ def _reconcile_partition(connection: duckdb.DuckDBPyConnection, *, create: bool)
         LEFT JOIN generations USING (account, provider)
         LEFT JOIN archive_tombstones USING (account, provider, recorded_at, id)
         WHERE sample.generation >= coalesce(generations.generation, 0)
+          AND {STANDALONE_READING}
           AND coalesce(tombstone_version, -1) < coalesce(2 * sample.revision + 1, 0)
-          AND NOT EXISTS (
-              SELECT 1 FROM unordered_identities AS unordered
-              WHERE unordered.account = sample.account AND unordered.provider = sample.provider
-                AND unordered.recorded_at = sample.recorded_at AND unordered.id = sample.id
-          )
           AND NOT EXISTS (
               SELECT 1 FROM scope_matches AS scoped
               WHERE scoped.account = sample.account AND scoped.provider = sample.provider

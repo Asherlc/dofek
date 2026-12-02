@@ -105,7 +105,7 @@ def test_reconciles_scoped_changes_without_crossing_account_boundaries(
                 "operationRevision": "5",
                 "scope": {"userId": "owner-a", "activityId": "from"},
             },
-            {**scoped, "version": 2, "operationRevision": "2", "activityId": "to", "scalar": 210},
+            {**scoped, "version": 2, "operationRevision": "2", "activityId": None, "scalar": 210},
             {
                 **scoped,
                 "version": 1,
@@ -117,7 +117,7 @@ def test_reconciles_scoped_changes_without_crossing_account_boundaries(
                 **scoped,
                 "version": 1,
                 "id": "legacy-moved",
-                "activityId": "legacy-to",
+                "activityId": None,
                 "scalar": 102,
             },
             {
@@ -140,6 +140,15 @@ def test_reconciles_scoped_changes_without_crossing_account_boundaries(
             delete_retry,
             {**retried, "version": 2, "operationRevision": "2", "scalar": 124},
             delete_retry,
+            {**shared_identity, "id": "later-workout", "userId": "owner-a", "scalar": 88},
+            {
+                **shared_identity,
+                "id": "later-workout",
+                "userId": "owner-a",
+                "operationRevision": "6",
+                "activityId": "workout",
+                "scalar": 89,
+            },
         ]
     )
     monkeypatch.setattr(wearable_archive, "_CHUNKS_PER_COPY", 1)
