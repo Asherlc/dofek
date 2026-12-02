@@ -41250,12 +41250,9 @@ Local qualification and CI are separate from production throughput acceptance. T
   ClickHouse requests terminated`. The live sink has retained its offset.
   [Publication guard](../src/analytics/analytics-query-owner.ts)
   · [Original replay failure](#2026-12-01--activity-sample-replay-blocked-analytics-publication).
-- **Recovery status.** Production release `3445689e4` contains the replay
-  correction from PR #3575. The retained owner's PostgreSQL backend was
-  absent during read-only inspection. Recovery still requires an approved
-  service pause, fresh termination checks, and replay of the retained build
-  reservation. Verify live consumer progress, the workout's chart rows, and
-  analytics completion before closing the incident. Comparing the same
+- **Deployment before recovery.** Production release `3445689e4` contains
+  the replay correction from PR #3575. The retained owner's PostgreSQL
+  backend was absent during read-only inspection. Comparing the same
   workout window across the mirror, broker, ingest table, and chart rows
   established where the samples were waiting.
   [Production release](https://github.com/Asherlc/dofek/actions/runs/46767045623)
@@ -41280,7 +41277,22 @@ Local qualification and CI are separate from production throughput acceptance. T
   active build during graceful shutdown and recorded 52 datasets with
   zero failures at 01:05 UTC. The live ClickHouse consumer resumed from
   its retained Kafka offset and advanced 167,337 offsets by 01:07 UTC.
-  Serving validation for the affected workout depends on the backlog reaching
-  its samples and the next analytics build publishing its chart points.
   [Worker readiness and drain](../src/analytics-worker.ts)
   · [Ordered backlog recovery](metric-stream-redpanda-r2-runbook.md#incident-triage).
+
+- **Workout recovery verified.** By 05:31 UTC the consumer had committed
+  past the checked Kafka range and its heart-rate samples were visible
+  in ClickHouse. The scheduled build published those samples to the
+  activity stream model. At 05:42 UTC the deployed chart repository
+  returned heart-rate points for the workout, compared with an empty
+  result before recovery. Heart rate was the only populated chart channel.
+  [Chart serving query](../packages/server/src/repositories/clickhouse-activity-sensor-store.ts).
+- **Remaining risk and retrospective.** The live topic still had about
+  4.47 million offsets queued at the chart check. The catch-up build's
+  slower activity-sample batch passed in 210 seconds against the
+  240-second limit. Before the next approved recovery window, check the
+  BullMQ rate limit before pausing web. At verification, compare the
+  committed Kafka offset, raw samples, and served chart for the same
+  workout window.
+  [Analytics queue rate limit](../src/analytics-refresh-queue.ts)
+  · [Metric stream freshness checks](metric-stream-redpanda-r2-runbook.md#freshness-checks).
