@@ -26,6 +26,8 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
     private var retired = Set<Int>()
     private var responses: [Int: Data] = [:]
     private var oversized = Set<Int>()
+    private var timingByTask: [Int: WhoopUploadTiming] = [:]
+    private var hasEnumeratedTasks = false
     private lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.background(withIdentifier: WhoopBleUploadRuntime.sessionIdentifier)
         configuration.sessionSendsLaunchEvents = true
@@ -61,6 +63,7 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
                             self.deliveries[identity] = Delivery(task: task, request: task.originalRequest)
                         }
                     }
+                    self.hasEnumeratedTasks = true
                     let active = self.deliveries.compactMap { identity, delivery in
                         delivery.cancelling && delivery.replacement == nil ? nil : identity
                     }
@@ -133,6 +136,7 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
         if !delivery.cancelling {
             responses[delivery.task.taskIdentifier] = nil
             oversized.remove(delivery.task.taskIdentifier)
+            timingByTask[delivery.task.taskIdentifier] = nil
             delivery.task.cancel()
         }
     }
@@ -157,6 +161,7 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
         retired.insert(key)
         responses[key] = nil
         oversized.remove(key)
+        timingByTask[key] = nil
         task.cancel()
     }
 
@@ -173,10 +178,31 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
         responses[key, default: Data()].append(data)
     }
 
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        let key = task.taskIdentifier
+        guard !retired.contains(key), let identity = task.taskDescription else { return }
+        if let delivery = deliveries[identity] {
+            guard delivery.task.taskIdentifier == key, !delivery.cancelling, !delivery.completed else { return }
+        } else if hasEnumeratedTasks {
+            return
+        }
+        // Restored tasks can report metrics before enumeration. Timing must not claim ownership of the reservation.
+        timingByTask[key] = WhoopUploadTiming(
+            taskCreatedAtMs: Self.milliseconds(metrics.taskInterval.start),
+            fetchStartedAtMs: metrics.transactionMetrics.compactMap(\.fetchStartDate).min().map(Self.milliseconds),
+            requestStartedAtMs: metrics.transactionMetrics.compactMap(\.requestStartDate).min().map(Self.milliseconds)
+        )
+    }
+
+    private static func milliseconds(_ date: Date) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1_000).rounded())
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let key = task.taskIdentifier
         let data = responses.removeValue(forKey: key) ?? Data()
         let wasOversized = oversized.remove(key) != nil
+        let timing = timingByTask.removeValue(forKey: key)
         guard retired.remove(key) == nil, let identity = task.taskDescription else { return }
         var delivery = deliveries[identity] ?? Delivery(task: task, request: task.originalRequest)
         guard delivery.task.taskIdentifier == key, !delivery.completed else { return }
@@ -203,11 +229,17 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
         let context = WhoopUploadCompletionContext(
             attempt: delivery.attempt, responseURL: response?.url, taskIdentifier: key, transportPath: "background",
             acceptsGzip: acceptsGzip,
-            sentGzip: task.originalRequest?.value(forHTTPHeaderField: "Content-Encoding") == "gzip"
+            sentGzip: task.originalRequest?.value(forHTTPHeaderField: "Content-Encoding") == "gzip",
+            timing: timing
         )
         onCompletion?(identity, response?.statusCode, data, context,
                       wasOversized ? WhoopUploadError(message: "WHOOP upload response exceeds 64 KiB") : error)
     }
 
-    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) { onFinishEvents?() }
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        // Initial enumeration can omit a completed restored task whose delegate callback is still queued.
+        let ownedTasks = Set(deliveries.values.map(\.task.taskIdentifier))
+        timingByTask = timingByTask.filter { ownedTasks.contains($0.key) }
+        onFinishEvents?()
+    }
 }

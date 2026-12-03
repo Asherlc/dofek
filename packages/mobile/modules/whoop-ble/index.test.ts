@@ -131,6 +131,40 @@ describe("WhoopBle native bridge", () => {
     await expect(getDataPathStats()).resolves.toEqual(stats);
   });
 
+  it("preserves native upload timing and its batch identity", async () => {
+    const stats = makeDataPathStats();
+    const longestImuUploadTiming = {
+      batchIdentity: `${stats.buffers.bufferInstanceId}.batch`,
+      stream: "imu",
+      route: "inertialMeasurementUnitSync.pushSamples",
+      stage: "outbox_retired",
+      acknowledgmentValidated: true,
+      outboxState: "retired",
+      occurredAt: "2026-10-23T02:59:00.000Z",
+      taskIdentifier: 42,
+      taskCreatedAtMs: Date.parse("2026-10-23T02:34:00.000Z"),
+      fetchStartedAtMs: Date.parse("2026-10-23T02:58:58.000Z"),
+      requestStartedAtMs: Date.parse("2026-10-23T02:58:59.000Z"),
+    };
+    const lastUploadOutcome = {
+      ...longestImuUploadTiming,
+      batchIdentity: `${stats.buffers.bufferInstanceId}.latest`,
+      occurredAt: "2026-10-23T03:00:00.000Z",
+      taskIdentifier: 43,
+      taskCreatedAtMs: Date.parse("2026-10-23T02:59:30.000Z"),
+      fetchStartedAtMs: Date.parse("2026-10-23T02:59:49.000Z"),
+      requestStartedAtMs: Date.parse("2026-10-23T02:59:50.000Z"),
+    };
+    const buffers = {
+      ...stats.buffers,
+      lastUploadOutcome,
+      longestImuUploadTiming,
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({ ...stats, buffers });
+
+    await expect(getDataPathStats()).resolves.toEqual({ ...stats, buffers });
+  });
+
   it("preserves the optional reservation write summary", async () => {
     const stats = makeDataPathStats();
     const summary = {

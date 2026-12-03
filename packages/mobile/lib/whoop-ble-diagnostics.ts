@@ -50,6 +50,7 @@ export class WhoopBleDiagnostics {
 
   snapshot(stats: WhoopCaptureStats, trigger: WhoopSyncTrigger, appState: string): void {
     const { buffers } = stats;
+    const { longestImuUploadTiming } = buffers;
     const retainedEventIds = new Set<string>();
     for (const nativeEvent of stats.connectionDiagnostics.events) {
       retainedEventIds.add(nativeEvent.eventId);
@@ -134,12 +135,26 @@ export class WhoopBleDiagnostics {
             uploadBatchSampleCount: buffers.lastUploadOutcome.batchSampleCount,
             uploadAttempt: buffers.lastUploadOutcome.attempt,
             uploadTaskIdentifier: buffers.lastUploadOutcome.taskIdentifier,
+            uploadTaskCreatedAtMs: buffers.lastUploadOutcome.taskCreatedAtMs,
+            uploadFetchStartedAtMs: buffers.lastUploadOutcome.fetchStartedAtMs,
+            uploadRequestStartedAtMs: buffers.lastUploadOutcome.requestStartedAtMs,
             uploadTransportPath: buffers.lastUploadOutcome.transportPath,
             uploadHttpStatus: buffers.lastUploadOutcome.statusCode,
             uploadResponseOriginValidated: buffers.lastUploadOutcome.responseOriginValidated,
             uploadAcknowledgmentValidated: buffers.lastUploadOutcome.acknowledgmentValidated,
             uploadOutboxState: buffers.lastUploadOutcome.outboxState,
             uploadSiblingTaskPending: buffers.lastUploadOutcome.siblingTaskPending,
+          }
+        : {}),
+      ...(longestImuUploadTiming
+        ? {
+            longestImuUploadBatchIdentity: longestImuUploadTiming.batchIdentity,
+            longestImuUploadOutcomeAt: longestImuUploadTiming.occurredAt,
+            longestImuUploadTaskIdentifier: longestImuUploadTiming.taskIdentifier,
+            longestImuUploadAttempt: longestImuUploadTiming.attempt,
+            longestImuUploadTaskCreatedAtMs: longestImuUploadTiming.taskCreatedAtMs,
+            longestImuUploadFetchStartedAtMs: longestImuUploadTiming.fetchStartedAtMs,
+            longestImuUploadRequestStartedAtMs: longestImuUploadTiming.requestStartedAtMs,
           }
         : {}),
       http5xxResponseCount: buffers.http5xxResponseCount,
