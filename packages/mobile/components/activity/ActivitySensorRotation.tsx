@@ -1,4 +1,11 @@
 import { formatDurationSeconds } from "@dofek/format/format";
+import {
+  advanceReplayPosition,
+  initialReplayPosition,
+  replayFrameAt,
+  replayWindowOffset,
+  rotationReplayTickMilliseconds,
+} from "@dofek/imu/replay";
 import { chartColors } from "@dofek/scoring/colors";
 import Slider from "@react-native-community/slider";
 import type { AppRouterOutputs } from "dofek-server/router";
@@ -14,7 +21,6 @@ type Device = AppRouterOutputs["activitySensorRotation"]["devices"]["devices"][n
 type Pose = NonNullable<
   AppRouterOutputs["activitySensorRotation"]["replay"]["frames"][number]["pose"]
 >;
-const windowSeconds = 30;
 const faceColors = {
   top: chartColors.teal,
   bottom: chartColors.blue,
@@ -38,14 +44,11 @@ function SensorReplay({
   device: Device;
   duration: number;
 }) {
-  const initialTime = Math.min(duration, Math.ceil(device.firstOffsetSeconds * 10) / 10);
+  const initialTime = initialReplayPosition(device.firstOffsetSeconds, duration);
   const [elapsed, setElapsed] = useState(initialTime);
   const [playing, setPlaying] = useState(false);
   const position = Math.min(elapsed, duration);
-  const windowPosition = position === initialTime ? device.firstOffsetSeconds : position;
-  const offsetSeconds =
-    windowSeconds *
-    Math.min(Math.floor(windowPosition / windowSeconds), Math.ceil(duration / windowSeconds) - 1);
+  const offsetSeconds = replayWindowOffset(position, device.firstOffsetSeconds, duration);
   const query = trpc.activitySensorRotation.replay.useQuery(
     { id: activityId, sourceId: device.sourceId, offsetSeconds },
     { meta: { persist: false } },
@@ -60,13 +63,12 @@ function SensorReplay({
   useEffect(() => {
     if (!advancing) return;
     const timer = setInterval(() => {
-      setElapsed((value) => Math.min(duration, Math.round((value + 0.1) * 1000) / 1000));
-    }, 100);
+      setElapsed((value) => advanceReplayPosition(value, duration));
+    }, rotationReplayTickMilliseconds);
     return () => clearInterval(timer);
   }, [advancing, duration]);
 
-  const pose: Pose | null =
-    replay?.frames.filter((frame) => frame.offsetSeconds <= position + 1e-9).at(-1)?.pose ?? null;
+  const pose: Pose | null = (replay && replayFrameAt(replay.frames, position)?.pose) ?? null;
   const elapsedLabel = formatDurationSeconds(position, { precision: "second" });
   return (
     <>

@@ -1,6 +1,5 @@
 import { z } from "zod";
 
-export const rotationWindowSeconds = 30;
 export const maximumRotationReadings = 20_000;
 
 export const rotationDevicesInputSchema = z.object({ id: z.guid() });

@@ -141,6 +141,57 @@ it("limits inventory and replay to owned, overlapping, current device data", asy
   expect(replay.frames[10]?.pose).toBeNull();
 });
 
+it("replays split Zepp motion channels and excludes readings with unsupported units", async () => {
+  const zeppWindow = { ...window, userId: randomUUID() };
+  const accelerometer = {
+    ...base,
+    user_id: zeppWindow.userId,
+    provider_id: "amazfit-zepp",
+    device_id: "Zepp test",
+    channel: "accelerometer",
+    vector: [0, 0, 981],
+    metadata: '{"units":"cm/s²"}',
+  };
+  const gyroscope = {
+    ...accelerometer,
+    channel: "gyroscope",
+    vector: [0, 0, 90],
+    metadata: '{"units":"deg/s"}',
+    recorded_at: "2026-12-03 12:00:00.100000",
+  };
+  await client.insert({
+    table: `${database}.sensor_motion_sample`,
+    format: "JSONEachRow",
+    values: [
+      { ...accelerometer, id: randomUUID() },
+      {
+        ...accelerometer,
+        id: randomUUID(),
+        device_id: "Invalid units",
+        metadata: '{"units":"g"}',
+      },
+      // Unit checks must run before choosing a version at each timestamp.
+      { ...accelerometer, id: randomUUID(), _peerdb_version: 2, metadata: "{}" },
+      { ...gyroscope, id: randomUUID() },
+      { ...gyroscope, id: randomUUID(), recorded_at: "2026-12-03 12:00:00.300000" },
+      { ...gyroscope, id: randomUUID(), _peerdb_version: 2, metadata: '{"units":"rad/s"}' },
+    ],
+  });
+
+  const repository = new ActivitySensorRotationRepository(
+    queryStore,
+    { kind: "full", paid: true, reason: "paid_grant" },
+    "UTC",
+  );
+  const { devices } = await repository.devices(zeppWindow);
+  expect(devices.map(({ label }) => label)).toEqual(["Zepp test"]);
+  const device = devices[0];
+  if (!device) throw new Error("Expected a Zepp device with valid motion data");
+  expect(device.firstOffsetSeconds).toBeCloseTo(0.05);
+  const replay = await repository.replay(zeppWindow, device.sourceId, 0);
+  expect(replay.frames[3]?.pose).toMatchObject({ method: "estimated", headingDegrees: 18 });
+});
+
 it("excludes motion timestamps outside the account access window", async () => {
   const repository = new ActivitySensorRotationRepository(
     queryStore,

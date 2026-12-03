@@ -41404,7 +41404,11 @@ Local qualification and CI are separate from production throughput acceptance. T
   router and retained the exact router inventory assertion. Once the Stryker initial run
   passed, the local rotation service shard scored 60.21%, below the 75% gate.
   Added coverage for mixed-axis projection and integration, invalid readings,
-  and the stale-sample cutoff. The same shard then passed at 92.39%.
+  and the stale-sample cutoff. The same shard then passed at 92.39%. The hosted
+  server unit suite and all ten Stryker shards passed on PR #3599.
+  [Hosted revalidation](https://github.com/Asherlc/dofek/actions/runs/47187448721).
+- **Remaining risk.** Future top-level router registrations can break the
+  inventory assertion if their fixture changes are omitted.
 - **Follow-up.** Include `router.test.ts` when verifying a top-level tRPC
   registration change. Run the changed-line mutation shard locally for new
   motion calculations.
@@ -41428,4 +41432,8 @@ Local qualification and CI are separate from production throughput acceptance. T
 - **Validation.** The Docker Hub amd64 manifest pulled successfully. The local
   isolated stack completed database migrations and dbt builds. Redis reported
   healthy, `/readyz` succeeded, the app served the activity page, and the
-  anonymous rotation request returned 401.
+  anonymous rotation request returned 401. The hosted web E2E job passed.
+  [Hosted revalidation](https://github.com/Asherlc/dofek/actions/runs/47187448721/job/144545284368).
+- **Remaining risk and follow-up.** Uncached pulls still depend on Docker Hub
+  availability and rate limits. If startup fails again, check for HTTP 429 in
+  the image pull before investigating container readiness.

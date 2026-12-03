@@ -1,3 +1,4 @@
+import { rotationWindowSeconds } from "@dofek/imu/replay";
 import { deviceDisplayName } from "@dofek/providers/device-names";
 import { providerLabel } from "@dofek/providers/providers";
 import { TRPCError } from "@trpc/server";
@@ -7,10 +8,7 @@ import {
   clickHouseAccessParams,
   clickHouseAccessPredicate,
 } from "../billing/entitlement.ts";
-import {
-  maximumRotationReadings,
-  rotationWindowSeconds,
-} from "../contracts/activity-sensor-rotation.ts";
+import { maximumRotationReadings } from "../contracts/activity-sensor-rotation.ts";
 import { buildRotationFrames, maximumRotationGapSeconds } from "../services/sensor-rotation.ts";
 import type { ActivitySensorQueryStore, ActivitySensorWindow } from "./activity-sensor-types.ts";
 
