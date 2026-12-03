@@ -257,6 +257,91 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       );
     });
 
+    it("publishes whoop device type on the imu row while retaining its motion identity", async () => {
+      const metricStreamPublisher = makeMetricStreamPublisher();
+      const caller = createCaller({
+        db: makeDatabase(),
+        metricStreamPublisher,
+        userId: "user-1",
+      });
+
+      const result = await caller.pushSamples({
+        deviceId: "WHOOP Strap",
+        deviceType: "whoop",
+        samples: [makeSample({ gyroscopeX: 0.15, gyroscopeY: -0.22, gyroscopeZ: 0.08 })],
+      });
+
+      expect(result.inserted).toBe(1);
+      expect(getPublishedRows(metricStreamPublisher)).toEqual([
+        expect.objectContaining({
+          providerId: "apple_motion",
+          deviceId: "WHOOP Strap",
+          externalId: "apple_motion:WHOOP Strap:imu:2026-03-25T10:00:00.020Z",
+          channel: "imu",
+          vector: [0.012, -0.981, 0.043, 0.15, -0.22, 0.08],
+          metadata: { motionDeviceType: "whoop" },
+        }),
+      ]);
+    });
+
+    it.each([
+      ["apple_watch", "Apple Watch"],
+      ["iphone", "iPhone 15 Pro"],
+    ] as const)("publishes %s device type on the accel row", async (deviceType, deviceId) => {
+      const metricStreamPublisher = makeMetricStreamPublisher();
+      const caller = createCaller({
+        db: makeDatabase(),
+        metricStreamPublisher,
+        userId: "user-1",
+      });
+
+      const result = await caller.pushSamples({
+        deviceId,
+        deviceType,
+        samples: [makeSample()],
+      });
+
+      expect(result.inserted).toBe(1);
+      expect(getPublishedRows(metricStreamPublisher)).toEqual([
+        expect.objectContaining({
+          providerId: "apple_motion",
+          deviceId,
+          externalId: `apple_motion:${deviceId}:accel:2026-03-25T10:00:00.020Z`,
+          channel: "accel",
+          vector: [0.012, -0.981, 0.043],
+          metadata: { motionDeviceType: deviceType },
+        }),
+      ]);
+    });
+
+    it("leaves the motion event unchanged for an unknown device type", async () => {
+      const metricStreamPublisher = makeMetricStreamPublisher();
+      const caller = createCaller({
+        db: makeDatabase(),
+        metricStreamPublisher,
+        userId: "user-1",
+      });
+
+      const result = await caller.pushSamples({
+        deviceId: "Legacy Device",
+        deviceType: "legacy_uploader",
+        samples: [makeSample()],
+      });
+
+      expect(result.inserted).toBe(1);
+      const [publishedRow] = getPublishedRows(metricStreamPublisher);
+      expect(publishedRow).toEqual(
+        expect.objectContaining({
+          providerId: "apple_motion",
+          deviceId: "Legacy Device",
+          externalId: "apple_motion:Legacy Device:accel:2026-03-25T10:00:00.020Z",
+          channel: "accel",
+          vector: [0.012, -0.981, 0.043],
+        }),
+      );
+      expect(publishedRow).not.toHaveProperty("metadata");
+    });
+
     it("publishes samples through Redpanda without inserting metric stream rows into Postgres", async () => {
       const execute = vi.fn(async () => []);
       const metricStreamPublisher = {

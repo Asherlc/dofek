@@ -13,6 +13,7 @@ const tracer = trace.getTracer("dofek-server");
 
 const PROVIDER_ID = "apple_motion";
 const INSERT_BATCH_SIZE = 5000;
+const RECOGNIZED_MOTION_DEVICE_TYPES = new Set(["whoop", "apple_watch", "iphone"]);
 
 export class InertialMeasurementUnitSyncRepository {
   readonly #database: Pick<Database, "execute">;
@@ -44,10 +45,14 @@ export class InertialMeasurementUnitSyncRepository {
 
   async insertBatch(
     deviceId: string,
-    _deviceType: string,
+    deviceType: string,
     samples: InertialMeasurementUnitSample[],
   ): Promise<number> {
     if (samples.length === 0) return 0;
+
+    const motionDeviceType = RECOGNIZED_MOTION_DEVICE_TYPES.has(deviceType)
+      ? deviceType
+      : undefined;
 
     let totalInserted = 0;
 
@@ -79,6 +84,7 @@ export class InertialMeasurementUnitSyncRepository {
           sourceType: SOURCE_TYPE_API,
           channel,
           vector,
+          ...(motionDeviceType ? { metadata: { motionDeviceType } } : {}),
         };
       });
 
