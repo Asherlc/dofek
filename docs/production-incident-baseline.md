@@ -41437,3 +41437,23 @@ Local qualification and CI are separate from production throughput acceptance. T
 - **Remaining risk and follow-up.** Uncached pulls still depend on Docker Hub
   availability and rate limits. If startup fails again, check for HTTP 429 in
   the image pull before investigating container readiness.
+
+## 2026-12-03 (UTC) — Integration shard timed out after tests passed
+
+- **Impact and evidence.** On PR #3599, shard 2 passed all 88 files under
+  `pnpm exec vitest run --project integration --coverage --shard=2/5`.
+  The first fatal line was `The operation was canceled.` in
+  `Upload integration coverage to Codecov` at the 20-minute job limit.
+  The merged coverage check could not run. Production was unaffected.
+  [Integration shard](https://github.com/Asherlc/dofek/actions/runs/47194016893/job/144571789188).
+- **Cause.** Service startup took 4 minutes 20 seconds. The default uv
+  cache glob then took 148 seconds to walk the workspace and find files
+  to hash, including Python manifests installed under `node_modules`.
+  The job reached coverage upload with about 11 seconds left.
+- **Fix.** Use the four tracked Python manifests and lockfiles as the
+  integration job's uv cache inputs. This removes the unnecessary filesystem
+  scan while keeping cache invalidation tied to dependency metadata.
+  [setup-uv cache input](https://github.com/astral-sh/setup-uv/blob/1db35dd8eee11c5894872e0b383ae6c406cf738d/README.md#caching).
+- **Remaining risk and follow-up.** Cold service image pulls and runner load
+  still vary. If this recurs, compare service startup, uv cache key calculation,
+  test execution, and upload timings before proposing another change.
