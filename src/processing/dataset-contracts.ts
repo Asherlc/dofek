@@ -1,6 +1,7 @@
 export const PRODUCTION_DBT_MODELS = [
   "sensor_scalar_sample",
   "deduped_sensor",
+  "sensor_motion_sample",
   "activity_source_records",
   "activity_duplicate_matches",
   "activity_duplicate_groups",
@@ -115,6 +116,7 @@ export const DATASET_CONTRACTS = [
     analyticsModels: [
       "sensor_scalar_sample",
       "deduped_sensor",
+      "sensor_motion_sample",
       "activity_source_records",
       "activity_duplicate_matches",
       "activity_duplicate_groups",

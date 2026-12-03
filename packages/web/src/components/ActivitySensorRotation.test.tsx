@@ -1,0 +1,73 @@
+/** @vitest-environment jsdom */
+
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { activityId, devices, replay } from "./ActivitySensorRotation.fixtures.ts";
+import { ActivitySensorRotation } from "./ActivitySensorRotation.tsx";
+
+const queries = vi.hoisted(() => ({ devices: vi.fn(), replay: vi.fn() }));
+vi.mock("../lib/trpc.ts", () => ({
+  trpc: {
+    activitySensorRotation: {
+      devices: { useQuery: queries.devices },
+      replay: { useQuery: queries.replay },
+    },
+  },
+}));
+
+describe("ActivitySensorRotation", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    queries.devices.mockReturnValue({ data: devices });
+    queries.replay.mockImplementation(({ sourceId, offsetSeconds }) => ({
+      data: replay(sourceId, offsetSeconds),
+    }));
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it("hides the panel when motion is unavailable", () => {
+    queries.devices.mockReturnValue({ data: { durationSeconds: 60, devices: [] } });
+    render(<ActivitySensorRotation activityId={activityId} />);
+    expect(screen.queryByRole("heading", { name: "Sensor rotation" })).toBeNull();
+    expect(queries.replay).not.toHaveBeenCalled();
+  });
+
+  it("switches device and replay window through the labeled controls", () => {
+    render(<ActivitySensorRotation activityId={activityId} />);
+    expect(screen.getByText("Recorded orientation")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Sensor device"), { target: { value: "ankle" } });
+    expect(queries.replay).toHaveBeenLastCalledWith({
+      id: activityId,
+      sourceId: "ankle",
+      offsetSeconds: 30,
+    });
+    expect(screen.getByText("Heading unavailable")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Rotation timeline"), { target: { value: "7" } });
+    expect(queries.replay).toHaveBeenLastCalledWith({
+      id: activityId,
+      sourceId: "ankle",
+      offsetSeconds: 0,
+    });
+  });
+
+  it("shows a gap during playback and clears the interval on unmount", () => {
+    vi.useFakeTimers();
+    const rendered = render(<ActivitySensorRotation activityId={activityId} />);
+    fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));
+    act(() => vi.advanceTimersByTime(2200));
+    expect(screen.getByText("No orientation at this time")).toBeTruthy();
+    rendered.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("surfaces the error while retaining the last available pose", () => {
+    queries.replay.mockReturnValue({
+      data: replay("wrist", 0),
+      error: new Error("Motion data is unavailable."),
+    });
+    render(<ActivitySensorRotation activityId={activityId} />);
+    expect(screen.getByRole("alert").textContent).toContain("Motion data is unavailable.");
+    expect(screen.getByText("Recorded orientation")).toBeTruthy();
+  });
+});

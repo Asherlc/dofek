@@ -526,6 +526,9 @@ export function makeTrpcMock() {
   const mocks = routeMocks;
   return {
     trpc: {
+      activitySensorRotation: {
+        devices: { useQuery: () => ({ data: { durationSeconds: 0, devices: [] } }) },
+      },
       intervals: {
         plannedByActivity: {
           useQuery: (...args: unknown[]) => mocks.plannedIntervalsQuery(...args),

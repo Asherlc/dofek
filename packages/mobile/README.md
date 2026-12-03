@@ -161,6 +161,10 @@ runs without cadence; older responses simply omit the readout. A recorded positi
 server-computed pace appears in the key stats as a unit-specific Avg Pace, while
 older, zero-speed, and non-running responses keep Avg Speed.
 
+In the activity overview, **Sensor rotation** appears when the activity has
+usable motion samples. Select a sensor and scrub or play its orientation.
+See the [rotation panel](components/activity/ActivitySensorRotation.tsx).
+
 Activity details show downloaded photos in [ActivityImages](components/ActivityImages.tsx),
 with tappable thumbnails, captions, source labels, and a full-screen
 [native Modal](https://reactnative.dev/docs/modal). Cards without a map show the

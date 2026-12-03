@@ -402,12 +402,20 @@ describe("production analytics read-model build", () => {
     expect(sensorScalarSampleSql).toContain("begin=sensor_scalar_sample_begin");
     expect(sensorScalarSampleSql).toContain("source('ingest', 'metric_stream_freshness')");
     expect(dedupedSensorSql).toContain("event_time='refreshed_at'");
+    const sensorMotionSampleSql = readModel("sensor_motion_sample");
+
     expect(dedupedSensorSql).toContain(
       "deduped_sensor_begin = var('deduped_sensor_begin', default_microbatch_begin)",
     );
     expect(dedupedSensorSql).toContain("begin=deduped_sensor_begin");
     expect(dedupedSensorSql).toContain("max(samples._peerdb_synced_at) AS source_refreshed_at");
     expect(dedupedSensorSql).toContain("source_refreshed_at AS refreshed_at");
+    expect(sensorMotionSampleSql).toContain("event_time='_peerdb_synced_at'");
+    expect(sensorMotionSampleSql).toContain(
+      "sensor_motion_sample_begin = var('sensor_motion_sample_begin', default_microbatch_begin)",
+    );
+    expect(sensorMotionSampleSql).toContain("begin=sensor_motion_sample_begin");
+    expect(sensorMotionSampleSql).toContain("source('ingest', 'metric_stream_freshness')");
     expect(activityLocationSampleSql).toContain("source('ingest', 'metric_stream_freshness')");
     expect(activityLocationSampleSql).not.toContain("source('postgres_fitness', 'metric_stream')");
   });

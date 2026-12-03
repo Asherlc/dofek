@@ -1,0 +1,120 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { createClickHouseClientFromEnv } from "../../../../src/db/clickhouse.ts";
+import { buildSensorMotionSampleTableSql } from "../../../../src/db/clickhouse-motion-sample.ts";
+import { ActivitySensorRotationRepository } from "./activity-sensor-rotation-repository.ts";
+import type { ActivitySensorQueryStore } from "./activity-sensor-types.ts";
+
+const database = `rotation_test_${randomUUID().replaceAll("-", "")}`;
+const client = createClickHouseClientFromEnv();
+const queryStore: ActivitySensorQueryStore = {
+  async query(schema, query, queryParams) {
+    const result = await client.query({
+      query: query.replaceAll("analytics.sensor_motion_sample", `${database}.sensor_motion_sample`),
+      query_params: queryParams,
+      format: "JSONEachRow",
+    });
+    return (await result.json<unknown>()).map((row) => schema.parse(row));
+  },
+};
+const userId = randomUUID();
+const activityId = randomUUID();
+const memberId = randomUUID();
+const window = {
+  userId,
+  activityId,
+  memberActivityIds: [memberId],
+  startedAt: "2026-12-03T12:00:00Z",
+  endedAt: "2026-12-03T12:01:00Z",
+  providerType: null,
+};
+const base = {
+  user_id: userId,
+  recorded_at: "2026-12-03 12:00:00.050000",
+  recorded_date: "2026-12-03",
+  channel: "orientation",
+  vector: [1, 0, 0, 0],
+  provider_id: "whoop-ble",
+  metadata: "{}",
+  _peerdb_is_deleted: 0,
+  _peerdb_version: 1,
+  _peerdb_synced_at: "2026-12-03 12:01:00.000000000",
+  refresh_version: 1,
+};
+
+beforeAll(async () => {
+  await client.command({ query: `CREATE DATABASE ${database}` });
+  await client.command({
+    query: buildSensorMotionSampleTableSql().replace("analytics.", `${database}.`),
+  });
+  const removedSampleId = randomUUID();
+  await client.insert({
+    table: `${database}.sensor_motion_sample`,
+    format: "JSONEachRow",
+    values: [
+      { ...base, id: randomUUID(), device_id: "Wrist" },
+      {
+        ...base,
+        id: randomUUID(),
+        device_id: "Ankle",
+        activity_id: memberId,
+        vector: [1, 0, 0, 1],
+      },
+      { ...base, id: randomUUID(), device_id: "Another user", user_id: randomUUID() },
+      { ...base, id: randomUUID(), device_id: "Another activity", activity_id: randomUUID() },
+      {
+        ...base,
+        id: randomUUID(),
+        device_id: "Outside window",
+        recorded_at: "2026-12-03 12:01:01.000000",
+      },
+      { ...base, id: randomUUID(), device_id: "Invalid", vector: [0, 0, 0, 0] },
+      { ...base, id: removedSampleId, device_id: "Removed" },
+      {
+        ...base,
+        id: removedSampleId,
+        device_id: "Removed",
+        _peerdb_is_deleted: 1,
+        refresh_version: 2,
+      },
+    ],
+  });
+});
+
+afterAll(async () => {
+  await client.command({ query: `DROP DATABASE IF EXISTS ${database} SYNC` });
+  await client.close();
+});
+
+it("limits inventory and replay to owned, overlapping, current device data", async () => {
+  const repository = new ActivitySensorRotationRepository(
+    queryStore,
+    { kind: "full", paid: true, reason: "paid_grant" },
+    "UTC",
+  );
+  const result = await repository.devices(window);
+  expect(result.durationSeconds).toBe(60);
+  expect(result.devices.map(({ label }) => label)).toEqual(["Ankle", "Wrist"]);
+  expect(result.devices[0]?.firstOffsetSeconds).toBeCloseTo(0.05);
+  const sourceId = result.devices[0]?.sourceId;
+  if (!sourceId) throw new Error("Expected an ankle device");
+  const replay = await repository.replay(window, sourceId, 0);
+  expect(replay.frames[0]?.pose).toBeNull();
+  expect(replay.frames[1]?.pose).toMatchObject({ method: "recorded", headingDegrees: 90 });
+  expect(replay.frames[10]?.pose).toBeNull();
+});
+
+it("excludes motion timestamps outside the account access window", async () => {
+  const repository = new ActivitySensorRotationRepository(
+    queryStore,
+    {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-12-04",
+      endDateExclusive: "2026-12-11",
+    },
+    "UTC",
+  );
+  expect((await repository.devices(window)).devices).toEqual([]);
+});

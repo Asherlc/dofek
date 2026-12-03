@@ -29,6 +29,7 @@ const TEST_MICROBATCH_BOUNDS = {
   sensor_scalar_sample_begin: "2025-02-03",
   deduped_sensor_begin: "2025-02-03",
   activity_sensor_sample_begin: "2025-02-03",
+  sensor_motion_sample_begin: "2025-02-03",
 } as const;
 
 type TestArtifactModel = {
@@ -642,7 +643,7 @@ describe("runAnalyticsBuild", () => {
       "--target-path",
       "/tmp/dofek-dbt-test",
       "--vars",
-      '{"sensor_scalar_sample_begin":"2025-02-03","deduped_sensor_begin":"2025-02-03","activity_sensor_sample_begin":"2025-02-03"}',
+      '{"sensor_scalar_sample_begin":"2025-02-03","deduped_sensor_begin":"2025-02-03","activity_sensor_sample_begin":"2025-02-03","sensor_motion_sample_begin":"2025-02-03"}',
       "--select",
       "provider_stats",
     ]);

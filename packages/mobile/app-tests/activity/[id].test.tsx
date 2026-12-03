@@ -167,6 +167,7 @@ const authFixture = vi.hoisted(() => ({
 >;
 
 vi.mock("../../lib/trpc", async () => (await testHelpers).makeTrpcMock());
+vi.mock("@react-native-community/slider", () => ({ default: () => null }));
 
 beforeEach(() => {
   unitMode.imperial = false;

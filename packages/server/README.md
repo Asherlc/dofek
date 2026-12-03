@@ -74,6 +74,15 @@ with incomplete power coverage withheld from weekly totals.
 
 ## Architecture
 
+The [activity sensor rotation router](src/routers/activity-sensor-rotation.ts)
+lists devices with motion samples in the caller's activity window and serves
+30-second replay windows. It reads the [incremental motion projection](../../analytics/models/read_models/sensor_motion_sample.sql)
+and retains each device separately. [Replay frames](src/services/sensor-rotation.ts)
+use recorded orientation when available, estimate rotation from gyroscope
+and acceleration samples, and show tilt alone from acceleration. Estimates
+reset after gaps and at replay window boundaries. Heading can drift without an
+external heading reference, as described in the [Fusion documentation](https://github.com/xioTechnologies/Fusion).
+
 Ride detail and training-load consumers resolve the user's dated manual cycling
 FTP in Postgres and combine it with normalized power from the
 [cycling power analytics](../../src/analytics/README.md). Missing FTP or NP
