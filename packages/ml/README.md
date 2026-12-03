@@ -28,14 +28,15 @@ dofek-export --output-dir /tmp/unused
 
 ### Workout reference provenance
 
-Use `analytics.v_activity_members` for persisted group membership and join to
-`postgres_fitness.activity FINAL` by owner and member ID for source type, start,
-and end. The member view carries group bounds. Keep group and member IDs in
-private reference exports so source claims can be traced after aggregation.
-Use a source end later than its start for each recorded interval. Keep climbing
-log events as points and missing ends as null. Preserve overlapping groups and
-flag conflicting type claims or an unmatched source for review. Recording-origin
-evidence can identify copies within a group. See the
+Use `analytics.v_activity_members` for persisted group membership. Join to
+`postgres_fitness.activity FINAL` on `user_id` and match `member_activity_id`
+to `activity.id` for source type, start, and end. The member view carries group
+bounds. Keep group and member IDs in private reference exports so source claims
+can be traced after aggregation. Use positive-duration source intervals for
+labels. Keep climbing log events and records with equal start and end as points.
+Preserve missing ends as null and retain overlapping groups. Flag conflicting
+type claims or an unmatched source for review. Recording-origin evidence can
+identify copies within a group. See the
 [database guide](../../src/db/README.md#activity-recording-origin) and
 [ClickHouse views](https://clickhouse.com/docs/sql-reference/statements/create/view).
 

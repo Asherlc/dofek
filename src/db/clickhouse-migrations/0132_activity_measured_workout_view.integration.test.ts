@@ -50,14 +50,16 @@ it("upgrades a stale activity view without fabricating workout ends", async () =
       (id, user_id, group_id, provider_id, canonical_type, provider_type, started_at, ended_at)
       VALUES
       ('${timed}', '${userId}', '${timedGroup}', 'whoop', 'climbing', 'rock_climbing', '2026-07-08 17:00:00', '2026-07-08 17:44:00'),
-      ('${conflicting}', '${userId}', '${timedGroup}', 'peloton', 'cardio', 'Cardio', '2026-07-08 17:00:00', '2026-07-08 17:44:00'),
+      ('${conflicting}', '${userId}', '${timedGroup}', 'peloton', 'cardio', 'Cardio', '2026-07-08 17:00:00', '2026-07-08 17:46:00'),
       ('${earlyPoint}', '${userId}', '${timedGroup}', 'boardsesh', 'climbing', 'climbing_log', '2026-07-08 16:55:00', NULL),
       ('${latePoint}', '${userId}', '${timedGroup}', 'boardsesh', 'climbing', 'climbing_log', '2026-07-08 17:49:00', NULL),
       ('${incomplete}', '${userId}', '${incompleteGroup}', 'whoop', 'running', 'running', '2026-07-08 18:30:00', NULL),
       ('${standalonePoint}', '${userId}', '${pointGroup}', 'boardsesh', 'climbing', 'climbing_log', '2026-07-08 19:00:00', NULL)`);
     await execute(`INSERT INTO analytics.deduped_activities
-      (activity_id, user_id, primary_activity_id, primary_provider_id, member_activity_ids, name, primary_canonical_type)
-      VALUES ('${timedGroup}', '${userId}', '${timed}', 'whoop', ['${timed}', '${conflicting}', '${earlyPoint}', '${latePoint}'], 'Recorded climb', 'climbing')`);
+      (activity_id, user_id, primary_activity_id, primary_provider_id, primary_source_name, origin_candidate_member_ids, origin_evidence, member_activity_ids, name, primary_canonical_type)
+      VALUES ('${timedGroup}', '${userId}', '${timed}', 'whoop', 'Workout watch', ['${timed}'],
+        [map('upstreamMemberActivityId', '${timed}', 'downstreamMemberActivityId', '${conflicting}', 'field', 'source_name', 'value', 'whoop')],
+        ['${timed}', '${conflicting}', '${earlyPoint}', '${latePoint}'], 'Recorded climb', 'climbing')`);
 
     await execute(`CREATE VIEW analytics.v_activity AS
       SELECT group_id AS id, user_id, min(activity.started_at) AS started_at,
@@ -89,7 +91,7 @@ it("upgrades a stale activity view without fabricating workout ends", async () =
 
     const recordedBounds = {
       started_at: "2026-07-08 17:00:00.000000",
-      ended_at: "2026-07-08 17:44:00.000000",
+      ended_at: "2026-07-08 17:46:00.000000",
     };
     expect(await readBounds()).toEqual({
       [timedGroup]: recordedBounds,
@@ -98,16 +100,36 @@ it("upgrades a stale activity view without fabricating workout ends", async () =
     });
     expect(
       await read(
-        `SELECT primary_activity_id, name, primary_canonical_type
+        `SELECT primary_activity_id, primary_provider_id, primary_source_name, name,
+          primary_canonical_type, origin_candidate_member_ids, origin_evidence
         FROM analytics.v_activity WHERE id = '${timedGroup}'`,
         z.object({
           primary_activity_id: z.uuid(),
+          primary_provider_id: z.string(),
+          primary_source_name: z.string(),
           name: z.string(),
           primary_canonical_type: z.string(),
+          origin_candidate_member_ids: z.array(z.uuid()),
+          origin_evidence: z.array(z.record(z.string(), z.string())),
         }),
       ),
     ).toEqual([
-      { primary_activity_id: timed, name: "Recorded climb", primary_canonical_type: "climbing" },
+      {
+        primary_activity_id: timed,
+        primary_provider_id: "whoop",
+        primary_source_name: "Workout watch",
+        name: "Recorded climb",
+        primary_canonical_type: "climbing",
+        origin_candidate_member_ids: [timed],
+        origin_evidence: [
+          {
+            upstreamMemberActivityId: timed,
+            downstreamMemberActivityId: conflicting,
+            field: "source_name",
+            value: "whoop",
+          },
+        ],
+      },
     ]);
     const members = await read(
       `SELECT member.member_activity_id, member.started_at, member.ended_at, source.canonical_type
