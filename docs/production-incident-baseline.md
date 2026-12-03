@@ -41367,3 +41367,44 @@ Local qualification and CI are separate from production throughput acceptance. T
   check to replay qualification so scoped test results can be matched to
   the recovery command. Verify a successful analytics cycle and advancing
   processing backlog before closing the issue.
+
+## 2026-12-02 (UTC) — Activity sensor publication recovered
+
+- **Release and recovery.** PR #3596 reached production as `2775427`.
+  The operator drained the Swarm publishers and Fly sync worker and paused
+  the standalone resync. Once the recorded PostgreSQL backend had exited,
+  ClickHouse showed zero other requests, unfinished mutations, distributed
+  writes, or buffered asynchronous inserts. No account erasure was active.
+  Under the existing PostgreSQL advisory lock, a conditional update released
+  the exact abandoned owner and preserved its `analytics-build` intent and
+  08:47:23.671329 UTC reservation. Web restarted with both replicas and
+  public health returned HTTP 200.
+  [Merged fix](https://github.com/Asherlc/dofek/pull/3596)
+  · [Production release](https://github.com/Asherlc/dofek/actions/runs/46990165063).
+- **Replay validation.** The replacement owner used the retained reservation.
+  The December 2 batch finished at 23:45:18 in 20.264 seconds and wrote
+  145,213 rows. The largest join emitted 1,529,041 rows, down from
+  1,055,972,586 in the previous attempt. The initial 45-model build passed,
+  and processing recorded 526 datasets with zero failures. The pending
+  intent retired. Analytics readiness reported success at 23:50:12.766.
+  [ClickHouse query log](https://clickhouse.com/docs/reference/system-tables/query_log)
+  · [Processor profile](https://clickhouse.com/docs/reference/system-tables/processors_profile_log).
+- **Restoration.** All seven Swarm services returned to their prior replica
+  counts on the verified image. The standalone resync resumed, and the Fly
+  worker passed its readiness check on the same image digest. ClickHouse
+  recorded 346 metric-stream inserts with 35,752 written rows and zero
+  failed inserts through 23:53:29.
+- **Backlog and closure.** The next scheduled analytics build passed both
+  sensor batches again. Readiness reported success at 00:05:49.099 UTC on
+  December 3. Reconciliation's 00:03 UTC pass
+  completed four operations and marked three expired operations abandoned.
+  Pending pre-pause reconciliation entries fell from 1,750 to 1,681. The
+  live sink's committed offset advanced from 199,332,750 to 199,453,625,
+  with 6,113,644 offsets still queued at 00:05 UTC. Sentry's latest event for
+  this issue was at 23:23:12 UTC on December 2. The issue was resolved after
+  the replay and restoration checks.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/7838431803/).
+- **Retrospective.** The processor profile exposed the join expansion that
+  aggregate rows read obscured. Add the replay batch boundaries and Kafka
+  committed and end offsets to the recovery checklist so the next operator
+  can measure publication recovery and remaining delivery work.
