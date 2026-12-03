@@ -41368,7 +41368,7 @@ Local qualification and CI are separate from production throughput acceptance. T
   the recovery command. Verify a successful analytics cycle and advancing
   processing backlog before closing the issue.
 
-## 2026-12-03 (UTC) — Sensor rotation router registration blocked PR checks
+## 2026-12-03 (UTC) — Sensor rotation tests blocked PR checks
 
 - **Impact.** The server unit suite and three Stryker shards failed on PR #3599.
   The change was still under review. No production impact was observed.
@@ -41378,6 +41378,11 @@ Local qualification and CI are separate from production throughput acceptance. T
   run on the same assertion. The new sensor rotation router was registered in
   the application and omitted from the test fixture's expected router list.
   [Failing CI run](https://github.com/Asherlc/dofek/actions/runs/47146471343).
-- **Fix and follow-up.** Add the sensor rotation router to the test fixture and
-  retain the exact router inventory assertion. Include `router.test.ts` in
-  focused checks whenever the top-level tRPC router registration changes.
+- **Fix and validation.** Add the sensor rotation router to the test fixture and
+  retain the exact router inventory assertion. Once the Stryker initial run
+  passed, the local rotation service shard scored 60.21%, below the 75% gate.
+  Add coverage for mixed-axis projection and integration, invalid readings,
+  and the stale-sample cutoff. The same shard then passed at 92.39%.
+- **Follow-up.** Include `router.test.ts` when verifying a top-level tRPC
+  registration change. Run the changed-line mutation shard locally for new
+  motion calculations.
