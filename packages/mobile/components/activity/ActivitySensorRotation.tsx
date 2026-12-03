@@ -42,9 +42,10 @@ function SensorReplay({
   const [elapsed, setElapsed] = useState(initialTime);
   const [playing, setPlaying] = useState(false);
   const position = Math.min(elapsed, duration);
+  const windowPosition = position === initialTime ? device.firstOffsetSeconds : position;
   const offsetSeconds =
     windowSeconds *
-    Math.min(Math.floor(position / windowSeconds), Math.ceil(duration / windowSeconds) - 1);
+    Math.min(Math.floor(windowPosition / windowSeconds), Math.ceil(duration / windowSeconds) - 1);
   const query = trpc.activitySensorRotation.replay.useQuery(
     { id: activityId, sourceId: device.sourceId, offsetSeconds },
     { meta: { persist: false } },

@@ -65,6 +65,27 @@ describe("ActivitySensorRotation", () => {
     expect(screen.getByText("No orientation at this time")).toBeTruthy();
   });
 
+  it("opens on the first pose just before a replay window boundary", () => {
+    queries.devices.mockReturnValue({
+      data: {
+        durationSeconds: 60,
+        devices: [{ ...rotationDevices.devices[0], firstOffsetSeconds: 29.99 }],
+      },
+    });
+    queries.replay.mockImplementation(({ offsetSeconds }) => {
+      const window = rotationReplay("wrist", offsetSeconds);
+      const pose = offsetSeconds === 0 ? window.frames[0]?.pose : null;
+      return { data: { ...window, frames: [{ offsetSeconds: 30, pose }] } };
+    });
+    render(<ActivitySensorRotation activityId={rotationActivityId} />);
+
+    expect(queries.replay).toHaveBeenLastCalledWith(
+      { id: rotationActivityId, sourceId: "wrist", offsetSeconds: 0 },
+      expect.anything(),
+    );
+    expect(screen.getByText("Recorded orientation")).toBeTruthy();
+  });
+
   it("opens on a final-only pose and restarts playback at the start of its window", () => {
     queries.devices.mockReturnValue({
       data: {
