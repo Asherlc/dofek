@@ -41475,3 +41475,36 @@ Local qualification and CI are separate from production throughput acceptance. T
   limits. The pinned image started BuildKit v0.35.1 and built a smoke-test
   image locally. Verify both jobs in GitHub Actions.
   [GitHub Actions limits](https://docs.github.com/en/actions/reference/limits#docker-hubs-rate-limit-for-github-actions).
+
+## 2026-12-03 (UTC) — WHOOP upload acknowledgment disk-write warning recurred
+
+- **Impact and evidence.** Sentry reopened DOFEK-MOBILE-2Z with its second
+  event for one user. At 22:58:47 UTC, build `1796334044` reported 1.07 GB of
+  writes during the MetricKit diagnostic period. The November 19 event for
+  the same issue reported 17.18 GB and recorded the same stack. No thread
+  crashed in the December event. Sample delivery impact remains unverified.
+  [December event](https://east-bay-software.sentry.io/issues/7857169057/events/a2cb6c1d64c24c00b3a7fab8c74cccc6/)
+  · [November event](https://east-bay-software.sentry.io/issues/7857169057/events/4947244e01c34372b2c78a16e8465f59/).
+- **Write path and remaining uncertainty.** The stack shows `pwrite` in
+  SQLite's WAL commit under `WhoopBleBackgroundUploader.completed`. After
+  validating the server acknowledgment, this path deletes the reserved
+  samples and batch and updates confirmation counters in one transaction.
+  The December build includes the previous checkpoint change. The event
+  provides an app-wide diagnostic-period total, and the bytes attributable
+  to this transaction and the source of the remaining write volume are
+  unresolved.
+  [Upload completion](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift#L329)
+  · [Checkpoint change](https://github.com/Asherlc/dofek/pull/3472)
+  · [Apple MetricKit diagnostic](https://developer.apple.com/documentation/metrickit/mxdiskwriteexceptiondiagnostic).
+- **Corroborating telemetry.** From December 1 at 08:00 UTC to December 2 at
+  08:00 UTC, build `1796182597` reported 116.7 MB of logical writes across
+  203 acknowledgment intervals and 73.3 MB across 204 reservation intervals.
+  Acknowledgment was the largest measured queue stage in that report. The
+  Sentry query returned summaries for earlier builds only.
+  [Sentry queue-write logs](https://east-bay-software.sentry.io/explore/logs/?logsQuery=message%3A%22WHOOP+queue+write+summary%22&project=4511073386627073&logsFields=stage&logsFields=report_build&logsFields=tags%5Blogical_write_bytes%2Cnumber%5D&logsFields=tags%5Bsignpost_count%2Cnumber%5D&statsPeriod=7d).
+- **Follow-up.** Check the daily summary for the affected build when it
+  arrives. Use Instruments File Activity on a debuggable Release build
+  during sustained capture and upload to measure database and WAL writes
+  across acknowledgments and verify the associated samples reach the server.
+  [WHOOP queue write diagnostics](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
+  · [Apple disk-write profiling](https://developer.apple.com/documentation/xcode/reducing-disk-writes).
