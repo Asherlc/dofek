@@ -580,6 +580,96 @@ incident's app/runtime version before applying either interpretation. The
 [October 28 incident](production-incident-baseline.md#2026-10-28--missing-whoop-bluetooth-heart-rate-for-afternoon-ride)
 records the transition and validation limits.
 
+### Verify six-axis motion on fresh recordings
+
+Record UTC intervals for a workout, a phone lock, and a real Bluetooth
+interruption on the physical phone and strap. Check that parsed IMU advances
+during the locked interval and resumes after reconnect while other strap traffic
+continues. Use the actual device and sample timestamps to verify the recorded
+interval.
+
+1. In `capture_snapshot`, use `lastParsedImuAt` for parse progress,
+   `imuReceivedCount` and `imuCount` for durable queue progress, and
+   `imuConfirmedCount` for acknowledged rows. Compare the same account, device,
+   and `bufferInstanceId`. Check `bufferCreatedAt` and `checkpointAt` when
+   interpreting process-local timestamps. `lastParsedImuAt` is the phone's
+   observation time before persistence. Queue counters cover all devices in
+   that generation.
+2. Split the snapshot's `uploadBatchIdentity` into `bufferInstanceId` and
+   `batchId` at the dot. The snapshot retains the latest outcome. For a matching
+   IMU batch, `uploadOutcomeStage=outbox_retired` and
+   `uploadAcknowledgmentValidated=true` establish local acknowledgment. Join
+   those UUIDs and the device ID to `upload_received` and `upload_published`
+   with `stream=imu`. Compare accepted, filtered, and published counts and sample
+   time bounds. Publication confirms broker acceptance. The R2 archive retains
+   IMU vectors, which the ClickHouse sink skips.
+3. Freeze the archive inventory and record its cutoff. Reconcile the required
+   recorded-time slices for the account, including revisions and deletions.
+   For WHOOP motion, match the device under provider `apple_motion` and channel
+   `imu`. Compare sample bounds and distinct event IDs, since a retry can repeat
+   an archive event. Check the [R2 object layout](metric-stream-redpanda-r2-runbook.md#r2-object-layout)
+   and [archive consumer progress](metric-stream-redpanda-r2-runbook.md#freshness-checks).
+
+When iOS supplies metrics for a completed IMU task, its outcome includes task
+creation and the first observed fetch and request starts in Unix milliseconds.
+Look for `uploadTaskCreatedAtMs`, `uploadFetchStartedAtMs`, and
+`uploadRequestStartedAtMs` in `capture_snapshot`. The `longestImuUpload*`
+fields retain the batch, task, and dates for the longest observed delay from
+creation to request start in the current account-bound uploader lifetime.
+Match that batch to server receipt. Compare each milestone to task creation.
+For tasks with multiple transactions, the first fetch and first request can
+come from different transactions. Unfinished tasks and missing timestamps
+remain unmeasured.
+[Apple URLSession task metrics](https://developer.apple.com/documentation/foundation/urlsessiontaskmetrics).
+
+A missing snapshot leaves capture or queue progress unverified. An interval
+with no matching rows in a complete inventory is absent as of that cutoff.
+Compare the same recording window at a later inventory cutoff when delivery
+or archival is pending. R2 prefixes follow broker time, so late uploads can
+land under later prefixes. Carry forward earlier slices if the newer export
+starts inside the verification window, applying the latest revisions and
+deletions across the combined inventory.
+
+Filter reconciled rows by the account and verified device before exporting
+motion Parquet. Point the DuckDB glob at a private directory containing only
+that device's shards. The query returns one row per minute with at least one
+aligned 20-second clip containing all 200 distinct 100 ms ticks with finite
+acceleration and gyroscope fields. The clip gate counts these archived fields,
+including zeros supplied for missing gyroscope values by the
+[R21 decoder](../packages/mobile/modules/whoop-ble/ios/WhoopBleFrameParser.swift).
+To verify physical axis measurements, check the source frame provenance.
+The query uses feature availability in the export, including its output bin
+end, to require the same recorded and available minute. Evaluate archive
+arrival separately using the inventory cutoff.
+
+```sql
+WITH complete_clips AS (
+  SELECT recorded_at_ms // 20000 AS clip
+  FROM read_parquet('/private/verified-whoop-motion/*.parquet')
+  WHERE recorded_at_ms // 60000 = available_at_ms // 60000
+    AND isfinite(sensor_acceleration_x)
+    AND isfinite(sensor_acceleration_y)
+    AND isfinite(sensor_acceleration_z)
+    AND isfinite(sensor_gyroscope_x)
+    AND isfinite(sensor_gyroscope_y)
+    AND isfinite(sensor_gyroscope_z)
+  GROUP BY clip
+  HAVING count(DISTINCT recorded_at_ms // 100) = 200
+)
+SELECT DISTINCT clip // 3 AS epoch_minute
+FROM complete_clips
+ORDER BY epoch_minute;
+```
+
+Use the diary's half-open workout intervals on the epoch-minute clock for
+both the numerator and denominator. The motion gate requires at least 80
+percent coverage in at least 90 percent of logged workouts. Apply the same
+80 percent threshold to each local midnight-to-midnight interval, using the
+actual day length across daylight-saving transitions. At least 12 of 14
+consecutive complete days must qualify. The historical five-minute replay
+also requires populated pulse and motion features in all five consecutive
+minutes around each scored center minute.
+
 ### Native background refresh evidence
 
 When the retained queue grows without an upload attempt, inspect the separate

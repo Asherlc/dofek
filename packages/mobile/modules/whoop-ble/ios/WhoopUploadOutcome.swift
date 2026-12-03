@@ -1,5 +1,16 @@
 import Foundation
 
+struct WhoopUploadTiming {
+    let taskCreatedAtMs: Int64
+    let fetchStartedAtMs: Int64?
+    let requestStartedAtMs: Int64?
+
+    var requestStartDelayMs: Int64? {
+        guard let requestStartedAtMs, requestStartedAtMs >= taskCreatedAtMs else { return nil }
+        return requestStartedAtMs - taskCreatedAtMs
+    }
+}
+
 struct WhoopUploadCompletionContext {
     let attempt: Int?
     let responseURL: URL?
@@ -7,6 +18,7 @@ struct WhoopUploadCompletionContext {
     let transportPath: String?
     var acceptsGzip = false
     var sentGzip = false
+    var timing: WhoopUploadTiming?
 }
 typealias WhoopUploadCompletion = (
     String, Int?, Data, WhoopUploadCompletionContext, Error?
@@ -28,6 +40,7 @@ struct WhoopUploadOutcome {
     let occurredAt: String
     var transportConnectionLost = false
     var connectionLossRecoveryDuration: Duration?
+    var timing: WhoopUploadTiming?
 
     static func isNetworkConnectionLost(_ error: Error?) -> Bool {
         guard let error else { return false }
@@ -61,6 +74,11 @@ struct WhoopUploadOutcome {
         if let attempt { data["attempt"] = attempt }
         if let taskIdentifier { data["taskIdentifier"] = taskIdentifier }
         if let transportPath { data["transportPath"] = transportPath }
+        if let timing {
+            data["taskCreatedAtMs"] = timing.taskCreatedAtMs
+            if let fetchStartedAtMs = timing.fetchStartedAtMs { data["fetchStartedAtMs"] = fetchStartedAtMs }
+            if let requestStartedAtMs = timing.requestStartedAtMs { data["requestStartedAtMs"] = requestStartedAtMs }
+        }
         return data
     }
 
@@ -99,6 +117,8 @@ struct WhoopUploadOutcome {
 /// Queue-confined counters and recovery state for the pending durable reservations.
 struct WhoopUploadMetrics {
     private let now: () -> ContinuousClock.Instant
+    var acceptsUploadTiming = true
+    private(set) var longestImuUploadTiming: WhoopUploadOutcome?
     private var http5xxResponseCount = 0
     private var http408ResponseCount = 0
     private var http408RecoveredBatchCount = 0
@@ -150,7 +170,16 @@ struct WhoopUploadMetrics {
         firstConnectionLoss = firstConnectionLoss.filter { identities.contains($0.value.identity) }
     }
 
+    mutating func recordUploadTiming(_ outcome: WhoopUploadOutcome) {
+        let longestDelay = longestImuUploadTiming?.timing?.requestStartDelayMs
+        if let delay = outcome.timing?.requestStartDelayMs, longestDelay.map({ delay > $0 }) ?? true {
+            longestImuUploadTiming = outcome
+        }
+    }
+
     mutating func resetReservations() {
+        acceptsUploadTiming = false
+        longestImuUploadTiming = nil
         http408BatchIdentities.removeAll()
         firstConnectionLoss.removeAll()
     }

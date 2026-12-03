@@ -50,25 +50,37 @@ describe("WhoopBleDiagnostics", () => {
       }),
     );
   });
-  it("reports the last upload outcome with batch and acknowledgment correlation", () => {
+  it("correlates the latest outcome and longest IMU timing with their own batches", () => {
     const stats = makeWhoopCaptureStats();
-    Object.assign(stats.buffers, {
-      lastUploadOutcome: {
-        batchIdentity: "generation.batch",
-        stream: "imu",
-        route: "inertialMeasurementUnitSync.pushSamples",
-        stage: "outbox_retired",
-        statusCode: 200,
-        responseOriginValidated: true,
-        acknowledgmentValidated: true,
-        outboxState: "retired",
-        batchSampleCount: 500,
-        attempt: 4,
-        taskIdentifier: 2806,
-        transportPath: "background",
-        occurredAt: "2026-11-16T05:13:54.269Z",
-      },
-    });
+    const latest = {
+      batchIdentity: "generation.batch",
+      stream: "imu",
+      route: "inertialMeasurementUnitSync.pushSamples",
+      stage: "outbox_retired",
+      statusCode: 200,
+      responseOriginValidated: true,
+      acknowledgmentValidated: true,
+      outboxState: "retired",
+      batchSampleCount: 500,
+      attempt: 4,
+      taskIdentifier: 2806,
+      transportPath: "background",
+      occurredAt: "2026-11-16T05:13:54.269Z",
+      taskCreatedAtMs: Date.parse("2026-11-16T05:13:53Z"),
+      fetchStartedAtMs: Date.parse("2026-11-16T05:13:53.500Z"),
+      requestStartedAtMs: Date.parse("2026-11-16T05:13:54Z"),
+    } as const;
+    stats.buffers.lastUploadOutcome = latest;
+    stats.buffers.longestImuUploadTiming = {
+      ...latest,
+      batchIdentity: "generation.delayed",
+      attempt: 3,
+      taskIdentifier: 2805,
+      occurredAt: "2026-11-16T05:13:52Z",
+      taskCreatedAtMs: Date.parse("2026-11-16T04:50:00Z"),
+      fetchStartedAtMs: Date.parse("2026-11-16T05:13:50Z"),
+      requestStartedAtMs: Date.parse("2026-11-16T05:13:51Z"),
+    };
     new WhoopBleDiagnostics().snapshot(stats, "foreground", "active");
     expect(logger.info).toHaveBeenCalledWith(
       "whoop-ble",
@@ -83,6 +95,16 @@ describe("WhoopBleDiagnostics", () => {
         uploadResponseOriginValidated: true,
         uploadAcknowledgmentValidated: true,
         uploadOutboxState: "retired",
+        uploadTaskCreatedAtMs: latest.taskCreatedAtMs,
+        uploadFetchStartedAtMs: latest.fetchStartedAtMs,
+        uploadRequestStartedAtMs: latest.requestStartedAtMs,
+        longestImuUploadBatchIdentity: "generation.delayed",
+        longestImuUploadOutcomeAt: "2026-11-16T05:13:52Z",
+        longestImuUploadTaskIdentifier: 2805,
+        longestImuUploadAttempt: 3,
+        longestImuUploadTaskCreatedAtMs: Date.parse("2026-11-16T04:50:00Z"),
+        longestImuUploadFetchStartedAtMs: Date.parse("2026-11-16T05:13:50Z"),
+        longestImuUploadRequestStartedAtMs: Date.parse("2026-11-16T05:13:51Z"),
       }),
     );
   });

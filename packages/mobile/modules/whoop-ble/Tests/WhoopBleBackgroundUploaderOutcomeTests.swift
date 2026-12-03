@@ -2,6 +2,76 @@ import XCTest
 @testable import WhoopBLE
 
 extension WhoopBleBackgroundUploaderTests {
+    func testKeepsLongestImuRequestDelayAcrossLaterOutcomesUntilBindingChanges() throws {
+        let (uploader, _, transport) = try setup()
+        let slow = WhoopUploadTiming(taskCreatedAtMs: 1_000, fetchStartedAtMs: 24_900, requestStartedAtMs: 25_000)
+        let fast = WhoopUploadTiming(taskCreatedAtMs: 25_100, fetchStartedAtMs: 25_120, requestStartedAtMs: 25_220)
+        let missingRequest = WhoopUploadTiming(taskCreatedAtMs: 25_240, fetchStartedAtMs: nil, requestStartedAtMs: nil)
+
+        func upload(_ stream: WhoopUploadStream, timing: WhoopUploadTiming) throws -> String {
+            try uploader.append(deviceId: "a", samplesByStream: [stream: rows])
+            try uploader.flush()
+            try settle(uploader)
+            let index = try XCTUnwrap(transport.requests.indices.last)
+            let identity = transport.requests[index].2
+            transport.complete(index, timing: timing)
+            try settle(uploader)
+            return identity
+        }
+
+        let slowIdentity = try upload(.imu, timing: slow)
+        let fastIdentity = try upload(.imu, timing: fast)
+        let afterFast = try uploader.diagnostics()
+        let latest = try XCTUnwrap(afterFast["lastUploadOutcome"] as? [String: Any])
+        XCTAssertEqual(latest["batchIdentity"] as? String, fastIdentity)
+        XCTAssertEqual(latest["requestStartedAtMs"] as? Int64, fast.requestStartedAtMs)
+
+        _ = try upload(.imu, timing: missingRequest)
+        _ = try upload(.realtime, timing: slow)
+        let diagnostics = try uploader.diagnostics()
+        let longest = try XCTUnwrap(diagnostics["longestImuUploadTiming"] as? [String: Any])
+        XCTAssertEqual(longest["batchIdentity"] as? String, slowIdentity)
+        XCTAssertEqual(longest["taskCreatedAtMs"] as? Int64, slow.taskCreatedAtMs)
+        XCTAssertEqual(longest["fetchStartedAtMs"] as? Int64, slow.fetchStartedAtMs)
+        XCTAssertEqual(longest["requestStartedAtMs"] as? Int64, slow.requestStartedAtMs)
+        let realtime = try XCTUnwrap(diagnostics["lastUploadOutcome"] as? [String: Any])
+        XCTAssertNil(realtime["taskCreatedAtMs"])
+
+        try uploader.configure(userId: "bob", serverURL: "https://example.com", token: "new-token", headers: [:])
+        XCTAssertNil(try uploader.diagnostics()["longestImuUploadTiming"])
+        _ = try upload(.imu, timing: fast)
+        XCTAssertNotNil(try uploader.diagnostics()["longestImuUploadTiming"])
+        try uploader.disable()
+        XCTAssertNil(try uploader.diagnostics()["longestImuUploadTiming"])
+    }
+
+    func testFailedOwnerChangeSuppressesTimingFromAnOldCompletion() throws {
+        let (uploader, store, transport) = try setup()
+        try uploader.append(deviceId: "a", samplesByStream: [.imu: rows])
+        try uploader.flush()
+        try settle(uploader)
+
+        let request = try XCTUnwrap(transport.requests.first)
+        let bodyDirectory = request.1.deletingLastPathComponent()
+        try FileManager.default.removeItem(at: bodyDirectory)
+        XCTAssertThrowsError(try uploader.configure(
+            userId: "bob", serverURL: "https://example.com", token: "new-token", headers: [:]
+        )) { error in
+            XCTAssertEqual((error as? CocoaError)?.code, .fileReadNoSuchFile)
+            XCTAssertEqual((error as NSError).userInfo[NSFilePathErrorKey] as? String, bodyDirectory.path)
+        }
+        let timing = WhoopUploadTiming(taskCreatedAtMs: 1_000, fetchStartedAtMs: 24_900, requestStartedAtMs: 25_000)
+        transport.complete(0, timing: timing)
+        try settle(uploader)
+
+        XCTAssertTrue(try store.pendingBatches().isEmpty)
+        let diagnostics = try uploader.diagnostics()
+        let latest = try XCTUnwrap(diagnostics["lastUploadOutcome"] as? [String: Any])
+        XCTAssertEqual(latest["stage"] as? String, "outbox_retired")
+        XCTAssertNil(latest["taskCreatedAtMs"])
+        XCTAssertNil(diagnostics["longestImuUploadTiming"])
+    }
+
     func testCredentialRefreshKeepsTheAttemptOfAnAcknowledgmentAlreadyInFlight() throws {
         let (uploader, store, transport) = try setup()
         try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
