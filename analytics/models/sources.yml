@@ -10,6 +10,7 @@ sources:
       - name: body_measurement_sample
       - name: heart_rate_day_change
       - name: metric_stream_day_change
+      - name: motion_sample_day_change
       - name: provider_change_state
       - name: sleep_heart_rate_cutover
       - name: v_activity
@@ -29,6 +30,8 @@ sources:
         config:
           event_time: ingested_at
       - name: account_erasure_fence
+      - name: motion_sample_evidence
+      - name: provider_data_generation
   - name: postgres_fitness
     schema: "{{ env_var('DBT_POSTGRES_FITNESS_SOURCE_SCHEMA', 'postgres_fitness') }}"
     tables:

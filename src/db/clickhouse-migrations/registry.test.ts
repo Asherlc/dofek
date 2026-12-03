@@ -16,7 +16,7 @@ describe("clickHouseMigrations", () => {
     expect(migrations.at(0)?.id).toBe("0001_clickhouse_analytics_schema_cleanup");
     const migrationIds = migrations.map((migration) => migration.id);
     expect(new Set(migrationIds).size).toBe(migrationIds.length);
-    expect(migrationIds.slice(-19)).toEqual([
+    expect(migrationIds.slice(-21)).toEqual([
       "0112_remove_healthspan",
       "0113_activity_fit_recovery_error",
       "0114_normalized_power_projection",
@@ -35,7 +35,9 @@ describe("clickHouseMigrations", () => {
       "0130_activity_sensor_summary_source_version",
       "0131_activity_summary_source_version",
       "0132_activity_measured_workout_view",
-      "0133_sensor_motion_sample",
+      "0133_motion_sample_evidence",
+      "0134_sensor_coverage_source_day",
+      "0135_sensor_motion_sample",
     ]);
     expect(migrations.find((migration) => migration.id === "0120_ghost_track_index")).toMatchObject(
       {

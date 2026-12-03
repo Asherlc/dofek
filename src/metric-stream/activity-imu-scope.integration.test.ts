@@ -18,7 +18,7 @@ import { selectActivityImuEvents } from "./activity-imu-scope.ts";
 import {
   applyMetricStreamEventsToClickHouse,
   type ClickHouseMetricStreamInsertClient,
-  insertMetricStreamEventsIntoClickHouse,
+  mapMetricStreamEventToClickHouseRow,
   markMetricStreamScopeDeletedInClickHouse,
 } from "./clickhouse-sink.ts";
 import {
@@ -26,7 +26,10 @@ import {
   buildIngestMetricStreamCreateTableSql,
   buildMetricStreamDeleteAcknowledgementTableSql,
   buildMetricStreamDeleteScopeTableSql,
+  buildMotionSampleEvidenceTableSql,
   buildProviderDataGenerationTableSql,
+  METRIC_STREAM_TABLE,
+  MOTION_SAMPLE_EVIDENCE_TABLE,
 } from "./clickhouse-table.ts";
 import {
   createMetricStreamDeletedEvent,
@@ -120,7 +123,7 @@ it("limits archive admission to the selected activity group for the selected own
   ).resolves.toEqual(new Set());
 });
 
-it("projects scoped live and archived IMU vectors through the actual sink and motion model", async () => {
+it("keeps scoped IMU replay and narrow live evidence consistent through deletion and archive retry", async () => {
   const clickHouse = createClickHouseClientFromEnv();
   if (!clickHouse.insert) throw new Error("Expected ClickHouse insert client");
   const rawInsert = clickHouse.insert.bind(clickHouse);
@@ -135,6 +138,7 @@ it("projects scoped live and archived IMU vectors through the actual sink and mo
     await clickHouse.command({ query: `CREATE DATABASE ${testSchema}` });
     for (const ddl of [
       buildIngestMetricStreamCreateTableSql(),
+      buildMotionSampleEvidenceTableSql(),
       buildAccountErasureFenceTableSql(),
       buildMetricStreamDeleteScopeTableSql(),
       buildMetricStreamDeleteAcknowledgementTableSql(),
@@ -144,10 +148,15 @@ it("projects scoped live and archived IMU vectors through the actual sink and mo
       await clickHouse.command({ query: move(ddl) });
     }
     const live = reading({ activityId });
+    const outside = reading({ recordedAt: "2026-09-10T15:00:00Z" });
     const archived = reading({ deviceId: "Ankle", recordedAt: "2026-09-10T12:20:00Z" });
     const deleted = reading({ deviceId: "Deleted", externalId: "retired-imu-row" });
+    const withdrawnLive = reading({
+      externalId: "retired-imu-row",
+      recordedAt: "2026-09-10T12:17:00Z",
+    });
     const deletion = createMetricStreamDeletedEvent(
-      { userId: TEST_USER_ID, providerId, externalId: "retired-imu-row" },
+      { userId: TEST_USER_ID, providerId, channel: "imu", externalId: "retired-imu-row" },
       "1000000000000001",
     );
     const conflictingArchiveCopy = { ...live, vector: [1, 0, 0, 0, 0, 1] };
@@ -156,12 +165,9 @@ it("projects scoped live and archived IMU vectors through the actual sink and mo
         .map((event) => JSON.stringify(event))
         .join("\n"),
     );
-    await applyMetricStreamEventsToClickHouse(
-      sink,
-      [live, reading({ recordedAt: "2026-09-10T15:00:00Z" })],
-      undefined,
-      { select: (batch) => selectActivityImuEvents(context.db, batch) },
-    );
+    await applyMetricStreamEventsToClickHouse(sink, [live, outside, withdrawnLive], undefined, {
+      select: (batch) => selectActivityImuEvents(context.db, batch),
+    });
     const { samples, deleteIds } = await readActivityImuArchive(Readable.from(bytes), TEST_USER_ID);
     await expect(requireArchivedImuDeletesApplied(sink, deleteIds)).rejects.toThrow(
       "Wait for the metric stream sink to apply archived IMU deletes before replay",
@@ -174,7 +180,12 @@ it("projects scoped live and archived IMU vectors through the actual sink and mo
     );
     await requireArchivedImuDeletesApplied(sink, deleteIds);
     // Simulate a previous replay that inserted the old row before its delete check completed.
-    await insertMetricStreamEventsIntoClickHouse(sink, [deleted]);
+    await sink.insert({
+      table: METRIC_STREAM_TABLE,
+      values: [mapMetricStreamEventToClickHouseRow(deleted)],
+      format: "JSONEachRow",
+      clickhouse_settings: { date_time_input_format: "best_effort" },
+    });
     const eligible = await selectActivityImuEvents(context.db, samples, {
       userId: TEST_USER_ID,
       groupId,
@@ -199,6 +210,15 @@ it("projects scoped live and archived IMU vectors through the actual sink and mo
     expect(await result.json()).toEqual([
       { id: live.id, activity_id: activityId, vector: live.vector },
       { id: archived.id, activity_id: null, vector: archived.vector },
+    ]);
+    const evidence = await sink.query({
+      query: `SELECT id, vector FROM ${MOTION_SAMPLE_EVIDENCE_TABLE}
+        FINAL WHERE is_deleted = 0 ORDER BY recorded_at`,
+      format: "JSONEachRow",
+    });
+    expect(await evidence.json()).toEqual([
+      { id: live.id, vector: [] },
+      { id: outside.id, vector: [] },
     ]);
   } finally {
     await clickHouse.command({ query: `DROP DATABASE IF EXISTS ${testSchema} SYNC` });

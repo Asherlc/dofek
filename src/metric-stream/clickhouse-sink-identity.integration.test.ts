@@ -1,18 +1,21 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type ClickHouseClient, createClickHouseClientFromEnv } from "../db/clickhouse.ts";
 import { buildClickHouseBootstrapStatementsForNativeMetricStream } from "../db/clickhouse-metric-stream-bootstrap.ts";
 import {
+  applyMetricStreamEventsToClickHouse,
   type ClickHouseMetricStreamInsertClient,
-  insertMetricStreamEventsIntoClickHouse,
   mapMetricStreamEventToClickHouseRow,
   markMetricStreamScopesDeletedInClickHouse,
 } from "./clickhouse-sink.ts";
 import {
+  ACCOUNT_ERASURE_FENCE_TABLE,
   METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE,
   METRIC_STREAM_DELETE_SCOPE_TABLE,
   METRIC_STREAM_TABLE,
+  MOTION_SAMPLE_EVIDENCE_TABLE,
+  PROVIDER_DATA_GENERATION_TABLE,
 } from "./clickhouse-table.ts";
 import {
   createMetricStreamDeletedEvent,
@@ -50,6 +53,156 @@ describe("metric stream scoped deletion identity (integration)", () => {
   afterAll(async () => {
     await client.close?.();
   });
+
+  it("keeps six-axis evidence narrow and applies exact deletion, replay, and write fences", async () => {
+    const userId = randomUUID();
+    const fencedUserId = randomUUID();
+    const fencedUserHash = createHash("sha256").update(fencedUserId).digest("hex");
+    const providerId = "apple_motion";
+    const activityId = randomUUID();
+    const sample = (overrides: Partial<MetricStreamRowInput> = {}) =>
+      createCurrentMetricStreamEvent({
+        userId,
+        providerId,
+        generation: 1,
+        activityId,
+        deviceId: "motion-sensor",
+        externalId: "motion:1",
+        recordedAt: "2026-12-03T12:00:00.001Z",
+        sourceType: "ble",
+        channel: "imu",
+        vector: [1, 2, 3, 4, 5, 6],
+        scalar: 42,
+        point: "SRID=4326;POINT(1 2)",
+        metadata: { motionDeviceType: "whoop", privateAttribute: "omit" },
+        ...overrides,
+      });
+    const removed = sample();
+    const sibling = sample({
+      externalId: "motion:2",
+      recordedAt: "2026-12-03T12:00:00.021Z",
+      metadata: { motionDeviceType: "unrecognized" },
+    });
+    const stale = sample({ externalId: "motion:stale", generation: 0 });
+    const fenced = sample({ userId: fencedUserId });
+    const late = sample({ recordedAt: "2026-12-03T12:00:00.041Z" });
+    const deletion = createCurrentMetricStreamDeletedEvent(
+      { userId, providerId, channel: "imu", externalId: removed.externalId },
+      "1000000000000001",
+    );
+    const readEvidence = async (isDeleted: 0 | 1) => {
+      const result = await client.query({
+        query: `SELECT id, user_id, provider_id, toString(generation) AS generation, channel,
+          activity_id, external_id, device_id, source_type, toString(recorded_at) AS recorded_at,
+          toString(version) AS version, scalar, vector, point, metadata
+          FROM ${MOTION_SAMPLE_EVIDENCE_TABLE} FINAL
+          WHERE user_id IN {userIds:Array(UUID)} AND is_deleted = {isDeleted:Int8}
+          ORDER BY recorded_at`,
+        query_params: { userIds: [userId, fencedUserId], isDeleted },
+        format: "JSONEachRow",
+      });
+      return result.json();
+    };
+
+    try {
+      expect(await applyMetricStreamEventsToClickHouse(client, [removed, sibling])).toBe(0);
+      expect(await applyMetricStreamEventsToClickHouse(client, [removed])).toBe(0);
+      const canonical = await client.query({
+        query: `SELECT id FROM ${METRIC_STREAM_TABLE} WHERE user_id = {userId:UUID}`,
+        query_params: { userId },
+        format: "JSONEachRow",
+      });
+      expect(await canonical.json()).toEqual([]);
+      const expected = {
+        id: removed.id,
+        user_id: userId,
+        provider_id: providerId,
+        generation: "1",
+        activity_id: activityId,
+        channel: "imu",
+        external_id: removed.externalId,
+        device_id: removed.deviceId,
+        source_type: "ble",
+        recorded_at: "2026-12-03 12:00:00.001000",
+        version: "2000000000000001",
+        scalar: null,
+        vector: [],
+        point: "",
+        metadata: '{"motionDeviceType":"whoop"}',
+      };
+      const expectedSibling = {
+        ...expected,
+        id: sibling.id,
+        external_id: sibling.externalId,
+        recorded_at: "2026-12-03 12:00:00.021000",
+        metadata: "null",
+      };
+      expect(await readEvidence(0)).toEqual([expected, expectedSibling]);
+      for (const invalidPayload of [
+        { scalar: 42 },
+        { vector: [1, 2, 3, 4, 5, 6] },
+        { point: "SRID=4326;POINT(1 2)" },
+        { metadata: '{"motionDeviceType":"whoop","privateAttribute":"omit"}' },
+        { channel: "accelerometer" },
+      ]) {
+        await expect(
+          client.insert({
+            table: MOTION_SAMPLE_EVIDENCE_TABLE,
+            format: "JSONEachRow",
+            values: [{ ...expected, ...invalidPayload }],
+          }),
+        ).rejects.toThrow("narrow_motion_payload");
+      }
+
+      await applyMetricStreamEventsToClickHouse(client, [deletion]);
+      expect(await readEvidence(0)).toEqual([expectedSibling]);
+      await applyMetricStreamEventsToClickHouse(client, [removed, late]);
+      expect(await readEvidence(0)).toEqual([expectedSibling]);
+
+      await client.command({
+        query: `INSERT INTO ${PROVIDER_DATA_GENERATION_TABLE} (user_id, provider_id, generation)
+          VALUES ({userId:UUID}, {providerId:String}, 1)`,
+        query_params: { userId, providerId },
+      });
+      await client.command({
+        query: `INSERT INTO ${ACCOUNT_ERASURE_FENCE_TABLE} (user_hash) VALUES ({hash:String})`,
+        query_params: { hash: fencedUserHash },
+      });
+      await applyMetricStreamEventsToClickHouse(client, [stale, fenced]);
+      expect(await readEvidence(0)).toEqual([expectedSibling]);
+      const tombstones = z.array(z.object({ id: z.uuid() })).parse(await readEvidence(1));
+      expect(tombstones.map(({ id }) => id).sort()).toEqual([removed.id, late.id, stale.id].sort());
+    } finally {
+      for (const table of [METRIC_STREAM_TABLE, MOTION_SAMPLE_EVIDENCE_TABLE]) {
+        await client.command({
+          query: `ALTER TABLE ${table}
+            DELETE WHERE user_id IN {userIds:Array(UUID)} SETTINGS mutations_sync = 1`,
+          query_params: { userIds: [userId, fencedUserId] },
+        });
+      }
+      await client.command({
+        query: `ALTER TABLE ${METRIC_STREAM_DELETE_SCOPE_TABLE}
+          DELETE WHERE user_id = {userId:UUID} SETTINGS mutations_sync = 1`,
+        query_params: { userId },
+      });
+      await client.command({
+        query: `ALTER TABLE ${METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE}
+          DELETE WHERE event_id = {eventId:UUID} SETTINGS mutations_sync = 1`,
+        query_params: { eventId: deletion.eventId },
+      });
+      await client.command({
+        query: `ALTER TABLE ${PROVIDER_DATA_GENERATION_TABLE}
+          DELETE WHERE user_id = {userId:UUID} SETTINGS mutations_sync = 1`,
+        query_params: { userId },
+      });
+      await client.command({
+        query: `ALTER TABLE ${ACCOUNT_ERASURE_FENCE_TABLE}
+          DELETE WHERE user_hash = {hash:String} SETTINGS mutations_sync = 1`,
+        query_params: { hash: fencedUserHash },
+      });
+    }
+  });
+
   it("prunes unrelated identities while applying a scoped deletion", async () => {
     const userId = randomUUID();
     const otherUserId = randomUUID();
@@ -177,7 +330,7 @@ describe("metric stream scoped deletion identity (integration)", () => {
     };
 
     try {
-      await insertMetricStreamEventsIntoClickHouse(client, rows);
+      await applyMetricStreamEventsToClickHouse(client, rows);
       await markMetricStreamScopesDeletedInClickHouse(profiledClient, deletes);
       const result = await client.query({
         query: `SELECT countIf(is_deleted = 1) AS deleted, countIf(is_deleted = 0) AS live
@@ -476,7 +629,7 @@ describe("metric stream scoped deletion identity (integration)", () => {
       createCurrentMetricStreamDeletedEvent({ activityId }),
     ];
     try {
-      await insertMetricStreamEventsIntoClickHouse(client, events);
+      await applyMetricStreamEventsToClickHouse(client, events);
       await markMetricStreamScopesDeletedInClickHouse(client, deletes);
       const result = await client.query({
         query: `SELECT countIf(is_deleted = 1) AS deleted

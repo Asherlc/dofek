@@ -237,6 +237,12 @@ export function SettingsPage() {
 
         {activeCategory === "data-sources" ? (
           <PageSection title="Data Sources" subtitle="Connect and manage health data providers">
+            <Link
+              to="/settings/device-diagnostics"
+              className="inline-flex min-h-11 items-center font-medium text-accent hover:underline"
+            >
+              Device Diagnostics
+            </Link>
             <DataSourcesPanel />
           </PageSection>
         ) : null}

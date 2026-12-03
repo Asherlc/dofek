@@ -57,6 +57,7 @@ the exact section.
 | [chart-range-framework.md](chart-range-framework.md) | Backend framework for selected chart ranges, endpoint defaults, and All-history semantics. |
 | [data-exploration.md](data-exploration.md) | Research-backed chart choices, filter scope, comparisons, missing data and climbing navigation. |
 | [daily-heart-rate.md](daily-heart-rate.md) | Daily Heart Rate navigation and local calendar-day semantics across web and mobile. |
+| [device-diagnostics.md](device-diagnostics.md) | Daily heart-rate and motion coverage by source, processing times, and historical availability. |
 | [mcp.md](mcp.md) | Remote MCP endpoint setup, scopes, and tools. |
 | [file-upload-architecture.md](file-upload-architecture.md) | Durable browser import uploads, R2 object verification, transactional outbox delivery, and recovery. |
 | [app-password-auth.md](app-password-auth.md) | Email/password login, password reset, and Settings password management. |

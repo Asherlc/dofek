@@ -20,6 +20,7 @@ import { credentialAuthRouter } from "./routers/credential-auth.ts";
 import { cyclingRouter } from "./routers/cycling.ts";
 import { cyclingAdvancedRouter } from "./routers/cycling-advanced.ts";
 import { dailyMetricsRouter } from "./routers/daily-metrics.ts";
+import { deviceDiagnosticsRouter } from "./routers/device-diagnostics.ts";
 import { durationCurvesRouter } from "./routers/duration-curves.ts";
 import { efficiencyRouter } from "./routers/efficiency.ts";
 import { fileUploadRouter } from "./routers/file-upload.ts";
@@ -77,6 +78,7 @@ const appRouterProcedures = {
   auth: authRouter,
   sleep: sleepRouter,
   dailyMetrics: dailyMetricsRouter,
+  deviceDiagnostics: deviceDiagnosticsRouter,
   body: bodyRouter,
   bodyAnalytics: bodyAnalyticsRouter,
   nutrition: nutritionRouter,

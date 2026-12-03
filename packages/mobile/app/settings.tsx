@@ -578,6 +578,18 @@ export default function SettingsScreen() {
                 <Text style={styles.navigationChevron}>›</Text>
               </View>
             </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.card}
+              onPress={() => router.push("/device-diagnostics")}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Device Diagnostics"
+            >
+              <View style={styles.dataSourcesRow}>
+                <Text style={styles.navigationLabel}>Device Diagnostics</Text>
+                <Text style={styles.navigationChevron}>›</Text>
+              </View>
+            </TouchableOpacity>
           </View>
           {providers.error && providers.data !== undefined ? (
             <QueryStatePanel

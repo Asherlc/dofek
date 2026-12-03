@@ -41454,6 +41454,24 @@ Local qualification and CI are separate from production throughput acceptance. T
   integration job's uv cache inputs. This removes the unnecessary filesystem
   scan while keeping cache invalidation tied to dependency metadata.
   [setup-uv cache input](https://github.com/astral-sh/setup-uv/blob/1db35dd8eee11c5894872e0b383ae6c406cf738d/README.md#caching).
+- **Validation.** Hosted uv setup took one or two seconds on every shard.
+  All five shards completed. Shard 2 uploaded coverage and timing data,
+  finishing in 11 minutes 6 seconds.
+  [Hosted revalidation](https://github.com/Asherlc/dofek/actions/runs/47199702333/job/144591043916).
 - **Remaining risk and follow-up.** Cold service image pulls and runner load
   still vary. If this recurs, compare service startup, uv cache key calculation,
   test execution, and upload timings before proposing another change.
+
+## 2026-12-03 — Registry mirror quota blocked Web E2E
+
+- **Impact and cause.** Buildx setup in Web E2E ran
+  `docker pull mirror.gcr.io/moby/buildkit:buildx-stable-1`. Artifact Registry
+  rejected the pull because it exceeded the US multi-region requests-per-minute quota.
+  Cypress never started, so the required check blocked PR #3601.
+  [Failed job](https://github.com/Asherlc/dofek/actions/runs/47191973778/job/144562102031).
+- **Correction and validation.** Web E2E and Image Vulnerability Scan pull
+  the BuildKit builder directly from Docker Hub at the same digest served
+  by the mirror. GitHub-hosted runners are exempt from Docker Hub's rate
+  limits. The pinned image started BuildKit v0.35.1 and built a smoke-test
+  image locally. Verify both jobs in GitHub Actions.
+  [GitHub Actions limits](https://docs.github.com/en/actions/reference/limits#docker-hubs-rate-limit-for-github-actions).

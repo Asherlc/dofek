@@ -33,6 +33,12 @@ const succeededProviderModels = [
     errorCode: null,
     message: null,
   },
+  {
+    name: "sensor_coverage_source_day",
+    status: "succeeded" as const,
+    errorCode: null,
+    message: null,
+  },
 ];
 
 describe("buildProcessingAnalyticsEvents", () => {
@@ -84,6 +90,17 @@ describe("buildProcessingAnalyticsEvents", () => {
       {
         operationId,
         datasetKey: "providers",
+        modelName: "sensor_coverage_source_day",
+        status: "succeeded",
+        errorCode: null,
+        errorMessage: null,
+        message: "Analytics calculation completed",
+        servingWatermark: "dbt-run-1",
+        idempotencyKey: `dbt-run-1:${operationId}:providers:sensor_coverage_source_day:succeeded`,
+      },
+      {
+        operationId,
+        datasetKey: "providers",
         modelName: null,
         status: "succeeded",
         errorCode: null,
@@ -115,6 +132,12 @@ describe("buildProcessingAnalyticsEvents", () => {
           },
           {
             name: "provider_stats",
+            status: "skipped",
+            errorCode: "upstream_skipped",
+            message: "upstream model did not run",
+          },
+          {
+            name: "sensor_coverage_source_day",
             status: "skipped",
             errorCode: "upstream_skipped",
             message: "upstream model did not run",
@@ -154,6 +177,17 @@ describe("buildProcessingAnalyticsEvents", () => {
         message: "Analytics calculation did not complete",
         servingWatermark: "dbt-run-1",
         idempotencyKey: `dbt-run-1:${operationId}:providers:provider_stats:skipped`,
+      },
+      {
+        operationId,
+        datasetKey: "providers",
+        modelName: "sensor_coverage_source_day",
+        status: "skipped",
+        errorCode: "upstream_skipped",
+        errorMessage: "upstream model did not run",
+        message: "Analytics calculation did not complete",
+        servingWatermark: "dbt-run-1",
+        idempotencyKey: `dbt-run-1:${operationId}:providers:sensor_coverage_source_day:skipped`,
       },
       {
         operationId,
@@ -198,10 +232,12 @@ describe("buildProcessingAnalyticsEvents", () => {
       `dbt-run-shared:${operationId}:providers:provider_metric_stream_daily:succeeded`,
       `dbt-run-shared:${operationId}:providers:provider_change_watermark:succeeded`,
       `dbt-run-shared:${operationId}:providers:provider_stats:succeeded`,
+      `dbt-run-shared:${operationId}:providers:sensor_coverage_source_day:succeeded`,
       `dbt-run-shared:${operationId}:providers:aggregate:succeeded`,
       `dbt-run-shared:${secondOperationId}:providers:provider_metric_stream_daily:succeeded`,
       `dbt-run-shared:${secondOperationId}:providers:provider_change_watermark:succeeded`,
       `dbt-run-shared:${secondOperationId}:providers:provider_stats:succeeded`,
+      `dbt-run-shared:${secondOperationId}:providers:sensor_coverage_source_day:succeeded`,
       `dbt-run-shared:${secondOperationId}:providers:aggregate:succeeded`,
     ]);
   });
@@ -274,7 +310,7 @@ describe("recordProcessingAnalyticsRun", () => {
         modelResults: succeededProviderModels,
       }),
     ).resolves.toEqual({ datasets: 1, failed: 0 });
-    expect(processingEventStoreMocks.appendProcessingStageEvent).toHaveBeenCalledTimes(5);
+    expect(processingEventStoreMocks.appendProcessingStageEvent).toHaveBeenCalledTimes(6);
     expect(processingEventStoreMocks.appendProcessingStageEvent).toHaveBeenNthCalledWith(
       1,
       database,
@@ -292,7 +328,7 @@ describe("recordProcessingAnalyticsRun", () => {
       },
     );
     expect(processingEventStoreMocks.appendProcessingStageEvent).toHaveBeenNthCalledWith(
-      5,
+      6,
       database,
       {
         operationId,
@@ -318,7 +354,7 @@ describe("recordProcessingAnalyticsRun", () => {
         modelResults: [],
       }),
     ).resolves.toEqual({ datasets: 1, failed: 1 });
-    expect(processingEventStoreMocks.appendProcessingStageEvent).toHaveBeenCalledTimes(4);
+    expect(processingEventStoreMocks.appendProcessingStageEvent).toHaveBeenCalledTimes(5);
     expect(processingEventStoreMocks.appendProcessingStageEvent).not.toHaveBeenCalledWith(
       database,
       expect.objectContaining({ stage: "cache_refresh" }),

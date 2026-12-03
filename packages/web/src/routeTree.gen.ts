@@ -46,6 +46,7 @@ import { Route as TrainingHikingRouteImport } from './routes/training/hiking'
 import { Route as TrainingEnduranceRouteImport } from './routes/training/endurance'
 import { Route as TrainingCyclingRouteImport } from './routes/training/cycling'
 import { Route as TrainingClimbingRouteImport } from './routes/training/climbing'
+import { Route as SettingsDeviceDiagnosticsRouteImport } from './routes/settings_.device-diagnostics'
 import { Route as ProvidersIdRouteImport } from './routes/providers/$id'
 import { Route as NutritionAnalyticsRouteImport } from './routes/nutrition/analytics'
 import { Route as DeveloperIntegrationsClientIdRouteImport } from './routes/developer-integrations/$clientId'
@@ -246,6 +247,12 @@ const TrainingClimbingRoute = TrainingClimbingRouteImport.update({
   path: '/climbing',
   getParentRoute: () => TrainingRoute,
 } as Parameters<typeof TrainingClimbingRouteImport.update>[0])
+const SettingsDeviceDiagnosticsRoute =
+  SettingsDeviceDiagnosticsRouteImport.update({
+    id: '/settings_/device-diagnostics',
+    path: '/settings/device-diagnostics',
+    getParentRoute: () => rootRouteImport,
+  } as Parameters<typeof SettingsDeviceDiagnosticsRouteImport.update>[0])
 const ProvidersIdRoute = ProvidersIdRouteImport.update({
   id: '/$id',
   path: '/$id',
@@ -315,6 +322,7 @@ export interface FileRoutesByFullPath {
   '/developer-integrations/$clientId': typeof DeveloperIntegrationsClientIdRoute
   '/nutrition/analytics': typeof NutritionAnalyticsRoute
   '/providers/$id': typeof ProvidersIdRoute
+  '/settings/device-diagnostics': typeof SettingsDeviceDiagnosticsRoute
   '/training/climbing': typeof TrainingClimbingRoute
   '/training/cycling': typeof TrainingCyclingRoute
   '/training/endurance': typeof TrainingEnduranceRoute
@@ -355,6 +363,7 @@ export interface FileRoutesByTo {
   '/developer-integrations/$clientId': typeof DeveloperIntegrationsClientIdRoute
   '/nutrition/analytics': typeof NutritionAnalyticsRoute
   '/providers/$id': typeof ProvidersIdRoute
+  '/settings/device-diagnostics': typeof SettingsDeviceDiagnosticsRoute
   '/training/climbing': typeof TrainingClimbingRoute
   '/training/cycling': typeof TrainingCyclingRoute
   '/training/endurance': typeof TrainingEnduranceRoute
@@ -402,6 +411,7 @@ export interface FileRoutesById {
   '/developer-integrations/$clientId': typeof DeveloperIntegrationsClientIdRoute
   '/nutrition/analytics': typeof NutritionAnalyticsRoute
   '/providers/$id': typeof ProvidersIdRoute
+  '/settings_/device-diagnostics': typeof SettingsDeviceDiagnosticsRoute
   '/training/climbing': typeof TrainingClimbingRoute
   '/training/cycling': typeof TrainingCyclingRoute
   '/training/endurance': typeof TrainingEnduranceRoute
@@ -450,6 +460,7 @@ export interface FileRouteTypes {
     | '/developer-integrations/$clientId'
     | '/nutrition/analytics'
     | '/providers/$id'
+    | '/settings/device-diagnostics'
     | '/training/climbing'
     | '/training/cycling'
     | '/training/endurance'
@@ -490,6 +501,7 @@ export interface FileRouteTypes {
     | '/developer-integrations/$clientId'
     | '/nutrition/analytics'
     | '/providers/$id'
+    | '/settings/device-diagnostics'
     | '/training/climbing'
     | '/training/cycling'
     | '/training/endurance'
@@ -536,6 +548,7 @@ export interface FileRouteTypes {
     | '/developer-integrations/$clientId'
     | '/nutrition/analytics'
     | '/providers/$id'
+    | '/settings_/device-diagnostics'
     | '/training/climbing'
     | '/training/cycling'
     | '/training/endurance'
@@ -579,6 +592,7 @@ export interface RootRouteChildren {
   ZeppPairingRoute: typeof ZeppPairingRoute
   ActivityIdRoute: typeof ActivityIdRoute
   DeveloperIntegrationsClientIdRoute: typeof DeveloperIntegrationsClientIdRoute
+  SettingsDeviceDiagnosticsRoute: typeof SettingsDeviceDiagnosticsRoute
   DeveloperIntegrationsIndexRoute: typeof DeveloperIntegrationsIndexRoute
 }
 
@@ -843,6 +857,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TrainingClimbingRouteImport
       parentRoute: typeof TrainingRoute
     }
+    '/settings_/device-diagnostics': {
+      id: '/settings_/device-diagnostics'
+      path: '/settings/device-diagnostics'
+      fullPath: '/settings/device-diagnostics'
+      preLoaderRoute: typeof SettingsDeviceDiagnosticsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/providers/$id': {
       id: '/providers/$id'
       path: '/$id'
@@ -1013,6 +1034,7 @@ const rootRouteChildren: RootRouteChildren = {
   ZeppPairingRoute: ZeppPairingRoute,
   ActivityIdRoute: ActivityIdRoute,
   DeveloperIntegrationsClientIdRoute: DeveloperIntegrationsClientIdRoute,
+  SettingsDeviceDiagnosticsRoute: SettingsDeviceDiagnosticsRoute,
   DeveloperIntegrationsIndexRoute: DeveloperIntegrationsIndexRoute,
 }
 export const routeTree = rootRouteImport

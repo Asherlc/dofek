@@ -33,6 +33,7 @@ vi.mock("./routers/token-auth.ts", () => ({ tokenAuthRouter: mockRouter }));
 vi.mock("./routers/cycling.ts", () => ({ cyclingRouter: mockRouter }));
 vi.mock("./routers/cycling-advanced.ts", () => ({ cyclingAdvancedRouter: mockRouter }));
 vi.mock("./routers/daily-metrics.ts", () => ({ dailyMetricsRouter: mockRouter }));
+vi.mock("./routers/device-diagnostics.ts", () => ({ deviceDiagnosticsRouter: mockRouter }));
 vi.mock("./routers/duration-curves.ts", () => ({ durationCurvesRouter: mockRouter }));
 vi.mock("./routers/efficiency.ts", () => ({ efficiencyRouter: mockRouter }));
 vi.mock("./routers/food.ts", () => ({ foodRouter: mockRouter }));
@@ -156,6 +157,7 @@ describe("appRouter", () => {
       "pmc",
       "power",
       "durationCurves",
+      "deviceDiagnostics",
       "efficiency",
       "fileUpload",
       "food",

@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.ts";
 import {
+  METRIC_STREAM_TABLE,
+  MOTION_SAMPLE_EVIDENCE_TABLE,
+} from "../metric-stream/clickhouse-table.ts";
+import {
+  type ProviderDataDeletionClickHouseClient,
   type ProviderDataDeletionJob,
   processProviderDataDeletionJob,
 } from "./process-provider-data-deletion-job.ts";
@@ -16,6 +21,12 @@ vi.mock("dofek/lib/cache", () => ({
 
 const firstId = "10000000-0000-4000-8000-000000000001";
 const secondId = "20000000-0000-4000-8000-000000000002";
+const readyProjection = { table: "metric_stream", active_parts: 1, missing_projection_parts: 0 };
+const candidate = (id: string, generation: number) => ({
+  id,
+  generation,
+  targets: ["metric_stream"],
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -70,7 +81,7 @@ describe("processProviderDataDeletionJob", () => {
     const query = vi
       .fn()
       .mockResolvedValueOnce({
-        json: async () => [{ active_parts: 1, missing_projection_parts: 0 }],
+        json: async () => [readyProjection],
       })
       .mockResolvedValueOnce({ json: async () => [] });
     const deleteProviderArtifacts = vi.fn(async () => undefined);
@@ -98,7 +109,7 @@ describe("processProviderDataDeletionJob", () => {
     const query = vi
       .fn()
       .mockResolvedValueOnce({
-        json: async () => [{ active_parts: 1, missing_projection_parts: 0 }],
+        json: async () => [readyProjection],
       })
       .mockResolvedValueOnce({ json: async () => [] });
     const markCompleted = vi.fn(async () => undefined);
@@ -124,7 +135,7 @@ describe("processProviderDataDeletionJob", () => {
     const query = vi
       .fn()
       .mockResolvedValueOnce({
-        json: async () => [{ active_parts: 1, missing_projection_parts: 0 }],
+        json: async () => [readyProjection],
       })
       .mockResolvedValueOnce({ json: async () => [] });
     const accountErasureAllowsWork = vi.fn(
@@ -153,9 +164,9 @@ describe("processProviderDataDeletionJob", () => {
     const query = vi
       .fn()
       .mockResolvedValueOnce({
-        json: async () => [{ active_parts: 1, missing_projection_parts: 0 }],
+        json: async () => [readyProjection],
       })
-      .mockResolvedValueOnce({ json: async () => [{ generation: 0, id: firstId }] })
+      .mockResolvedValueOnce({ json: async () => [candidate(firstId, 0)] })
       .mockResolvedValueOnce({ json: async () => [tombstoneRow(firstId, 0)] });
     const enqueueContinuation = vi.fn(async () => undefined);
     const enqueueAnalyticsRefresh = vi.fn(async () => undefined);
@@ -193,13 +204,10 @@ describe("processProviderDataDeletionJob", () => {
     const query = vi
       .fn()
       .mockResolvedValueOnce({
-        json: async () => [{ active_parts: 1, missing_projection_parts: 0 }],
+        json: async () => [readyProjection],
       })
       .mockResolvedValueOnce({
-        json: async () => [
-          { generation: 0, id: firstId },
-          { generation: 1, id: secondId },
-        ],
+        json: async () => [candidate(firstId, 0), candidate(secondId, 1)],
       })
       .mockResolvedValueOnce({
         json: async () => [tombstoneRow(firstId, 0), tombstoneRow(secondId, 1)],
@@ -257,7 +265,7 @@ describe("processProviderDataDeletionJob", () => {
         covering_projection_name: "by_provider_generation",
         database_name: "ingest",
         live_projection_name: "by_provider_live_generation",
-        table_name: "metric_stream",
+        table_names: ["metric_stream", "motion_sample_evidence"],
       },
       format: "JSONEachRow",
     });
@@ -268,6 +276,14 @@ describe("processProviderDataDeletionJob", () => {
       query_params: expect.objectContaining({ batch_size: 1_000 }),
       format: "JSONEachRow",
     });
+    expect(query.mock.calls[1]?.[0].query.split(" UNION ALL ")).toEqual([
+      expect.stringMatching(
+        /FROM ingest\.metric_stream[\s\S]*force_optimize_projection_name = 'by_provider_live_generation'/,
+      ),
+      expect.stringMatching(
+        /FROM ingest\.motion_sample_evidence[\s\S]*force_optimize_projection_name = 'by_provider_live_generation'[\s\S]*GROUP BY generation, id[\s\S]*LIMIT \{batch_size:UInt64\}/,
+      ),
+    ]);
     expect(command.mock.calls[1]?.[0]).toEqual({
       query: expect.stringContaining("ingest.metric_stream_delete_acknowledgement"),
       query_params: { event_id: job.data.eventId },
@@ -307,10 +323,10 @@ describe("processProviderDataDeletionJob", () => {
         lastGeneration: 1,
         lastId: secondId,
       },
-      message: "Checked 2 metric stream rows; deleted 2...",
+      message: "Checked 2 sample keys. Deleted 2 rows...",
     });
     const tombstoneProgress = job.updateProgress.mock.calls.find(
-      ([progress]) => progress.message === "Checked 2 metric stream rows; deleted 2...",
+      ([progress]) => progress.message === "Checked 2 sample keys. Deleted 2 rows...",
     )?.[0];
     expect(tombstoneProgress).not.toHaveProperty("percentage");
     expect(job.updateProgress).toHaveBeenCalledWith({
@@ -342,45 +358,67 @@ describe("processProviderDataDeletionJob", () => {
     );
   });
 
-  it("does not acknowledge or enqueue analytics when a tombstone batch fails", async () => {
-    const command = vi.fn(
-      async (_options: { query: string; query_params?: Record<string, unknown> }) => undefined,
-    );
-    const query = vi
-      .fn()
-      .mockResolvedValueOnce({
-        json: async () => [{ active_parts: 1, missing_projection_parts: 0 }],
-      })
-      .mockResolvedValueOnce({ json: async () => [{ generation: 0, id: firstId }] })
-      .mockResolvedValue({ json: async () => [tombstoneRow(firstId, 0)] });
-    const insert = vi.fn().mockRejectedValue(new Error("ClickHouse batch failed"));
-    const enqueueAnalyticsRefresh = vi.fn(async () => undefined);
-    const markCompleted = vi.fn(async () => undefined);
+  it.each([METRIC_STREAM_TABLE, MOTION_SAMPLE_EVIDENCE_TABLE])(
+    "does not advance the checkpoint or acknowledge when %s tombstones fail",
+    async (failedTable) => {
+      const command = vi.fn(
+        async (_options: { query: string; query_params?: Record<string, unknown> }) => undefined,
+      );
+      const query = vi
+        .fn()
+        .mockResolvedValueOnce({
+          json: async () => [readyProjection],
+        })
+        .mockResolvedValueOnce({
+          json: async () => [
+            {
+              ...candidate(firstId, 0),
+              targets: ["metric_stream", "motion_sample_evidence"],
+            },
+          ],
+        })
+        .mockResolvedValue({ json: async () => [tombstoneRow(firstId, 0)] });
+      const insert = vi.fn<NonNullable<ProviderDataDeletionClickHouseClient["insert"]>>(
+        async ({ table }) => {
+          if (table === failedTable) throw new Error("ClickHouse batch failed");
+        },
+      );
+      const enqueueAnalyticsRefresh = vi.fn(async () => undefined);
+      const enqueueContinuation = vi.fn(async () => undefined);
+      const markCompleted = vi.fn(async () => undefined);
+      const job = makeJob();
 
-    await expect(
-      processProviderDataDeletionJob(makeJob(), {
-        accountErasureAllowsWork: vi.fn(async () => true),
-        deleteProviderArtifacts: async () => undefined,
-        clickHouseClient: { command, insert, query },
-        enqueueAnalyticsRefresh,
-        enqueueContinuation: vi.fn(async () => undefined),
-        markCompleted,
-      }),
-    ).rejects.toThrow("ClickHouse batch failed");
+      await expect(
+        processProviderDataDeletionJob(job, {
+          accountErasureAllowsWork: vi.fn(async () => true),
+          deleteProviderArtifacts: async () => undefined,
+          clickHouseClient: { command, insert, query },
+          enqueueAnalyticsRefresh,
+          enqueueContinuation,
+          markCompleted,
+        }),
+      ).rejects.toThrow("ClickHouse batch failed");
 
-    expect(command).toHaveBeenCalledTimes(1);
-    expect(insert).toHaveBeenCalledTimes(1);
-    expect(enqueueAnalyticsRefresh).not.toHaveBeenCalled();
-    expect(markCompleted).not.toHaveBeenCalled();
-  });
+      expect(command).toHaveBeenCalledTimes(1);
+      expect(insert.mock.calls.map(([options]) => options.table)).toEqual(
+        failedTable === METRIC_STREAM_TABLE
+          ? [METRIC_STREAM_TABLE]
+          : [METRIC_STREAM_TABLE, MOTION_SAMPLE_EVIDENCE_TABLE],
+      );
+      expect(job.updateData).not.toHaveBeenCalled();
+      expect(enqueueContinuation).not.toHaveBeenCalled();
+      expect(enqueueAnalyticsRefresh).not.toHaveBeenCalled();
+      expect(markCompleted).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not checkpoint a batch when account erasure blocks its tombstone insert", async () => {
     const query = vi
       .fn()
       .mockResolvedValueOnce({
-        json: async () => [{ active_parts: 1, missing_projection_parts: 0 }],
+        json: async () => [readyProjection],
       })
-      .mockResolvedValueOnce({ json: async () => [{ generation: 0, id: firstId }] })
+      .mockResolvedValueOnce({ json: async () => [candidate(firstId, 0)] })
       .mockResolvedValueOnce({ json: async () => [tombstoneRow(firstId, 0)] });
     const accountErasureAllowsWork = vi
       .fn()
@@ -415,9 +453,9 @@ describe("processProviderDataDeletionJob", () => {
     const query = vi
       .fn()
       .mockResolvedValueOnce({
-        json: async () => [{ active_parts: 1, missing_projection_parts: 0 }],
+        json: async () => [readyProjection],
       })
-      .mockResolvedValueOnce({ json: async () => [{ generation: 0, id: firstId }] });
+      .mockResolvedValueOnce({ json: async () => [candidate(firstId, 0)] });
 
     await expect(
       processProviderDataDeletionJob(makeJob(), {
@@ -465,32 +503,35 @@ describe("processProviderDataDeletionJob", () => {
     });
   });
 
-  it("fails before scanning when historical parts lack the provider-generation projection", async () => {
-    const command = vi.fn(async () => undefined);
-    const query = vi.fn().mockResolvedValue({
-      json: async () => [{ active_parts: 12, missing_projection_parts: 12 }],
-    });
-    const enqueueAnalyticsRefresh = vi.fn(async () => undefined);
-    const markCompleted = vi.fn(async () => undefined);
-    const insert = vi.fn(async () => undefined);
+  it.each(["metric_stream", "motion_sample_evidence"])(
+    "fails before scanning when %s parts lack the provider-generation projection",
+    async (table) => {
+      const command = vi.fn(async () => undefined);
+      const query = vi.fn().mockResolvedValue({
+        json: async () => [{ table, active_parts: 12, missing_projection_parts: 12 }],
+      });
+      const enqueueAnalyticsRefresh = vi.fn(async () => undefined);
+      const markCompleted = vi.fn(async () => undefined);
+      const insert = vi.fn(async () => undefined);
 
-    await expect(
-      processProviderDataDeletionJob(makeJob(), {
-        accountErasureAllowsWork: vi.fn(async () => true),
-        deleteProviderArtifacts: async () => undefined,
-        clickHouseClient: { command, insert, query },
-        enqueueAnalyticsRefresh,
-        enqueueContinuation: vi.fn(async () => undefined),
-        markCompleted,
-      }),
-    ).rejects.toThrow(
-      "Provider data deletion requires the by_provider_generation and by_provider_live_generation projections on all active ingest.metric_stream parts; 12 of 12 parts are missing at least one",
-    );
+      await expect(
+        processProviderDataDeletionJob(makeJob(), {
+          accountErasureAllowsWork: vi.fn(async () => true),
+          deleteProviderArtifacts: async () => undefined,
+          clickHouseClient: { command, insert, query },
+          enqueueAnalyticsRefresh,
+          enqueueContinuation: vi.fn(async () => undefined),
+          markCompleted,
+        }),
+      ).rejects.toThrow(
+        `Provider data deletion requires the by_provider_generation and by_provider_live_generation projections on all active ingest.${table} parts; 12 of 12 parts are missing at least one`,
+      );
 
-    expect(command).toHaveBeenCalledTimes(1);
-    expect(enqueueAnalyticsRefresh).not.toHaveBeenCalled();
-    expect(markCompleted).not.toHaveBeenCalled();
-  });
+      expect(command).toHaveBeenCalledTimes(1);
+      expect(enqueueAnalyticsRefresh).not.toHaveBeenCalled();
+      expect(markCompleted).not.toHaveBeenCalled();
+    },
+  );
 
   it("reports progress update failures without aborting deletion", async () => {
     const progressError = new Error("Redis progress failed");
@@ -499,7 +540,7 @@ describe("processProviderDataDeletionJob", () => {
     const query = vi
       .fn()
       .mockResolvedValueOnce({
-        json: async () => [{ active_parts: 1, missing_projection_parts: 0 }],
+        json: async () => [readyProjection],
       })
       .mockResolvedValue({ json: async () => [] });
     const enqueueAnalyticsRefresh = vi.fn(async () => undefined);
