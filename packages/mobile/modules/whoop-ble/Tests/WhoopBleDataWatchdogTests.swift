@@ -130,124 +130,134 @@ final class WhoopBleDataWatchdogTests: XCTestCase {
     // MARK: - Motion-only silence (deterministic clock)
 
     func testMotionOnlySilenceTriggersImuRecoveryWhileGenericDataContinues() {
-        var current: CFAbsoluteTime = 1_000
-        let watchdog = WhoopBleDataWatchdog(
-            queue: queue,
-            timeoutSeconds: 15,
-            now: { current }
-        )
-        let reasons = ReasonRecorder()
-        watchdog.delegate = reasons
-        defer { watchdog.stop() }
+        queue.sync {
+            var current: CFAbsoluteTime = 1_000
+            let watchdog = WhoopBleDataWatchdog(queue: queue, now: { current })
+            let reasons = ReasonRecorder()
+            watchdog.delegate = reasons
+            defer { watchdog.stop() }
 
-        watchdog.start()
-        watchdog.setImuExpected(true)
+            watchdog.start()
+            watchdog.setImuExpected(true)
 
-        // Generic notifications keep arriving well inside the generic deadline,
-        // but no live IMU packet arrives.
-        for _ in 0..<14 {
-            current += 1
-            watchdog.recordDataReceived()
+            // Generic notifications keep arriving well inside the generic deadline,
+            // but no live IMU packet arrives.
+            for _ in 0..<14 {
+                current += 1
+                watchdog.recordDataReceived()
+            }
+            XCTAssertTrue(reasons.values.isEmpty)
+
+            // The IMU grace expires even though generic notification health is fresh.
+            current += 2
+            watchdog.checkNow()
+
+            XCTAssertEqual(reasons.values, [.imuOnly])
         }
-        XCTAssertTrue(reasons.values.isEmpty)
-
-        // The IMU grace expires even though generic notification health is fresh.
-        current += 2
-        watchdog.checkNow()
-
-        XCTAssertEqual(reasons.values, [.imuOnly])
     }
 
     func testLiveImuSampleRefreshesImuGrace() {
-        var current: CFAbsoluteTime = 1_000
-        let watchdog = WhoopBleDataWatchdog(
-            queue: queue,
-            timeoutSeconds: 15,
-            now: { current }
-        )
-        let reasons = ReasonRecorder()
-        watchdog.delegate = reasons
-        defer { watchdog.stop() }
+        queue.sync {
+            var current: CFAbsoluteTime = 1_000
+            let watchdog = WhoopBleDataWatchdog(queue: queue, now: { current })
+            let reasons = ReasonRecorder()
+            watchdog.delegate = reasons
+            defer { watchdog.stop() }
 
-        watchdog.start()
-        watchdog.setImuExpected(true)
+            watchdog.start()
+            watchdog.setImuExpected(true)
 
-        current += 10
-        watchdog.recordImuReceived()
+            current += 10
+            watchdog.recordImuReceived()
 
-        for _ in 0..<13 {
-            current += 1
-            watchdog.recordDataReceived()
+            for _ in 0..<13 {
+                current += 1
+                watchdog.recordDataReceived()
+            }
+            watchdog.checkNow()
+            XCTAssertTrue(reasons.values.isEmpty, "A recent live IMU sample must keep the motion grace open")
+
+            current += 3
+            watchdog.checkNow()
+            XCTAssertEqual(reasons.values, [.imuOnly])
         }
-        watchdog.checkNow()
-        XCTAssertTrue(reasons.values.isEmpty, "A recent live IMU sample must keep the motion grace open")
-
-        current += 3
-        watchdog.checkNow()
-        XCTAssertEqual(reasons.values, [.imuOnly])
     }
 
     func testFullSilenceTakesPrecedenceOverMotionOnly() {
-        var current: CFAbsoluteTime = 1_000
-        let watchdog = WhoopBleDataWatchdog(
-            queue: queue,
-            timeoutSeconds: 15,
-            now: { current }
-        )
-        let reasons = ReasonRecorder()
-        watchdog.delegate = reasons
-        defer { watchdog.stop() }
+        queue.sync {
+            var current: CFAbsoluteTime = 1_000
+            let watchdog = WhoopBleDataWatchdog(queue: queue, now: { current })
+            let reasons = ReasonRecorder()
+            watchdog.delegate = reasons
+            defer { watchdog.stop() }
 
-        watchdog.start()
-        watchdog.setImuExpected(true)
-        current += 20
-        watchdog.checkNow()
+            watchdog.start()
+            watchdog.setImuExpected(true)
 
-        XCTAssertEqual(reasons.values, [.noData])
-        XCTAssertEqual(watchdog.retryCount, 1)
+            current += 20
+            watchdog.checkNow()
+
+            XCTAssertEqual(reasons.values, [.noData])
+            XCTAssertEqual(watchdog.retryCount, 1)
+        }
     }
 
-    func testStopClearsImuExpectation() {
-        var current: CFAbsoluteTime = 1_000
-        let watchdog = WhoopBleDataWatchdog(
-            queue: queue,
-            timeoutSeconds: 15,
-            now: { current }
-        )
-        let reasons = ReasonRecorder()
-        watchdog.delegate = reasons
+    func testRestartAfterStopDoesNotLeakOldMotionExpectation() {
+        queue.sync {
+            var current: CFAbsoluteTime = 1_000
+            let watchdog = WhoopBleDataWatchdog(queue: queue, now: { current })
+            let reasons = ReasonRecorder()
+            watchdog.delegate = reasons
+            defer { watchdog.stop() }
 
-        watchdog.start()
-        watchdog.setImuExpected(true)
-        watchdog.stop()
-        current += 20
-        watchdog.checkNow()
+            // Start, request IMU, then stop
+            watchdog.start()
+            watchdog.setImuExpected(true)
+            watchdog.stop()
 
-        XCTAssertTrue(reasons.values.isEmpty)
+            // Advance time enough to make the old motion expectation stale (20s > 15s timeout)
+            current += 20
+
+            // Start again — IMU is no longer expected
+            watchdog.start()
+
+            // Feed a generic notification well inside the generic deadline
+            current += 5
+            watchdog.recordDataReceived()
+            watchdog.checkNow()
+
+            // Motion-only recovery must not fire — the old IMU expectation was cleared by stop
+            XCTAssertTrue(reasons.values.isEmpty, "Old motion expectation must not leak across stop/start")
+
+            // Advance past the generic timeout to ensure only noData could fire
+            current += 20
+            watchdog.checkNow()
+
+            XCTAssertEqual(reasons.values, [.noData])
+        }
     }
 
     func testStoppingImuKeepsNotificationRecoveryActive() {
-        var current: CFAbsoluteTime = 1_000
-        let watchdog = WhoopBleDataWatchdog(
-            queue: queue,
-            timeoutSeconds: 15,
-            now: { current }
-        )
-        let reasons = ReasonRecorder()
-        watchdog.delegate = reasons
-        defer { watchdog.stop() }
+        queue.sync {
+            var current: CFAbsoluteTime = 1_000
+            let watchdog = WhoopBleDataWatchdog(queue: queue, now: { current })
+            let reasons = ReasonRecorder()
+            watchdog.delegate = reasons
+            defer { watchdog.stop() }
 
-        watchdog.start()
-        watchdog.setImuExpected(true)
-        watchdog.setImuExpected(false)
-        current += 20
-        watchdog.recordDataReceived()
-        watchdog.checkNow()
-        XCTAssertTrue(reasons.values.isEmpty)
+            watchdog.start()
+            watchdog.setImuExpected(true)
+            watchdog.setImuExpected(false)
 
-        current += 20
-        watchdog.checkNow()
-        XCTAssertEqual(reasons.values, [.noData])
+            current += 20
+            watchdog.recordDataReceived()
+            watchdog.checkNow()
+            XCTAssertTrue(reasons.values.isEmpty)
+
+            current += 20
+            watchdog.checkNow()
+            XCTAssertEqual(reasons.values, [.noData])
+        }
     }
 }
 

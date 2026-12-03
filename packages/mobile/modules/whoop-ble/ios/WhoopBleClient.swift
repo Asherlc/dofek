@@ -113,7 +113,7 @@ public final class WhoopBleClient: @unchecked Sendable {
     private let alarms: WhoopBleAlarmSession
     private let frameParser = WhoopBleFrameParser()
     private let commandFrameParser = WhoopBleFrameParser()
-    private lazy var watchdog = WhoopBleDataWatchdog(queue: connectionManager.bleQueue)
+    private let watchdog: WhoopBleDataWatchdog
 
     private var realtimeContinuations:
         [UUID: AsyncStream<WhoopRealtimeDataSample>.Continuation] = [:]
@@ -122,8 +122,14 @@ public final class WhoopBleClient: @unchecked Sendable {
     private var isRealtimeStreaming = false
     private var isImuStreaming = false
 
-    public init() {
-        connectionManager = WhoopBleConnectionManager()
+    public convenience init() {
+        let manager = WhoopBleConnectionManager()
+        self.init(connectionManager: manager, watchdog: WhoopBleDataWatchdog(queue: manager.bleQueue))
+    }
+
+    init(connectionManager: WhoopBleConnectionManager, watchdog: WhoopBleDataWatchdog) {
+        self.connectionManager = connectionManager
+        self.watchdog = watchdog
         alarms = WhoopBleAlarmSession(connectionManager: connectionManager)
         connectionManager.delegate = self
         watchdog.delegate = self
@@ -276,14 +282,11 @@ public final class WhoopBleClient: @unchecked Sendable {
                 self.sendActivationCommands(includeImu: false)
                 self.isRealtimeStreaming = true
             }
-            self.connectionManager.writeToStrap(
-                WhoopBleFrameParser.buildCommandData(
-                    command: WhoopBleConstants.commandToggleImuMode
-                )
-            )
+            self.sendCommand(WhoopBleConstants.commandToggleImuMode)
             self.isImuStreaming = true
             self.frameParser.reset()
             self.watchdog.start()
+            self.watchdog.setImuExpected(true)
         }
     }
 
@@ -293,23 +296,11 @@ public final class WhoopBleClient: @unchecked Sendable {
             connectionManager.bleQueue.async { [self] in
                 if connectionManager.cmdCharacteristic != nil {
                     if isImuStreaming {
-                        connectionManager.writeToStrap(
-                            WhoopBleFrameParser.buildCommandData(
-                                command: WhoopBleConstants.commandStopRawData
-                            )
-                        )
+                        sendCommand(WhoopBleConstants.commandStopRawData)
                     }
                     if isRealtimeStreaming {
-                        connectionManager.writeToStrap(
-                            WhoopBleFrameParser.buildCommandData(
-                                command: WhoopBleConstants.commandToggleRealtimeHr
-                            )
-                        )
-                        connectionManager.writeToStrap(
-                            WhoopBleFrameParser.buildCommandData(
-                                command: WhoopBleConstants.commandToggleOpticalMode
-                            )
-                        )
+                        sendCommand(WhoopBleConstants.commandToggleRealtimeHr)
+                        sendCommand(WhoopBleConstants.commandToggleOpticalMode)
                     }
                 }
 
@@ -339,28 +330,14 @@ public final class WhoopBleClient: @unchecked Sendable {
     }
 
     private func sendActivationCommands(includeImu: Bool) {
-        connectionManager.writeToStrap(
-            WhoopBleFrameParser.buildCommandData(
-                command: WhoopBleConstants.commandToggleRealtimeHr
-            )
-        )
-        connectionManager.writeToStrap(
-            WhoopBleFrameParser.buildCommandData(
-                command: WhoopBleConstants.commandToggleOpticalMode
-            )
-        )
-        connectionManager.writeToStrap(
-            WhoopBleFrameParser.buildCommandData(
-                command: WhoopBleConstants.commandSendR10R11Realtime
-            )
-        )
-        if includeImu {
-            connectionManager.writeToStrap(
-                WhoopBleFrameParser.buildCommandData(
-                    command: WhoopBleConstants.commandToggleImuMode
-                )
-            )
-        }
+        sendCommand(WhoopBleConstants.commandToggleRealtimeHr)
+        sendCommand(WhoopBleConstants.commandToggleOpticalMode)
+        sendCommand(WhoopBleConstants.commandSendR10R11Realtime)
+        if includeImu { sendCommand(WhoopBleConstants.commandToggleImuMode) }
+    }
+
+    private func sendCommand(_ command: UInt8) {
+        connectionManager.writeToStrap(WhoopBleFrameParser.buildCommandData(command: command))
     }
 
     private static func publicError(from error: WhoopBleConnectionError) -> WhoopBleError {
@@ -437,6 +414,7 @@ extension WhoopBleClient: WhoopBleConnectionManagerDelegate {
             isRealtimeStreaming = true
             isImuStreaming = true
             watchdog.start()
+            watchdog.setImuExpected(true)
         } else if isRealtimeStreaming {
             sendActivationCommands(includeImu: false)
             watchdog.start()
@@ -462,7 +440,11 @@ extension WhoopBleClient: WhoopBleConnectionManagerDelegate {
 
         for frame in frameParser.feed(data) {
             if isImuStreaming {
-                for sample in WhoopBleFrameParser.extractImuSamples(from: frame) {
+                let samples = WhoopBleFrameParser.extractImuSamples(from: frame)
+                if !samples.isEmpty, frame.packetType != WhoopBleConstants.packetTypeHistoricalIMU {
+                    watchdog.recordImuReceived()
+                }
+                for sample in samples {
                     for continuation in imuContinuations.values {
                         continuation.yield(sample)
                     }
@@ -490,11 +472,17 @@ extension WhoopBleClient: WhoopBleConnectionManagerDelegate {
 }
 
 extension WhoopBleClient: WhoopBleDataWatchdogDelegate {
-    func watchdogDidDetectSilence(_: WhoopBleDataWatchdog, retryCount _: UInt64, reason _: WhoopBleDataWatchdogSilenceReason) {
+    func watchdogDidDetectSilence(_: WhoopBleDataWatchdog, retryCount _: UInt64, reason: WhoopBleDataWatchdogSilenceReason) {
         guard connectionManager.cmdCharacteristic != nil else {
             watchdog.stop()
             return
         }
-        sendActivationCommands(includeImu: isImuStreaming)
+        switch reason {
+        case .noData:
+            sendActivationCommands(includeImu: isImuStreaming)
+        case .imuOnly:
+            guard isImuStreaming else { return }
+            sendCommand(WhoopBleConstants.commandToggleImuMode)
+        }
     }
 }
