@@ -27,7 +27,7 @@ their original row and batch identities preserved.
 
 1. Add the failing lifetime write-budget replay alongside the native store
    tests. Drive real capture, reservation and acknowledgment with the same
-   deterministic high-fanout inputs through a final checkpoint. Record total
+   deterministic high-volume inputs through a final checkpoint. Record total
    bytes and confirmed samples on the old implementation.
 2. Add real SQLite tests for chunk reservation and exact retirement, reopen
    with an existing reservation, upgrade with indexed rows, mixed devices and

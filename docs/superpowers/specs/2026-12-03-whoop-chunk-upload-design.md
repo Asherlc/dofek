@@ -46,6 +46,10 @@ alongside SQLite and iOS background uploads.
   cannot be decoded. The generation fence and cutoff survive process restart.
   [SQLite schema changes](https://www.sqlite.org/lang_altertable.html)
   · [SQLite triggers](https://www.sqlite.org/lang_createtrigger.html).
+- Maintain an exact count of unreserved samples in the SQLite transaction so
+  the Bluetooth device-state publisher can read counts with bounded work.
+  Clearing the whole queue resets the count within the bulk delete transaction.
+  [SQLite bulk deletion](https://www.sqlite.org/lang_delete.html#the_truncate_optimization).
 
 ## Acceptance
 

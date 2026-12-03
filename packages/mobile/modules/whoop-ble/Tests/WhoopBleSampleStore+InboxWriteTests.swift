@@ -1,7 +1,7 @@
 import XCTest
 @testable import WhoopBLE
 
-// Fixture: compare the store's synchronous commit + indexing path against the
+// Fixture: compare the store's synchronous chunk capture against the
 // former per-notification direct insert into the indexed `samples` table.
 extension WhoopBleSampleStoreTests {
     func testLowFanoutCaptureWritesAtLeastThirtyPercentFewerWALBytes() throws {
@@ -27,7 +27,6 @@ extension WhoopBleSampleStoreTests {
             let batch: [WhoopUploadStream: [[String: Any]]] = [.sensorRecords: [record], .realtime: realtime]
             try capture.append(deviceId: "watch", samplesByStream: batch)
             try appendDirectIndexed(deviceId: "watch", samplesByStream: batch, probe: baselineProbe)
-            if second % 5 == 0 { try capture.drainInbox() }
         }
 
         for stream in [WhoopUploadStream.sensorRecords, .realtime] {
@@ -38,13 +37,12 @@ extension WhoopBleSampleStoreTests {
         let baselineFrames = try walFrames(in: baselineDirectory, probe: baselineProbe)
         XCTAssertLessThan(
             captureFrames, baselineFrames * 7 / 10,
-            "Low-fanout capture + indexing WAL \(captureFrames) frames should be ≥30% below direct indexed \(baselineFrames)"
+            "Low-fanout chunk capture WAL \(captureFrames) frames should be ≥30% below direct indexed \(baselineFrames)"
         )
     }
 
     // Production-scale fanout: ~100 realistic IMU samples per notification, as
     // observed in Axiom captures (5,800 IMU samples / 58 realtime records in 58 s).
-    // Promotion follows the same five-notification cadence as the low-fanout replay.
     func testHighFanoutCaptureWritesAtLeastFifteenPercentFewerWALBytes() throws {
         let captureDirectory = try directory()
         let baselineDirectory = try directory()
@@ -71,7 +69,6 @@ extension WhoopBleSampleStoreTests {
             ]
             try capture.append(deviceId: "watch", samplesByStream: batch)
             try appendDirectIndexed(deviceId: "watch", samplesByStream: batch, probe: baselineProbe)
-            if notification % 5 == 0 { try capture.drainInbox() }
         }
 
         let expected = total * 100
@@ -83,9 +80,73 @@ extension WhoopBleSampleStoreTests {
         XCTAssertLessThan(
             captureFrames, baselineFrames * 85 / 100,
             """
-            High-fanout capture + indexing WAL \(captureFrames) frames should be ≥15% below \
+            High-fanout chunk capture WAL \(captureFrames) frames should be ≥15% below \
             direct indexed \(baselineFrames); observed \(String(format: "%.1f%%", reduction))
             """
+        )
+    }
+
+    func testCaptureThroughAcknowledgmentStaysWithinWriteBudget() throws {
+        let queueDirectory = try directory()
+        let (store, probe) = try SQLiteWorkProbe.opening {
+            try WhoopBleSampleStore(directory: queueDirectory)
+        }
+        try store.configure(owner)
+        try probe.executeFixture("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint = 0")
+        let pageSize = try probe.integer("PRAGMA page_size")
+        let formatter = timestampFormatter()
+        let notifications = 120
+        var acknowledged = 0
+        var bodies = 0
+        var bodyBytes = 0
+
+        func deliver(_ stream: WhoopUploadStream) throws {
+            let batch = try XCTUnwrap(store.reserve(stream: stream))
+            let (file, _) = try WhoopUploadBody.write(
+                batch.body, to: queueDirectory.appendingPathComponent(batch.id),
+                gzipSupported: true, writeIntervalBegin: nil, reportCompressionError: { XCTFail($0.localizedDescription) }
+            )
+            bodyBytes += try XCTUnwrap(file.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+            let didAcknowledge = try store.acknowledge(id: batch.id, generation: batch.generation)
+            try XCTUnwrap(didAcknowledge ? () : nil, "Expected acknowledgment for batch \(batch.id)")
+            try FileManager.default.removeItem(at: file)
+            acknowledged += batch.sampleCount
+            bodies += 1
+        }
+
+        for notification in 1...notifications {
+            try store.append(deviceId: "watch", samplesByStream: [
+                .imu: imuSamples(notification, count: 100),
+                .realtime: [realtimeSample(notification, formatter: formatter)],
+                .sensorRecords: [rawRecord(notification, formatter: formatter)],
+            ])
+            guard notification.isMultiple(of: 5) else { continue }
+            for stream in WhoopUploadStream.allCases where try store.queuedCount(stream: stream) >= stream.batchLimit {
+                try deliver(stream)
+            }
+        }
+        for stream in WhoopUploadStream.allCases {
+            while try store.queuedCount(stream: stream) > 0 { try deliver(stream) }
+        }
+
+        XCTAssertEqual(acknowledged, notifications * 102)
+        let wal = try Data(contentsOf: queueDirectory.appendingPathComponent("samples.sqlite-wal"))
+        let frameSize = pageSize + 24
+        XCTAssertEqual((wal.count - 32) % frameSize, 0)
+        // A checkpoint writes the newest frame per database page. SQLite's
+        // checkpointed counter includes older frames superseded on the same page.
+        let pageNumbers = Set(stride(from: 32, to: wal.count, by: frameSize).map { offset in
+            wal[offset..<(offset + 4)].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        })
+        let checkpoint = try XCTUnwrap(store.rows("PRAGMA wal_checkpoint(PASSIVE)").first)
+        XCTAssertEqual(try store.field("busy", in: checkpoint) as Int, 0)
+        XCTAssertEqual(try store.field("checkpointed", in: checkpoint) as Int, (wal.count - 32) / frameSize)
+        let checkpointBytes = pageNumbers.count * pageSize
+        let totalBytes = wal.count + checkpointBytes + bodyBytes
+        // The indexed queue used 17.19 MB for this workload. Require at least a 10% reduction.
+        XCTAssertLessThanOrEqual(
+            totalBytes, 15_450_000,
+            "\(acknowledged) samples in \(bodies) uploads; WAL \(wal.count), checkpoint \(checkpointBytes), bodies \(bodyBytes) bytes"
         )
     }
 

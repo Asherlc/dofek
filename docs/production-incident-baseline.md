@@ -41508,3 +41508,20 @@ Local qualification and CI are separate from production throughput acceptance. T
   across acknowledgments and verify the associated samples reach the server.
   [WHOOP queue write diagnostics](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
   · [Apple disk-write profiling](https://developer.apple.com/documentation/xcode/reducing-disk-writes).
+- **Implemented and measured locally.** The native uploader reserves compressed
+  chunks directly and retires them after a valid acknowledgment. Existing
+  indexed rows can drain with their original reservation identities. A
+  controlled macOS replay confirmed 12,240 samples in 33 uploads before and
+  after the change. The accounted total fell from 17.19 MB to 7.11 MB (58.7%),
+  including WAL frames, an estimate from the distinct pages in one final
+  checkpoint, and upload body file bytes. The replay enforces a 15.45 MB budget.
+  A persisted counter keeps exact queue counts within 1,000 SQLite instructions
+  in a 10,000-chunk backlog regression. An owner-change regression clears a
+  similarly sized backlog within 4,000 instructions and verifies that the
+  next owner's counts update correctly.
+  The same SQLite file also completed an upgrade, acknowledgment and partial
+  erasure under the previous native code, and a return to the candidate.
+  Production write volume and sample delivery still need verification with a
+  rebuilt app on a reachable iPhone.
+  [Replay regression](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BInboxWriteTests.swift)
+  · [Queue design](superpowers/specs/2026-12-03-whoop-chunk-upload-design.md).

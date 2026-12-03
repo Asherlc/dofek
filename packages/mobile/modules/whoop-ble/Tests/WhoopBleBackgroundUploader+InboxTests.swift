@@ -2,9 +2,8 @@ import XCTest
 @testable import WhoopBLE
 
 extension WhoopBleBackgroundUploaderTests {
-    /// Promotion must use the existing reconciliation path: startup and the
-    /// coalesced capture trigger must move staged rows even without a token.
-    func testCaptureIndexesStagedSamplesThroughExistingScheduleWithoutToken() throws {
+    /// Capture remains durable while there are no credentials in memory.
+    func testCaptureKeepsChunksDurableWithoutToken() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
         let (store, probe) = try SQLiteWorkProbe.opening { try WhoopBleSampleStore(directory: directory) }
@@ -19,15 +18,14 @@ extension WhoopBleBackgroundUploaderTests {
         try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
         try settle(uploader)
 
-        XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM samples WHERE stream = 'realtime'"), 1)
-        XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM incoming_samples"), 0)
+        XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM samples WHERE stream = 'realtime'"), 0)
+        XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM incoming_samples"), 1)
         XCTAssertEqual(try store.queuedCount(stream: .realtime), 1)
         XCTAssertTrue(transport.requests.isEmpty)
     }
 
-    /// Startup reconciliation indexes an already authenticated staged row even
-    /// before any upload token is configured.
-    func testStartupIndexesAuthenticatedStagedRowWithoutToken() throws {
+    /// Startup leaves captured chunks available until credentials arrive.
+    func testStartupRetainsCapturedChunkUntilConfigured() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
         let (store, probe) = try SQLiteWorkProbe.opening { try WhoopBleSampleStore(directory: directory) }
@@ -42,15 +40,17 @@ extension WhoopBleBackgroundUploaderTests {
         )
         try settle(uploader)
 
-        XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM samples WHERE stream = 'realtime'"), 1)
-        XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM incoming_samples"), 0)
+        XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM samples WHERE stream = 'realtime'"), 0)
+        XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM incoming_samples"), 1)
         XCTAssertEqual(try store.queuedCount(stream: .realtime), 1)
         XCTAssertTrue(transport.requests.isEmpty)
+        try uploader.configure(userId: "alice", serverURL: "https://example.com", token: "secret", headers: [:])
+        try settle(uploader)
+        XCTAssertEqual(transport.requests.count, 1)
     }
 
-    /// An ACK-only reconciliation counts and reserves indexed rows only. A
-    /// size-ready stream staged outside the capture trigger stays in the inbox.
-    func testAckOnlyReconciliationLeavesStagedSecondStreamUntilFlush() throws {
+    /// A completion can unlock delivery for another size-ready stream.
+    func testAcknowledgmentSchedulesSizeReadySecondStream() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
         let (store, probe) = try SQLiteWorkProbe.opening { try WhoopBleSampleStore(directory: directory) }
@@ -78,14 +78,9 @@ extension WhoopBleBackgroundUploaderTests {
 
         transport.complete(0)
         try settle(uploader)
-        XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM incoming_samples WHERE stream = 'imu'"), 1)
-        XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM samples WHERE stream = 'imu'"), 0)
-        XCTAssertEqual(transport.requests.count, 1)
-
-        try uploader.flush()
-        try settle(uploader)
         XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM incoming_samples WHERE stream = 'imu'"), 0)
-        XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM samples WHERE stream = 'imu'"), 500)
+        XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM samples WHERE stream = 'imu'"), 0)
+        XCTAssertEqual(try probe.integer("SELECT SUM(count) FROM sample_chunks WHERE stream = 'imu' AND batch IS NOT NULL"), 500)
         XCTAssertEqual(transport.requests.count, 2)
     }
 

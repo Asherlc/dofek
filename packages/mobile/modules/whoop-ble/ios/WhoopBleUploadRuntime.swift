@@ -45,7 +45,6 @@ enum WhoopBleUploadRuntime {
             directory: base.appendingPathComponent("bodies", isDirectory: true),
             transport: WhoopURLSessionTransport(), reportError: reportNativeError,
             reportUploadOutcome: reportNativeUploadOutcome,
-            skipStartupInboxIndexing: forCleanup,
             writeIntervalBegin: WhoopQueueWriteMetrics.begin
         )
     }
