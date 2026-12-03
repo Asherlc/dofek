@@ -16,7 +16,7 @@ import {
   runStatements,
 } from "./activity-payload-dbt-microbatch-test-helpers.ts";
 import { createMigration as createMetricStreamDayChange } from "./clickhouse-migrations/0068_provider_metric_stream_daily_counts.ts";
-import { createMigration as createSensorCoverageMigration } from "./clickhouse-migrations/0133_sensor_coverage_source_day.ts";
+import { createMigration as createSensorCoverageMigration } from "./clickhouse-migrations/0134_sensor_coverage_source_day.ts";
 
 describe("sensor coverage source day dbt model", () => {
   const database = `sensor_coverage_${randomUUID().replaceAll("-", "")}`;

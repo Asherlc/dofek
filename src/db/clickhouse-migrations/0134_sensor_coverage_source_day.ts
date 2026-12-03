@@ -3,7 +3,7 @@ import type { ClickHouseMigration } from "./types.ts";
 
 export function createMigration(): ClickHouseMigration {
   return {
-    id: "0133_sensor_coverage_source_day",
+    id: "0134_sensor_coverage_source_day",
     statements: [
       `CREATE TABLE IF NOT EXISTS analytics.motion_sample_day_change (
   user_id UUID,

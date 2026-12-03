@@ -3,7 +3,7 @@ import type { ClickHouseMigration } from "./types.ts";
 
 export function createMigration(): ClickHouseMigration {
   return {
-    id: "0132_motion_sample_evidence",
+    id: "0133_motion_sample_evidence",
     statements: [buildMotionSampleEvidenceTableSql()],
   };
 }

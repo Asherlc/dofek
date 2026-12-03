@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createClickHouseClientFromEnv } from "../../../../src/db/clickhouse.ts";
 import { buildClickHouseBootstrapStatementsForNativeMetricStream } from "../../../../src/db/clickhouse-metric-stream-bootstrap.ts";
 import { createMigration as createMetricStreamDayChange } from "../../../../src/db/clickhouse-migrations/0068_provider_metric_stream_daily_counts.ts";
-import { createMigration as createSensorCoverageMigration } from "../../../../src/db/clickhouse-migrations/0133_sensor_coverage_source_day.ts";
+import { createMigration as createSensorCoverageMigration } from "../../../../src/db/clickhouse-migrations/0134_sensor_coverage_source_day.ts";
 import {
   METRIC_STREAM_TABLE,
   MOTION_SAMPLE_EVIDENCE_TABLE,

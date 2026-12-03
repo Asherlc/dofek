@@ -42,7 +42,7 @@ Production and CI must run ClickHouse 26.6.1.1193 or newer within the 26.6 stabl
 
 The ClickHouse migrations add `generation`, the generation-fence table, and both deletion projection definitions. Migration `0047_cover_provider_generation_projection` provides the full latest-row lookup, while `0048_provider_live_generation_projection` adds the narrow deletion-state-first ordering used for bounded candidate pagination. New parts populate both projections automatically. Existing parts remain correct but do not receive a newly added or reordered projection until an operator explicitly materializes it. ClickHouse requires `MATERIALIZE PROJECTION` for existing data: <https://clickhouse.com/docs/data-modeling/projections#filtering-on-columns-which-arent-in-the-primary-key>.
 
-The motion evidence table has both projections from creation. [Migration `0132_motion_sample_evidence`](../src/db/clickhouse-migrations/0132_motion_sample_evidence.ts)
+The motion evidence table has both projections from creation. [Migration `0133_motion_sample_evidence`](../src/db/clickhouse-migrations/0133_motion_sample_evidence.ts)
 
 Materialization rewrites historical data, so do not put it in the deploy migration. Run it only in an approved maintenance window:
 
