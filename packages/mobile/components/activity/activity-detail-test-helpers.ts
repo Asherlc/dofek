@@ -147,6 +147,8 @@ export async function createActivityDetailZonesMock(
 const hardwareRefetch = vi.fn();
 export const routeMocks = {
   byIdQuery: vi.fn(),
+  sensorRotationDevicesQuery: vi.fn(),
+  sensorRotationReplayQuery: vi.fn(),
   imagesQuery: vi.fn(),
   streamQuery: vi.fn(),
   heartRateContextQuery: vi.fn(),
@@ -398,6 +400,7 @@ export function createSvgMock() {
     LinearGradient: ({ children, ...props }: MockPropsWithChildren) =>
       React.createElement("linearGradient", props, ...(children != null ? [children] : [])),
     Path: (props: Record<string, unknown>) => React.createElement("path", props),
+    Polygon: (props: Record<string, unknown>) => React.createElement("polygon", props),
     Polyline: (props: Record<string, unknown>) => React.createElement("polyline", props),
     Rect: (props: Record<string, unknown>) => React.createElement("rect", props),
     Stop: (props: Record<string, unknown>) => React.createElement("stop", props),
@@ -519,6 +522,10 @@ export function resetActivityDetailMocks(options: {
   mocks.streamQuery.mockReturnValue(defaultObserver(options.stream));
   mocks.hrZonesQuery.mockReturnValue(defaultObserver([]));
   mocks.powerZonesQuery.mockReturnValue(defaultObserver(null));
+  mocks.sensorRotationDevicesQuery
+    .mockReset()
+    .mockReturnValue(defaultObserver({ durationSeconds: 0, devices: [] }));
+  mocks.sensorRotationReplayQuery.mockReset();
   mocks.strengthExercisesQuery.mockReturnValue(defaultObserver([]));
 }
 
@@ -527,7 +534,8 @@ export function makeTrpcMock() {
   return {
     trpc: {
       activitySensorRotation: {
-        devices: { useQuery: () => ({ data: { durationSeconds: 0, devices: [] } }) },
+        devices: { useQuery: (...args: unknown[]) => mocks.sensorRotationDevicesQuery(...args) },
+        replay: { useQuery: (...args: unknown[]) => mocks.sensorRotationReplayQuery(...args) },
       },
       intervals: {
         plannedByActivity: {

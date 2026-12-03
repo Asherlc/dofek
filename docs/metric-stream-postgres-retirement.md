@@ -11,7 +11,8 @@ R2 archive; Postgres is no longer a metric-stream source or sink.
 - **`fitness.metric_stream` (Postgres):** retired and dropped. Historical rows
   were exported to R2 before the destructive migration.
 - **ClickHouse serving copy:** `ingest.metric_stream`, fed by the
-  Redpanda `metric-stream-clickhouse-sink` (non-IMU only). Source for
+  Redpanda `metric-stream-clickhouse-sink`. The sink admits combined IMU only
+  for a matching completed activity. Source for
   `analytics.deduped_sensor` and all downstream dbt sensor models. **Kept.**
 - **PeerDB PG→CH metric_stream mirror:** retired. The ClickHouse serving table
   is fed by Redpanda, not Postgres CDC.

@@ -131,7 +131,9 @@ function SensorReplay({
           accessibilityRole="button"
           style={styles.button}
           onPress={() => {
-            if (position >= duration) setElapsed(initialTime);
+            if (position >= duration) {
+              setElapsed(initialTime >= duration ? offsetSeconds : initialTime);
+            }
             setPlaying(!running);
           }}
         >

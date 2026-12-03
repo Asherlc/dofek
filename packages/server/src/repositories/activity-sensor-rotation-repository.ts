@@ -33,6 +33,8 @@ const startTime = "parseDateTime64BestEffort({startedAt:String}, 6, 'UTC')";
 const endTime = "parseDateTime64BestEffort({endedAt:String}, 6, 'UTC')";
 const units = "JSONExtractString(metadata, 'units')";
 const elapsedSeconds = `dateDiff('microsecond', ${startTime}, recorded_at) / 1000000`;
+const hasAcceleration = "arrayExists(value -> value != 0, arraySlice(vector, 1, 3))";
+const canInitializePose = `channel != 'gyroscope' AND (channel != 'imu' OR ${hasAcceleration})`;
 
 function duration(window: ActivitySensorWindow): number {
   if (!window.endedAt || window.providerType === "climbing_log") return 0;
@@ -60,7 +62,7 @@ export class ActivitySensorRotationRepository {
         AND arrayAll(value -> isFinite(value), vector)
         AND multiIf(
           channel = 'orientation', length(vector) = 4 AND arrayExists(value -> value != 0, vector),
-          channel = 'imu', length(vector) = 6 AND arrayExists(value -> value != 0, arraySlice(vector, 1, 3)),
+          channel = 'imu', length(vector) = 6 AND arrayExists(value -> value != 0, vector),
           channel = 'accel', length(vector) = 3 AND arrayExists(value -> value != 0, vector),
           channel = 'accelerometer', length(vector) = 3 AND ${units} = 'cm/s²' AND arrayExists(value -> value != 0, vector),
           channel = 'gyroscope', length(vector) = 3 AND ${units} = 'deg/s',
@@ -85,10 +87,10 @@ export class ActivitySensorRotationRepository {
     const rows = await this.#store.query(
       deviceSchema,
       `SELECT ${sourceKey} AS sourceId, provider_id AS providerId, device_id AS deviceId,
-          minIf(${elapsedSeconds}, channel != 'gyroscope') AS firstOffsetSeconds
+          minIf(${elapsedSeconds}, ${canInitializePose}) AS firstOffsetSeconds
         ${this.#scope}
         GROUP BY provider_id, device_id
-        HAVING countIf(channel != 'gyroscope') > 0
+        HAVING countIf(${canInitializePose}) > 0
         ORDER BY device_id, provider_id`,
       this.#params(window),
     );
@@ -106,7 +108,7 @@ export class ActivitySensorRotationRepository {
 
   async replay(window: ActivitySensorWindow, sourceId: string, startOffsetSeconds: number) {
     const durationSeconds = duration(window);
-    if (durationSeconds === 0 || startOffsetSeconds >= durationSeconds) {
+    if (durationSeconds === 0 || startOffsetSeconds > durationSeconds) {
       throw new TRPCError({ code: "BAD_REQUEST", message: "Choose a time within this activity." });
     }
     const endOffsetSeconds = Math.min(durationSeconds, startOffsetSeconds + rotationWindowSeconds);

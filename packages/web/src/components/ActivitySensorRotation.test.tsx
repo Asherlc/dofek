@@ -49,6 +49,23 @@ describe("ActivitySensorRotation", () => {
       sourceId: "ankle",
       offsetSeconds: 0,
     });
+    expect(screen.getByText("No orientation at this time")).toBeTruthy();
+  });
+
+  it("opens on a final-only pose and restarts playback at the start of its window", () => {
+    queries.devices.mockReturnValue({
+      data: { durationSeconds: 60, devices: [{ ...devices.devices[0], firstOffsetSeconds: 60 }] },
+    });
+    const window = replay("wrist", 30);
+    queries.replay.mockReturnValue({
+      data: { ...window, frames: [{ offsetSeconds: 60, pose: window.frames[0]?.pose }] },
+    });
+    render(<ActivitySensorRotation activityId={activityId} />);
+    expect(screen.getByText("Recorded orientation")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));
+
+    expect(screen.getByLabelText("Rotation timeline")).toHaveProperty("value", "30");
+    expect(screen.getByRole("button", { name: "Pause rotation" })).toBeTruthy();
   });
 
   it("shows a gap during playback and clears the interval on unmount", () => {

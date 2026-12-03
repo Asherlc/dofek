@@ -128,7 +128,9 @@ function SensorReplay({
           type="button"
           className="rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-surface-hover"
           onClick={() => {
-            if (position >= duration) setElapsed(initialTime);
+            if (position >= duration) {
+              setElapsed(initialTime >= duration ? offsetSeconds : initialTime);
+            }
             setPlaying(!running);
           }}
         >

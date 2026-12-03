@@ -7,6 +7,7 @@ import {
 import { createClickHouseClientFromEnv } from "../db/clickhouse.ts";
 import { createDatabaseFromEnv } from "../db/index.ts";
 import { captureException } from "../lib/error-reporting.ts";
+import { selectActivityImuEvents } from "./activity-imu-scope.ts";
 import type { ClickHouseMetricStreamInsertClient } from "./clickhouse-sink.ts";
 import {
   applyMetricStreamEventsToClickHouse,
@@ -86,7 +87,9 @@ export async function runMetricStreamClickHouseSinkFromEnv(
             client,
             { resourceId: ANALYTICS_PUBLICATION_RESOURCE, intentId },
             async (owner) => {
-              await applyMetricStreamEventsToClickHouse(owner.client, events, context);
+              await applyMetricStreamEventsToClickHouse(owner.client, events, context, {
+                select: (rows) => selectActivityImuEvents(database, rows),
+              });
             },
           ),
         );

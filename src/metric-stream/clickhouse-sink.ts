@@ -64,10 +64,6 @@ export interface ClickHouseMetricStreamRow {
 const MAX_METRIC_STREAM_ROWS_PER_WRITE = 1_000;
 const METRIC_STREAM_HEARTBEAT_INTERVAL_MS = 3_000;
 
-function isClickHouseReplicatedEvent(event: MetricStreamRowEvent): boolean {
-  return event.channel !== "imu";
-}
-
 function normalizePointForClickHouse(point: string | null | undefined): string | null {
   if (!point) return null;
 
@@ -174,8 +170,8 @@ function providerGenerationKey(userId: string, providerId: string): string {
   return `${userId}\0${providerId}`;
 }
 
-async function getMetricStreamDeletionAcknowledgements(
-  client: ClickHouseMetricStreamInsertClient,
+export async function getMetricStreamDeletionAcknowledgements(
+  client: Pick<ClickHouseMetricStreamInsertClient, "query">,
   eventIds: readonly string[],
 ): Promise<Set<string>> {
   const acknowledgedIds = new Set<string>();
@@ -385,7 +381,7 @@ export async function insertMetricStreamEventsIntoClickHouse(
   client: ClickHouseMetricStreamInsertClient,
   events: readonly MetricStreamRowEvent[],
 ): Promise<number> {
-  const rows = events.filter(isClickHouseReplicatedEvent).map(mapMetricStreamEventToClickHouseRow);
+  const rows = events.map(mapMetricStreamEventToClickHouseRow);
 
   if (rows.length === 0) {
     return 0;
@@ -740,6 +736,10 @@ export async function applyMetricStreamEventsToClickHouse(
   client: ClickHouseMetricStreamInsertClient,
   events: readonly MetricStreamRedpandaEvent[],
   context?: MetricStreamConsumerBatchContext,
+  activityImu?: {
+    select(events: readonly MetricStreamRowEvent[]): Promise<ReadonlySet<MetricStreamRowEvent>>;
+    archiveInserts?: ReadonlySet<MetricStreamRowEvent>;
+  },
 ): Promise<number> {
   let inserted = 0;
   let rowBuffer: MetricStreamRowEvent[] = [];
@@ -751,12 +751,19 @@ export async function applyMetricStreamEventsToClickHouse(
   const flushRows = async () => {
     if (rowBuffer.length > 0) {
       await keepMetricStreamHeartbeatAlive(context, async () => {
-        const replicatedEvents = rowBuffer.filter(isClickHouseReplicatedEvent);
+        const motionEvents = await activityImu?.select(rowBuffer);
+        const replicatedEvents = rowBuffer.filter(
+          (event) => event.channel !== "imu" || motionEvents?.has(event),
+        );
         const accountActiveEvents = await filterEventsByAccountErasureFence(
           client,
           replicatedEvents,
         );
-        await insertMetricStreamEventsIntoClickHouse(client, accountActiveEvents);
+        const archiveInserts = activityImu?.archiveInserts;
+        const rowsToInsert = archiveInserts
+          ? accountActiveEvents.filter((event) => archiveInserts.has(event))
+          : accountActiveEvents;
+        await insertMetricStreamEventsIntoClickHouse(client, rowsToInsert);
         await tombstoneRowsWithNewerDeleteScopes(client, accountActiveEvents);
         const currentGenerationEvents = await filterEventsByProviderGeneration(
           client,

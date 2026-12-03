@@ -56,6 +56,36 @@ beforeAll(async () => {
       {
         ...base,
         id: randomUUID(),
+        device_id: "Wrist",
+        channel: "imu",
+        recorded_at: "2026-12-03 12:00:00.300000",
+        vector: [0, 0, 1, 0, 0, Math.PI / 2],
+      },
+      {
+        ...base,
+        id: randomUUID(),
+        device_id: "Wrist",
+        channel: "imu",
+        recorded_at: "2026-12-03 12:00:00.500000",
+        vector: [0, 0, 0, 0, 0, Math.PI / 2],
+      },
+      {
+        ...base,
+        id: randomUUID(),
+        device_id: "Gyro only",
+        channel: "imu",
+        vector: [0, 0, 0, 0, 0, Math.PI / 2],
+      },
+      {
+        ...base,
+        id: randomUUID(),
+        device_id: "Wrist",
+        recorded_at: "2026-12-03 12:01:00.000000",
+        vector: [1, 0, 0, 1],
+      },
+      {
+        ...base,
+        id: randomUUID(),
         device_id: "Ankle",
         activity_id: memberId,
         vector: [1, 0, 0, 1],
@@ -117,4 +147,38 @@ it("excludes motion timestamps outside the account access window", async () => {
     "UTC",
   );
   expect((await repository.devices(window)).devices).toEqual([]);
+});
+
+it("retains gyroscope readings with zero acceleration once tilt is initialized", async () => {
+  const repository = new ActivitySensorRotationRepository(
+    queryStore,
+    { kind: "full", paid: true, reason: "paid_grant" },
+    "UTC",
+  );
+  const inventory = await repository.devices(window);
+  const wrist = inventory.devices.find((device) => device.label === "Wrist");
+  if (!wrist) throw new Error("Expected wrist");
+  const replay = await repository.replay(window, wrist.sourceId, 0);
+
+  expect(replay.frames[5]?.pose).toMatchObject({ method: "estimated", headingDegrees: 18 });
+  expect(inventory.devices.map(({ label }) => label)).toEqual(["Ankle", "Wrist"]);
+});
+
+it("returns the final pose when requested exactly at the activity end", async () => {
+  const repository = new ActivitySensorRotationRepository(
+    queryStore,
+    { kind: "full", paid: true, reason: "paid_grant" },
+    "UTC",
+  );
+  const inventory = await repository.devices(window);
+  const wrist = inventory.devices.find((device) => device.label === "Wrist");
+  if (!wrist) throw new Error("Expected wrist");
+
+  const replay = await repository.replay(window, wrist.sourceId, 60);
+  expect(replay.frames).toEqual([
+    expect.objectContaining({
+      offsetSeconds: 60,
+      pose: expect.objectContaining({ method: "recorded", headingDegrees: 90 }),
+    }),
+  ]);
 });

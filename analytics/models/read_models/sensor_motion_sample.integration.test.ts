@@ -214,7 +214,7 @@ describe("sensor motion sample projection", () => {
   it("preserves a malformed latest vector instead of falling back to an older valid one", async () => {
     const id = "00000000-0000-4000-8000-000000000037";
     await seed([
-      sourceRow({ id, vector: [0, 0, 0, 0, 0, 0] }),
+      sourceRow({ id, vector: [0, 0, 1, 0, 0, 0] }),
       sourceRow({
         id,
         vector: [1, 2],
@@ -225,6 +225,21 @@ describe("sensor motion sample projection", () => {
     await project();
 
     expect(await read()).toEqual([expect.objectContaining({ id, vector: [1, 2] })]);
+  });
+
+  it("uses the newer ingestion timestamp to resolve equivalent versions", async () => {
+    const id = randomUUID();
+    await seed([
+      sourceRow({ id, vector: [0, 0, 1, 0, 0, 0] }),
+      sourceRow({
+        id,
+        activity_id: null,
+        vector: [0, 1, 0, 0, 0, 0],
+        ingested_at: "2026-09-01 12:00:02.000000000",
+      }),
+    ]);
+    await project();
+    expect(await read()).toEqual([expect.objectContaining({ id, vector: [0, 1, 0, 0, 0, 0] })]);
   });
 
   it("replaces an earlier batch row when a later batch delivers a newer version", async () => {

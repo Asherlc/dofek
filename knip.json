@@ -29,6 +29,7 @@
         "scripts/check-clickhouse-cdc.ts!",
         "scripts/run-clickhouse-cdc.ts!",
         "scripts/catch-up-clickhouse-metric-stream.ts!",
+        "scripts/replay-activity-imu-archive.ts!",
         "scripts/reconcile-pending-processing.ts!",
         "scripts/seed-dev-db.ts!",
         "scripts/seed-review-clickhouse.ts!",

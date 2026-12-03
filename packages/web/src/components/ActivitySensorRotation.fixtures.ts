@@ -13,18 +13,26 @@ export function replay(
   sourceId: string,
   startOffsetSeconds: number,
 ): AppRouterOutputs["activitySensorRotation"]["replay"] {
+  const isAnkle = sourceId === "ankle";
+  const endOffsetSeconds = startOffsetSeconds + 30;
+  const firstOffsetSeconds = isAnkle ? Math.max(31, startOffsetSeconds) : startOffsetSeconds;
+  const emptyFrame = { offsetSeconds: startOffsetSeconds, pose: null };
+  if (firstOffsetSeconds > endOffsetSeconds) {
+    return { sourceId, startOffsetSeconds, endOffsetSeconds, frames: [emptyFrame] };
+  }
   return {
     sourceId,
     startOffsetSeconds,
-    endOffsetSeconds: startOffsetSeconds + 30,
+    endOffsetSeconds,
     frames: [
+      ...(firstOffsetSeconds > startOffsetSeconds ? [emptyFrame] : []),
       {
-        offsetSeconds: startOffsetSeconds,
+        offsetSeconds: firstOffsetSeconds,
         pose: {
-          method: sourceId === "ankle" ? "tilt" : "recorded",
-          rollDegrees: sourceId === "ankle" ? 45 : 0,
+          method: isAnkle ? "tilt" : "recorded",
+          rollDegrees: isAnkle ? 45 : 0,
           pitchDegrees: 5,
-          headingDegrees: sourceId === "ankle" ? null : 30,
+          headingDegrees: isAnkle ? null : 30,
           faces: [
             { face: "front", points: "16,46 58,59 58,75 16,62" },
             { face: "right", points: "58,59 87,40 87,56 58,75" },
@@ -32,7 +40,7 @@ export function replay(
           ],
         },
       },
-      { offsetSeconds: startOffsetSeconds + 2, pose: null },
+      { offsetSeconds: firstOffsetSeconds + 2, pose: null },
     ],
   };
 }

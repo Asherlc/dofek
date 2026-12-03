@@ -5,7 +5,7 @@ import {
 } from "./analytics-microbatch-bounds.ts";
 
 function clickHouseWithRows(
-  rows: readonly { scalar_begin: string | null; motion_begin?: string | null }[],
+  rows: readonly { scalar_begin: string | null; motion_begin: string | null }[],
 ): AnalyticsMicrobatchQueryClient {
   return {
     query: vi.fn(async () => ({

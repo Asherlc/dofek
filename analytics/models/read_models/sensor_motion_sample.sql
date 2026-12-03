@@ -58,7 +58,7 @@ motion_stream_latest AS (
                 motion_stream_versions.is_deleted,
                 motion_stream_versions.version
             ),
-            motion_stream_versions.version
+            tuple(motion_stream_versions.version, motion_stream_versions.ingested_at)
         ) AS latest
     FROM motion_stream_versions
     GROUP BY motion_stream_versions.id

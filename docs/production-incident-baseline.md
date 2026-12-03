@@ -41378,10 +41378,10 @@ Local qualification and CI are separate from production throughput acceptance. T
   run on the same assertion. The new sensor rotation router was registered in
   the application and omitted from the test fixture's expected router list.
   [Failing CI run](https://github.com/Asherlc/dofek/actions/runs/47146471343).
-- **Fix and validation.** Add the sensor rotation router to the test fixture and
-  retain the exact router inventory assertion. Once the Stryker initial run
+- **Fix and validation.** Updated the test fixture to include the sensor rotation
+  router and retained the exact router inventory assertion. Once the Stryker initial run
   passed, the local rotation service shard scored 60.21%, below the 75% gate.
-  Add coverage for mixed-axis projection and integration, invalid readings,
+  Added coverage for mixed-axis projection and integration, invalid readings,
   and the stale-sample cutoff. The same shard then passed at 92.39%.
 - **Follow-up.** Include `router.test.ts` when verifying a top-level tRPC
   registration change. Run the changed-line mutation shard locally for new

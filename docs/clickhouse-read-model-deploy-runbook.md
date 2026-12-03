@@ -337,6 +337,16 @@ rows are tombstoned, and registered chart caches are recomputed. Missing ends
 are excluded from duration/load totals; the bounded sensor search window must
 not become a fabricated duration. dbt supports [incremental model execution](https://docs.getdbt.com/docs/build/incremental-models).
 
+If the mirror preserves NULL but a compatibility view reports a long workout,
+inspect `SHOW CREATE TABLE analytics.v_activity` and compare the reported bounds
+with the active source members. Existing installations keep the stored view
+definition until a forward migration replaces it. After
+[migration 0132](../src/db/clickhouse-migrations/0132_activity_measured_workout_view.ts),
+check a group containing both a timed workout and point-only climbing logs.
+Its measured end should come from the timed source. In this view, a group
+without any recorded end has a NULL end. See
+[ClickHouse `SHOW CREATE TABLE`](https://clickhouse.com/docs/sql-reference/statements/show#show-create-table).
+
 ## Known Failure: Deploy Migration Timeout
 
 Symptom:

@@ -81,6 +81,7 @@ describe("production analytics read-model build", () => {
     expect(entrypoint).toContain("DBT_E2E_MICROBATCH_VARS=");
     expect(entrypoint).toContain('"sensor_scalar_sample_begin":"2026-01-01"');
     expect(entrypoint).toContain('"activity_sensor_sample_begin":"2026-01-01"');
+    expect(entrypoint).toContain('"sensor_motion_sample_begin":"2026-01-01"');
     expect(entrypoint).toContain('"deduped_sensor_begin":"2026-01-01"');
     expect(analyticsBlockMatch?.groups?.body).toContain("run_dbt_safe_builds");
     expect(analyticsBlockMatch?.groups?.body).not.toContain("DBT_E2E_MICROBATCH_VARS");
@@ -108,6 +109,7 @@ describe("production analytics read-model build", () => {
       "deduped_activity_members",
       "activity_effort_identity",
       "activity_sensor_sample",
+      "sensor_motion_sample",
       "activity_location_sample",
       "activity_route_identity",
       "activity_step_cadence_rows",

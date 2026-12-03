@@ -16,7 +16,24 @@ vi.mock("../../lib/trpc", () => ({
     },
   },
 }));
-vi.mock("@react-native-community/slider", () => ({ default: () => null }));
+vi.mock("@react-native-community/slider", () => ({
+  default: ({
+    accessibilityLabel,
+    onValueChange,
+    value,
+  }: {
+    accessibilityLabel: string;
+    onValueChange: (position: number) => void;
+    value: number;
+  }) => (
+    <input
+      aria-label={accessibilityLabel}
+      type="range"
+      value={value}
+      onChange={(event) => onValueChange(event.currentTarget.valueAsNumber)}
+    />
+  ),
+}));
 
 describe("ActivitySensorRotation", () => {
   beforeEach(() => {
@@ -44,6 +61,27 @@ describe("ActivitySensorRotation", () => {
     );
     expect(screen.getByText("Tilt only")).toBeTruthy();
     expect(screen.getByText("Heading unavailable")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Rotation timeline"), { target: { value: "30" } });
+    expect(screen.getByText("No orientation at this time")).toBeTruthy();
+  });
+
+  it("opens on a final-only pose and restarts playback at the start of its window", () => {
+    queries.devices.mockReturnValue({
+      data: {
+        durationSeconds: 60,
+        devices: [{ ...rotationDevices.devices[0], firstOffsetSeconds: 60 }],
+      },
+    });
+    const window = rotationReplay("wrist", 30);
+    queries.replay.mockReturnValue({
+      data: { ...window, frames: [{ offsetSeconds: 60, pose: window.frames[0]?.pose }] },
+    });
+    render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(screen.getByText("Recorded orientation")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));
+
+    expect(screen.getByLabelText("Rotation timeline")).toHaveProperty("value", "30");
+    expect(screen.getByRole("button", { name: "Pause rotation" })).toBeTruthy();
   });
 
   it("shows a recording gap during playback and clears the timer on unmount", () => {

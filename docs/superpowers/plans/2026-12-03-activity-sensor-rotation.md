@@ -16,7 +16,7 @@
 - Remain on `add-imu-rotation-activity-detail`. No branch switching, rebase, deployment, or production data operations.
 - Test first; record the observed failing command and passing command for each task.
 - Server computes measurements and orientation; clients render supplied results. No raw stream reads in serving code.
-- Keep all devices; deduplicate revisions/overlap within the same physical-source identity rather than selecting one device globally. Unknown device IDs remain provider-scoped, explicitly unknown.
+- Keep every device that can initialize an orientation or tilt from its recorded samples. A gyroscope-only source has no initial pose. Deduplicate revisions/overlap within the same physical-source identity. Unknown device IDs remain provider-scoped, explicitly unknown.
 - Never join unrelated attached activity samples solely by timestamp: allow continuous unattached samples inside the owned activity window, plus attached samples from its member activities only. Filter the user and access window before reading motion.
 - Normalize units based on current ingestion contracts: `imu` is acceleration g followed by angular rate rad/s; `accel` is g; Zepp `accelerometer` is cm/s², `gyroscope` is deg/s; `orientation` is [w,x,y,z]. Unknown metadata units are unsupported, not guessed.
 - Estimates use the start of a bounded replay window as their reference. Do not bridge gaps, integrate across zero or negative intervals, or pass zero or invalid quaternions through.
@@ -30,7 +30,7 @@
 
 1. Another user's activity, expired access, removed activities, attached samples from another workout: no disclosure.
 2. Two devices with simultaneous readings: independent identity, selection and replay; never combined into one pose.
-3. Source revisions/tombstones and late arrivals: current version wins before filtering deletion; replacement values cannot leave stale visible frames.
+3. Source revisions/tombstones and late arrivals: current version wins before filtering deletion or malformed vectors. The motion table's sort fields are part of the deterministic stream ID or derived from those fields. Changing channel, provider, owner, or timestamp produces a new ID.
 4. Invalid vectors, sparse asynchronous acceleration/gyro, differing units and timestamps: explicit unsupported/gap behavior without invented headings.
 5. Changing activity/device/window during playback or refetch: reset selection safely, clear timers, avoid stale poses, keep valid cached data.
 
@@ -46,7 +46,7 @@
 - New `packages/server/src/routers/activity-sensor-rotation.ts`, registered in `packages/server/src/router.ts`: protected `activitySensorRotation.devices` and `.replay` endpoints. Reuse ActivityRepository and access-window checks on every request. Keep the bounded replay in the clients' query cache without persisting it to disk.
 - Colocated unit tests, real ClickHouse integration tests, and router authorization tests. Follow existing integration fixtures/renderers rather than creating a testing framework.
 
-**Interfaces:** Inventory consumes `{id: activity UUID}` and returns available source/device IDs and readable labels plus activity-relative bounds. Replay consumes `{id, sourceId, offsetSeconds}` and returns window bounds, time-stamped frames with nullable pose, readable method/limitation, nullable heading, roll/pitch degrees, and draw-ready SVG polygons. Define exact exported Zod-inferred types here before Task 2; use the same contract on both clients. Source ID must unambiguously encode provider/device without delimiter collisions; null device remains distinct from every real string.
+**Interfaces:** Inventory consumes `{id: activity UUID}` and returns available source/device IDs and readable labels plus activity-relative bounds. Replay consumes `{id, sourceId, offsetSeconds}` and returns window bounds, time-stamped frames with nullable pose, pose method, nullable heading, roll/pitch degrees, and draw-ready SVG polygons. Both clients use the pose method to show the heading limitation for estimates. Use the same Zod-inferred contract on both clients. Source ID must unambiguously encode provider/device without delimiter collisions. A null device remains distinct from every real string.
 
 - [x] Reproduce absent motion projection with ClickHouse tests for vector preservation, separate devices, revisions, tombstones and late rows.
 - [x] Implement the model and production/bootstrap registration. Execute the scheduled dbt model in the integration fixture.
@@ -90,3 +90,14 @@
 The new rotation service, repository and client suites initially failed because their modules did not exist. After implementation, the focused server and analytics unit tier passed 114 tests, including seven rotation tests. The activity detail and client rotation suites passed 180 tests. The three real ClickHouse suites passed nine tests, including a dbt build with a motion sample recorded two days before ingestion. The local Postgres and ClickHouse migration runner applied `0132_sensor_motion_sample`. The 20,000-reading replay benchmark computed 301 frames in 69 ms. In both Paseo Storybooks, choosing the ankle sensor displayed its tilt and marked heading unavailable.
 
 The initial projection fixture used a different external ID column name from the ingestion table. The reviewed tests now use the real ingestion table definition. The reproducible dbt test uses the existing isolated ClickHouse fixture and the repository-root analytics environment.
+
+## Review follow-up
+
+The user approved a bounded, activity-scoped path for live and archived IMU data before merging. The live sink excludes the combined `imu` channel and historical raw vectors are in the R2 metric-stream archive. Archive keys use transport time for live uploads, so a lookup by activity date can miss a late upload.
+
+Use the existing ClickHouse sink and its account, provider-generation, and deletion fences for admitting combined IMU rows to the serving copy. Admit only rows that overlap a completed, active activity of the same owner. Preserve an existing activity ID and permit unattached continuous readings within the activity window. Locate activity bounds in batches from the authoritative activities table. Keep full raw capture in R2. For archived rows, replay explicit archive objects for a single owned activity through that same sink path under its serialized publication owner. Skip processing acknowledgements in archive replay because it does not advance live stream offsets. Exercise a late-upload archive key in the real-engine fixture. Document when operations need to select archive objects for data uploaded before activity attribution could resolve.
+
+- [x] Verify and fix replay controls on web and mobile for a first sample at the activity end. Keep the final pose visible on selection and restart playback from the start of its replay window. Make the dual-platform fixture honor the ankle's first-sample time and exercise scrubbing in the mobile route test.
+- [x] Confirm revision identity, native replacement tie handling, invalid-sample filtering, terminal offset, device inventory behavior, and analytics E2E registration. Keep the server and client interface documentation aligned. The ClickHouse fixtures reproduced incorrect equal-version selection, dropped zero-acceleration gyro readings, and rejection of the terminal offset before the fixes.
+- [x] Connect live and versioned archived IMU readings to the activity-scoped serving projection. The combined PostgreSQL and ClickHouse fixture verifies both sources and a preexisting delete. The user approved leaving unversioned archive rows for separate reconciliation.
+- [ ] Review the diff, run the required checks, address the remaining GitHub threads, and squash-merge after the required checks pass.

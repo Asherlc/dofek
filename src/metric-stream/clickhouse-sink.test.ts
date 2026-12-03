@@ -103,15 +103,6 @@ describe("insertMetricStreamEventsIntoClickHouse", () => {
     ]);
   });
 
-  it("skips IMU events because the analytics mirror intentionally excludes them", async () => {
-    const insert = vi.fn(async () => undefined);
-
-    const inserted = await insertMetricStreamEventsIntoClickHouse({ insert }, [imuEvent]);
-
-    expect(inserted).toBe(0);
-    expect(insert).not.toHaveBeenCalled();
-  });
-
   it("does not insert empty batches", async () => {
     const insert = vi.fn(async () => undefined);
 
@@ -327,6 +318,32 @@ describe("applyMetricStreamEventsToClickHouse", () => {
     await expect(applyMetricStreamEventsToClickHouse({ insert, query }, events)).resolves.toBe(0);
     expect(insert).not.toHaveBeenCalled();
     expect(query).not.toHaveBeenCalled();
+  });
+
+  it("rechecks deletion scopes for already inserted archive rows without inserting them again", async () => {
+    const insert = vi.fn(async () => undefined);
+    const query = makeEmptyGenerationQuery();
+    const previous = { ...imuEvent, externalId: "archived-previous" };
+    const next = {
+      ...imuEvent,
+      id: "10000000-0000-4000-8000-000000000006",
+      externalId: "archived-next",
+    };
+
+    await applyMetricStreamEventsToClickHouse({ insert, query }, [previous, next], undefined, {
+      select: async () => new Set([previous, next]),
+      archiveInserts: new Set([next]),
+    });
+
+    expect(insert).toHaveBeenCalledOnce();
+    expectMetricStreamInsert(insert, [expect.objectContaining({ id: next.id })]);
+    expect(query).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query_params: expect.objectContaining({
+          external_ids: ["archived-previous", "archived-next"],
+        }),
+      }),
+    );
   });
 
   it("flushes rows at the maximum write size before processing the next event", async () => {
