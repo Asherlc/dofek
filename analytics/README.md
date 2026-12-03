@@ -511,7 +511,7 @@ processing long recordings. A single first build processes only one batch.
 Keep advancing incrementally so completed ride checkpoints are retained.
 
 Production `DBT_SAFE_MODELS` currently selects `sensor_scalar_sample`,
-`deduped_sensor`, `activity_source_records`, `activity_duplicate_matches`,
+`deduped_sensor`, `sensor_motion_sample`, `activity_source_records`, `activity_duplicate_matches`,
 `activity_duplicate_groups`, `deduped_activities`, `deduped_activity_members`,
 `activity_effort_identity`, `activity_route_identity`,
 `provider_metric_stream_daily`, `provider_change_watermark`, `sleep_heart_rate_window`,

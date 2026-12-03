@@ -197,8 +197,8 @@ function providerGenerationKey(userId: string, providerId: string): string {
   return `${userId}\0${providerId}`;
 }
 
-async function getMetricStreamDeletionAcknowledgements(
-  client: ClickHouseMetricStreamInsertClient,
+export async function getMetricStreamDeletionAcknowledgements(
+  client: Pick<ClickHouseMetricStreamInsertClient, "query">,
   eventIds: readonly string[],
 ): Promise<Set<string>> {
   const acknowledgedIds = new Set<string>();
@@ -708,7 +708,8 @@ async function markMetricStreamDeleteCommandsInClickHouse(
   }
   const tombstones = metricStreamTargetTables.flatMap((table) => {
     const eligibleDeletes = deletes.filter(
-      ({ scope }) => !scope.channel || metricStreamTableForChannel(scope.channel) === table,
+      // Activity-scoped IMU vectors and narrow motion evidence can contain the same event.
+      ({ scope }) => table === METRIC_STREAM_TABLE || !scope.channel || scope.channel === "imu",
     );
     return eligibleDeletes.length
       ? [buildMetricStreamScopeTombstone(table, eligibleDeletes, operationRevision)]
@@ -763,6 +764,10 @@ export async function applyMetricStreamEventsToClickHouse(
   client: ClickHouseMetricStreamInsertClient,
   events: readonly MetricStreamRedpandaEvent[],
   context?: MetricStreamConsumerBatchContext,
+  activityImu?: {
+    select(events: readonly MetricStreamRowEvent[]): Promise<ReadonlySet<MetricStreamRowEvent>>;
+    archiveInserts?: ReadonlySet<MetricStreamRowEvent>;
+  },
 ): Promise<number> {
   let inserted = 0;
   let rowBuffer: MetricStreamRowEvent[] = [];
@@ -775,17 +780,26 @@ export async function applyMetricStreamEventsToClickHouse(
     if (rowBuffer.length > 0) {
       await keepMetricStreamHeartbeatAlive(context, async () => {
         const accountActiveEvents = await filterEventsByAccountErasureFence(client, rowBuffer);
+        const scopedImu = await activityImu?.select(accountActiveEvents);
+        const archiveInserts = activityImu?.archiveInserts;
         for (const table of metricStreamTargetTables) {
+          // Scoped archive imports restore replay vectors only.
+          if (archiveInserts && table === MOTION_SAMPLE_EVIDENCE_TABLE) continue;
           const targetEvents = accountActiveEvents.filter(
-            (event) => metricStreamTableForChannel(event.channel) === table,
+            (event) =>
+              metricStreamTableForChannel(event.channel) === table ||
+              (table === METRIC_STREAM_TABLE && scopedImu?.has(event)),
           );
           if (targetEvents.length === 0) continue;
-          const rows = targetEvents.map(
+          const mapRow =
             table === METRIC_STREAM_TABLE
               ? mapMetricStreamEventToClickHouseRow
-              : mapMotionSampleEvidenceRow,
-          );
-          await insertMetricStreamRows(client, table, rows);
+              : mapMotionSampleEvidenceRow;
+          const rows = targetEvents.map(mapRow);
+          const rowsToInsert = archiveInserts
+            ? targetEvents.filter((event) => archiveInserts.has(event)).map(mapRow)
+            : rows;
+          await insertMetricStreamRows(client, table, rowsToInsert);
           await tombstoneRowsWithNewerDeleteScopes(client, table, rows);
           const currentGenerationEvents = await filterEventsByProviderGeneration(
             client,

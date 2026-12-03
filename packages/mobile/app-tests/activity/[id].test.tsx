@@ -43,6 +43,10 @@ import {
 } from "../../app-fixtures/activity-detail";
 import { garminActivitySourceTree } from "../../app-fixtures/activity-source-tree";
 import {
+  rotationDevices,
+  rotationReplay,
+} from "../../components/activity/ActivitySensorRotation.fixtures";
+import {
   activityAlert,
   activityRouteParams,
   chartScrub,
@@ -167,6 +171,27 @@ const authFixture = vi.hoisted(() => ({
 >;
 
 vi.mock("../../lib/trpc", async () => (await testHelpers).makeTrpcMock());
+vi.mock("@react-native-community/slider", () => ({
+  default: ({
+    accessibilityLabel,
+    maximumValue,
+    onValueChange,
+    value,
+  }: {
+    accessibilityLabel: string;
+    maximumValue: number;
+    onValueChange: (position: number) => void;
+    value: number;
+  }) => (
+    <input
+      aria-label={accessibilityLabel}
+      type="range"
+      max={maximumValue}
+      value={value}
+      onChange={(event) => onValueChange(event.currentTarget.valueAsNumber)}
+    />
+  ),
+}));
 
 beforeEach(() => {
   unitMode.imperial = false;
@@ -196,6 +221,23 @@ function openPerformance(metric?: string) {
 }
 
 describe("ActivityDetailScreen", () => {
+  it("requests the next sensor rotation window when the detail timeline is scrubbed", () => {
+    mocks.sensorRotationDevicesQuery.mockReturnValue(defaultObserver(rotationDevices));
+    mocks.sensorRotationReplayQuery.mockImplementation(({ sourceId, offsetSeconds }) =>
+      defaultObserver(rotationReplay(sourceId, offsetSeconds)),
+    );
+    renderActivityDetail();
+    expect(mocks.sensorRotationReplayQuery).toHaveBeenLastCalledWith(
+      { id: baseCyclingActivity.id, sourceId: "wrist", offsetSeconds: 0 },
+      expect.anything(),
+    );
+    fireEvent.change(screen.getByLabelText("Rotation timeline"), { target: { value: "33" } });
+    expect(mocks.sensorRotationReplayQuery).toHaveBeenLastCalledWith(
+      { id: baseCyclingActivity.id, sourceId: "wrist", offsetSeconds: 30 },
+      expect.anything(),
+    );
+  });
+
   it("opens chart performance separately from the workout overview and puts record actions near the header", () => {
     renderActivityDetail();
     expect(screen.queryByRole("button", { name: "View Heart Rate data" })).toBeNull();

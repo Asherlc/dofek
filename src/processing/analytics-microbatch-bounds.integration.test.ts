@@ -6,6 +6,7 @@ import { createClient } from "@clickhouse/client";
 import { GenericContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { buildSensorMotionSampleTableSql } from "../db/clickhouse-motion-sample.ts";
 import { buildPostgresFitnessRawTableStatements } from "../db/clickhouse-raw-tables.ts";
 import { buildIngestMetricStreamCreateTableSql } from "../metric-stream/clickhouse-table.ts";
 import { resolveAnalyticsMicrobatchBounds } from "./analytics-microbatch-bounds.ts";
@@ -16,6 +17,7 @@ const microbatchModels = [
   "sensor_scalar_sample",
   "deduped_sensor",
   "activity_sensor_sample",
+  "sensor_motion_sample",
 ] as const;
 const batchEventSchema = z.object({
   info: z.object({
@@ -95,6 +97,7 @@ describe("analytics microbatch bounds", () => {
       await clickHouse.command({ query: "CREATE DATABASE postgres_fitness" });
       await clickHouse.command({ query: "CREATE DATABASE analytics" });
       await clickHouse.command({ query: buildIngestMetricStreamCreateTableSql() });
+      await clickHouse.command({ query: buildSensorMotionSampleTableSql() });
       for (const statement of buildPostgresFitnessRawTableStatements()) {
         await clickHouse.command({ query: statement });
       }
@@ -173,10 +176,19 @@ ORDER BY (user_id, member_activity_id)`,
     }
   });
 
-  it("schedules one current-day batch per model on an empty ClickHouse database", async () => {
+  it("schedules bounded batches and projects motion ingested after its recording date", async () => {
     const artifactDirectory = await mkdtemp(join(tmpdir(), "dofek-empty-microbatch-"));
     const clickHouse = createClient({ url: clickHouseUrl });
     try {
+      const sampleId = "00000000-0000-4000-8000-000000000038";
+      await clickHouse.command({
+        query: `INSERT INTO ingest.metric_stream
+          (id, user_id, recorded_at, channel, provider_id, device_id, vector, ingested_at, version)
+          VALUES ({sampleId:UUID}, '00000000-0000-4000-8000-000000000009',
+            now() - INTERVAL 2 DAY, 'imu', 'apple_motion', 'test-watch',
+            [0, 0.5, 1, 1.5, 2, 3], now(), 1)`,
+        query_params: { sampleId },
+      });
       const microbatchBounds = await resolveAnalyticsMicrobatchBounds(clickHouse);
       const dbtResult = await runProcess(
         "uv",
@@ -227,7 +239,7 @@ ORDER BY (user_id, member_activity_id)`,
 
       // activity_sensor_sample keeps a one-day lookback, so its bounded build
       // covers the previous and current day while the sensor sources cover one.
-      expect(batchEvents).toHaveLength(microbatchModels.length + 1);
+      expect(batchEvents).toHaveLength(microbatchModels.length + 2);
 
       const batchesByName = new Map<string, typeof batchEvents>();
       for (const event of batchEvents) {
@@ -247,6 +259,15 @@ ORDER BY (user_id, member_activity_id)`,
       ).toEqual([
         [1, 2],
         [2, 2],
+      ]);
+      const motion = await clickHouse.query({
+        query: `SELECT device_id, vector FROM analytics.sensor_motion_sample FINAL
+          WHERE id = {sampleId:UUID} AND _peerdb_is_deleted = 0`,
+        query_params: { sampleId },
+        format: "JSONEachRow",
+      });
+      expect(await motion.json()).toEqual([
+        { device_id: "test-watch", vector: [0, 0.5, 1, 1.5, 2, 3] },
       ]);
     } finally {
       await Promise.all([

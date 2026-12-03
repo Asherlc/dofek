@@ -41390,6 +41390,78 @@ Local qualification and CI are separate from production throughput acceptance. T
   compare public route status with exact task readiness timestamps. Identify
   task replacement separately from any client transport delay that spans it.
 
+## 2026-12-03 (UTC) — Sensor rotation tests blocked PR checks
+
+- **Impact.** The server unit suite and three Stryker shards failed on PR #3599.
+  The change was still under review. No production impact was observed.
+- **Cause and evidence.** The Unit Tests assertion in `packages/server/src/router.test.ts`
+  failed with `to have a length of 60 but got 61`. The `pnpm exec stryker run
+  stryker.ci.config.json --mutate "$MUTATE_FILES"` step failed its initial test
+  run on the same assertion. The new sensor rotation router was registered in
+  the application and omitted from the test fixture's expected router list.
+  [Failing CI run](https://github.com/Asherlc/dofek/actions/runs/47146471343).
+- **Fix and validation.** Updated the test fixture to include the sensor rotation
+  router and retained the exact router inventory assertion. Once the Stryker initial run
+  passed, the local rotation service shard scored 60.21%, below the 75% gate.
+  Added coverage for mixed-axis projection and integration, invalid readings,
+  and the stale-sample cutoff. The same shard then passed at 92.39%. The hosted
+  server unit suite and all ten Stryker shards passed on PR #3599.
+  [Hosted revalidation](https://github.com/Asherlc/dofek/actions/runs/47187448721).
+- **Remaining risk.** Future top-level router registrations can break the
+  inventory assertion if their fixture changes are omitted.
+- **Follow-up.** Include `router.test.ts` when verifying a top-level tRPC
+  registration change. Run the changed-line mutation shard locally for new
+  motion calculations.
+
+## 2026-12-03 (UTC) — Redis cache rate limit blocked web E2E setup
+
+- **Impact.** PR #3599 could not complete its protected web E2E check. The
+  application image built and browser tests were waiting for test dependencies.
+  No production service was affected.
+- **Cause and evidence.** The `Start e2e dependencies` step ran
+  `docker compose -f docker-compose.e2e.yml up -d --wait --no-build db clickhouse redis account-erasure-minio redpanda`.
+  The first fatal line was the manifest lookup for `mirror.gcr.io/redis:8.6.3-alpine`
+  returning `429 Too Many Requests`. The public registry cache rate-limited
+  the runner before Redis started.
+  [Failed job](https://github.com/Asherlc/dofek/actions/runs/47180334306/job/144519545794).
+- **Fix.** Verified both registries publish Redis 8.6.3 Alpine as OCI index
+  `sha256:d146f83b1e0f02fc27c26a50cee39338c736674c5959db84363e6ae3cd9e02d2`.
+  The E2E stack pulls that same immutable image from Docker Hub. Google
+  describes its public registry as an optional cache.
+  [Registry cache documentation](https://docs.cloud.google.com/artifact-registry/docs/pull-cached-dockerhub-images).
+- **Validation.** The Docker Hub amd64 manifest pulled successfully. The local
+  isolated stack completed database migrations and dbt builds. Redis reported
+  healthy, `/readyz` succeeded, the app served the activity page, and the
+  anonymous rotation request returned 401. The hosted web E2E job passed.
+  [Hosted revalidation](https://github.com/Asherlc/dofek/actions/runs/47187448721/job/144545284368).
+- **Remaining risk and follow-up.** Uncached pulls still depend on Docker Hub
+  availability and rate limits. If startup fails again, check for HTTP 429 in
+  the image pull before investigating container readiness.
+
+## 2026-12-03 (UTC) — Integration shard timed out after tests passed
+
+- **Impact and evidence.** On PR #3599, shard 2 passed all 88 files under
+  `pnpm exec vitest run --project integration --coverage --shard=2/5`.
+  The first fatal line was `The operation was canceled.` in
+  `Upload integration coverage to Codecov` at the 20-minute job limit.
+  The merged coverage check could not run. Production was unaffected.
+  [Integration shard](https://github.com/Asherlc/dofek/actions/runs/47194016893/job/144571789188).
+- **Cause.** Service startup took 4 minutes 20 seconds. The default uv
+  cache glob then took 148 seconds to walk the workspace and find files
+  to hash, including Python manifests installed under `node_modules`.
+  The job reached coverage upload with about 11 seconds left.
+- **Fix.** Use the four tracked Python manifests and lockfiles as the
+  integration job's uv cache inputs. This removes the unnecessary filesystem
+  scan while keeping cache invalidation tied to dependency metadata.
+  [setup-uv cache input](https://github.com/astral-sh/setup-uv/blob/1db35dd8eee11c5894872e0b383ae6c406cf738d/README.md#caching).
+- **Validation.** Hosted uv setup took one or two seconds on every shard.
+  All five shards completed. Shard 2 uploaded coverage and timing data,
+  finishing in 11 minutes 6 seconds.
+  [Hosted revalidation](https://github.com/Asherlc/dofek/actions/runs/47199702333/job/144591043916).
+- **Remaining risk and follow-up.** Cold service image pulls and runner load
+  still vary. If this recurs, compare service startup, uv cache key calculation,
+  test execution, and upload timings before proposing another change.
+
 ## 2026-12-03 — Registry mirror quota blocked Web E2E
 
 - **Impact and cause.** Buildx setup in Web E2E ran

@@ -30,6 +30,8 @@ const imuEvent = {
   ...heartRateEvent,
   id: "10000000-0000-4000-8000-000000000002",
   channel: "imu",
+  scalar: null,
+  vector: [0, 0, 1, 0, 0, 1],
 } satisfies MetricStreamEventV1;
 
 function makeEmptyGenerationQuery() {
@@ -210,7 +212,10 @@ describe("runMetricStreamClickHouseSinkFromEnv", () => {
       close: vi.fn(async () => undefined),
     };
     const owned = { insert: vi.fn(async () => undefined), query: makeEmptyGenerationQuery() };
-    const database = { $client: { end: vi.fn(async () => undefined) } };
+    const database = {
+      $client: { end: vi.fn(async () => undefined) },
+      execute: vi.fn(async () => [{ position: 1 }]),
+    };
     const withOwner = vi.fn(
       async (
         _database: unknown,
@@ -276,6 +281,16 @@ describe("runMetricStreamClickHouseSinkFromEnv", () => {
     expect(withOwner.mock.calls[2]?.[2].intentId).not.toBe(withOwner.mock.calls[0]?.[2].intentId);
     process.emit("SIGTERM");
     await running;
+    expect(database.execute).toHaveBeenCalledOnce();
+    expect(owned.insert).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        values: [
+          expect.objectContaining({ channel: "heart_rate" }),
+          expect.objectContaining({ channel: "imu", vector: [0, 0, 1, 0, 0, 1] }),
+        ],
+      }),
+    );
   });
   it("consumes Redpanda events and inserts them into ClickHouse", async () => {
     const client = {

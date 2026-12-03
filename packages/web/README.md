@@ -91,6 +91,11 @@ when the authenticated user changes.
 
 ## Development
 
+On activity details with recorded motion data, **Sensor rotation** lets you
+select a device, scrub the activity timeline and play its orientation in 3D.
+The panel labels recorded orientation, estimated rotation and tilt-only data.
+See the [server replay contract](../server/src/contracts/activity-sensor-rotation.ts).
+
 Activity details show attached climbing logs and same-day attachment suggestions
 for climbing activities. Cards group under Area headings and show the
 published display grade, concise attempt counts, pitch labels, and server-derived

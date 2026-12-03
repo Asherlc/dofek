@@ -13,6 +13,7 @@ import {
 import { buildIncrementalActivitySummaryStatements } from "./clickhouse-activity-summary.ts";
 import { buildActivityTrendDailyCreateReadModelStatements } from "./clickhouse-activity-trend-read-model.ts";
 import { buildIncrementalDedupedSensorStatements } from "./clickhouse-deduped-sensor.ts";
+import { buildSensorMotionSampleTableSql } from "./clickhouse-motion-sample.ts";
 import { buildPostgresFitnessRawTableStatements } from "./clickhouse-raw-tables.ts";
 import {
   buildAnalyticsFitnessReadModelStatements,
@@ -51,6 +52,7 @@ export function buildClickHouseBootstrapStatementsForNativeMetricStream(
     ...buildIncrementalDedupedSensorStatements(),
     buildRestingHeartRateSleepWindowTableSql(),
     ...buildDedupedLocationReadModelStatements(),
+    buildSensorMotionSampleTableSql(),
     buildCyclingPowerObservationRowsTableSql(),
     ...buildIncrementalActivitySummaryStatements(),
     ...cyclingPowerSchemaStatements(),

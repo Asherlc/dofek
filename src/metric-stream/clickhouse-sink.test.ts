@@ -323,6 +323,55 @@ describe("applyMetricStreamEventsToClickHouse", () => {
     expect(query).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { channel: "imu", tables: [METRIC_STREAM_TABLE, MOTION_SAMPLE_EVIDENCE_TABLE] },
+    { channel: "heart_rate", tables: [METRIC_STREAM_TABLE] },
+  ])("tombstones $channel only in its possible storage tables", async ({ channel, tables }) => {
+    const command = vi.fn(async () => undefined);
+    await markMetricStreamScopeDeletedInClickHouse(
+      { command, insert: vi.fn(async () => undefined) },
+      { userId: heartRateEvent.userId, channel },
+    );
+    expect(command).toHaveBeenCalledTimes(tables.length);
+    for (const [index, table] of tables.entries()) {
+      expect(command).toHaveBeenNthCalledWith(
+        index + 1,
+        expect.objectContaining({ query: expect.stringContaining(`INSERT INTO ${table} (`) }),
+      );
+    }
+  });
+
+  it("rechecks deletion scopes for already inserted archive rows without inserting them again", async () => {
+    const insert = vi.fn(async () => undefined);
+    const query = makeEmptyGenerationQuery();
+    const previous = {
+      ...heartRateEvent,
+      id: "10000000-0000-4000-8000-000000000002",
+      channel: "imu",
+      externalId: "archived-previous",
+    } satisfies MetricStreamEventV1;
+    const next = {
+      ...previous,
+      id: "10000000-0000-4000-8000-000000000006",
+      externalId: "archived-next",
+    };
+
+    await applyMetricStreamEventsToClickHouse({ insert, query }, [previous, next], undefined, {
+      select: async () => new Set([previous, next]),
+      archiveInserts: new Set([next]),
+    });
+
+    expect(insert).toHaveBeenCalledOnce();
+    expectMetricStreamInsert(insert, [expect.objectContaining({ id: next.id })]);
+    expect(query).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query_params: expect.objectContaining({
+          external_ids: ["archived-previous", "archived-next"],
+        }),
+      }),
+    );
+  });
+
   it("flushes rows at the maximum write size before processing the next event", async () => {
     const insert = vi.fn(async () => undefined);
     const heartbeat = vi.fn(async () => undefined);

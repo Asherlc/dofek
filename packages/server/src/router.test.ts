@@ -13,6 +13,9 @@ vi.mock("./routers/inertial-measurement-unit-sync.ts", () => ({
 }));
 vi.mock("./routers/activity.ts", () => ({ activityRouter: mockRouter }));
 vi.mock("./routers/activity-location.ts", () => ({ activityLocationRouter: mockRouter }));
+vi.mock("./routers/activity-sensor-rotation.ts", () => ({
+  activitySensorRotationRouter: mockRouter,
+}));
 vi.mock("./routers/anomaly-detection.ts", () => ({ anomalyDetectionRouter: mockRouter }));
 vi.mock("./routers/account-erasure.ts", () => ({ accountErasureRouter: mockRouter }));
 vi.mock("./routers/auth.ts", () => ({ authRouter: mockRouter }));
@@ -122,6 +125,7 @@ describe("appRouter", () => {
       "watchAltitudeSync",
       "activity",
       "activityLocation",
+      "activitySensorRotation",
       "anomalyDetection",
       "accountErasure",
       "auth",

@@ -13,6 +13,7 @@ import { ActivityExportDropdown } from "../components/ActivityExportDropdown.tsx
 import { ActivityMetricSourcePicker } from "../components/ActivityMetricSourcePicker.tsx";
 import { ActivityPerceivedExertion } from "../components/ActivityPerceivedExertion.tsx";
 import { ActivityRouteMap } from "../components/ActivityRouteMap.tsx";
+import { ActivitySensorRotation } from "../components/ActivitySensorRotation.tsx";
 import { CyclingProgressionEvidence } from "../components/CyclingProgressionEvidence.tsx";
 import { CyclingThresholdDetails } from "../components/CyclingThresholdDetails.tsx";
 import { GhostSessions } from "../components/GhostSessions.tsx";
@@ -239,6 +240,7 @@ export function ActivityDetailPage() {
         <QueryStatePanel error={powerZonesError} height={72} />
       ) : null}
       <ActivityPerceivedExertion value={activity.perceivedExertion} />
+      <ActivitySensorRotation key={`rotation-${id}`} activityId={id} />
       {isCycling && cyclingProgression.error ? (
         <QueryStatePanel error={cyclingProgression.error} height={72} />
       ) : null}

@@ -132,6 +132,39 @@ The ClickHouse sink applies delete events by inserting newer matching
 `ingest.metric_stream` rows with `is_deleted = 1` before inserting replacement
 row events.
 
+### Replay archived IMU for an activity
+
+The live ClickHouse sink retains combined IMU vectors when their recording
+timestamps fall inside a completed activity owned by the recording account.
+The R2 archive retains the continuous stream, including recordings uploaded
+before the matching activity existed. Historical samples remain in the archive
+until an operator imports the relevant objects.
+
+For a historical replay, confirm the account ID and canonical activity group ID
+in the application database. Identify the specific gzip JSONL objects for the
+upload interval. Live archive paths use broker timestamps, so their date can
+differ from the activity date. Use the existing database, ClickHouse and R2
+connection configuration and submit one object per command:
+
+```sh
+pnpm tsx scripts/with-env.ts -- tsx scripts/replay-activity-imu-archive.ts \
+  --user-id "$USER_ID" --activity-group-id "$ACTIVITY_GROUP_ID" \
+  --archive-object "$ARCHIVE_OBJECT_KEY"
+```
+
+The import accepts up to 32 MiB of expanded JSONL per object. It preserves event
+IDs and revisions, checks activity ownership and time bounds, and writes through
+the live sink's publication, erasure and deletion fences. Verify the serving
+sinks have caught up before replaying archived objects. The command checks live
+receipts for applicable deletes in the selected object and stops when a receipt
+is missing. A retry preserves current rows and rechecks deletion for previously
+inserted revisions. Samples become visible after the next motion projection run.
+Confirm playback under **Sensor rotation** on the activity.
+
+The command accepts version 2 rows. Version 1 rows lack the write revision
+needed to compare them with later deletion records. Reconcile legacy deletions
+before restoring those objects.
+
 ## Prepared Pulsar key recognition
 
 The archive eraser also recognizes the explicit native key layout:

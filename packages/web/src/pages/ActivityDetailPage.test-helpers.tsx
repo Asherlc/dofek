@@ -381,6 +381,9 @@ vi.mock("../lib/trpc.ts", () => ({
     },
     intervals: { plannedByActivity: { useQuery: mockPlannedIntervalsUseQuery } },
     trainingProgression: { cycling: { useQuery: mockTrainingProgressionCyclingUseQuery } },
+    activitySensorRotation: {
+      devices: { useQuery: () => queryResult({ durationSeconds: 0, devices: [] }) },
+    },
     activity: {
       images: { useQuery: mockImagesUseQuery },
       byId: { useQuery: mockActivityByIdUseQuery },

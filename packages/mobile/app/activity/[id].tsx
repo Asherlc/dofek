@@ -38,6 +38,7 @@ import {
   ActivityExportMenu,
   type ActivityExportOption,
 } from "../../components/activity/ActivityExportMenu";
+import { ActivitySensorRotation } from "../../components/activity/ActivitySensorRotation";
 import { PlannedIntervalComparison } from "../../components/activity/PlannedIntervalComparison";
 import { RecomputeActivityButton } from "../../components/activity/RecomputeActivityButton";
 import { RunningFormStats } from "../../components/activity/RunningFormStats";
@@ -690,6 +691,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
           )}
           {isCycling && <PlannedIntervalComparison rows={plannedIntervals.data ?? []} />}
           <ActivityPerceivedExertion value={activity.perceivedExertion} />
+          <ActivitySensorRotation activityId={id} />
           {isCycling && cyclingProgression.error ? (
             <QueryStatePanel variant="error" message={cyclingProgression.error.message} />
           ) : null}

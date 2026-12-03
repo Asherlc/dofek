@@ -68,6 +68,7 @@ describe("runLocalAnalyticsBuild", () => {
         json: async () => [
           {
             scalar_begin: "2025-02-03",
+            motion_begin: "2025-02-03",
           },
         ],
       })),
@@ -100,14 +101,14 @@ describe("runLocalAnalyticsBuild", () => {
       "--target-path",
       "/tmp/local-owner-fixture",
       "--vars",
-      '{"sensor_scalar_sample_begin":"2025-02-03","deduped_sensor_begin":"2025-02-03","activity_sensor_sample_begin":"2025-02-03"}',
+      '{"sensor_scalar_sample_begin":"2025-02-03","deduped_sensor_begin":"2025-02-03","activity_sensor_sample_begin":"2025-02-03","sensor_motion_sample_begin":"2025-02-03"}',
     ]);
   });
 
   it("fails when dbt exits unsuccessfully", async () => {
     const clickHouse: AnalyticsMicrobatchQueryClient = {
       query: vi.fn(async () => ({
-        json: async () => [{ scalar_begin: null }],
+        json: async () => [{ scalar_begin: null, motion_begin: null }],
       })),
     };
 

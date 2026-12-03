@@ -1053,6 +1053,9 @@ importers:
       '@dofek/format':
         specifier: workspace:*
         version: link:../format
+      '@dofek/imu':
+        specifier: workspace:*
+        version: link:../imu
       '@dofek/mcp-contracts':
         specifier: workspace:*
         version: link:../mcp-contracts
