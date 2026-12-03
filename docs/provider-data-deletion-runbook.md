@@ -30,9 +30,9 @@ connected. The canonical implementations are
 3. It increments `fitness.provider_data_generation.current_generation` and inserts one row into `fitness.provider_data_deletion_outbox` in the same transaction.
 4. The outbox dispatcher adds a `provider-data-deletion` BullMQ job using `event_id` as the idempotency key, then marks the outbox row `dispatched`.
 5. The worker advances the ClickHouse generation fence in `ingest.provider_data_generation`.
-6. The worker verifies that every active base-table part has both deletion projections. It fails before scanning if historical parts have not been materialized.
-7. The worker uses `by_provider_live_generation` to paginate physical live candidates over `(generation, id)` in batches of 1,000 without a provider-wide sort. It then uses `by_provider_generation` to select each candidate key's latest version, excludes candidates already superseded by tombstones, inserts exact-ID tombstones, and persists a checkpoint after every batch. The second latest-version check is required because unmerged parts can still contain an older physical live version beside a newer tombstone. The progress message reports both examined and deleted rows so polling clients visibly advance in that case. The 1,000-row transport bound keeps ClickHouse HTTP parameters below the server field-size limit. ClickHouse applies `LIMIT BY` after query ordering, which lets the second phase select the newest version for each key: <https://clickhouse.com/docs/sql-reference/statements/select/limit-by>.
-8. When no older rows remain, the worker writes `ingest.metric_stream_delete_acknowledgement`, enqueues the provider analytics refresh, and marks the outbox row `completed`.
+6. The worker verifies that every active part of `ingest.metric_stream` and `ingest.motion_sample_evidence` has both deletion projections. It fails before scanning if any active parts lack a projection.
+7. The worker reads up to 1,000 distinct candidate keys from each table's `by_provider_live_generation` projection. It takes the first 1,000 combined `(generation, id)` keys in cursor order and uses each key's matching tables to apply tombstones. The `by_provider_generation` projection supplies the latest version for that key in each matching table, which can already be a tombstone even when an older physical live row remains. The worker checkpoints the batch after both tables finish. ClickHouse applies `LIMIT BY` after query ordering, which lets the worker select the newest version for each key. [Worker implementation](../src/jobs/process-provider-data-deletion-job.ts) · [ClickHouse `LIMIT BY`](https://clickhouse.com/docs/sql-reference/statements/select/limit-by)
+8. When neither table has more older candidates, the worker writes `ingest.metric_stream_delete_acknowledgement`, enqueues the provider analytics refresh, and marks the outbox row `completed`.
 
 Metric-stream writers stamp every new event with the provider's current generation. After inserting a batch, the ClickHouse sink checks the generation fence and immediately tombstones exact IDs from older generations. The post-insert check closes the race between an in-flight sink batch and a newly advanced fence: either the deletion worker sees the row in its scan, or the sink sees the fence after insertion. The jobs are intentionally idempotent because BullMQ can deliver a job again after a worker failure; BullMQ documents this retry-safe design as idempotent jobs: <https://docs.bullmq.io/patterns/idempotent-jobs>.
 
@@ -41,6 +41,8 @@ Metric-stream writers stamp every new event with the provider's current generati
 Production and CI must run ClickHouse 26.6.1.1193 or newer within the 26.6 stable line. ClickHouse 26.3 selects `by_provider_live_generation` but does not stop this ordered projection read at the 1,000-row batch limit, so it scans the provider's complete qualifying range. Version 26.6.1.1193 is an official ClickHouse stable release: <https://github.com/ClickHouse/ClickHouse/releases/tag/v26.6.1.1193-stable>.
 
 The ClickHouse migrations add `generation`, the generation-fence table, and both deletion projection definitions. Migration `0047_cover_provider_generation_projection` provides the full latest-row lookup, while `0048_provider_live_generation_projection` adds the narrow deletion-state-first ordering used for bounded candidate pagination. New parts populate both projections automatically. Existing parts remain correct but do not receive a newly added or reordered projection until an operator explicitly materializes it. ClickHouse requires `MATERIALIZE PROJECTION` for existing data: <https://clickhouse.com/docs/data-modeling/projections#filtering-on-columns-which-arent-in-the-primary-key>.
+
+The motion evidence table has both projections from creation. [Migration `0132_motion_sample_evidence`](../src/db/clickhouse-migrations/0132_motion_sample_evidence.ts)
 
 Materialization rewrites historical data, so do not put it in the deploy migration. Run it only in an approved maintenance window:
 
@@ -70,15 +72,16 @@ Verify that active projection parts exist:
 
 ```sql
 SELECT
+  table,
   name,
   sum(rows) AS rows,
   formatReadableSize(sum(bytes_on_disk)) AS bytes_on_disk
 FROM system.projection_parts
 WHERE active
   AND database = 'ingest'
-  AND table = 'metric_stream'
+  AND table IN ('metric_stream', 'motion_sample_evidence')
   AND name IN ('by_provider_generation', 'by_provider_live_generation')
-GROUP BY name;
+GROUP BY table, name;
 ```
 
 ## Verify A Deletion

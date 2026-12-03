@@ -1,5 +1,13 @@
+import { motionDeviceTypes } from "./events.ts";
+
 export const INGEST_DATABASE = "ingest";
 export const METRIC_STREAM_TABLE = `${INGEST_DATABASE}.metric_stream`;
+export const MOTION_SAMPLE_EVIDENCE_TABLE = `${INGEST_DATABASE}.motion_sample_evidence`;
+export const metricStreamTargetTables = [
+  METRIC_STREAM_TABLE,
+  MOTION_SAMPLE_EVIDENCE_TABLE,
+] as const;
+export type MetricStreamTargetTable = (typeof metricStreamTargetTables)[number];
 export const METRIC_STREAM_DELETE_SCOPE_TABLE = `${INGEST_DATABASE}.metric_stream_delete_scope`;
 export const METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE = `${INGEST_DATABASE}.metric_stream_delete_acknowledgement`;
 export const METRIC_STREAM_PROCESSING_ACKNOWLEDGEMENT_TABLE = `${INGEST_DATABASE}.metric_stream_processing_acknowledgement`;
@@ -108,9 +116,7 @@ export function metricStreamUserChannelRecordedAtProjectionDefinition(): string 
     ORDER BY (user_id, channel, recorded_at, activity_id, id)`;
 }
 
-export function buildIngestMetricStreamCreateTableSql(): string {
-  return `CREATE TABLE IF NOT EXISTS ${METRIC_STREAM_TABLE} (
-  id UUID,
+const metricStreamColumnDefinitions = `  id UUID,
   activity_id Nullable(UUID),
   user_id UUID,
   recorded_at DateTime64(6, 'UTC'),
@@ -123,7 +129,11 @@ export function buildIngestMetricStreamCreateTableSql(): string {
   vector Array(Float32),
   point String,
   metadata String,
-${metricStreamIngestMetadataColumnDefinitions},
+${metricStreamIngestMetadataColumnDefinitions}`;
+
+export function buildIngestMetricStreamCreateTableSql(): string {
+  return `CREATE TABLE IF NOT EXISTS ${METRIC_STREAM_TABLE} (
+${metricStreamColumnDefinitions},
   PROJECTION ${METRIC_STREAM_PROVIDER_GENERATION_PROJECTION} (
     ${metricStreamProviderGenerationProjectionDefinition()}
   ),
@@ -144,6 +154,27 @@ ${metricStreamIngestMetadataColumnDefinitions},
   )
 )
 ${metricStreamReplacingMergeTreeEngine()}`;
+}
+
+export function buildMotionSampleEvidenceTableSql(): string {
+  const allowedMetadata = motionDeviceTypes.map((motionDeviceType) =>
+    JSON.stringify({ motionDeviceType }),
+  );
+  return `CREATE TABLE IF NOT EXISTS ${MOTION_SAMPLE_EVIDENCE_TABLE} (
+${metricStreamColumnDefinitions},
+  PROJECTION ${METRIC_STREAM_PROVIDER_GENERATION_PROJECTION} (
+    ${metricStreamProviderGenerationProjectionDefinition()}
+  ),
+  PROJECTION ${METRIC_STREAM_PROVIDER_LIVE_GENERATION_PROJECTION} (
+    ${metricStreamProviderLiveGenerationProjectionDefinition()}
+  ),
+  CONSTRAINT narrow_motion_payload CHECK channel = 'imu' AND isNull(scalar)
+    AND empty(vector) AND empty(point)
+    AND metadata IN ('${["null", ...allowedMetadata].join("', '")}')
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (user_id, provider_id, recorded_at, id)
+SETTINGS deduplicate_merge_projection_mode = 'rebuild'`;
 }
 
 export function buildMetricStreamDeleteAcknowledgementTableSql(): string {

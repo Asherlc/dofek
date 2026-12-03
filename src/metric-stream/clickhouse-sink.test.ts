@@ -14,6 +14,7 @@ import {
   METRIC_STREAM_DELETE_SCOPE_TABLE,
   METRIC_STREAM_PROCESSING_ACKNOWLEDGEMENT_TABLE,
   METRIC_STREAM_TABLE,
+  MOTION_SAMPLE_EVIDENCE_TABLE,
 } from "./clickhouse-table.ts";
 import {
   createMetricStreamBatchCompletedEvent,
@@ -317,14 +318,11 @@ describe("applyMetricStreamEventsToClickHouse", () => {
     await expect(applying).resolves.toBe(1);
   });
 
-  it.each([
-    { label: "empty", events: [] },
-    { label: "IMU-only", events: [imuEvent] },
-  ])("does not query ClickHouse for $label batches", async ({ events }) => {
+  it("does not query ClickHouse for an empty batch", async () => {
     const insert = vi.fn(async () => undefined);
     const query = makeEmptyGenerationQuery();
 
-    await expect(applyMetricStreamEventsToClickHouse({ insert, query }, events)).resolves.toBe(0);
+    await expect(applyMetricStreamEventsToClickHouse({ insert, query }, [])).resolves.toBe(0);
     expect(insert).not.toHaveBeenCalled();
     expect(query).not.toHaveBeenCalled();
   });
@@ -532,7 +530,7 @@ describe("applyMetricStreamEventsToClickHouse", () => {
     ]);
 
     expect(applied).toBe(0);
-    expect(command).toHaveBeenCalledTimes(1);
+    expect(command).toHaveBeenCalledTimes(2);
     expect(firstCommandQuery(command)).toContain(`INSERT INTO ${METRIC_STREAM_TABLE}`);
     expect(firstCommandQuery(command)).toContain(
       `lower(hex(SHA256(toString(latest_row.2)))) NOT IN`,
@@ -632,7 +630,7 @@ describe("applyMetricStreamEventsToClickHouse", () => {
 
     await applyMetricStreamEventsToClickHouse({ command, insert, query }, [deleteEvent]);
 
-    expect(command).toHaveBeenCalledTimes(3);
+    expect(command).toHaveBeenCalledTimes(4);
     expect(command).toHaveBeenNthCalledWith(1, {
       query: `INSERT INTO ${METRIC_STREAM_DELETE_SCOPE_TABLE} FORMAT JSONEachRow\n${JSON.stringify({
         user_id: null,
@@ -731,18 +729,12 @@ describe("applyMetricStreamEventsToClickHouse", () => {
 
     await markMetricStreamScopesDeletedInClickHouse({ command }, [firstDelete, secondDelete]);
 
-    expect(command).toHaveBeenCalledTimes(3);
-    expect(firstCommandQuery(command)).toContain(
-      "candidate_row.external_id = {external_id_0:String}",
-    );
+    expect(command).toHaveBeenCalledTimes(4);
     expect(firstCommandQuery(command)).toContain(
       "WHERE (candidate_row.user_id = {user_id_0:UUID} AND candidate_row.provider_id = {provider_id_0:String} AND candidate_row.external_id = {external_id_0:String}) OR (candidate_row.user_id = {user_id_1:UUID} AND candidate_row.provider_id = {provider_id_1:String} AND candidate_row.external_id = {external_id_1:String})\n          GROUP BY candidate_row.id, candidate_row.user_id,\n            candidate_row.provider_id, candidate_row.recorded_at",
     );
     expect(firstCommandQuery(command)).toContain("latest_row.2 = {user_id_0:UUID}");
     expect(firstCommandQuery(command)).toContain("latest_row.6 = {external_id_0:String}");
-    expect(firstCommandQuery(command)).toContain(
-      "candidate_row.external_id = {external_id_1:String}",
-    );
     expect(command).toHaveBeenNthCalledWith(2, {
       query: expect.stringContaining(`INSERT INTO ${METRIC_STREAM_TABLE}`),
       query_params: {
@@ -776,7 +768,7 @@ describe("applyMetricStreamEventsToClickHouse", () => {
       [firstDelete, secondDelete],
     );
 
-    expect(command).toHaveBeenCalledTimes(3);
+    expect(command).toHaveBeenCalledTimes(4);
     expect(firstCommandQuery(command)).toContain("external_id_0");
     expect(firstCommandQuery(command)).toContain("external_id_1");
   });
@@ -813,28 +805,29 @@ describe("applyMetricStreamEventsToClickHouse", () => {
     expect(insert).not.toHaveBeenCalled();
   });
 
-  it("stops before following rows when receipt insertion fails", async () => {
-    const deleteEvent = createCurrentMetricStreamDeletedEvent({
-      userId: heartRateEvent.userId,
-      providerId: heartRateEvent.providerId,
-    });
-    const command = vi.fn(async (options: { query: string }) => {
-      if (options.query.includes(METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE)) {
-        throw new Error("receipt rejected");
-      }
-    });
-    const insert = vi.fn(async () => undefined);
+  it.each([MOTION_SAMPLE_EVIDENCE_TABLE, METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE])(
+    "stops before following rows when writing %s fails",
+    async (table) => {
+      const deleteEvent = createCurrentMetricStreamDeletedEvent({
+        userId: heartRateEvent.userId,
+        providerId: heartRateEvent.providerId,
+      });
+      const command = vi.fn(async (options: { query: string }) => {
+        if (options.query.startsWith(`INSERT INTO ${table}`)) throw new Error("write rejected");
+      });
+      const insert = vi.fn(async () => undefined);
 
-    await expect(
-      applyMetricStreamEventsToClickHouse({ command, insert, query: makeEmptyGenerationQuery() }, [
-        deleteEvent,
-        heartRateEvent,
-      ]),
-    ).rejects.toThrow("receipt rejected");
+      await expect(
+        applyMetricStreamEventsToClickHouse(
+          { command, insert, query: makeEmptyGenerationQuery() },
+          [deleteEvent, heartRateEvent],
+        ),
+      ).rejects.toThrow("write rejected");
 
-    expect(firstCommandQuery(command)).toContain(`INSERT INTO ${METRIC_STREAM_TABLE}`);
-    expect(insert).not.toHaveBeenCalled();
-  });
+      expect(command).toHaveBeenCalledTimes(table === MOTION_SAMPLE_EVIDENCE_TABLE ? 3 : 4);
+      expect(insert).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not batch adjacent current deletes from different revisions", async () => {
     const command = vi.fn(async () => undefined);
@@ -853,14 +846,14 @@ describe("applyMetricStreamEventsToClickHouse", () => {
       [firstDelete, secondDelete],
     );
 
-    expect(command).toHaveBeenCalledTimes(6);
+    expect(command).toHaveBeenCalledTimes(8);
     expect(command).toHaveBeenNthCalledWith(2, {
       query: expect.stringContaining(`INSERT INTO ${METRIC_STREAM_TABLE}`),
       query_params: expect.objectContaining({
         replacement_version: "2000000000000000",
       }),
     });
-    expect(command).toHaveBeenNthCalledWith(5, {
+    expect(command).toHaveBeenNthCalledWith(6, {
       query: expect.stringContaining(`INSERT INTO ${METRIC_STREAM_TABLE}`),
       query_params: expect.objectContaining({
         replacement_version: "2000000000000002",
@@ -887,14 +880,14 @@ describe("applyMetricStreamEventsToClickHouse", () => {
       [firstDelete, heartRateEvent, secondDelete],
     );
 
-    expect(command).toHaveBeenCalledTimes(6);
+    expect(command).toHaveBeenCalledTimes(8);
     expect(firstCommandQuery(command)).toContain("{external_id:String}");
     expect(firstCommandQuery(command)).not.toContain("external_id_0");
-    expect(command).toHaveBeenNthCalledWith(5, {
+    expect(command).toHaveBeenNthCalledWith(6, {
       query: expect.stringContaining("{external_id:String}"),
       query_params: expect.any(Object),
     });
-    expect(command).toHaveBeenNthCalledWith(5, {
+    expect(command).toHaveBeenNthCalledWith(6, {
       query: expect.not.stringContaining("external_id_0"),
       query_params: expect.any(Object),
     });
@@ -914,19 +907,21 @@ describe("applyMetricStreamEventsToClickHouse", () => {
     ]);
 
     expect(applied).toBe(1);
-    expect(command).toHaveBeenNthCalledWith(2, {
-      query: expect.stringContaining(`INSERT INTO ${METRIC_STREAM_TABLE}`),
-      query_params: {
-        activity_id: "20000000-0000-4000-8000-000000000001",
-        replacement_version: "2000000000000000",
-      },
-    });
+    for (const [index, table] of [METRIC_STREAM_TABLE, MOTION_SAMPLE_EVIDENCE_TABLE].entries()) {
+      expect(command).toHaveBeenNthCalledWith(index + 2, {
+        query: expect.stringContaining(`INSERT INTO ${table}`),
+        query_params: {
+          activity_id: "20000000-0000-4000-8000-000000000001",
+          replacement_version: "2000000000000000",
+        },
+      });
+    }
     expect(String(firstCommandQuery(command))).toContain("1 AS is_deleted");
     expect(String(firstCommandQuery(command))).toContain(
       "candidate_row.activity_id = {activity_id:UUID}",
     );
     expect(String(firstCommandQuery(command))).toContain("latest_row.1 = {activity_id:UUID}");
-    expect(command).toHaveBeenNthCalledWith(3, {
+    expect(command).toHaveBeenNthCalledWith(4, {
       query: `INSERT INTO ${METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE} (event_id)\n        FORMAT JSONEachRow\n${JSON.stringify({ event_id: deleteEvent.eventId })}`,
     });
     expectMetricStreamInsert(insert, [expect.objectContaining({ id: heartRateEvent.id })]);
@@ -954,7 +949,7 @@ describe("applyMetricStreamEventsToClickHouse", () => {
     expect(insert).toHaveBeenCalledTimes(2);
     expectMetricStreamInsert(insert, [expect.objectContaining({ id: heartRateEvent.id })], 1);
     expectMetricStreamInsert(insert, [expect.objectContaining({ id: secondHeartRateEvent.id })], 2);
-    expect(command).toHaveBeenCalledTimes(3);
+    expect(command).toHaveBeenCalledTimes(4);
   });
 
   it.each(replacementScopeTestCases)(

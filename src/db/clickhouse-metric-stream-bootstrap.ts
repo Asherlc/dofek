@@ -5,6 +5,7 @@ import {
   buildMetricStreamDeleteAcknowledgementTableSql,
   buildMetricStreamDeleteScopeTableSql,
   buildMetricStreamProcessingAcknowledgementTableSql,
+  buildMotionSampleEvidenceTableSql,
   buildProviderDataGenerationTableSql,
   INGEST_DATABASE,
   METRIC_STREAM_TABLE,
@@ -31,6 +32,7 @@ export function buildClickHouseBootstrapStatementsForNativeMetricStream(
   const metricStreamStatements = [
     `CREATE DATABASE IF NOT EXISTS ${INGEST_DATABASE}`,
     buildIngestMetricStreamCreateTableSql(),
+    buildMotionSampleEvidenceTableSql(),
     buildMetricStreamDeleteAcknowledgementTableSql(),
     buildMetricStreamDeleteScopeTableSql(),
     buildMetricStreamProcessingAcknowledgementTableSql(),

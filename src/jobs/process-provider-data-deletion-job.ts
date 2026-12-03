@@ -8,7 +8,8 @@ import {
   METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE,
   METRIC_STREAM_PROVIDER_GENERATION_PROJECTION,
   METRIC_STREAM_PROVIDER_LIVE_GENERATION_PROJECTION,
-  METRIC_STREAM_TABLE,
+  type MetricStreamTargetTable,
+  metricStreamTargetTables,
   PROVIDER_DATA_GENERATION_TABLE,
 } from "../metric-stream/clickhouse-table.ts";
 import type {
@@ -18,10 +19,16 @@ import type {
 
 const PROVIDER_DATA_DELETION_BATCH_SIZE = 1_000;
 const providerDataDeletionWorkBlocked = Symbol("provider-data-deletion-work-blocked");
+const metricStreamTargets = metricStreamTargetTables.map((table) => ({
+  table,
+  name: table.slice(INGEST_DATABASE.length + 1),
+}));
+const metricStreamTargetNames = metricStreamTargets.map(({ name }) => name);
 const metricStreamCursorRowsSchema = z.array(
   z.object({
     generation: z.coerce.number().int().nonnegative(),
     id: z.uuid(),
+    targets: z.array(z.enum(metricStreamTargetNames)).nonempty(),
   }),
 );
 const metricStreamTombstoneRowsSchema = z.array(
@@ -45,12 +52,13 @@ const metricStreamTombstoneRowsSchema = z.array(
     version: z.coerce.number().int().nonnegative(),
   }),
 );
-const projectionReadinessRowsSchema = z.tuple([
+const projectionReadinessRowsSchema = z.array(
   z.object({
+    table: z.string(),
     active_parts: z.coerce.number().int().nonnegative(),
     missing_projection_parts: z.coerce.number().int().nonnegative(),
   }),
-]);
+);
 
 export interface ProviderDataDeletionClickHouseClient {
   command(options: { query: string; query_params?: Record<string, unknown> }): Promise<unknown>;
@@ -127,6 +135,7 @@ async function assertProviderGenerationProjectionReady(
 ): Promise<void> {
   const result = await client.query({
     query: `SELECT
+        table,
         count() AS active_parts,
         countIf(
           NOT has(projections, {covering_projection_name:String})
@@ -135,19 +144,22 @@ async function assertProviderGenerationProjectionReady(
       FROM system.parts
       WHERE active
         AND database = {database_name:String}
-        AND table = {table_name:String}`,
+        AND table IN {table_names:Array(String)}
+      GROUP BY table`,
     query_params: {
       database_name: INGEST_DATABASE,
       covering_projection_name: METRIC_STREAM_PROVIDER_GENERATION_PROJECTION,
       live_projection_name: METRIC_STREAM_PROVIDER_LIVE_GENERATION_PROJECTION,
-      table_name: "metric_stream",
+      table_names: metricStreamTargetNames,
     },
     format: "JSONEachRow",
   });
-  const [readiness] = projectionReadinessRowsSchema.parse(await result.json());
-  if (readiness.missing_projection_parts > 0) {
+  const missing = projectionReadinessRowsSchema
+    .parse(await result.json())
+    .find((readiness) => readiness.missing_projection_parts > 0);
+  if (missing) {
     throw new Error(
-      `Provider data deletion requires the ${METRIC_STREAM_PROVIDER_GENERATION_PROJECTION} and ${METRIC_STREAM_PROVIDER_LIVE_GENERATION_PROJECTION} projections on all active ${METRIC_STREAM_TABLE} parts; ${readiness.missing_projection_parts} of ${readiness.active_parts} parts are missing at least one. Materialize the projections using docs/provider-data-deletion-runbook.md before retrying.`,
+      `Provider data deletion requires the ${METRIC_STREAM_PROVIDER_GENERATION_PROJECTION} and ${METRIC_STREAM_PROVIDER_LIVE_GENERATION_PROJECTION} projections on all active ${INGEST_DATABASE}.${missing.table} parts; ${missing.missing_projection_parts} of ${missing.active_parts} parts are missing at least one. Materialize the projections using docs/provider-data-deletion-runbook.md before retrying.`,
     );
   }
 }
@@ -174,9 +186,12 @@ async function loadNextMetricStreamBatch(
     queryParams.last_id = checkpoint.lastId;
   }
 
-  const result = await client.query({
-    query: `SELECT generation, id
-      FROM ${METRIC_STREAM_TABLE}
+  // Deduplicate each target before limiting so every selected key carries all
+  // of its targets, even when a target has multiple physical versions of it.
+  const candidateQueries = metricStreamTargets.map(
+    ({ table, name }) =>
+      `(SELECT DISTINCT generation, id, '${name}' AS target
+      FROM ${table}
       WHERE user_id = {user_id:UUID}
         AND provider_id = {provider_id:String}
         AND is_deleted = 0
@@ -187,7 +202,14 @@ async function loadNextMetricStreamBatch(
       SETTINGS
         force_optimize_projection = 1,
         force_optimize_projection_name = '${METRIC_STREAM_PROVIDER_LIVE_GENERATION_PROJECTION}',
-        preferred_optimize_projection_name = '${METRIC_STREAM_PROVIDER_LIVE_GENERATION_PROJECTION}'`,
+        preferred_optimize_projection_name = '${METRIC_STREAM_PROVIDER_LIVE_GENERATION_PROJECTION}')`,
+  );
+  const result = await client.query({
+    query: `SELECT generation, id, groupUniqArray(target) AS targets
+      FROM (${candidateQueries.join(" UNION ALL ")})
+      GROUP BY generation, id
+      ORDER BY generation, id
+      LIMIT {batch_size:UInt64}`,
     query_params: queryParams,
     format: "JSONEachRow",
   });
@@ -196,6 +218,7 @@ async function loadNextMetricStreamBatch(
 
 async function tombstoneMetricStreamBatch(
   client: ProviderDataDeletionClickHouseClient,
+  table: MetricStreamTargetTable,
   data: ProviderDataDeletionJobData,
   batchKeys: z.infer<typeof metricStreamCursorRowsSchema>,
   accountErasureAllowsWork: (workKind: string) => Promise<boolean>,
@@ -240,7 +263,7 @@ async function tombstoneMetricStreamBatch(
           is_deleted AS source_is_deleted,
           version AS source_version,
           generation
-        FROM ${METRIC_STREAM_TABLE}
+        FROM ${table}
         WHERE tuple(generation, id) IN {batch_keys:Array(Tuple(UInt64, UUID))}
           AND user_id = {user_id:UUID}
           AND provider_id = {provider_id:String}
@@ -268,7 +291,7 @@ async function tombstoneMetricStreamBatch(
     return providerDataDeletionWorkBlocked;
   }
   await client.insert({
-    table: METRIC_STREAM_TABLE,
+    table,
     values: tombstones,
     format: "JSONEachRow",
     clickhouse_settings: { date_time_input_format: "best_effort" },
@@ -313,17 +336,22 @@ export async function processProviderDataDeletionJob(
   }
   const rows = await loadNextMetricStreamBatch(clickHouseClient, job.data, checkpoint);
   if (rows.length > 0) {
-    if (!(await dependencies.accountErasureAllowsWork("provider deletion tombstone read"))) {
-      return;
-    }
-    const deletedRows = await tombstoneMetricStreamBatch(
-      clickHouseClient,
-      job.data,
-      rows,
-      dependencies.accountErasureAllowsWork,
-    );
-    if (deletedRows === providerDataDeletionWorkBlocked) {
-      return;
+    let deletedRows = 0;
+    for (const { table, name } of metricStreamTargets) {
+      const keys = rows.filter((row) => row.targets.includes(name));
+      if (keys.length === 0) continue;
+      if (!(await dependencies.accountErasureAllowsWork("provider deletion tombstone read"))) {
+        return;
+      }
+      const deleted = await tombstoneMetricStreamBatch(
+        clickHouseClient,
+        table,
+        job.data,
+        keys,
+        dependencies.accountErasureAllowsWork,
+      );
+      if (deleted === providerDataDeletionWorkBlocked) return;
+      deletedRows += deleted;
     }
     if (!(await dependencies.accountErasureAllowsWork("provider deletion continuation enqueue"))) {
       return;

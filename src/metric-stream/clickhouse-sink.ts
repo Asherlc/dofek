@@ -8,9 +8,13 @@ import {
   METRIC_STREAM_DELETE_SCOPE_TABLE,
   METRIC_STREAM_PROCESSING_ACKNOWLEDGEMENT_TABLE,
   METRIC_STREAM_TABLE,
+  type MetricStreamTargetTable,
+  MOTION_SAMPLE_EVIDENCE_TABLE,
+  metricStreamTargetTables,
   PROVIDER_DATA_GENERATION_TABLE,
 } from "./clickhouse-table.ts";
 import {
+  getMotionDeviceType,
   isMetricStreamBatchCompletedEvent,
   isMetricStreamDeletedEvent,
   type MetricStreamBatchCompletedEventV1,
@@ -34,7 +38,7 @@ export interface ClickHouseMetricStreamInsertClient {
     clickhouse_settings?: Record<string, string | number | boolean>;
   }): Promise<{ json(): Promise<unknown> }>;
   insert(options: {
-    table: typeof METRIC_STREAM_TABLE;
+    table: MetricStreamTargetTable;
     values: readonly ClickHouseMetricStreamRow[];
     format: "JSONEachRow";
     clickhouse_settings?: Record<string, string | number | boolean>;
@@ -64,8 +68,8 @@ export interface ClickHouseMetricStreamRow {
 const MAX_METRIC_STREAM_ROWS_PER_WRITE = 1_000;
 const METRIC_STREAM_HEARTBEAT_INTERVAL_MS = 3_000;
 
-function isClickHouseReplicatedEvent(event: MetricStreamRowEvent): boolean {
-  return event.channel !== "imu";
+function metricStreamTableForChannel(channel: string): MetricStreamTargetTable {
+  return channel === "imu" ? MOTION_SAMPLE_EVIDENCE_TABLE : METRIC_STREAM_TABLE;
 }
 
 function normalizePointForClickHouse(point: string | null | undefined): string | null {
@@ -103,6 +107,25 @@ export function mapMetricStreamEventToClickHouseRow(
     ingested_at: new Date().toISOString(),
     is_deleted: 0,
     version: event.version === 1 ? 0 : (BigInt(event.operationRevision) * 2n + 1n).toString(),
+  };
+}
+
+function mapMotionSampleEvidenceRow(event: MetricStreamRowEvent): ClickHouseMetricStreamRow {
+  const { metadata } = event;
+  const reportedDeviceType =
+    metadata && typeof metadata === "object" && !Array.isArray(metadata)
+      ? metadata.motionDeviceType
+      : undefined;
+  const motionDeviceType = getMotionDeviceType(reportedDeviceType);
+  return {
+    ...mapMetricStreamEventToClickHouseRow({
+      ...event,
+      scalar: null,
+      vector: null,
+      point: null,
+      metadata: motionDeviceType ? { motionDeviceType } : null,
+    }),
+    point: "",
   };
 }
 
@@ -315,6 +338,7 @@ async function isOperationAccountErasureFenced(
 
 async function tombstoneMetricStreamIds(
   client: ClickHouseMetricStreamInsertClient,
+  table: MetricStreamTargetTable,
   rowIds: readonly string[],
 ): Promise<void> {
   if (rowIds.length === 0) return;
@@ -324,7 +348,7 @@ async function tombstoneMetricStreamIds(
     );
   }
   await client.command({
-    query: `INSERT INTO ${METRIC_STREAM_TABLE} (
+    query: `INSERT INTO ${table} (
         id, activity_id, user_id, recorded_at, channel, provider_id, external_id,
         device_id, source_type, scalar, vector, point, metadata, ingested_at,
         is_deleted, version, generation
@@ -370,7 +394,7 @@ async function tombstoneMetricStreamIds(
             ),
             tuple(version, ingested_at)
           ) AS latest_row
-        FROM ${METRIC_STREAM_TABLE}
+        FROM ${table}
         WHERE id IN {row_ids:Array(UUID)}
         GROUP BY id
       )
@@ -381,25 +405,30 @@ async function tombstoneMetricStreamIds(
   });
 }
 
-export async function insertMetricStreamEventsIntoClickHouse(
+async function insertMetricStreamRows(
   client: ClickHouseMetricStreamInsertClient,
-  events: readonly MetricStreamRowEvent[],
-): Promise<number> {
-  const rows = events.filter(isClickHouseReplicatedEvent).map(mapMetricStreamEventToClickHouseRow);
-
-  if (rows.length === 0) {
-    return 0;
-  }
-
+  table: MetricStreamTargetTable,
+  rows: readonly ClickHouseMetricStreamRow[],
+): Promise<void> {
+  if (rows.length === 0) return;
   await client.insert({
-    table: METRIC_STREAM_TABLE,
+    table,
     values: rows,
     format: "JSONEachRow",
     // recorded_at / ingested_at are ISO-8601 strings with a trailing Z;
     // ClickHouse only accepts that offset format with best_effort datetime parsing.
     clickhouse_settings: { date_time_input_format: "best_effort" },
   });
+}
 
+export async function insertMetricStreamEventsIntoClickHouse(
+  client: ClickHouseMetricStreamInsertClient,
+  events: readonly MetricStreamRowEvent[],
+): Promise<number> {
+  const rows = events
+    .filter((event) => metricStreamTableForChannel(event.channel) === METRIC_STREAM_TABLE)
+    .map(mapMetricStreamEventToClickHouseRow);
+  await insertMetricStreamRows(client, METRIC_STREAM_TABLE, rows);
   return rows.length;
 }
 
@@ -490,14 +519,13 @@ const MAX_METRIC_STREAM_DELETE_SCOPES_PER_WRITE = 100;
 
 async function tombstoneRowsWithNewerDeleteScopes(
   client: ClickHouseMetricStreamInsertClient,
-  events: readonly MetricStreamRowEvent[],
+  table: MetricStreamTargetTable,
+  incomingRows: readonly ClickHouseMetricStreamRow[],
 ): Promise<void> {
-  if (events.length === 0) return;
   if (!client.query)
     throw new Error("ClickHouse metric-stream ingestion requires a query-capable client");
   // The row insert precedes this read, and scope persistence precedes the delete
   // scan. Concurrent sinks therefore cannot both miss an overlapping write.
-  const incomingRows = events.map(mapMetricStreamEventToClickHouseRow);
   const result = await client.query({
     query: `SELECT row.row_index AS row_index, toString(max(scope.operation_revision * 2)) AS version
       FROM (
@@ -534,7 +562,7 @@ async function tombstoneRowsWithNewerDeleteScopes(
       external_ids: incomingRows.map((row) => row.external_id),
       recorded_ats: incomingRows.map((row) => row.recorded_at),
       versions: incomingRows.map((row) => String(row.version)),
-      user_ids: [...new Set(events.map((event) => event.userId))],
+      user_ids: [...new Set(incomingRows.map((row) => row.user_id))],
     },
     format: "JSONEachRow",
   });
@@ -552,43 +580,14 @@ async function tombstoneRowsWithNewerDeleteScopes(
       ? [{ ...row, is_deleted: 1 as const, version }]
       : [];
   });
-  if (rows.length > 0) {
-    await client.insert({
-      table: METRIC_STREAM_TABLE,
-      values: rows,
-      format: "JSONEachRow",
-      clickhouse_settings: { date_time_input_format: "best_effort" },
-    });
-  }
+  await insertMetricStreamRows(client, table, rows);
 }
 
-async function markMetricStreamDeleteCommandsInClickHouse(
-  client: Pick<ClickHouseMetricStreamInsertClient, "command">,
+function buildMetricStreamScopeTombstone(
+  table: MetricStreamTargetTable,
   deletes: readonly MetricStreamDeleteCommand[],
-): Promise<void> {
-  if (deletes.length === 0) {
-    return;
-  }
-  if (!client.command) {
-    throw new Error("ClickHouse metric-stream deletion requires a command-capable client");
-  }
-  const operationRevision = deletes[0]?.operationRevision;
-  if (deletes.some((event) => event.operationRevision !== operationRevision)) {
-    throw new Error("ClickHouse metric-stream deletion batch requires one operation revision");
-  }
-  if (deletes.length > MAX_METRIC_STREAM_DELETE_SCOPES_PER_WRITE) {
-    for (
-      let offset = 0;
-      offset < deletes.length;
-      offset += MAX_METRIC_STREAM_DELETE_SCOPES_PER_WRITE
-    ) {
-      await markMetricStreamDeleteCommandsInClickHouse(
-        client,
-        deletes.slice(offset, offset + MAX_METRIC_STREAM_DELETE_SCOPES_PER_WRITE),
-      );
-    }
-    return;
-  }
+  operationRevision: string | undefined,
+): { query: string; query_params: Record<string, unknown> } {
   const queryParams: Record<string, unknown> = {};
   const replacementVersionExpression = operationRevision
     ? "{replacement_version:UInt64}"
@@ -617,7 +616,7 @@ async function markMetricStreamDeleteCommandsInClickHouse(
   // recheck mutable scope fields against each identity's complete latest row.
   const scopedCandidates = `SELECT candidate_row.id AS id, candidate_row.user_id AS user_id,
             candidate_row.provider_id AS provider_id, candidate_row.recorded_at AS recorded_at
-          FROM ${METRIC_STREAM_TABLE} AS candidate_row
+          FROM ${table} AS candidate_row
           WHERE ${candidatePredicates
             .map((conditions) => `(${conditions.join(" AND ")})`)
             .join(" OR ")}
@@ -627,26 +626,8 @@ async function markMetricStreamDeleteCommandsInClickHouse(
     .map((conditions) => `(${conditions.join(" AND ")})`)
     .join(" OR ");
 
-  if (operationRevision) {
-    const scopes = deletes.map(({ scope }) => ({
-      user_id: scope.userId ?? null,
-      provider_id: scope.providerId ?? null,
-      activity_id: scope.activityId ?? null,
-      channel: scope.channel ?? null,
-      external_id: scope.externalId ?? null,
-      external_id_set: scope.externalId === undefined ? 0 : 1,
-      recorded_at_start: scope.recordedAtStart ?? null,
-      recorded_at_end: scope.recordedAtEnd ?? null,
-      operation_revision: operationRevision,
-    }));
-    await client.command({
-      query: `INSERT INTO ${METRIC_STREAM_DELETE_SCOPE_TABLE} FORMAT JSONEachRow\n${scopes.map((scope) => JSON.stringify(scope)).join("\n")}`,
-      clickhouse_settings: { date_time_input_format: "best_effort" },
-    });
-  }
-
-  await client.command({
-    query: `INSERT INTO ${METRIC_STREAM_TABLE} (
+  return {
+    query: `INSERT INTO ${table} (
         id, activity_id, user_id, recorded_at, channel, provider_id, external_id,
         device_id, source_type, scalar, vector, point, metadata, ingested_at,
         is_deleted, version, generation
@@ -692,7 +673,7 @@ async function markMetricStreamDeleteCommandsInClickHouse(
             ),
             tuple(metric_stream_row.version, metric_stream_row.ingested_at)
           ) AS latest_row
-        FROM ${METRIC_STREAM_TABLE} AS metric_stream_row
+        FROM ${table} AS metric_stream_row
         WHERE (metric_stream_row.id, metric_stream_row.user_id,
             metric_stream_row.provider_id, metric_stream_row.recorded_at) IN (
             SELECT id, user_id, provider_id, recorded_at FROM (
@@ -708,7 +689,60 @@ async function markMetricStreamDeleteCommandsInClickHouse(
           FROM ${ACCOUNT_ERASURE_FENCE_TABLE} FINAL
         )`,
     query_params: queryParams,
+  };
+}
+
+async function markMetricStreamDeleteCommandsInClickHouse(
+  client: Pick<ClickHouseMetricStreamInsertClient, "command">,
+  deletes: readonly MetricStreamDeleteCommand[],
+): Promise<void> {
+  if (deletes.length === 0) return;
+  if (!client.command) {
+    throw new Error("ClickHouse metric-stream deletion requires a command-capable client");
+  }
+  const operationRevision = deletes[0]?.operationRevision;
+  if (deletes.some((event) => event.operationRevision !== operationRevision)) {
+    throw new Error("ClickHouse metric-stream deletion batch requires one operation revision");
+  }
+  if (deletes.length > MAX_METRIC_STREAM_DELETE_SCOPES_PER_WRITE) {
+    for (
+      let offset = 0;
+      offset < deletes.length;
+      offset += MAX_METRIC_STREAM_DELETE_SCOPES_PER_WRITE
+    ) {
+      await markMetricStreamDeleteCommandsInClickHouse(
+        client,
+        deletes.slice(offset, offset + MAX_METRIC_STREAM_DELETE_SCOPES_PER_WRITE),
+      );
+    }
+    return;
+  }
+  const tombstones = metricStreamTargetTables.flatMap((table) => {
+    const eligibleDeletes = deletes.filter(
+      ({ scope }) => !scope.channel || metricStreamTableForChannel(scope.channel) === table,
+    );
+    return eligibleDeletes.length
+      ? [buildMetricStreamScopeTombstone(table, eligibleDeletes, operationRevision)]
+      : [];
   });
+  if (operationRevision) {
+    const scopes = deletes.map(({ scope }) => ({
+      user_id: scope.userId ?? null,
+      provider_id: scope.providerId ?? null,
+      activity_id: scope.activityId ?? null,
+      channel: scope.channel ?? null,
+      external_id: scope.externalId ?? null,
+      external_id_set: scope.externalId === undefined ? 0 : 1,
+      recorded_at_start: scope.recordedAtStart ?? null,
+      recorded_at_end: scope.recordedAtEnd ?? null,
+      operation_revision: operationRevision,
+    }));
+    await client.command({
+      query: `INSERT INTO ${METRIC_STREAM_DELETE_SCOPE_TABLE} FORMAT JSONEachRow\n${scopes.map((scope) => JSON.stringify(scope)).join("\n")}`,
+      clickhouse_settings: { date_time_input_format: "best_effort" },
+    });
+  }
+  for (const tombstone of tombstones) await client.command(tombstone);
   const acknowledgementRows = deletes
     .flatMap(({ eventId }) => (eventId ? [{ event_id: eventId }] : []))
     .map((row) => JSON.stringify(row));
@@ -751,27 +785,34 @@ export async function applyMetricStreamEventsToClickHouse(
   const flushRows = async () => {
     if (rowBuffer.length > 0) {
       await keepMetricStreamHeartbeatAlive(context, async () => {
-        const replicatedEvents = rowBuffer.filter(isClickHouseReplicatedEvent);
-        const accountActiveEvents = await filterEventsByAccountErasureFence(
-          client,
-          replicatedEvents,
-        );
-        await insertMetricStreamEventsIntoClickHouse(client, accountActiveEvents);
-        await tombstoneRowsWithNewerDeleteScopes(client, accountActiveEvents);
-        const currentGenerationEvents = await filterEventsByProviderGeneration(
-          client,
-          accountActiveEvents,
-        );
-        const currentEventIds = new Set(currentGenerationEvents.map((event) => event.id));
-        const staleEventIds = [
-          ...new Set(
-            accountActiveEvents
-              .filter((event) => !currentEventIds.has(event.id))
-              .map((event) => event.id),
-          ),
-        ];
-        await tombstoneMetricStreamIds(client, staleEventIds);
-        inserted += currentGenerationEvents.length;
+        const accountActiveEvents = await filterEventsByAccountErasureFence(client, rowBuffer);
+        for (const table of metricStreamTargetTables) {
+          const targetEvents = accountActiveEvents.filter(
+            (event) => metricStreamTableForChannel(event.channel) === table,
+          );
+          if (targetEvents.length === 0) continue;
+          const rows = targetEvents.map(
+            table === METRIC_STREAM_TABLE
+              ? mapMetricStreamEventToClickHouseRow
+              : mapMotionSampleEvidenceRow,
+          );
+          await insertMetricStreamRows(client, table, rows);
+          await tombstoneRowsWithNewerDeleteScopes(client, table, rows);
+          const currentGenerationEvents = await filterEventsByProviderGeneration(
+            client,
+            targetEvents,
+          );
+          const currentEventIds = new Set(currentGenerationEvents.map((event) => event.id));
+          const staleEventIds = [
+            ...new Set(
+              targetEvents
+                .filter((event) => !currentEventIds.has(event.id))
+                .map((event) => event.id),
+            ),
+          ];
+          await tombstoneMetricStreamIds(client, table, staleEventIds);
+          if (table === METRIC_STREAM_TABLE) inserted += currentGenerationEvents.length;
+        }
         rowBuffer = [];
       });
       await heartbeat();
