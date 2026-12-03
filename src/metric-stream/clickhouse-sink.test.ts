@@ -256,6 +256,47 @@ describe("applyMetricStreamEventsToClickHouse", () => {
     expect(insert).toHaveBeenCalledOnce();
   });
 
+  it("keeps motion evidence narrow and separate from heart-rate rows", async () => {
+    const insert = vi.fn(async () => undefined);
+    const motionEvent = {
+      ...heartRateEvent,
+      id: "10000000-0000-4000-8000-000000000002",
+      channel: "imu",
+      scalar: 42,
+      vector: [1, 2, 3, 4, 5, 6],
+      point: '{"type":"Point","coordinates":[-122.4,37.8]}',
+      metadata: { motionDeviceType: "whoop", privateAttribute: "omit" },
+    } satisfies MetricStreamEventV1;
+
+    const applied = await applyMetricStreamEventsToClickHouse(
+      { insert, query: makeEmptyGenerationQuery() },
+      [heartRateEvent, motionEvent],
+    );
+
+    expect(applied).toBe(1);
+    expect(insert).toHaveBeenCalledTimes(2);
+
+    expectMetricStreamInsert(insert, [
+      expect.objectContaining({ id: heartRateEvent.id, channel: "heart_rate", scalar: 72 }),
+    ]);
+
+    expect(insert).toHaveBeenCalledWith({
+      table: MOTION_SAMPLE_EVIDENCE_TABLE,
+      values: [
+        expect.objectContaining({
+          id: motionEvent.id,
+          channel: "imu",
+          scalar: null,
+          vector: [],
+          point: "",
+          metadata: '{"motionDeviceType":"whoop"}',
+        }),
+      ],
+      format: "JSONEachRow",
+      clickhouse_settings: { date_time_input_format: "best_effort" },
+    });
+  });
+
   it("does not schedule heartbeats when Kafka context is absent", async () => {
     vi.useFakeTimers();
     let resolveInsert: (() => void) | undefined;
