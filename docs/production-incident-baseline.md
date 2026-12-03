@@ -41386,3 +41386,24 @@ Local qualification and CI are separate from production throughput acceptance. T
 - **Follow-up.** Include `router.test.ts` when verifying a top-level tRPC
   registration change. Run the changed-line mutation shard locally for new
   motion calculations.
+
+## 2026-12-03 (UTC) — Redis cache rate limit blocked web E2E setup
+
+- **Impact.** PR #3599 could not complete its protected web E2E check. The
+  application image built and browser tests were waiting for test dependencies.
+  No production service was affected.
+- **Cause and evidence.** The `Start e2e dependencies` step ran
+  `docker compose -f docker-compose.e2e.yml up -d --wait --no-build db clickhouse redis account-erasure-minio redpanda`.
+  The first fatal line was the manifest lookup for `mirror.gcr.io/redis:8.6.3-alpine`
+  returning `429 Too Many Requests`. The public registry cache rate-limited
+  the runner before Redis started.
+  [Failed job](https://github.com/Asherlc/dofek/actions/runs/47180334306/job/144519545794).
+- **Fix.** Verified both registries publish Redis 8.6.3 Alpine as OCI index
+  `sha256:d146f83b1e0f02fc27c26a50cee39338c736674c5959db84363e6ae3cd9e02d2`.
+  The E2E stack pulls that same immutable image from Docker Hub. Google
+  describes its public registry as an optional cache.
+  [Registry cache documentation](https://docs.cloud.google.com/artifact-registry/docs/pull-cached-dockerhub-images).
+- **Validation.** The Docker Hub amd64 manifest pulled successfully. The local
+  isolated stack completed database migrations and dbt builds. Redis reported
+  healthy, `/readyz` succeeded, the app served the activity page, and the
+  anonymous rotation request returned 401.
