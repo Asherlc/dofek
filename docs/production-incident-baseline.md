@@ -41367,3 +41367,25 @@ Local qualification and CI are separate from production throughput acceptance. T
   check to replay qualification so scoped test results can be matched to
   the recovery command. Verify a successful analytics cycle and advancing
   processing backlog before closing the issue.
+
+## 2026-12-02 (UTC) — Public web fallback returned 503 after release
+
+- **Impact and evidence.** Traefik recorded two GET responses with HTTP 503
+  from `web-unavailable@file`, at 23:38:25 and 23:38:31. This router has no
+  upstreams. Both replacement web tasks were created at 23:38:15, and the
+  first startup logs arrived at 23:38:25. The two responses establish a routing
+  interruption around task replacement. Total user impact is unknown because
+  the access-log pipeline records 5xx responses and drops client and path fields.
+  [Fallback router](../deploy/traefik-web-unavailable.yml)
+  · [Traefik log fields](axiom-observability-runbook.md#traefik-server-error-access-logs).
+- **Cause and recovery.** Traefik switched to its fallback while web tasks
+  were unavailable. The trigger for the task replacement remains unresolved.
+  The release job verified the web image and both replicas earlier and finished
+  at 23:35:32. Axiom application health spans were present in every minute
+  from 23:16 through 23:36. The replacement tasks were running at 23:38:26,
+  and successful application requests were recorded at 23:40:53. The
+  investigation was read-only. [Production release](https://github.com/Asherlc/dofek/actions/runs/46990165063)
+  · [Web stack job](https://github.com/Asherlc/dofek/actions/runs/46990165063/job/143855947888).
+- **Follow-up.** For a recurrence, capture the Swarm service update event and
+  compare public route status with exact task readiness timestamps. Identify
+  task replacement separately from any client transport delay that spans it.
