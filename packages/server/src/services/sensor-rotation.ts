@@ -12,7 +12,7 @@ type Quaternion = readonly [number, number, number, number];
 type TimedPose = { offset: number; orientation: Quaternion };
 
 const radiansToDegrees = 180 / Math.PI;
-const maximumGapSeconds = 0.25;
+export const maximumRotationGapSeconds = 0.25;
 
 function normalizeQuaternion(values: number[]): Quaternion | null {
   const [real, first, second, third] = values;
@@ -175,7 +175,7 @@ function angularRate({ channel, vector, units }: MotionReading): Vector | null {
 }
 
 function recent(pose: TimedPose | undefined, offsetSeconds: number): pose is TimedPose {
-  return pose !== undefined && offsetSeconds - pose.offset <= maximumGapSeconds;
+  return pose !== undefined && offsetSeconds - pose.offset <= maximumRotationGapSeconds;
 }
 
 /** Readings are ordered by timestamp and belong to one device and replay window. */
@@ -204,6 +204,8 @@ export function buildRotationFrames(
         reading.channel === "orientation" ? normalizeQuaternion(reading.vector) : null;
       if (measured) recorded = { offset, orientation: measured };
 
+      // Earlier readings can seed tilt or supply a fresh recorded pose. Heading estimates start here.
+      if (offset < startOffsetSeconds) continue;
       const rate = angularRate(reading);
       if (!rate) continue;
       if (recent(estimated, offset)) {

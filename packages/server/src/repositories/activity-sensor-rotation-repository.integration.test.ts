@@ -86,6 +86,13 @@ beforeAll(async () => {
       {
         ...base,
         id: randomUUID(),
+        device_id: "Wrist",
+        recorded_at: "2026-12-03 12:00:29.990000",
+        vector: [1, 0, 0, 1],
+      },
+      {
+        ...base,
+        id: randomUUID(),
         device_id: "Ankle",
         activity_id: memberId,
         vector: [1, 0, 0, 1],
@@ -181,4 +188,23 @@ it("returns the final pose when requested exactly at the activity end", async ()
       pose: expect.objectContaining({ method: "recorded", headingDegrees: 90 }),
     }),
   ]);
+});
+
+it("carries fresh orientation into the next replay window through the normal gap cutoff", async () => {
+  const repository = new ActivitySensorRotationRepository(
+    queryStore,
+    { kind: "full", paid: true, reason: "paid_grant" },
+    "UTC",
+  );
+  const inventory = await repository.devices(window);
+  const wrist = inventory.devices.find((device) => device.label === "Wrist");
+  if (!wrist) throw new Error("Expected wrist");
+
+  const replay = await repository.replay(window, wrist.sourceId, 30);
+  expect(replay.frames[1]).toMatchObject({
+    offsetSeconds: 30.1,
+    pose: { method: "recorded", headingDegrees: 90 },
+  });
+  expect(replay.frames[2]?.pose).toMatchObject({ method: "recorded", headingDegrees: 90 });
+  expect(replay.frames[3]?.pose).toBeNull();
 });

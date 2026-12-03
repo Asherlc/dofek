@@ -163,6 +163,23 @@ describe("buildRotationFrames", () => {
     expect(frames[2]?.pose).toBeNull();
   });
 
+  it("uses preceding tilt while resetting the heading estimate at the replay window start", () => {
+    const rate = Math.PI / 2;
+    const frames = buildRotationFrames(
+      [
+        reading(29.8, "imu", [0, 0, 1, 0, 0, rate]),
+        reading(29.95, "imu", [0, 0, 1, 0, 0, rate]),
+        reading(30, "imu", [0, 0, 0, 0, 0, rate]),
+        reading(30.1, "imu", [0, 0, 0, 0, 0, rate]),
+      ],
+      30,
+      30.1,
+    );
+
+    expect(frames[0]?.pose).toMatchObject({ method: "estimated", headingDegrees: 0 });
+    expect(frames[1]?.pose).toMatchObject({ method: "estimated", headingDegrees: 9 });
+  });
+
   it("keeps frames within the requested range including a short final interval", () => {
     const frames = buildRotationFrames([reading(30.02, "orientation", [1, 0, 0, 0])], 30, 30.02);
     expect(frames.map((frame) => frame.offsetSeconds)).toEqual([30, 30.02]);

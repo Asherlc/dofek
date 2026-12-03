@@ -11,7 +11,7 @@ import {
   maximumRotationReadings,
   rotationWindowSeconds,
 } from "../contracts/activity-sensor-rotation.ts";
-import { buildRotationFrames } from "../services/sensor-rotation.ts";
+import { buildRotationFrames, maximumRotationGapSeconds } from "../services/sensor-rotation.ts";
 import type { ActivitySensorQueryStore, ActivitySensorWindow } from "./activity-sensor-types.ts";
 
 const deviceSchema = z.object({
@@ -117,7 +117,9 @@ export class ActivitySensorRotationRepository {
       `SELECT ${elapsedSeconds} AS offsetSeconds, channel, vector, ${units} AS units
         ${this.#scope}
         AND ${sourceKey} = {sourceId:String}
-        AND recorded_at BETWEEN addSeconds(${startTime}, {offset:UInt32})
+        AND recorded_at BETWEEN subtractMilliseconds(
+          addSeconds(${startTime}, {offset:UInt32}), ${maximumRotationGapSeconds * 1_000}
+        )
           AND addSeconds(${startTime}, {offset:UInt32} + ${rotationWindowSeconds})
         ORDER BY recorded_at, channel, activity_id IS NULL, _peerdb_version DESC, id
         LIMIT 1 BY recorded_at, channel

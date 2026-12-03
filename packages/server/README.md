@@ -80,7 +80,8 @@ lists devices with samples that can initialize a pose in the caller's activity w
 and retains each device separately. [Replay frames](src/services/sensor-rotation.ts)
 use recorded orientation when available, estimate rotation from gyroscope
 and acceleration samples, and show tilt alone from acceleration. Estimates
-reset after gaps and at replay window boundaries. Heading can drift without an
+reset after gaps and at replay window boundaries. Fresh recorded orientation
+and tilt can carry across a window boundary. Heading can drift without an
 external heading reference, as described in the [Fusion documentation](https://github.com/xioTechnologies/Fusion).
 For recordings uploaded before the activity was available, see the
 [archived IMU replay procedure](../../docs/metric-stream-redpanda-r2-runbook.md#replay-archived-imu-for-an-activity).
