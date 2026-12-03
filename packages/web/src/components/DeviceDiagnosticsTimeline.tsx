@@ -3,6 +3,7 @@ import type {
   DeviceDiagnosticsCoverage,
   DeviceDiagnosticsInterval,
 } from "../../../server/src/contracts/device-diagnostics.ts";
+import { buildDeviceDiagnosticsTimeline } from "../../../server/src/contracts/device-diagnostics-presentation.ts";
 import { QueryStatePanel } from "./QueryStatePanel.tsx";
 
 const statuses = {
@@ -12,73 +13,10 @@ const statuses = {
   future: { label: "Future time", fill: "border border-dashed border-border-strong bg-surface" },
 } satisfies Record<DeviceDiagnosticsInterval["status"], { label: string; fill: string }>;
 
-type CoverageTrack = DeviceDiagnosticsCoverage["tracks"][number];
-
-function groupTracks(tracks: CoverageTrack[]) {
-  const labels = new Map(
-    tracks
-      .map((track) => [track.deviceKey, track.deviceLabel] as const)
-      .filter(([, label]) => label !== null),
-  );
-  const groups = new Map<string, { label: string; tracks: CoverageTrack[] }>();
-  for (const track of tracks) {
-    const deviceLabel = labels.get(track.deviceKey);
-    const key = deviceLabel ? `device:${track.deviceKey}` : `provider:${track.providerId}`;
-    const group = groups.get(key) ?? { label: deviceLabel ?? track.providerLabel, tracks: [] };
-    group.tracks.push(track);
-    groups.set(key, group);
-  }
-  return [...groups.entries()];
-}
-
-function getAxis(data: DeviceDiagnosticsCoverage) {
-  const start = Date.parse(data.dayStart);
-  const end = Date.parse(data.dayEnd);
-  const position = (time: number) => ((time - start) / (end - start)) * 100;
-  const clock = new Intl.DateTimeFormat("en-GB", {
-    timeZone: data.timeZone,
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
-  const ticks = [{ label: clock.format(start), position: 0 }];
-  for (let time = start + 30 * 60_000; time < end; time += 30 * 60_000) {
-    const label = clock.format(time);
-    if (label === "06:00" || label === "12:00" || label === "18:00") {
-      ticks.push({ label, position: position(time) });
-    }
-  }
-  ticks.push({ label: "24:00", position: 100 });
-  return { ticks, position, dayEnd: end };
-}
-
 function CoverageTracks({ data }: { data: DeviceDiagnosticsCoverage }) {
   const [selection, setSelection] = useState<{ track: string; start: string }>();
-  const { ticks, position, dayEnd } = getAxis(data);
-  const time = new Intl.DateTimeFormat("en-GB", {
-    timeZone: data.timeZone,
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-    timeZoneName: "short",
-  });
-  const processedTime = new Intl.DateTimeFormat("en-US", {
-    timeZone: data.timeZone,
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-    timeZoneName: "short",
-  });
-  const intervalTime = (interval: DeviceDiagnosticsInterval) => {
-    const end = Date.parse(interval.end);
-    const endTime = time.format(end);
-    const endLabel = end === dayEnd ? endTime.replace(/^00:00/, "24:00") : endTime;
-    return `${time.format(new Date(interval.start))} to ${endLabel}`;
-  };
+  const { groups, ticks, position, intervalTime, processedTime } =
+    buildDeviceDiagnosticsTimeline(data);
 
   return (
     <>
@@ -114,7 +52,7 @@ function CoverageTracks({ data }: { data: DeviceDiagnosticsCoverage }) {
         ))}
       </ol>
       <div className="divide-y divide-border">
-        {groupTracks(data.tracks).map(([key, group]) => (
+        {groups.map(([key, group]) => (
           <section key={key} className="space-y-3 py-3 first:pt-0 last:pb-0">
             <h3 className="text-sm font-semibold">{group.label}</h3>
             {group.tracks.map((track) => {
@@ -195,7 +133,7 @@ function CoverageTracks({ data }: { data: DeviceDiagnosticsCoverage }) {
 
 export function DeviceDiagnosticsTimeline({
   date,
-  data,
+  data: coverage,
   error,
   loading,
   refreshing,
@@ -208,6 +146,7 @@ export function DeviceDiagnosticsTimeline({
   refreshing?: boolean;
   onRetry?: () => void;
 }) {
+  const data = error ? undefined : coverage;
   return (
     <section aria-label="Daily device coverage" className="card space-y-4 p-4 sm:p-5">
       {data && (
@@ -231,9 +170,7 @@ export function DeviceDiagnosticsTimeline({
         <QueryStatePanel
           variant="error"
           error={error}
-          title={
-            data && data.date !== date ? `Could not load ${date}` : "Could not load device coverage"
-          }
+          title={`Could not load ${date}`}
           height={96}
           onRetry={onRetry}
           retrying={refreshing}

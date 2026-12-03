@@ -42,7 +42,7 @@ describe("DeviceDiagnosticsScreen", () => {
   it("opens touch-friendly interval details with the processing time range", () => {
     render(<DeviceDiagnosticsScreen />);
     expect(screen.getAllByText("WHOOP")).toHaveLength(1);
-    expect(screen.getByText("Motion · Apple Motion")).toBeTruthy();
+    expect(screen.getByText("Motion · Motion sync")).toBeTruthy();
     expect(screen.getByText("12:00").style.left).toBe("52%");
     fireEvent.click(
       screen.getByRole("button", { name: "Inspect Heart rate · WHOOP Bluetooth intervals" }),
@@ -51,15 +51,13 @@ describe("DeviceDiagnosticsScreen", () => {
     expect(screen.getByText("Processed by Dofek")).toBeTruthy();
     expect(screen.getByText(/Nov 2, 2026.*10:00:00 EST.*11:45:00 EST/)).toBeTruthy();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Inspect Motion · Apple Motion intervals" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Inspect Motion · Motion sync intervals" }));
     expect(screen.getByRole("button", { name: /Future time.*to 24:00/ })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Coverage unavailable, 00:00/ }));
     expect(screen.queryByText("Processed by Dofek")).toBeNull();
   });
 
-  it("retains the displayed date while changing dates, including on failure", () => {
+  it("keeps the dated chart while loading and clears it when the new day fails", () => {
     const { rerender } = render(<DeviceDiagnosticsScreen />);
     expect(useQuery).toHaveBeenLastCalledWith({ date: "2026-11-01" });
     useQuery.mockReturnValue({ isFetching: true, isPending: true, refetch });
@@ -71,7 +69,7 @@ describe("DeviceDiagnosticsScreen", () => {
     useQuery.mockReturnValue({ error: new Error("Coverage request failed."), refetch });
     rerender(<DeviceDiagnosticsScreen />);
     expect(screen.getByText("Could not load 2026-10-31")).toBeTruthy();
-    expect(screen.getByText("WHOOP")).toBeTruthy();
+    expect(screen.queryByText("WHOOP")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(refetch).toHaveBeenCalledOnce();
     fireEvent.change(screen.getByLabelText("Date"), { target: { value: "2026-10-30" } });
@@ -87,6 +85,14 @@ describe("DeviceDiagnosticsScreen", () => {
     useQuery.mockReturnValue({ data: { ...diagnosticsCoverage, tracks: [] } });
     rerender(<DeviceDiagnosticsScreen />);
     expect(screen.getByTestId("query-state-empty")).toBeTruthy();
+
+    useQuery.mockReturnValue({
+      data: { ...diagnosticsCoverage, tracks: [] },
+      error: new Error("Coverage request failed."),
+    });
+    rerender(<DeviceDiagnosticsScreen />);
+    expect(screen.getByText("Could not load 2026-11-01")).toBeTruthy();
+    expect(screen.queryByTestId("query-state-empty")).toBeNull();
   });
 
   it("shows pending history alongside current tracks and in place of the empty claim", () => {

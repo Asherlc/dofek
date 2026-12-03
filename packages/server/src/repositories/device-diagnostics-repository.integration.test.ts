@@ -1,10 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createClickHouseClientFromEnv } from "../../../../src/db/clickhouse.ts";
 import { buildClickHouseBootstrapStatementsForNativeMetricStream } from "../../../../src/db/clickhouse-metric-stream-bootstrap.ts";
 import { createMigration as createMetricStreamDayChange } from "../../../../src/db/clickhouse-migrations/0068_provider_metric_stream_daily_counts.ts";
 import { createMigration as createSensorCoverageMigration } from "../../../../src/db/clickhouse-migrations/0134_sensor_coverage_source_day.ts";
 import {
+  ACCOUNT_ERASURE_FENCE_TABLE,
   METRIC_STREAM_TABLE,
   MOTION_SAMPLE_EVIDENCE_TABLE,
 } from "../../../../src/metric-stream/clickhouse-table.ts";
@@ -278,5 +279,41 @@ describe("DeviceDiagnosticsRepository (ClickHouse)", () => {
     expect(
       coverage.tracks.find((track) => track.providerId === "amazfit-zepp")?.deviceLabel,
     ).toBeNull();
+  });
+
+  it("hides samples and historical inventory as soon as account erasure is fenced", async () => {
+    const repository = new DeviceDiagnosticsRepository(
+      reader,
+      userId,
+      "America/Los_Angeles",
+      fullAccess,
+    );
+    const now = new Date("2026-11-05T00:00:00Z");
+    const dates = ["2026-11-01", "2026-11-02"];
+    for (const date of dates) {
+      expect((await repository.dailyCoverage(date, now)).tracks.length).toBeGreaterThan(0);
+    }
+
+    const userHash = createHash("sha256").update(userId).digest("hex");
+    await client.command({
+      query: `INSERT INTO ${ACCOUNT_ERASURE_FENCE_TABLE} (user_hash, erased_at)
+        SELECT {userHash:String}, now64(9)`,
+      query_params: { userHash },
+    });
+    try {
+      for (const date of dates) {
+        expect(await repository.dailyCoverage(date, now)).toMatchObject({
+          date,
+          historyPending: false,
+          tracks: [],
+        });
+      }
+    } finally {
+      await client.command({
+        query: `ALTER TABLE ${ACCOUNT_ERASURE_FENCE_TABLE} DELETE
+          WHERE user_hash = {userHash:String} SETTINGS mutations_sync = 1`,
+        query_params: { userHash },
+      });
+    }
   });
 });

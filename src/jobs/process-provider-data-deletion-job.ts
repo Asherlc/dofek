@@ -375,7 +375,7 @@ export async function processProviderDataDeletionJob(
     await updateProgress(
       job,
       undefined,
-      `Checked ${nextCheckpoint.examinedRows} metric stream rows; deleted ${nextCheckpoint.deletedRows}...`,
+      `Checked ${nextCheckpoint.examinedRows} sample keys. Deleted ${nextCheckpoint.deletedRows} rows...`,
       nextCheckpoint,
     );
     await dependencies.enqueueContinuation(continuationData);

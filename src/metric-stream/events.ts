@@ -5,6 +5,8 @@ export const METRIC_STREAM_EVENT_VERSION = 2;
 export const METRIC_STREAM_DELETE_EVENT_VERSION = 3;
 export const METRIC_STREAM_DELETED_EVENT_TYPE = "metric_stream_deleted";
 export const METRIC_STREAM_BATCH_COMPLETED_EVENT_TYPE = "metric_stream_batch_completed";
+// Expanding this allowlist requires a migration for the existing evidence table's
+// `narrow_motion_payload` constraint and an update to its schema contract test.
 export const motionDeviceTypes = ["whoop", "apple_watch", "iphone"] as const;
 
 export function getMotionDeviceType(

@@ -1,6 +1,7 @@
 import { providerLabel } from "@dofek/providers/providers";
 import { z } from "zod";
 import {
+  ACCOUNT_ERASURE_FENCE_TABLE,
   METRIC_STREAM_TABLE,
   MOTION_SAMPLE_EVIDENCE_TABLE,
   PROVIDER_DATA_GENERATION_TABLE,
@@ -52,7 +53,10 @@ const activeGenerations = `active_generations AS (
     WHERE user_id = {userId:UUID}
     GROUP BY provider_id
   )`;
-const selectedDayRange = `user_id = {userId:UUID}
+const liveOwner = `lower(hex(SHA256(toString({userId:UUID})))) NOT IN (
+    SELECT user_hash FROM ${ACCOUNT_ERASURE_FENCE_TABLE} FINAL
+  )`;
+const selectedDayRange = `user_id = {userId:UUID} AND ${liveOwner}
   AND recorded_at >= parseDateTime64BestEffort({start:String})
   AND recorded_at < parseDateTime64BestEffort({end:String})`;
 
@@ -83,7 +87,7 @@ const selectedDayMinutes = `WITH ${activeGenerations}, candidates AS (
   FROM samples
   GROUP BY provider_id, device_id, channel, motion_device_type, minute_start`;
 
-const inventoryDays = `user_id = {userId:UUID}
+const inventoryDays = `user_id = {userId:UUID} AND ${liveOwner}
   AND recorded_date <= toDate(parseDateTime64BestEffort({dayStart:String}, 6, 'UTC') - INTERVAL 1 MICROSECOND)
   AND ({accessStart:Nullable(String)} IS NULL OR recorded_date >= toDate(parseDateTime64BestEffort({accessStart:Nullable(String)}, 6, 'UTC')))`;
 

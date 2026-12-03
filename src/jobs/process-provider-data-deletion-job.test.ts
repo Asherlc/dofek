@@ -323,10 +323,10 @@ describe("processProviderDataDeletionJob", () => {
         lastGeneration: 1,
         lastId: secondId,
       },
-      message: "Checked 2 metric stream rows; deleted 2...",
+      message: "Checked 2 sample keys. Deleted 2 rows...",
     });
     const tombstoneProgress = job.updateProgress.mock.calls.find(
-      ([progress]) => progress.message === "Checked 2 metric stream rows; deleted 2...",
+      ([progress]) => progress.message === "Checked 2 sample keys. Deleted 2 rows...",
     )?.[0];
     expect(tombstoneProgress).not.toHaveProperty("percentage");
     expect(job.updateProgress).toHaveBeenCalledWith({

@@ -118,10 +118,10 @@ WHERE event_id = toUUID('<event UUID>')
 GROUP BY event_id;
 ```
 
-Confirm no active rows remain from older generations:
+Use these queries to confirm that older generations have no active rows in either table.
 
 ```sql
-SELECT count() AS active_old_generation_rows
+SELECT count() AS active_old_generation_metric_stream_rows
 FROM
 (
   SELECT id
@@ -132,11 +132,23 @@ FROM
   GROUP BY id
   HAVING argMax(is_deleted, tuple(version, ingested_at)) = 0
 );
+
+SELECT count() AS active_old_generation_motion_evidence_rows
+FROM
+(
+  SELECT id
+  FROM ingest.motion_sample_evidence
+  WHERE user_id = toUUID('<user UUID>')
+    AND provider_id = '<provider ID>'
+    AND generation < 3 -- Replace 3 with the active generation.
+  GROUP BY id
+  HAVING argMax(is_deleted, tuple(version, ingested_at)) = 0
+);
 ```
 
-The count must be zero before treating the metric-stream deletion as complete. Analytics can lag behind that acknowledgement while its refresh job runs.
+Both counts must be zero before treating the deletion as complete. Analytics can lag behind that acknowledgement while its refresh job runs.
 
-The Redpanda sink checks this acknowledgement before replaying a version-2 delete event. During incident recovery, insert a missing acknowledgement manually only after query evidence proves that the event's tombstones committed; the receipt causes redelivery to skip the already-applied delete and lets the consumer advance.
+The Redpanda sink checks this acknowledgement before replaying a version-2 delete event. During incident recovery, insert a missing acknowledgement manually only after both queries return zero and query evidence confirms that every applicable tombstone committed. The receipt causes redelivery to skip the already-applied delete and lets the consumer advance.
 
 ## Deployment Transition
 

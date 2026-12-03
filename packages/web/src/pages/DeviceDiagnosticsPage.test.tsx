@@ -56,7 +56,7 @@ describe("DeviceDiagnosticsPage", () => {
       "/settings?tab=data-sources",
     );
     expect(screen.getAllByRole("heading", { name: "WHOOP" })).toHaveLength(1);
-    expect(screen.getByRole("heading", { name: "Motion · Apple Motion" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Motion · Motion sync" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Motion.*Future time.*to 24:00/ })).toBeTruthy();
     expect(screen.getByText("12:00").style.left).toBe("52%");
     const select = screen.getByRole("combobox", {
@@ -71,7 +71,7 @@ describe("DeviceDiagnosticsPage", () => {
     expect(screen.queryByText("Processed by Dofek")).toBeNull();
   });
 
-  it("retains and dates the previous chart during a date change and error", () => {
+  it("keeps the dated chart while loading and clears it when the new day fails", () => {
     const { rerender } = render(<DeviceDiagnosticsPage />);
     expect(useQuery).toHaveBeenLastCalledWith({ date: "2026-11-01" });
     expect(screen.getByRole("button", { name: "Next day" }).hasAttribute("disabled")).toBe(true);
@@ -84,7 +84,7 @@ describe("DeviceDiagnosticsPage", () => {
     useQuery.mockReturnValue({ error: new Error("Coverage request failed."), refetch });
     rerender(<DeviceDiagnosticsPage />);
     expect(screen.getByRole("heading", { name: "Could not load 2026-10-31" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "WHOOP" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "WHOOP" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(refetch).toHaveBeenCalledOnce();
     fireEvent.change(screen.getByLabelText("Date"), { target: { value: "2026-10-30" } });
@@ -100,6 +100,14 @@ describe("DeviceDiagnosticsPage", () => {
     useQuery.mockReturnValue({ data: { ...diagnosticsCoverage, tracks: [] } });
     rerender(<DeviceDiagnosticsPage />);
     expect(screen.getByTestId("query-state-empty")).toBeTruthy();
+
+    useQuery.mockReturnValue({
+      data: { ...diagnosticsCoverage, tracks: [] },
+      error: new Error("Coverage request failed."),
+    });
+    rerender(<DeviceDiagnosticsPage />);
+    expect(screen.getByRole("heading", { name: "Could not load 2026-11-01" })).toBeTruthy();
+    expect(screen.queryByTestId("query-state-empty")).toBeNull();
   });
 
   it("shows pending history alongside current tracks and in place of the empty claim", () => {

@@ -230,4 +230,40 @@ describe("sensor coverage source day dbt model", () => {
     await build();
     expect(await rows()).toEqual(afterDeletion);
   });
+
+  it("builds an older missing source day while existing days fill the refresh batch", async () => {
+    const owner = randomUUID();
+    const existingDays = Array.from({ length: 32 }, (_, index) =>
+      new Date(Date.UTC(2022, 0, index + 1)).toISOString().slice(0, 10),
+    );
+    const missingDay = "2020-01-01";
+    const dayMarker = (recordedDate: string, changedAt: string) => ({
+      user_id: owner,
+      provider_id: providerId,
+      recorded_date: recordedDate,
+      changed_at: changedAt,
+    });
+    const markers = `${database}.metric_stream_day_change`;
+    await client.insert({
+      table: markers,
+      format: "JSONEachRow",
+      values: existingDays.map((date) => dayMarker(date, oldProcessingTime)),
+    });
+    await build();
+    expect((await rows()).filter((row) => row.user_id === owner)).toHaveLength(32);
+
+    await client.insert({
+      table: markers,
+      format: "JSONEachRow",
+      values: [
+        ...existingDays.map((date) => dayMarker(date, newProcessingTime)),
+        dayMarker(missingDay, oldProcessingTime),
+      ],
+    });
+    await build();
+
+    const refreshed = (await rows()).filter((row) => row.user_id === owner);
+    expect(refreshed).toContainEqual(expect.objectContaining({ recorded_date: missingDay }));
+    expect(refreshed.filter((row) => row.source_changed_at === newProcessingTime)).toHaveLength(31);
+  });
 });

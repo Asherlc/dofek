@@ -46,7 +46,7 @@ export const diagnosticsCoverage: DeviceDiagnosticsCoverage = {
       deviceKey: "whoop-strap",
       deviceLabel: "WHOOP",
       providerId: "apple_motion",
-      providerLabel: "Apple Motion",
+      providerLabel: "Motion sync",
       signal: "motion",
       intervals: [
         interval(dayStart, firstHourEnd, "unavailable"),
@@ -66,7 +66,7 @@ export const unavailableCoverage: DeviceDiagnosticsCoverage = {
       deviceKey: "unknown",
       deviceLabel: null,
       providerId: "apple_motion",
-      providerLabel: "Apple Motion",
+      providerLabel: "Motion sync",
       signal: "motion",
       intervals: [interval(dayStart, dayEnd, "unavailable")],
     },

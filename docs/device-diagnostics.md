@@ -4,7 +4,7 @@ Open **Settings → Data Sources → Device Diagnostics** on web or iOS. Select 
 
 A filled minute contains at least one sample. **No samples in Dofek** means the available streams have no qualifying sample for that elapsed minute. **Coverage unavailable** identifies motion gaps that may still have evidence in the six-axis archive. Future time has its own state. Select an interval to see its recording times and, when available, the earliest and latest times at which Dofek processed its samples. Processing can follow recording by minutes or days and can change on replay.
 
-Devices appear under their known source labels. WHOOP Bluetooth heart rate and motion share a device heading when their device identifiers match. Daily Heart Rate remains the body measurement view for comparing heart-rate values. [Daily Heart Rate](daily-heart-rate.md)
+Devices appear under their known source labels. WHOOP Bluetooth heart rate and motion share a device heading only when their verified Bluetooth peripheral UUIDs match. Daily Heart Rate remains the body measurement view for comparing heart-rate values. [Daily Heart Rate](daily-heart-rate.md)
 
 The signed-in daily endpoint reads current samples for one local day. A separate incremental source inventory lists devices previously seen in the account's accessible history, including devices with a silent selected day. It uses existing metric-stream day markers and new six-axis evidence markers. Retained historical marker dates are processed in bounded batches. The screen shows when earlier source history is still updating. [Daily endpoint](../packages/server/src/routers/device-diagnostics.ts) · [Source inventory model](../analytics/models/read_models/sensor_coverage_source_day.sql)
 

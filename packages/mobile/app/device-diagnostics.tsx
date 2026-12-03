@@ -75,7 +75,7 @@ export default function DeviceDiagnosticsScreen() {
         </View>
         <DeviceDiagnosticsTimeline
           date={date}
-          data={query.data ?? lastCoverage}
+          data={query.error ? undefined : (query.data ?? lastCoverage)}
           error={query.error}
           loading={query.isPending}
           refreshing={query.isFetching}

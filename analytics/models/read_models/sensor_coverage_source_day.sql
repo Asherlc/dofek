@@ -56,14 +56,12 @@ dirty_days AS MATERIALIZED (
     WHERE existing.recorded_date IS NULL
         OR source_days.source_changed_at > existing.source_changed_at
     {% endif %}
+    -- Process the oldest pending change first even when its day has no snapshot.
     ORDER BY
-        {% if is_incremental() %}
-        isNotNull(existing.recorded_date) DESC,
-        {% endif %}
-        source_days.source_changed_at,
+        source_days.source_changed_at ASC,
         source_days.recorded_date DESC,
-        source_days.user_id,
-        source_days.provider_id
+        source_days.user_id ASC,
+        source_days.provider_id ASC
     LIMIT {{ sensor_coverage_day_batch_size }}
 ),
 
