@@ -34,6 +34,7 @@ describe("dataset contracts", () => {
       "provider_metric_stream_daily",
       "provider_change_watermark",
       "provider_stats",
+      "sensor_coverage_source_day",
     ]);
   });
 

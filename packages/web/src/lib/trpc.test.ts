@@ -189,4 +189,21 @@ describe("createTRPCClient", () => {
       expect.objectContaining({ method: "POST", credentials: "include" }),
     );
   });
+
+  it("uses the current local time zone even when it changes after client creation", async () => {
+    const resolved = new Intl.DateTimeFormat().resolvedOptions();
+    const timeZone = vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions");
+    timeZone.mockReturnValue({ ...resolved, timeZone: "America/Los_Angeles" });
+    try {
+      const { createTRPCClient } = await import("./trpc.ts");
+      createTRPCClient();
+      const headers = readObjectProperty(httpBatchStreamLinkMock.mock.calls[0]?.[0], "headers");
+      if (!isFunction(headers)) throw new Error("Expected headers to be a function");
+      expect(headers()).toHaveProperty("x-timezone", "America/Los_Angeles");
+      timeZone.mockReturnValue({ ...resolved, timeZone: "America/New_York" });
+      expect(headers()).toHaveProperty("x-timezone", "America/New_York");
+    } finally {
+      timeZone.mockRestore();
+    }
+  });
 });
