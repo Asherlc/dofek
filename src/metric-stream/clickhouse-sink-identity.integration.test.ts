@@ -6,7 +6,6 @@ import { buildClickHouseBootstrapStatementsForNativeMetricStream } from "../db/c
 import {
   applyMetricStreamEventsToClickHouse,
   type ClickHouseMetricStreamInsertClient,
-  insertMetricStreamEventsIntoClickHouse,
   mapMetricStreamEventToClickHouseRow,
   markMetricStreamScopesDeletedInClickHouse,
 } from "./clickhouse-sink.ts";
@@ -106,7 +105,6 @@ describe("metric stream scoped deletion identity (integration)", () => {
     };
 
     try {
-      expect(await insertMetricStreamEventsIntoClickHouse(client, [removed])).toBe(0);
       expect(await applyMetricStreamEventsToClickHouse(client, [removed, sibling])).toBe(0);
       expect(await applyMetricStreamEventsToClickHouse(client, [removed])).toBe(0);
       const canonical = await client.query({
@@ -332,7 +330,7 @@ describe("metric stream scoped deletion identity (integration)", () => {
     };
 
     try {
-      await insertMetricStreamEventsIntoClickHouse(client, rows);
+      await applyMetricStreamEventsToClickHouse(client, rows);
       await markMetricStreamScopesDeletedInClickHouse(profiledClient, deletes);
       const result = await client.query({
         query: `SELECT countIf(is_deleted = 1) AS deleted, countIf(is_deleted = 0) AS live
@@ -631,7 +629,7 @@ describe("metric stream scoped deletion identity (integration)", () => {
       createCurrentMetricStreamDeletedEvent({ activityId }),
     ];
     try {
-      await insertMetricStreamEventsIntoClickHouse(client, events);
+      await applyMetricStreamEventsToClickHouse(client, events);
       await markMetricStreamScopesDeletedInClickHouse(client, deletes);
       const result = await client.query({
         query: `SELECT countIf(is_deleted = 1) AS deleted

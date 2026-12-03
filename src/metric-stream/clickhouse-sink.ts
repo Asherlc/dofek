@@ -421,17 +421,6 @@ async function insertMetricStreamRows(
   });
 }
 
-export async function insertMetricStreamEventsIntoClickHouse(
-  client: ClickHouseMetricStreamInsertClient,
-  events: readonly MetricStreamRowEvent[],
-): Promise<number> {
-  const rows = events
-    .filter((event) => metricStreamTableForChannel(event.channel) === METRIC_STREAM_TABLE)
-    .map(mapMetricStreamEventToClickHouseRow);
-  await insertMetricStreamRows(client, METRIC_STREAM_TABLE, rows);
-  return rows.length;
-}
-
 interface ClickHouseDeleteScopeColumnExpressions {
   activityId: string;
   channel: string;

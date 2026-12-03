@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   applyMetricStreamEventsToClickHouse,
-  insertMetricStreamEventsIntoClickHouse,
   mapMetricStreamEventToClickHouseRow,
   markMetricStreamScopeDeletedInClickHouse,
   markMetricStreamScopesDeletedInClickHouse,
@@ -60,12 +59,6 @@ const heartRateEvent = {
   metadata: null,
 } satisfies MetricStreamEventV1;
 
-const imuEvent = {
-  ...heartRateEvent,
-  id: "10000000-0000-4000-8000-000000000002",
-  channel: "imu",
-} satisfies MetricStreamEventV1;
-
 const operationRevision = "1000000000000000";
 
 function createCurrentMetricStreamDeletedEvent(scope: MetricStreamDeleteScopeInput) {
@@ -83,45 +76,7 @@ afterEach(() => {
   vi.resetModules();
 });
 
-describe("insertMetricStreamEventsIntoClickHouse", () => {
-  it("inserts non-IMU events into the ingest metric stream table", async () => {
-    const insert = vi.fn(async () => undefined);
-
-    const inserted = await insertMetricStreamEventsIntoClickHouse({ insert }, [heartRateEvent]);
-
-    expect(inserted).toBe(1);
-    expectMetricStreamInsert(insert, [
-      expect.objectContaining({
-        id: heartRateEvent.id,
-        recorded_at: heartRateEvent.recordedAt,
-        channel: "heart_rate",
-        external_id: "hk:heart-rate-1",
-        device_id: "Apple Watch",
-        scalar: 72,
-        generation: 0,
-        is_deleted: 0,
-      }),
-    ]);
-  });
-
-  it("skips IMU events because the analytics mirror intentionally excludes them", async () => {
-    const insert = vi.fn(async () => undefined);
-
-    const inserted = await insertMetricStreamEventsIntoClickHouse({ insert }, [imuEvent]);
-
-    expect(inserted).toBe(0);
-    expect(insert).not.toHaveBeenCalled();
-  });
-
-  it("does not insert empty batches", async () => {
-    const insert = vi.fn(async () => undefined);
-
-    const inserted = await insertMetricStreamEventsIntoClickHouse({ insert }, []);
-
-    expect(inserted).toBe(0);
-    expect(insert).not.toHaveBeenCalled();
-  });
-
+describe("mapMetricStreamEventToClickHouseRow", () => {
   it("maps optional nullable fields and vector fields into ClickHouse rows", () => {
     const row = mapMetricStreamEventToClickHouseRow({
       ...heartRateEvent,
