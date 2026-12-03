@@ -2,7 +2,10 @@ import type { InertialMeasurementUnitSample } from "@dofek/imu";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
 import type { Database } from "dofek/db";
 import { SOURCE_TYPE_API } from "../../../../src/db/sensor-channels.ts";
-import type { MetricStreamRowInput } from "../../../../src/metric-stream/events.ts";
+import {
+  getMotionDeviceType,
+  type MetricStreamRowInput,
+} from "../../../../src/metric-stream/events.ts";
 import type { MetricStreamEventPublisher } from "../../../../src/metric-stream/publisher.ts";
 import { getDefaultMetricStreamEventPublisher } from "../../../../src/metric-stream/redpanda-producer.ts";
 import { writeMetricStreamRows } from "../../../../src/metric-stream/write-metric-stream.ts";
@@ -44,10 +47,12 @@ export class InertialMeasurementUnitSyncRepository {
 
   async insertBatch(
     deviceId: string,
-    _deviceType: string,
+    deviceType: string,
     samples: InertialMeasurementUnitSample[],
   ): Promise<number> {
     if (samples.length === 0) return 0;
+
+    const motionDeviceType = getMotionDeviceType(deviceType);
 
     let totalInserted = 0;
 
@@ -79,6 +84,7 @@ export class InertialMeasurementUnitSyncRepository {
           sourceType: SOURCE_TYPE_API,
           channel,
           vector,
+          ...(motionDeviceType ? { metadata: { motionDeviceType } } : {}),
         };
       });
 

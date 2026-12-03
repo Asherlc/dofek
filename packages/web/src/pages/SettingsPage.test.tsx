@@ -382,6 +382,9 @@ describe("SettingsPage categories", () => {
     render(<SettingsPage />);
 
     expect(screen.getByText("DataSourcesPanel")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Device Diagnostics" }).getAttribute("href")).toBe(
+      "/settings/device-diagnostics",
+    );
     expect(screen.getByText("Pair your Zepp app")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Billing" })).toBeNull();
   });

@@ -678,6 +678,15 @@ describe("SettingsScreen data sources", () => {
     expect(mockRouterPush).toHaveBeenCalledWith("/bluetooth-devices");
   });
 
+  it("opens Device Diagnostics from Data Sources", async () => {
+    mockSearchParams = {};
+    const { default: SettingsScreen } = await import("../app/settings");
+    render(<SettingsScreen />);
+    fireEvent.click(screen.getByRole("button", { name: "Data Sources" }));
+    fireEvent.click(screen.getByRole("button", { name: "Device Diagnostics" }));
+    expect(mockRouterPush).toHaveBeenCalledWith("/device-diagnostics");
+  });
+
   it("renders provider logos for connected providers only", async () => {
     const { default: SettingsScreen } = await import("../app/settings");
 

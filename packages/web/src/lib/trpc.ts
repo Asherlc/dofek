@@ -6,8 +6,6 @@ import type { AppRouter } from "dofek-server/router";
 
 export const trpc: CreateTRPCReact<AppRouter, unknown> = createTRPCReact<AppRouter>();
 
-const clientTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-
 const unbatchedQueryPaths = new Set(["recovery.workloadRatio"]);
 
 async function fetchWithCredentials(
@@ -25,7 +23,7 @@ export function createTRPCClient() {
   const buildCommonOptions = () => ({
     url: "/api/trpc",
     methodOverride: "POST" as const,
-    headers: () => ({ "x-timezone": clientTimezone }),
+    headers: () => ({ "x-timezone": Intl.DateTimeFormat().resolvedOptions().timeZone }),
     fetch: fetchWithCredentials,
   });
 

@@ -18,7 +18,7 @@ This directory contains background job processing logic using BullMQ and Redis.
   during a build form the next batch, following BullMQ's
   [deduplication pattern](https://docs.bullmq.io/patterns/deduplication) and
   [global concurrency](https://docs.bullmq.io/guide/queues/global-concurrency).
-- **Provider Data Deletion**: Advances the provider generation fence and tombstones at most 1,000 metric-stream rows per durable continuation job before acknowledging completion.
+- **Provider Data Deletion**: Advances the provider generation fence and processes at most 1,000 sample keys per durable continuation across the metric stream and motion evidence tables before acknowledging completion. See the [provider data deletion runbook](../../docs/provider-data-deletion-runbook.md).
 
 ## Architecture
 

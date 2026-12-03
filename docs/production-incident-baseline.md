@@ -41389,3 +41389,17 @@ Local qualification and CI are separate from production throughput acceptance. T
 - **Follow-up.** For a recurrence, capture the Swarm service update event and
   compare public route status with exact task readiness timestamps. Identify
   task replacement separately from any client transport delay that spans it.
+
+## 2026-12-03 — Registry mirror quota blocked Web E2E
+
+- **Impact and cause.** Buildx setup in Web E2E ran
+  `docker pull mirror.gcr.io/moby/buildkit:buildx-stable-1`. Artifact Registry
+  rejected the pull because it exceeded the US multi-region requests-per-minute quota.
+  Cypress never started, so the required check blocked PR #3601.
+  [Failed job](https://github.com/Asherlc/dofek/actions/runs/47191973778/job/144562102031).
+- **Correction and validation.** Web E2E and Image Vulnerability Scan pull
+  the BuildKit builder directly from Docker Hub at the same digest served
+  by the mirror. GitHub-hosted runners are exempt from Docker Hub's rate
+  limits. The pinned image started BuildKit v0.35.1 and built a smoke-test
+  image locally. Verify both jobs in GitHub Actions.
+  [GitHub Actions limits](https://docs.github.com/en/actions/reference/limits#docker-hubs-rate-limit-for-github-actions).

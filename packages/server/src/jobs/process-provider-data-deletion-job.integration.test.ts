@@ -9,6 +9,11 @@ import {
 } from "../../../../src/jobs/process-provider-data-deletion-job.ts";
 import type { ProviderDataDeletionJobData } from "../../../../src/jobs/queues.ts";
 import { applyMetricStreamEventsToClickHouse } from "../../../../src/metric-stream/clickhouse-sink.ts";
+import {
+  METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE,
+  METRIC_STREAM_TABLE,
+  MOTION_SAMPLE_EVIDENCE_TABLE,
+} from "../../../../src/metric-stream/clickhouse-table.ts";
 import { createMetricStreamEvent } from "../../../../src/metric-stream/events.ts";
 import {
   createClickHouseTestActivitySensorStore,
@@ -193,6 +198,82 @@ describe("processProviderDataDeletionJob ClickHouse integration", () => {
     ]);
     expect(enqueueAnalyticsRefresh).toHaveBeenCalledWith(userId, "garmin", eventId);
     expect(markCompleted).toHaveBeenCalledWith(eventId);
+  });
+
+  it("tombstones both targets before acknowledging provider deletion and preserves the active generation", async () => {
+    const clickHouseClient = getClickHouseTestClient(testContext);
+    const providerId = "motion-cleanup-provider";
+    const motion = createMetricStreamEvent(
+      {
+        userId,
+        providerId,
+        recordedAt: "2026-07-19T12:00:00.000Z",
+        channel: "imu",
+        externalId: "old-motion",
+        sourceType: "integration-test",
+        vector: [1, 2, 3, 4, 5, 6],
+      },
+      operationRevision,
+    );
+    // Historical IDs can be reused across targets or generations.
+    await applyMetricStreamEventsToClickHouse(clickHouseClient, [
+      motion,
+      { ...motion, id: randomUUID(), recordedAt: "2026-07-19T12:00:00.010Z" },
+      { ...motion, generation: 1, recordedAt: "2026-07-19T12:00:01.000Z" },
+      { ...motion, channel: "heart_rate", vector: null, scalar: 140 },
+    ]);
+
+    const deletionEventId = randomUUID();
+    const receiptCount = async () => {
+      const result = await clickHouseClient.query({
+        query: `SELECT count() AS acknowledgement_count FROM ${METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE}
+          WHERE event_id = {eventId:UUID}`,
+        query_params: { eventId: deletionEventId },
+        format: "JSONEachRow",
+      });
+      return acknowledgementAggregateRowsSchema.parse(await result.json());
+    };
+    const command: ProviderDataDeletionClickHouseClient["command"] = async (options) => {
+      if (options.query.startsWith(`INSERT INTO ${METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE}`)) {
+        const result = await clickHouseClient.query({
+          query: `SELECT target, toString(generation) AS generation, is_deleted, toString(count()) AS row_count
+            FROM (
+              SELECT 'metric' AS target, generation, is_deleted FROM ${METRIC_STREAM_TABLE} FINAL
+              WHERE user_id = {userId:UUID} AND provider_id = {providerId:String}
+              UNION ALL
+              SELECT 'motion' AS target, generation, is_deleted FROM ${MOTION_SAMPLE_EVIDENCE_TABLE} FINAL
+              WHERE user_id = {userId:UUID} AND provider_id = {providerId:String}
+            ) GROUP BY target, generation, is_deleted ORDER BY target, generation, is_deleted`,
+          query_params: { userId, providerId },
+          format: "JSONEachRow",
+        });
+        expect(await result.json()).toEqual([
+          { target: "metric", generation: "0", is_deleted: 1, row_count: "1" },
+          { target: "motion", generation: "0", is_deleted: 1, row_count: "2" },
+          { target: "motion", generation: "1", is_deleted: 0, row_count: "1" },
+        ]);
+        expect(await receiptCount()).toEqual([{ acknowledgement_count: 0 }]);
+      }
+      return clickHouseClient.command(options);
+    };
+
+    await runProviderDataDeletionToCompletion(
+      {
+        type: "provider-data-deletion",
+        eventId: deletionEventId,
+        generation: 1,
+        providerId,
+        userId,
+      },
+      {
+        accountErasureAllowsWork,
+        deleteProviderArtifacts: async () => undefined,
+        clickHouseClient: { ...clickHouseClient, command },
+        enqueueAnalyticsRefresh: async () => undefined,
+        markCompleted: async () => undefined,
+      },
+    );
+    expect(await receiptCount()).toEqual([{ acknowledgement_count: 1 }]);
   });
 
   it("tombstones a stale event when the generation fence advances during insertion", async () => {
@@ -422,18 +503,14 @@ describe("processProviderDataDeletionJob ClickHouse integration", () => {
     );
   });
 
-  it("reads a bounded live-candidate range instead of sorting the full provider history", async () => {
-    const providerId = `bounded-candidate-${randomUUID()}`;
-    const clickHouseClient = getClickHouseTestClient(testContext);
-    await clickHouseClient.command({
-      query: `ALTER TABLE ingest.metric_stream
-        ADD PROJECTION IF NOT EXISTS by_provider_live_generation (
-          SELECT user_id, provider_id, is_deleted, generation, id
-          ORDER BY (user_id, provider_id, is_deleted, generation, id)
-        )`,
-    });
-    await clickHouseClient.command({
-      query: `INSERT INTO ingest.metric_stream (
+  it.each([METRIC_STREAM_TABLE, MOTION_SAMPLE_EVIDENCE_TABLE])(
+    "reads a bounded live-candidate range from %s",
+    async (table) => {
+      const providerId = `bounded-candidate-${randomUUID()}`;
+      const clickHouseClient = getClickHouseTestClient(testContext);
+      const channel = table === MOTION_SAMPLE_EVIDENCE_TABLE ? "imu" : "heart_rate";
+      await clickHouseClient.command({
+        query: `INSERT INTO ${table} (
           id, activity_id, user_id, recorded_at, channel, provider_id, external_id,
           device_id, source_type, scalar, vector, point, metadata, ingested_at,
           is_deleted, version, generation
@@ -443,78 +520,79 @@ describe("processProviderDataDeletionJob ClickHouse integration", () => {
           NULL,
           {user_id:UUID},
           addMicroseconds(toDateTime64('2026-04-01 00:00:00', 6, 'UTC'), number),
-          'heart_rate',
+          {channel:String},
           {provider_id:String},
           NULL,
           NULL,
           'integration-test',
-          toFloat32(number),
+          if({channel:String} = 'imu', NULL, toFloat32(number)),
           [],
+          '',
           'null',
-          '{}',
           now64(9),
           0,
           1,
           0
         FROM numbers(50_000)`,
-      query_params: { provider_id: providerId, user_id: userId },
-    });
+        query_params: { provider_id: providerId, user_id: userId, channel },
+      });
 
-    const logComment = `provider-deletion-candidate-${randomUUID()}`;
-    const stopAfterCandidateRead = new Error("stop after candidate read");
-    const deletionClient: ProviderDataDeletionClickHouseClient = {
-      command: (options) => clickHouseClient.command(options),
-      query: async (options) => {
-        const isCandidateQuery = options.query.includes("LIMIT {batch_size:UInt64}");
-        const result = await clickHouseClient.query({
-          ...options,
-          query: isCandidateQuery
-            ? `${options.query}, log_comment = '${logComment}'`
-            : options.query,
-        });
-        return { json: () => result.json() };
-      },
-      insert: async () => {
-        throw stopAfterCandidateRead;
-      },
-    };
-    const data: ProviderDataDeletionJobData = {
-      type: "provider-data-deletion",
-      eventId: randomUUID(),
-      generation: 1,
-      providerId,
-      userId,
-    };
-
-    await expect(
-      processProviderDataDeletionJob(
-        {
-          data,
-          updateData: vi.fn(async () => undefined),
-          updateProgress: vi.fn(async () => undefined),
+      const logComment = `provider-deletion-candidate-${randomUUID()}`;
+      const stopAfterCandidateRead = new Error("stop after candidate read");
+      const deletionClient: ProviderDataDeletionClickHouseClient = {
+        command: (options) => clickHouseClient.command(options),
+        query: async (options) => {
+          const isCandidateQuery = options.query.includes("LIMIT {batch_size:UInt64}");
+          const result = await clickHouseClient.query({
+            ...options,
+            query: isCandidateQuery
+              ? `${options.query} SETTINGS log_comment = '${logComment}'`
+              : options.query,
+          });
+          return { json: () => result.json() };
         },
-        {
-          accountErasureAllowsWork,
-          deleteProviderArtifacts: async () => undefined,
-          clickHouseClient: deletionClient,
-          enqueueAnalyticsRefresh: vi.fn(async () => undefined),
-          enqueueContinuation: vi.fn(async () => undefined),
-          markCompleted: vi.fn(async () => undefined),
+        insert: async () => {
+          throw stopAfterCandidateRead;
         },
-      ),
-    ).rejects.toBe(stopAfterCandidateRead);
+      };
+      const data: ProviderDataDeletionJobData = {
+        type: "provider-data-deletion",
+        eventId: randomUUID(),
+        generation: 1,
+        providerId,
+        userId,
+      };
 
-    await clickHouseClient.command({ query: "SYSTEM FLUSH LOGS" });
-    const queryLogResult = await clickHouseClient.query({
-      query: `SELECT read_rows
+      await expect(
+        processProviderDataDeletionJob(
+          {
+            data,
+            updateData: vi.fn(async () => undefined),
+            updateProgress: vi.fn(async () => undefined),
+          },
+          {
+            accountErasureAllowsWork,
+            deleteProviderArtifacts: async () => undefined,
+            clickHouseClient: deletionClient,
+            enqueueAnalyticsRefresh: vi.fn(async () => undefined),
+            enqueueContinuation: vi.fn(async () => undefined),
+            markCompleted: vi.fn(async () => undefined),
+          },
+        ),
+      ).rejects.toBe(stopAfterCandidateRead);
+
+      await clickHouseClient.command({ query: "SYSTEM FLUSH LOGS" });
+      const queryLogResult = await clickHouseClient.query({
+        query: `SELECT read_rows
         FROM system.query_log
         WHERE type = 'QueryFinish' AND log_comment = {log_comment:String}`,
-      query_params: { log_comment: logComment },
-      format: "JSONEachRow",
-    });
-    const queryLogRows = queryLogRowsSchema.parse(await queryLogResult.json());
+        query_params: { log_comment: logComment },
+        format: "JSONEachRow",
+      });
+      const queryLogRows = queryLogRowsSchema.parse(await queryLogResult.json());
 
-    expect(queryLogRows).toHaveLength(1);
-    expect(queryLogRows[0]?.read_rows).toBeLessThanOrEqual(16_384);
-  });
+      expect(queryLogRows).toHaveLength(1);
+      expect(queryLogRows[0]?.read_rows).toBeLessThanOrEqual(16_384);
+    },
+  );
 });
