@@ -398,6 +398,14 @@ describes correlation with upload and server events.
 
 ### Automatic recovery and queue diagnostics
 
+While live motion is requested, the iOS watchdog checks for parsed live motion
+on its existing 15-second schedule. Heart-rate traffic, malformed notifications
+and historical motion records leave the live motion deadline in place. If only
+motion stalls, the app resends the existing IMU enable command. Starting or
+restoring motion starts a fresh grace period. Stop clears the motion deadline.
+Confirm recovery on a physical strap with a matching native build.
+[Captured enable command](../../../../docs/whoop-ble-protocol.md#command-payload-format)
+
 Automatic collection retains reconnect intent after transient setup timeouts,
 discovery errors, and notification subscription errors. It waits for the
 cancelled peripheral's disconnect callback before reconnecting, following

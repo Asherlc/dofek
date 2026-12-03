@@ -490,7 +490,7 @@ extension WhoopBleClient: WhoopBleConnectionManagerDelegate {
 }
 
 extension WhoopBleClient: WhoopBleDataWatchdogDelegate {
-    func watchdogDidDetectSilence(_: WhoopBleDataWatchdog, retryCount _: UInt64) {
+    func watchdogDidDetectSilence(_: WhoopBleDataWatchdog, retryCount _: UInt64, reason _: WhoopBleDataWatchdogSilenceReason) {
         guard connectionManager.cmdCharacteristic != nil else {
             watchdog.stop()
             return

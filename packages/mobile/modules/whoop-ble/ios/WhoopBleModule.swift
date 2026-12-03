@@ -99,13 +99,12 @@ public class WhoopBleModule: Module {
                     return
                 }
 
-                let commandData = WhoopBleFrameParser.buildCommandData(
-                    command: WhoopBleConstants.commandToggleImuMode
-                )
                 NSLog("[WhoopBLE] startImuStreaming: sending TOGGLE_IMU_MODE (0x6A)")
-                self.connectionManager.writeToStrap(commandData)
+                self.sendImuEnableCommand()
 
-                self.watchdog.recordDataReceived()
+                // Start the motion grace on a successful start; sending the command
+                // is intent, not parsed IMU health.
+                self.watchdog.setImuExpected(true)
                 self.orientationProcessor.reset()
                 self.startManagedHistoryIfEnabled()
 
@@ -118,6 +117,7 @@ public class WhoopBleModule: Module {
         AsyncFunction("stopImuStreaming") { (promise: Promise) in
             self.connectionManager.bleQueue.async {
                 self.connectionManager.stopStreaming()
+                self.watchdog.setImuExpected(false)
                 self.stopManagedHistory()
                 if self.connectionManager.cmdCharacteristic != nil {
                     let commandData = WhoopBleFrameParser.buildCommandData(
@@ -473,10 +473,13 @@ public class WhoopBleModule: Module {
         connectionManager.writeToStrap(
             WhoopBleFrameParser.buildCommandData(command: WhoopBleConstants.commandSendR10R11Realtime)
         )
-        if includeImu {
-            connectionManager.writeToStrap(
-                WhoopBleFrameParser.buildCommandData(command: WhoopBleConstants.commandToggleImuMode)
-            )
-        }
+        if includeImu { sendImuEnableCommand() }
+    }
+
+    internal func sendImuEnableCommand() {
+        // The captured 0x6A payload uses revision 1 and enable 1.
+        connectionManager.writeToStrap(
+            WhoopBleFrameParser.buildCommandData(command: WhoopBleConstants.commandToggleImuMode)
+        )
     }
 }

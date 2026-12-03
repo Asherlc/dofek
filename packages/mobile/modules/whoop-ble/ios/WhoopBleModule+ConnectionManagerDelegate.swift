@@ -62,17 +62,15 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         WhoopBleStreamRestorer.restoreIfNeeded(
             wasStreaming: wasStreaming,
             startStreaming: connectionManager.startStreaming,
-            activateImu: { [self] in
-                connectionManager.writeToStrap(
-                    WhoopBleFrameParser.buildCommandData(
-                        command: WhoopBleConstants.commandToggleImuMode
-                    )
-                )
-            },
+            activateImu: sendImuEnableCommand,
             emitDeviceState: { [self] in
                 emitDeviceState()
             }
         )
+        if connectionManager.state == .streaming {
+            // A restored stream restarts the motion grace; raw bytes alone do not.
+            watchdog.setImuExpected(true)
+        }
         if wasStreaming {
             startManagedHistoryIfEnabled()
         }
@@ -128,6 +126,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         totalFramesParsed += UInt64(frames.count)
 
         var newImuSamples: [WhoopImuSample] = []
+        var receivedLiveImu = false
         var newRealtimeData: [WhoopRealtimeDataSample] = []
         var newSensorRecords: [[String: Any]] = []
         var retainedR18Frames = IndexSet()
@@ -153,11 +152,15 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
 
             let samples = WhoopBleFrameParser.extractImuSamples(from: frame)
             newImuSamples.append(contentsOf: samples)
+            if !samples.isEmpty, frame.packetType != WhoopBleConstants.packetTypeHistoricalIMU {
+                receivedLiveImu = true
+            }
 
             if let realtimeData = WhoopBleFrameParser.extractRealtimeData(from: frame) {
                 newRealtimeData.append(realtimeData)
             }
         }
+        if receivedLiveImu { watchdog.recordImuReceived() }
         captureDiagnostics.recordParsed(
             imuCount: newImuSamples.count,
             realtimeSamples: newRealtimeData
@@ -266,7 +269,11 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
 // MARK: - WhoopBleDataWatchdogDelegate
 
 extension WhoopBleModule: WhoopBleDataWatchdogDelegate {
-    func watchdogDidDetectSilence(_ watchdog: WhoopBleDataWatchdog, retryCount: UInt64) {
+    func watchdogDidDetectSilence(
+        _ watchdog: WhoopBleDataWatchdog,
+        retryCount: UInt64,
+        reason: WhoopBleDataWatchdogSilenceReason
+    ) {
         guard connectionManager.state == .ready || connectionManager.state == .streaming else {
             watchdog.stop()
             return
@@ -275,6 +282,13 @@ extension WhoopBleModule: WhoopBleDataWatchdogDelegate {
             watchdog.stop()
             return
         }
-        sendActivationCommands(includeImu: connectionManager.state == .streaming)
+        switch reason {
+        case .noData:
+            sendActivationCommands(includeImu: connectionManager.state == .streaming)
+        case .imuOnly:
+            // Motion recovery is only valid while the current intent is streaming.
+            guard connectionManager.state == .streaming else { return }
+            sendImuEnableCommand()
+        }
     }
 }

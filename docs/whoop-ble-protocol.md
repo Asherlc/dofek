@@ -228,6 +228,12 @@ application owns the schedule override and programming later occurrences.
 - `seqNum` increments per command sent
 - `params` vary by command — e.g., TOGGLE_IMU_MODE uses `[revision=0x01, enable=0x01, 0x00, 0x00, 0x00]`
 
+The captured session contains two acknowledged `TOGGLE_IMU_MODE` requests
+with `enable=0x01` and a later acknowledged request with `enable=0x00`.
+The iOS motion watchdog retries the same enable request used at stream startup.
+[Enable requests](../packages/mobile/modules/whoop-ble/Tests/fixtures/imu-activation-capture.tsv#L7-L15) ·
+[Disable request](../packages/mobile/modules/whoop-ble/Tests/fixtures/imu-activation-capture.tsv#L344-L346)
+
 The command payload (including params) is followed by a CRC32 trailer to form the full frame payload.
 
 ## R21 Raw Data Format (type 0x2B, record type 21)
