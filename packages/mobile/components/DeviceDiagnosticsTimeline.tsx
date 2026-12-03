@@ -206,7 +206,7 @@ export function DeviceDiagnosticsTimeline({
           )}
         </>
       )}
-      {!error && data?.historyPending && (
+      {data?.historyPending && (
         <Text accessibilityLiveRegion="polite" style={styles.secondaryText}>
           Earlier source history is still updating.
         </Text>

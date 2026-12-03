@@ -161,7 +161,7 @@ export function DeviceDiagnosticsTimeline({
           )}
         </div>
       )}
-      {!error && data?.historyPending && (
+      {data?.historyPending && (
         <p role="status" className="text-sm text-muted">
           Earlier source history is still updating.
         </p>

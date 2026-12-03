@@ -105,6 +105,13 @@ describe("DeviceDiagnosticsScreen", () => {
     expect(screen.getByText("Earlier source history is still updating.")).toBeTruthy();
     expect(screen.getByText("WHOOP")).toBeTruthy();
 
+    const error = new Error("Coverage request failed.");
+    useQuery.mockReturnValue({ data: pending, error });
+    rerender(<DeviceDiagnosticsScreen />);
+    expect(screen.getByText("Earlier source history is still updating.")).toBeTruthy();
+    expect(screen.getByText("WHOOP")).toBeTruthy();
+    expect(screen.getByText("Could not load 2026-11-01")).toBeTruthy();
+
     useQuery.mockReturnValue({ data: { ...pending, tracks: [] } });
     rerender(<DeviceDiagnosticsScreen />);
     expect(screen.getByText("Earlier source history is still updating.")).toBeTruthy();

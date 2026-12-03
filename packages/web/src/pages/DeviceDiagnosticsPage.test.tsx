@@ -122,6 +122,13 @@ describe("DeviceDiagnosticsPage", () => {
     );
     expect(screen.getByRole("heading", { name: "WHOOP" })).toBeTruthy();
 
+    const error = new Error("Coverage request failed.");
+    useQuery.mockReturnValue({ data: pending, error });
+    rerender(<DeviceDiagnosticsPage />);
+    expect(screen.getByRole("heading", { name: "Could not load 2026-11-01" })).toBeTruthy();
+    expect(screen.getByText("Earlier source history is still updating.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "WHOOP" })).toBeTruthy();
+
     useQuery.mockReturnValue({ data: { ...pending, tracks: [] } });
     rerender(<DeviceDiagnosticsPage />);
     expect(screen.getByRole("status").textContent).toBe(
