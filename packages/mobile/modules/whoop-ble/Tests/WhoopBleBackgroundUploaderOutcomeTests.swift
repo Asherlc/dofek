@@ -52,10 +52,14 @@ extension WhoopBleBackgroundUploaderTests {
         try settle(uploader)
 
         let request = try XCTUnwrap(transport.requests.first)
-        try FileManager.default.removeItem(at: request.1.deletingLastPathComponent())
+        let bodyDirectory = request.1.deletingLastPathComponent()
+        try FileManager.default.removeItem(at: bodyDirectory)
         XCTAssertThrowsError(try uploader.configure(
             userId: "bob", serverURL: "https://example.com", token: "new-token", headers: [:]
-        ))
+        )) { error in
+            XCTAssertEqual((error as? CocoaError)?.code, .fileReadNoSuchFile)
+            XCTAssertEqual((error as NSError).userInfo[NSFilePathErrorKey] as? String, bodyDirectory.path)
+        }
         let timing = WhoopUploadTiming(taskCreatedAtMs: 1_000, fetchStartedAtMs: 24_900, requestStartedAtMs: 25_000)
         transport.complete(0, timing: timing)
         try settle(uploader)

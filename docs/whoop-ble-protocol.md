@@ -630,19 +630,22 @@ land under later prefixes. Carry forward earlier slices if the newer export
 starts inside the verification window, applying the latest revisions and
 deletions across the combined inventory.
 
-Run this DuckDB query on private, reconciled motion Parquet shards for one
-account and the verified device. It returns one row per minute with at least
-one aligned 20-second clip containing all 200 distinct 100 ms ticks with
-finite six-axis values. It uses feature availability in the export, including
-its output bin end, to require the same recorded and available minute.
-Evaluate archive arrival separately using the inventory cutoff. A complete
-clip measures vector coverage. The [R21 decoder](../packages/mobile/modules/whoop-ble/ios/WhoopBleFrameParser.swift)
-can fill missing gyroscope values with zeros.
+Filter reconciled rows by the account and verified device before exporting
+motion Parquet. Point the DuckDB glob at a private directory containing only
+that device's shards. The query returns one row per minute with at least one
+aligned 20-second clip containing all 200 distinct 100 ms ticks with finite
+acceleration and gyroscope fields. The clip gate counts these archived fields,
+including zeros supplied for missing gyroscope values by the
+[R21 decoder](../packages/mobile/modules/whoop-ble/ios/WhoopBleFrameParser.swift).
+To verify physical axis measurements, check the source frame provenance.
+The query uses feature availability in the export, including its output bin
+end, to require the same recorded and available minute. Evaluate archive
+arrival separately using the inventory cutoff.
 
 ```sql
 WITH complete_clips AS (
   SELECT recorded_at_ms // 20000 AS clip
-  FROM read_parquet('/private/account-motion/*.parquet')
+  FROM read_parquet('/private/verified-whoop-motion/*.parquet')
   WHERE recorded_at_ms // 60000 = available_at_ms // 60000
     AND isfinite(sensor_acceleration_x)
     AND isfinite(sensor_acceleration_y)

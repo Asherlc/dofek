@@ -146,9 +146,18 @@ describe("WhoopBle native bridge", () => {
       fetchStartedAtMs: Date.parse("2026-10-23T02:58:58.000Z"),
       requestStartedAtMs: Date.parse("2026-10-23T02:58:59.000Z"),
     };
+    const lastUploadOutcome = {
+      ...longestImuUploadTiming,
+      batchIdentity: `${stats.buffers.bufferInstanceId}.latest`,
+      occurredAt: "2026-10-23T03:00:00.000Z",
+      taskIdentifier: 43,
+      taskCreatedAtMs: Date.parse("2026-10-23T02:59:30.000Z"),
+      fetchStartedAtMs: Date.parse("2026-10-23T02:59:49.000Z"),
+      requestStartedAtMs: Date.parse("2026-10-23T02:59:50.000Z"),
+    };
     const buffers = {
       ...stats.buffers,
-      lastUploadOutcome: longestImuUploadTiming,
+      lastUploadOutcome,
       longestImuUploadTiming,
     };
     nativeModule.getDataPathStats.mockResolvedValue({ ...stats, buffers });
