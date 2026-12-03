@@ -41367,3 +41367,17 @@ Local qualification and CI are separate from production throughput acceptance. T
   check to replay qualification so scoped test results can be matched to
   the recovery command. Verify a successful analytics cycle and advancing
   processing backlog before closing the issue.
+
+## 2026-12-03 (UTC) — Sensor rotation router registration blocked PR checks
+
+- **Impact.** The server unit suite and three Stryker shards failed on PR #3599.
+  The change was still under review. No production impact was observed.
+- **Cause and evidence.** The Unit Tests assertion in `packages/server/src/router.test.ts`
+  failed with `to have a length of 60 but got 61`. The `pnpm exec stryker run
+  stryker.ci.config.json --mutate "$MUTATE_FILES"` step failed its initial test
+  run on the same assertion. The new sensor rotation router was registered in
+  the application and omitted from the test fixture's expected router list.
+  [Failing CI run](https://github.com/Asherlc/dofek/actions/runs/47146471343).
+- **Fix and follow-up.** Add the sensor rotation router to the test fixture and
+  retain the exact router inventory assertion. Include `router.test.ts` in
+  focused checks whenever the top-level tRPC router registration changes.
