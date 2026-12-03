@@ -110,6 +110,7 @@ final class WhoopBleBackgroundUploader: NSObject {
             }
             try store.configure(binding)
             if bindingChanged { lastUploadOutcome = nil }
+            metrics.acceptsUploadTiming = true
             tokenEpoch += 1
             self.token = token; self.headers = headers
             blocked.removeAll(); retryAfter.removeAll(); lastError = nil
@@ -205,6 +206,7 @@ final class WhoopBleBackgroundUploader: NSObject {
             result["reservationWriteSummary"] = reservationWriteSummary.asDictionary
             result["lastUploadError"] = lastError.map { $0 as Any } ?? NSNull()
             result["lastUploadOutcome"] = lastUploadOutcome?.sentryData ?? NSNull()
+            result["longestImuUploadTiming"] = metrics.longestImuUploadTiming?.sentryData
             return result
         }
     }
@@ -349,6 +351,7 @@ final class WhoopBleBackgroundUploader: NSObject {
             outcome = WhoopUploadOutcome.received(
                 identity: identity, batch: batch, response: response, context: context,
                 occurredAt: Self.iso(now()))
+            if batch.stream == .imu, metrics.acceptsUploadTiming { outcome?.timing = context.timing }
             metrics.recordConnectionLoss(outcome, stream: batch.stream)
             guard try validateResponse(
                 batch: batch, response: response, context: context,
@@ -409,6 +412,7 @@ final class WhoopBleBackgroundUploader: NSObject {
 private extension WhoopBleBackgroundUploader {
     func reportOutcome(_ outcome: WhoopUploadOutcome) {
         lastUploadOutcome = outcome
+        metrics.recordUploadTiming(outcome)
         reportUploadOutcome(outcome)
     }
 

@@ -130,7 +130,8 @@ final class TestWhoopUploadTransport: WhoopUploadTransport {
         status: Int = 200,
         body: String = "{\"result\":{\"data\":{\"inserted\":0}}}",
         responseURL: URL? = nil,
-        acceptsGzip: Bool = false
+        acceptsGzip: Bool = false,
+        timing: WhoopUploadTiming? = nil
     ) {
         let task = requests[index]
         guard requests.last(where: { $0.2 == task.2 })?.0 == task.0 else { return }
@@ -142,7 +143,8 @@ final class TestWhoopUploadTransport: WhoopUploadTransport {
             WhoopUploadCompletionContext(
                 attempt: attempts[task.2], responseURL: responseURL ?? task.0.url,
                 taskIdentifier: index + 1, transportPath: "test", acceptsGzip: acceptsGzip,
-                sentGzip: task.0.value(forHTTPHeaderField: "Content-Encoding") == "gzip"
+                sentGzip: task.0.value(forHTTPHeaderField: "Content-Encoding") == "gzip",
+                timing: timing
             ),
             nil
         )

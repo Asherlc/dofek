@@ -610,6 +610,18 @@ interval.
    an archive event. Check the [R2 object layout](metric-stream-redpanda-r2-runbook.md#r2-object-layout)
    and [archive consumer progress](metric-stream-redpanda-r2-runbook.md#freshness-checks).
 
+When iOS supplies metrics for a completed IMU task, its outcome includes task
+creation and the first observed fetch and request starts in Unix milliseconds.
+Look for `uploadTaskCreatedAtMs`, `uploadFetchStartedAtMs`, and
+`uploadRequestStartedAtMs` in `capture_snapshot`. The `longestImuUpload*`
+fields retain the batch, task, and dates for the longest observed delay from
+creation to request start in the current account-bound uploader lifetime.
+Match that batch to server receipt. Compare each milestone to task creation.
+For tasks with multiple transactions, the first fetch and first request can
+come from different transactions. Unfinished tasks and missing timestamps
+remain unmeasured.
+[Apple URLSession task metrics](https://developer.apple.com/documentation/foundation/urlsessiontaskmetrics).
+
 A missing snapshot leaves capture or queue progress unverified. An interval
 with no matching rows in a complete inventory is absent as of that cutoff.
 Compare the same recording window at a later inventory cutoff when delivery
