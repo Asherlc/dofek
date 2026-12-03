@@ -26,6 +26,20 @@ The retired CLI entrypoint still reports the migration path clearly:
 dofek-export --output-dir /tmp/unused
 ```
 
+### Workout reference provenance
+
+Use `analytics.v_activity_members` for persisted group membership. Join to
+`postgres_fitness.activity FINAL` on `user_id` and match `member_activity_id`
+to `activity.id` for source type, start, and end. The member view carries group
+bounds. Keep group and member IDs in private reference exports so source claims
+can be traced after aggregation. Use positive-duration source intervals for
+labels. Keep climbing log events and records with equal start and end as points.
+Preserve missing ends as null and retain overlapping groups. Flag conflicting
+type claims or an unmatched source for review. Recording-origin evidence can
+identify copies within a group. See the
+[database guide](../../src/db/README.md#activity-recording-origin) and
+[ClickHouse views](https://clickhouse.com/docs/sql-reference/statements/create/view).
+
 ## Offline climbing send forecasts
 
 From the repository root, export one owner's climb-days with the existing
