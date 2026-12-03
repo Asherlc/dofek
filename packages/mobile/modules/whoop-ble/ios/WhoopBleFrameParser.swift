@@ -238,11 +238,12 @@ final class WhoopBleFrameParser {
     /// 2. R21 Maverick (type 0x2B, record 21): separate channel arrays at fixed offsets
     static func extractImuSamples(from frame: WhoopFrame) -> [WhoopImuSample] {
         let payload = frame.payload
+        let payloadBodyCount = payload.count - 4 // Exclude the validated CRC32 trailer from sample bounds.
 
         // IMU stream packet (type 0x33 or 0x34)
         if (frame.packetType == WhoopBleConstants.packetTypeRealtimeIMU ||
             frame.packetType == WhoopBleConstants.packetTypeHistoricalIMU) &&
-            payload.count >= 28 {
+            payloadBodyCount >= 28 {
 
             let countA = Int(payload.readUInt16LE(at: 24))
             let countB = Int(payload.readUInt16LE(at: 26))
@@ -253,7 +254,7 @@ final class WhoopBleFrameParser {
 
             var offset = 28
             for sampleIndex in 0..<count {
-                guard offset + 12 <= payload.count else { break }
+                guard offset + 12 <= payloadBodyCount else { break }
 
                 samples.append(WhoopImuSample(
                     timestampSeconds: frame.dataTimestamp,
@@ -273,11 +274,10 @@ final class WhoopBleFrameParser {
         }
 
         // R21 Maverick raw packet (type 0x2B, record type 21)
-        // Payload is ~1232-1236 bytes (depending on whether CRC32 is included).
         // Need at least 1032 + 200 = 1232 bytes for the gyroscope Z array.
         if frame.packetType == WhoopBleConstants.packetTypeRealtimeRawData &&
            frame.recordType == 21 &&
-           payload.count >= 1232 {
+           payloadBodyCount >= 1232 {
 
             let countA = min(Int(payload.readUInt16LE(at: 16)), 100)
             let countB = min(Int(payload.readUInt16LE(at: 622)), 100)

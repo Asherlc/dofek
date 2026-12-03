@@ -84,7 +84,7 @@ final class WhoopBleFrameParserTests: XCTestCase {
 
     // MARK: - IMU sample extraction
 
-    func testExtractImuSamplesFromRealtimeIMU() {
+    func testExtractImuSamplesFromRealtimeIMU() throws {
         var payload = Data(count: 28 + 2 * 12)
         payload[0] = WhoopBleConstants.packetTypeRealtimeIMU
         payload[1] = 0
@@ -105,10 +105,7 @@ final class WhoopBleFrameParserTests: XCTestCase {
         writeInt16LE(&payload, offset: 48, value: -50)
         writeInt16LE(&payload, offset: 50, value: 60)
 
-        let frame = WhoopFrame(
-            packetType: WhoopBleConstants.packetTypeRealtimeIMU,
-            recordType: 0, dataTimestamp: 1000, subSeconds: 100, payload: payload
-        )
+        let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(buildMaverickFrame(payload: payload)))
         let samples = WhoopBleFrameParser.extractImuSamples(from: frame)
 
         // Values are normalized: accel in g (raw / 4096), gyro in rad/s (raw / 16.4 * π/180)
@@ -124,7 +121,7 @@ final class WhoopBleFrameParserTests: XCTestCase {
         XCTAssertEqual(samples[1].gyroscopeZ, 60 * gyroScale, accuracy: 0.0001)
     }
 
-    func testExtractImuSamplesFromHistoricalIMU() {
+    func testExtractImuSamplesFromHistoricalIMU() throws {
         var payload = Data(count: 28 + 12)
         payload[0] = WhoopBleConstants.packetTypeHistoricalIMU
         payload[24] = 0x01; payload[25] = 0x00
@@ -136,16 +133,13 @@ final class WhoopBleFrameParserTests: XCTestCase {
         writeInt16LE(&payload, offset: 36, value: -7)
         writeInt16LE(&payload, offset: 38, value: 14)
 
-        let frame = WhoopFrame(
-            packetType: WhoopBleConstants.packetTypeHistoricalIMU,
-            recordType: 0, dataTimestamp: 2000, subSeconds: 0, payload: payload
-        )
+        let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(buildMaverickFrame(payload: payload)))
         let samples = WhoopBleFrameParser.extractImuSamples(from: frame)
         XCTAssertEqual(samples.count, 1)
         XCTAssertEqual(samples[0].accelerometerX, 42.0 / 4096.0, accuracy: 0.0001)
     }
 
-    func testExtractImuSamplesNormalizesGravityToOneG() {
+    func testExtractImuSamplesNormalizesGravityToOneG() throws {
         // Raw value of 4096 on Z axis = 1g (device at rest, Z pointing up)
         var payload = Data(count: 28 + 12)
         payload[0] = WhoopBleConstants.packetTypeRealtimeIMU
@@ -158,10 +152,7 @@ final class WhoopBleFrameParserTests: XCTestCase {
         writeInt16LE(&payload, offset: 36, value: 0)    // gy = 0
         writeInt16LE(&payload, offset: 38, value: 0)    // gz = 0
 
-        let frame = WhoopFrame(
-            packetType: WhoopBleConstants.packetTypeRealtimeIMU,
-            recordType: 0, dataTimestamp: 0, subSeconds: 0, payload: payload
-        )
+        let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(buildMaverickFrame(payload: payload)))
         let samples = WhoopBleFrameParser.extractImuSamples(from: frame)
         XCTAssertEqual(samples.count, 1)
         XCTAssertEqual(samples[0].accelerometerX, 0.0, accuracy: 0.001)
@@ -178,30 +169,49 @@ final class WhoopBleFrameParserTests: XCTestCase {
         XCTAssertTrue(WhoopBleFrameParser.extractImuSamples(from: frame).isEmpty)
     }
 
-    func testExtractImuSamplesCapsAt200() {
+    func testExtractImuSamplesCapsAt200() throws {
         var payload = Data(count: 28 + 200 * 12)
         payload[0] = WhoopBleConstants.packetTypeRealtimeIMU
         payload[24] = 0x2C; payload[25] = 0x01  // 300
         payload[26] = 0x2C; payload[27] = 0x01
 
-        let frame = WhoopFrame(
-            packetType: WhoopBleConstants.packetTypeRealtimeIMU,
-            recordType: 0, dataTimestamp: 0, subSeconds: 0, payload: payload
-        )
+        let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(buildMaverickFrame(payload: payload)))
         XCTAssertEqual(WhoopBleFrameParser.extractImuSamples(from: frame).count, 200)
     }
 
-    func testExtractImuSamplesHandlesTruncatedPayload() {
+    func testExtractImuSamplesHandlesTruncatedPayload() throws {
         var payload = Data(count: 28 + 2 * 12)
         payload[0] = WhoopBleConstants.packetTypeRealtimeIMU
         payload[24] = 0x05; payload[25] = 0x00
         payload[26] = 0x05; payload[27] = 0x00
 
-        let frame = WhoopFrame(
-            packetType: WhoopBleConstants.packetTypeRealtimeIMU,
-            recordType: 0, dataTimestamp: 0, subSeconds: 0, payload: payload
-        )
+        let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(buildMaverickFrame(payload: payload)))
         XCTAssertEqual(WhoopBleFrameParser.extractImuSamples(from: frame).count, 2)
+    }
+
+    func testExtractImuSamplesRejectsChecksumAsInterleavedSampleBytes() throws {
+        var payload = Data(count: 28 + 8)
+        payload[0] = WhoopBleConstants.packetTypeRealtimeIMU
+        payload[24] = 1
+        payload[26] = 1
+        let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(buildMaverickFrame(payload: payload)))
+
+        XCTAssertTrue(WhoopBleFrameParser.extractImuSamples(from: frame).isEmpty)
+    }
+
+    func testExtractImuSamplesRejectsChecksumAsRawArrayBytes() throws {
+        var payload = Data(count: 1228)
+        payload[0] = WhoopBleConstants.packetTypeRealtimeRawData
+        payload[1] = 21
+        payload[16] = 100
+        payload[622] = 100
+        let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(buildMaverickFrame(payload: payload)))
+
+        XCTAssertTrue(WhoopBleFrameParser.extractImuSamples(from: frame).isEmpty)
+
+        payload.append(Data(count: 4))
+        let completeFrame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(buildMaverickFrame(payload: payload)))
+        XCTAssertEqual(WhoopBleFrameParser.extractImuSamples(from: completeFrame).count, 100)
     }
 
     // MARK: - Command frame building
