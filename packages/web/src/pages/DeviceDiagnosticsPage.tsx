@@ -72,7 +72,7 @@ export function DeviceDiagnosticsPage() {
       </fieldset>
       <DeviceDiagnosticsTimeline
         date={date}
-        data={query.error ? undefined : (query.data ?? lastCoverage)}
+        data={query.error ? query.data : (query.data ?? lastCoverage)}
         error={query.error}
         loading={query.isPending}
         refreshing={query.isFetching}

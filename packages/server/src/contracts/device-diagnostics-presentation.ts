@@ -6,7 +6,7 @@ function groupTracks(tracks: CoverageTrack[]) {
   const labels = new Map(
     tracks
       .map((track) => [track.deviceKey, track.deviceLabel] as const)
-      .filter(([, label]) => label !== null),
+      .filter(([, label]) => label),
   );
   const groups = new Map<string, { label: string; tracks: CoverageTrack[] }>();
   for (const track of tracks) {

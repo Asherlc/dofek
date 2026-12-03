@@ -191,7 +191,7 @@ export function DeviceDiagnosticsTimeline({
   refreshing?: boolean;
   onRetry?: () => void;
 }) {
-  const data = error ? undefined : coverage;
+  const data = error && coverage?.date !== date ? undefined : coverage;
   return (
     <View style={styles.card} accessibilityLabel="Daily device coverage">
       {data && (
@@ -206,7 +206,7 @@ export function DeviceDiagnosticsTimeline({
           )}
         </>
       )}
-      {data?.historyPending && (
+      {!error && data?.historyPending && (
         <Text accessibilityLiveRegion="polite" style={styles.secondaryText}>
           Earlier source history is still updating.
         </Text>
@@ -222,7 +222,7 @@ export function DeviceDiagnosticsTimeline({
         />
       ) : null}
       {data && data.tracks.length > 0 && <CoverageTracks key={data.date} data={data} />}
-      {data && data.tracks.length === 0 && !data.historyPending && (
+      {!error && data && data.tracks.length === 0 && !data.historyPending && (
         <QueryStatePanel
           variant="empty"
           message="No sources have recorded heart rate or motion for this date or earlier."

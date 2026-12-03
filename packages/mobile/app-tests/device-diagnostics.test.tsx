@@ -86,13 +86,16 @@ describe("DeviceDiagnosticsScreen", () => {
     rerender(<DeviceDiagnosticsScreen />);
     expect(screen.getByTestId("query-state-empty")).toBeTruthy();
 
-    useQuery.mockReturnValue({
-      data: { ...diagnosticsCoverage, tracks: [] },
-      error: new Error("Coverage request failed."),
-    });
+    const error = new Error("Coverage request failed.");
+    useQuery.mockReturnValue({ data: { ...diagnosticsCoverage, tracks: [] }, error });
     rerender(<DeviceDiagnosticsScreen />);
     expect(screen.getByText("Could not load 2026-11-01")).toBeTruthy();
     expect(screen.queryByTestId("query-state-empty")).toBeNull();
+
+    useQuery.mockReturnValue({ data: diagnosticsCoverage, error });
+    rerender(<DeviceDiagnosticsScreen />);
+    expect(screen.getByText("Could not load 2026-11-01")).toBeTruthy();
+    expect(screen.getByText("WHOOP")).toBeTruthy();
   });
 
   it("shows pending history alongside current tracks and in place of the empty claim", () => {

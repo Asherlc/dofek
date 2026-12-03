@@ -33,6 +33,7 @@ describe("buildDeviceDiagnosticsTimeline", () => {
       ...heartRate,
       key: "phone",
       deviceKey: "iphone",
+      deviceLabel: "",
       providerId: "apple_health",
       providerLabel: "Apple Health",
       intervals: [],
