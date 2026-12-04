@@ -41496,7 +41496,10 @@ Local qualification and CI are separate from production throughput acceptance. T
   strict SwiftLint and all 343 WHOOP Swift tests locally, including the
   three tests that moved.
   [Failed SwiftLint job](https://github.com/Asherlc/dofek/actions/runs/47365544628/job/145154887109).
-- **December 4 integration follow-up.** Shard 2 on `b35e680e1` failed at
+
+## 2026-12-04 (UTC) — Integration shard timed out on WHOOP PR #3604
+
+- **Impact and evidence.** Shard 2 on `b35e680e1` failed at
   `pnpm exec vitest run --project integration --coverage --shard=2/5`.
   GitHub Actions timed out the step after 12 minutes. The ClickHouse physical
   erasure case took 357 seconds with one retry, up from 109 seconds in the
@@ -41511,8 +41514,9 @@ Local qualification and CI are separate from production throughput acceptance. T
 - **Integration validation.** Both row-volume proofs passed with retries
   disabled. The 366 local bulk inserts took 5.1 seconds in total on the
   synchronous path, down from 15.9 seconds, and logged zero async queue
-  entries. The physical erasure case completed in 108 seconds, down from
-  114 seconds in the baseline. Runner and erasure runtimes can still vary.
+  entries. The physical erasure case took 114 seconds in the local run before
+  the fixture edit and 108 seconds after it. Both local runs used the workspace
+  ClickHouse with retries disabled. Runner and erasure runtimes can still vary.
   Check per-case durations and retries if the shard runs out of time again.
   [Hosted checks](https://github.com/Asherlc/dofek/pull/3604/checks).
 
