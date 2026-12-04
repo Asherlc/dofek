@@ -15,7 +15,7 @@ export const bodyRouter = router({
           message: "body.list requires the ClickHouse body measurement store",
         });
       }
-      const repo = new BodyRepository(ctx.sensorStore, ctx.userId, ctx.timezone);
+      const repo = new BodyRepository(ctx.sensorStore, ctx.userId, ctx.timezone, ctx.accessWindow);
       const measurements = await repo.list(input.days);
       return measurements.map((measurement) => measurement.toDetail());
     }),

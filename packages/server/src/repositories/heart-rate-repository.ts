@@ -1,5 +1,10 @@
 import { providerLabel } from "@dofek/providers/providers";
 import { z } from "zod";
+import {
+  type AccessWindow,
+  clickHouseAccessParams,
+  clickHouseAccessPredicate,
+} from "../billing/entitlement.ts";
 import { timestampStringSchema } from "../lib/typed-sql.ts";
 
 /**
@@ -39,11 +44,18 @@ export class HeartRateRepository {
   readonly #clickHouse: MetricStreamClickHouseReader;
   readonly #userId: string;
   readonly #timezone: string;
+  readonly #accessWindow: AccessWindow | undefined;
 
-  constructor(clickHouse: MetricStreamClickHouseReader, userId: string, timezone: string) {
+  constructor(
+    clickHouse: MetricStreamClickHouseReader,
+    userId: string,
+    timezone: string,
+    accessWindow?: AccessWindow,
+  ) {
     this.#clickHouse = clickHouse;
     this.#userId = userId;
     this.#timezone = timezone;
+    this.#accessWindow = accessWindow;
   }
 
   /**
@@ -72,6 +84,7 @@ export class HeartRateRepository {
           -- day expressed as UTC instants.
           AND recorded_at >= toDateTime({date:Date}, {timezone:String})
           AND recorded_at < toDateTime({date:Date}, {timezone:String}) + INTERVAL 1 DAY
+          ${clickHouseAccessPredicate(this.#accessWindow, "recorded_at")}
         GROUP BY provider_id, minute_bucket
       )
       SELECT
@@ -87,7 +100,12 @@ export class HeartRateRepository {
           max(heart_rate) OVER (PARTITION BY provider_id) AS max_heart_rate
         FROM minute_samples
         ORDER BY provider_id, minute_bucket`,
-      { userId: this.#userId, timezone: this.#timezone, date },
+      {
+        userId: this.#userId,
+        timezone: this.#timezone,
+        date,
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
+      },
     );
 
     const byProvider = new Map<

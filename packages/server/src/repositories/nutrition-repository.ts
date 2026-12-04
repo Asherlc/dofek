@@ -1,6 +1,7 @@
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import { type AccessWindow, dateAccessPredicate } from "../billing/entitlement.ts";
 import { dateStringSchema, executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 
 // ---------------------------------------------------------------------------
@@ -96,9 +97,16 @@ const nutritionDailyDbSchema = z.object({
 export class NutritionRepository {
   readonly #db: Pick<Database, "execute">;
   readonly #userId: string;
-  constructor(db: Pick<Database, "execute">, userId: string, _timezone: string) {
+  readonly #accessWindow: AccessWindow | undefined;
+  constructor(
+    db: Pick<Database, "execute">,
+    userId: string,
+    _timezone: string,
+    accessWindow?: AccessWindow,
+  ) {
     this.#db = db;
     this.#userId = userId;
+    this.#accessWindow = accessWindow;
   }
 
   /** Daily nutrition totals after the given start date, ordered ascending. */
@@ -128,6 +136,7 @@ export class NutritionRepository {
           FROM fitness.v_nutrition_daily
           WHERE user_id = ${this.#userId}
             AND date > ${startDate}::date
+            ${dateAccessPredicate(this.#accessWindow, sql`date`)}
           ORDER BY date ASC`,
     );
 

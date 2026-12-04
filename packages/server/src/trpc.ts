@@ -336,9 +336,10 @@ function cached(policy: CachePolicy) {
     const access = ctx.accessWindow;
     const accessScope =
       access?.kind === "limited" ? `${access.startDate}-to-${access.endDateExclusive}` : "full";
-    const keyVersion = policy.scopeByAccessWindow
-      ? `${policy.keyVersion ?? "v1"}-${accessScope}`
-      : policy.keyVersion;
+    const keyVersion =
+      access?.kind === "limited" || policy.scopeByAccessWindow
+        ? `${policy.keyVersion ?? "v1"}-${accessScope}`
+        : policy.keyVersion;
     const key = requestCacheKey(ctx.userId, path, rawInput, ctx.timezone, keyVersion);
 
     // Cache lookup
