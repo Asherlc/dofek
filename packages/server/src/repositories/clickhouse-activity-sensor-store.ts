@@ -7,6 +7,11 @@ import type { ClickHouseCommandClient } from "dofek/db/clickhouse";
 import { refreshBodyMeasurementReadModel } from "dofek/db/clickhouse-read-model-refresh";
 import { z } from "zod";
 import {
+  type AccessWindow,
+  clickHouseAccessParams,
+  clickHouseAccessPredicate,
+} from "../billing/entitlement.ts";
+import {
   ACTIVITY_CHART_METRICS,
   type ActivityMetric,
   type ActivityMetricSourceSelection,
@@ -233,6 +238,7 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
     days: RangeDays,
     userId: string,
     timezone: string,
+    accessWindow?: AccessWindow,
   ): Promise<Array<{ duration_seconds: number; best_hr: number; activity_date: string }>> {
     const result = await this.#client.query<{
       duration_seconds: number;
@@ -265,6 +271,7 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
             AND deduped_samples.recorded_at >= activity.started_at
             AND deduped_samples.recorded_at <= coalesce(activity.ended_at, activity.started_at + INTERVAL 12 HOUR)
             ${clickHouseToIntervalDayLowerBound(days, "activity.started_at")}
+            ${clickHouseAccessPredicate(accessWindow, "activity.started_at")}
             AND activity.is_deleted = 0
             AND coalesce(activity.provider_type, '') != 'climbing_log'
             AND has({enduranceActivityTypes:Array(String)}, activity.canonical_type)
@@ -313,7 +320,10 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
         ORDER BY duration_seconds
       `,
       format: "JSONEachRow",
-      query_params: userWindowParams(days, userId, timezone),
+      query_params: {
+        ...userWindowParams(days, userId, timezone),
+        ...clickHouseAccessParams(accessWindow, timezone),
+      },
     });
     return result.json();
   }
@@ -322,6 +332,7 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
     days: RangeDays,
     userId: string,
     timezone: string,
+    accessWindow?: AccessWindow,
   ): Promise<Array<{ duration_seconds: number; best_pace: number; activity_date: string }>> {
     const result = await this.#client.query<{
       duration_seconds: number;
@@ -354,6 +365,7 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
             AND deduped_samples.recorded_at >= activity.started_at
             AND deduped_samples.recorded_at <= coalesce(activity.ended_at, activity.started_at + INTERVAL 12 HOUR)
             ${clickHouseToIntervalDayLowerBound(days, "activity.started_at")}
+            ${clickHouseAccessPredicate(accessWindow, "activity.started_at")}
             AND activity.is_deleted = 0
             AND coalesce(activity.provider_type, '') != 'climbing_log'
             AND has({enduranceActivityTypes:Array(String)}, activity.canonical_type)
@@ -409,7 +421,10 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
         ORDER BY duration_seconds
       `,
       format: "JSONEachRow",
-      query_params: userWindowParams(days, userId, timezone),
+      query_params: {
+        ...userWindowParams(days, userId, timezone),
+        ...clickHouseAccessParams(accessWindow, timezone),
+      },
     });
     return result.json();
   }

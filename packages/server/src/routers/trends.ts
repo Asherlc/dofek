@@ -53,7 +53,10 @@ export const trendsRouter = router({
     .input(z.object({ days: z.number().int().min(1).max(maxTrendDays).default(365) }))
     .query(async ({ ctx, input }): Promise<DailyTrendRow[]> => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "trends.daily");
-      const repo = new TrendsRepository(ctx.userId, sensorStore);
+      const repo = new TrendsRepository(ctx.userId, sensorStore, {
+        timezone: ctx.timezone,
+        accessWindow: ctx.accessWindow,
+      });
       return (await repo.getDaily(input.days)).map((row) => ({
         date: row.period,
         ...row.toDetail(),
@@ -64,7 +67,10 @@ export const trendsRouter = router({
     .input(z.object({ weeks: z.number().int().min(1).max(maxTrendWeeks).default(52) }))
     .query(async ({ ctx, input }): Promise<WeeklyTrendRow[]> => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "trends.weekly");
-      const repo = new TrendsRepository(ctx.userId, sensorStore);
+      const repo = new TrendsRepository(ctx.userId, sensorStore, {
+        timezone: ctx.timezone,
+        accessWindow: ctx.accessWindow,
+      });
       return (await repo.getWeekly(input.weeks)).map((row) => ({
         week: row.period,
         ...row.toDetail(),

@@ -1,6 +1,7 @@
 import type { Database } from "dofek/db";
 import { clinicalRecord } from "dofek/db/schema/clinical";
 import { and, desc, eq, sql } from "drizzle-orm";
+import { type AccessWindow, dateAccessPredicate } from "../billing/entitlement.ts";
 import {
   type ClinicalRecordDetail,
   type ClinicalRecordInput,
@@ -41,11 +42,18 @@ export class ClinicalRecordsRepository {
   readonly #db: Database;
   readonly #timeZone: string;
   readonly #userId: string;
+  readonly #accessWindow: AccessWindow | undefined;
 
-  constructor(database: Database, userId: string, timeZone: string) {
+  constructor(database: Database, userId: string, timeZone: string, accessWindow?: AccessWindow) {
     this.#db = database;
     this.#userId = userId;
     this.#timeZone = timeZone;
+    this.#accessWindow = accessWindow;
+  }
+
+  #visibleRecords() {
+    const localDate = sql`(coalesce(${clinicalRecord.recordedAt}, ${clinicalRecord.issuedAt}) AT TIME ZONE ${this.#timeZone})::date`;
+    return sql`${eq(clinicalRecord.userId, this.#userId)} ${dateAccessPredicate(this.#accessWindow, localDate)}`;
   }
 
   async upsert(records: ClinicalRecordInput[]): Promise<ClinicalRecordUpsertResult> {
@@ -95,7 +103,7 @@ export class ClinicalRecordsRepository {
     const rows = await this.#db
       .select(summaryColumns)
       .from(clinicalRecord)
-      .where(eq(clinicalRecord.userId, this.#userId))
+      .where(this.#visibleRecords())
       .orderBy(desc(clinicalRecord.downloadedAt), desc(clinicalRecord.id))
       .limit(input.limit + 1)
       .offset(input.offset);
@@ -119,7 +127,7 @@ export class ClinicalRecordsRepository {
         fhir: clinicalRecord.fhir,
       })
       .from(clinicalRecord)
-      .where(and(eq(clinicalRecord.id, id), eq(clinicalRecord.userId, this.#userId)))
+      .where(and(eq(clinicalRecord.id, id), this.#visibleRecords()))
       .limit(1);
 
     if (!row) return null;

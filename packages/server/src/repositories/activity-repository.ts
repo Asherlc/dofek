@@ -85,11 +85,13 @@ export interface ActivitySensorStore extends ActivitySensorReadStore {
     days: RangeDays,
     userId: string,
     timezone: string,
+    accessWindow?: AccessWindow,
   ): Promise<Array<{ duration_seconds: number; best_hr: number; activity_date: string }>>;
   getPaceCurveRows(
     days: RangeDays,
     userId: string,
     timezone: string,
+    accessWindow?: AccessWindow,
   ): Promise<Array<{ duration_seconds: number; best_pace: number; activity_date: string }>>;
   refreshBodyMeasurements(): Promise<void>;
 }

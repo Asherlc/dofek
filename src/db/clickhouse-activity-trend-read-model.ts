@@ -1,12 +1,21 @@
 import { standardViewHeader } from "./clickhouse-sql-helpers.ts";
 
-function buildActivityTrendDailyReadModelSql(): string {
-  return `${standardViewHeader("analytics.activity_trend_daily")}
-WITH activity_samples AS (
+export function buildActivityTrendDailySelectSql(limitedHistory = false): string {
+  const bucketDate = limitedHistory
+    ? "toDate(toTimeZone(samples.recorded_at, {timezone:String}))"
+    : "toDate(samples.recorded_at)";
+  const historyFilter = limitedHistory
+    ? `
+    AND activity.user_id = {userId:UUID}
+    AND activity.started_at >= parseDateTime64BestEffort({accessStartDate:String}, 6, {timezone:String})
+    AND activity.started_at < parseDateTime64BestEffort({accessEndDateExclusive:String}, 6, {timezone:String})
+    AND samples.recorded_at < parseDateTime64BestEffort({accessEndDateExclusive:String}, 6, {timezone:String})`
+    : "";
+  return `WITH activity_samples AS (
   SELECT
     activity.user_id AS user_id,
     activity.id AS activity_id,
-    toDate(samples.recorded_at) AS bucket_date,
+    ${bucketDate} AS bucket_date,
     samples.recorded_at AS recorded_at,
     samples.channel AS channel,
     samples.scalar AS scalar
@@ -17,7 +26,7 @@ WITH activity_samples AS (
     AND samples.recorded_at >= activity.started_at
     AND samples.recorded_at <= coalesce(activity.ended_at, activity.started_at + INTERVAL 12 HOUR)
     AND samples.is_deleted = 0
-    AND samples.scalar IS NOT NULL
+    AND samples.scalar IS NOT NULL${historyFilter}
 ),
 distinct_samples AS (
   SELECT DISTINCT
@@ -76,7 +85,9 @@ INNER JOIN activity_counts
 }
 
 export function buildActivityTrendDailyCreateReadModelStatements(): string[] {
-  return [buildActivityTrendDailyReadModelSql()];
+  return [
+    `${standardViewHeader("analytics.activity_trend_daily")}\n${buildActivityTrendDailySelectSql()}`,
+  ];
 }
 
 export function buildActivityTrendDailyReadModelStatements(): string[] {
