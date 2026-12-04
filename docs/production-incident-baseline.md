@@ -41518,8 +41518,11 @@ Local qualification and CI are separate from production throughput acceptance. T
   estimated writes for distinct pages in one final checkpoint, and upload
   body file bytes. Body sizes vary slightly with randomly generated batch IDs.
   To reproduce, extract `packages/mobile/modules/whoop-ble` at `3cf1d46b7`
-  into a temporary directory. Copy `Tests/WhoopBleSampleStore+InboxWriteTests.swift`
-  from `3bb31591f` over the archived copy. From each native package directory,
+  and `3bb31591f` into separate temporary directories. Copy
+  `Tests/WhoopBleSampleStore+InboxWriteTests.swift` from the candidate copy
+  over the previous copy. To display the result on passing
+  and failing runs, add `print(totalBytes)` just before the write-budget
+  assertion in both temporary test copies. From each native package directory,
   run `swift test --filter testCaptureThroughAcknowledgmentStaysWithinWriteBudget`.
   The indexed path fails only the 15.45 MB write-budget assertion. The chunk
   path passes.
