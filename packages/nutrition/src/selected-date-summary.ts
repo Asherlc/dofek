@@ -49,7 +49,7 @@ export const selectedDateNutritionSummarySchema = z
   });
 
 export const nutritionSourceResolutionSchema = z.object({
-  status: z.enum(["available", "source_conflict"]),
+  status: z.enum(["available", "source_conflict", "access_restricted"]),
   message: z.string().min(1),
   sourceProviders: z.array(z.string()),
   contributingProviders: z.array(z.string()),

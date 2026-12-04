@@ -612,6 +612,12 @@ describe("listWorkoutWindows", () => {
     await listPreSleepActivities(legacyDb, "user-1", [current, previous], "UTC", filters);
     expect(sqlOf(legacyDb)).toContain("2026-03-09T12:00:00.000Z");
     expect(sqlOf(legacyDb)).not.toContain("2026-03-09T15:00:00.000Z");
+
+    const limitedDb = makeDb([]);
+    await listPreSleepActivities(limitedDb, "user-1", [current, previous], "UTC", filters, access);
+    expect(sqlOf(limitedDb)).toContain("2026-03-09T15:00:00.000Z");
+    expect(sqlOf(limitedDb)).toContain(access.startDate);
+    expect(sqlOf(limitedDb)).not.toContain("2026-03-09T12:00:00.000Z");
   });
 
   it("excludes a previous wake that lands exactly on the chosen onset", async () => {

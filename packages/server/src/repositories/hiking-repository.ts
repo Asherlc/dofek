@@ -6,6 +6,12 @@ import type { Database } from "dofek/db";
 import { captureException } from "dofek/lib/error-reporting";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import {
+  type AccessWindow,
+  clickHouseAccessParams,
+  clickHouseAccessPredicate,
+  dateAccessPredicate,
+} from "../billing/entitlement.ts";
 import { ChartRange } from "../lib/chart-range.ts";
 import {
   clickHouseIntervalDayLowerBound,
@@ -218,17 +224,20 @@ export class HikingRepository {
   readonly #userId: string;
   readonly #timezone: string;
   readonly #sensorStore: Pick<ActivitySensorStore, "query">;
+  readonly #accessWindow: AccessWindow | undefined;
 
   constructor(
     db: Pick<Database, "execute">,
     userId: string,
     timezone: string,
     sensorStore: Pick<ActivitySensorStore, "query">,
+    accessWindow?: AccessWindow,
   ) {
     this.#db = db;
     this.#userId = userId;
     this.#timezone = timezone;
     this.#sensorStore = sensorStore;
+    this.#accessWindow = accessWindow;
   }
 
   /** Grade-adjusted pace for walking/hiking/trail running activities. */
@@ -250,11 +259,17 @@ export class HikingRepository {
       WHERE hiking.user_id = {userId:UUID}
         AND hiking.is_deleted = 0
         ${rangeFilter}
+        ${clickHouseAccessPredicate(this.#accessWindow, "hiking.started_at")}
         AND hiking.canonical_type IN ('walking', 'hiking', 'running')
         AND hiking.distance_m > 0
         AND hiking.duration_seconds > 0
       ORDER BY hiking.started_at`,
-      { userId: this.#userId, timezone: this.#timezone, ...rangeDaysParams(days) },
+      {
+        userId: this.#userId,
+        timezone: this.#timezone,
+        ...rangeDaysParams(days),
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
+      },
     );
 
     return rows.map(
@@ -287,10 +302,16 @@ export class HikingRepository {
       WHERE hiking.user_id = {userId:UUID}
         AND hiking.is_deleted = 0
         ${rangeFilter}
+        ${clickHouseAccessPredicate(this.#accessWindow, "hiking.started_at")}
         AND hiking.canonical_type IN ('walking', 'hiking')
       GROUP BY week
       ORDER BY week`,
-      { userId: this.#userId, timezone: this.#timezone, ...rangeDaysParams(days) },
+      {
+        userId: this.#userId,
+        timezone: this.#timezone,
+        ...rangeDaysParams(days),
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
+      },
     );
 
     return rows.map(
@@ -320,6 +341,7 @@ export class HikingRepository {
           FROM fitness.daily_metrics
           WHERE user_id = ${this.#userId}
             ${rangeFilter}
+            ${dateAccessPredicate(this.#accessWindow, sql`date`)}
             AND (walking_speed IS NOT NULL
               OR walking_step_length IS NOT NULL
               OR walking_double_support_pct IS NOT NULL
@@ -372,12 +394,18 @@ export class HikingRepository {
       WHERE hiking.user_id = {userId:UUID}
         AND hiking.is_deleted = 0 AND activity.is_deleted = 0 AND route.is_deleted = 0
         ${rangeFilter}
+        ${clickHouseAccessPredicate(this.#accessWindow, "hiking.started_at")}
         AND hiking.canonical_type IN ('walking', 'hiking', 'running')
         AND hiking.duration_seconds > 0
         AND route.geometry_status = 'available'
       ORDER BY hiking.activity_id
       LIMIT 251`,
-      { userId: this.#userId, timezone: this.#timezone, ...rangeDaysParams(days) },
+      {
+        userId: this.#userId,
+        timezone: this.#timezone,
+        ...rangeDaysParams(days),
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
+      },
     );
 
     let groups: (typeof rows)[];

@@ -18,6 +18,75 @@ function makeRepository(rows: Record<string, unknown>[] = []) {
   return makeTestRepository(FoodReadRepository, rows);
 }
 
+describe("free nutrition history", () => {
+  const startDate = "2026-10-02";
+  const endDateExclusive = "2026-10-09";
+  function limitedRepository() {
+    const execute = vi.fn().mockResolvedValue([]);
+    const repo = new FoodReadRepository({ execute }, "user-1", "UTC", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate,
+      endDateExclusive,
+    });
+    return { repo, execute };
+  }
+
+  it.each(["2026-10-01", endDateExclusive])(
+    "reports %s as outside the available history",
+    async (date) => {
+      const { repo, execute } = limitedRepository();
+      expect(await repo.nutritionTotalsByDate(date)).toEqual({
+        summary: null,
+        resolution: {
+          status: "access_restricted",
+          message: "Free accounts can view nutrition from the most recent seven days.",
+          sourceProviders: [],
+          contributingProviders: [],
+          excludedProviders: [],
+          sourceLabels: [],
+          contributingSourceLabels: [],
+          excludedSourceLabels: [],
+          contributionGrain: null,
+          contributionLabel: null,
+        },
+      });
+      expect(execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([startDate, "2026-10-08"])("reads the accessible date %s", async (date) => {
+    const { repo, execute } = limitedRepository();
+    expect(await repo.nutritionTotalsByDate(date)).toMatchObject({ summary: { calories: 0 } });
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["2026-09-01", "2026-11-01", startDate, "2026-10-08"],
+    ["2026-10-03", "2026-10-07", "2026-10-03", "2026-10-07"],
+    [startDate, startDate, startDate, startDate],
+  ])(
+    "bounds a range from %s through %s before building the date spine",
+    async (from, to, first, last) => {
+      const { repo, execute } = limitedRepository();
+      await repo.dailyTotalsRange(from, to);
+      const sql = JSON.stringify(execute.mock.calls[0]?.[0]);
+      expect(sql).toContain(JSON.stringify(first));
+      expect(sql).toContain(JSON.stringify(last));
+      if (from !== first) expect(sql).not.toContain(JSON.stringify(from));
+      if (to !== last) expect(sql).not.toContain(JSON.stringify(to));
+    },
+  );
+
+  it("skips queries when all requested dates are outside the accessible range", async () => {
+    const { repo, execute } = limitedRepository();
+    await expect(repo.dailyTotalsRange("2026-09-01", "2026-10-01")).resolves.toEqual([]);
+    await expect(repo.dailyTotalsRange(endDateExclusive, "2026-10-10")).resolves.toEqual([]);
+    expect(execute).not.toHaveBeenCalled();
+  });
+});
+
 describe("list", () => {
   it("returns empty array when no data", async () => {
     const { repo } = makeRepository([]);

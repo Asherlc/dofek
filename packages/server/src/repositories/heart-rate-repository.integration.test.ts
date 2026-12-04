@@ -137,6 +137,23 @@ describe("HeartRateRepository (integration)", () => {
     await client.close?.();
   });
 
+  it("returns no heart rate samples for dates outside a limited access window", async () => {
+    const paid = new HeartRateRepository(reader, testUserId, "UTC");
+    const limited = new HeartRateRepository(reader, testUserId, "UTC", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-04-12",
+      endDateExclusive: "2026-04-19",
+    });
+
+    expect(await paid.dailyBySource("2026-04-11")).toHaveLength(1);
+    expect(await limited.dailyBySource("2026-04-11")).toEqual([]);
+    expect(await limited.dailyBySource("2026-04-12")).toEqual(
+      await paid.dailyBySource("2026-04-12"),
+    );
+  });
+
   it("returns per-source minute samples, version-deduped, with non-matching rows excluded", async () => {
     const repo = new HeartRateRepository(reader, testUserId, "UTC");
     const result = await repo.dailyBySource("2026-04-12");

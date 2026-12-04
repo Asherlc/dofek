@@ -1,3 +1,4 @@
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BodyClickHouseStore } from "./body-clickhouse.ts";
 import {
@@ -237,6 +238,37 @@ describe("ProviderDetailRepository", () => {
   });
 
   describe("getRecords", () => {
+    it.each([
+      ["clinicalRecords", "coalesce(recorded_at, issued_at)", "America/Los_Angeles"],
+      ["healthEvents", "start_date", "America/Los_Angeles"],
+      ["dailyMetrics", '"date" >=', undefined],
+    ] as const)(
+      "applies the accessible date predicate to %s",
+      async (dataType, column, timezone) => {
+        const { db, execute } = makeRepository([]);
+        const repo = new ProviderDetailRepository(db, "user-1", undefined, {
+          timezone: "America/Los_Angeles",
+          accessWindow: {
+            kind: "limited",
+            paid: false,
+            reason: "free_recent_week",
+            startDate: "2026-04-13",
+            endDateExclusive: "2026-04-20",
+          },
+        });
+        await repo.getRecords("strava", dataType, 1, 0);
+        const { sql, params } = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0]);
+        expect(sql).toContain(column);
+        expect(params).toEqual(expect.arrayContaining(["2026-04-13", "2026-04-20"]));
+        if (timezone) {
+          expect(sql).toContain("AT TIME ZONE");
+          expect(params).toContain(timezone);
+        } else {
+          expect(sql).not.toContain("AT TIME ZONE");
+        }
+      },
+    );
+
     it("returns empty array when no data", async () => {
       const { repo } = makeRepository([]);
       const result = await repo.getRecords("strava", "activities", 50, 0);

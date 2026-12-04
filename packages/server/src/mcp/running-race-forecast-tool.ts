@@ -10,7 +10,7 @@ import { registerAuthorizedTool } from "./authorized-tool.ts";
 import type { DofekMcpContext } from "./context.ts";
 import { requireMcpScope } from "./token-repository.ts";
 import { jsonToolResult } from "./tool-result.ts";
-import { assertDateRange } from "./tool-utils.ts";
+import { restrictHistoryRange } from "./tool-utils.ts";
 
 const targetSchema = z.enum(["10k", "half_marathon"]);
 const targetMeters = { "10k": 10000, half_marathon: 21097.5 };
@@ -59,7 +59,7 @@ export function registerRunningRaceForecastTool(server: McpServer, context: Dofe
     },
     async ({ start_date, end_date, target }) => {
       requireMcpScope(context.scopes, "activity:read");
-      assertDateRange(start_date, end_date);
+      ({ start_date, end_date } = restrictHistoryRange(start_date, end_date, context.accessWindow));
       const distance = targetMeters[target];
       const today = localDateString(new Date(), context.timezone);
       const source = await readRunningRaceForecastSource(context.db, context.userId, {

@@ -61,6 +61,8 @@ function computeStressFromRows(
   stressThresholds: ReturnType<typeof getEffectiveParams>["stressThresholds"],
 ): StressResult {
   const daily = rows.map((row) => {
+    // Free history omits long-baseline deviations. Use the same missing-input handling
+    // as any day whose HRV and resting heart rate lack a baseline.
     const hrvDeviation = findRecoveryMetric(row, "hrv")?.baseline.zScore ?? null;
     const restingHrDeviation =
       findRecoveryMetric(row, "resting_heart_rate")?.baseline.zScore ?? null;
@@ -166,7 +168,7 @@ export async function loadMobileRecoveryTab(
 
   const [storedParams, recoveryRows, dailyMetricsRows, restingHeartRateCte, goalSetting] =
     await Promise.all([
-      loadPersonalizedParams(ctx.db, ctx.userId),
+      ctx.accessWindow.kind === "limited" ? null : loadPersonalizedParams(ctx.db, ctx.userId),
       recoveryRepo.listRange(recoveryStartDate, endDate, {
         priority: "dashboard",
       }),

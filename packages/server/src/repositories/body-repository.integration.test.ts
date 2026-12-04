@@ -68,6 +68,25 @@ describe("BodyRepository exact local-date range", () => {
     const rows = await repository.listRange("2026-05-29", "2026-05-29");
 
     expect(rows.map((row) => row.id)).toEqual([matchingLocalDateId]);
+
+    const limited = new BodyRepository(store, userId, "America/Los_Angeles", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-05-29",
+      endDateExclusive: "2026-06-05",
+    });
+    expect((await repository.list(3650)).map((row) => row.id)).toEqual([
+      matchingLocalDateId,
+      priorLocalDateId,
+    ]);
+    expect((await limited.list(3650)).map((row) => row.id)).toEqual([matchingLocalDateId]);
+    expect((await limited.listRange("2026-05-28", "2026-05-29")).map((row) => row.id)).toEqual([
+      matchingLocalDateId,
+    ]);
+    await expect(limited.listReconciledRange("2026-05-28", "2026-05-29")).resolves.toMatchObject([
+      { date: "2026-05-29", weightRolling: { observedDays7d: 1, observedDays28d: 1 } },
+    ]);
   });
 
   it("keeps the latest same-provider measurement for a local date", async () => {

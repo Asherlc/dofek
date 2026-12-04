@@ -40,7 +40,7 @@ export function registerActivityTimeseriesTool(server: McpServer, context: Dofek
         throw new Error("get_activity_timeseries requires the ClickHouse analytics store");
       }
       const page = await new ActivityTimeseriesRepository(
-        new ActivityRepository(context.db, context.userId, context.timezone),
+        new ActivityRepository(context.db, context.userId, context.timezone, context.accessWindow),
         context.sensorStore,
       ).list({
         activityId: activity_id,

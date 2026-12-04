@@ -69,6 +69,14 @@ vi.mock("../logger.ts", () => ({
   },
 }));
 
+vi.mock("../billing/access-window-repository.ts", () => ({
+  getAccessWindowForUser: vi.fn().mockResolvedValue({
+    kind: "full",
+    paid: true,
+    reason: "paid_grant",
+  }),
+}));
+
 vi.mock("./access-token-verifier.ts", () => ({
   verifyMcpAccessToken: routeMocks.verifyMcpAccessToken,
 }));

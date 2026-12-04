@@ -260,6 +260,45 @@ describe("CyclingPowerCurveRepository", () => {
     expect(result.bests).toEqual([]);
   });
 
+  it("restricts effort and nearby body weight reads to the free history window", async () => {
+    const query = vi.fn(async (_schema, queryText: string) =>
+      queryText.includes("power-curve:standard:bests") ? [curveRow()] : [],
+    );
+    const repository = new CyclingPowerCurveRepository({ query }, userId, "UTC", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-08-22",
+      endDateExclusive: "2026-08-29",
+    });
+
+    await repository.listRange({
+      startDate: "2026-06-01",
+      endDate: "2026-08-28",
+      durationsSeconds: [1200],
+      modalities: [],
+      providers: [],
+      includeActivityCurve: false,
+      cursor: null,
+      limit: 1,
+    });
+
+    const access = expect.objectContaining({
+      accessStartDate: "2026-08-22",
+      accessEndDateExclusive: "2026-08-29",
+    });
+    expect(query).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining("activity.started_at >= parseDateTime64BestEffort"),
+      access,
+    );
+    expect(query).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining("body.recorded_at >= parseDateTime64BestEffort"),
+      access,
+    );
+  });
+
   it("rejects excessive duration requests before querying", async () => {
     const query = vi.fn();
     const repository = new CyclingPowerCurveRepository({ query }, userId, "UTC");

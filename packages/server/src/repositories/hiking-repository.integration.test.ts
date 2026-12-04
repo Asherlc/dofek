@@ -3,6 +3,7 @@ import { createClient } from "@clickhouse/client";
 import { routeComparisonsSchema } from "@dofek/training/route-comparison";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { resolveAccessWindow } from "../billing/entitlement.ts";
 import { ClickHouseActivitySensorStore } from "./clickhouse-activity-sensor-store.ts";
 import { HikingRepository } from "./hiking-repository.ts";
 
@@ -181,6 +182,22 @@ describe("GPS route comparison serving queries", () => {
     );
     const allTime = await repository().getRepeatedRoutes(null);
     expect(allTime[0]?.attemptCount).toBe(3);
+    const timezone = "America/Los_Angeles";
+    const accessWindow = resolveAccessWindow({
+      userCreatedAt: new Date().toISOString(),
+      timezone,
+      paidGrantReason: null,
+      stripeSubscriptionStatus: null,
+    });
+    const limited = new HikingRepository(
+      { execute: async () => [] },
+      userId,
+      timezone,
+      store,
+      accessWindow,
+    );
+    const limitedRoutes = await limited.getRepeatedRoutes(null);
+    expect(limitedRoutes[0]?.attemptCount).toBe(2);
   });
 });
 

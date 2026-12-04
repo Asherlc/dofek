@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { createSession } from "../auth/session.ts";
+import { getAccessWindowForUser } from "../billing/access-window-repository.ts";
 import { createApp } from "../index.ts";
 import {
   type ClickHouseMetricStreamSeedRow,
@@ -142,6 +143,32 @@ describe("Trends router — trend data tests", () => {
     }
     return first?.result?.data;
   }
+
+  it("keeps activity trends inside the recent dates after a downgrade", async () => {
+    const input = { days: 90 };
+    const paid = await query<DailyTrendRow[]>("trends.daily", input);
+    expect(paid.length).toBeGreaterThan(7);
+    await testCtx.db.execute(
+      sql`UPDATE fitness.user_billing SET paid_grant_reason = NULL WHERE user_id = ${TEST_USER_ID}`,
+    );
+    try {
+      const window = await getAccessWindowForUser(testCtx.db, TEST_USER_ID, "UTC");
+      if (window.kind !== "limited") throw new Error("Expected a limited account");
+      const recent = paid.filter(
+        ({ date }) => date >= window.startDate && date < window.endDateExclusive,
+      );
+      expect(recent).not.toHaveLength(0);
+      expect(await query<DailyTrendRow[]>("trends.daily", input)).toEqual(recent);
+      const weekly = await query<WeeklyTrendRow[]>("trends.weekly", { weeks: 5 });
+      expect(weekly.reduce((count, row) => count + row.activityCount, 0)).toBe(
+        recent.reduce((count, row) => count + row.activityCount, 0),
+      );
+    } finally {
+      await testCtx.db.execute(
+        sql`UPDATE fitness.user_billing SET paid_grant_reason = 'existing_account' WHERE user_id = ${TEST_USER_ID}`,
+      );
+    }
+  });
 
   describe("daily", () => {
     it("returns daily aggregated metrics from the ClickHouse trend read model", async () => {

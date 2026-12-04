@@ -94,6 +94,34 @@ function dates(count: number) {
 }
 
 describe("AnalyticalTrainingLoadRepository", () => {
+  it("scopes the rolling lookback and first recorded day to accessible history", async () => {
+    const execute = vi.fn().mockResolvedValue([]);
+    const query = vi.fn().mockResolvedValue([]);
+    const repository = new AnalyticalTrainingLoadRepository(
+      { execute },
+      { query },
+      "00000000-0000-4000-8000-000000000001",
+      "UTC",
+      {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-06-24",
+        endDateExclusive: "2026-07-01",
+      },
+    );
+    await repository.listRange("2026-06-26", "2026-06-30");
+    const cycling = query.mock.calls[0];
+    expect(cycling?.[1]).toContain(">= toDate({accessStartDate:String})");
+    expect(cycling?.[1]).toContain("< toDate({accessEndDateExclusive:String})");
+    expect(cycling?.[2]).toMatchObject({
+      calculationStart: "2026-06-24",
+      accessStartDate: "2026-06-24",
+      accessEndDateExclusive: "2026-07-01",
+    });
+    expect(execute.mock.calls.map(([sql]) => queryText(sql)).join("\n")).toContain("2026-06-24");
+  });
+
   it("returns a complete date spine with independent load channels and rolling definitions", async () => {
     const activityDates = dates(28);
     const execute = vi

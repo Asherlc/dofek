@@ -7,7 +7,7 @@ import type { DofekMcpContext } from "./context.ts";
 import { strengthProgressionOutputSchema } from "./strength-progression-output.ts";
 import { requireMcpScope } from "./token-repository.ts";
 import { jsonToolResult } from "./tool-result.ts";
-import { assertDateRange } from "./tool-utils.ts";
+import { restrictHistoryRange } from "./tool-utils.ts";
 
 /** Register exact-range strength progression with source values and quality exclusions. */
 export function registerStrengthProgressionTool(server: McpServer, context: DofekMcpContext): void {
@@ -32,12 +32,13 @@ export function registerStrengthProgressionTool(server: McpServer, context: Dofe
     },
     async ({ start_date, end_date, providers, exercise_ids, cursor, limit }) => {
       requireMcpScope(context.scopes, "activity:read");
-      assertDateRange(start_date, end_date);
+      ({ start_date, end_date } = restrictHistoryRange(start_date, end_date, context.accessWindow));
       return jsonToolResult(
         await new StrengthProgressionRepository(
           context.db,
           context.userId,
           context.timezone,
+          context.accessWindow,
         ).listRange({
           startDate: start_date,
           endDate: end_date,

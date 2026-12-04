@@ -44,7 +44,7 @@ export function registerActivityStreamsTool(server: McpServer, context: DofekMcp
         context.db,
         context.userId,
         context.timezone,
-        { kind: "full", paid: true, reason: "paid_grant" },
+        context.accessWindow,
         context.sensorStore,
       ).getStream(activity_id, downsample_to ?? 500);
       return jsonToolResult({

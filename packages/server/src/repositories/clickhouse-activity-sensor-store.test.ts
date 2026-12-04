@@ -505,6 +505,32 @@ describe("ClickHouseActivitySensorStore", () => {
     expect(queryText).not.toContain("analytics.v_activity");
   });
 
+  it.each(["getHeartRateCurveRows", "getPaceCurveRows"] as const)(
+    "restricts %s before aggregating duration rows",
+    async (method) => {
+      const { store, query } = makeStore([]);
+      await store[method](null, window.userId, "America/Los_Angeles", {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-04-10",
+        endDateExclusive: "2026-04-17",
+      });
+      const options = query.mock.calls[0]?.[0];
+      expect(options?.query).toContain(
+        "activity.started_at >= parseDateTime64BestEffort({accessStartDate:String}",
+      );
+      expect(options?.query).toContain(
+        "activity.started_at < parseDateTime64BestEffort({accessEndDateExclusive:String}",
+      );
+      expect(options?.query_params).toMatchObject({
+        accessStartDate: "2026-04-10",
+        accessEndDateExclusive: "2026-04-17",
+        accessTimezone: "America/Los_Angeles",
+      });
+    },
+  );
+
   it("omits lower-bound filters from heart-rate duration rows when days is null", async () => {
     const { store, query } = makeStore([]);
 

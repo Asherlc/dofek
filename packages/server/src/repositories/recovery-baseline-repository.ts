@@ -95,9 +95,28 @@ const recoveryMetricOrder = [
   "sleep_efficiency",
 ] as const;
 
-function buildMetrics(row: RecoveryBaselineRow): BaselineRelativeMetric[] {
+function buildMetrics(
+  row: RecoveryBaselineRow,
+  accessWindow?: AccessWindow,
+): BaselineRelativeMetric[] {
+  function build(input: Parameters<typeof buildBaselineRelativeMetric>[0]) {
+    return buildBaselineRelativeMetric(
+      accessWindow?.kind === "limited"
+        ? {
+            ...input,
+            baselineMean: null,
+            baselineStandardDeviation: null,
+            zScore: null,
+            baselineSampleCount: 0,
+            baselineCoverage: 0,
+            recentMean: null,
+            comparisonMean: null,
+          }
+        : input,
+    );
+  }
   return [
-    buildBaselineRelativeMetric({
+    build({
       metric: "hrv",
       label: "Heart Rate Variability (HRV)",
       value: row.hrv,
@@ -109,7 +128,7 @@ function buildMetrics(row: RecoveryBaselineRow): BaselineRelativeMetric[] {
       recentMean: row.hrv_mean_7d,
       comparisonMean: row.hrv_mean_previous_28d,
     }),
-    buildBaselineRelativeMetric({
+    build({
       metric: "resting_heart_rate",
       label: "Resting Heart Rate",
       value: row.resting_hr,
@@ -121,7 +140,7 @@ function buildMetrics(row: RecoveryBaselineRow): BaselineRelativeMetric[] {
       recentMean: row.rhr_mean_7d,
       comparisonMean: row.rhr_mean_previous_28d,
     }),
-    buildBaselineRelativeMetric({
+    build({
       metric: "respiratory_rate",
       label: "Respiratory Rate",
       value: row.respiratory_rate,
@@ -133,7 +152,7 @@ function buildMetrics(row: RecoveryBaselineRow): BaselineRelativeMetric[] {
       recentMean: row.rr_mean_7d,
       comparisonMean: row.rr_mean_previous_28d,
     }),
-    buildBaselineRelativeMetric({
+    build({
       metric: "sleep_efficiency",
       label: "Sleep Efficiency",
       value: row.efficiency_pct,
@@ -214,7 +233,7 @@ export class RecoveryBaselineRepository {
     return rows.map((row) =>
       dailyRecoveryBaselineSchema.parse({
         date: row.date,
-        metrics: buildMetrics(row),
+        metrics: buildMetrics(row, this.#accessWindow),
       }),
     );
   }
@@ -277,7 +296,7 @@ export class RecoveryBaselineRepository {
       rows.map((row) =>
         dailyRecoveryBaselineSchema.parse({
           date: row.date,
-          metrics: buildMetrics(row),
+          metrics: buildMetrics(row, this.#accessWindow),
         }),
       ),
     );

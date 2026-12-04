@@ -311,6 +311,44 @@ describe("cached query contract versions", () => {
     await expect(caller.dashboard(input)).resolves.toBe("fresh-contract");
     expect(resolver).toHaveBeenCalledOnce();
   });
+  it("scopes cached reads to the current limited access window", async () => {
+    const resolveHistory = vi.fn((window: NonNullable<Context["accessWindow"]>) =>
+      window.kind === "limited" ? window.startDate : "full-history",
+    );
+    const testRouter = router({
+      history: cachedProtectedQuery({ maxAge: CacheTTL.SHORT }).query(({ ctx }) =>
+        resolveHistory(ctx.accessWindow),
+      ),
+    });
+    const context = testContext({ db: {}, sensorStore: {}, userId: "user-1", timezone: "UTC" });
+    const firstWeek = testRouter.createCaller({
+      ...context,
+      accessWindow: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-07-22",
+        endDateExclusive: "2026-07-29",
+      },
+    });
+    const nextWeek = testRouter.createCaller({
+      ...context,
+      accessWindow: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-07-23",
+        endDateExclusive: "2026-07-30",
+      },
+    });
+
+    await expect(testRouter.createCaller(context).history()).resolves.toBe("full-history");
+    await expect(firstWeek.history()).resolves.toBe("2026-07-22");
+    await expect(nextWeek.history()).resolves.toBe("2026-07-23");
+    await expect(firstWeek.history()).resolves.toBe("2026-07-22");
+    expect(resolveHistory).toHaveBeenCalledTimes(3);
+  });
+
   it("rebuilds transient responses even when background completion invalidated before the response returned", async () => {
     const outputSchema = z.object({ pending: z.boolean() });
     let first = true;

@@ -2,6 +2,7 @@ import { ACTIVITY_MODALITIES, CANONICAL_ACTIVITY_TYPES } from "@dofek/training/a
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { dateSchema } from "../lib/date-schema.ts";
+import { dateWindowStartString } from "../lib/date-window.ts";
 import { AnalyticalTrainingLoadRepository } from "../repositories/analytical-training-load-repository.ts";
 import { BodyRepository } from "../repositories/body-repository.ts";
 import { DailyMetricsRepository } from "../repositories/daily-metrics-repository.ts";
@@ -20,7 +21,7 @@ import {
   listSleepEpisodes,
 } from "../repositories/sleep-episode-analysis.ts";
 import { registerAuthorizedTool } from "./authorized-tool.ts";
-import type { DofekMcpContext } from "./context.ts";
+import { accessWindowInTimezone, type DofekMcpContext } from "./context.ts";
 import {
   formatSeriesPage,
   type SeriesField,
@@ -33,7 +34,7 @@ import {
 } from "./recovery-training-series-output.ts";
 import { requireMcpScope } from "./token-repository.ts";
 import { jsonToolResult } from "./tool-result.ts";
-import { assertDateRange } from "./tool-utils.ts";
+import { restrictHistoryRange } from "./tool-utils.ts";
 
 const DEFAULT_STREAMS = ["health", "sleep", "body_weight", "training_load", "activities"] as const;
 const MAX_DAYS = 366;
@@ -121,7 +122,9 @@ export function registerRecoveryTrainingSeriesTool(
       cursor,
       limit,
     }) => {
-      assertDateRange(start_date, end_date);
+      const analysisZone = timezone ?? context.timezone;
+      const accessWindow = await accessWindowInTimezone(context, analysisZone);
+      ({ start_date, end_date } = restrictHistoryRange(start_date, end_date, accessWindow));
       if (inclusiveDays(start_date, end_date) > MAX_DAYS) {
         throw new Error(
           `get_recovery_training_series supports at most ${MAX_DAYS} inclusive days per request; split longer ranges into chunks`,
@@ -135,7 +138,14 @@ export function registerRecoveryTrainingSeriesTool(
         throw new Error("workout_finish_after is available for main_sleep rows.");
       }
       const useSleepGrain = grain === "main_sleep";
-      const analysisZone = timezone ?? context.timezone;
+      const access =
+        accessWindow?.kind === "limited"
+          ? {
+              startDate: accessWindow.startDate,
+              endDate: dateWindowStartString(accessWindow.endDateExclusive, 1),
+              timezone: analysisZone,
+            }
+          : undefined;
       const requestedStreams = [
         ...new Set(
           fields?.map((field) => FIELD_STREAMS[field]) ??
@@ -187,6 +197,7 @@ export function registerRecoveryTrainingSeriesTool(
           analysisTimezone: timezone,
           alignToProfileTimezone: true,
           providers: selectedProviders,
+          access,
         });
       };
       const repository = new RecoveryTrainingSeriesRepository(
@@ -194,7 +205,13 @@ export function registerRecoveryTrainingSeriesTool(
           ...(requestedStreams.includes("health") && sensorStore
             ? {
                 dailyMetrics: new RecoveryHealthMetricsRepository(
-                  new DailyMetricsRepository(context.db, context.userId, analysisZone, sensorStore),
+                  new DailyMetricsRepository(
+                    context.db,
+                    context.userId,
+                    analysisZone,
+                    sensorStore,
+                    accessWindow,
+                  ),
                   sensorStore,
                   context.userId,
                   analysisZone,
@@ -206,7 +223,7 @@ export function registerRecoveryTrainingSeriesTool(
             : {}),
           ...(requestedStreams.includes("body_weight") && sensorStore
             ? {
-                body: new BodyRepository(sensorStore, context.userId, analysisZone),
+                body: new BodyRepository(sensorStore, context.userId, analysisZone, accessWindow),
                 weightObservations: {
                   listRange: (startDate: string, endDate: string) =>
                     loadDirectWeightObservations(
@@ -215,6 +232,7 @@ export function registerRecoveryTrainingSeriesTool(
                       analysisZone,
                       startDate,
                       endDate,
+                      { accessWindow },
                     ),
                 },
               }
@@ -226,6 +244,7 @@ export function registerRecoveryTrainingSeriesTool(
                   sensorStore,
                   context.userId,
                   analysisZone,
+                  accessWindow,
                 ),
               }
             : {}),
@@ -239,7 +258,14 @@ export function registerRecoveryTrainingSeriesTool(
               }
             : {}),
           ...(needsNutrition
-            ? { nutrition: new FoodRepository(context.db, context.userId, analysisZone) }
+            ? {
+                nutrition: new FoodRepository(
+                  context.db,
+                  context.userId,
+                  analysisZone,
+                  accessWindow,
+                ),
+              }
             : {}),
         },
         analysisZone,
@@ -285,6 +311,7 @@ export function registerRecoveryTrainingSeriesTool(
             ...filters,
             canonicalTypes: canonical_activity_types ?? [],
           },
+          access,
         );
       }
       const rows = useSleepGrain
