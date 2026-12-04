@@ -77,6 +77,33 @@ describe("buildRotationFrames", () => {
     });
   });
 
+  it("ignores a gyro reading that repeats the seed timestamp rather than integrating zero elapsed time", () => {
+    // Each axis is finite, but the magnitude overflows; integrating zero elapsed time would give NaN.
+    const frames = buildRotationFrames(
+      [
+        reading(0, "imu", [0, 0, 1, 0, 0, 0]),
+        reading(0, "imu", [1, 0, 0, Number.MAX_VALUE, Number.MAX_VALUE, Number.MAX_VALUE]),
+      ],
+      0,
+      0,
+    );
+    expect(frames[0]?.pose).toMatchObject({ method: "estimated", headingDegrees: 0 });
+  });
+
+  it("keeps every estimated pose at unit norm across a long gyro integration", () => {
+    const readings = Array.from({ length: 3001 }, (_, index) =>
+      reading(index / 100, "imu", [3, -4, 10, 61, -47, 22]),
+    );
+    const frames = buildRotationFrames(readings, 0, 30);
+    expect(frames).toHaveLength(301);
+    for (const frame of frames) {
+      expect(frame.pose?.method).toBe("estimated");
+      const orientation = frame.pose?.orientation;
+      if (!orientation) throw new Error("Expected an estimated pose");
+      expect(Math.abs(Math.hypot(...orientation) - 1)).toBeLessThanOrEqual(4 * Number.EPSILON);
+    }
+  });
+
   it("integrates rotation at native timestamps and leaves gaps empty", () => {
     const samples = Array.from({ length: 21 }, (_, index) =>
       reading(index / 20, "imu", [0, 0, 1, 0, 0, Math.PI / 2]),

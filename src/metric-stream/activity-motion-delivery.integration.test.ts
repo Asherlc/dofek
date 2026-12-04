@@ -319,6 +319,35 @@ describe("activity motion delivery evidence (integration)", () => {
     expect(rows[0]?.recordedAt).toEqual(new Date("2026-09-10T12:50:00.000Z"));
   });
 
+  it("keeps a stored device name when a retry sends a blank, null, or empty optional name", async () => {
+    const device = "blank-name-device";
+    const { publisher } = createRecordingPublisher();
+    await writeMetricStreamRows({
+      database: context.db,
+      publisher,
+      rows: [motionRow({ deviceId: device, recordedAt: "2026-09-10T12:10:00.000Z" })],
+      trackActivityMotion: true,
+    });
+
+    for (const blankName of ["   ", null, ""]) {
+      await writeMetricStreamRows({
+        database: context.db,
+        publisher,
+        rows: [
+          motionRow({
+            deviceId: device,
+            recordedAt: "2026-09-10T12:20:00.000Z",
+            metadata: { motionDeviceType: "whoop", motionDeviceName: blankName },
+          }),
+        ],
+        trackActivityMotion: true,
+      });
+    }
+
+    const [evidence] = await evidenceFor(device, completedActivityId);
+    expect(evidence?.deviceName).toBe("Left strap");
+  });
+
   it("keeps a known device name when a later same-generation upload omits it", async () => {
     const device = "omitted-name-device";
     const { publisher, published } = createRecordingPublisher();

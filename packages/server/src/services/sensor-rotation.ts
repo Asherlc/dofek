@@ -14,7 +14,7 @@ type TimedPose = { offset: number; orientation: Quaternion };
 const radiansToDegrees = 180 / Math.PI;
 export const maximumRotationGapSeconds = 0.25;
 
-function normalizeQuaternion(values: number[]): Quaternion | null {
+function normalizeQuaternion(values: readonly number[]): Quaternion | null {
   const [real, first, second, third] = values;
   if (
     values.length !== 4 ||
@@ -211,8 +211,11 @@ export function buildRotationFrames(
       if (!rate) continue;
       if (recent(estimated, offset)) {
         const elapsed = offset - estimated.offset;
-        if (elapsed > 0)
-          estimated = { offset, orientation: integrate(estimated.orientation, rate, elapsed) };
+        if (elapsed > 0) {
+          // Renormalize each step to keep long integrations at unit length.
+          const next = normalizeQuaternion(integrate(estimated.orientation, rate, elapsed));
+          estimated = next ? { offset, orientation: next } : undefined;
+        }
       } else {
         estimated = recent(tilt, offset) ? { offset, orientation: tilt.orientation } : undefined;
       }

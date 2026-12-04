@@ -25,10 +25,12 @@ function readMotionDeviceMetadata(event: MetricStreamEventV2): MotionDeviceMetad
     throw new Error("Activity motion delivery requires motionDeviceType metadata");
   }
   const deviceName = metadata.motionDeviceName;
-  if (deviceName !== undefined && typeof deviceName !== "string") {
+  if (deviceName !== undefined && deviceName !== null && typeof deviceName !== "string") {
     throw new Error("Activity motion delivery motionDeviceName must be text");
   }
-  return { deviceType, deviceName: deviceName ?? null };
+  // Treat blank names as absent so retries preserve the stored name.
+  const trimmedName = typeof deviceName === "string" ? deviceName.trim() : "";
+  return { deviceType, deviceName: trimmedName === "" ? null : trimmedName };
 }
 
 /**
