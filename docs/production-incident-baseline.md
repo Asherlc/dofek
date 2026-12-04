@@ -41093,11 +41093,23 @@ Local qualification and CI are separate from production throughput acceptance. T
   archive retains both values while reconciliation retains one.
   [Timestamp serialization](../packages/mobile/modules/whoop-ble/ios/WhoopBleSampleSerializer.swift#L5)
   · [IMU row identity](../packages/server/src/repositories/inertial-measurement-unit-sync-repository.ts#L50).
+- **Timestamp follow-up.** In broker order, each of the four short gaps
+  starts a block of exactly 100 IMU rows spaced 10 ms apart. The blocks start
+  110, 150, 100, and 40 ms after the surrounding one-second cadence. The
+  next block returns to that cadence. All four shifts also appear in separate
+  WHOOP R18 fractional timestamp words. A read-only fetch matched 16 records
+  to two frozen R2 objects by ETag, event ID, and phone receipt time, and
+  verified both checksums and consecutive record indices around each shift.
+  This places the timing anomaly in the device-reported clock before
+  per-sample IMU timestamp assignment. The IMU wire headers were unavailable
+  for direct comparison, and the cause inside the strap remains unresolved.
+  [Frame clock decoding](../packages/mobile/modules/whoop-ble/ios/WhoopBleFrameParser.swift#L208)
+  · [Raw packet retention](../packages/mobile/modules/whoop-ble/ios/WhoopBleSensorRecord.swift#L29).
 - **Disposition.** Captured batches reached the broker hours after recording.
   The gaps longer than a second are already present in those batches.
   Other gaps longer than a second overlap archived WHOOP heart-rate
   readings. The retained telemetry cannot distinguish absent IMU frames
-  from frames discarded on the phone or explain the raw timestamp shifts.
+  from frames discarded on the phone.
   The recordings predate the merge of the
   [motion watchdog](https://github.com/Asherlc/dofek/pull/3598), which
   attempts recovery after 15 seconds without parsed live IMU.
