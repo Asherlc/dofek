@@ -134,9 +134,6 @@ function SensorReplay({
                     : `Heading ${pose.headingDegrees}°`}
                 </Text>
               </View>
-              {pose.method === "estimated" ? (
-                <Text style={styles.note}>Relative to this replay window. Heading may drift.</Text>
-              ) : null}
             </>
           ) : (
             <Text style={styles.note}>No orientation at this time</Text>
