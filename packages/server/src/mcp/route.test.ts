@@ -2,11 +2,13 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { healthExplorerSnapshotSchema } from "@dofek/mcp-contracts/health-explorer";
 import { captureException } from "dofek/lib/error-reporting";
+import { PgDialect } from "drizzle-orm/pg-core";
 import express from "express";
 import type { Options as RateLimitOptions } from "express-rate-limit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { climbingAttemptFixture } from "../repositories/climbing-test-helpers.ts";
+import { CyclingPerformanceRepository } from "../repositories/cycling-performance-repository.ts";
 import { makeMockSensorStore } from "../routers/test-helpers.ts";
 import { verifyMcpAccessToken } from "./access-token-verifier.ts";
 import { getMcpResourceUrl } from "./oauth-config.ts";
@@ -2438,97 +2440,156 @@ describe("createMcpRouter", () => {
     expect(toolTestMocks.trainingLoadListRange).toHaveBeenCalledWith("2026-08-01", "2026-09-01");
   });
 
-  it("returns exact-range cycling performance and rolling power coverage", async () => {
-    authorizeMcpToken();
-    toolTestMocks.cyclingPerformanceListRange.mockResolvedValue({
-      activities: [],
-      rolling_90_day_best: { "5s": null, "1m": null, "5m": null, "20m": null },
-      summary: {
-        power_coverage: { activities_with_power: 0, activities_total: 0, pct: 0 },
-        power_availability_by_modality: {
-          indoor: {
-            first_observed: "2026-08-01",
-            last_observed: "2026-09-01",
-            activities_with_power: 3,
-            activities_total: 4,
-            pct: 75,
-            source_providers: ["peloton"],
-          },
-          outdoor: {
-            first_observed: null,
-            last_observed: null,
-            activities_with_power: 0,
-            activities_total: 2,
-            pct: 0,
-            source_providers: [],
-          },
-          unknown: {
-            first_observed: null,
-            last_observed: null,
-            activities_with_power: 0,
-            activities_total: 0,
-            pct: 0,
-            source_providers: [],
-          },
-        },
-        elevation_gain: {
-          total_elevation_gain_m: null,
-          avg_elevation_gain_m: null,
-          coverage: { activities_with_elevation: 0, activities_total: 0, pct: 0 },
-        },
+  it.each([
+    {
+      tier: "paid",
+      window: { kind: "full", paid: true, reason: "paid_grant" },
+      start: "2026-08-01",
+      end: "2026-09-01",
+    },
+    {
+      tier: "free",
+      window: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-08-24",
+        endDateExclusive: "2026-08-31",
       },
+      start: "2026-08-24",
+      end: "2026-08-30",
+    },
+  ])(
+    "returns exact-range cycling performance for a $tier account",
+    async ({ window, start, end }) => {
+      authorizeMcpToken();
+      accessWindowMocks.getAccessWindowForUser.mockResolvedValue(window);
+      toolTestMocks.cyclingPerformanceListRange.mockResolvedValue({
+        activities: [],
+        rolling_90_day_best: { "5s": null, "1m": null, "5m": null, "20m": null },
+        summary: {
+          power_coverage: { activities_with_power: 0, activities_total: 0, pct: 0 },
+          power_availability_by_modality: {
+            indoor: {
+              first_observed: "2026-08-01",
+              last_observed: "2026-09-01",
+              activities_with_power: 3,
+              activities_total: 4,
+              pct: 75,
+              source_providers: ["peloton"],
+            },
+            outdoor: {
+              first_observed: null,
+              last_observed: null,
+              activities_with_power: 0,
+              activities_total: 2,
+              pct: 0,
+              source_providers: [],
+            },
+            unknown: {
+              first_observed: null,
+              last_observed: null,
+              activities_with_power: 0,
+              activities_total: 0,
+              pct: 0,
+              source_providers: [],
+            },
+          },
+          elevation_gain: {
+            total_elevation_gain_m: null,
+            avg_elevation_gain_m: null,
+            coverage: { activities_with_elevation: 0, activities_total: 0, pct: 0 },
+          },
+        },
+      });
+
+      const response = await request(createTestApp(makeMockSensorStore()), {
+        authorization: "Bearer good-token",
+        body: createToolCallRequest("get_cycling_performance", {
+          start_date: "2026-08-01",
+          end_date: "2026-09-01",
+        }),
+      });
+
+      expect(parseToolCallText(response.text)).toEqual({
+        range: { start_date: start, end_date: end, timezone: "UTC" },
+        activities: [],
+        rolling_90_day_best: { "5s": null, "1m": null, "5m": null, "20m": null },
+        summary: {
+          power_coverage: { activities_with_power: 0, activities_total: 0, pct: 0 },
+          power_availability_by_modality: {
+            indoor: {
+              first_observed: "2026-08-01",
+              last_observed: "2026-09-01",
+              activities_with_power: 3,
+              activities_total: 4,
+              pct: 75,
+              source_providers: ["peloton"],
+            },
+            outdoor: {
+              first_observed: null,
+              last_observed: null,
+              activities_with_power: 0,
+              activities_total: 2,
+              pct: 0,
+              source_providers: [],
+            },
+            unknown: {
+              first_observed: null,
+              last_observed: null,
+              activities_with_power: 0,
+              activities_total: 0,
+              pct: 0,
+              source_providers: [],
+            },
+          },
+          elevation_gain: {
+            total_elevation_gain_m: null,
+            avg_elevation_gain_m: null,
+            coverage: { activities_with_elevation: 0, activities_total: 0, pct: 0 },
+          },
+        },
+      });
+      expect(toolTestMocks.cyclingPerformanceListRange).toHaveBeenCalledWith(start, end);
+      expect(CyclingPerformanceRepository).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        "user-id",
+        "UTC",
+        window,
+      );
+    },
+  );
+
+  it("clamps the race forecast query to the free history dates", async () => {
+    authorizeMcpToken(["activity:read"]);
+    accessWindowMocks.getAccessWindowForUser.mockResolvedValue({
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2024-08-24",
+      endDateExclusive: "2024-08-31",
     });
 
-    const response = await request(createTestApp(makeMockSensorStore()), {
+    const response = await request(createTestApp(), {
       authorization: "Bearer good-token",
-      body: createToolCallRequest("get_cycling_performance", {
-        start_date: "2026-08-01",
-        end_date: "2026-09-01",
+      timezone: "UTC",
+      body: createToolCallRequest("get_running_race_forecast", {
+        start_date: "2024-08-01",
+        end_date: "2024-09-01",
+        target: "10k",
       }),
     });
 
-    expect(parseToolCallText(response.text)).toEqual({
-      range: { start_date: "2026-08-01", end_date: "2026-09-01", timezone: "UTC" },
-      activities: [],
-      rolling_90_day_best: { "5s": null, "1m": null, "5m": null, "20m": null },
-      summary: {
-        power_coverage: { activities_with_power: 0, activities_total: 0, pct: 0 },
-        power_availability_by_modality: {
-          indoor: {
-            first_observed: "2026-08-01",
-            last_observed: "2026-09-01",
-            activities_with_power: 3,
-            activities_total: 4,
-            pct: 75,
-            source_providers: ["peloton"],
-          },
-          outdoor: {
-            first_observed: null,
-            last_observed: null,
-            activities_with_power: 0,
-            activities_total: 2,
-            pct: 0,
-            source_providers: [],
-          },
-          unknown: {
-            first_observed: null,
-            last_observed: null,
-            activities_with_power: 0,
-            activities_total: 0,
-            pct: 0,
-            source_providers: [],
-          },
-        },
-        elevation_gain: {
-          total_elevation_gain_m: null,
-          avg_elevation_gain_m: null,
-          coverage: { activities_with_elevation: 0, activities_total: 0, pct: 0 },
-        },
-      },
+    expect(parseToolCallText(response.text)).toMatchObject({
+      status: "unavailable",
+      reason: "no_eligible_race_result",
     });
-    expect(toolTestMocks.cyclingPerformanceListRange).toHaveBeenCalledWith(
-      "2026-08-01",
-      "2026-09-01",
+    const context = vi.mocked(createDofekMcpServer).mock.calls[0]?.[0];
+    const query = context && vi.mocked(context.db.execute).mock.calls[0]?.[0];
+    if (!query) throw new Error("Expected the race forecast to query its source");
+    expect(new PgDialect().sqlToQuery(query).params).toEqual(
+      expect.arrayContaining(["2024-08-24", "2024-08-30"]),
     );
   });
 
