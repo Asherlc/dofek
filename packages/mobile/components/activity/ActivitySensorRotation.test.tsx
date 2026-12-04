@@ -1,7 +1,10 @@
+import { processingPollInterval } from "@dofek/providers/processing-status";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivitySensorRotation } from "./ActivitySensorRotation";
 import {
+  legacyRotationDevices,
+  processingRotationDevices,
   rotationActivityId,
   rotationDevices,
   rotationReplay,
@@ -37,6 +40,7 @@ vi.mock("@react-native-community/slider", () => ({
 
 describe("ActivitySensorRotation", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     queries.devices.mockReturnValue({ data: rotationDevices });
     queries.replay.mockImplementation(({ sourceId, offsetSeconds }) => ({
       data: rotationReplay(sourceId, offsetSeconds),
@@ -54,7 +58,7 @@ describe("ActivitySensorRotation", () => {
   it("switches devices and displays tilt without a heading", () => {
     render(<ActivitySensorRotation activityId={rotationActivityId} />);
     expect(screen.getByText("Recorded orientation")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Ankle sensor" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ankle sensor · Motion sensor" }));
     expect(queries.replay).toHaveBeenLastCalledWith(
       { id: rotationActivityId, sourceId: "ankle", offsetSeconds: 30 },
       expect.anything(),
@@ -119,5 +123,60 @@ describe("ActivitySensorRotation", () => {
     queries.devices.mockReturnValue({ error: new Error("Motion data is unavailable.") });
     render(<ActivitySensorRotation activityId={rotationActivityId} />);
     expect(screen.getByText("Motion data is unavailable.")).toBeTruthy();
+  });
+
+  it("shows a processing device as live status with no replay query while the other device stays playable", () => {
+    queries.devices.mockReturnValue({ data: processingRotationDevices });
+    render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(screen.getByText("Processing motion data…")).toBeTruthy();
+    expect(screen.getByText("Left strap")).toBeTruthy();
+    expect(screen.getByText("WHOOP strap")).toBeTruthy();
+    expect(screen.queryByLabelText("Rotation timeline")).toBeNull();
+    expect(queries.replay).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Ankle sensor · Motion sensor" }));
+    expect(screen.queryByText("Processing motion data…")).toBeNull();
+    expect(screen.getByLabelText("Rotation timeline")).toBeTruthy();
+    expect(queries.replay).toHaveBeenLastCalledWith(
+      { id: rotationActivityId, sourceId: "ankle", offsetSeconds: 30 },
+      expect.anything(),
+    );
+  });
+
+  it("moves a processing device to replay under the same device key when its projection settles", () => {
+    queries.devices.mockReturnValue({ data: processingRotationDevices });
+    const { rerender } = render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(screen.getByText("Processing motion data…")).toBeTruthy();
+
+    queries.devices.mockReturnValue({ data: rotationDevices });
+    rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(screen.queryByText("Processing motion data…")).toBeNull();
+    expect(screen.getByText("Recorded orientation")).toBeTruthy();
+    expect(queries.replay).toHaveBeenLastCalledWith(
+      { id: rotationActivityId, sourceId: "wrist", offsetSeconds: 0 },
+      expect.anything(),
+    );
+  });
+
+  it("names each device and its type separately in the device list", () => {
+    render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(screen.getByRole("button", { name: "Left strap · WHOOP strap" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Ankle sensor · Motion sensor" })).toBeTruthy();
+  });
+
+  it("polls inventory at the active processing interval only while a device is processing", () => {
+    render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    const options = queries.devices.mock.calls[0]?.[1];
+    expect(options.refetchInterval({ state: { data: processingRotationDevices } })).toBe(
+      processingPollInterval("active"),
+    );
+    expect(options.refetchInterval({ state: { data: rotationDevices } })).toBe(false);
+  });
+
+  it("uses the generic type and existing label for older responses without motion devices", () => {
+    queries.devices.mockReturnValue({ data: legacyRotationDevices });
+    render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(screen.getByRole("button", { name: "Wrist sensor · Motion sensor" })).toBeTruthy();
+    expect(screen.getByText("Recorded orientation")).toBeTruthy();
   });
 });

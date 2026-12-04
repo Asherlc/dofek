@@ -8,12 +8,13 @@ import { z } from "zod";
 import { trpc } from "../../lib/trpc";
 import { ActivitySensorRotation } from "./ActivitySensorRotation";
 import {
+  processingRotationDevices,
   rotationActivityId,
   rotationDevices,
   rotationReplay,
 } from "./ActivitySensorRotation.fixtures";
 
-type Scenario = "devices" | "loading" | "error" | "empty" | "estimated";
+type Scenario = "devices" | "processing" | "loading" | "error" | "empty" | "estimated";
 const replayInput = z.object({ sourceId: z.string(), offsetSeconds: z.number() });
 
 function Preview({ scenario }: { scenario: Scenario }) {
@@ -30,7 +31,11 @@ function Preview({ scenario }: { scenario: Scenario }) {
             else {
               if (op.path === "activitySensorRotation.devices") {
                 const data =
-                  scenario === "empty" ? { ...rotationDevices, devices: [] } : rotationDevices;
+                  scenario === "empty"
+                    ? { ...rotationDevices, devices: [], motionDevices: [] }
+                    : scenario === "processing"
+                      ? processingRotationDevices
+                      : rotationDevices;
                 observer.next?.({ result: { data } });
               } else {
                 const input = replayInput.parse(op.input);
@@ -73,7 +78,8 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const RecordedAndTilt: Story = {};
+export const WhoopAndGenericSensor: Story = {};
+export const Processing: Story = { args: { scenario: "processing" } };
 export const EstimatedRotation: Story = { args: { scenario: "estimated" } };
 export const Loading: Story = { args: { scenario: "loading" } };
 export const Empty: Story = { args: { scenario: "empty" } };

@@ -91,9 +91,13 @@ when the authenticated user changes.
 
 ## Development
 
-On activity details with recorded motion data, **Sensor rotation** lets you
-select a device, scrub the activity timeline and play its orientation in 3D.
-The panel labels recorded orientation, estimated rotation and tilt-only data.
+On activity details with recorded motion data, **Sensor rotation** sits at the
+bottom of the page. It lists each device as its name and type, such as
+"Left strap · WHOOP strap". A device whose raw upload is still processing shows
+a live status instead of its player and polls until it is ready. Ready devices
+scrub the activity timeline and play their orientation: WHOOP straps draw a band
+with a sensor pod, and other devices draw their faces in gray. The panel labels
+recorded orientation, estimated rotation and tilt-only data.
 See the [server replay contract](../server/src/contracts/activity-sensor-rotation.ts).
 
 Activity details show attached climbing logs and same-day attachment suggestions

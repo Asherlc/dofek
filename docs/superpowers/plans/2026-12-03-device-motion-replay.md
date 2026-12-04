@@ -41,10 +41,10 @@ Use the IMU ingestion path, activity rotation contract, router, repository, and 
 
 Use the existing web and mobile rotation components, shared IMU replay code, and their colocated fixtures and stories.
 
-- [ ] Reproduce the loading-to-processing-to-replay transition, orientation-only playback, stale inventory during background refresh, and changing to a ready device while another processes. Include both name and type in device presentation when the values differ.
-- [ ] Poll the inventory while a device is processing and show the status in place of its player. Stop polling on completion using the existing polling convention. Preserve errors and accessible labels.
-- [ ] Add the normalized orientation quaternion to replay poses while preserving existing face coordinates and angle readouts. Project the artwork from that pose in shared `@dofek/imu` render geometry. Render a closed, neutral-toned WHOOP band with a discernible pod and clasp. Keep a subdued model for other devices. Use the SVG renderers already installed on both platforms and preserve playback using legacy pose output.
-- [ ] Run focused tests and review ready, processing, and generic-device stories on both platforms.
+- [x] Reproduce the loading-to-processing-to-replay transition, orientation-only playback, stale inventory during background refresh, and changing to a ready device while another processes. Include both name and type in device presentation when the values differ.
+- [x] Poll the inventory while a device is processing and show the status in place of its player. Stop polling on completion using the existing polling convention. Preserve errors and accessible labels.
+- [x] Add the normalized orientation quaternion to replay poses while preserving existing face coordinates and angle readouts. Project the artwork from that pose in shared `@dofek/imu` render geometry. Render a closed, neutral-toned WHOOP band with a discernible pod and clasp. Keep a subdued model for other devices. Use the SVG renderers already installed on both platforms and preserve playback using legacy pose output.
+- [x] Run focused tests and review ready, processing, and generic-device stories on both platforms. The 206 activity page, player, and geometry tests passed. The web and mobile Storybook previews showed the processing status, switched to replay for a second device, and rendered the WHOOP band from its recorded pose.
 
 ## Task 4. Verify and push
 

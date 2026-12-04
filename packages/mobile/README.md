@@ -161,8 +161,12 @@ runs without cadence; older responses simply omit the readout. A recorded positi
 server-computed pace appears in the key stats as a unit-specific Avg Pace, while
 older, zero-speed, and non-running responses keep Avg Speed.
 
-In the activity overview, **Sensor rotation** appears when the activity has
-usable motion samples. Select a sensor and scrub or play its orientation.
+In the activity overview, **Sensor rotation** appears at the bottom of the
+overview when the activity has usable motion samples. Each device is listed as
+its name and type. A device whose raw upload is still processing shows a live
+status and polls until it is ready. Ready devices scrub and play their
+orientation, with WHOOP straps drawn as a band with a sensor pod and other
+devices drawn in gray.
 See the [rotation panel](components/activity/ActivitySensorRotation.tsx).
 
 Activity details show downloaded photos in [ActivityImages](components/ActivityImages.tsx),
