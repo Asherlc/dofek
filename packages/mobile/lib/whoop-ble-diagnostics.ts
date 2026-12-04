@@ -71,6 +71,32 @@ export class WhoopBleDiagnostics {
         reason: nativeEvent.reason,
         previousConnectionState: nativeEvent.previousConnectionState,
         restoredPeripheralCount: nativeEvent.restoredPeripheralCount,
+        ...(nativeEvent.historySummary
+          ? {
+              historyReconnectWindowStartedAt: nativeEvent.historySummary.windowStartedAt,
+              historyReconnectWindowEndedAt: nativeEvent.historySummary.windowEndedAt,
+              historyReconnectDurationMs: nativeEvent.historySummary.durationMs,
+              historyReconnectManagedHistorySupported:
+                nativeEvent.historySummary.managedHistorySupported,
+              historyReconnectManagedHistoryEnabled:
+                nativeEvent.historySummary.managedHistoryEnabled,
+              historyReconnectRequestAttempted: nativeEvent.historySummary.historyRequestAttempted,
+              historyReconnectReplayTerminalStatus: nativeEvent.historySummary.replayTerminalStatus,
+              historyReconnectEndReason: nativeEvent.historySummary.observationEndReason,
+              historyReconnectBiometricFrameCount:
+                nativeEvent.historySummary.biometricReplayFrameCount,
+              historyReconnectHistoricalImuPacketCount:
+                nativeEvent.historySummary.historicalImuPacketCount,
+              historyReconnectDecodedSampleCount:
+                nativeEvent.historySummary.historicalImuDecodedSampleCount,
+              historyReconnectQueuedSampleCount:
+                nativeEvent.historySummary.historicalImuQueuedSampleCount,
+              historyReconnectQueuedOldestTimestamp:
+                nativeEvent.historySummary.historicalImuQueuedOldestTimestamp,
+              historyReconnectQueuedNewestTimestamp:
+                nativeEvent.historySummary.historicalImuQueuedNewestTimestamp,
+            }
+          : {}),
         connectionAccountProvenance: "unknown",
         connectionHistoryOverflowCount: stats.connectionDiagnostics.overflowCount,
         trigger,

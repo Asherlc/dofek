@@ -35,7 +35,8 @@ final class WhoopBleConnectionDiagnostics {
         error: Error? = nil,
         reason: String? = nil,
         previousConnectionState: String? = nil,
-        restoredPeripheralCount: Int? = nil
+        restoredPeripheralCount: Int? = nil,
+        historySummary: [String: Any]? = nil
     ) {
         var entry: [String: Any] = [
             "eventId": UUID().uuidString,
@@ -51,6 +52,7 @@ final class WhoopBleConnectionDiagnostics {
         entry["reason"] = reason
         entry["previousConnectionState"] = previousConnectionState
         entry["restoredPeripheralCount"] = restoredPeripheralCount
+        entry["historySummary"] = historySummary
         if let error = error as NSError? {
             entry["errorDomain"] = error.domain
             entry["errorCode"] = error.code
@@ -62,6 +64,16 @@ final class WhoopBleConnectionDiagnostics {
             events.removeFirst(excess)
             overflowCount += excess
         }
+        diagnosticDefaults.set(payload, forKey: Self.historyKey)
+    }
+
+    /// Drop retained reconnect summaries without discarding generic connection
+    /// events. Used when the account/server binding is replaced or history is
+    /// disabled; full account erasure still uses `clear()`.
+    func removeHistorySummaries() {
+        let retained = events.filter { $0["event"] as? String != "history_reconnect_summary" }
+        guard retained.count != events.count else { return }
+        events = retained
         diagnosticDefaults.set(payload, forKey: Self.historyKey)
     }
 

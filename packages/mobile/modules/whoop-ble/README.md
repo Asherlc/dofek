@@ -381,8 +381,16 @@ retains metadata in UserDefaults before JavaScript reporting: stable event IDs,
 native occurrence times, native session and process identity, connection and
 central-manager states, reconnect intent, and Bluetooth error domain/code/description.
 It also records restoration and application handshake failures, distinguishing
-those failures from an upstream Bluetooth disconnect. The history contains no
-sensor samples, reads do not consume events, and account erasure clears it.
+those failures from an upstream Bluetooth disconnect. A previously streaming
+reconnect adds one `history_reconnect_summary` event with an optional nested
+metadata summary: the bounded two-minute window, history capability and
+preference on that link, whether the existing request was sent, the replay's
+terminal status, and separate validated R18, `0x34`, decoded, and queued counts
+with exact source-time bounds. It never carries sample values or tokens; zero
+history still produces a summary, and an unresolved replay is not proof of no
+retained motion. See the [protocol runbook](../../../../docs/whoop-ble-protocol.md#reconnect-history-telemetry)
+for the flattened Axiom fields and query. The history contains no sensor
+samples, reads do not consume events, and account erasure clears it.
 The [app diagnostics reporter](../../lib/whoop-ble-diagnostics.ts) sends each
 unseen event through the existing logger when JavaScript takes a snapshot;
 replays after restart retain the same event IDs and mark account provenance
