@@ -1291,6 +1291,25 @@ describe("CorrelationRepository", () => {
     });
   });
 
+  it("exports correlation outcomes only for dates inside the account history window", async () => {
+    vi.mocked(joinByDate).mockReturnValueOnce(
+      ["2024-06-04", "2024-06-05", "2024-06-11", "2024-06-12"].map((date) =>
+        makeJoinedDay({ date, resting_hr: 60 }),
+      ),
+    );
+    const repo = new CorrelationRepository(makeDb(), "user-1", "UTC", makeSensorStore(), {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2024-06-05",
+      endDateExclusive: "2024-06-12",
+    });
+
+    const outcomes = await repo.listMetricOutcomes("resting_hr", null, "2024-06-12");
+
+    expect(outcomes.map(({ date }) => date)).toEqual(["2024-06-05", "2024-06-11"]);
+  });
+
   describe("listObservations", () => {
     it("strips provenance before joining and merges sorted daily and nutrition evidence", async () => {
       vi.mocked(joinByDate).mockReturnValueOnce([

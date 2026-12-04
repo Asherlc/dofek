@@ -127,7 +127,7 @@ export class StressRepository extends BaseRepository {
     );
 
     const storedParams =
-      this.accessWindow?.kind === "limited"
+      this.accessWindow.kind === "limited"
         ? null
         : await loadPersonalizedParams(this.db, this.userId);
     const effective = getEffectiveParams(storedParams);

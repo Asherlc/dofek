@@ -175,12 +175,6 @@ export function SettingsPage() {
                     </p>
                   ) : null}
                 </div>
-                {!billingStatus.data.hasFullAccess && (
-                  <p className="text-sm text-subtle">
-                    Unlock your full health and fitness history, including long-term trends for
-                    workouts, sleep, and nutrition.
-                  </p>
-                )}
                 <div className="flex flex-wrap items-center gap-2">
                   {!billingStatus.data.hasFullAccess && (
                     <button

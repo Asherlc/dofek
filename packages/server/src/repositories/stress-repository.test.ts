@@ -389,6 +389,7 @@ describe("StressRepository", () => {
       const repo = new StressRepository(db, "user-1", "UTC", sensorStore);
       await repo.getStressScores(90, "2024-01-15");
       expect(sensorStore.query).toHaveBeenCalledTimes(1);
+      expect(sensorStore.query.mock.calls[0]?.[1]).toContain("hrv_z_score, resting_hr_z_score");
       expect(db.execute).toHaveBeenCalledTimes(1);
     });
 

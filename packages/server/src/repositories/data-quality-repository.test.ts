@@ -694,6 +694,7 @@ describe("DataQualityRepository", () => {
       status: "informational",
       count: 0,
       title: "Outlier detection unavailable",
+      details: [],
     });
     expect(mockNutritionQuality).toHaveBeenCalledWith(4);
     expect(mockAnomalyHistory).not.toHaveBeenCalled();
