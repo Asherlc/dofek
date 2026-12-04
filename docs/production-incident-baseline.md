@@ -41475,3 +41475,20 @@ Local qualification and CI are separate from production throughput acceptance. T
   limits. The pinned image started BuildKit v0.35.1 and built a smoke-test
   image locally. Verify both jobs in GitHub Actions.
   [GitHub Actions limits](https://docs.github.com/en/actions/reference/limits#docker-hubs-rate-limit-for-github-actions).
+
+## 2026-12-04 (UTC) — DOMPurify advisory blocked the IMU replay PR
+
+- **Impact and evidence.** The Dependency Audit for PR #3603 failed at
+  `pnpm audit --prod --audit-level=high --ignore-registry-errors`. Its first
+  blocking finding was high-severity `GHSA-hrxw-jjj6-2g2j` through
+  `packages/web → posthog-js → dompurify`. The audit exited 1 and blocked the
+  repository checks for the PR. [Failed audit](https://github.com/Asherlc/dofek/actions/runs/47248082083/job/144757401313).
+- **Cause and fix.** The workspace pinned DOMPurify 3.4.17, which falls in the
+  advisory's affected range below 3.5.0. The existing override and its lockfile
+  entry now pin 3.5.1, the latest stable release at the time of the fix.
+  [Advisory](https://github.com/advisories/GHSA-hrxw-jjj6-2g2j) · [DOMPurify 3.5.1](https://github.com/cure53/DOMPurify/releases/tag/3.5.1).
+- **Validation and remaining risk.** A frozen install linked 3.5.1 through
+  PostHog. The same audit command and repository dependency-security checks
+  passed locally, along with workspace lint and typechecks, the production web
+  build, and 134 targeted web tests. The audit still reports 22 moderate and
+  three low findings.
