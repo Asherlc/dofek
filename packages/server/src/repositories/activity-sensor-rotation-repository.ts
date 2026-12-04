@@ -46,7 +46,6 @@ const receiptSchema = z.object({
   deviceId: z.string().nullable(),
   version: z.string(),
   generation: z.string(),
-  isDeleted: z.number().int(),
 });
 const readingSchema = z.object({
   offsetSeconds: z.number(),
@@ -146,12 +145,10 @@ function isPending(
   stagedPending: ReadonlySet<string>,
 ): boolean {
   if (isSettled(item, projected)) return false;
-  const receipt = matchingReceipt(receipts, item);
-  if (receipt === undefined) return true;
-  if (receipt.isDeleted !== 0) return false;
-  const servingRow = matchingReceipt(serving, item);
-  if (servingRow === undefined) return stagedPending.has(itemKey(item));
-  return servingRow.isDeleted === 0;
+  if (matchingReceipt(receipts, item) === undefined) return true;
+  // A serving row, live or tombstone, waits for its own projection before the receipt settles.
+  if (matchingReceipt(serving, item) !== undefined) return true;
+  return stagedPending.has(itemKey(item));
 }
 
 /** Seconds of replay available for the window; climbing logs have no motion timeline. */
@@ -270,10 +267,8 @@ export class ActivitySensorRotationRepository {
       unprojected.length > 0
         ? await this.#receipts(MOTION_SAMPLE_EVIDENCE_TABLE, window, unprojected)
         : [];
-    const consumed = unprojected.filter((item) => {
-      const receipt = matchingReceipt(receipts, item);
-      return receipt !== undefined && receipt.isDeleted === 0;
-    });
+    // A narrow tombstone still confirms consumption; only its serving row decides what waits.
+    const consumed = unprojected.filter((item) => matchingReceipt(receipts, item) !== undefined);
     const serving =
       consumed.length > 0 ? await this.#receipts(METRIC_STREAM_TABLE, window, consumed) : [];
     // Rare case: the sink served an earlier chunk, then excluded this receipt's tail. The earlier
@@ -333,8 +328,7 @@ export class ActivitySensorRotationRepository {
     return this.#store.query(
       receiptSchema,
       `SELECT toString(id) AS sampleId, provider_id AS providerId, device_id AS deviceId,
-          toString(version) AS version, toString(generation) AS generation,
-          is_deleted AS isDeleted
+          toString(version) AS version, toString(generation) AS generation
         FROM ${table} FINAL
         WHERE user_id = {userId:UUID}
           AND id IN {sampleIds:Array(UUID)}
@@ -361,7 +355,7 @@ export class ActivitySensorRotationRepository {
       receiptSchema,
       `SELECT toString(stream.id) AS sampleId, stream.provider_id AS providerId,
           stream.device_id AS deviceId, toString(stream.version) AS version,
-          toString(stream.generation) AS generation, stream.is_deleted AS isDeleted
+          toString(stream.generation) AS generation
         FROM ${METRIC_STREAM_TABLE} AS stream FINAL
         WHERE stream.user_id = {userId:UUID}
           AND tuple(stream.provider_id, ifNull(stream.device_id, ''), stream.generation)

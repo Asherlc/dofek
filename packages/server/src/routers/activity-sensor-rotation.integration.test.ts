@@ -620,6 +620,69 @@ describe("activity sensor rotation devices through the protected router", () => 
       ]);
     });
 
+    it("keeps a receipt processing until its own projected tombstone settles, despite an older live projection", async () => {
+      const scenario = await createScenario();
+      const earlierSampleId = randomUUID();
+      const sampleId = randomUUID();
+      // An earlier live chunk is already projected, so the device has a playable fallback.
+      await insertSensorRows(scenario.userId, [
+        {
+          id: earlierSampleId,
+          device_id: wristUuid,
+          provider_id: "apple_motion",
+          channel: "accel",
+          vector: [0, 0, 1],
+          metadata: '{"motionDeviceType":"whoop"}',
+          refresh_version: 9,
+          recorded_at: "2026-12-03 12:00:00.100000",
+        },
+      ]);
+      await insertEvidence(scenario, { sampleId, operationRevision: 5n });
+      await insertClickHouseRows(MOTION_SAMPLE_EVIDENCE_TABLE, [
+        { ...receiptBase, id: sampleId, user_id: scenario.userId, version: 11, is_deleted: 1 },
+      ]);
+      await insertClickHouseRows(METRIC_STREAM_TABLE, [
+        {
+          ...receiptBase,
+          id: sampleId,
+          user_id: scenario.userId,
+          vector: [0, 0, 1, 0, 0, 0],
+          version: 12,
+          is_deleted: 1,
+        },
+      ]);
+      const caller = callerFor(scenario.userId);
+
+      const unprojected = await caller.devices({ id: scenario.activityId });
+      expect(unprojected.motionDevices).toEqual([
+        {
+          status: "processing",
+          deviceKey: deviceKey(wristUuid),
+          deviceName: "Left strap",
+          deviceType: "whoop",
+        },
+      ]);
+
+      await insertSensorRows(scenario.userId, [
+        {
+          id: sampleId,
+          device_id: wristUuid,
+          provider_id: "apple_motion",
+          channel: "accel",
+          vector: [0, 0, 1],
+          metadata: '{"motionDeviceType":"whoop"}',
+          refresh_version: 12,
+          recorded_at: "2026-12-03 12:00:00.500000",
+          _peerdb_is_deleted: 1,
+        },
+      ]);
+      // The projected tombstone settles the receipt; the earlier live chunk remains playable.
+      const settled = await caller.devices({ id: scenario.activityId });
+      expect(settled.motionDevices).toEqual([
+        expect.objectContaining({ status: "ready", deviceKey: deviceKey(wristUuid) }),
+      ]);
+    });
+
     it("keeps a same-revision serving row waiting for projection as processing", async () => {
       const scenario = await createScenario();
       const sampleId = randomUUID();
