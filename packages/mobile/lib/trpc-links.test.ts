@@ -65,7 +65,43 @@ describe("createMobileTrpcLinks", () => {
     expect(motionFinished).toHaveBeenCalledOnce();
   });
 
-  it("keeps dashboard requests independent and batches other requests by operation type", async () => {
+  it("cancels a timeline request while another request completes", async () => {
+    let timelineSignal: AbortSignal | null | undefined;
+    const fetchImpl = vi.fn<typeof fetch>((input, options) => {
+      if (!String(input).includes("activitySensorRotation.timelinePage")) {
+        return Promise.resolve(Response.json([{ result: { data: "ok" } }]));
+      }
+      const signal = options?.signal;
+      if (!signal) throw new Error("Expected the timeline request to carry an abort signal");
+      timelineSignal = signal;
+      return new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    });
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({
+        url: "https://dofek.test/api/trpc",
+        fetch: fetchImpl,
+        methodOverride: "POST",
+      }),
+    });
+    const controller = new AbortController();
+    const timeline = client.query(
+      "activitySensorRotation.timelinePage",
+      {},
+      { signal: controller.signal },
+    );
+    const result = expect(timeline).rejects.toThrow();
+    const inventory = client.query("processing.status");
+
+    await vi.waitFor(() => expect(timelineSignal).toBeDefined());
+    controller.abort();
+    await result;
+    await expect(inventory).resolves.toBe("ok");
+    expect(timelineSignal).toMatchObject({ aborted: true });
+  });
+
+  it("keeps dashboard and timeline requests independent and batches other requests by operation type", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
       const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
@@ -85,6 +121,7 @@ describe("createMobileTrpcLinks", () => {
       client.query("mobileDashboard.recovery"),
       client.query("mobileDashboard.trainingV2"),
       client.query("insights.findings", {}),
+      client.query("activitySensorRotation.timelinePage", {}),
       client.query("processing.status"),
       client.query("anomalyDetection.check"),
       client.mutation("healthKitSync.recordSync", {}),
