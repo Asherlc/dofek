@@ -41533,3 +41533,19 @@ Local qualification and CI are separate from production throughput acceptance. T
   rebuilt app on a reachable iPhone.
   [Replay regression](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BInboxWriteTests.swift)
   · [Queue design](superpowers/specs/2026-12-03-whoop-chunk-upload-design.md).
+
+## 2026-12-04 (UTC) — DOMPurify advisory blocked the WHOOP PR's dependency audit
+
+- **Impact and cause.** The Dependency Audit job for PR #3602 failed at
+  `pnpm audit --prod --audit-level=high --ignore-registry-errors`. Its first
+  high-severity finding was GHSA-hrxw-jjj6-2g2j for DOMPurify `3.4.17`, pinned
+  by the existing workspace override and pulled in by web PostHog. The audit
+  exited with code 1 and blocked the required CI Gate. The PR remained open and
+  no production release ran from it. [Failed audit](https://github.com/Asherlc/dofek/actions/runs/47247525568/job/144754536086)
+  · [Security advisory](https://github.com/advisories/GHSA-hrxw-jjj6-2g2j).
+- **Fix and verification.** The existing override and lockfile now pin DOMPurify
+  `3.5.1`. The original audit reproduced locally before the change and exited
+  zero afterward, with three low and 22 moderate findings. The hosted audit
+  and the required checks verify the updated revision before merge.
+  [DOMPurify release](https://github.com/cure53/DOMPurify/releases/tag/3.5.1)
+  · [PR checks](https://github.com/Asherlc/dofek/pull/3602/checks).
