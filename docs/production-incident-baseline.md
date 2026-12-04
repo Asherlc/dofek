@@ -41071,3 +41071,36 @@ Local qualification and CI are separate from production throughput acceptance. T
   `activity-sensor-sample-read-model.integration.test.ts` passed afterward.
   Wait for required CI on the correction, then recheck affected dependency
   branches on the corrected base.
+
+## 2026-12-03 — WHOOP motion gaps traced to capture and overlapping timestamps
+
+- **Impact.** Four December 1–2 activity windows on one phone contained
+  gaps longer than 30 ms in the archived six-axis WHOOP stream. Three
+  gaps of 39–87 seconds coincided with CoreBluetooth disconnect and
+  reconnect sequences. Native capture snapshots report a frozen IMU
+  receive counter during those reconnects and fresh samples after recovery.
+  The cause of the link timeouts remains unresolved.
+  [CoreBluetooth timeout](https://developer.apple.com/documentation/corebluetooth/cberror-swift.struct/code/connectiontimeout)
+  · [Native diagnostics](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility).
+- **Evidence.** For every gap longer than a second, a broker-acknowledged
+  reservation spans both edges and all 500 accepted samples are in R2. In
+  the separate short-gap case, eight verified R2 archive shards contain all
+  33,000 rows from 66 acknowledged reservations. Distinct vectors share
+  timestamps in eight of those batches. The 160 ms hole coincides with
+  an approximately one-second block shifted forward by 150 ms, then a
+  backward jump. That reservation has 500 raw rows and 485 unique timestamps.
+  Ingest uses device, channel, and timestamp for row identity, so the raw
+  archive retains both values while reconciliation retains one.
+  [Timestamp serialization](../packages/mobile/modules/whoop-ble/ios/WhoopBleSampleSerializer.swift#L5)
+  · [IMU row identity](../packages/server/src/repositories/inertial-measurement-unit-sync-repository.ts#L50).
+- **Disposition.** Captured batches reached the broker hours after recording.
+  The gaps longer than a second are already present in those batches.
+  Other gaps longer than a second overlap archived WHOOP heart-rate
+  readings. The retained telemetry cannot distinguish absent IMU frames
+  from frames discarded on the phone or explain the raw timestamp shifts.
+  The recordings predate the merge of the
+  [motion watchdog](https://github.com/Asherlc/dofek/pull/3598), which
+  attempts recovery after 15 seconds without parsed live IMU.
+  For recurrence, record native notification arrival, parsed IMU frame
+  sequence and device time, then compare the ordered raw archive with its
+  reconciled timestamps. The investigation used read-only production access.
