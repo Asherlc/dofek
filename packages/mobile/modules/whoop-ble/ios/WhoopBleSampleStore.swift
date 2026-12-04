@@ -135,20 +135,6 @@ final class WhoopBleSampleStore {
                 id INTEGER PRIMARY KEY, stream TEXT NOT NULL, device TEXT NOT NULL,
                 timestamp REAL NOT NULL, payload BLOB NOT NULL, batch TEXT)
             """)
-        // Staging inbox: one compressed row per retained stream of one notification.
-        // No secondary indexes; promotion drains it in rowid order into `samples`.
-        try execute("""
-            CREATE TABLE IF NOT EXISTS incoming_samples (
-                id INTEGER PRIMARY KEY, stream TEXT NOT NULL, device TEXT NOT NULL,
-                count INTEGER NOT NULL, oldest REAL NOT NULL, newest REAL NOT NULL, payload BLOB NOT NULL)
-            """)
-        // Older binaries rotate ownership with INSERT OR REPLACE on this key.
-        // Fencing the inbox here prevents their staged rows surviving a downgrade.
-        try execute("""
-            CREATE TRIGGER IF NOT EXISTS incoming_samples_clear_on_generation
-            AFTER INSERT ON metadata WHEN NEW.key = 'generation'
-            BEGIN DELETE FROM incoming_samples; END
-            """)
         try execute("CREATE INDEX IF NOT EXISTS samples_stream_device ON samples(stream, device, id)")
         try execute("CREATE INDEX IF NOT EXISTS samples_stream_id ON samples(stream, id)")
         try execute("CREATE INDEX IF NOT EXISTS samples_timestamp ON samples(timestamp)")
@@ -168,6 +154,7 @@ final class WhoopBleSampleStore {
         for stream in WhoopUploadStream.allCases {
             try execute("INSERT OR IGNORE INTO stats(stream) VALUES (?)", [stream.rawValue])
         }
+        try prepareChunkSchema()
         if try metadata("generation") == nil { try setMetadata("generation", UUID().uuidString) }
         try finishPendingPurgeLocked()
         // A previous binary could advance the durable cutoff without knowing
@@ -196,20 +183,8 @@ final class WhoopBleSampleStore {
     func reserve(
         stream: WhoopUploadStream,
         limit: Int = 500,
-        includeInbox: Bool = true,
         reportWrites: ((WhoopSQLiteWriteMeasurement?) -> Void)? = nil
     ) throws -> WhoopStoredBatch? {
-        // Promotion runs before the measured transaction so staging writes never
-        // contaminate reservation-only write telemetry. An existing reservation or
-        // a nonpositive limit must never wait on an unreadable inbox.
-        if includeInbox {
-            let shouldDrain = try synchronized {
-                guard limit > 0, try readBinding() != nil else { return false }
-                let batches = try readBatches()
-                return !batches.contains { $0.stream == stream }
-            }
-            if shouldDrain { try drainInbox() }
-        }
         var reserved = false
         let measurementCallback: ((WhoopSQLiteWriteMeasurement?) -> Void)?
         if let reportWrites {
@@ -222,46 +197,58 @@ final class WhoopBleSampleStore {
         return try transaction(reportWrites: measurementCallback) {
             if let existing = try readBatches().first(where: { $0.stream == stream }) { return existing }
             guard limit > 0, let binding = try readBinding() else { return nil }
-            let head = try rows("SELECT device FROM samples WHERE stream = ? ORDER BY id LIMIT 1", [stream.rawValue])
-            guard let first = head.first else { return nil }
-            let device: String = try field("device", in: first)
-            let candidates = try rows(
-                "SELECT id, payload FROM samples WHERE stream = ? AND device = ? ORDER BY id LIMIT ?",
-                [stream.rawValue, device, min(limit, stream.batchLimit)]
-            )
-            var selected: [[String: Any]] = []
-            var payloadBytes = 0
-            for candidate in candidates {
-                let payload: Data = try field("payload", in: candidate)
-                guard payloadBytes + payload.count + selected.count + 2048 <= stream.bodyLimit else { break }
-                selected.append(candidate)
-                payloadBytes += payload.count
+            let limit = min(limit, stream.batchLimit)
+            let batch: WhoopStoredBatch?
+            if let head = try rows("SELECT device FROM samples WHERE stream = ? ORDER BY id LIMIT 1", [stream.rawValue]).first {
+                batch = try reserveIndexed(stream: stream, device: field("device", in: head), limit: limit, binding: binding)
+            } else {
+                batch = try reserveChunks(stream: stream, limit: limit, binding: binding)
             }
-            guard !selected.isEmpty else { throw StoreError("WHOOP sensor record exceeds the upload body limit") }
-            let id = UUID().uuidString
-            let generation = try currentGeneration()
-            let payloads = try selected.map { row -> Any in
-                let payload: Data = try field("payload", in: row)
-                return try JSONSerialization.jsonObject(with: payload)
-            }
-            var input: [String: Any] = [
-                "deviceId": device, "samples": payloads,
-                "telemetry": ["batchId": id, "bufferInstanceId": generation],
-            ]
-            if stream == .imu { input["deviceType"] = "whoop" }
-            let body = try JSONSerialization.data(withJSONObject: input, options: [.sortedKeys])
-            guard body.count <= stream.bodyLimit else { throw StoreError("WHOOP upload body exceeds its size limit") }
-            try execute("INSERT INTO batches VALUES (?, ?, ?, ?, ?, ?)", [id, generation, stream.rawValue, device, body, selected.count])
-            for row in selected {
-                let rowId: Int = try field("id", in: row)
-                try execute("UPDATE samples SET batch = ? WHERE id = ?", [id, rowId])
-            }
-            reserved = true
-            return WhoopStoredBatch(
-                id: id, generation: generation, binding: binding, stream: stream,
-                deviceId: device, body: body, sampleCount: selected.count
-            )
+            reserved = batch != nil
+            return batch
         }
+    }
+
+    func reserveIndexed(
+        stream: WhoopUploadStream, device: String, limit: Int, binding: WhoopUploadBinding
+    ) throws -> WhoopStoredBatch {
+        let candidates = try rows(
+            "SELECT id, payload FROM samples WHERE stream = ? AND device = ? ORDER BY id LIMIT ?",
+            [stream.rawValue, device, limit]
+        )
+        var ids: [Int] = []
+        var payloads: [Data] = []
+        var payloadBytes = 0
+        for candidate in candidates {
+            let payload: Data = try field("payload", in: candidate)
+            guard payloadBytes + payload.count + ids.count + 2048 <= stream.bodyLimit else { break }
+            ids.append(try field("id", in: candidate))
+            payloads.append(payload)
+            payloadBytes += payload.count
+        }
+        guard !ids.isEmpty else { throw StoreError("WHOOP sensor record exceeds the upload body limit") }
+        let batch = try saveBatch(stream: stream, device: device, payloads: payloads, binding: binding)
+        for id in ids { try execute("UPDATE samples SET batch = ? WHERE id = ?", [batch.id, id]) }
+        return batch
+    }
+
+    func saveBatch(
+        stream: WhoopUploadStream, device: String, payloads: [Data], binding: WhoopUploadBinding
+    ) throws -> WhoopStoredBatch {
+        let id = UUID().uuidString
+        let generation = try currentGeneration()
+        var input: [String: Any] = [
+            "deviceId": device, "samples": try payloads.map { try JSONSerialization.jsonObject(with: $0) },
+            "telemetry": ["batchId": id, "bufferInstanceId": generation],
+        ]
+        if stream == .imu { input["deviceType"] = "whoop" }
+        let body = try JSONSerialization.data(withJSONObject: input, options: [.sortedKeys])
+        guard body.count <= stream.bodyLimit else { throw StoreError("WHOOP upload body exceeds its size limit") }
+        try execute("INSERT INTO batches VALUES (?, ?, ?, ?, ?, ?)", [id, generation, stream.rawValue, device, body, payloads.count])
+        return WhoopStoredBatch(
+            id: id, generation: generation, binding: binding, stream: stream,
+            deviceId: device, body: body, sampleCount: payloads.count
+        )
     }
 
     @discardableResult
@@ -286,7 +273,11 @@ final class WhoopBleSampleStore {
             try setMetadata("cutoff", String(cutoff))
             // Whole-account erase covers every staged row without decoding it;
             // indexed rows still use the supplied real cutoff.
-            try applyInboxErasure(cutoff: discardInbox ? Double.greatestFiniteMagnitude : cutoff)
+            if discardInbox {
+                try discardChunksLocked()
+            } else {
+                try applyInboxErasure(cutoff: cutoff)
+            }
             for stream in WhoopUploadStream.allCases {
                 try execute("""
                     UPDATE stats SET erased = erased +
