@@ -41462,6 +41462,30 @@ Local qualification and CI are separate from production throughput acceptance. T
   still vary. If this recurs, compare service startup, uv cache key calculation,
   test execution, and upload timings before proposing another change.
 
+## 2026-12-03 (Pacific) — Cold iOS archive blocked WHOOP PR #3604
+
+- **Impact.** The production dependency audit passed. In iOS Native Build,
+  `xcodebuild archive` was generating the app's debug symbols when GitHub
+  stopped the step. The first fatal line was
+  `The action 'Archive (Release, no signing)' has timed out after 25 minutes.`
+  The bridge suite never ran, and Mobile Build Gate and CI Gate failed.
+  [Failed iOS job](https://github.com/Asherlc/dofek/actions/runs/47273424977/job/144843222073).
+- **Build conditions and recovery.** The runner built without restored CocoaPods
+  or DerivedData caches, and all 1,076 cacheable compiler calls missed.
+  A concurrent cold `main` archive passed in 11 minutes 4 seconds and later
+  published the matching CocoaPods entry and a DerivedData entry under the
+  workflow's restore prefix. A subsequent `main` run restored both and
+  archived in 17 minutes 30 seconds. The reason the PR's cold archive took
+  longer remains unresolved.
+  [Cache-producing job](https://github.com/Asherlc/dofek/actions/runs/47273862986/job/144843262509)
+  · [Passing archive](https://github.com/Asherlc/dofek/actions/runs/47289660874/job/144895275141)
+  · [GitHub cache matching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#cache-key-matching).
+- **Follow-up.** Check the cache restores, archive and simulator bridge
+  results on the [PR's checks](https://github.com/Asherlc/dofek/pull/3604/checks).
+  A fully cold archive can still exceed the deadline. For a recurrence,
+  compare cache creation and restore timestamps before changing the build
+  budget.
+
 ## 2026-12-03 — Registry mirror quota blocked Web E2E
 
 - **Impact and cause.** Buildx setup in Web E2E ran
