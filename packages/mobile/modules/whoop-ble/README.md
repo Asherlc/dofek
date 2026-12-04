@@ -484,8 +484,10 @@ metrics use the
 Upload acknowledgments use partial indexes on the chunk and legacy sample
 batch identities to retire the data for one reservation. Unreserved rows are
 excluded from these indexes under [SQLite's partial-index rules](https://www.sqlite.org/partialindex.html#queries_using_partial_indexes).
-The [store regression tests](Tests/WhoopBleSampleStoreTests.swift) exercise an
-acknowledgment with unrelated queued samples under a SQLite instruction budget.
+The tests check acknowledgment within a SQLite instruction budget with
+unrelated queued samples.
+[Indexed queue tests](https://github.com/Asherlc/dofek/blob/3bb31591f1880397c958caaa9b376e07b4738d97/packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStoreTests.swift)
+· [Chunk queue tests](https://github.com/Asherlc/dofek/blob/3bb31591f1880397c958caaa9b376e07b4738d97/packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BChunkTests.swift).
 
 ### TestFlight queue write diagnostics
 

@@ -1,10 +1,14 @@
 # WHOOP uploads from compressed SQLite chunks
 
 DOFEK-MOBILE-2Z recurred after capture batching and checkpoint tuning. The
-completion stack runs through a SQLite WAL commit. An earlier daily MetricKit
-summary attributes 116.7 MB of logical writes to 203 acknowledgment intervals.
-The warning reports the app's writes over a diagnostic period, so the amount
-attributable to acknowledgment on the affected build remains unmeasured.
+completion stack runs through a SQLite WAL commit. The app-emitted WHOOP
+queue-write log for earlier build `1796182597` reported 116.7 MB of logical
+writes across 203 acknowledgment intervals.
+[Sentry acknowledgment log](https://east-bay-software.sentry.io/explore/logs/?project=-1&logsPinned=01a23a89fea678fa9f26b220a28a4aee).
+
+The affected build `1796334044` reported 1.07 GB of app-wide writes over the
+MetricKit diagnostic period. The amount attributable to acknowledgment on that
+build remains unmeasured.
 [Incident evidence](../../production-incident-baseline.md#2026-12-03-utc--whoop-upload-acknowledgment-disk-write-warning-recurred).
 
 ## Decision

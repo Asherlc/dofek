@@ -41496,12 +41496,13 @@ Local qualification and CI are separate from production throughput acceptance. T
   [Upload completion](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift#L329)
   · [Checkpoint change](https://github.com/Asherlc/dofek/pull/3472)
   · [Apple MetricKit diagnostic](https://developer.apple.com/documentation/metrickit/mxdiskwriteexceptiondiagnostic).
-- **Corroborating telemetry.** From December 1 at 08:00 UTC to December 2 at
-  08:00 UTC, build `1796182597` reported 116.7 MB of logical writes across
-  203 acknowledgment intervals and 73.3 MB across 204 reservation intervals.
-  Acknowledgment was the largest measured queue stage in that report. The
-  Sentry query returned summaries for earlier builds only.
-  [Sentry queue-write logs](https://east-bay-software.sentry.io/explore/logs/?logsQuery=message%3A%22WHOOP+queue+write+summary%22&project=4511073386627073&logsFields=stage&logsFields=report_build&logsFields=tags%5Blogical_write_bytes%2Cnumber%5D&logsFields=tags%5Bsignpost_count%2Cnumber%5D&statsPeriod=7d).
+- **Corroborating telemetry.** The app-emitted WHOOP queue-write logs for
+  earlier build `1796182597` cover December 1 at 08:00 UTC to December 2 at
+  08:00 UTC. They report 116.7 MB of logical writes across 203 acknowledgment
+  intervals and 73.3 MB across 204 reservation intervals. Acknowledgment was
+  the largest measured queue stage in that report.
+  [Sentry acknowledgment log](https://east-bay-software.sentry.io/explore/logs/?project=-1&logsPinned=01a23a89fea678fa9f26b220a28a4aee)
+  · [Sentry reservation log](https://east-bay-software.sentry.io/explore/logs/?project=-1&logsPinned=01a23a89fea370acb0409c6c7632d0d8).
 - **Follow-up.** Check the daily summary for the affected build when it
   arrives. Use Instruments File Activity on a debuggable Release build
   during sustained capture and upload to measure database and WAL writes
@@ -41510,11 +41511,18 @@ Local qualification and CI are separate from production throughput acceptance. T
   · [Apple disk-write profiling](https://developer.apple.com/documentation/xcode/reducing-disk-writes).
 - **Implemented and measured locally.** The native uploader reserves compressed
   chunks directly and retires them after a valid acknowledgment. Existing
-  indexed rows can drain with their original reservation identities. A
-  controlled macOS replay confirmed 12,240 samples in 33 uploads before and
-  after the change. The accounted total fell from 17.19 MB to 7.11 MB (58.7%),
-  including WAL frames, an estimate from the distinct pages in one final
-  checkpoint, and upload body file bytes. The replay enforces a 15.45 MB budget.
+  indexed rows can drain with their original reservation identities. The same
+  macOS replay confirmed 12,240 samples in 33 uploads on the indexed upload
+  path at `3cf1d46b7` and the direct chunk upload path at `3bb31591f`. The
+  accounted total fell from 17.19 MB to 7.11 MB (58.7%), including WAL frames,
+  estimated writes for distinct pages in one final checkpoint, and upload
+  body file bytes. Body sizes vary slightly with randomly generated batch IDs.
+  To reproduce, extract `packages/mobile/modules/whoop-ble` at `3cf1d46b7`
+  into a temporary directory. Copy `Tests/WhoopBleSampleStore+InboxWriteTests.swift`
+  from `3bb31591f` over the archived copy. From each native package directory,
+  run `swift test --filter testCaptureThroughAcknowledgmentStaysWithinWriteBudget`.
+  The indexed path fails only the 15.45 MB write-budget assertion. The chunk
+  path passes.
   A persisted counter keeps exact queue counts within 1,000 SQLite instructions
   in a 10,000-chunk backlog regression. An owner-change regression clears a
   similarly sized backlog within 4,000 instructions and verifies that the
