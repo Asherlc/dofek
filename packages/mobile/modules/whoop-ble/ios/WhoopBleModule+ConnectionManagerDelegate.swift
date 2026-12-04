@@ -108,6 +108,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         _ manager: WhoopBleConnectionManager,
         didReceiveData data: Data
     ) {
+        let receivedAt = Date()
         guard !captureSuspended, captureFailure == nil else {
             // A restored link can deliver data before the outbox is ready.
             // It may already have a history transfer we couldn't observe.
@@ -134,14 +135,13 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         if let name = manager.connectedPeripheral?.name, !name.isEmpty { deviceInfo["name"] = String(name.prefix(200)) }
 
         for (index, frame) in frames.enumerated() {
-            if let record = WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: deviceInfo) {
+            if let record = WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: deviceInfo, receivedAt: receivedAt) {
                 newSensorRecords.append(record)
                 if WhoopBleSensorRecord.hasCapturedR18Layout(frame) { retainedR18Frames.insert(index) }
             }
             packetTypeCounts[frame.packetType, default: 0] += 1
 
-            let count = packetTypeCounts[frame.packetType] ?? 0
-            if count == 1 {
+            if packetTypeCounts[frame.packetType] == 1 {
                 NSLog(
                     "[WhoopBLE] first packet of type 0x%02X (record=%d, payload=%d bytes)",
                     frame.packetType,

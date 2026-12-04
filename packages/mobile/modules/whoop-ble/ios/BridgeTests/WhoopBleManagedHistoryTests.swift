@@ -19,6 +19,39 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
         try exerciseHistory(managed: true, storageAvailable: true, otherSyncDuringRestoration: true)
     }
 
+    func testPassiveHistoricalImuQueuesWirePacketAndDecodedSample() throws {
+        let (context, module) = try makeModule()
+        defer { withExtendedLifetime(context) {} }
+        let uploader = try module.uploader
+        try uploader.configure(userId: UUID().uuidString, serverURL: "https://example.com", token: "test", headers: [:])
+        defer { XCTAssertNoThrow(try uploader.disable()) }
+        let peripheral = HistoryTestPeripheral()
+        let command = CBMutableCharacteristic(type: CBUUID(string: "FD4B"), properties: .write,
+                                              value: nil, permissions: .writeable)
+        let manager = module.connectionManager
+        try manager.syncOnBleQueue {
+            defer { module.watchdog.stop() }
+            module.captureSuspended = false
+            manager.setConnectedPeripheral(peripheral)
+            manager.setDiscoveredCharacteristics(cmdCharacteristic: command, cmdResponseCharacteristic: nil,
+                                                  dataCharacteristic: nil)
+            manager.setState(.subscribing)
+            manager.setState(.ready)
+            module.publishReadyConnection(peripheralId: peripheral.identifier.uuidString, peripheralName: nil,
+                                          wasStreaming: true, supportsManagedHistory: false)
+
+            var payload = Data([0x34, 0]) + Data(count: 22)
+            var seconds = UInt32(Date().timeIntervalSince1970).littleEndian
+            withUnsafeBytes(of: &seconds) { payload.replaceSubrange(7..<11, with: $0) }
+            payload.append(contentsOf: [1, 0, 1, 0])
+            payload += Data(count: 12)
+            module.connectionManager(manager, didReceiveData: Self.frame(payload))
+
+            XCTAssertEqual(try uploader.sampleCount(stream: .sensorRecords), 1)
+            XCTAssertEqual(try uploader.sampleCount(stream: .imu), 1)
+        }
+    }
+
     private func exerciseHistory(
         managed: Bool, storageAvailable: Bool, otherSyncDuringRestoration: Bool = false
     ) throws {
