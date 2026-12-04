@@ -11,10 +11,14 @@ enum WhoopBleSensorRecord {
     }
 
     private static func isImuPacket(_ frame: WhoopFrame) -> Bool {
-        guard frame.rawData.count >= 13, frame.rawData[1] == 1 else { return false }
-        return frame.packetType == WhoopBleConstants.packetTypeRealtimeIMU
-            || frame.packetType == WhoopBleConstants.packetTypeHistoricalIMU
-            || (frame.packetType == WhoopBleConstants.packetTypeRealtimeRawData && frame.recordType == 21)
+        frame.rawData.count >= 13 && frame.hasFormatOneHeader
+            && isImuPacket(packetType: frame.packetType, recordType: frame.recordType)
+    }
+
+    private static func isImuPacket(packetType: UInt8, recordType: UInt8) -> Bool {
+        packetType == WhoopBleConstants.packetTypeRealtimeIMU
+            || packetType == WhoopBleConstants.packetTypeHistoricalIMU
+            || (packetType == WhoopBleConstants.packetTypeRealtimeRawData && recordType == 21)
     }
 
     /// Erasure covers both observation time and a capture-backed source clock.
@@ -24,10 +28,13 @@ enum WhoopBleSensorRecord {
         // A complete source clock needs the 8-byte header, 13-byte body prefix and 4-byte checksum.
         let hexCount = hex.count
         guard hexCount >= 50, hexCount.isMultiple(of: 2) else { return receiptTime }
-        let packet = hex.dropFirst(16).prefix(4)
-        guard hexCount == 248 || packet.hasPrefix("33") || packet.hasPrefix("34") || packet == "2b15" else {
+        let packetOffset = WhoopBleConstants.maverickHeaderSize * 2
+        guard let packetAndRecord = UInt16(hex.dropFirst(packetOffset).prefix(4), radix: 16) else {
             return receiptTime
         }
+        let packetType = UInt8(packetAndRecord >> 8)
+        let recordType = UInt8(truncatingIfNeeded: packetAndRecord)
+        guard hexCount == 248 || isImuPacket(packetType: packetType, recordType: recordType) else { return receiptTime }
         var data = Data()
         data.reserveCapacity(hexCount / 2)
         var index = hex.startIndex

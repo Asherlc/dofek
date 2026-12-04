@@ -16,8 +16,9 @@ The WHOOP BLE provider detail screen shows uploaded temperature and raw records
 on both clients. This does not start ECG capture or change persistent strap
 configuration.
 
-Dofek also archives exact live `0x33`, historical `0x34`, and R21 IMU packets
-with phone receipt time. See the [retention and rollout details](../../../../docs/whoop-ble-protocol.md#background-thermal-and-optical-records).
+Dofek also archives complete, CRC-valid live `0x33`, historical `0x34`, and R21
+IMU packets with their exact bytes and phone receipt time. See the
+[retention and rollout details](../../../../docs/whoop-ble-protocol.md#background-thermal-and-optical-records).
 
 ## Install
 
