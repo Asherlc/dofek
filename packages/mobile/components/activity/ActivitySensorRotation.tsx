@@ -3,6 +3,7 @@ import {
   advanceReplayPosition,
   initialReplayPosition,
   loadRotationFrames,
+  loadRotationTimeline,
   motionDeviceTypeLabel,
   replayFrameAt,
   replayWindowOffset,
@@ -11,7 +12,7 @@ import {
 } from "@dofek/imu/replay";
 import { processingPollInterval } from "@dofek/providers/processing-status";
 import Slider from "@react-native-community/slider";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AppRouterOutputs } from "dofek-server/router";
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text, View } from "react-native";
@@ -22,6 +23,9 @@ import { Card } from "../Card";
 import { QueryStatePanel } from "../QueryStatePanel";
 
 type Inventory = AppRouterOutputs["activitySensorRotation"]["devices"];
+type TimelineCursor = NonNullable<
+  AppRouterOutputs["activitySensorRotation"]["timelinePage"]["nextCursor"]
+>;
 type MotionDevice = NonNullable<Inventory["motionDevices"]>[number];
 type ReadyDevice = Extract<MotionDevice, { status: "ready" }>;
 type Pose = NonNullable<
@@ -79,28 +83,51 @@ function SensorReplay({
   activityId,
   device,
   duration,
+  continuousReplay,
 }: {
   activityId: string;
   device: ReadyDevice;
   duration: number;
+  continuousReplay: boolean;
 }) {
   const initialTime = initialReplayPosition(device.firstOffsetSeconds, duration);
   const [elapsed, setElapsed] = useState(initialTime);
   const [playing, setPlaying] = useState(false);
   const position = Math.min(elapsed, duration);
   const { client } = trpc.useUtils();
+  const queryClient = useQueryClient();
+  const queryKey = [
+    "activitySensorRotationFullReplay",
+    activityId,
+    device.sourceId,
+    duration,
+    continuousReplay,
+  ];
   const query = useQuery({
-    queryKey: ["activitySensorRotationFullReplay", activityId, device.sourceId, duration],
-    queryFn: ({ signal }) =>
-      loadRotationFrames(
-        duration,
-        (offsetSeconds, requestSignal) =>
-          client.activitySensorRotation.replay.query(
-            { id: activityId, sourceId: device.sourceId, offsetSeconds },
-            { signal: requestSignal },
-          ),
-        signal,
-      ),
+    queryKey,
+    queryFn: ({ signal }) => {
+      const loadLegacy = () =>
+        loadRotationFrames(
+          duration,
+          (offsetSeconds, requestSignal) =>
+            client.activitySensorRotation.replay.query(
+              { id: activityId, sourceId: device.sourceId, offsetSeconds },
+              { signal: requestSignal },
+            ),
+          signal,
+        );
+      return continuousReplay
+        ? loadRotationTimeline(
+            (cursor: TimelineCursor | undefined, requestSignal) =>
+              client.activitySensorRotation.timelinePage.query(
+                { id: activityId, sourceId: device.sourceId, cursor },
+                { signal: requestSignal },
+              ),
+            signal,
+            loadLegacy,
+          )
+        : loadLegacy();
+    },
     enabled: false,
     gcTime: 0,
     retry: false,
@@ -119,8 +146,21 @@ function SensorReplay({
   }, [advancing, duration]);
 
   if (!frames) {
-    if (query.isFetching) {
-      return <QueryStatePanel variant="loading" minHeight={152} />;
+    if (query.isFetching || query.isPaused) {
+      return (
+        <>
+          <QueryStatePanel variant="loading" minHeight={152} />
+          <View style={styles.controls}>
+            <Pressable
+              accessibilityRole="button"
+              style={styles.button}
+              onPress={() => void queryClient.cancelQueries({ queryKey, exact: true })}
+            >
+              <Text style={styles.label}>Cancel load</Text>
+            </Pressable>
+          </View>
+        </>
+      );
     }
     if (query.error) {
       return (
@@ -303,6 +343,7 @@ export function ActivitySensorRotation({ activityId }: { activityId: string }) {
               activityId={activityId}
               device={selected}
               duration={inventory.durationSeconds}
+              continuousReplay={inventory.continuousReplay === true}
             />
           )}
         </>

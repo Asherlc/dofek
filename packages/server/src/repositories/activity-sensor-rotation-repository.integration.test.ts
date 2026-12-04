@@ -259,3 +259,61 @@ it("carries fresh orientation into the next replay window through the normal gap
   expect(replay.frames[2]?.pose).toMatchObject({ method: "recorded", headingDegrees: 90 });
   expect(replay.frames[3]?.pose).toBeNull();
 });
+
+it("replays a dense segment across raw read pages and continues heading across timeline pages", async () => {
+  const extendedWindow = { ...window, endedAt: "2026-12-03T12:02:01.025Z" };
+  const start = Date.parse(window.startedAt);
+  const deviceId = "Dense rotation";
+  const sample = (elapsedMilliseconds: number) => ({
+    ...base,
+    id: randomUUID(),
+    device_id: deviceId,
+    recorded_at: new Date(start + elapsedMilliseconds).toISOString(),
+    channel: "imu",
+    vector: [0, 0, 1, 0, 0, Math.PI / 180],
+  });
+  await client.insert({
+    table: `${database}.sensor_motion_sample`,
+    format: "JSONEachRow",
+    values: [
+      ...Array.from({ length: 20_005 }, (_, index) => sample(index)),
+      ...Array.from({ length: 1_010 }, (_, index) => sample(20_100 + 100 * index)),
+      { ...sample(19_999), channel: "orientation", vector: [1, 0, 0, 1] },
+    ],
+  });
+  const repository = new ActivitySensorRotationRepository(
+    queryStore,
+    { kind: "full", paid: true, reason: "paid_grant" },
+    "UTC",
+  );
+  const device = (await repository.devices(extendedWindow)).devices.find(
+    ({ label }) => label === deviceId,
+  );
+  if (!device) throw new Error("Expected dense motion device");
+
+  const first = await repository.timelinePage(
+    extendedWindow,
+    device.sourceId,
+    undefined,
+    undefined,
+  );
+  expect(first.frames[200]?.pose).toMatchObject({ method: "recorded", headingDegrees: 90 });
+  expect(first.frames.at(-1)).toMatchObject({
+    offsetSeconds: 120,
+    pose: { method: "estimated", headingDegrees: 120 },
+  });
+  if (!first.nextCursor) throw new Error("Expected the final timeline page");
+
+  const last = await repository.timelinePage(
+    extendedWindow,
+    device.sourceId,
+    first.nextCursor,
+    undefined,
+  );
+  expect(last.frames[0]).toMatchObject({
+    offsetSeconds: 120.1,
+    pose: { method: "estimated", headingDegrees: 120 },
+  });
+  expect(last.frames.at(-1)?.offsetSeconds).toBe(121.025);
+  expect(last.nextCursor).toBeNull();
+});

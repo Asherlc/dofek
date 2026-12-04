@@ -14,6 +14,9 @@ describe("activity sensor rotation access", () => {
     await expect(caller.replay({ id, sourceId: "wrist", offsetSeconds: 0 })).rejects.toMatchObject({
       code: "UNAUTHORIZED",
     });
+    await expect(caller.timelinePage({ id, sourceId: "wrist" })).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
     expect(db.execute).not.toHaveBeenCalled();
     expect(sensorStore.query).not.toHaveBeenCalled();
   });
@@ -31,6 +34,32 @@ describe("activity sensor rotation access", () => {
     await expect(caller.replay({ id, sourceId: "wrist", offsetSeconds: 0 })).rejects.toMatchObject({
       code: "NOT_FOUND",
     });
+    await expect(caller.timelinePage({ id, sourceId: "wrist" })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    expect(sensorStore.query).not.toHaveBeenCalled();
+  });
+
+  it("rejects orientation state dated after the continuation before reading motion", async () => {
+    const db = { execute: vi.fn() };
+    const sensorStore = makeMockSensorStore();
+    const caller = createCaller({
+      db,
+      sensorStore,
+      userId: "00000000-0000-4000-8000-000000000010",
+      timezone: "UTC",
+    });
+    await expect(
+      caller.timelinePage({
+        id,
+        sourceId: "wrist",
+        cursor: {
+          offsetSeconds: 120,
+          state: { estimated: { offset: 121, orientation: [1, 0, 0, 0] } },
+        },
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(db.execute).not.toHaveBeenCalled();
     expect(sensorStore.query).not.toHaveBeenCalled();
   });
 });

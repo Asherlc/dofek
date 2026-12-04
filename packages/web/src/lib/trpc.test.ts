@@ -97,6 +97,9 @@ describe("createTRPCClient", () => {
     expect(mutationCondition({ type: "mutation" })).toBe(true);
     expect(mutationCondition({ type: "query" })).toBe(false);
     expect(queryCondition({ type: "query", path: "recovery.workloadRatio" })).toBe(true);
+    expect(queryCondition({ type: "query", path: "activitySensorRotation.timelinePage" })).toBe(
+      true,
+    );
     expect(queryCondition({ type: "mutation", path: "recovery.workloadRatio" })).toBe(false);
     expect(queryCondition({ type: "query", path: "processing.status" })).toBe(false);
     expect(queryCondition({ type: "query", path: "insights.compute" })).toBe(false);

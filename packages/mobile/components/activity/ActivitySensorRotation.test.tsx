@@ -19,13 +19,20 @@ import {
   rotationReplay,
 } from "./ActivitySensorRotation.fixtures";
 
-const queries = vi.hoisted(() => ({ devices: vi.fn(), replay: vi.fn() }));
+const queries = vi.hoisted(() => ({ devices: vi.fn(), replay: vi.fn(), timeline: vi.fn() }));
 vi.mock("../../lib/trpc", () => ({
   trpc: {
     activitySensorRotation: {
       devices: { useQuery: queries.devices },
     },
-    useUtils: () => ({ client: { activitySensorRotation: { replay: { query: queries.replay } } } }),
+    useUtils: () => ({
+      client: {
+        activitySensorRotation: {
+          replay: { query: queries.replay },
+          timelinePage: { query: queries.timeline },
+        },
+      },
+    }),
   },
 }));
 vi.mock("@react-native-community/slider", () => ({
@@ -79,6 +86,19 @@ describe("ActivitySensorRotation", () => {
     render(<ActivitySensorRotation activityId={rotationActivityId} />);
     expect(screen.getByRole("button", { name: "Load rotation" })).toBeTruthy();
     expect(screen.queryByLabelText("Rotation timeline")).toBeNull();
+    expect(queries.replay).not.toHaveBeenCalled();
+  });
+
+  it("cancels a pending continuous replay without showing a load error", async () => {
+    queries.devices.mockReturnValue({ data: { ...rotationDevices, continuousReplay: true } });
+    queries.timeline.mockReturnValueOnce(new Promise<never>(() => {}));
+    render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    fireEvent.click(screen.getByRole("button", { name: "Load rotation" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel load" }));
+    expect(queries.timeline.mock.calls[0]?.[1].signal.aborted).toBe(true);
+    expect(await screen.findByRole("button", { name: "Load rotation" })).toBeTruthy();
+    expect(screen.queryByLabelText("Rotation timeline")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(queries.replay).not.toHaveBeenCalled();
   });
 

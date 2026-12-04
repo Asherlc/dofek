@@ -16,13 +16,20 @@ import {
 } from "./ActivitySensorRotation.fixtures.ts";
 import { ActivitySensorRotation } from "./ActivitySensorRotation.tsx";
 
-const queries = vi.hoisted(() => ({ devices: vi.fn(), replay: vi.fn() }));
+const queries = vi.hoisted(() => ({ devices: vi.fn(), replay: vi.fn(), timeline: vi.fn() }));
 vi.mock("../lib/trpc.ts", () => ({
   trpc: {
     activitySensorRotation: {
       devices: { useQuery: queries.devices },
     },
-    useUtils: () => ({ client: { activitySensorRotation: { replay: { query: queries.replay } } } }),
+    useUtils: () => ({
+      client: {
+        activitySensorRotation: {
+          replay: { query: queries.replay },
+          timelinePage: { query: queries.timeline },
+        },
+      },
+    }),
   },
 }));
 
@@ -55,6 +62,33 @@ describe("ActivitySensorRotation", () => {
     render(<ActivitySensorRotation activityId={activityId} />);
     expect(screen.getByRole("button", { name: "Load rotation" })).toBeTruthy();
     expect(screen.queryByLabelText("Rotation timeline")).toBeNull();
+    expect(queries.replay).not.toHaveBeenCalled();
+  });
+
+  it("cancels a pending timeline load and can load every continuous page on the next click", async () => {
+    queries.devices.mockReturnValue({
+      data: { ...devices, continuousReplay: true, durationSeconds: 121 },
+    });
+    const cursor = { offsetSeconds: 120, state: {} };
+    queries.timeline
+      .mockReturnValueOnce(new Promise<never>(() => {}))
+      .mockResolvedValueOnce({ ...replay("wrist", 0), nextCursor: cursor })
+      .mockResolvedValueOnce({ ...replay("wrist", 120), nextCursor: null });
+    render(<ActivitySensorRotation activityId={activityId} />);
+    fireEvent.click(screen.getByRole("button", { name: "Load rotation" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel load" }));
+    expect(queries.timeline.mock.calls[0]?.[1].signal.aborted).toBe(true);
+    expect(screen.queryByLabelText("Rotation timeline")).toBeNull();
+    await screen.findByRole("button", { name: "Load rotation" });
+
+    const timeline = await loadRotation();
+    expect(queries.timeline).toHaveBeenLastCalledWith(
+      { id: activityId, sourceId: "wrist", cursor },
+      { signal: expect.any(AbortSignal) },
+    );
+    fireEvent.change(timeline, { target: { value: "120.1" } });
+    expect(screen.getByText("Recorded orientation")).toBeTruthy();
+    expect(queries.timeline).toHaveBeenCalledTimes(3);
     expect(queries.replay).not.toHaveBeenCalled();
   });
 

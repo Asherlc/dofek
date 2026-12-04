@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   advanceReplayPosition,
   initialReplayPosition,
   loadRotationFrames,
+  loadRotationTimeline,
   motionDeviceTypeLabel,
   replayFrameAt,
   replayWindowOffset,
@@ -111,6 +112,88 @@ describe("sensor rotation playback", () => {
 
     await expect(loading).rejects.toMatchObject({ name: "AbortError" });
     expect(requested).toEqual([0, 30, 60, 90]);
+  });
+
+  it("loads the next timeline page only after the previous page provides its cursor", async () => {
+    const requested: (number | undefined)[] = [];
+    const frames = await loadRotationTimeline(
+      async (cursor: number | undefined) => {
+        requested.push(cursor);
+        return {
+          frames: [{ offsetSeconds: cursor ?? 0, pose: "pose" }],
+          nextCursor: cursor === undefined ? 120 : null,
+        };
+      },
+      new AbortController().signal,
+      vi.fn(),
+    );
+    expect(requested).toEqual([undefined, 120]);
+    expect(frames.map((frame) => frame.offsetSeconds)).toEqual([0, 120]);
+  });
+
+  it("times out a stalled request and aborts its transport", async () => {
+    vi.useFakeTimers();
+    try {
+      const requestSignals: AbortSignal[] = [];
+      const loading = loadRotationTimeline(
+        (_cursor, signal) => {
+          requestSignals.push(signal);
+          return new Promise<never>(() => {});
+        },
+        new AbortController().signal,
+        vi.fn(),
+      );
+      const rejection = expect(loading).rejects.toThrow("Rotation replay took too long to load.");
+      await vi.advanceTimersByTimeAsync(120_000);
+      await rejection;
+      expect(requestSignals).toMatchObject([{ aborted: true }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not dispatch a page cancelled before its request starts", async () => {
+    const controller = new AbortController();
+    const loadPage = vi.fn().mockResolvedValue({ frames: [], nextCursor: null });
+    const loading = loadRotationTimeline(loadPage, controller.signal, vi.fn());
+    controller.abort();
+    await expect(loading).rejects.toMatchObject({ name: "AbortError" });
+    expect(loadPage).not.toHaveBeenCalled();
+  });
+
+  it("restarts with the legacy endpoint if an older replica cannot serve a later page", async () => {
+    const loadLegacy = vi.fn().mockResolvedValue([{ offsetSeconds: 0, pose: "legacy" }]);
+    const frames = await loadRotationTimeline(
+      async (cursor: number | undefined) => {
+        if (cursor !== undefined) {
+          throw Object.assign(
+            new Error('No procedure found on path "activitySensorRotation.timelinePage"'),
+            {
+              data: { code: "NOT_FOUND" },
+            },
+          );
+        }
+        return { frames: [{ offsetSeconds: 0, pose: "continuous" }], nextCursor: 120 };
+      },
+      new AbortController().signal,
+      loadLegacy,
+    );
+    expect(loadLegacy).toHaveBeenCalledOnce();
+    expect(frames).toEqual([{ offsetSeconds: 0, pose: "legacy" }]);
+  });
+
+  it("keeps an activity ownership error visible instead of falling back", async () => {
+    const loadLegacy = vi.fn();
+    await expect(
+      loadRotationTimeline(
+        async () => {
+          throw Object.assign(new Error("Activity not found."), { data: { code: "NOT_FOUND" } });
+        },
+        new AbortController().signal,
+        loadLegacy,
+      ),
+    ).rejects.toThrow("Activity not found.");
+    expect(loadLegacy).not.toHaveBeenCalled();
   });
 });
 

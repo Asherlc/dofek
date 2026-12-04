@@ -13,13 +13,21 @@ import {
   clickHouseAccessParams,
   clickHouseAccessPredicate,
 } from "../billing/entitlement.ts";
-import { maximumRotationReadings } from "../contracts/activity-sensor-rotation.ts";
+import {
+  maximumRotationReadings,
+  type RotationTimelineCursor,
+  rotationTimelinePageSeconds,
+} from "../contracts/activity-sensor-rotation.ts";
 import {
   buildMotionDevices,
   type MotionDevice,
   type MotionDeviceEvidence,
 } from "../services/motion-devices.ts";
-import { buildRotationFrames, maximumRotationGapSeconds } from "../services/sensor-rotation.ts";
+import {
+  buildRotationFrames,
+  createRotationFrameBuilder,
+  maximumRotationGapSeconds,
+} from "../services/sensor-rotation.ts";
 import type { ActivityMotionEvidence } from "./activity-motion-evidence-repository.ts";
 import {
   type ActivitySensorQueryStore,
@@ -57,13 +65,19 @@ const readingSchema = z.object({
   vector: z.array(z.number()),
   units: z.string(),
 });
+const timelineReadingSchema = readingSchema.extend({
+  offsetMicroseconds: z.coerce.number().int().nonnegative(),
+});
 
 // Keep null distinct from all device IDs, including a literal '-' or an empty ID.
 const sourceKey = "concat(hex(provider_id), ':', ifNull(hex(device_id), '-'))";
 const startTime = "parseDateTime64BestEffort({startedAt:String}, 6, 'UTC')";
 const endTime = "parseDateTime64BestEffort({endedAt:String}, 6, 'UTC')";
 const units = "JSONExtractString(metadata, 'units')";
-const elapsedSeconds = `dateDiff('microsecond', ${startTime}, recorded_at) / 1000000`;
+const elapsedMicroseconds = `dateDiff('microsecond', ${startTime}, recorded_at)`;
+const elapsedSeconds = `${elapsedMicroseconds} / 1000000`;
+const timelineLowerBound = `addMicroseconds(${startTime}, {afterMicroseconds:UInt64})`;
+const timelineUpperBound = `addMicroseconds(${startTime}, {endMicroseconds:UInt64})`;
 const hasAcceleration = "arrayExists(value -> value != 0, arraySlice(vector, 1, 3))";
 const canInitializePose = `channel != 'gyroscope' AND (channel != 'imu' OR ${hasAcceleration})`;
 const motionDeviceType = "JSONExtractString(metadata, 'motionDeviceType')";
@@ -409,5 +423,61 @@ export class ActivitySensorRotationRepository {
       endOffsetSeconds,
       frames: buildRotationFrames(rows, startOffsetSeconds, endOffsetSeconds),
     };
+  }
+
+  async timelinePage(
+    window: ActivitySensorWindow,
+    sourceId: string,
+    cursor: RotationTimelineCursor | undefined,
+    abortSignal: AbortSignal | undefined,
+  ) {
+    const duration = rotationDurationSeconds(window);
+    const start = cursor?.offsetSeconds ?? 0;
+    if (start >= duration) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: "Choose a time within this activity." });
+    }
+    const end = Math.min(duration, start + rotationTimelinePageSeconds);
+    const builder = createRotationFrameBuilder(start, end, cursor?.state);
+    const pageParams = {
+      ...this.#params(window),
+      sourceId,
+      endMicroseconds: Math.round(end * 1_000_000),
+    };
+    let afterMicroseconds = Math.round(start * 1_000_000);
+    let afterChannel: z.infer<typeof readingSchema>["channel"] | undefined;
+
+    while (true) {
+      abortSignal?.throwIfAborted();
+      // A timeline page boundary consumes every channel at that timestamp. A raw paging
+      // boundary may fall between channels, so resume with both parts of the ordered key.
+      const after =
+        afterChannel !== undefined
+          ? `recorded_at >= ${timelineLowerBound}
+            AND (recorded_at > ${timelineLowerBound} OR channel > {afterChannel:String})`
+          : `recorded_at ${cursor ? ">" : ">="} ${timelineLowerBound}`;
+      const rows = await this.#store.query(
+        timelineReadingSchema,
+        `SELECT ${elapsedSeconds} AS offsetSeconds, ${elapsedMicroseconds} AS offsetMicroseconds,
+          channel, vector, ${units} AS units
+          ${this.#scope}
+          AND ${sourceKey} = {sourceId:String}
+          AND ${after}
+          AND recorded_at <= ${timelineUpperBound}
+          ORDER BY recorded_at, channel, activity_id IS NULL, _peerdb_version DESC, id
+          LIMIT 1 BY recorded_at, channel
+          LIMIT ${maximumRotationReadings}`,
+        { ...pageParams, afterMicroseconds, ...(afterChannel && { afterChannel }) },
+        { abortSignal },
+      );
+      abortSignal?.throwIfAborted();
+      for (const row of rows) builder.add(row);
+      const last = rows.at(-1);
+      if (!last || rows.length < maximumRotationReadings) break;
+      afterMicroseconds = last.offsetMicroseconds;
+      afterChannel = last.channel;
+    }
+
+    const { frames, state } = builder.finish();
+    return { sourceId, frames, nextCursor: end < duration ? { offsetSeconds: end, state } : null };
   }
 }

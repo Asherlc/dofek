@@ -99,6 +99,7 @@ describe("createMobileTrpcLinks", () => {
         "/api/trpc/mobileDashboard.recovery",
         "/api/trpc/mobileDashboard.trainingV2",
         "/api/trpc/insights.findings",
+        "/api/trpc/activitySensorRotation.timelinePage",
       ],
     );
     expect(urls.filter((url) => url.searchParams.has("batch")).map((url) => url.pathname)).toEqual([

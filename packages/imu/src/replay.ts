@@ -1,6 +1,80 @@
 export const rotationWindowSeconds = 30;
 export const rotationReplayTickMilliseconds = 100;
 const rotationLoadBatchSize = 4;
+const rotationRequestTimeoutMilliseconds = 120_000;
+
+async function requestRotationPage<Page>(
+  request: (signal: AbortSignal) => Promise<Page>,
+  signal: AbortSignal,
+): Promise<Page> {
+  signal.throwIfAborted();
+  const controller = new AbortController();
+  const cancelRequest = () => controller.abort(signal.reason);
+  signal.addEventListener("abort", cancelRequest, { once: true });
+  const deadline = setTimeout(
+    () => controller.abort(new Error("Rotation replay took too long to load.")),
+    rotationRequestTimeoutMilliseconds,
+  );
+  const cancelled = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener("abort", () => reject(controller.signal.reason), {
+      once: true,
+    });
+  });
+  try {
+    const response = Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return request(controller.signal);
+    });
+    return await Promise.race([cancelled, response]);
+  } finally {
+    clearTimeout(deadline);
+    signal.removeEventListener("abort", cancelRequest);
+  }
+}
+
+function isMissingTimelineProcedure(error: unknown): boolean {
+  if (
+    !(error instanceof Error) ||
+    error.message !== 'No procedure found on path "activitySensorRotation.timelinePage"' ||
+    !("data" in error)
+  ) {
+    return false;
+  }
+  const data = error.data;
+  return typeof data === "object" && data !== null && "code" in data && data.code === "NOT_FOUND";
+}
+
+export async function loadRotationTimeline<Frame, Cursor>(
+  loadPage: (
+    cursor: Cursor | undefined,
+    signal: AbortSignal,
+  ) => Promise<{
+    frames: readonly Frame[];
+    nextCursor: Cursor | null;
+  }>,
+  signal: AbortSignal,
+  loadLegacy: () => Promise<Frame[]>,
+): Promise<Frame[]> {
+  const frames: Frame[] = [];
+  let cursor: Cursor | undefined;
+  try {
+    while (true) {
+      const page = await requestRotationPage(
+        (requestSignal) => loadPage(cursor, requestSignal),
+        signal,
+      );
+      signal.throwIfAborted();
+      frames.push(...page.frames);
+      if (page.nextCursor === null) return frames;
+      cursor = page.nextCursor;
+    }
+  } catch (error) {
+    if (!isMissingTimelineProcedure(error)) throw error;
+    // A rolling deployment can route a page to an older server after a newer one advertised it.
+    signal.throwIfAborted();
+    return loadLegacy();
+  }
+}
 
 export async function loadRotationFrames<Frame extends { offsetSeconds: number; pose: unknown }>(
   durationSeconds: number,
@@ -18,7 +92,10 @@ export async function loadRotationFrames<Frame extends { offsetSeconds: number; 
       const count = Math.min(rotationLoadBatchSize, windowCount - first);
       const windows = await Promise.all(
         Array.from({ length: count }, (_, index) =>
-          loadWindow((first + index) * rotationWindowSeconds, requests.signal),
+          requestRotationPage(
+            (requestSignal) => loadWindow((first + index) * rotationWindowSeconds, requestSignal),
+            requests.signal,
+          ),
         ),
       );
       // A shared transport batch can still resolve after this replay has been cancelled.

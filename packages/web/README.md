@@ -95,7 +95,8 @@ when the authenticated user changes.
 playable or processing. It shows each device's name and type, such as
 "Left strap · WHOOP strap", and refreshes the status while raw data is processing.
 Select a ready device and choose **Load rotation** to fetch its complete replay.
-After loading, scrubbing and playback use the frames in memory.
+The load can be cancelled or retried, and scrubbing and playback use the
+frames in memory once it finishes.
 The player draws WHOOP straps as a band with a sensor pod and other devices in
 gray. The panel labels recorded orientation, estimated rotation and tilt-only data.
 See the [server replay contract](../server/src/contracts/activity-sensor-rotation.ts).

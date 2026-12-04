@@ -3,6 +3,7 @@ import {
   advanceReplayPosition,
   initialReplayPosition,
   loadRotationFrames,
+  loadRotationTimeline,
   motionDeviceTypeLabel,
   replayFrameAt,
   replayWindowOffset,
@@ -10,13 +11,16 @@ import {
   rotationReplayTickMilliseconds,
 } from "@dofek/imu/replay";
 import { processingPollInterval } from "@dofek/providers/processing-status";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AppRouterOutputs } from "dofek-server/router";
 import { useEffect, useId, useState } from "react";
 import { trpc } from "../lib/trpc.ts";
 import { QueryStatePanel } from "./QueryStatePanel.tsx";
 
 type Inventory = AppRouterOutputs["activitySensorRotation"]["devices"];
+type TimelineCursor = NonNullable<
+  AppRouterOutputs["activitySensorRotation"]["timelinePage"]["nextCursor"]
+>;
 type MotionDevice = NonNullable<Inventory["motionDevices"]>[number];
 type ReadyDevice = Extract<MotionDevice, { status: "ready" }>;
 type Pose = NonNullable<
@@ -74,28 +78,51 @@ function SensorReplay({
   activityId,
   device,
   duration,
+  continuousReplay,
 }: {
   activityId: string;
   device: ReadyDevice;
   duration: number;
+  continuousReplay: boolean;
 }) {
   const initialTime = initialReplayPosition(device.firstOffsetSeconds, duration);
   const [elapsed, setElapsed] = useState(initialTime);
   const [playing, setPlaying] = useState(false);
   const position = Math.min(elapsed, duration);
   const { client } = trpc.useUtils();
+  const queryClient = useQueryClient();
+  const queryKey = [
+    "activitySensorRotationFullReplay",
+    activityId,
+    device.sourceId,
+    duration,
+    continuousReplay,
+  ];
   const query = useQuery({
-    queryKey: ["activitySensorRotationFullReplay", activityId, device.sourceId, duration],
-    queryFn: ({ signal }) =>
-      loadRotationFrames(
-        duration,
-        (offsetSeconds, requestSignal) =>
-          client.activitySensorRotation.replay.query(
-            { id: activityId, sourceId: device.sourceId, offsetSeconds },
-            { signal: requestSignal },
-          ),
-        signal,
-      ),
+    queryKey,
+    queryFn: ({ signal }) => {
+      const loadLegacy = () =>
+        loadRotationFrames(
+          duration,
+          (offsetSeconds, requestSignal) =>
+            client.activitySensorRotation.replay.query(
+              { id: activityId, sourceId: device.sourceId, offsetSeconds },
+              { signal: requestSignal },
+            ),
+          signal,
+        );
+      return continuousReplay
+        ? loadRotationTimeline(
+            (cursor: TimelineCursor | undefined, requestSignal) =>
+              client.activitySensorRotation.timelinePage.query(
+                { id: activityId, sourceId: device.sourceId, cursor },
+                { signal: requestSignal },
+              ),
+            signal,
+            loadLegacy,
+          )
+        : loadLegacy();
+    },
     enabled: false,
     gcTime: 0,
     retry: false,
@@ -114,8 +141,19 @@ function SensorReplay({
   }, [advancing, duration]);
 
   if (!frames) {
-    if (query.isFetching) {
-      return <QueryStatePanel variant="loading" contextLabel="Rotation replay" height={208} />;
+    if (query.isFetching || query.isPaused) {
+      return (
+        <div className="space-y-2">
+          <QueryStatePanel variant="loading" contextLabel="Rotation replay" height={208} />
+          <button
+            type="button"
+            className="rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-surface-hover"
+            onClick={() => void queryClient.cancelQueries({ queryKey, exact: true })}
+          >
+            Cancel load
+          </button>
+        </div>
+      );
     }
     if (query.error) {
       return (
@@ -274,6 +312,7 @@ export function ActivitySensorRotation({ activityId }: { activityId: string }) {
                 activityId={activityId}
                 device={selected}
                 duration={inventory.durationSeconds}
+                continuousReplay={inventory.continuousReplay === true}
               />
             )}
           </>
