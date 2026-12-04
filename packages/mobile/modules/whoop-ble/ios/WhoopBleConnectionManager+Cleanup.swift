@@ -13,4 +13,10 @@ extension WhoopBleConnectionManager {
         }
         resetConnectionReferences()
     }
+
+    /// Drop retained reconnect summaries without clearing generic connection
+    /// events; full erasure still uses `connectionDiagnostics.clear()`.
+    func clearHistorySummaries() {
+        connectionDiagnostics.removeHistorySummaries()
+    }
 }

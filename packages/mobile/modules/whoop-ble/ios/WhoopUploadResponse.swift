@@ -1,4 +1,9 @@
 import Foundation
+
+struct WhoopUploadError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
 import CoreFoundation
 
 struct WhoopUploadResponse {

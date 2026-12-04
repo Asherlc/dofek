@@ -184,6 +184,76 @@ describe("WhoopBle native bridge", () => {
     });
   });
 
+  it("accepts a native history reconnect summary with bounded metadata", async () => {
+    const stats = makeDataPathStats();
+    const historySummary = {
+      windowStartedAt: "2026-12-01T00:00:00.000Z",
+      windowEndedAt: "2026-12-01T00:02:00.000Z",
+      durationMs: 120000,
+      managedHistorySupported: true,
+      managedHistoryEnabled: false,
+      historyRequestAttempted: false,
+      replayTerminalStatus: "unresolved",
+      observationEndReason: "deadline",
+      biometricReplayFrameCount: 0,
+      historicalImuPacketCount: 0,
+      historicalImuDecodedSampleCount: 0,
+      historicalImuQueuedSampleCount: 0,
+      historicalImuQueuedOldestTimestamp: null,
+      historicalImuQueuedNewestTimestamp: null,
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      connectionDiagnostics: {
+        ...stats.connectionDiagnostics,
+        events: [{ ...stats.connectionDiagnostics.events[0], historySummary }],
+      },
+    });
+
+    await expect(getDataPathStats()).resolves.toMatchObject({
+      connectionDiagnostics: { events: [{ historySummary }] },
+    });
+  });
+
+  it("accepts older native events without a history summary", async () => {
+    const stats = makeDataPathStats();
+    nativeModule.getDataPathStats.mockResolvedValue(stats);
+    const parsed = await getDataPathStats();
+    expect(parsed.connectionDiagnostics.events[0]?.historySummary).toBeUndefined();
+  });
+
+  it("rejects a malformed native history reconnect summary", async () => {
+    const stats = makeDataPathStats();
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      connectionDiagnostics: {
+        ...stats.connectionDiagnostics,
+        events: [
+          {
+            ...stats.connectionDiagnostics.events[0],
+            historySummary: {
+              windowStartedAt: "2026-12-01T00:00:00.000Z",
+              windowEndedAt: "2026-12-01T00:02:00.000Z",
+              durationMs: -1,
+              managedHistorySupported: true,
+              managedHistoryEnabled: false,
+              historyRequestAttempted: false,
+              replayTerminalStatus: "unresolved",
+              observationEndReason: "deadline",
+              biometricReplayFrameCount: 0,
+              historicalImuPacketCount: 0,
+              historicalImuDecodedSampleCount: 0,
+              historicalImuQueuedSampleCount: 0,
+              historicalImuQueuedOldestTimestamp: null,
+              historicalImuQueuedNewestTimestamp: null,
+            },
+          },
+        ],
+      },
+    });
+    await expect(getDataPathStats()).rejects.toThrow(/historySummary/);
+  });
+
   it("accepts queue diagnostics from native builds without the optional HTTP counters", async () => {
     const stats = makeDataPathStats();
     const {

@@ -193,6 +193,26 @@ const WhoopUploadOutcomeSchema = z.object({
   occurredAt: DiagnosticTimestampSchema,
 });
 
+/** One bounded reconnect summary; present only on current native builds. */
+export const WhoopHistoryReconnectSummarySchema = z.object({
+  windowStartedAt: DiagnosticTimestampSchema,
+  windowEndedAt: DiagnosticTimestampSchema,
+  durationMs: DiagnosticCountSchema,
+  managedHistorySupported: z.boolean(),
+  managedHistoryEnabled: z.boolean(),
+  historyRequestAttempted: z.boolean(),
+  replayTerminalStatus: z.enum(["completed", "failed", "unresolved"]),
+  observationEndReason: z.enum(["deadline", "disconnect", "replacement", "captureFailure"]),
+  biometricReplayFrameCount: DiagnosticCountSchema,
+  historicalImuPacketCount: DiagnosticCountSchema,
+  historicalImuDecodedSampleCount: DiagnosticCountSchema,
+  historicalImuQueuedSampleCount: DiagnosticCountSchema,
+  historicalImuQueuedOldestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
+  historicalImuQueuedNewestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
+});
+
+export type WhoopHistoryReconnectSummary = z.infer<typeof WhoopHistoryReconnectSummarySchema>;
+
 const WhoopConnectionEventSchema = z.object({
   eventId: z.uuid(),
   occurredAt: DiagnosticTimestampSchema,
@@ -213,6 +233,7 @@ const WhoopConnectionEventSchema = z.object({
   discoveredServiceCount: DiagnosticCountSchema.optional(),
   discoveredRequestedServiceUUIDs: z.array(z.string().max(36)).max(8).optional(),
   lastFindSource: z.enum(["active_connection", "system_connected", "scan"]).optional(),
+  historySummary: WhoopHistoryReconnectSummarySchema.optional(),
 });
 
 const WhoopDataPathStatsSchema = z.object({

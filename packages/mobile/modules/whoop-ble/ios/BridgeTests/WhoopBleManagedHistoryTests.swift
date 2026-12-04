@@ -19,6 +19,75 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
         try exerciseHistory(managed: true, storageAvailable: true, otherSyncDuringRestoration: true)
     }
 
+    func testReconnectSummaryCountsPassiveBiometricAndHistoricalImuInNativeJournal() throws {
+        let (context, module) = try makeModule()
+        defer { withExtendedLifetime(context) {} }
+        let uploader = try module.uploader
+        try uploader.configure(userId: UUID().uuidString, serverURL: "https://example.com", token: "test", headers: [:])
+        defer { XCTAssertNoThrow(try uploader.disable()) }
+        let peripheral = HistoryTestPeripheral()
+        let command = CBMutableCharacteristic(type: CBUUID(string: "FD4B"), properties: .write,
+                                              value: nil, permissions: .writeable)
+        let manager = module.connectionManager
+        try manager.syncOnBleQueue {
+            defer { module.watchdog.stop() }
+            module.captureSuspended = false
+            manager.setConnectedPeripheral(peripheral)
+            manager.setDiscoveredCharacteristics(cmdCharacteristic: command, cmdResponseCharacteristic: nil,
+                                                  dataCharacteristic: nil)
+            manager.setState(.subscribing)
+            manager.setState(.ready)
+            module.publishReadyConnection(peripheralId: peripheral.identifier.uuidString, peripheralName: nil,
+                                           wasStreaming: true, supportsManagedHistory: false)
+
+            var record = Data([0x2F, 18, 0x80]) + Data(count: 109)
+            var seconds = UInt32(Date().timeIntervalSince1970).littleEndian
+            withUnsafeBytes(of: &seconds) { record.replaceSubrange(7..<11, with: $0) }
+            var historicalImu = Data([0x34, 0]) + Data(count: 22)
+            withUnsafeBytes(of: &seconds) { historicalImu.replaceSubrange(7..<11, with: $0) }
+            historicalImu.append(contentsOf: [1, 0, 1, 0])
+            historicalImu += Data(count: 12)
+            module.connectionManager(manager, didReceiveData: Self.frame(record) + Self.frame(historicalImu))
+
+            module.historyObserver.finish(reason: .deadline)
+            let events = manager.connectionDiagnostics.payload["events"] as? [[String: Any]]
+            let event = try XCTUnwrap(events?.last { $0["event"] as? String == "history_reconnect_summary" })
+            let summary = try XCTUnwrap(event["historySummary"] as? [String: Any])
+            XCTAssertEqual(event["reason"] as? String, "deadline")
+            XCTAssertEqual(summary["managedHistorySupported"] as? Bool, false)
+            XCTAssertEqual(summary["historyRequestAttempted"] as? Bool, false)
+            XCTAssertEqual(summary["biometricReplayFrameCount"] as? Int, 1)
+            XCTAssertEqual(summary["historicalImuPacketCount"] as? Int, 1)
+            XCTAssertEqual(summary["historicalImuDecodedSampleCount"] as? Int, 1)
+            XCTAssertEqual(summary["historicalImuQueuedSampleCount"] as? Int, 1)
+            XCTAssertNotNil(summary["historicalImuQueuedOldestTimestamp"] as? String)
+            XCTAssertEqual(peripheral.writes.filter { $0[10] == 0x22 || $0[10] == 0x16 }.count, 0)
+        }
+    }
+
+    func testDisablingUploadsRemovesRetainedHistorySummaries() throws {
+        let (context, module) = try makeModule()
+        defer { withExtendedLifetime(context) {} }
+        let manager = module.connectionManager
+        try manager.syncOnBleQueue {
+            manager.recordConnectionEvent("connect_requested", reason: "keep")
+            manager.recordConnectionEvent(
+                "history_reconnect_summary", reason: "deadline",
+                historySummary: ["windowStartedAt": "2026-12-01T00:00:00.000Z"]
+            )
+            let events = manager.connectionDiagnostics.payload["events"] as? [[String: Any]]
+            XCTAssertTrue(events?.contains { $0["event"] as? String == "history_reconnect_summary" } == true)
+        }
+
+        try module.disableUploads()
+
+        try manager.syncOnBleQueue {
+            let events = try XCTUnwrap(manager.connectionDiagnostics.payload["events"] as? [[String: Any]])
+            XCTAssertTrue(events.contains { $0["reason"] as? String == "keep" })
+            XCTAssertFalse(events.contains { $0["historySummary"] != nil })
+        }
+    }
+
     private func exerciseHistory(
         managed: Bool, storageAvailable: Bool, otherSyncDuringRestoration: Bool = false
     ) throws {

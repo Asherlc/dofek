@@ -2,6 +2,12 @@ import Foundation
 import RNSentry
 
 extension WhoopBleModule {
+    static func makeHistoryObserver(
+        for module: WhoopBleModule, queue: DispatchQueue
+    ) -> WhoopBleHistoryReconnectObserver {
+        WhoopBleHistoryReconnectObserver(queue: queue) { [weak module] in module?.recordHistoryReconnectSummary($0) }
+    }
+
     func setManagedHistoryEnabled(peripheralId: String, enabled: Bool) throws {
         try self.connectionManager.syncOnBleQueue {
             guard !self.captureSuspended, self.lastKnownHistorySupported,
@@ -30,6 +36,23 @@ extension WhoopBleModule {
     internal func stopManagedHistory() {
         managedHistoryPeripheralId = nil
         historyOffload.stop()
+    }
+
+    /// A reconnect summary carries sample-time bounds from the previous binding.
+    /// Drop retained summaries when uploads are disabled or the account/server
+    /// binding changes. Generic connection events keep their own lifecycle.
+    internal func dropRetainedHistorySummaries() {
+        connectionManager.syncOnBleQueue {
+            connectionManager.clearHistorySummaries()
+        }
+    }
+
+    internal func recordHistoryReconnectSummary(_ summary: WhoopBleHistoryReconnectSummary) {
+        connectionManager.recordConnectionEvent(
+            "history_reconnect_summary",
+            reason: summary.endReason.rawValue,
+            historySummary: summary.journalPayload
+        )
     }
 
     internal func sendHistoryCommand(_ command: UInt8, _ arguments: Data) -> UInt8? {

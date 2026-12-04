@@ -328,6 +328,73 @@ unsupported historical records leave the chunk unacknowledged. The active
 mode has fixture and simulator coverage. Physical reconnect behavior and
 coverage of an actual outage still require a hardware trace.
 
+### Reconnect history telemetry
+
+When a previously streaming link reaches notification readiness, the native
+module observes a two-minute window. It records one metadata-only
+`history_reconnect_summary` event in the existing bounded connection journal,
+even when no history arrives. The window closes on the BLE queue at its original
+deadline or earlier on disconnect, peripheral replacement, or capture failure;
+account suspension and erasure discard an in-flight window without emitting a
+summary. Late notifications close an expired window before processing begins.
+Notifications that start within the window include their durable append result.
+Sign-out and account or server changes remove retained summaries. Device erasure
+clears the journal.
+
+JavaScript replays each journal entry once by its stable `eventId` on the next
+diagnostics snapshot after the window closes, such as a foreground resume or
+background refresh. It flattens the optional nested
+`historySummary` into primitive `native_connection_event` metadata. Old native
+payloads without the nested object remain valid and still emit only their
+original primitive fields; the zod boundary drops unknown nested keys, so a
+pending event from an older build cannot carry sample values into Axiom. No
+sample values, packet bytes, acknowledgment tokens, or new device identifiers
+are emitted.
+
+Axiom stores the following fields in `attributes.custom` on the
+`history_reconnect_summary` native connection event.
+
+| Field | Meaning |
+| --- | --- |
+| `historyReconnectWindowStartedAt`, `historyReconnectWindowEndedAt`, `historyReconnectDurationMs` | Native window bounds; duration never exceeds 120,000 ms. |
+| `historyReconnectManagedHistorySupported`, `historyReconnectManagedHistoryEnabled` | Link capability and resolved preference on this connection; neither implies a request. |
+| `historyReconnectRequestAttempted` | True only when the offload actually sent `SEND_HISTORICAL_DATA (0x16)`. The preliminary `GET_DATA_RANGE (0x22)` query alone does not count as a history request. |
+| `historyReconnectReplayTerminalStatus` | `completed` only for a verified wire `HISTORY_COMPLETE` or the known empty all-FF terminal; an ordinary `HISTORY_END` before later chunks is not terminal. `failed` is a known protocol failure of an attempted replay; `unresolved` means no completion arrived. |
+| `historyReconnectEndReason` | `deadline`, `disconnect`, `replacement`, or `captureFailure`; independent of the replay status. |
+| `historyReconnectBiometricFrameCount` | Validated captured R18 `0x2F` frames. |
+| `historyReconnectHistoricalImuPacketCount` | Validated historical IMU `0x34` packets. |
+| `historyReconnectDecodedSampleCount` | IMU samples decoded from those `0x34` packets, distinct from live `0x33` samples. |
+| `historyReconnectQueuedSampleCount`, `historyReconnectQueuedOldestTimestamp`, `historyReconnectQueuedNewestTimestamp` | `0x34` samples accepted by the durable inbox after erasure filtering, with source-time bounds when any were queued. Confirm upload, broker publication, and R2 arrival separately. |
+
+Set `ACCOUNT_ID` to the authorized account under investigation before running
+the query. The event ID deduplicates journal replay across JavaScript lifetimes.
+
+```apl
+['dofek-logs']
+| where _time > ago(7d)
+| where ['service.name'] == 'dofek-mobile'
+| extend d = ['attributes.custom']
+| where tostring(d['userId']) == 'ACCOUNT_ID'
+| where tostring(d['event']) == 'native_connection_event' and tostring(d['nativeEvent']) == 'history_reconnect_summary'
+| extend eventId = tostring(d['eventId'])
+| summarize arg_max(_time, d) by eventId
+| project emittedAt = _time, occurredAt = todatetime(d['nativeOccurredAt']),
+    windowStart = todatetime(d['historyReconnectWindowStartedAt']), windowEnd = todatetime(d['historyReconnectWindowEndedAt']),
+    reason = tostring(d['historyReconnectEndReason']), status = tostring(d['historyReconnectReplayTerminalStatus']),
+    attempted = tobool(d['historyReconnectRequestAttempted']), r18 = toint(d['historyReconnectBiometricFrameCount']),
+    imuPackets = toint(d['historyReconnectHistoricalImuPacketCount']),
+    decoded = toint(d['historyReconnectDecodedSampleCount']), queued = toint(d['historyReconnectQueuedSampleCount']),
+    oldest = todatetime(d['historyReconnectQueuedOldestTimestamp']), newest = todatetime(d['historyReconnectQueuedNewestTimestamp'])
+| sort by occurredAt desc
+```
+
+A completed replay with zero `0x34` packets means the phone observed a wire
+completion and parsed zero valid historical IMU frames during the window.
+Review frame parser errors before drawing conclusions about delivery. An
+unresolved replay leaves coverage inconclusive. A new native build is required
+to collect the summary. After the first physical reconnect on that build,
+compare the `oldest` and `newest` source times with the outage.
+
 ## Authentication / Bonding
 
 The strap requires BLE bonding before accepting any commands:
