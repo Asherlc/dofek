@@ -67,14 +67,15 @@ function firstName(group: DeviceGroup): string | null {
   return null;
 }
 
+/** Use the newest known type for display. */
 function deviceType(group: DeviceGroup): string {
   for (const item of group.evidence) {
     const type = label(item.deviceType);
-    if (type) return type;
+    if (type && type !== fallbackType) return type;
   }
   for (const item of group.sources) {
     const type = label(item.motionDeviceType);
-    if (type) return type;
+    if (type && type !== fallbackType) return type;
   }
   return group.sources.some((item) => item.providerId === "whoop_ble") ? "whoop" : fallbackType;
 }
@@ -114,20 +115,32 @@ export function buildMotionDevices(
   sources: readonly MotionDeviceSource[],
   evidence: readonly MotionDeviceEvidence[],
 ): MotionDevice[] {
+  const exactKey = (identity: MotionDeviceIdentitySource) =>
+    JSON.stringify([identity.providerId, identity.deviceId]);
+  const identities: MotionDeviceIdentitySource[] = [
+    ...evidence.map((item) => ({
+      providerId: item.providerId,
+      deviceId: item.deviceId,
+      motionDeviceType: item.deviceType,
+    })),
+    ...sources,
+  ];
+  // Aliases are discovered before grouping, so receipt order cannot split an identity.
+  const aliases = new Map<string, string>();
+  for (const identity of identities) {
+    const exact = exactKey(identity);
+    const canonical = motionDeviceKey(identity);
+    if (canonical !== exact) aliases.set(exact, canonical);
+  }
   const groups = new Map<string, DeviceGroup>();
-  // One authoritative group per exact provider and device, so tags that disagree cannot split it.
-  const exactGroups = new Map<string, DeviceGroup>();
   const groupFor = (identity: MotionDeviceIdentitySource): DeviceGroup => {
-    const exactKey = JSON.stringify([identity.providerId, identity.deviceId]);
-    const exact = exactGroups.get(exactKey);
-    if (exact) return exact;
-    const key = motionDeviceKey(identity);
+    const exact = exactKey(identity);
+    const key = aliases.get(exact) ?? exact;
     const group = groups.get(key) ?? { evidence: [], sources: [] };
     groups.set(key, group);
-    exactGroups.set(exactKey, group);
     return group;
   };
-  // Evidence is newest first, so the first receipt for an exact device fixes its group's type.
+  // Preserve the newest-first receipt order for display metadata.
   for (const item of evidence) {
     groupFor({
       providerId: item.providerId,

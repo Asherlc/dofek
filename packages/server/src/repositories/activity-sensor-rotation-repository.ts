@@ -248,9 +248,8 @@ export class ActivitySensorRotationRepository {
   }
 
   /**
-   * Evidence is pending until its sample is projected or the live sink has finished with it.
-   * The sink writes the serving table before the narrow evidence table, so each receipt awaiting projection
-   * reads its evidence receipt first. Only consumed receipts then read the serving table.
+   * Read the projection first. Narrow evidence confirms consumption for receipts awaiting projection.
+   * Check the latest serving version for every receipt before deciding whether it has settled.
    */
   async #evidenceStatus(
     window: ActivitySensorWindow,
@@ -330,12 +329,13 @@ export class ActivitySensorRotationRepository {
       receiptSchema,
       `SELECT toString(id) AS sampleId, provider_id AS providerId, device_id AS deviceId,
           toString(version) AS version, toString(generation) AS generation
-        FROM ${table} FINAL
-        WHERE user_id = {userId:UUID}
-          AND id IN {sampleIds:Array(UUID)}
-          AND recorded_at BETWEEN ${startTime} AND ${endTime}
-          AND (activity_id IS NULL OR activity_id IN {memberIds:Array(UUID)})
-          ${clickHouseAccessPredicate(this.#access, "recorded_at")}`,
+        FROM ${table} AS receipt FINAL
+        WHERE receipt.user_id = {userId:UUID}
+          AND receipt.id IN {sampleIds:Array(UUID)}
+          AND receipt.recorded_at BETWEEN ${startTime} AND ${endTime}
+          AND (receipt.activity_id IS NULL OR receipt.activity_id IN {memberIds:Array(UUID)})
+          ${clickHouseAccessPredicate(this.#access, "receipt.recorded_at")}
+        ORDER BY receipt.version DESC`,
       {
         ...this.#params(window),
         sampleIds: items.map((item) => item.sampleId),

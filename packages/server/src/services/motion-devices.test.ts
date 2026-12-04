@@ -559,6 +559,81 @@ describe("buildMotionDevices", () => {
     ]);
   });
 
+  it("resolves an untagged exact receipt to the WHOOP alias regardless of receipt order", () => {
+    // Newest first: an unknown, pending Apple receipt, then an older WHOOP-tagged receipt for the same GUID.
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "ble",
+          providerId: "whoop_ble",
+          deviceId: whoopUuidLower,
+          motionDeviceType: null,
+          rawRows: 1,
+        }),
+      ],
+      [
+        evidence({
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          deviceType: "unknown",
+          pending: true,
+        }),
+        evidence({
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          deviceType: "whoop",
+          pending: false,
+        }),
+      ],
+    );
+    expect(devices).toHaveLength(1);
+    expect(devices).toMatchObject([
+      {
+        status: "processing",
+        deviceKey: JSON.stringify(["whoop_ble", whoopUuidLower]),
+        deviceName: "Left strap",
+        deviceType: "whoop",
+      },
+    ]);
+  });
+
+  it("keeps the WHOOP type on a ready device when the newest untagged receipt has settled", () => {
+    // Same receipts as above, but the unknown receipt is settled rather than pending.
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "ble",
+          providerId: "whoop_ble",
+          deviceId: whoopUuidLower,
+          motionDeviceType: null,
+          rawRows: 1,
+        }),
+      ],
+      [
+        evidence({
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          deviceType: "unknown",
+          pending: false,
+        }),
+        evidence({
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          deviceType: "whoop",
+          pending: false,
+        }),
+      ],
+    );
+    expect(devices).toMatchObject([
+      {
+        status: "ready",
+        deviceKey: JSON.stringify(["whoop_ble", whoopUuidLower]),
+        deviceType: "whoop",
+        sourceId: "ble",
+      },
+    ]);
+  });
+
   it("keeps devices with equal display names distinct", () => {
     const devices = buildMotionDevices(
       [

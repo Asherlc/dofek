@@ -683,78 +683,88 @@ describe("activity sensor rotation devices through the protected router", () => 
       ]);
     });
 
-    it("keeps an already projected receipt pending until a newer serving tombstone projects", async () => {
-      const scenario = await createScenario();
-      const sampleId = randomUUID();
-      await insertEvidence(scenario, { sampleId, operationRevision: 5n });
-      await insertClickHouseRows(MOTION_SAMPLE_EVIDENCE_TABLE, [
-        { ...receiptBase, id: sampleId, user_id: scenario.userId, version: 11 },
-      ]);
-      await insertClickHouseRows(METRIC_STREAM_TABLE, [
-        {
-          ...receiptBase,
-          id: sampleId,
-          user_id: scenario.userId,
-          vector: [0, 0, 1, 0, 0, 0],
-          version: 11,
-        },
-      ]);
-      await insertSensorRows(scenario.userId, [
-        {
-          id: sampleId,
-          device_id: wristUuid,
-          provider_id: "apple_motion",
-          channel: "accel",
-          vector: [0, 0, 1],
-          metadata: '{"motionDeviceType":"whoop"}',
-          refresh_version: 11,
-          recorded_at: "2026-12-03 12:00:00.500000",
-        },
-      ]);
-      const caller = callerFor(scenario.userId);
+    it.each([
+      { name: "the same activity scope", liveActivityId: null },
+      { name: "a different activity scope", liveActivityId: "scenario" },
+    ])(
+      "keeps an already projected receipt pending until a newer serving tombstone projects, in $name",
+      async ({ liveActivityId }) => {
+        const scenario = await createScenario();
+        const sampleId = randomUUID();
+        // Receipt revision 4 needs version 9. Versions 9 and 10 sort lexically wrong as text, since "9" > "10".
+        await insertEvidence(scenario, { sampleId, operationRevision: 4n });
+        const activityId = liveActivityId === null ? null : scenario.activityId;
+        await insertClickHouseRows(MOTION_SAMPLE_EVIDENCE_TABLE, [
+          { ...receiptBase, id: sampleId, user_id: scenario.userId, version: 9 },
+        ]);
+        await insertClickHouseRows(METRIC_STREAM_TABLE, [
+          {
+            ...receiptBase,
+            id: sampleId,
+            user_id: scenario.userId,
+            activity_id: activityId,
+            vector: [0, 0, 1, 0, 0, 0],
+            version: 9,
+          },
+        ]);
+        await insertSensorRows(scenario.userId, [
+          {
+            id: sampleId,
+            activity_id: activityId,
+            device_id: wristUuid,
+            provider_id: "apple_motion",
+            channel: "accel",
+            vector: [0, 0, 1],
+            metadata: '{"motionDeviceType":"whoop"}',
+            refresh_version: 9,
+            recorded_at: "2026-12-03 12:00:00.500000",
+          },
+        ]);
+        const caller = callerFor(scenario.userId);
 
-      const projectedLive = await caller.devices({ id: scenario.activityId });
-      expect(projectedLive.motionDevices).toEqual([
-        expect.objectContaining({ status: "ready", deviceKey: deviceKey(wristUuid) }),
-      ]);
+        const projectedLive = await caller.devices({ id: scenario.activityId });
+        expect(projectedLive.motionDevices).toEqual([
+          expect.objectContaining({ status: "ready", deviceKey: deviceKey(wristUuid) }),
+        ]);
 
-      // A newer serving tombstone supersedes the projected live row until it projects too.
-      await insertClickHouseRows(METRIC_STREAM_TABLE, [
-        {
-          ...receiptBase,
-          id: sampleId,
-          user_id: scenario.userId,
-          vector: [0, 0, 1, 0, 0, 0],
-          version: 12,
-          is_deleted: 1,
-        },
-      ]);
-      const tombstoneAwaiting = await caller.devices({ id: scenario.activityId });
-      expect(tombstoneAwaiting.motionDevices).toEqual([
-        {
-          status: "processing",
-          deviceKey: deviceKey(wristUuid),
-          deviceName: "Left strap",
-          deviceType: "whoop",
-        },
-      ]);
+        // A newer serving tombstone in the null scope supersedes the projected live row until it projects too.
+        await insertClickHouseRows(METRIC_STREAM_TABLE, [
+          {
+            ...receiptBase,
+            id: sampleId,
+            user_id: scenario.userId,
+            vector: [0, 0, 1, 0, 0, 0],
+            version: 10,
+            is_deleted: 1,
+          },
+        ]);
+        const tombstoneAwaiting = await caller.devices({ id: scenario.activityId });
+        expect(tombstoneAwaiting.motionDevices).toEqual([
+          {
+            status: "processing",
+            deviceKey: deviceKey(wristUuid),
+            deviceName: "Left strap",
+            deviceType: "whoop",
+          },
+        ]);
 
-      await insertSensorRows(scenario.userId, [
-        {
-          id: sampleId,
-          device_id: wristUuid,
-          provider_id: "apple_motion",
-          channel: "accel",
-          vector: [0, 0, 1],
-          metadata: '{"motionDeviceType":"whoop"}',
-          refresh_version: 12,
-          recorded_at: "2026-12-03 12:00:00.500000",
-          _peerdb_is_deleted: 1,
-        },
-      ]);
-      const tombstoneProjected = await caller.devices({ id: scenario.activityId });
-      expect(tombstoneProjected.motionDevices).toEqual([]);
-    });
+        await insertSensorRows(scenario.userId, [
+          {
+            id: sampleId,
+            device_id: wristUuid,
+            provider_id: "apple_motion",
+            channel: "accel",
+            vector: [0, 0, 1],
+            metadata: '{"motionDeviceType":"whoop"}',
+            refresh_version: 10,
+            recorded_at: "2026-12-03 12:00:00.500000",
+            _peerdb_is_deleted: 1,
+          },
+        ]);
+        const tombstoneProjected = await caller.devices({ id: scenario.activityId });
+        expect(tombstoneProjected.motionDevices).toEqual([]);
+      },
+    );
 
     it("keeps a same-revision serving row waiting for projection as processing", async () => {
       const scenario = await createScenario();
