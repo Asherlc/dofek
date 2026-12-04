@@ -455,7 +455,7 @@ describe("SettingsPage categories", () => {
 
     expect(loadingContainer.className).toContain("min-h-44");
     expect(loadingContainer.className).toContain("sm:min-h-32");
-    expect(loadingContainer.className).toContain("lg:min-h-28");
+    expect(loadingContainer.className).not.toContain("lg:min-h-28");
 
     mockBillingStatusQuery.mockReturnValue({
       data: {
@@ -473,7 +473,7 @@ describe("SettingsPage categories", () => {
     ).parentElement;
     expect(resolvedContainer?.className).toContain("min-h-44");
     expect(resolvedContainer?.className).toContain("sm:min-h-32");
-    expect(resolvedContainer?.className).toContain("lg:min-h-28");
+    expect(resolvedContainer?.className).not.toContain("lg:min-h-28");
   });
 
   it("explains a limited access window and offers checkout", async () => {
