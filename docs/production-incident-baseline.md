@@ -41485,6 +41485,17 @@ Local qualification and CI are separate from production throughput acceptance. T
   A fully cold archive can still exceed the deadline. For a recurrence,
   compare cache creation and restore timestamps before changing the build
   budget.
+- **SwiftLint on the merge candidate.** When CI checked the PR against the
+  updated `main`, the Run SwiftLint step exited 2 with
+  `Class body should span 400 lines or less excluding comments and whitespace: currently spans 401 lines (type_body_length)`.
+  The PR's historical IMU test and the base branch's added queue assertion
+  combined to put `WhoopBleSampleStoreTests` over the limit. SwiftLint 0.65.1
+  reproduced the error locally on the exact merge tree. The sensor-record
+  erasure tests now live in a separate extension of the same XCTest class
+  with their test names and assertions intact. The corrected merge tree passed
+  strict SwiftLint and all 343 WHOOP Swift tests locally, including the
+  three tests that moved.
+  [Failed SwiftLint job](https://github.com/Asherlc/dofek/actions/runs/47365544628/job/145154887109).
 
 ## 2026-12-03 — Registry mirror quota blocked Web E2E
 
