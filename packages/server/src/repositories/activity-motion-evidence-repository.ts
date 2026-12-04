@@ -10,6 +10,7 @@ const evidenceRowSchema = z.object({
   provider_id: z.string(),
   device_id: z.string(),
   operation_revision: z.string(),
+  generation: z.coerce.number().int().nonnegative(),
   device_type: z.string(),
   device_name: z.string().nullable(),
 });
@@ -21,6 +22,7 @@ export interface ActivityMotionEvidence {
   deviceId: string;
   /** Metric ingest operation revision as decimal text. */
   operationRevision: string;
+  generation: number;
   deviceType: string;
   deviceName: string | null;
 }
@@ -44,7 +46,7 @@ export async function readActivityMotionEvidence(
     database,
     evidenceRowSchema,
     sql`SELECT delivery.sample_id::text AS sample_id, delivery.provider_id, delivery.device_id,
-          delivery.operation_revision::text AS operation_revision,
+          delivery.operation_revision::text AS operation_revision, delivery.generation,
           delivery.device_type, delivery.device_name
         FROM fitness.activity_motion_delivery AS delivery
         LEFT JOIN fitness.provider_data_generation AS generation
@@ -55,13 +57,17 @@ export async function readActivityMotionEvidence(
           AND delivery.recorded_at >= ${window.startedAt}::timestamptz
           AND delivery.recorded_at <= ${endedAt}::timestamptz
           AND COALESCE(generation.current_generation, 0) = delivery.generation
-          ${dateAccessPredicate(access, sql`((delivery.recorded_at AT TIME ZONE ${timezone})::date)`)}`,
+          ${dateAccessPredicate(access, sql`((delivery.recorded_at AT TIME ZONE ${timezone})::date)`)}
+        -- Newest revision first, so metadata resolves to the latest receipt. The key tie-breaks.
+        ORDER BY delivery.operation_revision DESC, delivery.activity_id, delivery.provider_id,
+          delivery.device_id`,
   );
   return rows.map((row) => ({
     sampleId: row.sample_id,
     providerId: row.provider_id,
     deviceId: row.device_id,
     operationRevision: row.operation_revision,
+    generation: row.generation,
     deviceType: row.device_type,
     deviceName: row.device_name,
   }));

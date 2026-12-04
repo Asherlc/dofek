@@ -5,6 +5,10 @@ import { activity, activityMotionDelivery } from "../../../../src/db/schema/acti
 import { userProfile } from "../../../../src/db/schema/reference.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { ensureProvider } from "../../../../src/db/tokens.ts";
+import {
+  METRIC_STREAM_TABLE,
+  MOTION_SAMPLE_EVIDENCE_TABLE,
+} from "../../../../src/metric-stream/clickhouse-table.ts";
 import { activitySensorRotationRouter } from "./activity-sensor-rotation.ts";
 import {
   createClickHouseTestActivitySensorReaderStore,
@@ -378,5 +382,271 @@ describe("activity sensor rotation devices through the protected router", () => 
       }),
     ]);
     expect(new Set(result.motionDevices?.map((device) => device.deviceKey)).size).toBe(2);
+  });
+
+  it("names a device from its newest receipt when receipts for one device disagree", async () => {
+    const scenario = await createScenario();
+    // The older receipt is inserted first, so an unordered read would return it first.
+    await insertEvidence(scenario, {
+      sampleId: randomUUID(),
+      providerId: "apple_motion",
+      operationRevision: 4n,
+      deviceName: "Old strap",
+    });
+    await insertEvidence(scenario, {
+      sampleId: randomUUID(),
+      providerId: "whoop_ble",
+      operationRevision: 5n,
+      deviceName: "New strap",
+    });
+
+    const result = await callerFor(scenario.userId).devices({ id: scenario.activityId });
+    expect(result.motionDevices).toEqual([
+      {
+        status: "processing",
+        deviceKey: deviceKey(wristUuid),
+        deviceName: "New strap",
+        deviceType: "whoop",
+      },
+    ]);
+  });
+
+  describe("receipts after the live sink's scope exclusion", () => {
+    // The sink writes the serving table before the narrow evidence table, so a receipt with no
+    // same-or-newer serving row was excluded from serving and will never be projected.
+    const receiptBase = {
+      activity_id: null,
+      channel: "imu",
+      provider_id: "apple_motion",
+      device_id: wristUuid,
+      external_id: null,
+      source_type: "api",
+      scalar: null,
+      vector: [],
+      point: "",
+      metadata: '{"motionDeviceType":"whoop"}',
+      is_deleted: 0,
+      version: 11,
+      generation: 0,
+      recorded_at: "2026-12-03 12:00:00.500000",
+    };
+
+    async function insertClickHouseRows(table: string, rows: Record<string, unknown>[]) {
+      await getClickHouseTestClient(testCtx).insert({
+        table,
+        format: "JSONEachRow",
+        clickhouse_settings: { date_time_input_format: "best_effort" },
+        values: rows,
+      });
+    }
+
+    it("settles a receipt that was excluded from serving after its activity was restored", async () => {
+      const scenario = await createScenario();
+      const sampleId = randomUUID();
+      await insertEvidence(scenario, { sampleId, operationRevision: 5n });
+      await insertClickHouseRows(MOTION_SAMPLE_EVIDENCE_TABLE, [
+        { ...receiptBase, id: sampleId, user_id: scenario.userId },
+      ]);
+
+      const result = await callerFor(scenario.userId).devices({ id: scenario.activityId });
+      expect(result.motionDevices).toEqual([]);
+    });
+
+    it("does not treat an older serving revision as the same-or-newer receipt, and waits on it", async () => {
+      const scenario = await createScenario();
+      const sampleId = randomUUID();
+      await insertEvidence(scenario, { sampleId, operationRevision: 5n });
+      await insertClickHouseRows(MOTION_SAMPLE_EVIDENCE_TABLE, [
+        { ...receiptBase, id: sampleId, user_id: scenario.userId, version: 11 },
+      ]);
+      // The staged older revision is the device's newest staged row, so it is the awaited candidate.
+      await insertClickHouseRows(METRIC_STREAM_TABLE, [
+        {
+          ...receiptBase,
+          id: sampleId,
+          user_id: scenario.userId,
+          channel: "imu",
+          vector: [0, 0, 1, 0, 0, 0],
+          version: 9,
+        },
+      ]);
+      const caller = callerFor(scenario.userId);
+
+      const staged = await caller.devices({ id: scenario.activityId });
+      expect(staged.motionDevices).toEqual([
+        {
+          status: "processing",
+          deviceKey: deviceKey(wristUuid),
+          deviceName: "Left strap",
+          deviceType: "whoop",
+        },
+      ]);
+
+      await insertSensorRows(scenario.userId, [
+        {
+          id: sampleId,
+          device_id: wristUuid,
+          provider_id: "apple_motion",
+          channel: "accel",
+          vector: [0, 0, 1],
+          metadata: '{"motionDeviceType":"whoop"}',
+          refresh_version: 9,
+          recorded_at: "2026-12-03 12:00:00.500000",
+        },
+      ]);
+      const projected = await caller.devices({ id: scenario.activityId });
+      expect(projected.motionDevices).toEqual([
+        expect.objectContaining({
+          status: "ready",
+          deviceKey: deviceKey(wristUuid),
+          deviceName: "Left strap",
+        }),
+      ]);
+    });
+
+    it("keeps a consumed receipt waiting on an earlier staged chunk of its device after the tail is excluded", async () => {
+      const scenario = await createScenario();
+      const tailSampleId = randomUUID();
+      const earlierSampleId = randomUUID();
+      await insertEvidence(scenario, { sampleId: tailSampleId, operationRevision: 5n });
+      await insertClickHouseRows(MOTION_SAMPLE_EVIDENCE_TABLE, [
+        { ...receiptBase, id: tailSampleId, user_id: scenario.userId, version: 11 },
+      ]);
+      await insertClickHouseRows(METRIC_STREAM_TABLE, [
+        {
+          ...receiptBase,
+          id: earlierSampleId,
+          user_id: scenario.userId,
+          channel: "imu",
+          vector: [0, 0, 1, 0, 0, 0],
+          version: 9,
+        },
+      ]);
+      const caller = callerFor(scenario.userId);
+
+      const staged = await caller.devices({ id: scenario.activityId });
+      expect(staged.motionDevices).toEqual([
+        {
+          status: "processing",
+          deviceKey: deviceKey(wristUuid),
+          deviceName: "Left strap",
+          deviceType: "whoop",
+        },
+      ]);
+
+      await insertSensorRows(scenario.userId, [
+        {
+          id: earlierSampleId,
+          device_id: wristUuid,
+          provider_id: "apple_motion",
+          channel: "accel",
+          vector: [0, 0, 1],
+          metadata: '{"motionDeviceType":"whoop"}',
+          refresh_version: 9,
+          recorded_at: "2026-12-03 12:00:00.500000",
+        },
+      ]);
+      const projected = await caller.devices({ id: scenario.activityId });
+      expect(projected.motionDevices).toEqual([
+        expect.objectContaining({ status: "ready", deviceKey: deviceKey(wristUuid) }),
+      ]);
+    });
+
+    it("ranks staged chunks by numeric version, so version 10 outranks 9", async () => {
+      const scenario = await createScenario();
+      const tailSampleId = randomUUID();
+      const olderSampleId = randomUUID();
+      const newerSampleId = randomUUID();
+      await insertEvidence(scenario, { sampleId: tailSampleId, operationRevision: 5n });
+      await insertClickHouseRows(MOTION_SAMPLE_EVIDENCE_TABLE, [
+        { ...receiptBase, id: tailSampleId, user_id: scenario.userId, version: 11 },
+      ]);
+      await insertClickHouseRows(METRIC_STREAM_TABLE, [
+        {
+          ...receiptBase,
+          id: olderSampleId,
+          user_id: scenario.userId,
+          vector: [0, 0, 1, 0, 0, 0],
+          version: 9,
+        },
+        {
+          ...receiptBase,
+          id: newerSampleId,
+          user_id: scenario.userId,
+          vector: [0, 0, 1, 0, 0, 0],
+          version: 10,
+          recorded_at: "2026-12-03 12:00:00.700000",
+        },
+      ]);
+      const caller = callerFor(scenario.userId);
+      const processingWrist = {
+        status: "processing",
+        deviceKey: deviceKey(wristUuid),
+        deviceName: "Left strap",
+        deviceType: "whoop",
+      };
+
+      await insertSensorRows(scenario.userId, [
+        {
+          id: olderSampleId,
+          device_id: wristUuid,
+          provider_id: "apple_motion",
+          channel: "accel",
+          vector: [0, 0, 1],
+          metadata: '{"motionDeviceType":"whoop"}',
+          refresh_version: 9,
+          recorded_at: "2026-12-03 12:00:00.500000",
+        },
+      ]);
+      // A lexical sort would pick version 9 here and settle the tail while version 10 waits.
+      const olderProjected = await caller.devices({ id: scenario.activityId });
+      expect(olderProjected.motionDevices).toEqual([processingWrist]);
+
+      await insertSensorRows(scenario.userId, [
+        {
+          id: newerSampleId,
+          device_id: wristUuid,
+          provider_id: "apple_motion",
+          channel: "accel",
+          vector: [0, 0, 1],
+          metadata: '{"motionDeviceType":"whoop"}',
+          refresh_version: 10,
+          recorded_at: "2026-12-03 12:00:00.700000",
+        },
+      ]);
+      const newerProjected = await caller.devices({ id: scenario.activityId });
+      expect(newerProjected.motionDevices).toEqual([
+        expect.objectContaining({ status: "ready", deviceKey: deviceKey(wristUuid) }),
+      ]);
+    });
+
+    it("keeps a same-revision serving row waiting for projection as processing", async () => {
+      const scenario = await createScenario();
+      const sampleId = randomUUID();
+      await insertEvidence(scenario, { sampleId, operationRevision: 5n });
+      await insertClickHouseRows(MOTION_SAMPLE_EVIDENCE_TABLE, [
+        { ...receiptBase, id: sampleId, user_id: scenario.userId, version: 11 },
+      ]);
+      await insertClickHouseRows(METRIC_STREAM_TABLE, [
+        {
+          ...receiptBase,
+          id: sampleId,
+          user_id: scenario.userId,
+          channel: "accel",
+          vector: [0, 0, 1],
+          version: 11,
+        },
+      ]);
+
+      const result = await callerFor(scenario.userId).devices({ id: scenario.activityId });
+      expect(result.motionDevices).toEqual([
+        {
+          status: "processing",
+          deviceKey: deviceKey(wristUuid),
+          deviceName: "Left strap",
+          deviceType: "whoop",
+        },
+      ]);
+    });
   });
 });

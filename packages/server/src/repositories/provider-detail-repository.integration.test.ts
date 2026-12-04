@@ -2,14 +2,16 @@ import { randomUUID } from "node:crypto";
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { HttpResponse, http } from "msw";
+import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createClickHouseClientFromEnv } from "../../../../src/db/clickhouse.ts";
 import { buildClickHouseBootstrapStatementsForNativeMetricStream } from "../../../../src/db/clickhouse-metric-stream-bootstrap.ts";
 import { bindProviderSourceAccount } from "../../../../src/db/provider-data-deletion.ts";
-import { runningRaceResult } from "../../../../src/db/schema/activity.ts";
+import { activity, runningRaceResult } from "../../../../src/db/schema/activity.ts";
+import { userProfile } from "../../../../src/db/schema/reference.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
-import { deleteProviderAuthorization } from "../../../../src/db/tokens.ts";
+import { deleteProviderAuthorization, ensureProvider } from "../../../../src/db/tokens.ts";
 import { createIntegrationMswFixture } from "../../../../src/test/early-msw-lifecycle.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
 import type { BodyClickHouseStore } from "./body-clickhouse.ts";
@@ -564,5 +566,101 @@ describe("ProviderDetailRepository provider data deletion (integration)", () => 
         sql`ALTER TABLE fitness.daily_metrics_unavailable RENAME TO daily_metrics`,
       );
     }
+  });
+});
+
+/** Whether another connection waits on the account advisory lock specifically. */
+async function hasAdvisoryLockWaiter(db: TestContext["db"]): Promise<boolean> {
+  const rows = await executeWithSchema(
+    db,
+    z.object({ waiting: z.number().int() }),
+    sql`SELECT count(*)::int AS waiting FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid()
+          AND wait_event_type = 'Lock' AND wait_event = 'advisory'`,
+  );
+  return (rows[0]?.waiting ?? 0) > 0;
+}
+
+/** Resolves true once another connection waits on the advisory lock, or false if work settles first. */
+async function waitForLockWaiterOrSettlement(
+  db: TestContext["db"],
+  settled: () => boolean,
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 10_000; attempt++) {
+    if (await hasAdvisoryLockWaiter(db)) return true;
+    if (settled()) return false;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  throw new Error("The deletion neither waited on the account lock nor settled.");
+}
+
+describe("provider deletion racing a motion receipt (two connections)", () => {
+  let context: TestContext;
+
+  beforeAll(async () => {
+    context = await setupTestDatabase();
+  }, 120_000);
+
+  afterAll(async () => {
+    await context?.cleanup();
+  });
+
+  it("waits for the account lock held by an in-flight receipt, then removes that receipt", async () => {
+    const userId = randomUUID();
+    const providerId = "deletion-race-device-provider";
+    const activityProviderId = "deletion-race-activity-provider";
+    await ensureProvider(context.db, providerId, "Deletion race device");
+    await ensureProvider(context.db, activityProviderId, "Deletion race activity");
+    await context.db.insert(userProfile).values({ id: userId, name: "Deletion race user" });
+    // Owned by a different provider, so the provider-table DELETE loops touch no rows.
+    const [owned] = await context.db
+      .insert(activity)
+      .values({
+        providerId: activityProviderId,
+        userId,
+        externalId: randomUUID(),
+        canonicalType: "cycling",
+        providerType: "cycling",
+        startedAt: new Date("2026-09-10T12:00:00Z"),
+        endedAt: new Date("2026-09-10T13:00:00Z"),
+      })
+      .returning({ id: activity.id });
+    if (!owned) throw new Error("Expected activity fixture");
+
+    const writer = new Client({ connectionString: context.connectionString });
+    await writer.connect();
+    try {
+      await writer.query("BEGIN");
+      // The motion write fence: the account advisory lock, then the receipt for provider P.
+      await writer.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", [userId]);
+      await writer.query(
+        `INSERT INTO fitness.activity_motion_delivery
+           (user_id, activity_id, provider_id, device_id, sample_id, recorded_at,
+            operation_revision, generation, device_type, device_name)
+         VALUES ($1, $2, $3, 'wrist', $4, '2026-09-10T12:10:00Z', 5, 0, 'whoop', 'Left strap')`,
+        [userId, owned.id, providerId, randomUUID()],
+      );
+
+      let settled = false;
+      const deletion = new ProviderDetailRepository(context.db, userId)
+        .requestProviderDataDeletion(providerId)
+        .finally(() => {
+          settled = true;
+        });
+      const deletionWaitedForLock = await waitForLockWaiterOrSettlement(context.db, () => settled);
+      await writer.query("COMMIT");
+      await deletion;
+      expect(deletionWaitedForLock).toBe(true);
+    } finally {
+      await writer.end();
+    }
+
+    const remaining = await executeWithSchema(
+      context.db,
+      z.object({ count: z.number().int() }),
+      sql`SELECT count(*)::int AS count FROM fitness.activity_motion_delivery
+          WHERE user_id = ${userId} AND provider_id = ${providerId}`,
+    );
+    expect(remaining[0]?.count).toBe(0);
   });
 });

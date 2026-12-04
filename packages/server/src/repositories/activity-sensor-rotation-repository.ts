@@ -1,8 +1,13 @@
+import { TupleParam } from "@clickhouse/client";
 import { rotationWindowSeconds } from "@dofek/imu/replay";
 import { deviceDisplayName } from "@dofek/providers/device-names";
 import { providerLabel } from "@dofek/providers/providers";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
+import {
+  METRIC_STREAM_TABLE,
+  MOTION_SAMPLE_EVIDENCE_TABLE,
+} from "../../../../src/metric-stream/clickhouse-table.ts";
 import {
   type AccessWindow,
   clickHouseAccessParams,
@@ -33,6 +38,15 @@ const projectedSampleSchema = z.object({
   providerId: z.string(),
   deviceId: z.string().nullable(),
   refreshVersion: z.string(),
+});
+// Receipts come from the sink's serving and evidence tables. ClickHouse serializes Int64 as text.
+const receiptSchema = z.object({
+  sampleId: z.string(),
+  providerId: z.string(),
+  deviceId: z.string().nullable(),
+  version: z.string(),
+  generation: z.string(),
+  isDeleted: z.number().int(),
 });
 const readingSchema = z.object({
   offsetSeconds: z.number(),
@@ -75,6 +89,69 @@ function isSettled(
       row.deviceId === item.deviceId &&
       BigInt(row.refreshVersion) >= threshold,
   );
+}
+
+interface SampleIdentity {
+  sampleId: string;
+  providerId: string;
+  deviceId: string | null;
+}
+
+function sameSample(row: SampleIdentity, item: SampleIdentity): boolean {
+  return (
+    row.sampleId === item.sampleId &&
+    row.providerId === item.providerId &&
+    row.deviceId === item.deviceId
+  );
+}
+
+function itemKey(item: SampleIdentity): string {
+  return JSON.stringify([item.sampleId, item.providerId, item.deviceId]);
+}
+
+/** The exact same-generation receipt at the evidence revision or newer; older rows do not count. */
+function matchingReceipt(
+  receipts: readonly z.infer<typeof receiptSchema>[],
+  item: ActivityMotionEvidence,
+): z.infer<typeof receiptSchema> | undefined {
+  const threshold = 2n * BigInt(item.operationRevision) + 1n;
+  return receipts.find(
+    (row) =>
+      sameSample(row, item) &&
+      BigInt(row.generation) === BigInt(item.generation) &&
+      BigInt(row.version) >= threshold,
+  );
+}
+
+/** Whether a candidate's own projection has reached its serving version. */
+function isProjectedAt(
+  projected: readonly z.infer<typeof projectedSampleSchema>[],
+  candidate: z.infer<typeof receiptSchema>,
+): boolean {
+  return projected.some(
+    (row) => sameSample(row, candidate) && BigInt(row.refreshVersion) >= BigInt(candidate.version),
+  );
+}
+
+/**
+ * Pending while the sink has not consumed the receipt, or while a serving row waits for
+ * projection. A consumed receipt with no serving row waits only on the earlier staged chunk for
+ * its device, when one exists; otherwise the sink excluded it and it settles.
+ */
+function isPending(
+  item: ActivityMotionEvidence,
+  projected: readonly z.infer<typeof projectedSampleSchema>[],
+  receipts: readonly z.infer<typeof receiptSchema>[],
+  serving: readonly z.infer<typeof receiptSchema>[],
+  stagedPending: ReadonlySet<string>,
+): boolean {
+  if (isSettled(item, projected)) return false;
+  const receipt = matchingReceipt(receipts, item);
+  if (receipt === undefined) return true;
+  if (receipt.isDeleted !== 0) return false;
+  const servingRow = matchingReceipt(serving, item);
+  if (servingRow === undefined) return stagedPending.has(itemKey(item));
+  return servingRow.isDeleted === 0;
 }
 
 /** Seconds of replay available for the window; climbing logs have no motion timeline. */
@@ -175,16 +252,65 @@ export class ActivitySensorRotationRepository {
   }
 
   /**
-   * Evidence settles once a projected sample for the same device reaches its operation
-   * revision. Sink versions are 2 × revision + 1; tombstones settle but never replay. Settled
-   * evidence still supplies the stored name and type to its device.
+   * Evidence is pending until its sample is projected or the live sink has finished with it.
+   * The sink writes the serving table before the narrow evidence table, so each unprojected
+   * item reads its evidence receipt first. Only consumed receipts then read the serving table.
    */
   async #evidenceStatus(
     window: ActivitySensorWindow,
     evidence: readonly ActivityMotionEvidence[],
   ): Promise<MotionDeviceEvidence[]> {
     if (evidence.length === 0 || window.memberActivityIds.length === 0) return [];
-    const projected = await this.#store.query(
+    const projected = await this.#projected(
+      window,
+      evidence.map((item) => item.sampleId),
+    );
+    const unprojected = evidence.filter((item) => !isSettled(item, projected));
+    const receipts =
+      unprojected.length > 0
+        ? await this.#receipts(MOTION_SAMPLE_EVIDENCE_TABLE, window, unprojected)
+        : [];
+    const consumed = unprojected.filter((item) => {
+      const receipt = matchingReceipt(receipts, item);
+      return receipt !== undefined && receipt.isDeleted === 0;
+    });
+    const serving =
+      consumed.length > 0 ? await this.#receipts(METRIC_STREAM_TABLE, window, consumed) : [];
+    // Rare case: the sink served an earlier chunk, then excluded this receipt's tail. The earlier
+    // chunk is the device's newest staged row, and the item waits only until that row projects.
+    const excluded = consumed.filter((item) => matchingReceipt(serving, item) === undefined);
+    const candidates = excluded.length > 0 ? await this.#stagedCandidates(window, excluded) : [];
+    const candidateProjected =
+      candidates.length > 0
+        ? await this.#projected(
+            window,
+            candidates.map((candidate) => candidate.sampleId),
+          )
+        : [];
+    const stagedPending = new Set(
+      excluded
+        .filter((item) => {
+          const candidate = candidates.find(
+            (row) =>
+              row.providerId === item.providerId &&
+              row.deviceId === item.deviceId &&
+              BigInt(row.generation) === BigInt(item.generation),
+          );
+          return candidate !== undefined && !isProjectedAt(candidateProjected, candidate);
+        })
+        .map(itemKey),
+    );
+    return evidence.map((item) =>
+      toMotionEvidence(item, isPending(item, projected, receipts, serving, stagedPending)),
+    );
+  }
+
+  /** Projected rows for sample IDs in the window; versions are compared as BigInt by the caller. */
+  async #projected(
+    window: ActivitySensorWindow,
+    sampleIds: readonly string[],
+  ): Promise<z.infer<typeof projectedSampleSchema>[]> {
+    return this.#store.query(
       projectedSampleSchema,
       `SELECT toString(id) AS sampleId, provider_id AS providerId, device_id AS deviceId,
           toString(refresh_version) AS refreshVersion
@@ -194,12 +320,66 @@ export class ActivitySensorRotationRepository {
           AND recorded_date BETWEEN toDate(${startTime}) AND toDate(${endTime})
           AND recorded_at BETWEEN ${startTime} AND ${endTime}
           AND (activity_id IS NULL OR activity_id IN {memberIds:Array(UUID)})`,
+      { ...this.#params(window), sampleIds },
+    );
+  }
+
+  /** Latest exact-scope rows from a sink table; versions are compared as BigInt by the caller. */
+  async #receipts(
+    table: string,
+    window: ActivitySensorWindow,
+    items: readonly ActivityMotionEvidence[],
+  ): Promise<z.infer<typeof receiptSchema>[]> {
+    return this.#store.query(
+      receiptSchema,
+      `SELECT toString(id) AS sampleId, provider_id AS providerId, device_id AS deviceId,
+          toString(version) AS version, toString(generation) AS generation,
+          is_deleted AS isDeleted
+        FROM ${table} FINAL
+        WHERE user_id = {userId:UUID}
+          AND id IN {sampleIds:Array(UUID)}
+          AND recorded_at BETWEEN ${startTime} AND ${endTime}
+          AND (activity_id IS NULL OR activity_id IN {memberIds:Array(UUID)})
+          ${clickHouseAccessPredicate(this.#access, "recorded_at")}`,
       {
         ...this.#params(window),
-        sampleIds: evidence.map((item) => item.sampleId),
+        sampleIds: items.map((item) => item.sampleId),
       },
     );
-    return evidence.map((item) => toMotionEvidence(item, !isSettled(item, projected)));
+  }
+
+  /**
+   * The newest live staged IMU row per provider and device, in the same window and scope. One row
+   * per device keeps the query bounded to the rare excluded receipts.
+   */
+  async #stagedCandidates(
+    window: ActivitySensorWindow,
+    items: readonly ActivityMotionEvidence[],
+  ): Promise<z.infer<typeof receiptSchema>[]> {
+    // Qualified columns keep ORDER BY numeric: the text aliases would sort "9" after "10".
+    return this.#store.query(
+      receiptSchema,
+      `SELECT toString(stream.id) AS sampleId, stream.provider_id AS providerId,
+          stream.device_id AS deviceId, toString(stream.version) AS version,
+          toString(stream.generation) AS generation, stream.is_deleted AS isDeleted
+        FROM ${METRIC_STREAM_TABLE} AS stream FINAL
+        WHERE stream.user_id = {userId:UUID}
+          AND tuple(stream.provider_id, ifNull(stream.device_id, ''), stream.generation)
+            IN {deviceKeys:Array(Tuple(String, String, UInt64))}
+          AND stream.channel = 'imu'
+          AND stream.is_deleted = 0
+          AND stream.recorded_at BETWEEN ${startTime} AND ${endTime}
+          AND (stream.activity_id IS NULL OR stream.activity_id IN {memberIds:Array(UUID)})
+          ${clickHouseAccessPredicate(this.#access, "stream.recorded_at")}
+        ORDER BY stream.generation DESC, stream.version DESC, stream.ingested_at DESC, stream.id
+        LIMIT 1 BY stream.provider_id, ifNull(stream.device_id, ''), stream.generation`,
+      {
+        ...this.#params(window),
+        deviceKeys: items.map(
+          (item) => new TupleParam([item.providerId, item.deviceId, item.generation]),
+        ),
+      },
+    );
   }
 
   async replay(window: ActivitySensorWindow, sourceId: string, startOffsetSeconds: number) {

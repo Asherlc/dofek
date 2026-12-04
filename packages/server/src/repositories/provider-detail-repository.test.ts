@@ -621,7 +621,8 @@ describe("ProviderDetailRepository", () => {
       const deletionEventId = "10000000-0000-4000-8000-000000000001";
       const userId = "00000000-0000-4000-8000-000000000001";
       const txExecute = vi.fn().mockImplementation(async (_query: unknown) => {
-        if (txExecute.mock.calls.length === PROVIDER_DATA_TABLES.length + 1) {
+        // Call 1 takes the account lock; calls 2..N+1 delete tables; call N+2 is the outbox insert.
+        if (txExecute.mock.calls.length === PROVIDER_DATA_TABLES.length + 2) {
           return [
             {
               event_id: deletionEventId,
@@ -651,6 +652,10 @@ describe("ProviderDetailRepository", () => {
         userId,
       });
 
+      // The account lock is the first statement, so every later statement reads committed receipts.
+      expect(stringifyQuery(txExecute.mock.calls[0]?.[0])).toContain(
+        "pg_advisory_xact_lock(hashtextextended(",
+      );
       const deleteSql = txExecute.mock.calls.map((call) => stringifyQuery(call[0])).join("\n");
       expect(deleteSql).toContain("fitness.clinical_record");
       expect(deleteSql).toContain("fitness.imu_session");
@@ -658,7 +663,8 @@ describe("ProviderDetailRepository", () => {
       expect(deleteSql).not.toContain("fitness.oauth_token");
       expect(deleteSql).toContain("fitness.provider_data_generation");
       expect(deleteSql).toContain("fitness.provider_data_deletion_outbox");
-      expect(txExecute).toHaveBeenCalledTimes(PROVIDER_DATA_TABLES.length + 1);
+      // The account lock, one delete per provider table, then the generation advance and outbox.
+      expect(txExecute).toHaveBeenCalledTimes(PROVIDER_DATA_TABLES.length + 2);
       expect(mockTransaction).toHaveBeenCalledTimes(1);
     });
   });
