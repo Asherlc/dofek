@@ -189,6 +189,8 @@ describe("Zepp IMU envelope ingestion", () => {
           externalId: `amazfit-zepp:install-1:segment:128:${index}:${sample.sensor}`,
           vector: [sample.x, sample.y, sample.z],
           metadata: {
+            motionDeviceType: "amazfit",
+            motionDeviceName: "Amazfit",
             units: sample.sensor === "accelerometer" ? "cm/s²" : "deg/s",
             imuFormatVersion: 2,
             frequencyMode: sample.sensor === "accelerometer" ? 1 : 2,
@@ -226,9 +228,24 @@ describe("Zepp IMU envelope ingestion", () => {
     });
     const rows = mocks.write.mock.calls[0]?.[0].rows;
     expect(rows?.map((row) => row.metadata)).toEqual([
-      { units: "cm/s²", imuFormatVersion: 1 },
-      { units: "deg/s", imuFormatVersion: 1 },
-      { units: "cm/s²", imuFormatVersion: 1 },
+      {
+        motionDeviceType: "amazfit",
+        motionDeviceName: "Amazfit",
+        units: "cm/s²",
+        imuFormatVersion: 1,
+      },
+      {
+        motionDeviceType: "amazfit",
+        motionDeviceName: "Amazfit",
+        units: "deg/s",
+        imuFormatVersion: 1,
+      },
+      {
+        motionDeviceType: "amazfit",
+        motionDeviceName: "Amazfit",
+        units: "cm/s²",
+        imuFormatVersion: 1,
+      },
     ]);
   });
   it("publishes valid siblings and reports invalid events individually", async () => {
