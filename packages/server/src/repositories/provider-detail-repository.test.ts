@@ -1,3 +1,4 @@
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BodyClickHouseStore } from "./body-clickhouse.ts";
 import {
@@ -240,7 +241,7 @@ describe("ProviderDetailRepository", () => {
     it.each([
       ["clinicalRecords", "coalesce(recorded_at, issued_at)", "America/Los_Angeles"],
       ["healthEvents", "start_date", "America/Los_Angeles"],
-      ["dailyMetrics", "date", undefined],
+      ["dailyMetrics", '"date" >=', undefined],
     ] as const)(
       "applies the accessible date predicate to %s",
       async (dataType, column, timezone) => {
@@ -256,13 +257,12 @@ describe("ProviderDetailRepository", () => {
           },
         });
         await repo.getRecords("strava", dataType, 1, 0);
-        const sql = stringifyQuery(execute.mock.calls[0]?.[0]);
+        const { sql, params } = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0]);
         expect(sql).toContain(column);
-        expect(sql).toContain("2026-04-13");
-        expect(sql).toContain("2026-04-20");
+        expect(params).toEqual(expect.arrayContaining(["2026-04-13", "2026-04-20"]));
         if (timezone) {
           expect(sql).toContain("AT TIME ZONE");
-          expect(sql).toContain(timezone);
+          expect(params).toContain(timezone);
         } else {
           expect(sql).not.toContain("AT TIME ZONE");
         }

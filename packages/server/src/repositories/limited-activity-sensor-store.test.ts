@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { ActivitySensorStore, ActivitySensorWindow } from "./activity-repository.ts";
 import type { StreamPointRow } from "./activity-sensor-types.ts";
@@ -69,6 +69,8 @@ function makeDelegate(overrides: Partial<ActivitySensorStore>): ActivitySensorSt
 }
 
 describe("LimitedActivitySensorStore", () => {
+  beforeEach(() => mockLoggerInfo.mockClear());
+
   it.each(["getHeartRateCurveRows", "getPaceCurveRows"] as const)(
     "preserves the billing window when forwarding %s",
     async (method) => {
@@ -83,7 +85,6 @@ describe("LimitedActivitySensorStore", () => {
       } as const;
       await store[method](30, "user-1", "UTC", window);
       expect(delegate[method]).toHaveBeenCalledWith(30, "user-1", "UTC", window);
-      mockLoggerInfo.mockClear();
     },
   );
 
