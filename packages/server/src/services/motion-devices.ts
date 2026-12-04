@@ -101,14 +101,14 @@ function readySource(sources: readonly MotionDeviceSource[]): MotionDeviceSource
       left.firstOffsetSeconds - right.firstOffsetSeconds ||
       left.sourceId.localeCompare(right.sourceId),
   );
-  if (!first) throw new Error("A ready motion device requires a replayable source");
+  if (!first) throw new Error("A ready motion device requires a source usable for replay");
   return first;
 }
 
 /**
  * One slot per physical device. A pending evidence row makes the device processing and hides
  * its replay sources even when orientation or partial raw data is already playable. A device
- * with only settled evidence and no replayable source gets no slot at all.
+ * with only settled evidence and no source usable for replay gets no slot at all.
  */
 export function buildMotionDevices(
   sources: readonly MotionDeviceSource[],

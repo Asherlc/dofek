@@ -653,8 +653,8 @@ describe("activity sensor rotation devices through the protected router", () => 
       ]);
       const caller = callerFor(scenario.userId);
 
-      const unprojected = await caller.devices({ id: scenario.activityId });
-      expect(unprojected.motionDevices).toEqual([
+      const awaitingProjection = await caller.devices({ id: scenario.activityId });
+      expect(awaitingProjection.motionDevices).toEqual([
         {
           status: "processing",
           deviceKey: deviceKey(wristUuid),

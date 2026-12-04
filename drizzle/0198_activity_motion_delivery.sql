@@ -11,11 +11,11 @@ CREATE TABLE fitness.activity_motion_delivery (
   device_name text,
   PRIMARY KEY (user_id, activity_id, provider_id, device_id),
   CONSTRAINT activity_motion_delivery_activity_owner_fkey FOREIGN KEY (user_id, activity_id)
-    REFERENCES fitness.activity (user_id, id) ON DELETE CASCADE,
+  REFERENCES fitness.activity (user_id, id) ON DELETE CASCADE,
   CONSTRAINT activity_motion_delivery_generation_nonnegative CHECK (generation >= 0),
   CONSTRAINT activity_motion_delivery_device_type_nonempty CHECK (device_type <> ''),
   CONSTRAINT activity_motion_delivery_device_name_nonempty CHECK (device_name IS NULL OR device_name <> '')
 );
 --> statement-breakpoint
 CREATE INDEX activity_motion_delivery_provider_generation_idx
-  ON fitness.activity_motion_delivery (user_id, provider_id, generation);
+ON fitness.activity_motion_delivery (user_id, provider_id, generation);

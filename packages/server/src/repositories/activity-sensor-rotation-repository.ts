@@ -21,7 +21,11 @@ import {
 } from "../services/motion-devices.ts";
 import { buildRotationFrames, maximumRotationGapSeconds } from "../services/sensor-rotation.ts";
 import type { ActivityMotionEvidence } from "./activity-motion-evidence-repository.ts";
-import type { ActivitySensorQueryStore, ActivitySensorWindow } from "./activity-sensor-types.ts";
+import {
+  type ActivitySensorQueryStore,
+  type ActivitySensorWindow,
+  rotationDurationSeconds,
+} from "./activity-sensor-types.ts";
 
 const deviceSchema = z.object({
   sourceId: z.string(),
@@ -151,12 +155,6 @@ function isPending(
   return stagedPending.has(itemKey(item));
 }
 
-/** Seconds of replay available for the window; climbing logs have no motion timeline. */
-export function rotationDurationSeconds(window: ActivitySensorWindow): number {
-  if (!window.endedAt || window.providerType === "climbing_log") return 0;
-  return Math.max(0, (Date.parse(window.endedAt) - Date.parse(window.startedAt)) / 1000);
-}
-
 export class ActivitySensorRotationRepository {
   readonly #store: ActivitySensorQueryStore;
   readonly #access: AccessWindow;
@@ -250,8 +248,8 @@ export class ActivitySensorRotationRepository {
 
   /**
    * Evidence is pending until its sample is projected or the live sink has finished with it.
-   * The sink writes the serving table before the narrow evidence table, so each unprojected
-   * item reads its evidence receipt first. Only consumed receipts then read the serving table.
+   * The sink writes the serving table before the narrow evidence table, so each receipt awaiting projection
+   * reads its evidence receipt first. Only consumed receipts then read the serving table.
    */
   async #evidenceStatus(
     window: ActivitySensorWindow,
@@ -262,13 +260,15 @@ export class ActivitySensorRotationRepository {
       window,
       evidence.map((item) => item.sampleId),
     );
-    const unprojected = evidence.filter((item) => !isSettled(item, projected));
+    const awaitingProjection = evidence.filter((item) => !isSettled(item, projected));
     const receipts =
-      unprojected.length > 0
-        ? await this.#receipts(MOTION_SAMPLE_EVIDENCE_TABLE, window, unprojected)
+      awaitingProjection.length > 0
+        ? await this.#receipts(MOTION_SAMPLE_EVIDENCE_TABLE, window, awaitingProjection)
         : [];
     // A narrow tombstone still confirms consumption; only its serving row decides what waits.
-    const consumed = unprojected.filter((item) => matchingReceipt(receipts, item) !== undefined);
+    const consumed = awaitingProjection.filter(
+      (item) => matchingReceipt(receipts, item) !== undefined,
+    );
     const serving =
       consumed.length > 0 ? await this.#receipts(METRIC_STREAM_TABLE, window, consumed) : [];
     // Rare case: the sink served an earlier chunk, then excluded this receipt's tail. The earlier

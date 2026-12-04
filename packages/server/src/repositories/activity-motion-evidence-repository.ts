@@ -2,8 +2,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { type AccessWindow, dateAccessPredicate } from "../billing/entitlement.ts";
 import { executeWithSchema, type SchemaExecutionDatabase } from "../lib/typed-sql.ts";
-import { rotationDurationSeconds } from "./activity-sensor-rotation-repository.ts";
-import type { ActivitySensorWindow } from "./activity-sensor-types.ts";
+import { type ActivitySensorWindow, rotationDurationSeconds } from "./activity-sensor-types.ts";
 
 const evidenceRowSchema = z.object({
   sample_id: z.string(),
