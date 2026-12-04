@@ -41497,6 +41497,27 @@ Local qualification and CI are separate from production throughput acceptance. T
   three tests that moved.
   [Failed SwiftLint job](https://github.com/Asherlc/dofek/actions/runs/47365544628/job/145154887109).
 
+## 2026-12-04 (UTC) — Trends downgrade fixture crossed midnight in CI
+
+- **Impact and evidence.** The required integration shard 2 on WHOOP PR #3604
+  failed on `b90ce48c6` at `pnpm exec vitest run --project integration --coverage --shard=2/5`.
+  The first failing assertion in `trends-data.integration.test.ts:161`
+  expected two activities in the first eligible daily bucket and received one.
+  The shard finished within its deadline and the physical erasure test passed.
+  Production was unaffected. [Failed shard](https://github.com/Asherlc/dofek/actions/runs/47444072180/job/145429826719).
+- **Cause.** Rides began at the test runner's current UTC time minus whole
+  days. At about 23:20 UTC, the paid bucket included 15 heart-rate samples
+  after midnight from a ride that began before the free-history window.
+  The limited query excluded that ride by its start time and returned the
+  40 samples from the eligible ride. A local run at 23:31 UTC reproduced
+  the same activity-count mismatch against Postgres and ClickHouse.
+  [Trend read model](../src/db/clickhouse-activity-trend-read-model.ts).
+- **Fix and validation.** Seed rides and samples from one timestamp per
+  ride anchored at noon UTC. Keep the entitlement logic and full aggregate
+  assertions. All four cases in the real-database suite passed with retries
+  disabled. Check the fixture's ride start and sample dates when paid and
+  limited aggregates disagree at the first eligible bucket.
+
 ## 2026-12-04 (UTC) — Integration shard timed out on WHOOP PR #3604
 
 - **Impact and evidence.** Shard 2 on `b35e680e1` failed at

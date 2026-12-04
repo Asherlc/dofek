@@ -38,27 +38,32 @@ describe("Trends router — trend data tests", () => {
 
     const metricStreamSeedRows: ClickHouseMetricStreamSeedRow[] = [];
 
+    // Start rides at noon UTC so each ride and all its samples share a calendar day.
+    const fixtureDay = new Date();
+    fixtureDay.setUTCHours(12, 0, 0, 0);
+
     // Insert activities spanning 30 days, with metric_stream data
     for (let day = 30; day >= 1; day--) {
       // Create an activity every day
       const durationMin = 45 + Math.round(Math.sin(day) * 15);
       const avgHr = 150 + Math.round(Math.sin(day * 0.3) * 10);
       const avgPower = 200 + Math.round(Math.cos(day * 0.2) * 30);
+      const activityStartedAt = new Date(fixtureDay.getTime() - day * 24 * 60 * 60 * 1000);
+      const activityEndedAt = new Date(activityStartedAt.getTime() + durationMin * 60_000);
 
       const actResult = await testCtx.db.execute<{ id: string }>(
         sql`INSERT INTO fitness.activity (
               provider_id, user_id, external_id, canonical_type, provider_type, started_at, ended_at, name
             ) VALUES (
               'test_provider', ${TEST_USER_ID}, ${`trend-ride-${day}`}, 'cycling', 'cycling',
-              CURRENT_TIMESTAMP - ${day}::int * INTERVAL '1 day',
-              CURRENT_TIMESTAMP - ${day}::int * INTERVAL '1 day' + ${durationMin}::int * INTERVAL '1 minute',
+              ${activityStartedAt.toISOString()}::timestamptz,
+              ${activityEndedAt.toISOString()}::timestamptz,
               'Daily Ride'
             ) RETURNING id`,
       );
       const actId = actResult[0]?.id;
 
       if (actId) {
-        const activityStartedAt = new Date(Date.now() - day * 24 * 60 * 60 * 1000);
         for (let s = 0; s < durationMin; s++) {
           const hr = avgHr + Math.round(Math.sin(s * 0.1) * 5);
           const power = avgPower + Math.round(Math.cos(s * 0.1) * 15);
