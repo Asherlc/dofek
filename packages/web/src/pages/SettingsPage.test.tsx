@@ -497,6 +497,11 @@ describe("SettingsPage categories", () => {
     render(<SettingsPage />);
 
     expect(screen.getByText(/Your access is limited to your most recent 7 days/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Unlock your full health and fitness history, including long-term trends for workouts, sleep, and nutrition.",
+      ),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Subscribe to Full Access" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Terms of Service" }).getAttribute("href")).toBe(
       "/terms",
