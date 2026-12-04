@@ -170,6 +170,7 @@ final class WhoopBleHistoryOffloadTests: XCTestCase {
         offload.stop()
         replay(end, into: &offload, commands: commands)
         XCTAssertEqual(commands.bodies.count, 2)
+        XCTAssertEqual(offload.terminalStatus, .unresolved)
 
         offload.reset()
         let restartedCommands = Commands()

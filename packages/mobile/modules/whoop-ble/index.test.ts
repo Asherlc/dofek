@@ -186,6 +186,7 @@ describe("WhoopBle native bridge", () => {
 
   it("accepts a native history reconnect summary with bounded metadata", async () => {
     const stats = makeDataPathStats();
+    const reportInvalidHistorySummary = vi.fn();
     const historySummary = {
       windowStartedAt: "2026-12-01T00:00:00.000Z",
       windowEndedAt: "2026-12-01T00:02:00.000Z",
@@ -210,9 +211,10 @@ describe("WhoopBle native bridge", () => {
       },
     });
 
-    await expect(getDataPathStats()).resolves.toMatchObject({
+    await expect(getDataPathStats(reportInvalidHistorySummary)).resolves.toMatchObject({
       connectionDiagnostics: { events: [{ historySummary }] },
     });
+    expect(reportInvalidHistorySummary).not.toHaveBeenCalled();
   });
 
   it("accepts older native events without a history summary", async () => {
@@ -252,6 +254,23 @@ describe("WhoopBle native bridge", () => {
       },
     });
     await expect(getDataPathStats()).rejects.toThrow(/historySummary/);
+  });
+
+  it("preserves diagnostics when reporting a malformed native history summary", async () => {
+    const stats = makeDataPathStats();
+    const reportInvalidHistorySummary = vi.fn();
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      connectionDiagnostics: {
+        ...stats.connectionDiagnostics,
+        events: [{ ...stats.connectionDiagnostics.events[0], historySummary: { durationMs: -1 } }],
+      },
+    });
+
+    await expect(getDataPathStats(reportInvalidHistorySummary)).resolves.toEqual(stats);
+    expect(reportInvalidHistorySummary).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringContaining("durationMs") }),
+    );
   });
 
   it("accepts queue diagnostics from native builds without the optional HTTP counters", async () => {

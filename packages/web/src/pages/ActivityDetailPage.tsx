@@ -240,7 +240,6 @@ export function ActivityDetailPage() {
         <QueryStatePanel error={powerZonesError} height={72} />
       ) : null}
       <ActivityPerceivedExertion value={activity.perceivedExertion} />
-      <ActivitySensorRotation key={`rotation-${id}`} activityId={id} />
       {isCycling && cyclingProgression.error ? (
         <QueryStatePanel error={cyclingProgression.error} height={72} />
       ) : null}
@@ -565,6 +564,7 @@ export function ActivityDetailPage() {
         )}
       </div>
       <GhostSessions key={`ghost-${activity.id}`} activityId={activity.id} />
+      <ActivitySensorRotation key={`rotation-${id}`} activityId={id} />
     </PageLayout>
   );
 }

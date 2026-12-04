@@ -294,6 +294,16 @@ export function stripStyle({
 
 export function createReactNativeMock() {
   return {
+    // iOS matches the test-setup default; the rotation timeline reads Platform on mount.
+    Platform: {
+      OS: "ios",
+      select: (options: Record<string, unknown>) => options.ios ?? options.default,
+    },
+    AccessibilityInfo: {
+      announceForAccessibility: vi.fn(),
+      announceForAccessibilityWithOptions: vi.fn(),
+      sendAccessibilityEvent: vi.fn(),
+    },
     View: ({
       children,
       accessibilityLabel,

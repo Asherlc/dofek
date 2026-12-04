@@ -28,8 +28,7 @@ extension WhoopBleSampleStoreTests {
     func testErasureCutoffCoversStagedAndIndexedRowsAtomically() throws {
         let (store, probe) = try SQLiteWorkProbe.opening { try WhoopBleSampleStore(directory: directory()) }
         try store.configure(owner)
-        try store.append(deviceId: "a", samplesByStream: [.realtime: samples([1])])
-        try store.drainInbox()
+        try seedPersistedSamples(1, stream: .realtime, second: 1, probe: probe)
         try store.append(deviceId: "a", samplesByStream: [.realtime: samples([2, 4])])
         try store.advanceErasureCutoff(to: XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-28T00:00:02Z")))
 
@@ -67,7 +66,7 @@ extension WhoopBleSampleStoreTests {
         XCTAssertEqual(try store.statistics(stream: .realtime)["receivedCount"] as? Int, 0)
     }
 
-    func testFailedPromotionRollsBackAndRetriesWithoutDuplicates() throws {
+    func testFailedHeadChunkSplitRollsBackAndRetriesWithoutDuplicates() throws {
         let (store, probe) = try SQLiteWorkProbe.opening { try WhoopBleSampleStore(directory: directory()) }
         try store.configure(owner)
         try store.append(deviceId: "a", samplesByStream: [.realtime: samples([1, 2])])
@@ -75,25 +74,24 @@ extension WhoopBleSampleStoreTests {
             CREATE TRIGGER reject_index BEFORE INSERT ON samples
             BEGIN SELECT RAISE(ABORT, 'index rejected'); END
             """)
-        XCTAssertThrowsError(try store.drainInbox())
+        XCTAssertThrowsError(try store.reserve(stream: .realtime, limit: 1))
         XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM samples"), 0)
         XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM incoming_samples"), 1)
         XCTAssertEqual(try store.queuedCount(stream: .realtime, limit: Int.max), 2)
 
         try probe.executeFixture("DROP TRIGGER reject_index")
-        XCTAssertTrue(try store.drainInbox())
+        let batch = try XCTUnwrap(store.reserve(stream: .realtime, limit: 1))
         XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM samples"), 2)
         XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM incoming_samples"), 0)
-        XCTAssertFalse(try store.drainInbox())
-        XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM samples"), 2)
-        XCTAssertEqual(try XCTUnwrap(store.reserve(stream: .realtime)).sampleCount, 2)
+        XCTAssertEqual(batch.sampleCount, 1)
+        XCTAssertTrue(try store.acknowledge(id: batch.id, generation: batch.generation))
+        XCTAssertEqual(try XCTUnwrap(store.reserve(stream: .realtime)).sampleCount, 1)
     }
 
-    func testReserveDrainsStagedRowsAfterExistingQueuedRows() throws {
+    func testReserveUsesLegacyIndexedRowsBeforeChunks() throws {
         let (store, probe) = try SQLiteWorkProbe.opening { try WhoopBleSampleStore(directory: directory()) }
         try store.configure(owner)
-        try store.append(deviceId: "a", samplesByStream: [.realtime: samples([9])])
-        XCTAssertTrue(try store.drainInbox())
+        try seedPersistedSamples(1, stream: .realtime, second: 9, probe: probe)
         XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM incoming_samples"), 0)
 
         try store.append(deviceId: "a", samplesByStream: [.realtime: samples([1, 2])])
@@ -133,7 +131,6 @@ extension WhoopBleSampleStoreTests {
         XCTAssertEqual(stats["newestTimestamp"] as? String, "2026-10-28T00:00:06.000Z")
         XCTAssertEqual(try store.queuedCount(stream: .realtime, limit: Int.max), 3)
 
-        XCTAssertTrue(try store.drainInbox())
         let batch = try XCTUnwrap(store.reserve(stream: .realtime, limit: 3))
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: batch.body) as? [String: Any])
         let payloads = try XCTUnwrap(body["samples"] as? [[String: Any]])

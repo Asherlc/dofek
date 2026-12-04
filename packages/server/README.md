@@ -75,9 +75,16 @@ with incomplete power coverage withheld from weekly totals.
 ## Architecture
 
 The [activity sensor rotation router](src/routers/activity-sensor-rotation.ts)
-lists devices with samples that can initialize a pose in the caller's activity window and serves
-30-second replay windows. It reads the [incremental motion projection](../../analytics/models/read_models/sensor_motion_sample.sql)
-and retains each device separately. [Replay frames](src/services/sensor-rotation.ts)
+lists devices whose motion is playable or processing in the caller's activity window. It serves
+30-second replay windows from the [incremental motion projection](../../analytics/models/read_models/sensor_motion_sample.sql)
+and returns each device's name, type and replay status. Bluetooth WHOOP orientation and raw motion
+share a device slot when their peripheral IDs agree. The
+[motion upload writer](../../src/metric-stream/activity-motion-delivery.ts) records the last acknowledged
+sample for each matching completed activity member and device. The inventory shows processing until the
+sample revision reaches replay. If activity scope excludes that sample during ingestion, the device waits
+for any earlier staged motion to reach replay. Older uploads become playable as their samples reach the
+projection.
+[Replay frames](src/services/sensor-rotation.ts)
 use recorded orientation when available, estimate rotation from gyroscope
 and acceleration samples, and show tilt alone from acceleration. Estimates
 reset after gaps and at replay window boundaries. Fresh recorded orientation

@@ -217,18 +217,30 @@ even if the task exposes a raw 5xx status.
 All streams decoded from one BLE notification commit to
 [SQLite](ios/WhoopBleSampleStore.swift) in a single FULL synchronous
 transaction before the capture callback returns. The transaction writes one
-unindexed inbox row per retained stream. Each row holds timestamps and validated
+compressed chunk per retained stream. Each row holds timestamps and validated
 sample payloads in a binary property list compressed with Foundation's
 [LZFSE](https://developer.apple.com/documentation/foundation/nsdata/compressionalgorithm).
 An invalid stream rolls back the entire notification.
 
-Startup, configuration, explicit flush, and the existing five-second capture
-schedule move inbox rows into the indexed upload queue. The move inserts
-samples in capture order, updates received totals, and deletes the inbox rows
-in one transaction. Upload acknowledgments work on the indexed queue.
-Diagnostics include committed inbox rows immediately, including their oldest
-and newest timestamps. Grouping index updates follows Apple's
-[disk-write guidance](https://developer.apple.com/documentation/xcode/reducing-disk-writes).
+Legacy indexed rows drain first within their stream. The uploader then selects
+the first queued device and reserves whole chunks for that device within the
+request limits. A batch can have room left when the next chunk would exceed a
+limit. If the head chunk alone is too large, the store expands it to indexed
+rows so it can upload in parts. Capture order is preserved within each device
+and stream. Indexed rows and split chunks can change how devices interleave.
+Reservation stores the immutable request body and tags its source chunks in a
+single transaction.
+Acknowledgment retires those chunks and advances the confirmed count atomically.
+Diagnostics include both reserved and unreserved samples and their time bounds.
+
+After upgrade, the previous binary can still retry or acknowledge a saved
+reservation. It sees unreserved chunks through a writable SQLite view and
+can expand them into indexed rows, which may need temporary storage for a
+large offline backlog. An overlapping cutoff invalidates a chunk reservation
+and releases its chunks in capture order. On startup the previous binary applies
+the persisted cutoff before scheduling uploads.
+[SQLite schema changes](https://www.sqlite.org/lang_altertable.html) ·
+[SQLite triggers](https://www.sqlite.org/lang_createtrigger.html).
 
 The queue uses 1 KiB SQLite pages to reduce bytes written per notification.
 Automatic checkpoints start at 4,000 pages, preserving the approximately
@@ -242,10 +254,10 @@ space and preserves pending batches, account ownership, and the erasure cutoff.
 [SQLite WAL format](https://www.sqlite.org/fileformat2.html#wal_file_format) and
 [SQLite database rebuilds](https://www.sqlite.org/lang_vacuum.html).
 Rows survive app recreation and can wait offline. Account changes and sign-out
-purge both the inbox and indexed queue and cancel their tasks. The SQLite
-ownership trigger also clears inbox rows when an older build rotates the queue
-generation. The store reapplies the retained device cutoff to staged rows on
-reopen. Whole-account cleanup can delete unreadable inbox contents without
+purge compressed chunks and indexed rows and cancel their tasks. The SQLite
+ownership trigger also clears chunks when an older build rotates the queue
+generation. The store reapplies the retained device cutoff to unreserved
+chunks on reopen. Whole-account cleanup can delete unreadable chunks without
 decoding them, including on a cold launch.
 
 Queue files and transport bodies are excluded from backups and use locked-device-accessible
@@ -388,7 +400,7 @@ preference on that link, whether the existing request was sent, the replay's
 terminal status, and separate validated R18, `0x34`, decoded, and queued counts
 with exact source-time bounds. It never carries sample values or tokens; zero
 history still produces a summary, and an unresolved replay is not proof of no
-retained motion. See the [protocol runbook](../../../../docs/whoop-ble-protocol.md#reconnect-history-telemetry)
+retained motion. See the [protocol runbook](https://github.com/Asherlc/dofek/blob/main/docs/whoop-ble-protocol.md#reconnect-history-telemetry)
 for the flattened Axiom fields and query. The history contains no sensor
 samples, reads do not consume events, and account erasure clears it.
 The [app diagnostics reporter](../../lib/whoop-ble-diagnostics.ts) sends each
@@ -429,8 +441,9 @@ shows **Unsupported device** after an automatic or manual connection attempt.
 The app handles the native `NO_SERVICE` result without a Sentry exception.
 The native connection journal retains the abort reason for diagnosis.
 
-Queue counts use the sample store's existing transactional lifecycle counters.
-Oldest and newest sample times use separate lookups through the stream/time
+Exact queue counts read transactional lifecycle counters, including the
+unreserved chunk count maintained by SQLite triggers. Timestamp bounds also
+read compressed chunk summaries. Indexed sample times use the stream/time
 covering index, following SQLite's [covering-index](https://sqlite.org/queryplanner.html#covering_indexes)
 and [MIN/MAX optimizations](https://sqlite.org/optoverview.html#the_min_max_optimization).
 The index is created on the first open after a native upgrade. On the copied
@@ -476,20 +489,19 @@ so a restored reservation can be measured from a newly observed drop. The
 metrics use the
 [Sentry Cocoa metrics API](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Integrations/Metrics/SentryMetricsApiProtocol.swift).
 
-Upload acknowledgments find their reserved sample rows through a partial index
-on non-null batch identities, rather than scanning the entire queued backlog.
-Unreserved rows are excluded from this index, following SQLite's
-[partial-index rules](https://www.sqlite.org/partialindex.html#queries_using_partial_indexes).
-The [store](ios/WhoopBleSampleStore.swift) creates the index on the first open
-after upgrading; that initial creation still scans existing rows once. The
-[store regression tests](Tests/WhoopBleSampleStoreTests.swift) exercise an
-acknowledgment with unrelated queued samples under a SQLite instruction budget.
+Upload acknowledgments use partial indexes on the chunk and legacy sample
+batch identities to retire the data for one reservation. Unreserved rows are
+excluded from these indexes under [SQLite's partial-index rules](https://www.sqlite.org/partialindex.html#queries_using_partial_indexes).
+The tests check acknowledgment within a SQLite instruction budget with
+unrelated queued samples.
+[Indexed queue tests](https://github.com/Asherlc/dofek/blob/3bb31591f1880397c958caaa9b376e07b4738d97/packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStoreTests.swift)
+· [Chunk queue tests](https://github.com/Asherlc/dofek/blob/3bb31591f1880397c958caaa9b376e07b4738d97/packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BChunkTests.swift).
 
 ### TestFlight queue write diagnostics
 
-In Sentry Logs, search for `WHOOP queue write summary`. The `stage` values are
-`stage_samples`, `drain_inbox`, `reserve_batch`, `write_upload_body`, and
-`acknowledge_batch`. Compare `logical_write_bytes` and `signpost_count` by
+In Sentry Logs, search for `WHOOP queue write summary`. Current stages are
+`stage_samples`, `reserve_batch`, `write_upload_body`, and `acknowledge_batch`.
+Older builds also report `drain_inbox`. Compare `logical_write_bytes` and `signpost_count` by
 `period_start`, `period_end`, and `report_build` when MetricKit supplies a build.
 Compare stage totals across devices by build and report window. For
 `capture_snapshot`, calculate reservation WAL page deltas within each uploader

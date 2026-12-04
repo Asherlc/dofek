@@ -59,6 +59,7 @@ import {
   mockRestoreResult,
   mockRestoreStatus,
   mockRouteUseQuery,
+  mockSensorRotationDevicesUseQuery,
   mockStreamPoints,
   mockStreamUseQuery,
   mockStrengthExercisesUseQuery,
@@ -94,6 +95,19 @@ describe("ActivityDetailPage", () => {
     renderWithUnits(<ActivityDetailPage />);
     expect(mockGhostSessionsGet).toHaveBeenCalledWith({ activityId }, expect.any(Object));
     expect(screen.queryByRole("heading", { name: "Ghost Sessions" })).toBeNull();
+  });
+  it("places Sensor rotation after the last visible activity content section", () => {
+    mockSensorRotationDevicesUseQuery.mockReturnValue(
+      queryResult<AppRouterOutputs["activitySensorRotation"]["devices"]>(undefined, {
+        isLoading: true,
+      }),
+    );
+    renderWithUnits(<ActivityDetailPage />);
+    const heartRateZones = screen.getByRole("heading", { name: "Heart Rate Zones" });
+    const sensorRotation = screen.getByRole("heading", { name: "Sensor rotation" });
+    expect(
+      heartRateZones.compareDocumentPosition(sensorRotation) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
   it("uses the server's surrounding HR observations for a climbing activity", async () => {
     mockActivityByIdUseQuery.mockReturnValue(

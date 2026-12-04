@@ -3,11 +3,11 @@ import XCTest
 
 extension WhoopBleSampleStoreTests {
     private func historicalImuRows(_ seconds: [Int]) -> [[String: Any]] {
-        let samples = seconds.enumerated().map { index, second in
+        let samples = seconds.map { second in
             WhoopImuSample(
                 timestampSeconds: UInt32(second), subSeconds: 0,
-                sampleIndex: index, samplesInFrame: seconds.count,
-                accelerometerX: Float(index) / 4096, accelerometerY: 0, accelerometerZ: 1,
+                sampleIndex: 0, samplesInFrame: 1,
+                accelerometerX: 0, accelerometerY: 0, accelerometerZ: 1,
                 gyroscopeX: 0, gyroscopeY: 0, gyroscopeZ: 0
             )
         }
@@ -24,8 +24,8 @@ extension WhoopBleSampleStoreTests {
         ))
 
         XCTAssertEqual(result.queuedSampleCount, 2)
-        XCTAssertEqual(try XCTUnwrap(result.oldestTime), 1_800_000_002, accuracy: 1)
-        XCTAssertEqual(try XCTUnwrap(result.newestTime), 1_800_000_003, accuracy: 1)
+        XCTAssertEqual(result.oldestTime, 1_800_000_002)
+        XCTAssertEqual(result.newestTime, 1_800_000_003)
         XCTAssertEqual(result.oldestTimestamp, rows[1]["timestamp"] as? String)
         XCTAssertEqual(result.newestTimestamp, rows[2]["timestamp"] as? String)
         XCTAssertEqual(try store.queuedCount(stream: .imu), 3, "All samples keep the existing queue semantics")
@@ -34,7 +34,7 @@ extension WhoopBleSampleStoreTests {
     func testErasedHistoricalRowsAreExcludedFromCountAndBounds() throws {
         let store = try WhoopBleSampleStore(directory: directory())
         try store.configure(owner)
-        try store.advanceErasureCutoff(to: Date(timeIntervalSince1970: 1_800_000_003))
+        try store.advanceErasureCutoff(to: Date(timeIntervalSince1970: 1_800_000_002))
         let rows = historicalImuRows([1_800_000_001, 1_800_000_002, 1_800_000_003])
 
         let result = try XCTUnwrap(store.append(

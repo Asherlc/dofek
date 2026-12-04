@@ -49,6 +49,7 @@ struct WhoopBleHistoryOffload {
 
     /// A known protocol failure of an attempt Dofek actually started.
     private mutating func fail() {
+        if case .stopped = phase { return }
         if didQueryRange, terminalStatus == .unresolved { terminalStatus = .failed }
         phase = .stopped
     }

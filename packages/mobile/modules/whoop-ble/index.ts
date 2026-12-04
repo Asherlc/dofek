@@ -233,14 +233,28 @@ const WhoopConnectionEventSchema = z.object({
   discoveredServiceCount: DiagnosticCountSchema.optional(),
   discoveredRequestedServiceUUIDs: z.array(z.string().max(36)).max(8).optional(),
   lastFindSource: z.enum(["active_connection", "system_connected", "scan"]).optional(),
-  historySummary: WhoopHistoryReconnectSummarySchema.optional(),
 });
 
-const WhoopDataPathStatsSchema = z.object({
-  connectionDiagnostics: z.object({
-    events: z.array(WhoopConnectionEventSchema).max(64),
+function connectionDiagnosticsSchema(reportInvalidHistorySummary?: (error: z.ZodError) => void) {
+  const summarySchema = reportInvalidHistorySummary
+    ? z.unknown().transform((value) => {
+        const result = WhoopHistoryReconnectSummarySchema.safeParse(value);
+        if (result.success) return result.data;
+        reportInvalidHistorySummary(result.error);
+        return undefined;
+      })
+    : WhoopHistoryReconnectSummarySchema;
+  const eventSchema = WhoopConnectionEventSchema.extend({
+    historySummary: summarySchema.optional(),
+  });
+  return z.object({
+    events: z.array(eventSchema).max(64),
     overflowCount: DiagnosticCountSchema,
-  }),
+  });
+}
+
+const WhoopDataPathStatsSchema = z.object({
+  connectionDiagnostics: connectionDiagnosticsSchema(),
   dataNotificationCount: DiagnosticCountSchema,
   cmdNotificationCount: DiagnosticCountSchema,
   totalFramesParsed: DiagnosticCountSchema,
@@ -282,9 +296,19 @@ const WhoopDataPathStatsSchema = z.object({
 
 export type WhoopDataPathStats = z.infer<typeof WhoopDataPathStatsSchema>;
 
-/** Get BLE capture, queue, discard, and prior-checkpoint metadata. */
-export async function getDataPathStats(): Promise<WhoopDataPathStats> {
-  return WhoopDataPathStatsSchema.parse(await WhoopBleModule.getDataPathStats());
+/**
+ * Get BLE capture, queue, discard, and prior-checkpoint metadata.
+ * Supply an error reporter to omit malformed optional history summaries.
+ */
+export async function getDataPathStats(
+  reportInvalidHistorySummary?: (error: z.ZodError) => void,
+): Promise<WhoopDataPathStats> {
+  const schema = reportInvalidHistorySummary
+    ? WhoopDataPathStatsSchema.extend({
+        connectionDiagnostics: connectionDiagnosticsSchema(reportInvalidHistorySummary),
+      })
+    : WhoopDataPathStatsSchema;
+  return schema.parse(await WhoopBleModule.getDataPathStats());
 }
 
 /**

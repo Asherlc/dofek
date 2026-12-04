@@ -1,4 +1,5 @@
 import CoreBluetooth
+@testable import ExpoModulesCore
 import XCTest
 @testable import ExpoWhoopBle
 
@@ -62,6 +63,35 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
             XCTAssertEqual(summary["historicalImuQueuedSampleCount"] as? Int, 1)
             XCTAssertNotNil(summary["historicalImuQueuedOldestTimestamp"] as? String)
             XCTAssertEqual(peripheral.writes.filter { $0[10] == 0x22 || $0[10] == 0x16 }.count, 0)
+        }
+    }
+
+    func testExplicitDisconnectFinishesReconnectObservation() async throws {
+        let (context, module) = try makeModule()
+        let manager = module.connectionManager
+        let peripheral = HistoryTestPeripheral()
+        manager.syncOnBleQueue {
+            manager.setConnectedPeripheral(peripheral)
+            manager.setState(.ready)
+            module.historyObserver.begin(managedHistorySupported: true, managedHistoryEnabled: true) {
+                (true, .unresolved)
+            }
+        }
+        defer { manager.syncOnBleQueue { module.historyObserver.reset() } }
+
+        let runtime = try context.runtime
+        try await runtime.execute {
+            _ = try runtime.eval("expo.modules.WhoopBle.disconnect()")
+        }
+
+        try manager.syncOnBleQueue {
+            XCTAssertFalse(module.historyObserver.isActive)
+            let events = try XCTUnwrap(manager.connectionDiagnostics.payload["events"] as? [[String: Any]])
+            let event = try XCTUnwrap(events.last {
+                $0["event"] as? String == "history_reconnect_summary"
+                    && $0["peripheralId"] as? String == peripheral.identifier.uuidString
+            })
+            XCTAssertEqual(event["reason"] as? String, "disconnect")
         }
     }
 

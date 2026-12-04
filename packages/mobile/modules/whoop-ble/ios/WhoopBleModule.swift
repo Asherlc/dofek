@@ -282,6 +282,7 @@ public class WhoopBleModule: Module {
 
         Function("disconnect") { [self] in
             self.connectionManager.bleQueue.async {
+                self.historyObserver.finish(reason: .disconnect)
                 self.stopManagedHistory()
                 self.connectionManager.disconnect { [weak self] in
                     self?.emitDeviceState()

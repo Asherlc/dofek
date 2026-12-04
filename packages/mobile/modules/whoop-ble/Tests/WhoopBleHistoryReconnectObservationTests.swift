@@ -3,17 +3,16 @@ import XCTest
 
 final class WhoopBleHistoryReconnectObservationTests: XCTestCase {
     private final class Clock {
-        var current = Date(timeIntervalSince1970: 1_800_000_000)
+        var current = Date(timeIntervalSince1970: 1_796_083_200)
         func now() -> Date { current }
         func advance(_ seconds: TimeInterval) { current = current.addingTimeInterval(seconds) }
     }
 
     private final class Timers {
-        var pending: [(token: Int, fire: () -> Void, cancelled: Bool)] = []
+        var pending: [(fire: () -> Void, cancelled: Bool)] = []
 
-        func schedule(_ token: Int, fire: @escaping () -> Void) -> WhoopBleHistoryReconnectObserver.DeadlineTimer {
-            let entry = (token: token, fire: fire, cancelled: false)
-            pending.append(entry)
+        func schedule(fire: @escaping () -> Void) -> WhoopBleHistoryReconnectObserver.DeadlineTimer {
+            pending.append((fire: fire, cancelled: false))
             let index = pending.count - 1
             return { self.pending[index].cancelled = true }
         }
@@ -35,7 +34,7 @@ final class WhoopBleHistoryReconnectObservationTests: XCTestCase {
         var summaries: [WhoopBleHistoryReconnectSummary] = []
         let observer = WhoopBleHistoryReconnectObserver(
             now: clock.now,
-            schedule: { _, fire in timers.schedule(timers.pending.count, fire: fire) },
+            schedule: { _, fire in timers.schedule(fire: fire) },
             publish: { summaries.append($0) }
         )
         observer.begin(managedHistorySupported: true, managedHistoryEnabled: true) {
@@ -47,7 +46,7 @@ final class WhoopBleHistoryReconnectObservationTests: XCTestCase {
                              historicalImuSampleCount: 3)
         observer.recordAppend(WhoopBleHistoricalAppendResult(
             queuedSampleCount: 2,
-            oldestTime: 1_800_000_001, newestTime: 1_800_000_003,
+            oldestTime: 1_796_083_201, newestTime: 1_796_083_203,
             oldestTimestamp: "2026-12-01T00:00:01.000Z",
             newestTimestamp: "2026-12-01T00:00:03.000Z"
         ))
@@ -55,6 +54,7 @@ final class WhoopBleHistoryReconnectObservationTests: XCTestCase {
         timers.fireFirst()
         observer.finish(reason: .disconnect)
 
+        XCTAssertEqual(timers.pending.map(\.cancelled), [true])
         XCTAssertEqual(summaries.count, 1)
         let summary = try XCTUnwrap(summaries.first)
         XCTAssertEqual(summary.windowStartedAt, clock.current.addingTimeInterval(-120))
@@ -78,7 +78,7 @@ final class WhoopBleHistoryReconnectObservationTests: XCTestCase {
         var summaries: [WhoopBleHistoryReconnectSummary] = []
         let observer = WhoopBleHistoryReconnectObserver(
             now: clock.now,
-            schedule: { _, fire in timers.schedule(timers.pending.count, fire: fire) },
+            schedule: { _, fire in timers.schedule(fire: fire) },
             publish: { summaries.append($0) }
         )
         observer.begin(managedHistorySupported: false, managedHistoryEnabled: false) { (false, .unresolved) }
@@ -88,7 +88,8 @@ final class WhoopBleHistoryReconnectObservationTests: XCTestCase {
         }
         observer.recordFrame(packetType: WhoopBleConstants.packetTypeHistoricalIMU, isBiometricR18: false,
                              historicalImuSampleCount: 4)
-        timers.fireFirst()
+        XCTAssertEqual(timers.pending.map(\.cancelled), [true, false])
+        timers.fireFirst() // Simulate delivery of the cancelled callback.
 
         XCTAssertTrue(summaries.isEmpty)
         XCTAssertTrue(observer.isActive)
@@ -112,7 +113,7 @@ final class WhoopBleHistoryReconnectObservationTests: XCTestCase {
         var summaries: [WhoopBleHistoryReconnectSummary] = []
         let observer = WhoopBleHistoryReconnectObserver(
             now: clock.now,
-            schedule: { _, fire in timers.schedule(timers.pending.count, fire: fire) },
+            schedule: { _, fire in timers.schedule(fire: fire) },
             publish: { summaries.append($0) }
         )
         observer.begin(managedHistorySupported: true, managedHistoryEnabled: true) { (true, .unresolved) }
@@ -123,10 +124,10 @@ final class WhoopBleHistoryReconnectObservationTests: XCTestCase {
         observer.recordFrame(packetType: WhoopBleConstants.packetTypeHistoricalIMU, isBiometricR18: false,
                              historicalImuSampleCount: 5)
         observer.recordAppend(WhoopBleHistoricalAppendResult(
-            queuedSampleCount: 9, oldestTime: 1_800_000_010, newestTime: 1_800_000_011,
+            queuedSampleCount: 9, oldestTime: 1_796_083_210, newestTime: 1_796_083_211,
             oldestTimestamp: "2026-12-01T00:00:10.000Z", newestTimestamp: "2026-12-01T00:00:11.000Z"
         ))
-        timers.fireFirst() // A stale timer must not publish a second summary.
+        XCTAssertEqual(timers.pending.map(\.cancelled), [true])
 
         XCTAssertEqual(summaries.count, 1)
         let summary = try XCTUnwrap(summaries.first)
@@ -220,10 +221,11 @@ final class WhoopBleHistoryReconnectObservationTests: XCTestCase {
 
     func testAccountResetDropsInFlightWindowAndNextBeginStartsFresh() throws {
         let clock = Clock()
+        let timers = Timers()
         var summaries: [WhoopBleHistoryReconnectSummary] = []
         let observer = WhoopBleHistoryReconnectObserver(
             now: clock.now,
-            schedule: { _, _ in {} },
+            schedule: { _, fire in timers.schedule(fire: fire) },
             publish: { summaries.append($0) }
         )
         observer.begin(managedHistorySupported: true, managedHistoryEnabled: true) { (true, .completed) }
@@ -232,6 +234,7 @@ final class WhoopBleHistoryReconnectObservationTests: XCTestCase {
         observer.reset()
         XCTAssertFalse(observer.isActive)
         XCTAssertTrue(summaries.isEmpty)
+        XCTAssertEqual(timers.pending.map(\.cancelled), [true])
 
         observer.begin(managedHistorySupported: true, managedHistoryEnabled: false) { (false, .unresolved) }
         observer.finish(reason: .deadline)
@@ -252,7 +255,7 @@ final class WhoopBleHistoryReconnectObservationTests: XCTestCase {
                              historicalImuSampleCount: 1)
         observer.recordAppend(WhoopBleHistoricalAppendResult(
             queuedSampleCount: 1,
-            oldestTime: 1_800_000_001, newestTime: 1_800_000_001,
+            oldestTime: 1_796_083_201, newestTime: 1_796_083_201,
             oldestTimestamp: "2026-12-01T00:00:01.000Z",
             newestTimestamp: "2026-12-01T00:00:01.000Z"
         ))

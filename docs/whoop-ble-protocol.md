@@ -338,8 +338,8 @@ deadline or earlier on disconnect, peripheral replacement, or capture failure;
 account suspension and erasure discard an in-flight window without emitting a
 summary. Late notifications close an expired window before processing begins.
 Notifications that start within the window include their durable append result.
-Sign-out and account or server changes remove retained summaries. Device erasure
-clears the journal.
+Disabling uploads and changing the account or server remove retained reconnect
+summaries. A whole-account purge clears the full connection journal.
 
 JavaScript replays each journal entry once by its stable `eventId` on the next
 diagnostics snapshot after the window closes, such as a foreground resume or
@@ -351,6 +351,10 @@ pending event from an older build cannot carry sample values into Axiom. No
 sample values, packet bytes, acknowledgment tokens, or new device identifiers
 are emitted.
 
+If an optional history summary fails validation, Dofek reports the error to
+Sentry and keeps the valid connection, capture, queue, and upload diagnostics
+from the same snapshot.
+
 Axiom stores the following fields in `attributes.custom` on the
 `history_reconnect_summary` native connection event.
 
@@ -359,7 +363,7 @@ Axiom stores the following fields in `attributes.custom` on the
 | `historyReconnectWindowStartedAt`, `historyReconnectWindowEndedAt`, `historyReconnectDurationMs` | Native window bounds; duration never exceeds 120,000 ms. |
 | `historyReconnectManagedHistorySupported`, `historyReconnectManagedHistoryEnabled` | Link capability and resolved preference on this connection; neither implies a request. |
 | `historyReconnectRequestAttempted` | True only when the offload actually sent `SEND_HISTORICAL_DATA (0x16)`. The preliminary `GET_DATA_RANGE (0x22)` query alone does not count as a history request. |
-| `historyReconnectReplayTerminalStatus` | `completed` only for a verified wire `HISTORY_COMPLETE` or the known empty all-FF terminal; an ordinary `HISTORY_END` before later chunks is not terminal. `failed` is a known protocol failure of an attempted replay; `unresolved` means no completion arrived. |
+| `historyReconnectReplayTerminalStatus` | `completed` requires a verified wire `HISTORY_COMPLETE` or the known empty all-FF terminal. An ordinary `HISTORY_END` closes a chunk. `failed` includes failures during the preliminary range query. Use `historyReconnectRequestAttempted` to tell whether the app sent the history request. `unresolved` means no terminal outcome was observed. |
 | `historyReconnectEndReason` | `deadline`, `disconnect`, `replacement`, or `captureFailure`; independent of the replay status. |
 | `historyReconnectBiometricFrameCount` | Validated captured R18 `0x2F` frames. |
 | `historyReconnectHistoricalImuPacketCount` | Validated historical IMU `0x34` packets. |

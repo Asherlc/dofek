@@ -603,6 +603,28 @@ table fitness.activity_interval {
   }
 }
 
+table fitness.activity_motion_delivery {
+  user_id uuid [not null]
+  activity_id uuid [not null]
+  provider_id text [not null]
+  device_id text [not null]
+  sample_id uuid [not null]
+  recorded_at "timestamp with time zone" [not null]
+  operation_revision bigint [not null]
+  generation bigint [not null]
+  device_type text [not null]
+  device_name text
+
+  indexes {
+    (user_id, activity_id, provider_id, device_id) [pk]
+
+    (user_id, provider_id, generation) [name: 'activity_motion_delivery_provider_generation_idx']
+
+
+
+  }
+}
+
 table fitness.daily_metric_type {
   id text [pk, not null]
   display_name text [not null]
@@ -2190,6 +2212,10 @@ ref activity_interval_activity_id_activity_id_fk: fitness.activity_interval.acti
 ref activity_interval_source_provider_provider_id_fk: fitness.activity_interval.source_provider > fitness.provider.id [delete: no action, update: no action]
 
 ref activity_interval_source_activity_id_activity_id_fk: fitness.activity_interval.source_activity_id > fitness.activity.id [delete: set null, update: no action]
+
+ref activity_motion_delivery_user_id_user_profile_id_fk: fitness.activity_motion_delivery.user_id > fitness.user_profile.id [delete: cascade, update: no action]
+
+ref activity_motion_delivery_activity_owner_fkey: fitness.activity_motion_delivery.(user_id, activity_id) > fitness.activity.(user_id, id) [delete: cascade, update: no action]
 
 ref daily_metric_value_daily_metrics_id_daily_metrics_id_fk: fitness.daily_metric_value.daily_metrics_id > fitness.daily_metrics.id [delete: cascade, update: no action]
 

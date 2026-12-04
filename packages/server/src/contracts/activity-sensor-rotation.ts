@@ -8,6 +8,22 @@ export const rotationReplayInputSchema = rotationDevicesInputSchema.extend({
   offsetSeconds: z.number().int().nonnegative(),
 });
 
+const motionDeviceIdentitySchema = z.object({
+  deviceKey: z.string(),
+  deviceName: z.string(),
+  deviceType: z.string(),
+});
+
+/** Physical devices with one slot each; processing slots never carry replay fields. */
+export const motionDeviceSchema = z.discriminatedUnion("status", [
+  motionDeviceIdentitySchema.extend({ status: z.literal("processing") }),
+  motionDeviceIdentitySchema.extend({
+    status: z.literal("ready"),
+    sourceId: z.string(),
+    firstOffsetSeconds: z.number().nonnegative(),
+  }),
+]);
+
 export const rotationDevicesSchema = z.object({
   durationSeconds: z.number().nonnegative(),
   devices: z.array(
@@ -17,6 +33,7 @@ export const rotationDevicesSchema = z.object({
       firstOffsetSeconds: z.number().nonnegative(),
     }),
   ),
+  motionDevices: z.array(motionDeviceSchema).optional(),
 });
 
 const rotationPoseSchema = z.object({
@@ -30,6 +47,8 @@ const rotationPoseSchema = z.object({
       points: z.string(),
     }),
   ),
+  /** Normalized [w, x, y, z] orientation of the displayed pose. */
+  orientation: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
 });
 
 const rotationFrameSchema = z.object({

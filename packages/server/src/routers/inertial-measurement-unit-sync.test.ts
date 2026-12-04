@@ -53,6 +53,10 @@ vi.mock("../trpc.ts", async () => {
   };
 });
 
+import {
+  createMetricStreamEvent,
+  type MetricStreamRowInput,
+} from "../../../../src/metric-stream/events.ts";
 import { logger } from "../logger.ts";
 import { inertialMeasurementUnitSyncRouter } from "./inertial-measurement-unit-sync.ts";
 
@@ -68,8 +72,8 @@ function makeDatabase(execute = makeExecute()) {
 
 function makeMetricStreamPublisher() {
   return {
-    publishRows: vi.fn(async (rows: readonly unknown[]) =>
-      rows.map((_, index) => ({ id: `event-${index}` })),
+    publishRows: vi.fn(async (rows: readonly MetricStreamRowInput[], options) =>
+      rows.map((row) => createMetricStreamEvent(row, options.operationRevision)),
     ),
   };
 }
@@ -117,12 +121,12 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const metricStreamPublisher = makeMetricStreamPublisher();
       metricStreamPublisher.publishRows.mockImplementation(async (rows) => {
         await acknowledgment;
-        return rows.map((_, index) => ({ id: `event-${index}` }));
+        return rows.map((row) => createMetricStreamEvent(row, "1"));
       });
       const caller = createCaller({
         db: makeDatabase(),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
         appVersion: "1.12.0",
         assetsVersion: "ota-1",
       });
@@ -140,7 +144,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const attributes = {
         ...telemetry,
         stream: "imu",
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
         appVersion: "1.12.0",
         assetsVersion: "ota-1",
         inputSampleCount: 1,
@@ -167,7 +171,11 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const publishError = new Error("broker unavailable");
       const metricStreamPublisher = makeMetricStreamPublisher();
       metricStreamPublisher.publishRows.mockRejectedValueOnce(publishError);
-      const caller = createCaller({ db: makeDatabase(), metricStreamPublisher, userId: "user-1" });
+      const caller = createCaller({
+        db: makeDatabase(),
+        metricStreamPublisher,
+        userId: "00000000-0000-4000-8000-000000000001",
+      });
       const telemetry = { batchId: "a8568e69-646f-4699-93a9-325b059b5f19" };
       await expect(
         caller.pushSamples({
@@ -193,7 +201,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const caller = createCaller({
         db: makeDatabase(execute),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
       });
 
       const nowSpy = vi.spyOn(performance, "now");
@@ -211,7 +219,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       nowSpy.mockRestore();
 
       expect(result.inserted).toBe(2);
-      expect(execute).toHaveBeenCalledTimes(3);
+      expect(execute).toHaveBeenCalledTimes(4);
       expect(metricStreamPublisher.publishRows).toHaveBeenCalledTimes(1);
       expect(mockStartActiveSpan).toHaveBeenCalledWith(
         "imu.pushSamples",
@@ -262,7 +270,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const caller = createCaller({
         db: makeDatabase(),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
       });
 
       const result = await caller.pushSamples({
@@ -292,7 +300,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const caller = createCaller({
         db: makeDatabase(),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
       });
 
       const result = await caller.pushSamples({
@@ -314,12 +322,12 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       ]);
     });
 
-    it("leaves the motion event unchanged for an unknown device type", async () => {
+    it("preserves an unknown device type on the motion event", async () => {
       const metricStreamPublisher = makeMetricStreamPublisher();
       const caller = createCaller({
         db: makeDatabase(),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
       });
 
       const result = await caller.pushSamples({
@@ -339,14 +347,14 @@ describe("inertialMeasurementUnitSyncRouter", () => {
           vector: [0.012, -0.981, 0.043],
         }),
       );
-      expect(publishedRow).not.toHaveProperty("metadata");
+      expect(publishedRow).toMatchObject({ metadata: { motionDeviceType: "legacy_uploader" } });
     });
 
     it("publishes samples through Redpanda without inserting metric stream rows into Postgres", async () => {
       const execute = vi.fn(async () => []);
       const metricStreamPublisher = {
-        publishRows: vi.fn(async (rows: readonly unknown[]) =>
-          rows.map((_, index) => ({ id: `event-${index}` })),
+        publishRows: vi.fn(async (rows: readonly MetricStreamRowInput[], options) =>
+          rows.map((row) => createMetricStreamEvent(row, options.operationRevision)),
         ),
       };
       const caller = createCaller({
@@ -372,7 +380,11 @@ describe("inertialMeasurementUnitSyncRouter", () => {
             vector: [0.012, -0.981, 0.043],
           }),
         ],
-        { operationRevision: "1000000000000000" },
+        {
+          operationRevision: "1000000000000000",
+          partitionKey:
+            "motion-device:00000000-0000-0000-0000-000000000001:apple_motion:iPhone 15 Pro",
+        },
       );
     });
 
@@ -382,7 +394,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const caller = createCaller({
         db: makeDatabase(execute),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
       });
 
       await caller.pushSamples({
@@ -400,7 +412,10 @@ describe("inertialMeasurementUnitSyncRouter", () => {
 
     it("handles empty samples array by returning zero inserted", async () => {
       const execute = makeExecute();
-      const caller = createCaller({ db: makeDatabase(execute), userId: "user-1" });
+      const caller = createCaller({
+        db: makeDatabase(execute),
+        userId: "00000000-0000-4000-8000-000000000001",
+      });
       const telemetry = { batchId: "d9c5772c-e502-4828-93d6-b2966f8c1c6f" };
 
       const result = await caller.pushSamples({
@@ -414,7 +429,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       // Only ensureProvider, no insert
       expect(execute).toHaveBeenCalledTimes(1);
       expect(logger.info).toHaveBeenCalledWith("IMU push with 0 samples", {
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
         deviceId: "iPhone 15 Pro",
         deviceType: "iphone",
       });
@@ -440,7 +455,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const caller = createCaller({
         db: makeDatabase(execute),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
       });
 
       const result = await caller.pushSamples({
@@ -454,7 +469,10 @@ describe("inertialMeasurementUnitSyncRouter", () => {
 
     it("rejects samples with missing required fields", async () => {
       const execute = makeExecute();
-      const caller = createCaller({ db: makeDatabase(execute), userId: "user-1" });
+      const caller = createCaller({
+        db: makeDatabase(execute),
+        userId: "00000000-0000-4000-8000-000000000001",
+      });
 
       const invalidSample = { timestamp: "2026-03-25T10:00:00Z", x: 0.1 };
       await expect(
@@ -468,7 +486,10 @@ describe("inertialMeasurementUnitSyncRouter", () => {
 
     it("rejects when deviceId is empty", async () => {
       const execute = makeExecute();
-      const caller = createCaller({ db: makeDatabase(execute), userId: "user-1" });
+      const caller = createCaller({
+        db: makeDatabase(execute),
+        userId: "00000000-0000-4000-8000-000000000001",
+      });
 
       await expect(
         caller.pushSamples({
@@ -484,7 +505,10 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       vi.setSystemTime(new Date("2026-03-25T10:00:00.000Z"));
 
       const execute = makeExecute();
-      const caller = createCaller({ db: makeDatabase(execute), userId: "user-1" });
+      const caller = createCaller({
+        db: makeDatabase(execute),
+        userId: "00000000-0000-4000-8000-000000000001",
+      });
       const telemetry = { batchId: "1fef5b35-f09a-4412-94b5-0679dfdc663f" };
 
       try {
@@ -524,7 +548,11 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date("2026-03-25T10:00:00.000Z"));
       const metricStreamPublisher = makeMetricStreamPublisher();
-      const caller = createCaller({ db: makeDatabase(), metricStreamPublisher, userId: "user-1" });
+      const caller = createCaller({
+        db: makeDatabase(),
+        metricStreamPublisher,
+        userId: "00000000-0000-4000-8000-000000000001",
+      });
       try {
         const sample = makeSample();
         const result = await caller.pushSamples({
@@ -555,7 +583,10 @@ describe("inertialMeasurementUnitSyncRouter", () => {
 
     it("filters out malformed sample timestamps", async () => {
       const execute = makeExecute();
-      const caller = createCaller({ db: makeDatabase(execute), userId: "user-1" });
+      const caller = createCaller({
+        db: makeDatabase(execute),
+        userId: "00000000-0000-4000-8000-000000000001",
+      });
 
       const result = await caller.pushSamples({
         deviceId: "WHOOP Strap",
@@ -574,7 +605,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const caller = createCaller({
         db: makeDatabase(execute),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
       });
 
       const samples = Array.from({ length: 7500 }, (_, index) =>
@@ -590,7 +621,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       });
 
       expect(result.inserted).toBe(7500);
-      expect(execute).toHaveBeenCalledTimes(5);
+      expect(execute).toHaveBeenCalledTimes(7);
       expect(metricStreamPublisher.publishRows).toHaveBeenCalledTimes(2);
       expect(metricStreamPublisher.publishRows.mock.calls[0]?.[0]).toHaveLength(5000);
       expect(metricStreamPublisher.publishRows.mock.calls[1]?.[0]).toHaveLength(2500);
@@ -602,7 +633,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const caller = createCaller({
         db: makeDatabase(execute),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
       });
 
       const result = await caller.pushSamples({
@@ -618,7 +649,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       });
 
       expect(result.inserted).toBe(1);
-      expect(execute).toHaveBeenCalledTimes(3);
+      expect(execute).toHaveBeenCalledTimes(4);
       expect(getPublishedRows(metricStreamPublisher)).toContainEqual(
         expect.objectContaining({
           channel: "imu",
@@ -634,7 +665,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const caller = createCaller({
         db: makeDatabase(execute),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
       });
 
       const result = await caller.pushSamples({
@@ -652,7 +683,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       });
 
       expect(result.inserted).toBe(2);
-      expect(execute).toHaveBeenCalledTimes(3);
+      expect(execute).toHaveBeenCalledTimes(4);
       const publishedRows = getPublishedRows(metricStreamPublisher);
       expect(publishedRows).toEqual(
         expect.arrayContaining([
@@ -666,7 +697,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       expect(logger.info).toHaveBeenCalledWith(
         "IMU samples pushed",
         expect.objectContaining({
-          userId: "user-1",
+          userId: "00000000-0000-4000-8000-000000000001",
           deviceId: "Apple Watch",
           deviceType: "apple_watch",
           sampleCount: 2,
@@ -688,7 +719,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
         const caller = createCaller({
           db: makeDatabase(execute),
           metricStreamPublisher,
-          userId: "user-1",
+          userId: "00000000-0000-4000-8000-000000000001",
         });
 
         await caller.pushSamples({
@@ -713,7 +744,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const caller = createCaller({
         db: makeDatabase(execute),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
       });
       const nowSpy = vi.spyOn(performance, "now");
       nowSpy.mockReturnValueOnce(100);
@@ -755,7 +786,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const caller = createCaller({
         db: makeDatabase(execute),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
       });
 
       await expect(
@@ -790,7 +821,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const caller = createCaller({
         db: makeDatabase(execute),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
       });
 
       await expect(
@@ -820,7 +851,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const caller = createCaller({
         db: makeDatabase(execute),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
       });
 
       await expect(
@@ -845,7 +876,7 @@ describe("inertialMeasurementUnitSyncRouter", () => {
       const caller = createCaller({
         db: makeDatabase(execute),
         metricStreamPublisher,
-        userId: "user-1",
+        userId: "00000000-0000-4000-8000-000000000001",
       });
 
       await expect(

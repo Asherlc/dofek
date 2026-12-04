@@ -21,6 +21,21 @@ describe("buildRotationFrames", () => {
     expect(frames[0]?.pose?.faces).toHaveLength(6);
   });
 
+  it("exposes the normalized [w, x, y, z] orientation of each generated pose", () => {
+    const frames = buildRotationFrames(
+      [reading(0, "orientation", [2, 0, 0, 2]), reading(1, "orientation", [0, 0, 0, 3])],
+      0,
+      1,
+    );
+    const half = Math.SQRT1_2;
+    expect(frames[0]?.pose?.orientation?.[0]).toBeCloseTo(half);
+    expect(frames[0]?.pose?.orientation?.[1]).toBe(0);
+    expect(frames[0]?.pose?.orientation?.[2]).toBe(0);
+    expect(frames[0]?.pose?.orientation?.[3]).toBeCloseTo(half);
+    expect(frames[10]?.pose).toMatchObject({ method: "recorded", rollDegrees: 0, pitchDegrees: 0 });
+    expect(frames[10]?.pose?.orientation).toEqual([0, 0, 0, 1]);
+  });
+
   it("projects all six device faces from a recorded orientation across three axes", () => {
     // A 35° roll, −28° pitch and 70° heading, encoded in a quaternion scaled by three.
     const [frame] = buildRotationFrames(
@@ -48,7 +63,45 @@ describe("buildRotationFrames", () => {
         { face: "front", points: "69,67 46,70 56,60 80,58" },
         { face: "right", points: "46,70 20,42 31,33 56,60" },
       ],
+      orientation: expect.any(Array),
     });
+    // The scale-3 input normalizes to a unit [w, x, y, z] quaternion.
+    const [real, first, second, third] = [
+      2.148920700840024, 1.11403599657516, -0.06493329444772317, 1.7711147018497067,
+    ];
+    const expected = [real, first, second, third].map((value) => value / 3);
+    const orientation = frame?.pose?.orientation;
+    expect(orientation).toHaveLength(4);
+    expected.forEach((value, index) => {
+      expect(orientation?.[index]).toBeCloseTo(value, 10);
+    });
+  });
+
+  it("ignores a gyro reading that repeats the seed timestamp rather than integrating zero elapsed time", () => {
+    // Each axis is finite, but the magnitude overflows; integrating zero elapsed time would give NaN.
+    const frames = buildRotationFrames(
+      [
+        reading(0, "imu", [0, 0, 1, 0, 0, 0]),
+        reading(0, "imu", [1, 0, 0, Number.MAX_VALUE, Number.MAX_VALUE, Number.MAX_VALUE]),
+      ],
+      0,
+      0,
+    );
+    expect(frames[0]?.pose).toMatchObject({ method: "estimated", headingDegrees: 0 });
+  });
+
+  it("keeps every estimated pose at unit norm across a long gyro integration", () => {
+    const readings = Array.from({ length: 3001 }, (_, index) =>
+      reading(index / 100, "imu", [3, -4, 10, 61, -47, 22]),
+    );
+    const frames = buildRotationFrames(readings, 0, 30);
+    expect(frames).toHaveLength(301);
+    for (const frame of frames) {
+      expect(frame.pose?.method).toBe("estimated");
+      const orientation = frame.pose?.orientation;
+      if (!orientation) throw new Error("Expected an estimated pose");
+      expect(Math.abs(Math.hypot(...orientation) - 1)).toBeLessThanOrEqual(4 * Number.EPSILON);
+    }
   });
 
   it("integrates rotation at native timestamps and leaves gaps empty", () => {
