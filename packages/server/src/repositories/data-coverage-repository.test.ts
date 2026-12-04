@@ -44,6 +44,7 @@ describe("DataCoverageRepository", () => {
     expect(query.mock.calls[0]?.[1]).toContain("analytics.v_daily_metrics");
     expect(query.mock.calls[0]?.[1]).toContain("analytics.daily_sleep");
     expect(query.mock.calls[0]?.[1]).toContain("analytics.resting_heart_rate_sleep_window");
+    expect(query.mock.calls[0]?.[1]).not.toContain("{spo2WindowStart:String}");
     expect(query.mock.calls[0]?.[2]).toEqual({
       spo2EndDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
       timezone: "America/Los_Angeles",

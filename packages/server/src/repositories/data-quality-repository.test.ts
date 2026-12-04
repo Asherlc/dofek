@@ -522,7 +522,7 @@ describe("DataQualityRepository", () => {
 
     expect(overview.window).toEqual({ days: 30, endDate: "2026-07-22" });
     expect(mockNutritionQuality).toHaveBeenCalledWith(30);
-    expect(mockAnomalyHistory).toHaveBeenCalledWith(30, "2026-07-22");
+    expect(mockAnomalyHistory).not.toHaveBeenCalled();
   });
 
   it("uses an earlier access end when it precedes the selected quality window", async () => {
@@ -554,7 +554,7 @@ describe("DataQualityRepository", () => {
 
     expect(overview.window).toEqual({ days: 27, endDate: "2026-07-22" });
     expect(mockNutritionQuality).toHaveBeenCalledWith(27);
-    expect(mockAnomalyHistory).toHaveBeenCalledWith(27, "2026-07-22");
+    expect(mockAnomalyHistory).not.toHaveBeenCalled();
   });
 
   it("reports plural outliers with bounded details", async () => {
@@ -691,10 +691,12 @@ describe("DataQualityRepository", () => {
       lastObservedDate: "2026-07-21",
     });
     expect(overview.checks.find((check) => check.key === "outliers")).toMatchObject({
-      message: "1 unusual observation was flagged in the last 4 days.",
+      status: "informational",
+      count: 0,
+      title: "Outlier detection unavailable",
     });
     expect(mockNutritionQuality).toHaveBeenCalledWith(4);
-    expect(mockAnomalyHistory).toHaveBeenCalledWith(4, "2026-07-22");
+    expect(mockAnomalyHistory).not.toHaveBeenCalled();
     expect(mockActivityWeekList).toHaveBeenCalledWith({
       weeks: 1,
       endDate: "2026-07-22",

@@ -69,6 +69,24 @@ function makeDelegate(overrides: Partial<ActivitySensorStore>): ActivitySensorSt
 }
 
 describe("LimitedActivitySensorStore", () => {
+  it.each(["getHeartRateCurveRows", "getPaceCurveRows"] as const)(
+    "preserves the billing window when forwarding %s",
+    async (method) => {
+      const delegate = makeDelegate({});
+      const store = new LimitedActivitySensorStore(delegate, 1);
+      const window = {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-07-01",
+        endDateExclusive: "2026-07-08",
+      } as const;
+      await store[method](30, "user-1", "UTC", window);
+      expect(delegate[method]).toHaveBeenCalledWith(30, "user-1", "UTC", window);
+      mockLoggerInfo.mockClear();
+    },
+  );
+
   it("emits queue wait telemetry fields without health data", async () => {
     const delegate = makeDelegate({
       query: vi.fn().mockResolvedValue([{ value: 1 }]),

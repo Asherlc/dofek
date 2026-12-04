@@ -74,6 +74,34 @@ describe("DailyMetricsRepository resting heart rate baseline", () => {
     ]);
   });
 
+  it("keeps older resting heart rate out of a limited account's baseline", async () => {
+    const limited = new DailyMetricsRepository(
+      testContext.db,
+      TEST_USER_ID,
+      "UTC",
+      { query: async () => [] },
+      {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-10-10",
+        endDateExclusive: "2026-10-17",
+      },
+    );
+    const rows = await limited.getHrvBaseline(
+      1,
+      "2026-10-10",
+      restingHeartRateValuesCte([
+        { date: "2026-10-09", resting_hr: 90 },
+        { date: "2026-10-10", resting_hr: 48 },
+      ]),
+    );
+
+    expect(rows).toEqual([
+      expect.objectContaining({ date: "2026-10-10", resting_hr: 48, resting_hr_mean_7d: 48 }),
+    ]);
+  });
+
   it("ignores missing readings without carrying values beyond their calendar window", async () => {
     const userId = randomUUID();
     const providerId = `resting-hr-null-${userId}`;

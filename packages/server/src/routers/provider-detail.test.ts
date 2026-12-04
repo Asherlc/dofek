@@ -271,6 +271,39 @@ const expectedListColumnCases = [
 
 describe("providerDetailRouter", () => {
   const createCaller = createTestCallerFactory(providerDetailRouter);
+  it("passes the free account window to every provider record read", async () => {
+    const execute = vi.fn().mockResolvedValue([]);
+    const caller = createCaller({
+      db: { execute },
+      userId: "user-1",
+      timezone: "America/Los_Angeles",
+      sensorStore: { query: vi.fn().mockResolvedValue([]) },
+      accessWindow: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-04-13",
+        endDateExclusive: "2026-04-20",
+      },
+    });
+    const input = { providerId: "strava", dataType: "activities" as const };
+    for (const read of [
+      () => caller.records(input),
+      () => caller.recordDetail({ ...input, recordId: "00000000-0000-4000-8000-000000000001" }),
+      () => caller.recordFilterOptions(input),
+      () => caller.availableDataTypes({ providerId: input.providerId }),
+    ]) {
+      execute.mockClear();
+      await read();
+      expect(execute).toHaveBeenCalled();
+      for (const [query] of execute.mock.calls) {
+        const sql = JSON.stringify(query);
+        expect(sql).toContain("2026-04-13");
+        expect(sql).toContain("2026-04-20");
+        expect(sql).toContain("America/Los_Angeles");
+      }
+    }
+  });
 
   beforeEach(() => {
     vi.clearAllMocks();

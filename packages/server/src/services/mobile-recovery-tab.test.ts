@@ -1,4 +1,5 @@
 import { captureException } from "dofek/lib/error-reporting";
+import { loadPersonalizedParams } from "dofek/personalization/storage";
 import { sql } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 import { dateWindowStartString } from "../lib/date-window.ts";
@@ -35,6 +36,7 @@ vi.mock("./health-status.ts", async (importOriginal) => {
 
 describe("loadMobileRecoveryTab", () => {
   it("uses canonical recovery baselines for stress", async () => {
+    vi.mocked(loadPersonalizedParams).mockClear();
     const query = vi.fn(async (_schema: unknown, sqlText: unknown) => {
       const sql = String(sqlText);
       if (sql.includes("analytics.daily_recovery")) {
@@ -93,6 +95,7 @@ describe("loadMobileRecoveryTab", () => {
     ).mockResolvedValue(null);
 
     const result = await loadMobileRecoveryTab(ctx, 30, "2026-03-28");
+    expect(loadPersonalizedParams).toHaveBeenCalledWith(ctx.db, ctx.userId);
 
     const recoveryQueries = query.mock.calls.filter((call) =>
       String(call[1]).includes("analytics.daily_recovery"),
@@ -187,6 +190,7 @@ describe("loadMobileRecoveryTab", () => {
   });
 
   it("passes limited access windows to recovery queries", async () => {
+    vi.mocked(loadPersonalizedParams).mockClear();
     const query = vi.fn(async (_schema: unknown, sqlText: unknown) => {
       if (String(sqlText).includes("analytics.daily_recovery")) {
         return [recoveryRow()];
@@ -241,6 +245,7 @@ describe("loadMobileRecoveryTab", () => {
     ).mockResolvedValue(null);
 
     await loadMobileRecoveryTab(ctx, 30, "2026-03-28");
+    expect(loadPersonalizedParams).not.toHaveBeenCalled();
 
     const recoveryQuery = query.mock.calls.find((call) =>
       String(call[1]).includes("analytics.daily_recovery"),

@@ -134,10 +134,10 @@ export interface CyclingPowerCurvePage {
 }
 
 function filterSql(alias: string, accessWindow?: AccessWindow): string {
+  const accessPredicate = clickHouseAccessPredicate(accessWindow, `${alias}.started_at`);
   return `
     ${alias}.user_id = {userId:UUID}
-    AND ${alias}.is_deleted = 0
-    ${clickHouseAccessPredicate(accessWindow, `${alias}.started_at`)}
+    AND ${alias}.is_deleted = 0${accessPredicate ? `\n    ${accessPredicate}` : ""}
     AND toDate(toTimeZone(${alias}.started_at, {timezone:String}))
       BETWEEN toDate({startDate:String}) AND toDate({endDate:String})
     AND ${alias}.canonical_type = 'cycling'

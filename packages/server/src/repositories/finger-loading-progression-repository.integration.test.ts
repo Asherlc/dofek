@@ -178,4 +178,33 @@ describe("FingerLoadingProgressionRepository database semantics", () => {
       }),
     ]);
   });
+
+  it("excludes older sessions, coverage dates, and streak starts for limited accounts", async () => {
+    const result = await new FingerLoadingProgressionRepository(context.db, userId, "UTC", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-07-11",
+      endDateExclusive: "2026-07-18",
+    }).listRange({
+      startDate: "2026-07-10",
+      endDate: "2026-07-12",
+      providers: [],
+      exercises: [],
+      thresholds: {
+        minEffectiveLoadKg: null,
+        minLoadToBodyweightRatio: null,
+        minRpe: null,
+      },
+      cursor: null,
+      limit: 100,
+    });
+
+    expect(result.sessions.map((session) => session.activity_id)).toEqual([offsetActivity]);
+    expect(result.coverage.first_observed_date).toBe("2026-07-11");
+    expect(result.daily[0]).toMatchObject({
+      date: "2026-07-11",
+      consecutive_finger_loading_days: 1,
+    });
+  });
 });

@@ -2644,6 +2644,37 @@ describe("createMcpRouter", () => {
     });
   });
 
+  it.each([
+    ["get_daily_health_summary", "health:read", { date: "2026-10-30" }],
+    [
+      "get_nutrition_summary",
+      "nutrition:read",
+      { start_date: "2026-10-30", end_date: "2026-10-31" },
+    ],
+  ] as const)("uses the requested timezone for %s history access", async (tool, scope, input) => {
+    authorizeMcpToken([scope]);
+    accessWindowMocks.getAccessWindowForUser.mockResolvedValue({
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-10-25",
+      endDateExclusive: "2026-11-01",
+    });
+
+    const response = await request(createTestApp(makeMockSensorStore()), {
+      authorization: "Bearer good-token",
+      timezone: "UTC",
+      body: createToolCallRequest(tool, { ...input, timezone: "Pacific/Auckland" }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(accessWindowMocks.getAccessWindowForUser).toHaveBeenCalledWith(
+      expect.anything(),
+      "user-id",
+      "Pacific/Auckland",
+    );
+  });
+
   it("does not read the power profile without health:read for its body-weight evidence", async () => {
     authorizeMcpToken(["activity:read"]);
     const sensorStore = makeMockSensorStore();

@@ -257,6 +257,7 @@ export class DailyMetricsRepository extends BaseRepository {
               ON drhr.date = base_dates.date
             WHERE true
               ${dateWindowStartPredicate(sql`base_dates.date`, endDate, warmupDays)}
+              ${this.dateAccessPredicate(sql`base_dates.date`)}
           )
           SELECT date, hrv, resting_hr,
             AVG(hrv) OVER (ORDER BY date ROWS BETWEEN 59 PRECEDING AND CURRENT ROW) AS mean_60d,

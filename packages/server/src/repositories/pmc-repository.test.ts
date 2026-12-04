@@ -1,9 +1,10 @@
 import { CYCLING_ACTIVITY_TYPES } from "@dofek/training/training";
+import { loadPersonalizedParams } from "dofek/personalization/storage";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChartRange } from "../lib/chart-range.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { CyclingThresholdRepository } from "./cycling-threshold-repository.ts";
-import { PmcRepository } from "./pmc-repository.ts";
+import { loadPmcChartParameters, PmcRepository } from "./pmc-repository.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -19,6 +20,27 @@ vi.mock("dofek/personalization/params", () => ({
     },
   }),
 }));
+
+it("uses historical personalized settings only for accounts with full access", async () => {
+  const db = { execute: vi.fn() };
+  const range = ChartRange.fromDays(30);
+  const load = vi.mocked(loadPersonalizedParams);
+  load.mockClear();
+  await loadPmcChartParameters(db, "user-1", range, {
+    kind: "limited",
+    paid: false,
+    reason: "free_recent_week",
+    startDate: "2026-04-13",
+    endDateExclusive: "2026-04-20",
+  });
+  expect(load).not.toHaveBeenCalled();
+  await loadPmcChartParameters(db, "user-1", range, {
+    kind: "full",
+    paid: true,
+    reason: "paid_grant",
+  });
+  expect(load).toHaveBeenCalledWith(db, "user-1");
+});
 
 function dateStringDaysAgo(daysAgo: number): string {
   const date = new Date();

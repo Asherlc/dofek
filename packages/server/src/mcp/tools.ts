@@ -241,12 +241,13 @@ export function createDofekMcpServer(
       if (!context.sensorStore) {
         throw new Error("get_daily_health_summary requires the ClickHouse analytics store");
       }
+      const requestedTimezone = timezone ?? context.timezone;
       const repository = new DailyMetricsRepository(
         context.db,
         context.userId,
-        timezone ?? context.timezone,
+        requestedTimezone,
         context.sensorStore,
-        context.accessWindow,
+        await accessWindowInTimezone(context, requestedTimezone),
       );
       const rows = await repository.list(1, date);
       return jsonToolResult(rows[0] ?? null);
@@ -624,11 +625,12 @@ export function createDofekMcpServer(
       requireMcpScope(context.scopes, "nutrition:read");
       assertDateRange(start_date, end_date);
       assertNutritionSummaryDateRange(start_date, end_date);
+      const requestedTimezone = timezone ?? context.timezone;
       const repository = new FoodRepository(
         context.db,
         context.userId,
-        timezone ?? context.timezone,
-        context.accessWindow,
+        requestedTimezone,
+        await accessWindowInTimezone(context, requestedTimezone),
       );
       const rows = await repository.dailyTotalsRange(start_date, end_date);
       return jsonToolResult(rows.map(toNutritionSummaryOutput));

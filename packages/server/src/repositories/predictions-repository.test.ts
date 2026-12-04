@@ -1,3 +1,4 @@
+import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildDailyContext,
@@ -1055,6 +1056,50 @@ describe("PredictionsRepository getTargets mapping", () => {
 });
 
 describe("PredictionsRepository predict dispatching to activity subtypes", () => {
+  it.each([30, 3])("bounds limited prediction inputs for a %i-day request", async (days) => {
+    const execute = vi.fn().mockResolvedValue([]);
+    const localSensorStore = { ...sensorStore, query: vi.fn().mockResolvedValue([]) };
+    const repo = new PredictionsRepository(
+      { execute },
+      "user-1",
+      "America/Los_Angeles",
+      localSensorStore,
+      {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-05-01",
+        endDateExclusive: "2026-05-08",
+      },
+    );
+
+    await repo.predict("cardio_power", days);
+
+    expect(localSensorStore.query).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining(
+        "GROUP BY toDate(toTimeZone(asum.started_at, {accessTimezone:String}))",
+      ),
+      expect.objectContaining({
+        accessStartDate: "2026-05-01",
+        accessEndDateExclusive: "2026-05-08",
+        accessTimezone: "America/Los_Angeles",
+      }),
+    );
+    expect(localSensorStore.query).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining("activity_summary.started_at >= parseDateTime64BestEffort"),
+      expect.objectContaining({ accessStartDate: "2026-05-01" }),
+    );
+    const dialect = new PgDialect();
+    const dailyMetricsQuery = execute.mock.calls
+      .map(([query]) => dialect.sqlToQuery(query))
+      .find(({ sql }) => sql.includes("metric_dates"));
+    expect(dailyMetricsQuery?.params).toEqual(
+      expect.arrayContaining(["2026-05-07", Math.min(days, 7)]),
+    );
+  });
+
   it("predict for cardio_power fetches activity-specific query (2 PG + 6 CH calls)", async () => {
     const execute = vi.fn().mockResolvedValue([]);
     const localSensorStore = { ...sensorStore, query: vi.fn().mockResolvedValue([]) };
