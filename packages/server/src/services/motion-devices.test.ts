@@ -426,6 +426,139 @@ describe("buildMotionDevices", () => {
     ]);
   });
 
+  it.each([null, "unknown"])(
+    "groups a source tagged %s with same-device tagged evidence into one processing slot",
+    (legacyTag) => {
+      const devices = buildMotionDevices(
+        [
+          source({
+            sourceId: "legacy",
+            providerId: "apple_motion",
+            deviceId: whoopUuid,
+            motionDeviceType: legacyTag,
+            rawRows: 0,
+          }),
+        ],
+        [
+          evidence({
+            providerId: "apple_motion",
+            deviceId: whoopUuid,
+            deviceType: "whoop",
+            pending: true,
+          }),
+        ],
+      );
+      expect(devices).toEqual([
+        {
+          status: "processing",
+          deviceKey: JSON.stringify(["whoop_ble", whoopUuidLower]),
+          deviceName: "Left strap",
+          deviceType: "whoop",
+        },
+      ]);
+    },
+  );
+
+  it("keeps the same device key for the untagged source once its evidence settles", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "untagged",
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          motionDeviceType: null,
+          rawRows: 2,
+        }),
+      ],
+      [
+        evidence({
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          deviceType: "whoop",
+          pending: false,
+        }),
+      ],
+    );
+    expect(devices).toMatchObject([
+      {
+        status: "ready",
+        deviceKey: JSON.stringify(["whoop_ble", whoopUuidLower]),
+        sourceId: "untagged",
+      },
+    ]);
+  });
+
+  it("keeps an unrelated untagged GUID as its own slot", () => {
+    const otherGuid = "11111111-2222-4333-8444-555555555555";
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "untagged",
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          motionDeviceType: null,
+          rawRows: 1,
+        }),
+        source({
+          sourceId: "other",
+          providerId: "apple_motion",
+          deviceId: otherGuid,
+          motionDeviceType: null,
+          rawRows: 1,
+        }),
+      ],
+      [
+        evidence({
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          deviceType: "whoop",
+          pending: true,
+        }),
+      ],
+    );
+    expect(devices.map((device) => device.deviceKey).sort()).toEqual([
+      JSON.stringify(["apple_motion", otherGuid]),
+      JSON.stringify(["whoop_ble", whoopUuidLower]),
+    ]);
+  });
+
+  it("keeps receipts for one exact provider and device in one slot even when their tags disagree", () => {
+    // Evidence is newest first: a settled WHOOP-tagged receipt, then an older pending unknown one.
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "raw",
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          motionDeviceType: null,
+          rawRows: 2,
+        }),
+      ],
+      [
+        evidence({
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          deviceType: "whoop",
+          pending: false,
+        }),
+        evidence({
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          deviceType: "unknown",
+          pending: true,
+        }),
+      ],
+    );
+    expect(devices).toEqual([
+      {
+        status: "processing",
+        deviceKey: JSON.stringify(["whoop_ble", whoopUuidLower]),
+        deviceName: "Left strap",
+        deviceType: "whoop",
+      },
+    ]);
+  });
+
   it("keeps devices with equal display names distinct", () => {
     const devices = buildMotionDevices(
       [

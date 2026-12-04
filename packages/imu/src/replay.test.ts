@@ -118,22 +118,36 @@ describe("WHOOP band projection", () => {
 
   it("projects the identity pose to a fixed set of visible faces with known corner positions", () => {
     const polygons = rotationBandPolygons([1, 0, 0, 0]);
-    expect(polygons).toHaveLength(28);
+    expect(polygons).toHaveLength(27);
     expect(polygons.find(({ points }) => points.startsWith("31.1,37.2"))?.fill).toBe("#7e848c");
     expect(polygons.find(({ points }) => points.startsWith("57.7,29.4"))?.fill).toBe("#f0e7d6");
   });
 
   it("draws the pod after the fabric when its up axis faces the viewer", () => {
     const polygons = rotationBandPolygons([1, 0, 0, 0]);
-    expect(polygons.slice(-4).every(({ fill }) => isNeutralPodFill(fill))).toBe(true);
+    // The top and the two visible side faces are the pod's last three polygons.
+    expect(polygons.slice(-3).every(({ fill }) => isNeutralPodFill(fill))).toBe(true);
     expect(isNeutralPodFill(polygons[0]?.fill ?? "")).toBe(false);
+  });
+
+  it("shows a pod bevel face that points toward a diagonal camera", () => {
+    // Rotates the local diagonal (0, 1, -1) onto the camera direction (1, 1, 11/12).
+    const halfSqrt = Math.SQRT1_2;
+    const diagonalCamera: [number, number, number, number] = [
+      Math.hypot(1, 1, 11 / 12) + halfSqrt * (1 - 11 / 12),
+      halfSqrt * (1 + 11 / 12),
+      -halfSqrt,
+      -halfSqrt,
+    ];
+    const pod = rotationBandPolygons(diagonalCamera).filter(({ fill }) => isNeutralPodFill(fill));
+    expect(pod.length).toBeGreaterThan(0);
   });
 
   it("draws the pod first when its up axis faces away from the viewer", () => {
     // A half turn about y points the pod's up axis away from the viewer.
     const polygons = rotationBandPolygons([0, 0, 1, 0]);
     expect(polygons[0]?.fill).toBe("#212121");
-    expect(polygons).toHaveLength(26);
+    expect(polygons).toHaveLength(27);
   });
 
   it("keeps the visible pod side faces low on screen under a half turn about y", () => {

@@ -87,6 +87,14 @@ function dot(left: Vector, right: Vector): number {
   return left[0] * right[0] + left[1] * right[1] + left[2] * right[2];
 }
 
+function cross(left: Vector, right: Vector): Vector {
+  return [
+    left[1] * right[2] - left[2] * right[1],
+    left[2] * right[0] - left[0] * right[2],
+    left[0] * right[1] - left[1] * right[0],
+  ];
+}
+
 function multiplyQuaternions(left: Quaternion, right: Quaternion): Quaternion {
   const [leftReal, leftX, leftY, leftZ] = left;
   const [rightReal, rightX, rightY, rightZ] = right;
@@ -183,9 +191,13 @@ function podSurfaces(): Surface[] {
   ];
   base.forEach((start, index) => {
     const end = base[(index + 1) % base.length] ?? start;
+    const top = crown(start);
+    // The outward normal is the base edge crossed with the rise from the base corner to the crown.
+    const edge: Vector = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
+    const rise: Vector = [top[0] - start[0], top[1] - start[1], top[2] - start[2]];
     surfaces.push({
-      vertices: [start, end, crown(end), crown(start)],
-      normal: normalize([(start[0] + end[0]) / 2, (start[1] + end[1]) / 2, 0.5]),
+      vertices: [start, end, crown(end), top],
+      normal: normalize(cross(edge, rise)),
       material: "pod",
       weave: 0,
     });

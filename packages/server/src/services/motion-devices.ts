@@ -115,14 +115,19 @@ export function buildMotionDevices(
   evidence: readonly MotionDeviceEvidence[],
 ): MotionDevice[] {
   const groups = new Map<string, DeviceGroup>();
+  // One authoritative group per exact provider and device, so tags that disagree cannot split it.
+  const exactGroups = new Map<string, DeviceGroup>();
   const groupFor = (identity: MotionDeviceIdentitySource): DeviceGroup => {
+    const exactKey = JSON.stringify([identity.providerId, identity.deviceId]);
+    const exact = exactGroups.get(exactKey);
+    if (exact) return exact;
     const key = motionDeviceKey(identity);
-    const existing = groups.get(key);
-    if (existing) return existing;
-    const created: DeviceGroup = { evidence: [], sources: [] };
-    groups.set(key, created);
-    return created;
+    const group = groups.get(key) ?? { evidence: [], sources: [] };
+    groups.set(key, group);
+    exactGroups.set(exactKey, group);
+    return group;
   };
+  // Evidence is newest first, so the first receipt for an exact device fixes its group's type.
   for (const item of evidence) {
     groupFor({
       providerId: item.providerId,
@@ -130,7 +135,9 @@ export function buildMotionDevices(
       motionDeviceType: item.deviceType,
     }).evidence.push(item);
   }
-  for (const item of sources) groupFor(item).sources.push(item);
+  for (const item of sources) {
+    groupFor(item).sources.push(item);
+  }
 
   return [...groups.entries()]
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))

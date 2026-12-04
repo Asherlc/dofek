@@ -148,10 +148,11 @@ function isPending(
   serving: readonly z.infer<typeof receiptSchema>[],
   stagedPending: ReadonlySet<string>,
 ): boolean {
+  // A same-generation serving row at or above the receipt waits for its own version to project.
+  const servingRow = matchingReceipt(serving, item);
+  if (servingRow !== undefined) return !isProjectedAt(projected, servingRow);
   if (isSettled(item, projected)) return false;
   if (matchingReceipt(receipts, item) === undefined) return true;
-  // A serving row, live or tombstone, waits for its own projection before the receipt settles.
-  if (matchingReceipt(serving, item) !== undefined) return true;
   return stagedPending.has(itemKey(item));
 }
 
@@ -269,8 +270,8 @@ export class ActivitySensorRotationRepository {
     const consumed = awaitingProjection.filter(
       (item) => matchingReceipt(receipts, item) !== undefined,
     );
-    const serving =
-      consumed.length > 0 ? await this.#receipts(METRIC_STREAM_TABLE, window, consumed) : [];
+    // One serving read covers every evidence item, so a newer serving row can supersede a projection.
+    const serving = await this.#receipts(METRIC_STREAM_TABLE, window, evidence);
     // Rare case: the sink served an earlier chunk, then excluded this receipt's tail. The earlier
     // chunk is the device's newest staged row, and the item waits only until that row projects.
     const excluded = consumed.filter((item) => matchingReceipt(serving, item) === undefined);
