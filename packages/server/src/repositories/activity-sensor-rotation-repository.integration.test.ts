@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createClickHouseClientFromEnv } from "../../../../src/db/clickhouse.ts";
 import { buildSensorMotionSampleTableSql } from "../../../../src/db/clickhouse-motion-sample.ts";
+import { maximumRotationReadings } from "../contracts/activity-sensor-rotation.ts";
 import { ActivitySensorRotationRepository } from "./activity-sensor-rotation-repository.ts";
 import type { ActivitySensorQueryStore } from "./activity-sensor-types.ts";
 
@@ -264,11 +265,15 @@ it("replays a dense segment across raw read pages and continues heading across t
   const extendedWindow = { ...window, endedAt: "2026-12-03T12:02:01.025Z" };
   const start = Date.parse(window.startedAt);
   const deviceId = "Dense rotation";
-  const sample = (elapsedMilliseconds: number) => ({
+  const denseSampleCount = maximumRotationReadings + 5;
+  const denseOffset = (index: number) => Math.floor((index * 20_000_000) / (denseSampleCount - 1));
+  const sample = (elapsedMicroseconds: number) => ({
     ...base,
     id: randomUUID(),
     device_id: deviceId,
-    recorded_at: new Date(start + elapsedMilliseconds).toISOString(),
+    recorded_at: new Date(start + Math.floor(elapsedMicroseconds / 1_000))
+      .toISOString()
+      .replace("Z", `${String(elapsedMicroseconds % 1_000).padStart(3, "0")}Z`),
     channel: "imu",
     vector: [0, 0, 1, 0, 0, Math.PI / 180],
   });
@@ -276,9 +281,13 @@ it("replays a dense segment across raw read pages and continues heading across t
     table: `${database}.sensor_motion_sample`,
     format: "JSONEachRow",
     values: [
-      ...Array.from({ length: 20_005 }, (_, index) => sample(index)),
-      ...Array.from({ length: 1_010 }, (_, index) => sample(20_100 + 100 * index)),
-      { ...sample(19_999), channel: "orientation", vector: [1, 0, 0, 1] },
+      ...Array.from({ length: denseSampleCount }, (_, index) => sample(denseOffset(index))),
+      ...Array.from({ length: 1_010 }, (_, index) => sample(20_100_000 + 100_000 * index)),
+      {
+        ...sample(denseOffset(maximumRotationReadings - 1)),
+        channel: "orientation",
+        vector: [1, 0, 0, 1],
+      },
     ],
   });
   const repository = new ActivitySensorRotationRepository(

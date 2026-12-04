@@ -90,7 +90,8 @@ projection.
 use recorded orientation when available, estimate rotation from gyroscope
 and acceleration samples, and show tilt alone from acceleration. Continuous replay carries
 the estimate across pages and resets it after a recording gap. The standalone endpoint
-starts a new estimate for each request. Heading can drift without an
+starts a new estimate for each request and carries recent recorded orientation and tilt
+across the window boundary. Heading can drift without an
 external heading reference, as described in the [Fusion documentation](https://github.com/xioTechnologies/Fusion).
 For recordings uploaded before the activity was available, see the
 [archived IMU replay procedure](../../docs/metric-stream-redpanda-r2-runbook.md#replay-archived-imu-for-an-activity).
