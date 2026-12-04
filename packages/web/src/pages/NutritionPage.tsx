@@ -200,6 +200,12 @@ export function NutritionPage() {
             </div>
           )}
 
+          {selectedDateFood.resolution.status === "access_restricted" && (
+            <p className="rounded-xl border border-border bg-surface-solid p-4 text-sm text-muted">
+              {selectedDateFood.resolution.message}
+            </p>
+          )}
+
           {selectedDateFood.summary && (
             <section
               className="rounded-xl border border-border bg-surface-solid p-5 space-y-5"
@@ -241,6 +247,7 @@ export function NutritionPage() {
 
           {/* Meal sections */}
           {!isFoodBlockingLoading &&
+            selectedDateFood.resolution.status !== "access_restricted" &&
             MEAL_ORDER.map((mealType) => {
               const mealEntries = mealGroups.get(mealType) ?? [];
               const mealCalories = selectedDateFood.summary?.mealCalories[mealType] ?? null;

@@ -252,6 +252,18 @@ describe("ProviderDetailRepository metric stream (integration)", () => {
   });
 
   it("excludes older provider samples from limited record lists, details and filter options", async () => {
+    const recentId = randomUUID();
+    await seed([
+      {
+        id: recentId,
+        recorded_at: "2026-04-13 00:00:00.000",
+        provider_id: "withings",
+        channel: "body_weight",
+        scalar: 82,
+        is_deleted: 0,
+        version: 0,
+      },
+    ]);
     const repo = new ProviderDetailRepository(noopDb, testUserId, clickHouse, {
       timezone: "UTC",
       accessWindow: {
@@ -263,13 +275,31 @@ describe("ProviderDetailRepository metric stream (integration)", () => {
       },
     });
 
-    await expect(repo.getRecords("withings", "metricStream", 50, 0)).resolves.toEqual([]);
-    await expect(
-      repo.getRecordDetail("withings", "metricStream", supersededId),
-    ).resolves.toBeNull();
-    await expect(repo.getRecordFilterOptions("withings", "metricStream")).resolves.toMatchObject({
-      channel: [],
-    });
+    try {
+      await expect(repo.getRecords("withings", "metricStream", 50, 0)).resolves.toMatchObject([
+        { id: recentId, channel: "body_weight", scalar: 82 },
+      ]);
+      await expect(
+        repo.getRecordDetail("withings", "metricStream", recentId),
+      ).resolves.toMatchObject({
+        id: recentId,
+        channel: "body_weight",
+        scalar: 82,
+      });
+      await expect(
+        repo.getRecordDetail("withings", "metricStream", supersededId),
+      ).resolves.toBeNull();
+      await expect(repo.getRecordFilterOptions("withings", "metricStream")).resolves.toMatchObject({
+        channel: [{ value: "body_weight" }],
+      });
+    } finally {
+      await client.command({
+        query: `ALTER TABLE ingest.metric_stream
+          DELETE WHERE user_id = {userId:UUID} AND id = {recentId:UUID}
+          SETTINGS mutations_sync = 1`,
+        query_params: { userId: testUserId, recentId },
+      });
+    }
   });
 
   it("uses only active deduplicated metric-stream rows as retained ownership evidence", async () => {

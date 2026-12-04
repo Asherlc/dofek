@@ -80,10 +80,12 @@ describe("provider detail operation fences (integration)", () => {
   it("excludes older provider activities before pagination, lookups and record filters", async () => {
     const olderId = "30000000-0000-4000-8000-000000000051";
     const recentId = "30000000-0000-4000-8000-000000000052";
+    const futureId = "30000000-0000-4000-8000-000000000053";
     await context.db.execute(sql`
       INSERT INTO fitness.activity (id, provider_id, user_id, external_id, canonical_type, provider_type, started_at)
       VALUES (${olderId}, 'garmin', ${userId}, 'history-ride', 'cycling', 'cycling', '2026-06-07T10:00:00Z'),
-             (${recentId}, 'garmin', ${userId}, 'history-run', 'running', 'running', '2026-06-08T10:00:00Z')
+             (${recentId}, 'garmin', ${userId}, 'history-run', 'running', 'running', '2026-06-08T10:00:00Z'),
+             (${futureId}, 'garmin', ${userId}, 'future-ride', 'cycling', 'cycling', '2026-06-15T10:00:00Z')
     `);
     try {
       const input = { providerId: "garmin", dataType: "activities" as const };
@@ -96,17 +98,25 @@ describe("provider detail operation fences (integration)", () => {
         endDateExclusive: "2026-06-15",
       });
 
-      await expect(paid.records(input)).resolves.toMatchObject({
-        rows: [{ id: recentId }, { id: olderId }],
+      await expect(paid.records({ ...input, limit: 1 })).resolves.toMatchObject({
+        rows: [{ id: futureId }],
       });
-      await expect(limited.records(input)).resolves.toMatchObject({ rows: [{ id: recentId }] });
+      await expect(paid.records({ ...input, limit: 1, offset: 2 })).resolves.toMatchObject({
+        rows: [{ id: olderId }],
+      });
+      await expect(limited.records({ ...input, limit: 1 })).resolves.toMatchObject({
+        rows: [{ id: recentId }],
+      });
+      await expect(limited.records({ ...input, limit: 1, offset: 1 })).resolves.toMatchObject({
+        rows: [],
+      });
       await expect(limited.recordDetail({ ...input, recordId: olderId })).resolves.toBeNull();
       await expect(limited.recordFilterOptions(input)).resolves.toMatchObject({
         canonical_type: [{ value: "running" }],
       });
     } finally {
       await context.db.execute(
-        sql`DELETE FROM fitness.activity WHERE id IN (${olderId}, ${recentId})`,
+        sql`DELETE FROM fitness.activity WHERE id IN (${olderId}, ${recentId}, ${futureId})`,
       );
     }
   });

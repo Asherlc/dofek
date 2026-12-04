@@ -74,6 +74,7 @@ describe("ClinicalRecordsRepository (integration)", () => {
       condition({
         externalId: "22222222-2222-4222-8222-222222222222",
         displayName: "Recent condition",
+        downloadedAt: "2026-05-08T16:00:00.000Z",
         fhir: { resourceType: "Condition", recordedDate: "2026-05-08T15:00:00Z" },
       }),
     ]);

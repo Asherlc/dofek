@@ -178,14 +178,14 @@ describe("canonical nutrition contribution set", () => {
       { date: first },
       { date: last },
     ]);
-    await expect(limited.food.byDate({ date: before })).resolves.toMatchObject({
-      entries: [],
-      summary: { calories: 0 },
+    await expect(limited.food.byDate({ date: before })).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+      message: "Free accounts can view nutrition from the most recent seven days.",
     });
     await expect(limited.food.byDateV2({ date: endExclusive })).resolves.toMatchObject({
       entries: [],
-      summary: { calories: 0 },
-      resolution: { sourceProviders: [] },
+      summary: null,
+      resolution: { status: "access_restricted", sourceProviders: [] },
     });
     await expect(limited.food.dailyTotals({ days: 30 })).resolves.toMatchObject([
       { date: first },

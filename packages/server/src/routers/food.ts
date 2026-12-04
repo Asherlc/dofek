@@ -131,9 +131,13 @@ export const foodRouter = router({
     .query(async ({ ctx, input }) => {
       const result = await loadFoodByDate(ctx, input.date);
       if (result.summary === null) {
+        const { status, message } = result.resolution;
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
-          message: `${result.resolution.message} Review the overlapping nutrition sources and keep one contribution set for this date, then try again.`,
+          message:
+            status === "source_conflict"
+              ? `${message} Review the overlapping nutrition sources and keep one contribution set for this date, then try again.`
+              : message,
         });
       }
       return {

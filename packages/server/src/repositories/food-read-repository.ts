@@ -114,6 +114,27 @@ export class FoodReadRepository {
     summary: SelectedDateNutritionTotals | null;
     resolution: NutritionSourceResolution;
   }> {
+    const access = this.#accessWindow;
+    if (
+      access?.kind === "limited" &&
+      (date < access.startDate || date >= access.endDateExclusive)
+    ) {
+      return {
+        summary: null,
+        resolution: {
+          status: "access_restricted",
+          message: "Free accounts can view nutrition from the most recent seven days.",
+          sourceProviders: [],
+          contributingProviders: [],
+          excludedProviders: [],
+          sourceLabels: [],
+          contributingSourceLabels: [],
+          excludedSourceLabels: [],
+          contributionGrain: null,
+          contributionLabel: null,
+        },
+      };
+    }
     const rows = await executeWithSchema(
       this.#db,
       selectedDateNutritionTotalsRowSchema,

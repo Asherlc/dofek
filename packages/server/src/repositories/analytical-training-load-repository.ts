@@ -574,8 +574,12 @@ export class AnalyticalTrainingLoadRepository {
           INNER JOIN analytics.deduped_activities AS activity FINAL
             ON activity.activity_id = cycling.activity_id AND activity.user_id = cycling.user_id
           WHERE cycling.user_id = {userId:UUID}
-            AND cycling.is_deleted = 0 AND activity.is_deleted = 0
-            ${access?.kind === "limited" ? `AND ${clickHouseLocalDate} >= toDate({accessStartDate:String}) AND ${clickHouseLocalDate} < toDate({accessEndDateExclusive:String})` : ""}
+            AND cycling.is_deleted = 0 AND activity.is_deleted = 0${
+              access?.kind === "limited"
+                ? `\n            AND ${clickHouseLocalDate} >= toDate({accessStartDate:String})
+            AND ${clickHouseLocalDate} < toDate({accessEndDateExclusive:String})`
+                : ""
+            }
             AND (empty({providers:Array(String)})
               OR hasAny(activity.source_providers, {providers:Array(String)}))
             AND (empty({modalities:Array(String)})

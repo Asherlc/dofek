@@ -58,10 +58,12 @@ export function registerTrainingLoadTool(server: McpServer, context: DofekMcpCon
         if (!include_nutrition) return jsonToolResult(await analyticalPromise);
         const [analytical, nutrition] = await Promise.all([
           analyticalPromise,
-          new FoodRepository(context.db, context.userId, context.timezone).dailyTotalsRange(
-            start_date,
-            end_date,
-          ),
+          new FoodRepository(
+            context.db,
+            context.userId,
+            context.timezone,
+            context.accessWindow,
+          ).dailyTotalsRange(start_date, end_date),
         ]);
         return jsonToolResult({
           ...analytical,
