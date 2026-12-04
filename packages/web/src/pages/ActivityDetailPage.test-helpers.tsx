@@ -140,6 +140,10 @@ export const mockActivityByIdUseQuery = vi.fn<
   isLoading: false,
 }));
 export const mockGhostSessionsGet = vi.fn(() => ({ data: { availability: "unavailable" } }));
+const emptySensorRotationDevices = () => queryResult({ durationSeconds: 0, devices: [] });
+export const mockSensorRotationDevicesUseQuery = vi.fn<
+  () => MockQueryResult<AppRouterOutputs["activitySensorRotation"]["devices"]>
+>(emptySensorRotationDevices);
 export const mockStrengthExercisesUseQuery = vi.fn(
   (_input?: unknown, _options?: { enabled?: boolean }): MockQueryResult<unknown[]> => ({
     data: [],
@@ -382,7 +386,7 @@ vi.mock("../lib/trpc.ts", () => ({
     intervals: { plannedByActivity: { useQuery: mockPlannedIntervalsUseQuery } },
     trainingProgression: { cycling: { useQuery: mockTrainingProgressionCyclingUseQuery } },
     activitySensorRotation: {
-      devices: { useQuery: () => queryResult({ durationSeconds: 0, devices: [] }) },
+      devices: { useQuery: mockSensorRotationDevicesUseQuery },
     },
     activity: {
       images: { useQuery: mockImagesUseQuery },
@@ -495,6 +499,7 @@ export function resetActivityDetailPageMocks() {
   Object.assign(mockActivity, structuredClone(detailPageActivity));
   mockRestoreProviderAbsentMutate.mockClear();
   mockGhostSessionsGet.mockClear();
+  mockSensorRotationDevicesUseQuery.mockImplementation(emptySensorRotationDevices);
   mockRestoreResult.mockReturnValue(undefined);
   mockRestoreStatus.mockReturnValue({ data: undefined, error: null });
   mockHardwareUseQuery.mockReset();

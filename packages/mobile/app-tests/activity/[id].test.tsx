@@ -255,6 +255,21 @@ describe("ActivityDetailScreen", () => {
     expect(recompute.isConnected).toBe(true);
   });
 
+  it("places Sensor rotation after the Climbs overview section", () => {
+    mocks.byIdQuery.mockReturnValue(defaultObserver(kilterClimbingActivity));
+    mocks.climbingEntriesQuery.mockReturnValue(defaultObserver(kilterAndKayaClimbingEntries));
+    mocks.sensorRotationDevicesQuery.mockReturnValue(defaultObserver(rotationDevices));
+    mocks.sensorRotationReplayQuery.mockImplementation(({ sourceId, offsetSeconds }) =>
+      defaultObserver(rotationReplay(sourceId, offsetSeconds)),
+    );
+    renderActivityDetail();
+    const climbs = screen.getByText("Climbs");
+    const rotationTimeline = screen.getByLabelText("Rotation timeline");
+    expect(
+      climbs.compareDocumentPosition(rotationTimeline) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it("shows Kilter's logged window and keeps point-only duration unknown beside Kaya climbs", async () => {
     mocks.byIdQuery.mockReturnValue(defaultObserver(kilterClimbingActivity));
     mocks.climbingEntriesQuery.mockReturnValue(defaultObserver(kilterAndKayaClimbingEntries));
