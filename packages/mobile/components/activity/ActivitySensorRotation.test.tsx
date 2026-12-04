@@ -1,5 +1,13 @@
 import { processingPollInterval } from "@dofek/providers/processing-status";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  render as renderWithProviders,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import type { ReactElement } from "react";
 import { AccessibilityInfo } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivitySensorRotation } from "./ActivitySensorRotation";
@@ -16,8 +24,8 @@ vi.mock("../../lib/trpc", () => ({
   trpc: {
     activitySensorRotation: {
       devices: { useQuery: queries.devices },
-      replay: { useQuery: queries.replay },
     },
+    useUtils: () => ({ client: { activitySensorRotation: { replay: { query: queries.replay } } } }),
   },
 }));
 vi.mock("@react-native-community/slider", () => ({
@@ -39,16 +47,40 @@ vi.mock("@react-native-community/slider", () => ({
   ),
 }));
 
+function render(element: ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+  return {
+    ...renderWithProviders(element, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }),
+    client,
+  };
+}
+
+async function loadRotation() {
+  fireEvent.click(screen.getByRole("button", { name: "Load rotation" }));
+  return screen.findByLabelText("Rotation timeline");
+}
+
 describe("ActivitySensorRotation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     queries.devices.mockReturnValue({ data: rotationDevices });
-    queries.replay.mockImplementation(({ sourceId, offsetSeconds }) => ({
-      data: rotationReplay(sourceId, offsetSeconds),
-    }));
+    queries.replay.mockImplementation(async ({ sourceId, offsetSeconds }) =>
+      rotationReplay(sourceId, offsetSeconds),
+    );
   });
 
   afterEach(() => vi.useRealTimers());
+
+  it("waits for Load rotation before requesting any replay frames", () => {
+    render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(screen.getByRole("button", { name: "Load rotation" })).toBeTruthy();
+    expect(screen.queryByLabelText("Rotation timeline")).toBeNull();
+    expect(queries.replay).not.toHaveBeenCalled();
+  });
 
   it("hides the panel when the activity has no motion data", () => {
     queries.devices.mockReturnValue({ data: { durationSeconds: 60, devices: [] } });
@@ -56,42 +88,45 @@ describe("ActivitySensorRotation", () => {
     expect(screen.queryByText("SENSOR ROTATION")).toBeNull();
   });
 
-  it("switches devices and displays tilt without a heading", () => {
+  it("loads the newly selected device and scrubs locally without a heading for tilt", async () => {
     render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    await loadRotation();
     expect(screen.getByText("Recorded orientation")).toBeTruthy();
+    expect(queries.replay).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button", { name: "Ankle sensor · Motion sensor" }));
+    expect(queries.replay).toHaveBeenCalledTimes(2);
+    const timeline = await loadRotation();
     expect(queries.replay).toHaveBeenLastCalledWith(
       { id: rotationActivityId, sourceId: "ankle", offsetSeconds: 30 },
-      expect.anything(),
+      { signal: expect.any(AbortSignal) },
     );
     expect(screen.getByText("Tilt only")).toBeTruthy();
     expect(screen.getByText("Heading unavailable")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Rotation timeline"), { target: { value: "30" } });
+    fireEvent.change(timeline, { target: { value: "7" } });
     expect(screen.getByText("No orientation at this time")).toBeTruthy();
+    fireEvent.change(timeline, { target: { value: "31" } });
+    expect(screen.getByText("Tilt only")).toBeTruthy();
+    expect(queries.replay).toHaveBeenCalledTimes(4);
   });
 
-  it("opens on the first pose just before a replay window boundary", () => {
+  it("opens on the first pose just before a replay window boundary", async () => {
     queries.devices.mockReturnValue({
       data: {
         durationSeconds: 60,
         devices: [{ ...rotationDevices.devices[0], firstOffsetSeconds: 29.99 }],
       },
     });
-    queries.replay.mockImplementation(({ offsetSeconds }) => {
+    queries.replay.mockImplementation(async ({ offsetSeconds }) => {
       const window = rotationReplay("wrist", offsetSeconds);
       const pose = offsetSeconds === 0 ? window.frames[0]?.pose : null;
-      return { data: { ...window, frames: [{ offsetSeconds: 30, pose }] } };
+      return { ...window, frames: [{ offsetSeconds: 30, pose: pose ?? null }] };
     });
     render(<ActivitySensorRotation activityId={rotationActivityId} />);
-
-    expect(queries.replay).toHaveBeenLastCalledWith(
-      { id: rotationActivityId, sourceId: "wrist", offsetSeconds: 0 },
-      expect.anything(),
-    );
+    await loadRotation();
     expect(screen.getByText("Recorded orientation")).toBeTruthy();
   });
 
-  it("opens on a final-only pose and restarts playback at the start of its window", () => {
+  it("opens on a final-only pose and restarts playback at the start of its window", async () => {
     queries.devices.mockReturnValue({
       data: {
         durationSeconds: 60,
@@ -99,10 +134,15 @@ describe("ActivitySensorRotation", () => {
       },
     });
     const window = rotationReplay("wrist", 30);
-    queries.replay.mockReturnValue({
-      data: { ...window, frames: [{ offsetSeconds: 60, pose: window.frames[0]?.pose }] },
-    });
+    queries.replay.mockImplementation(async ({ offsetSeconds }) => ({
+      ...window,
+      frames:
+        offsetSeconds === 30
+          ? [{ offsetSeconds: 60, pose: window.frames[0]?.pose ?? null }]
+          : [{ offsetSeconds: 0, pose: null }],
+    }));
     render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    await loadRotation();
     expect(screen.getByText("Recorded orientation")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));
 
@@ -110,13 +150,16 @@ describe("ActivitySensorRotation", () => {
     expect(screen.getByRole("button", { name: "Pause rotation" })).toBeTruthy();
   });
 
-  it("shows a recording gap during playback and clears the timer on unmount", () => {
-    vi.useFakeTimers();
+  it("plays through a recording gap locally and clears the timer on unmount", async () => {
     const rendered = render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    await loadRotation();
+    vi.useFakeTimers();
     fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));
     act(() => vi.advanceTimersByTime(2200));
     expect(screen.getByText("No orientation at this time")).toBeTruthy();
+    expect(queries.replay).toHaveBeenCalledTimes(2);
     rendered.unmount();
+    act(() => vi.advanceTimersByTime(0));
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -126,7 +169,7 @@ describe("ActivitySensorRotation", () => {
     expect(screen.getByText("Motion data is unavailable.")).toBeTruthy();
   });
 
-  it("shows a processing device as live status with no replay query while the other device stays playable", () => {
+  it("shows a processing device as live status while the other device can be loaded", async () => {
     queries.devices.mockReturnValue({ data: processingRotationDevices });
     render(<ActivitySensorRotation activityId={rotationActivityId} />);
     expect(screen.getByText("Processing motion data…")).toBeTruthy();
@@ -137,11 +180,9 @@ describe("ActivitySensorRotation", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Ankle sensor · Motion sensor" }));
     expect(screen.queryByText("Processing motion data…")).toBeNull();
-    expect(screen.getByLabelText("Rotation timeline")).toBeTruthy();
-    expect(queries.replay).toHaveBeenLastCalledWith(
-      { id: rotationActivityId, sourceId: "ankle", offsetSeconds: 30 },
-      expect.anything(),
-    );
+    expect(queries.replay).not.toHaveBeenCalled();
+    await loadRotation();
+    expect(screen.getByText("Tilt only")).toBeTruthy();
   });
 
   it("moves a processing device to replay under the same device key when its projection settles", () => {
@@ -152,11 +193,8 @@ describe("ActivitySensorRotation", () => {
     queries.devices.mockReturnValue({ data: rotationDevices });
     rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
     expect(screen.queryByText("Processing motion data…")).toBeNull();
-    expect(screen.getByText("Recorded orientation")).toBeTruthy();
-    expect(queries.replay).toHaveBeenLastCalledWith(
-      { id: rotationActivityId, sourceId: "wrist", offsetSeconds: 0 },
-      expect.anything(),
-    );
+    expect(screen.getByRole("button", { name: "Load rotation" })).toBeTruthy();
+    expect(queries.replay).not.toHaveBeenCalled();
   });
 
   it("names each device and its type separately in the device list", () => {
@@ -178,21 +216,19 @@ describe("ActivitySensorRotation", () => {
     queries.devices.mockReturnValue({ data: legacyRotationDevices });
     render(<ActivitySensorRotation activityId={rotationActivityId} />);
     expect(screen.getByRole("button", { name: "Wrist sensor · Motion sensor" })).toBeTruthy();
-    expect(screen.getByText("Recorded orientation")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Load rotation" })).toBeTruthy();
   });
 
-  it("configures inventory and replay queries to refetch on mount with persistence disabled", () => {
+  it("keeps rotation data out of persistence and releases loaded frames on unmount", async () => {
     const view = render(<ActivitySensorRotation activityId={rotationActivityId} />);
     expect(queries.devices.mock.calls[0]?.[1]).toMatchObject({
       meta: { persist: false },
       refetchOnMount: "always",
     });
-    expect(queries.replay.mock.calls[0]?.[1]).toMatchObject({
-      meta: { persist: false },
-      staleTime: 0,
-      refetchOnMount: true,
-    });
+    await loadRotation();
+    expect(view.client.getQueryCache().getAll()[0]?.meta).toMatchObject({ persist: false });
     view.unmount();
+    await waitFor(() => expect(view.client.getQueryCache().getAll()).toHaveLength(0));
   });
 
   const keyedInventory = {
@@ -253,11 +289,12 @@ describe("ActivitySensorRotation", () => {
 
     queries.devices.mockReturnValue({ data: readyInventory });
     view.rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
-    expect(queries.replay).toHaveBeenLastCalledWith(
-      { id: rotationActivityId, sourceId: "src-wrist", offsetSeconds: 0 },
-      expect.anything(),
-    );
-    expect(screen.getByText("Recorded orientation")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("button", { name: "Left strap · WHOOP strap" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.getByRole("button", { name: "Load rotation" })).toBeTruthy();
   });
 
   it("keeps a manual device selection across polls and reordering", () => {
@@ -269,10 +306,12 @@ describe("ActivitySensorRotation", () => {
       data: { ...readyInventory, motionDevices: [...readyInventory.motionDevices].reverse() },
     });
     view.rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
-    expect(queries.replay).toHaveBeenLastCalledWith(
-      { id: rotationActivityId, sourceId: "src-ankle", offsetSeconds: 30 },
-      expect.anything(),
-    );
+    expect(
+      screen
+        .getByRole("button", { name: "Ankle sensor · Motion sensor" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(queries.replay).not.toHaveBeenCalled();
   });
 
   it("announces once when the selected device starts processing and once when it becomes ready", () => {
@@ -292,7 +331,7 @@ describe("ActivitySensorRotation", () => {
     queries.devices.mockReturnValue({ data: rotationDevices });
     view.rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
     expect(announce).toHaveBeenCalledTimes(2);
-    expect(announce).toHaveBeenLastCalledWith("Left strap is ready to play.", { queue: true });
+    expect(announce).toHaveBeenLastCalledWith("Left strap is ready to load.", { queue: true });
     view.rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
     expect(announce).toHaveBeenCalledTimes(2);
   });
@@ -313,28 +352,25 @@ describe("ActivitySensorRotation", () => {
       inventory([device("key-a", "src-a"), device("key-b", "src-b"), device("key-c", "src-c")]),
     );
     const view = render(<ActivitySensorRotation activityId={rotationActivityId} />);
-    expect(queries.replay).toHaveBeenLastCalledWith(
-      { id: rotationActivityId, sourceId: "src-a", offsetSeconds: 0 },
-      expect.anything(),
-    );
+    expect(
+      screen.getByRole("button", { name: "key-a · Motion sensor" }).getAttribute("aria-selected"),
+    ).toBe("true");
 
     queries.devices.mockReturnValue(
       inventory([device("key-b", "src-b"), device("key-c", "src-c")]),
     );
     view.rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
-    expect(queries.replay).toHaveBeenLastCalledWith(
-      { id: rotationActivityId, sourceId: "src-b", offsetSeconds: 0 },
-      expect.anything(),
-    );
+    expect(
+      screen.getByRole("button", { name: "key-b · Motion sensor" }).getAttribute("aria-selected"),
+    ).toBe("true");
 
     queries.devices.mockReturnValue(
       inventory([device("key-d", "src-d"), device("key-b", "src-b"), device("key-c", "src-c")]),
     );
     view.rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
-    expect(queries.replay).toHaveBeenLastCalledWith(
-      { id: rotationActivityId, sourceId: "src-b", offsetSeconds: 0 },
-      expect.anything(),
-    );
+    expect(
+      screen.getByRole("button", { name: "key-b · Motion sensor" }).getAttribute("aria-selected"),
+    ).toBe("true");
   });
 
   it("does not announce a ready transition that belongs to a previously shown activity", () => {

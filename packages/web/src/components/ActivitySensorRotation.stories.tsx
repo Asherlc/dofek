@@ -13,7 +13,14 @@ import {
 } from "./ActivitySensorRotation.fixtures.ts";
 import { ActivitySensorRotation } from "./ActivitySensorRotation.tsx";
 
-type Scenario = "devices" | "processing" | "loading" | "error" | "empty" | "estimated";
+type Scenario =
+  | "devices"
+  | "processing"
+  | "loading"
+  | "replayLoading"
+  | "error"
+  | "empty"
+  | "estimated";
 const replayInput = z.object({ sourceId: z.string(), offsetSeconds: z.number() });
 
 function Preview({ scenario }: { scenario: Scenario }) {
@@ -24,7 +31,12 @@ function Preview({ scenario }: { scenario: Scenario }) {
       ({ op }) => {
         const result: OperationResultObservable<AppRouter, unknown> = {
           subscribe(observer) {
-            if (scenario === "loading") return { unsubscribe() {} };
+            if (
+              scenario === "loading" ||
+              (scenario === "replayLoading" && op.path === "activitySensorRotation.replay")
+            ) {
+              return { unsubscribe() {} };
+            }
             if (scenario === "error")
               observer.error?.(new TRPCClientError("Motion data is unavailable."));
             else {
@@ -80,7 +92,18 @@ type Story = StoryObj<typeof meta>;
 
 export const WhoopAndGenericSensor: Story = {};
 export const Processing: Story = { render: () => <Preview scenario="processing" /> };
-export const EstimatedRotation: Story = { render: () => <Preview scenario="estimated" /> };
+export const EstimatedRotation: Story = {
+  render: () => <Preview scenario="estimated" />,
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByRole("button", { name: "Load rotation" }));
+  },
+};
 export const Loading: Story = { render: () => <Preview scenario="loading" /> };
+export const LoadingReplay: Story = {
+  render: () => <Preview scenario="replayLoading" />,
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByRole("button", { name: "Load rotation" }));
+  },
+};
 export const Empty: Story = { render: () => <Preview scenario="empty" /> };
 export const LoadError: Story = { render: () => <Preview scenario="error" /> };

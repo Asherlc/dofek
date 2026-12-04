@@ -1,5 +1,38 @@
 export const rotationWindowSeconds = 30;
 export const rotationReplayTickMilliseconds = 100;
+const rotationLoadBatchSize = 4;
+
+export async function loadRotationFrames<Frame extends { offsetSeconds: number; pose: unknown }>(
+  durationSeconds: number,
+  loadWindow: (offsetSeconds: number) => Promise<{ frames: readonly Frame[] }>,
+  signal: AbortSignal,
+): Promise<Frame[]> {
+  signal.throwIfAborted();
+  const windowCount = Math.ceil(durationSeconds / rotationWindowSeconds);
+  const frames: Frame[] = [];
+  for (let first = 0; first < windowCount; first += rotationLoadBatchSize) {
+    const count = Math.min(rotationLoadBatchSize, windowCount - first);
+    const windows = await Promise.all(
+      Array.from({ length: count }, (_, index) =>
+        loadWindow((first + index) * rotationWindowSeconds),
+      ),
+    );
+    // A shared transport batch can still resolve after this replay has been cancelled.
+    signal.throwIfAborted();
+    for (const window of windows) {
+      for (const frame of window.frames) {
+        const previous = frames.at(-1);
+        // Both windows can cover the boundary. Keep its pose if only one can supply it.
+        if (previous?.offsetSeconds === frame.offsetSeconds) {
+          if (frame.pose === null && previous.pose !== null) continue;
+          frames.pop();
+        }
+        frames.push(frame);
+      }
+    }
+  }
+  return frames;
+}
 
 export function initialReplayPosition(firstOffsetSeconds: number, durationSeconds: number): number {
   return Math.min(durationSeconds, Math.ceil(firstOffsetSeconds * 10) / 10);
@@ -35,7 +68,18 @@ export function replayFrameAt<Frame extends { offsetSeconds: number }>(
   frames: readonly Frame[],
   positionSeconds: number,
 ): Frame | undefined {
-  return frames.filter((frame) => frame.offsetSeconds <= positionSeconds + 1e-9).at(-1);
+  let start = 0;
+  let end = frames.length;
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2);
+    const frame = frames[middle];
+    if (frame && frame.offsetSeconds <= positionSeconds + 1e-9) {
+      start = middle + 1;
+    } else {
+      end = middle;
+    }
+  }
+  return frames[start - 1];
 }
 
 export type RotationOrientation = readonly [number, number, number, number];

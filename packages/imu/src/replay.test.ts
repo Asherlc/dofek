@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   advanceReplayPosition,
   initialReplayPosition,
+  loadRotationFrames,
   motionDeviceTypeLabel,
   replayFrameAt,
   replayWindowOffset,
@@ -36,6 +37,74 @@ describe("sensor rotation playback", () => {
     expect(replayFrameAt(frames, 0.1)).toBe(first);
     expect(replayFrameAt(frames, 0.25)).toBe(missing);
     expect(replayFrameAt(frames, 0.3 - 1e-9)).toBe(last);
+  });
+
+  it("loads the complete timeline in bounded batches and preserves boundary poses and gaps", async () => {
+    const requested: number[] = [];
+    const frames = await loadRotationFrames(
+      120.25,
+      async (offsetSeconds) => {
+        requested.push(offsetSeconds);
+        await Promise.resolve();
+        if (offsetSeconds === 0) {
+          expect(requested).toEqual([0, 30, 60, 90]);
+          return { frames: [{ offsetSeconds: 30, pose: "end of first segment" }] };
+        }
+        if (offsetSeconds === 30) {
+          return {
+            frames: [
+              { offsetSeconds: 30, pose: null },
+              { offsetSeconds: 31, pose: null },
+              { offsetSeconds: 60, pose: "end of second segment" },
+            ],
+          };
+        }
+        if (offsetSeconds === 120) {
+          return { frames: [{ offsetSeconds: 120.25, pose: "last pose" }] };
+        }
+        return { frames: [{ offsetSeconds, pose: "next pose" }] };
+      },
+      new AbortController().signal,
+    );
+
+    expect(requested).toEqual([0, 30, 60, 90, 120]);
+    expect(replayFrameAt(frames, 30)?.pose).toBe("end of first segment");
+    expect(replayFrameAt(frames, 31)?.pose).toBeNull();
+    expect(frames.filter((frame) => frame.offsetSeconds === 60).map((frame) => frame.pose)).toEqual(
+      ["next pose"],
+    );
+    expect(replayFrameAt(frames, 120.25)?.pose).toBe("last pose");
+  });
+
+  it("rejects the load when a window fails", async () => {
+    await expect(
+      loadRotationFrames(
+        31,
+        async (offsetSeconds) => {
+          if (offsetSeconds === 30) throw new Error("Replay unavailable");
+          return { frames: [{ offsetSeconds, pose: "first pose" }] };
+        },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("Replay unavailable");
+  });
+
+  it("stops after an in-flight batch even when its transport resolves after cancellation", async () => {
+    const controller = new AbortController();
+    const requested: number[] = [];
+    const loading = loadRotationFrames(
+      150,
+      async (offsetSeconds) => {
+        requested.push(offsetSeconds);
+        await Promise.resolve();
+        if (offsetSeconds === 0) controller.abort();
+        return { frames: [{ offsetSeconds, pose: null }] };
+      },
+      controller.signal,
+    );
+
+    await expect(loading).rejects.toMatchObject({ name: "AbortError" });
+    expect(requested).toEqual([0, 30, 60, 90]);
   });
 });
 

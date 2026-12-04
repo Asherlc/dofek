@@ -14,7 +14,14 @@ import {
   rotationReplay,
 } from "./ActivitySensorRotation.fixtures";
 
-type Scenario = "devices" | "processing" | "loading" | "error" | "empty" | "estimated";
+type Scenario =
+  | "devices"
+  | "processing"
+  | "loading"
+  | "replayLoading"
+  | "error"
+  | "empty"
+  | "estimated";
 const replayInput = z.object({ sourceId: z.string(), offsetSeconds: z.number() });
 
 function Preview({ scenario }: { scenario: Scenario }) {
@@ -25,7 +32,12 @@ function Preview({ scenario }: { scenario: Scenario }) {
       ({ op }) => {
         const result: OperationResultObservable<AppRouter, unknown> = {
           subscribe(observer) {
-            if (scenario === "loading") return { unsubscribe() {} };
+            if (
+              scenario === "loading" ||
+              (scenario === "replayLoading" && op.path === "activitySensorRotation.replay")
+            ) {
+              return { unsubscribe() {} };
+            }
             if (scenario === "error")
               observer.error?.(new TRPCClientError("Motion data is unavailable."));
             else {
@@ -80,7 +92,18 @@ type Story = StoryObj<typeof meta>;
 
 export const WhoopAndGenericSensor: Story = {};
 export const Processing: Story = { args: { scenario: "processing" } };
-export const EstimatedRotation: Story = { args: { scenario: "estimated" } };
+export const EstimatedRotation: Story = {
+  args: { scenario: "estimated" },
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByRole("button", { name: "Load rotation" }));
+  },
+};
 export const Loading: Story = { args: { scenario: "loading" } };
+export const LoadingReplay: Story = {
+  args: { scenario: "replayLoading" },
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByRole("button", { name: "Load rotation" }));
+  },
+};
 export const Empty: Story = { args: { scenario: "empty" } };
 export const LoadError: Story = { args: { scenario: "error" } };

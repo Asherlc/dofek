@@ -2,6 +2,7 @@ import { formatDurationSeconds } from "@dofek/format/format";
 import {
   advanceReplayPosition,
   initialReplayPosition,
+  loadRotationFrames,
   motionDeviceTypeLabel,
   replayFrameAt,
   replayWindowOffset,
@@ -9,6 +10,7 @@ import {
   rotationReplayTickMilliseconds,
 } from "@dofek/imu/replay";
 import { processingPollInterval } from "@dofek/providers/processing-status";
+import { useQuery } from "@tanstack/react-query";
 import type { AppRouterOutputs } from "dofek-server/router";
 import { useEffect, useId, useState } from "react";
 import { trpc } from "../lib/trpc.ts";
@@ -81,18 +83,27 @@ function SensorReplay({
   const [elapsed, setElapsed] = useState(initialTime);
   const [playing, setPlaying] = useState(false);
   const position = Math.min(elapsed, duration);
-  const offsetSeconds = replayWindowOffset(position, device.firstOffsetSeconds, duration);
-  const query = trpc.activitySensorRotation.replay.useQuery({
-    id: activityId,
-    sourceId: device.sourceId,
-    offsetSeconds,
+  const { client } = trpc.useUtils();
+  const query = useQuery({
+    queryKey: ["activitySensorRotationFullReplay", activityId, device.sourceId, duration],
+    queryFn: ({ signal }) =>
+      loadRotationFrames(
+        duration,
+        (offsetSeconds) =>
+          client.activitySensorRotation.replay.query(
+            { id: activityId, sourceId: device.sourceId, offsetSeconds },
+            { signal },
+          ),
+        signal,
+      ),
+    enabled: false,
+    gcTime: 0,
+    retry: false,
+    meta: { persist: false },
   });
-  const replay =
-    query.data?.sourceId === device.sourceId && query.data.startOffsetSeconds === offsetSeconds
-      ? query.data
-      : undefined;
+  const frames = query.data;
   const running = playing && position < duration;
-  const advancing = running && replay !== undefined;
+  const advancing = running && frames !== undefined;
 
   useEffect(() => {
     if (!advancing) return;
@@ -102,50 +113,64 @@ function SensorReplay({
     return () => clearInterval(timer);
   }, [advancing, duration]);
 
-  const pose = replay && replayFrameAt(replay.frames, position)?.pose;
-  const elapsedLabel = formatDurationSeconds(position, { precision: "second" });
-  return (
-    <>
-      {query.error ? (
+  if (!frames) {
+    if (query.isFetching) {
+      return <QueryStatePanel variant="loading" contextLabel="Rotation replay" height={208} />;
+    }
+    if (query.error) {
+      return (
         <QueryStatePanel
           contextLabel="Rotation replay"
           error={query.error}
           height={72}
           onRetry={() => void query.refetch()}
         />
-      ) : null}
-      {replay ? (
-        <div className="flex min-h-52 flex-col items-center justify-center gap-1 rounded-lg border border-border bg-page/50 px-3 pb-3 text-center">
-          {pose ? (
-            <>
-              <PoseArtwork pose={pose} deviceType={device.deviceType} />
-              <p className="text-sm font-medium">{methodLabels[pose.method]}</p>
-              <p className="flex flex-wrap justify-center gap-x-4 text-xs tabular-nums text-muted">
-                <span>Roll {pose.rollDegrees}°</span>
-                <span>Pitch {pose.pitchDegrees}°</span>
-                <span>
-                  {pose.headingDegrees === null
-                    ? "Heading unavailable"
-                    : `Heading ${pose.headingDegrees}°`}
-                </span>
-              </p>
-            </>
-          ) : (
-            <p className="text-sm text-muted">No orientation at this time</p>
-          )}
-        </div>
-      ) : !query.error ? (
-        <QueryStatePanel variant="loading" contextLabel="Rotation replay" height={208} />
-      ) : null}
+      );
+    }
+    return (
+      <button
+        type="button"
+        className="rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-surface-hover"
+        onClick={() => void query.refetch()}
+      >
+        Load rotation
+      </button>
+    );
+  }
+
+  const pose = replayFrameAt(frames, position)?.pose;
+  const elapsedLabel = formatDurationSeconds(position, { precision: "second" });
+  const sliderEnd = Math.ceil(duration * 10) / 10;
+  return (
+    <>
+      <div className="flex min-h-52 flex-col items-center justify-center gap-1 rounded-lg border border-border bg-page/50 px-3 pb-3 text-center">
+        {pose ? (
+          <>
+            <PoseArtwork pose={pose} deviceType={device.deviceType} />
+            <p className="text-sm font-medium">{methodLabels[pose.method]}</p>
+            <p className="flex flex-wrap justify-center gap-x-4 text-xs tabular-nums text-muted">
+              <span>Roll {pose.rollDegrees}°</span>
+              <span>Pitch {pose.pitchDegrees}°</span>
+              <span>
+                {pose.headingDegrees === null
+                  ? "Heading unavailable"
+                  : `Heading ${pose.headingDegrees}°`}
+              </span>
+            </p>
+          </>
+        ) : (
+          <p className="text-sm text-muted">No orientation at this time</p>
+        )}
+      </div>
       <input
         aria-label="Rotation timeline"
         aria-valuetext={elapsedLabel}
         className="block w-full accent-accent"
         type="range"
         min={0}
-        max={duration}
+        max={sliderEnd}
         step={0.1}
-        value={position}
+        value={position === duration ? sliderEnd : position}
         onChange={(event) => {
           setPlaying(false);
           setElapsed(event.currentTarget.valueAsNumber);
@@ -157,7 +182,11 @@ function SensorReplay({
           className="rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-surface-hover"
           onClick={() => {
             if (position >= duration) {
-              setElapsed(initialTime >= duration ? offsetSeconds : initialTime);
+              setElapsed(
+                initialTime >= duration
+                  ? replayWindowOffset(duration, device.firstOffsetSeconds, duration)
+                  : initialTime,
+              );
             }
             setPlaying(!running);
           }}

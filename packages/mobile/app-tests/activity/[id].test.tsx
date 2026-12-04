@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type React from "react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -150,7 +151,12 @@ beforeAll(async () => {
 });
 
 function renderActivityDetail() {
-  return render(<ActivityDetailScreen />);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+  return render(<ActivityDetailScreen />, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
 }
 
 it("checks protected Ghost eligibility for the canonical activity regardless of its displayed sport", () => {
@@ -221,21 +227,28 @@ function openPerformance(metric?: string) {
 }
 
 describe("ActivityDetailScreen", () => {
-  it("requests the next sensor rotation window when the detail timeline is scrubbed", () => {
+  it("loads the sensor replay on demand and scrubs the activity timeline locally", async () => {
     mocks.sensorRotationDevicesQuery.mockReturnValue(defaultObserver(rotationDevices));
-    mocks.sensorRotationReplayQuery.mockImplementation(({ sourceId, offsetSeconds }) =>
-      defaultObserver(rotationReplay(sourceId, offsetSeconds)),
+    mocks.sensorRotationReplayQuery.mockImplementation(async ({ sourceId, offsetSeconds }) =>
+      rotationReplay(sourceId, offsetSeconds),
     );
     renderActivityDetail();
-    expect(mocks.sensorRotationReplayQuery).toHaveBeenLastCalledWith(
+    expect(mocks.sensorRotationReplayQuery).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Load rotation" }));
+    const timeline = await screen.findByLabelText("Rotation timeline");
+    expect(mocks.sensorRotationReplayQuery).toHaveBeenNthCalledWith(
+      1,
       { id: baseCyclingActivity.id, sourceId: "wrist", offsetSeconds: 0 },
       expect.anything(),
     );
-    fireEvent.change(screen.getByLabelText("Rotation timeline"), { target: { value: "33" } });
-    expect(mocks.sensorRotationReplayQuery).toHaveBeenLastCalledWith(
+    expect(mocks.sensorRotationReplayQuery).toHaveBeenNthCalledWith(
+      2,
       { id: baseCyclingActivity.id, sourceId: "wrist", offsetSeconds: 30 },
       expect.anything(),
     );
+    fireEvent.change(timeline, { target: { value: "33" } });
+    expect(timeline).toHaveProperty("value", "33");
+    expect(mocks.sensorRotationReplayQuery).toHaveBeenCalledTimes(2);
   });
 
   it("opens chart performance separately from the workout overview and puts record actions near the header", () => {
@@ -259,14 +272,11 @@ describe("ActivityDetailScreen", () => {
     mocks.byIdQuery.mockReturnValue(defaultObserver(kilterClimbingActivity));
     mocks.climbingEntriesQuery.mockReturnValue(defaultObserver(kilterAndKayaClimbingEntries));
     mocks.sensorRotationDevicesQuery.mockReturnValue(defaultObserver(rotationDevices));
-    mocks.sensorRotationReplayQuery.mockImplementation(({ sourceId, offsetSeconds }) =>
-      defaultObserver(rotationReplay(sourceId, offsetSeconds)),
-    );
     renderActivityDetail();
     const climbs = screen.getByText("Climbs");
-    const rotationTimeline = screen.getByLabelText("Rotation timeline");
+    const loadRotation = screen.getByRole("button", { name: "Load rotation" });
     expect(
-      climbs.compareDocumentPosition(rotationTimeline) & Node.DOCUMENT_POSITION_FOLLOWING,
+      climbs.compareDocumentPosition(loadRotation) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
 
