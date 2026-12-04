@@ -181,7 +181,7 @@ describe("ActivitySensorRotation", () => {
     expect(screen.getByText("Recorded orientation")).toBeTruthy();
   });
 
-  it("refetches inventory on mount and asks for fresh replay frames on remount", () => {
+  it("configures inventory and replay queries to refetch on mount with persistence disabled", () => {
     const view = render(<ActivitySensorRotation activityId={rotationActivityId} />);
     expect(queries.devices.mock.calls[0]?.[1]).toMatchObject({
       meta: { persist: false },

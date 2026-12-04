@@ -586,12 +586,14 @@ async function waitForLockWaiterOrSettlement(
   db: TestContext["db"],
   settled: () => boolean,
 ): Promise<boolean> {
-  for (let attempt = 0; attempt < 10_000; attempt++) {
-    if (await hasAdvisoryLockWaiter(db)) return true;
-    if (settled()) return false;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  }
-  throw new Error("The deletion neither waited on the account lock nor settled.");
+  return vi.waitFor(
+    async () => {
+      if (await hasAdvisoryLockWaiter(db)) return true;
+      if (settled()) return false;
+      throw new Error("The deletion neither waited on the account lock nor settled yet.");
+    },
+    { timeout: 5_000, interval: 10 },
+  );
 }
 
 describe("provider deletion racing a motion receipt (two connections)", () => {

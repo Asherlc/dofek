@@ -499,6 +499,7 @@ export function resetActivityDetailPageMocks() {
   Object.assign(mockActivity, structuredClone(detailPageActivity));
   mockRestoreProviderAbsentMutate.mockClear();
   mockGhostSessionsGet.mockClear();
+  mockSensorRotationDevicesUseQuery.mockClear();
   mockSensorRotationDevicesUseQuery.mockImplementation(emptySensorRotationDevices);
   mockRestoreResult.mockReturnValue(undefined);
   mockRestoreStatus.mockReturnValue({ data: undefined, error: null });

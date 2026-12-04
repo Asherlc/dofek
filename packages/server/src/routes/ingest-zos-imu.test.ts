@@ -259,6 +259,11 @@ describe("Zepp IMU envelope ingestion", () => {
       },
     });
     expect(mocks.write.mock.calls[0]?.[0].rows).toHaveLength(3);
+    // The accepted batch records motion receipts for this watch's device stream.
+    expect(mocks.write.mock.calls[0]?.[0]).toMatchObject({
+      trackActivityMotion: true,
+      partitionKey: expect.stringMatching(/^motion-device:.+:amazfit-zepp:zepp:install-1$/),
+    });
   });
   it.each([
     { samples: [] },

@@ -259,6 +259,173 @@ describe("buildMotionDevices", () => {
     expect(devices).toEqual([]);
   });
 
+  it("prefers stored evidence name and type over the source's tagged metadata", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "raw",
+          providerId: "apple_motion",
+          deviceId: "wrist",
+          motionDeviceType: "iphone",
+          motionDeviceName: "Source name",
+          rawRows: 2,
+        }),
+      ],
+      [
+        evidence({
+          providerId: "apple_motion",
+          deviceId: "wrist",
+          deviceType: "whoop",
+          deviceName: "Stored name",
+          pending: false,
+        }),
+      ],
+    );
+    expect(devices).toMatchObject([
+      { status: "ready", deviceName: "Stored name", deviceType: "whoop" },
+    ]);
+  });
+
+  it("falls through a blank stored name to the tagged source name, then to the family label", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "tagged",
+          providerId: "apple_motion",
+          deviceId: "wrist",
+          motionDeviceType: "apple_watch",
+          motionDeviceName: "Tagged watch",
+          rawRows: 1,
+        }),
+      ],
+      [
+        evidence({
+          providerId: "apple_motion",
+          deviceId: "wrist",
+          deviceType: "apple_watch",
+          deviceName: "  ",
+          pending: false,
+        }),
+      ],
+    );
+    expect(devices).toMatchObject([{ status: "ready", deviceName: "Tagged watch" }]);
+
+    const familyOnly = buildMotionDevices(
+      [
+        source({
+          sourceId: "family",
+          providerId: "apple_motion",
+          deviceId: "wrist",
+          motionDeviceType: "apple_watch",
+          rawRows: 1,
+        }),
+      ],
+      [],
+    );
+    expect(familyOnly).toMatchObject([{ status: "ready", deviceName: "Apple Watch" }]);
+  });
+
+  it("names a whoop BLE feed as WHOOP even when no type is tagged", () => {
+    const devices = buildMotionDevices(
+      [source({ sourceId: "ble", providerId: "whoop_ble", deviceId: "Wrist", rawRows: 0 })],
+      [],
+    );
+    expect(devices).toMatchObject([{ status: "ready", deviceName: "WHOOP", deviceType: "whoop" }]);
+  });
+
+  it("holds a device processing while any pending receipt remains, even beside settled ones", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "raw",
+          providerId: "apple_motion",
+          deviceId: "wrist",
+          motionDeviceType: "whoop",
+          rawRows: 3,
+        }),
+      ],
+      [
+        evidence({ providerId: "apple_motion", deviceId: "wrist", pending: false }),
+        evidence({ providerId: "apple_motion", deviceId: "wrist", pending: true }),
+      ],
+    );
+    expect(devices).toMatchObject([{ status: "processing" }]);
+  });
+
+  it("chooses the earliest usable raw source, then the lexically first source id", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "late",
+          providerId: "apple_motion",
+          deviceId: "wrist",
+          motionDeviceType: "whoop",
+          rawRows: 2,
+          firstOffsetSeconds: 9,
+        }),
+        source({
+          sourceId: "early",
+          providerId: "apple_motion",
+          deviceId: "wrist",
+          motionDeviceType: "whoop",
+          rawRows: 2,
+          firstOffsetSeconds: 4,
+        }),
+      ],
+      [],
+    );
+    expect(devices).toMatchObject([{ status: "ready", sourceId: "early", firstOffsetSeconds: 4 }]);
+
+    const tied = buildMotionDevices(
+      [
+        source({
+          sourceId: "b-source",
+          providerId: "apple_motion",
+          deviceId: "wrist",
+          motionDeviceType: "whoop",
+          rawRows: 2,
+          firstOffsetSeconds: 4,
+        }),
+        source({
+          sourceId: "a-source",
+          providerId: "apple_motion",
+          deviceId: "wrist",
+          motionDeviceType: "whoop",
+          rawRows: 2,
+          firstOffsetSeconds: 4,
+        }),
+      ],
+      [],
+    );
+    expect(tied).toMatchObject([{ status: "ready", sourceId: "a-source" }]);
+  });
+
+  it("orders slots by device key", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "z",
+          providerId: "zed_provider",
+          deviceId: "z-device",
+          motionDeviceType: "iphone",
+          rawRows: 1,
+        }),
+        source({
+          sourceId: "a",
+          providerId: "alpha_provider",
+          deviceId: "a-device",
+          motionDeviceType: "iphone",
+          rawRows: 1,
+        }),
+      ],
+      [],
+    );
+    expect(devices.map((device) => device.deviceKey)).toEqual([
+      JSON.stringify(["alpha_provider", "a-device"]),
+      JSON.stringify(["zed_provider", "z-device"]),
+    ]);
+  });
+
   it("keeps devices with equal display names distinct", () => {
     const devices = buildMotionDevices(
       [

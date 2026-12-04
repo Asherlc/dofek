@@ -68,6 +68,15 @@ function sampleOrientations(count: number): [number, number, number, number][] {
   });
 }
 
+/** The pod's faces are neutral and dark; fabric and clasp are lit or warm. */
+function isNeutralPodFill(fill: string): boolean {
+  return (
+    fill.slice(1, 3) === fill.slice(3, 5) &&
+    fill.slice(3, 5) === fill.slice(5, 7) &&
+    Number.parseInt(fill.slice(1, 3), 16) < 0x40
+  );
+}
+
 describe("WHOOP band projection", () => {
   it("centers the sensor pod on top at +Z in the identity pose with a neutral dark fill", () => {
     const polygons = rotationBandPolygons([1, 0, 0, 0]);
@@ -107,9 +116,46 @@ describe("WHOOP band projection", () => {
     expect(new Set(fills).size).toBeGreaterThan(4);
   });
 
-  it("is deterministic for the same pose", () => {
-    const orientation: [number, number, number, number] = [0.8, 0.1, -0.5, 0.3];
-    expect(rotationBandPolygons(orientation)).toEqual(rotationBandPolygons(orientation));
+  it("projects the identity pose to a fixed set of visible faces with known corner positions", () => {
+    const polygons = rotationBandPolygons([1, 0, 0, 0]);
+    expect(polygons).toHaveLength(28);
+    expect(polygons.find(({ points }) => points.startsWith("31.1,37.2"))?.fill).toBe("#7e848c");
+    expect(polygons.find(({ points }) => points.startsWith("57.7,29.4"))?.fill).toBe("#f0e7d6");
+  });
+
+  it("draws the pod after the fabric when its up axis faces the viewer", () => {
+    const polygons = rotationBandPolygons([1, 0, 0, 0]);
+    expect(polygons.slice(-4).every(({ fill }) => isNeutralPodFill(fill))).toBe(true);
+    expect(isNeutralPodFill(polygons[0]?.fill ?? "")).toBe(false);
+  });
+
+  it("draws the pod first when its up axis faces away from the viewer", () => {
+    // A half turn about y points the pod's up axis away from the viewer.
+    const polygons = rotationBandPolygons([0, 0, 1, 0]);
+    expect(polygons[0]?.fill).toBe("#212121");
+    expect(polygons).toHaveLength(26);
+  });
+
+  it("keeps the visible pod side faces low on screen under a half turn about y", () => {
+    // The pod top, now at -z, is culled; the pod's side faces remain and sit low on screen.
+    const pod = rotationBandPolygons([0, 0, 1, 0]).filter(({ fill }) => isNeutralPodFill(fill));
+    const lowest = Math.max(
+      ...pod.flatMap(({ points }) => parsePoints(points).map((point) => point.y)),
+    );
+    expect(lowest).toBeGreaterThan(76);
+  });
+
+  it("keeps the pod top centered under a quarter turn about z, since the z axis stays fixed", () => {
+    const polygons = rotationBandPolygons([Math.SQRT1_2, 0, 0, Math.SQRT1_2]);
+    const pod = polygons.find(({ points }) => {
+      const center = centroid(points);
+      return Math.abs(center.x - 50) < 0.2 && Math.abs(center.y - 29.36) < 0.2;
+    });
+    expect(pod).toBeDefined();
+  });
+
+  it("treats a scaled quaternion the same as its unit form", () => {
+    expect(rotationBandPolygons([2, 0, 0, 0])).toEqual(rotationBandPolygons([1, 0, 0, 0]));
   });
 });
 
