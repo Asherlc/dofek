@@ -1,6 +1,29 @@
 import CoreBluetooth
 import Foundation
 
+extension WhoopBleConnectionManager {
+    func recordConnectionEvent(
+        _ event: String,
+        peripheralId: String? = nil,
+        error: Error? = nil,
+        reason: String? = nil,
+        previousConnectionState: String? = nil,
+        restoredPeripheralCount: Int? = nil,
+        serviceDiscovery: WhoopBleServiceDiscovery? = nil,
+        historySummary: [String: Any]? = nil
+    ) {
+        connectionDiagnostics.record(
+            event: event, connectionState: state.rawValue, centralState: centralState,
+            reconnectIntent: autoReconnect,
+            peripheralId: peripheralId ?? connectedPeripheral?.identifier.uuidString,
+            error: error, reason: reason, previousConnectionState: previousConnectionState,
+            restoredPeripheralCount: restoredPeripheralCount,
+            serviceDiscovery: serviceDiscovery,
+            historySummary: historySummary
+        )
+    }
+}
+
 enum WhoopBleFindSource: String {
     case activeConnection = "active_connection"
     case systemConnected = "system_connected"
@@ -61,7 +84,8 @@ final class WhoopBleConnectionDiagnostics {
         reason: String? = nil,
         previousConnectionState: String? = nil,
         restoredPeripheralCount: Int? = nil,
-        serviceDiscovery: WhoopBleServiceDiscovery? = nil
+        serviceDiscovery: WhoopBleServiceDiscovery? = nil,
+        historySummary: [String: Any]? = nil
     ) {
         var entry: [String: Any] = [
             "eventId": UUID().uuidString,
@@ -81,6 +105,7 @@ final class WhoopBleConnectionDiagnostics {
         entry["discoveredServiceCount"] = serviceDiscovery?.serviceCount
         entry["discoveredRequestedServiceUUIDs"] = serviceDiscovery?.requestedServiceUUIDs
         entry["lastFindSource"] = serviceDiscovery?.lastFindSource?.rawValue
+        entry["historySummary"] = historySummary
         if let error = error as NSError? {
             entry["errorDomain"] = error.domain
             entry["errorCode"] = error.code
@@ -92,6 +117,16 @@ final class WhoopBleConnectionDiagnostics {
             events.removeFirst(excess)
             overflowCount += excess
         }
+        diagnosticDefaults.set(payload, forKey: Self.historyKey)
+    }
+
+    /// Drop retained reconnect summaries without discarding generic connection
+    /// events. Used when the account/server binding is replaced or history is
+    /// disabled; full account erasure still uses `clear()`.
+    func removeHistorySummaries() {
+        let retained = events.filter { $0["event"] as? String != "history_reconnect_summary" }
+        guard retained.count != events.count else { return }
+        events = retained
         diagnosticDefaults.set(payload, forKey: Self.historyKey)
     }
 

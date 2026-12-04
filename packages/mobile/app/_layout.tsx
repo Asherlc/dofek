@@ -112,7 +112,10 @@ const whoopDeps = {
   configureUpload: configureWhoopUploads,
   flushUploads,
   addCaptureErrorListener,
-  getDataPathStats: getWhoopDataPathStats,
+  getDataPathStats: () =>
+    getWhoopDataPathStats((error) =>
+      captureException(error, { source: "whoop-ble-history-summary" }),
+    ),
   findWhoop,
   connect: whoopConnect,
   startImuStreaming,

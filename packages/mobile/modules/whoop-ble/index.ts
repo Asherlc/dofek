@@ -193,6 +193,26 @@ const WhoopUploadOutcomeSchema = z.object({
   occurredAt: DiagnosticTimestampSchema,
 });
 
+/** One bounded reconnect summary; present only on current native builds. */
+export const WhoopHistoryReconnectSummarySchema = z.object({
+  windowStartedAt: DiagnosticTimestampSchema,
+  windowEndedAt: DiagnosticTimestampSchema,
+  durationMs: DiagnosticCountSchema,
+  managedHistorySupported: z.boolean(),
+  managedHistoryEnabled: z.boolean(),
+  historyRequestAttempted: z.boolean(),
+  replayTerminalStatus: z.enum(["completed", "failed", "unresolved"]),
+  observationEndReason: z.enum(["deadline", "disconnect", "replacement", "captureFailure"]),
+  biometricReplayFrameCount: DiagnosticCountSchema,
+  historicalImuPacketCount: DiagnosticCountSchema,
+  historicalImuDecodedSampleCount: DiagnosticCountSchema,
+  historicalImuQueuedSampleCount: DiagnosticCountSchema,
+  historicalImuQueuedOldestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
+  historicalImuQueuedNewestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
+});
+
+export type WhoopHistoryReconnectSummary = z.infer<typeof WhoopHistoryReconnectSummarySchema>;
+
 const WhoopConnectionEventSchema = z.object({
   eventId: z.uuid(),
   occurredAt: DiagnosticTimestampSchema,
@@ -215,11 +235,26 @@ const WhoopConnectionEventSchema = z.object({
   lastFindSource: z.enum(["active_connection", "system_connected", "scan"]).optional(),
 });
 
-const WhoopDataPathStatsSchema = z.object({
-  connectionDiagnostics: z.object({
-    events: z.array(WhoopConnectionEventSchema).max(64),
+function connectionDiagnosticsSchema(reportInvalidHistorySummary?: (error: z.ZodError) => void) {
+  const summarySchema = reportInvalidHistorySummary
+    ? z.unknown().transform((value) => {
+        const result = WhoopHistoryReconnectSummarySchema.safeParse(value);
+        if (result.success) return result.data;
+        reportInvalidHistorySummary(result.error);
+        return undefined;
+      })
+    : WhoopHistoryReconnectSummarySchema;
+  const eventSchema = WhoopConnectionEventSchema.extend({
+    historySummary: summarySchema.optional(),
+  });
+  return z.object({
+    events: z.array(eventSchema).max(64),
     overflowCount: DiagnosticCountSchema,
-  }),
+  });
+}
+
+const WhoopDataPathStatsSchema = z.object({
+  connectionDiagnostics: connectionDiagnosticsSchema(),
   dataNotificationCount: DiagnosticCountSchema,
   cmdNotificationCount: DiagnosticCountSchema,
   totalFramesParsed: DiagnosticCountSchema,
@@ -261,9 +296,19 @@ const WhoopDataPathStatsSchema = z.object({
 
 export type WhoopDataPathStats = z.infer<typeof WhoopDataPathStatsSchema>;
 
-/** Get BLE capture, queue, discard, and prior-checkpoint metadata. */
-export async function getDataPathStats(): Promise<WhoopDataPathStats> {
-  return WhoopDataPathStatsSchema.parse(await WhoopBleModule.getDataPathStats());
+/**
+ * Get BLE capture, queue, discard, and prior-checkpoint metadata.
+ * Supply an error reporter to omit malformed optional history summaries.
+ */
+export async function getDataPathStats(
+  reportInvalidHistorySummary?: (error: z.ZodError) => void,
+): Promise<WhoopDataPathStats> {
+  const schema = reportInvalidHistorySummary
+    ? WhoopDataPathStatsSchema.extend({
+        connectionDiagnostics: connectionDiagnosticsSchema(reportInvalidHistorySummary),
+      })
+    : WhoopDataPathStatsSchema;
+  return schema.parse(await WhoopBleModule.getDataPathStats());
 }
 
 /**

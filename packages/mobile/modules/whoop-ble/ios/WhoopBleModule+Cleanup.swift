@@ -10,6 +10,8 @@ extension WhoopBleModule {
         connectionManager.syncOnBleQueue {
             captureSuspended = true
             stopManagedHistory()
+            historyObserver.reset()
+            dropRetainedHistorySummaries()
             watchdog.stop()
         }
         telemetry.record("disconnect")
@@ -36,5 +38,16 @@ extension WhoopBleModule {
             SentrySDK.capture(error: error) { scope in scope.setUser(nil) }
             throw error
         }
+    }
+
+    /// Erasure cutoff strings arrive from JavaScript in either ISO8601 form.
+    internal func parseIsoDate(_ value: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let parsed = formatter.date(from: value) {
+            return parsed
+        }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: value)
     }
 }

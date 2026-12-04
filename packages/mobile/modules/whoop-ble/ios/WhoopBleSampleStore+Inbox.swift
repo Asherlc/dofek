@@ -8,24 +8,51 @@ private struct WhoopInboxEntry: Codable {
     let payload: Data
 }
 
+/// Metadata-only outcome for selected historical IMU rows of one append. Built
+/// inside the existing transaction and returned only after it commits; no sample
+/// values or packet bytes cross this boundary.
+struct WhoopBleHistoricalAppendResult: Equatable {
+    let queuedSampleCount: Int
+    let oldestTime: Double?
+    let newestTime: Double?
+    let oldestTimestamp: String?
+    let newestTimestamp: String?
+}
+
 extension WhoopBleSampleStore {
-    func append(deviceId: String, samplesByStream: [WhoopUploadStream: [[String: Any]]]) throws {
+    @discardableResult
+    func append(
+        deviceId: String,
+        samplesByStream: [WhoopUploadStream: [[String: Any]]],
+        historicalImuIndices: IndexSet = []
+    ) throws -> WhoopBleHistoricalAppendResult? {
         try transaction {
             guard try readBinding() != nil else { throw StoreError("Configure an authenticated WHOOP account before capture") }
+            var historicalResult: WhoopBleHistoricalAppendResult?
             for stream in WhoopUploadStream.allCases {
                 guard let samples = samplesByStream[stream], !samples.isEmpty else { continue }
-                try appendLocked(stream: stream, deviceId: deviceId, samples: samples)
+                try appendLocked(
+                    stream: stream, deviceId: deviceId, samples: samples,
+                    historicalImuIndices: historicalImuIndices, historicalResult: &historicalResult
+                )
             }
+            return historicalResult
         }
     }
 
     /// Validate and stage one stream of a notification inside its FULL transaction.
-    private func appendLocked(stream: WhoopUploadStream, deviceId: String, samples: [[String: Any]]) throws {
+    private func appendLocked(
+        stream: WhoopUploadStream, deviceId: String, samples: [[String: Any]],
+        historicalImuIndices: IndexSet, historicalResult: inout WhoopBleHistoricalAppendResult?
+    ) throws {
         let cutoff = try metadata("cutoff").flatMap(Double.init)
         var retained: [(time: Double, payload: Data)] = []
         retained.reserveCapacity(samples.count)
         var erased = 0
-        for sample in samples {
+        var selectedCount = 0
+        var selectedOldest: (time: Double, timestamp: String)?
+        var selectedNewest: (time: Double, timestamp: String)?
+        for (position, sample) in samples.enumerated() {
             guard let timestamp = sample["timestamp"] as? String,
                   let date = formatter.date(from: timestamp) ?? ISO8601DateFormatter().date(from: timestamp) else {
                 throw StoreError("WHOOP sample requires a valid ISO8601 timestamp")
@@ -39,7 +66,29 @@ extension WhoopBleSampleStore {
             guard payload.count <= stream.bodyLimit - 2048 else {
                 throw StoreError("WHOOP sensor record exceeds the upload body limit")
             }
+            if stream == .imu && historicalImuIndices.contains(position) {
+                selectedCount += 1
+                if let oldest = selectedOldest {
+                    if erasureTime < oldest.time { selectedOldest = (erasureTime, timestamp) }
+                } else {
+                    selectedOldest = (erasureTime, timestamp)
+                }
+                if let newest = selectedNewest {
+                    if erasureTime > newest.time { selectedNewest = (erasureTime, timestamp) }
+                } else {
+                    selectedNewest = (erasureTime, timestamp)
+                }
+            }
             retained.append((erasureTime, payload))
+        }
+        if stream == .imu && !historicalImuIndices.isEmpty {
+            historicalResult = WhoopBleHistoricalAppendResult(
+                queuedSampleCount: selectedCount,
+                oldestTime: selectedOldest?.time,
+                newestTime: selectedNewest?.time,
+                oldestTimestamp: selectedOldest?.timestamp,
+                newestTimestamp: selectedNewest?.timestamp
+            )
         }
         // Immediately erased arrivals are counted without a stored body.
         // Retained samples accrue received when reserved, indexed, or erased.

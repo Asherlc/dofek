@@ -1,10 +1,5 @@
 import Foundation
 
-struct WhoopUploadError: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
-}
-
 /// Native owner of the durable outbox. React and the Expo module are clients of this service.
 final class WhoopBleBackgroundUploader: NSObject {
     private let store: WhoopBleSampleStore
@@ -78,7 +73,8 @@ final class WhoopBleBackgroundUploader: NSObject {
         queue.async { self.schedule(partial: false) }
     }
 
-    func configure(userId: String, serverURL: String, token: String, headers: [String: String]) throws {
+    @discardableResult
+    func configure(userId: String, serverURL: String, token: String, headers: [String: String]) throws -> Bool {
         let origin = try WhoopUploadResponse.validatedOrigin(serverURL)
         guard !userId.isEmpty, !token.isEmpty, !token.contains("\r"), !token.contains("\n") else {
             throw WhoopUploadError(message: "WHOOP upload requires a user ID and session token")
@@ -92,10 +88,10 @@ final class WhoopBleBackgroundUploader: NSObject {
         }) else {
             throw WhoopUploadError(message: "WHOOP upload headers contain a reserved or invalid header")
         }
-        try queue.sync {
+        return try queue.sync {
             let binding = WhoopUploadBinding(userId: userId, serverURL: origin)
-            let bindingChanged = try store.binding != binding
-            if bindingChanged {
+            let changed = try store.binding != binding
+            if changed {
                 lastUploadOutcome = nil
                 metrics.resetReservations()
                 gzipSupport.removeAll()
@@ -105,19 +101,24 @@ final class WhoopBleBackgroundUploader: NSObject {
                 try removeBodies()
             }
             try store.configure(binding)
-            if bindingChanged { lastUploadOutcome = nil }
             metrics.acceptsUploadTiming = true
             tokenEpoch += 1
             self.token = token; self.headers = headers
             blocked.removeAll(); retryAfter.removeAll(); lastError = nil
             schedule(partial: true, refreshActive: true)
+            return changed
         }
     }
 
-    func append(deviceId: String, samplesByStream: [WhoopUploadStream: [[String: Any]]]) throws {
+    @discardableResult
+    func append(
+        deviceId: String,
+        samplesByStream: [WhoopUploadStream: [[String: Any]]],
+        historicalImuIndices: IndexSet = []
+    ) throws -> WhoopBleHistoricalAppendResult? {
         try queue.sync {
-            try measureWhoopQueueWrite(.stageSamples, begin: writeIntervalBegin) {
-                try store.append(deviceId: deviceId, samplesByStream: samplesByStream)
+            let history = try measureWhoopQueueWrite(.stageSamples, begin: writeIntervalBegin) {
+                try store.append(deviceId: deviceId, samplesByStream: samplesByStream, historicalImuIndices: historicalImuIndices)
             }
             for (stream, samples) in samplesByStream where !samples.isEmpty && firstArrival[stream] == nil {
                 firstArrival[stream] = now()
@@ -127,6 +128,7 @@ final class WhoopBleBackgroundUploader: NSObject {
                 lastCaptureSchedule = now()
                 schedule(partial: false)
             }
+            return history
         }
     }
 

@@ -206,6 +206,72 @@ describe("WhoopBleDiagnostics", () => {
     );
   });
 
+  it("flattens one native history reconnect summary into primitive Axiom metadata", () => {
+    const stats = makeWhoopCaptureStats();
+    const event = {
+      eventId: "44444444-4444-4444-8444-444444444444",
+      occurredAt: "2026-12-01T00:02:00.000Z",
+      nativeSessionId: "22222222-2222-4222-8222-222222222222",
+      processId: 4321,
+      event: "history_reconnect_summary",
+      connectionState: "streaming",
+      centralState: "poweredOn",
+      reconnectIntent: true,
+      historySummary: {
+        windowStartedAt: "2026-12-01T00:00:00.000Z",
+        windowEndedAt: "2026-12-01T00:02:00.000Z",
+        durationMs: 120000,
+        managedHistorySupported: true,
+        managedHistoryEnabled: true,
+        historyRequestAttempted: true,
+        replayTerminalStatus: "unresolved",
+        observationEndReason: "deadline",
+        biometricReplayFrameCount: 12,
+        historicalImuPacketCount: 2,
+        historicalImuDecodedSampleCount: 40,
+        historicalImuQueuedSampleCount: 30,
+        historicalImuQueuedOldestTimestamp: "2026-11-30T23:59:00.000Z",
+        historicalImuQueuedNewestTimestamp: "2026-12-01T00:00:00.000Z",
+        accelerometerX: "private-sample",
+        ackToken: "private-token",
+      },
+    };
+    Object.assign(stats, { connectionDiagnostics: { events: [event], overflowCount: 0 } });
+    const diagnostics = new WhoopBleDiagnostics();
+    diagnostics.snapshot(stats, "periodic", "active");
+    diagnostics.snapshot(stats, "periodic", "active");
+
+    const logs = vi
+      .mocked(logger.info)
+      .mock.calls.filter(([, message]) => message === "native_connection_event");
+    expect(logs).toHaveLength(1);
+    expect(logs[0]?.[2]).toMatchObject({
+      event: "native_connection_event",
+      nativeEvent: "history_reconnect_summary",
+      eventId: event.eventId,
+      historyReconnectWindowStartedAt: "2026-12-01T00:00:00.000Z",
+      historyReconnectWindowEndedAt: "2026-12-01T00:02:00.000Z",
+      historyReconnectDurationMs: 120000,
+      historyReconnectManagedHistorySupported: true,
+      historyReconnectManagedHistoryEnabled: true,
+      historyReconnectRequestAttempted: true,
+      historyReconnectReplayTerminalStatus: "unresolved",
+      historyReconnectEndReason: "deadline",
+      historyReconnectBiometricFrameCount: 12,
+      historyReconnectHistoricalImuPacketCount: 2,
+      historyReconnectDecodedSampleCount: 40,
+      historyReconnectQueuedSampleCount: 30,
+      historyReconnectQueuedOldestTimestamp: "2026-11-30T23:59:00.000Z",
+      historyReconnectQueuedNewestTimestamp: "2026-12-01T00:00:00.000Z",
+    });
+    expect(JSON.stringify(logs)).not.toContain("private-");
+    expect(
+      Object.values(logs[0]?.[2] ?? {}).every(
+        (value) => value == null || ["string", "number", "boolean"].includes(typeof value),
+      ),
+    ).toBe(true);
+  });
+
   it("reports capture, queue ranges and counters", () => {
     const stats = makeWhoopCaptureStats();
     Object.assign(stats, { lastCommandResponse: "private-native-response" });

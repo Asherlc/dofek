@@ -44,6 +44,28 @@ final class WhoopBleConnectionDiagnosticsTests: XCTestCase {
         XCTAssertEqual((recreated.payload["events"] as? [[String: Any]])?.count, 1)
     }
 
+    func testHistorySummariesAreRemovedSelectivelyWithoutDroppingConnectionEvents() throws {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let journal = WhoopBleConnectionDiagnostics(diagnosticDefaults: defaults)
+        journal.record(event: "connect_requested", connectionState: "idle", centralState: "poweredOn",
+                       reconnectIntent: false, reason: "keep")
+        journal.record(event: "history_reconnect_summary", connectionState: "streaming", centralState: "poweredOn",
+                       reconnectIntent: true, historySummary: ["durationMs": 120_000])
+        journal.record(event: "disconnected", connectionState: "idle", centralState: "poweredOn",
+                       reconnectIntent: true, reason: "keep-too")
+
+        journal.removeHistorySummaries()
+
+        let events = try XCTUnwrap(journal.payload["events"] as? [[String: Any]])
+        XCTAssertEqual(events.count, 2)
+        XCTAssertTrue(events.allSatisfy { $0["event"] as? String != "history_reconnect_summary" })
+        XCTAssertEqual(events.map { $0["reason"] as? String }, ["keep", "keep-too"])
+        let recreated = WhoopBleConnectionDiagnostics(diagnosticDefaults: defaults)
+        let retained = try XCTUnwrap(recreated.payload["events"] as? [[String: Any]])
+        XCTAssertEqual(retained.count, 2)
+        XCTAssertTrue(retained.allSatisfy { $0["historySummary"] == nil })
+    }
+
     func testHistoryIsBoundedAndReadsDoNotConsumeIt() {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let journal = WhoopBleConnectionDiagnostics(diagnosticDefaults: defaults)
