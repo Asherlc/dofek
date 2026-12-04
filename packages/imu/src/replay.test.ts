@@ -76,17 +76,20 @@ describe("sensor rotation playback", () => {
     expect(replayFrameAt(frames, 120.25)?.pose).toBe("last pose");
   });
 
-  it("rejects the load when a window fails", async () => {
+  it("rejects the load with the original error and cancels the other requests in the batch", async () => {
+    const requestSignals: AbortSignal[] = [];
     await expect(
       loadRotationFrames(
         31,
-        async (offsetSeconds) => {
+        async (offsetSeconds, requestSignal) => {
           if (offsetSeconds === 30) throw new Error("Replay unavailable");
-          return { frames: [{ offsetSeconds, pose: "first pose" }] };
+          requestSignals.push(requestSignal);
+          return new Promise<{ frames: { offsetSeconds: number; pose: string }[] }>(() => {});
         },
         new AbortController().signal,
       ),
     ).rejects.toThrow("Replay unavailable");
+    expect(requestSignals).toMatchObject([{ aborted: true }]);
   });
 
   it("stops after an in-flight batch even when its transport resolves after cancellation", async () => {
@@ -94,10 +97,13 @@ describe("sensor rotation playback", () => {
     const requested: number[] = [];
     const loading = loadRotationFrames(
       150,
-      async (offsetSeconds) => {
+      async (offsetSeconds, requestSignal) => {
         requested.push(offsetSeconds);
         await Promise.resolve();
-        if (offsetSeconds === 0) controller.abort();
+        if (offsetSeconds === 0) {
+          controller.abort();
+          expect(requestSignal.aborted).toBe(true);
+        }
         return { frames: [{ offsetSeconds, pose: null }] };
       },
       controller.signal,

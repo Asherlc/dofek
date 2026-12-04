@@ -4,34 +4,43 @@ const rotationLoadBatchSize = 4;
 
 export async function loadRotationFrames<Frame extends { offsetSeconds: number; pose: unknown }>(
   durationSeconds: number,
-  loadWindow: (offsetSeconds: number) => Promise<{ frames: readonly Frame[] }>,
+  loadWindow: (offsetSeconds: number, signal: AbortSignal) => Promise<{ frames: readonly Frame[] }>,
   signal: AbortSignal,
 ): Promise<Frame[]> {
   signal.throwIfAborted();
   const windowCount = Math.ceil(durationSeconds / rotationWindowSeconds);
   const frames: Frame[] = [];
-  for (let first = 0; first < windowCount; first += rotationLoadBatchSize) {
-    const count = Math.min(rotationLoadBatchSize, windowCount - first);
-    const windows = await Promise.all(
-      Array.from({ length: count }, (_, index) =>
-        loadWindow((first + index) * rotationWindowSeconds),
-      ),
-    );
-    // A shared transport batch can still resolve after this replay has been cancelled.
-    signal.throwIfAborted();
-    for (const window of windows) {
-      for (const frame of window.frames) {
-        const previous = frames.at(-1);
-        // Both windows can cover the boundary. Keep its pose if only one can supply it.
-        if (previous?.offsetSeconds === frame.offsetSeconds) {
-          if (frame.pose === null && previous.pose !== null) continue;
-          frames.pop();
+  const requests = new AbortController();
+  const cancelRequests = () => requests.abort(signal.reason);
+  signal.addEventListener("abort", cancelRequests, { once: true });
+  try {
+    for (let first = 0; first < windowCount; first += rotationLoadBatchSize) {
+      const count = Math.min(rotationLoadBatchSize, windowCount - first);
+      const windows = await Promise.all(
+        Array.from({ length: count }, (_, index) =>
+          loadWindow((first + index) * rotationWindowSeconds, requests.signal),
+        ),
+      );
+      // A shared transport batch can still resolve after this replay has been cancelled.
+      signal.throwIfAborted();
+      for (const window of windows) {
+        for (const frame of window.frames) {
+          const previous = frames.at(-1);
+          // Both windows can cover the boundary. Keep its pose if only one can supply it.
+          if (previous?.offsetSeconds === frame.offsetSeconds) {
+            if (frame.pose === null && previous.pose !== null) continue;
+            frames.pop();
+          }
+          frames.push(frame);
         }
-        frames.push(frame);
       }
     }
+    return frames;
+  } finally {
+    signal.removeEventListener("abort", cancelRequests);
+    // If one request fails, cancel the rest before the user can retry this load.
+    requests.abort();
   }
-  return frames;
 }
 
 export function initialReplayPosition(firstOffsetSeconds: number, durationSeconds: number): number {

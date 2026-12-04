@@ -89,10 +89,10 @@ function SensorReplay({
     queryFn: ({ signal }) =>
       loadRotationFrames(
         duration,
-        (offsetSeconds) =>
+        (offsetSeconds, requestSignal) =>
           client.activitySensorRotation.replay.query(
             { id: activityId, sourceId: device.sourceId, offsetSeconds },
-            { signal },
+            { signal: requestSignal },
           ),
         signal,
       ),

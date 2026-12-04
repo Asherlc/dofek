@@ -229,12 +229,21 @@ function openPerformance(metric?: string) {
 describe("ActivityDetailScreen", () => {
   it("loads the sensor replay on demand and scrubs the activity timeline locally", async () => {
     mocks.sensorRotationDevicesQuery.mockReturnValue(defaultObserver(rotationDevices));
-    mocks.sensorRotationReplayQuery.mockImplementation(async ({ sourceId, offsetSeconds }) =>
-      rotationReplay(sourceId, offsetSeconds),
-    );
+    let resolveLastSegment!: (value: ReturnType<typeof rotationReplay>) => void;
+    const lastSegment = new Promise<ReturnType<typeof rotationReplay>>((resolve) => {
+      resolveLastSegment = resolve;
+    });
+    mocks.sensorRotationReplayQuery
+      .mockResolvedValueOnce(rotationReplay("wrist", 0))
+      .mockReturnValueOnce(lastSegment);
     renderActivityDetail();
+    const rotation = screen.getByText("SENSOR ROTATION").parentElement;
+    if (!rotation) throw new Error("Missing sensor rotation card in the activity details.");
     expect(mocks.sensorRotationReplayQuery).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Load rotation" }));
+    expect(await within(rotation).findByTestId("loading")).toBeTruthy();
+    expect(within(rotation).queryByLabelText("Rotation timeline")).toBeNull();
+    resolveLastSegment(rotationReplay("wrist", 30));
     const timeline = await screen.findByLabelText("Rotation timeline");
     expect(mocks.sensorRotationReplayQuery).toHaveBeenNthCalledWith(
       1,
