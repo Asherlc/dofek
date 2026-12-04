@@ -41496,6 +41496,25 @@ Local qualification and CI are separate from production throughput acceptance. T
   strict SwiftLint and all 343 WHOOP Swift tests locally, including the
   three tests that moved.
   [Failed SwiftLint job](https://github.com/Asherlc/dofek/actions/runs/47365544628/job/145154887109).
+- **December 4 integration follow-up.** Shard 2 on `b35e680e1` failed at
+  `pnpm exec vitest run --project integration --coverage --shard=2/5`.
+  GitHub Actions timed out the step after 12 minutes. The ClickHouse physical
+  erasure case took 357 seconds with one retry, up from 109 seconds in the
+  preceding passing run with the same server and fixture code. Production
+  was unaffected. [Failed shard](https://github.com/Asherlc/dofek/actions/runs/47390209927/job/145243662565)
+  · [Prior passing shard](https://github.com/Asherlc/dofek/actions/runs/47368345914/job/145166037195).
+- **Fixture fix.** The local ClickHouse 26.11 run recorded 366 bulk fixture
+  inserts entering the asynchronous queue. The test awaits each one before
+  sending the next. Use synchronous writes for those already-batched fixture
+  inserts and keep the row volumes, memory assertions, physical erasure
+  checks and deadlines. [ClickHouse insert routing](https://clickhouse.com/docs/concepts/features/operations/insert/async-insert-select).
+- **Integration validation.** Both row-volume proofs passed with retries
+  disabled. The 366 local bulk inserts took 5.1 seconds in total on the
+  synchronous path, down from 15.9 seconds, and logged zero async queue
+  entries. The physical erasure case completed in 108 seconds, down from
+  114 seconds in the baseline. Runner and erasure runtimes can still vary.
+  Check per-case durations and retries if the shard runs out of time again.
+  [Hosted checks](https://github.com/Asherlc/dofek/pull/3604/checks).
 
 ## 2026-12-03 — Registry mirror quota blocked Web E2E
 
