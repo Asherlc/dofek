@@ -54,6 +54,7 @@ extension WhoopBleSampleStoreTests {
         let receipt = Date(timeIntervalSince1970: 1)
         let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(capturedWhoopR18Data()))
         let record = try XCTUnwrap(WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: [:], receivedAt: receipt))
+        XCTAssertGreaterThan(try XCTUnwrap(record.sourceTime), receipt.timeIntervalSince1970)
         try store.advanceErasureCutoff(to: receipt)
         try store.append(deviceId: "a", samplesByStream: [:], sensorRecords: [record])
         XCTAssertEqual(try store.queuedCount(stream: .sensorRecords), 0)
