@@ -90,8 +90,9 @@ extension WhoopBleBackgroundUploaderTests {
         try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
         let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(capturedWhoopR18Data()))
         let record = try XCTUnwrap(WhoopBleSensorRecord.serialize(
-            frame: frame, deviceInfo: ["model": "WHOOP MG", "firmware": "50.42.1.0"]))
-        try uploader.append(deviceId: "a", samplesByStream: [.sensorRecords: [record]])
+            frame: frame, deviceInfo: ["model": "WHOOP MG", "firmware": "50.42.1.0"],
+            receivedAt: Date(timeIntervalSince1970: 1_800_000_000)))
+        try uploader.append(deviceId: "a", samplesByStream: [:], sensorRecords: [record])
         try uploader.flush(); try settle(uploader)
         let sensorIndex = try XCTUnwrap(transport.requests.firstIndex { $0.0.url?.path == "/api/trpc/whoopBleSync.pushSensorRecords" })
         let realtimeIndex = try XCTUnwrap(transport.requests.firstIndex { $0.0.url?.path == "/api/trpc/whoopBleSync.pushRealtimeData" })
@@ -99,6 +100,8 @@ extension WhoopBleBackgroundUploaderTests {
         let samples = try XCTUnwrap(body["samples"] as? [[String: Any]])
         XCTAssertEqual(samples.count, 1)
         let sample = try XCTUnwrap(samples.first)
+        XCTAssertEqual(Set(sample.keys), ["captureId", "timestamp", "frameHex", "deviceInfo"])
+        XCTAssertEqual(sample["timestamp"] as? String, "2027-01-15T08:00:00.000Z")
         XCTAssertNotNil(UUID(uuidString: try XCTUnwrap(sample["captureId"] as? String)))
         XCTAssertEqual(sample["frameHex"] as? String, try capturedWhoopR18Data().map { String(format: "%02x", $0) }.joined())
         XCTAssertEqual(sample["deviceInfo"] as? [String: String], ["model": "WHOOP MG", "firmware": "50.42.1.0"])

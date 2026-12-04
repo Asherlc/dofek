@@ -9,32 +9,45 @@ private struct WhoopInboxEntry: Codable {
 }
 
 extension WhoopBleSampleStore {
-    func append(deviceId: String, samplesByStream: [WhoopUploadStream: [[String: Any]]]) throws {
+    func append(
+        deviceId: String, samplesByStream: [WhoopUploadStream: [[String: Any]]], sensorRecords: [WhoopBleSensorRecord] = []
+    ) throws {
         try transaction {
             guard try readBinding() != nil else { throw StoreError("Configure an authenticated WHOOP account before capture") }
             for stream in WhoopUploadStream.allCases {
-                guard let samples = samplesByStream[stream], !samples.isEmpty else { continue }
-                try appendLocked(stream: stream, deviceId: deviceId, samples: samples)
+                let samples = samplesByStream[stream] ?? []
+                let records = stream == .sensorRecords ? sensorRecords : []
+                guard !samples.isEmpty || !records.isEmpty else { continue }
+                try appendLocked(stream: stream, deviceId: deviceId, samples: samples, sensorRecords: records)
             }
         }
     }
 
     /// Validate and stage one stream of a notification inside its FULL transaction.
-    private func appendLocked(stream: WhoopUploadStream, deviceId: String, samples: [[String: Any]]) throws {
+    private func appendLocked(
+        stream: WhoopUploadStream, deviceId: String, samples: [[String: Any]], sensorRecords: [WhoopBleSensorRecord]
+    ) throws {
         let cutoff = try metadata("cutoff").flatMap(Double.init)
         var retained: [(time: Double, payload: Data)] = []
-        retained.reserveCapacity(samples.count)
+        retained.reserveCapacity(samples.count + sensorRecords.count)
         var erased = 0
+
         for sample in samples {
+            try stage(sample, sourceTime: nil)
+        }
+        for record in sensorRecords {
+            try stage(record.payload, sourceTime: record.sourceTime)
+        }
+
+        func stage(_ sample: [String: Any], sourceTime: TimeInterval?) throws {
             guard let timestamp = sample["timestamp"] as? String,
                   let date = formatter.date(from: timestamp) ?? ISO8601DateFormatter().date(from: timestamp) else {
                 throw StoreError("WHOOP sample requires a valid ISO8601 timestamp")
             }
             guard JSONSerialization.isValidJSONObject(sample) else { throw StoreError("WHOOP sample is not valid JSON") }
-            let erasureTime = stream == .sensorRecords
-                ? WhoopBleSensorRecord.erasureTime(sample: sample, receivedAt: date)
-                : date.timeIntervalSince1970
-            if let cutoff, erasureTime <= cutoff { erased += 1; continue }
+            let receiptTime = date.timeIntervalSince1970
+            let erasureTime = min(receiptTime, sourceTime ?? receiptTime)
+            if let cutoff, erasureTime <= cutoff { erased += 1; return }
             let payload = try JSONSerialization.data(withJSONObject: sample, options: [.sortedKeys])
             guard payload.count <= stream.bodyLimit - 2048 else {
                 throw StoreError("WHOOP sensor record exceeds the upload body limit")

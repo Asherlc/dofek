@@ -118,13 +118,18 @@ final class WhoopBleBackgroundUploader: NSObject {
         }
     }
 
-    func append(deviceId: String, samplesByStream: [WhoopUploadStream: [[String: Any]]]) throws {
+    func append(
+        deviceId: String, samplesByStream: [WhoopUploadStream: [[String: Any]]], sensorRecords: [WhoopBleSensorRecord] = []
+    ) throws {
         try queue.sync {
             try measureWhoopQueueWrite(.stageSamples, begin: writeIntervalBegin) {
-                try store.append(deviceId: deviceId, samplesByStream: samplesByStream)
+                try store.append(deviceId: deviceId, samplesByStream: samplesByStream, sensorRecords: sensorRecords)
             }
             for (stream, samples) in samplesByStream where !samples.isEmpty && firstArrival[stream] == nil {
                 firstArrival[stream] = now()
+            }
+            if !sensorRecords.isEmpty && firstArrival[.sensorRecords] == nil {
+                firstArrival[.sensorRecords] = now()
             }
             // Capture stays synchronous/durable; only scheduling work is coalesced.
             if lastCaptureSchedule.map({ now().timeIntervalSince($0) >= 5 }) ?? true {

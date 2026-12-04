@@ -129,7 +129,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         var newImuSamples: [WhoopImuSample] = []
         var receivedLiveImu = false
         var newRealtimeData: [WhoopRealtimeDataSample] = []
-        var newSensorRecords: [[String: Any]] = []
+        var newSensorRecords: [WhoopBleSensorRecord] = []
         var retainedR18Frames = IndexSet()
         var deviceInfo = manager.deviceInfo
         if let name = manager.connectedPeripheral?.name, !name.isEmpty { deviceInfo["name"] = String(name.prefix(200)) }
@@ -182,7 +182,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
     }
 
     private func persistSamples(
-        deviceId: String, imu: [WhoopImuSample], realtime: [WhoopRealtimeDataSample], records: [[String: Any]]
+        deviceId: String, imu: [WhoopImuSample], realtime: [WhoopRealtimeDataSample], records: [WhoopBleSensorRecord]
     ) throws {
         guard !imu.isEmpty || !realtime.isEmpty || !records.isEmpty else {
             emptyExtractions += 1
@@ -191,10 +191,9 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         totalSamplesExtracted += UInt64(imu.count)
         publishOrientation(imu)
         try uploader.append(deviceId: deviceId, samplesByStream: [
-            .sensorRecords: records,
             .realtime: WhoopBleSampleSerializer.realtime(realtime),
             .imu: WhoopBleSampleSerializer.imu(imu),
-        ])
+        ], sensorRecords: records)
         scheduleDeviceStatePublication()
     }
 

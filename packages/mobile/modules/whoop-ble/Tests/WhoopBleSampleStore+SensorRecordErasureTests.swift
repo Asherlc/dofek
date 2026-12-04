@@ -13,7 +13,7 @@ extension WhoopBleSampleStoreTests {
         let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(bytes))
         let record = try XCTUnwrap(WhoopBleSensorRecord.serialize(
             frame: frame, deviceInfo: [:], receivedAt: Date(timeIntervalSince1970: 1_800_000_000)))
-        try store.append(deviceId: "a", samplesByStream: [.sensorRecords: [record]])
+        try store.append(deviceId: "a", samplesByStream: [:], sensorRecords: [record])
         XCTAssertEqual(try store.queuedCount(stream: .sensorRecords), 1)
     }
 
@@ -24,7 +24,7 @@ extension WhoopBleSampleStoreTests {
         let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(capturedWhoopR18Data()))
         let record = try XCTUnwrap(WhoopBleSensorRecord.serialize(
             frame: frame, deviceInfo: [:], receivedAt: Date(timeIntervalSince1970: 1_800_000_000)))
-        try store.append(deviceId: "a", samplesByStream: [.sensorRecords: [record]])
+        try store.append(deviceId: "a", samplesByStream: [:], sensorRecords: [record])
         XCTAssertEqual(try store.queuedCount(stream: .sensorRecords), 0)
         XCTAssertEqual(try store.statistics(stream: .sensorRecords)["erasureDiscardedCount"] as? Int, 1)
     }
@@ -41,9 +41,21 @@ extension WhoopBleSampleStoreTests {
         let sourceTime = TimeInterval(frame.dataTimestamp) + TimeInterval(frame.subSeconds) / 32_768
         let receipt = Date(timeIntervalSince1970: 1_800_000_000)
         let record = try XCTUnwrap(WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: [:], receivedAt: receipt))
-        XCTAssertEqual(WhoopBleSensorRecord.erasureTime(sample: record, receivedAt: Date(timeIntervalSince1970: 1)), 1)
+        XCTAssertEqual(record.sourceTime, sourceTime)
         try store.advanceErasureCutoff(to: Date(timeIntervalSince1970: sourceTime))
-        try store.append(deviceId: "a", samplesByStream: [.sensorRecords: [record]])
+        try store.append(deviceId: "a", samplesByStream: [:], sensorRecords: [record])
+        XCTAssertEqual(try store.queuedCount(stream: .sensorRecords), 0)
+        XCTAssertEqual(try store.statistics(stream: .sensorRecords)["erasureDiscardedCount"] as? Int, 1)
+    }
+
+    func testSensorRecordCutoffCapsFutureDeviceClockAtReceipt() throws {
+        let store = try WhoopBleSampleStore(directory: directory())
+        try store.configure(owner)
+        let receipt = Date(timeIntervalSince1970: 1)
+        let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(capturedWhoopR18Data()))
+        let record = try XCTUnwrap(WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: [:], receivedAt: receipt))
+        try store.advanceErasureCutoff(to: receipt)
+        try store.append(deviceId: "a", samplesByStream: [:], sensorRecords: [record])
         XCTAssertEqual(try store.queuedCount(stream: .sensorRecords), 0)
         XCTAssertEqual(try store.statistics(stream: .sensorRecords)["erasureDiscardedCount"] as? Int, 1)
     }
