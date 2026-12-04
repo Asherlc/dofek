@@ -56,18 +56,20 @@ WITH visible_strain AS (
   SELECT
     strain.date AS date,
     strain.daily_load AS daily_load,
-    sum(strain.daily_load) OVER trailing AS acute_load_7d,
-    avg(strain.daily_load) OVER trailing * 7 AS chronic_load_28d,
-    count() OVER trailing AS coverage_days
+    sum(strain.daily_load) OVER acute AS acute_load_7d,
+    avg(strain.daily_load) OVER chronic * 7 AS chronic_load_28d,
+    count() OVER acute AS acute_coverage_days,
+    count() OVER chronic AS chronic_coverage_days
   FROM analytics.daily_strain AS strain FINAL
   WHERE strain.user_id = {userId:UUID} AND strain.is_deleted = 0
     ${clickHouseDateAccessWindowClause(accessWindow, "strain")}
-  WINDOW trailing AS (ORDER BY strain.date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)
+  WINDOW
+    acute AS (ORDER BY strain.date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW),
+    chronic AS (ORDER BY strain.date ROWS BETWEEN 27 PRECEDING AND CURRENT ROW)
 )
 SELECT
   toString(date) AS date, daily_load, acute_load_7d, chronic_load_28d,
-  NULL AS workload_ratio, coverage_days AS acute_coverage_days,
-  coverage_days AS chronic_coverage_days
+  NULL AS workload_ratio, acute_coverage_days, chronic_coverage_days
 FROM visible_strain
 WHERE visible_strain.date BETWEEN toDate({startDate:String}) AND toDate({endDate:String})
 ORDER BY visible_strain.date ASC`;

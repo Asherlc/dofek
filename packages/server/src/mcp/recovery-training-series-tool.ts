@@ -21,7 +21,7 @@ import {
   listSleepEpisodes,
 } from "../repositories/sleep-episode-analysis.ts";
 import { registerAuthorizedTool } from "./authorized-tool.ts";
-import type { DofekMcpContext } from "./context.ts";
+import { accessWindowInTimezone, type DofekMcpContext } from "./context.ts";
 import {
   formatSeriesPage,
   type SeriesField,
@@ -122,7 +122,9 @@ export function registerRecoveryTrainingSeriesTool(
       cursor,
       limit,
     }) => {
-      ({ start_date, end_date } = restrictHistoryRange(start_date, end_date, context.accessWindow));
+      const analysisZone = timezone ?? context.timezone;
+      const accessWindow = await accessWindowInTimezone(context, analysisZone);
+      ({ start_date, end_date } = restrictHistoryRange(start_date, end_date, accessWindow));
       if (inclusiveDays(start_date, end_date) > MAX_DAYS) {
         throw new Error(
           `get_recovery_training_series supports at most ${MAX_DAYS} inclusive days per request; split longer ranges into chunks`,
@@ -136,14 +138,12 @@ export function registerRecoveryTrainingSeriesTool(
         throw new Error("workout_finish_after is available for main_sleep rows.");
       }
       const useSleepGrain = grain === "main_sleep";
-      const analysisZone = timezone ?? context.timezone;
-      const accessWindow = context.accessWindow;
       const access =
         accessWindow?.kind === "limited"
           ? {
               startDate: accessWindow.startDate,
               endDate: dateWindowStartString(accessWindow.endDateExclusive, 1),
-              timezone: context.timezone,
+              timezone: analysisZone,
             }
           : undefined;
       const requestedStreams = [

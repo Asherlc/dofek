@@ -94,7 +94,7 @@ describe("MCP SDK write and fresh discovery", () => {
         name: "create_food_entry",
         arguments: {
           request_id: "22222222-2222-4222-8222-222222222222",
-          date: "2026-09-15",
+          date: "2000-09-15",
           food_name: "Unauthorized isolated oats",
           nutrients: { calories: 300, protein: 12.5, carbohydrate: 40, fat: 0 },
         },
@@ -110,8 +110,8 @@ describe("MCP SDK write and fresh discovery", () => {
           await client.callTool({
             name: "search_food_entries",
             arguments: {
-              start_date: "2026-09-15",
-              end_date: "2026-09-15",
+              start_date: "2000-09-15",
+              end_date: "2000-09-15",
               query: "Unauthorized isolated oats",
             },
           })
@@ -145,7 +145,7 @@ describe("MCP SDK write and fresh discovery", () => {
             name: "create_food_entry",
             arguments: {
               request_id: crypto.randomUUID(),
-              date: "2026-09-15",
+              date: "2000-09-15",
               food_name: "Incomplete isolated oats",
               nutrients: invalid,
             },
@@ -158,8 +158,8 @@ describe("MCP SDK write and fresh discovery", () => {
           await client.callTool({
             name: "search_food_entries",
             arguments: {
-              start_date: "2026-09-15",
-              end_date: "2026-09-15",
+              start_date: "2000-09-15",
+              end_date: "2000-09-15",
               query: "Incomplete isolated oats",
             },
           })
@@ -213,7 +213,7 @@ describe("MCP SDK write and fresh discovery", () => {
         name: "create_food_entry",
         arguments: {
           request_id: requestId,
-          date: "2026-09-15",
+          date: "2000-09-15",
           meal: "breakfast",
           food_name: "SDK isolated oats",
           nutrients: { calories: 300, protein: 12.5, carbohydrate: 40, fat: 0 },
@@ -267,8 +267,8 @@ describe("MCP SDK write and fresh discovery", () => {
         const search = await freshClient.callTool({
           name: "search_food_entries",
           arguments: {
-            start_date: "2026-09-15",
-            end_date: "2026-09-15",
+            start_date: "2000-09-15",
+            end_date: "2000-09-15",
             query: "SDK isolated oats",
           },
         });
@@ -289,7 +289,7 @@ describe("MCP SDK write and fresh discovery", () => {
           WHERE user_id = ${userId}`);
         const limited = await freshClient.callTool({
           name: "search_food_entries",
-          arguments: { start_date: "2026-09-15", end_date: "2026-09-15" },
+          arguments: { start_date: "2000-09-15", end_date: "2000-09-15" },
         });
         expect(foodRecordSearchOutputSchema.parse(limited.structuredContent).result.items).toEqual(
           [],

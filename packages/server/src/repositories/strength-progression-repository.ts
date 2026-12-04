@@ -278,6 +278,7 @@ export class StrengthProgressionRepository extends BaseRepository {
           JOIN fitness.activity AS source_activity ON source_activity.id = strength.activity_id
           JOIN fitness.exercise AS exercise ON exercise.id = strength.exercise_id
           WHERE a.user_id = ${this.userId}::uuid
+            ${this.dateAccessPredicate(localDate)}
             AND ${predicate}
           ORDER BY a.started_at ${prior ? sql`ASC` : sql`DESC`}, a.id, strength.exercise_index, strength.set_index,
             strength.created_at, strength.id`,
@@ -430,6 +431,7 @@ export class StrengthProgressionRepository extends BaseRepository {
             ON strength.activity_id = ANY(a.member_activity_ids)
           JOIN fitness.activity AS source_activity ON source_activity.id = strength.activity_id
           WHERE a.user_id = ${this.userId}::uuid
+            ${this.dateAccessPredicate(localDate)}
             AND ${providerPredicate}
             AND ${exercisePredicate}`,
     );

@@ -51,6 +51,7 @@ export function registerRepeatedEffortsTool(server: McpServer, context: DofekMcp
         context.sensorStore,
         context.userId,
         context.timezone,
+        context.accessWindow,
       ).find({
         startDate: start_date,
         endDate: end_date,

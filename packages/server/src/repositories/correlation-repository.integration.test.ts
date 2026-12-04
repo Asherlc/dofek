@@ -164,6 +164,8 @@ describe("CorrelationRepository observations", () => {
     );
     expect(page.totalCount).toBe(1);
     expect(page.items.map(({ x }) => x.date)).toEqual(["2026-01-03"]);
+    const summary = await repository.computeV2("steps", "exercise_duration", 90, 0, "2026-01-10");
+    expect(summary.coverage.selectedDayCount).toBe(7);
     expect(await repository.listMetricOutcomes("steps", null, "2026-01-02")).toEqual([]);
   });
 

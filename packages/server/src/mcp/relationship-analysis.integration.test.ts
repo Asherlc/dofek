@@ -160,6 +160,7 @@ describe("read-only relationship analysis through MCP", () => {
       userId: TEST_USER_ID,
       scopes: ["health:read", "activity:read", "nutrition:read"],
       timezone: "UTC",
+      accessWindow: { kind: "full", paid: true, reason: "paid_grant" },
       sensorStore,
     });
     client = new Client({ name: "relationship-analysis-integration", version: "1.0.0" });
@@ -563,6 +564,7 @@ describe("read-only relationship analysis through MCP", () => {
       userId: TEST_USER_ID,
       scopes: ["activity:read"],
       timezone: "UTC",
+      accessWindow: { kind: "full", paid: true, reason: "paid_grant" },
       sensorStore,
     });
     const activityClient = new Client({ name: "activity-search-integration", version: "1.0.0" });

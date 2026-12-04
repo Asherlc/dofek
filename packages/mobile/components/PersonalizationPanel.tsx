@@ -88,6 +88,11 @@ export function PersonalizationPanel() {
       />
 
       {/* Actions */}
+      {refitMutation.error && (
+        <Text accessibilityRole="alert" style={styles.errorText}>
+          {userFacingErrorMessage(refitMutation.error)}
+        </Text>
+      )}
       <View style={styles.actions}>
         <TouchableOpacity
           style={styles.refitButton}

@@ -172,6 +172,31 @@ describe("StrengthProgressionRepository database semantics", () => {
     ]);
   });
 
+  it("does not disclose previous bests from before the free history window", async () => {
+    const result = await new StrengthProgressionRepository(context.db, userId, "UTC", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-05-01",
+      endDateExclusive: "2026-05-08",
+    }).listRange({
+      startDate: "2026-05-01",
+      endDate: "2026-07-01",
+      providers: [],
+      exerciseIds: [],
+      cursor: null,
+      limit: 100,
+    });
+    expect(result.exercises[0]?.prs).toEqual([
+      expect.objectContaining({
+        date: "2026-05-01",
+        previous_best_kg: null,
+        previous_best_evidence: null,
+      }),
+    ]);
+    expect(result.coverage.first_observed_date).toBe("2026-05-01");
+  });
+
   it("bounds logged comparisons by timestamp and access before deduplicating canonical sessions", async () => {
     const all = await new StrengthProgressionRepository(
       context.db,

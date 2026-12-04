@@ -567,7 +567,7 @@ export async function loadCyclingEffortMetrics(
   timezone: string,
   activities: CyclingEffortRequest[],
   durationsSeconds: number[],
-  accessWindow?: AccessWindow,
+  accessWindow: AccessWindow | undefined,
 ) {
   if (activities.length > 25) throw new Error("At most 25 cycling activities may be calculated");
   if (activities.length === 0) return [];

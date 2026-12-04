@@ -539,10 +539,20 @@ export class FoodRecordService {
             deleted,
           });
           const record = requireRecord(
-            await repository.get(head.identityId, this.#accessWindow),
+            await repository.get(head.identityId),
             head.identityId,
             head.version,
           );
+          const access = this.#accessWindow;
+          if (
+            access?.kind === "limited" &&
+            (record.date < access.startDate || record.date >= access.endDateExclusive)
+          ) {
+            throw new FoodRecordError(
+              "PRECONDITION_FAILED",
+              "The entry must stay within your available history.",
+            );
+          }
           if (!head.replayed && kind === "update") {
             validateNutrition(record.nutrients, false, evidence);
           }

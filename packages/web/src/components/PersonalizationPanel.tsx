@@ -82,6 +82,11 @@ export function PersonalizationPanel() {
       </div>
 
       {/* Actions */}
+      {refitMutation.error && (
+        <p role="alert" className="text-sm text-red-400">
+          {userFacingErrorMessage(refitMutation.error)}
+        </p>
+      )}
       <div className="flex gap-3 pt-2">
         <button
           type="button"

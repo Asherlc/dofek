@@ -644,6 +644,7 @@ export class ClimbingProgressionRepository {
           FROM fitness.v_activity AS a
           LEFT JOIN (${projection}) AS ce ON ce.activity_id = ANY(a.member_activity_ids) AND ce.user_id = a.user_id
           WHERE a.user_id = ${this.#userId}::uuid
+            ${dateAccessPredicate(this.#accessWindow, localDate)}
             AND ${activityPredicate}
             AND ${providerPredicate}
             AND (${!requiresLog} OR ce.id IS NOT NULL)
@@ -661,6 +662,7 @@ export class ClimbingProgressionRepository {
               WHERE a.user_id = ${this.#userId}::uuid
               AND ${activityPredicate}
               AND ${localDate} < ${input.startDate}::date
+              ${dateAccessPredicate(this.#accessWindow, localDate)}
               AND ${providerPredicate}
               AND (${!requiresLog} OR ce.id IS NOT NULL)
                 AND ${locationPredicate}

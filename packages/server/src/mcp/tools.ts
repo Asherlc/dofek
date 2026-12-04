@@ -36,7 +36,7 @@ import { registerAuthorizedTool } from "./authorized-tool.ts";
 import { registerClimbingCatalogueTool } from "./climbing-catalogue-tool.ts";
 import { registerClimbingProgressionTool } from "./climbing-progression-tool.ts";
 import { registerClimbingSessionsTool } from "./climbing-sessions-tool.ts";
-import type { DofekMcpContext } from "./context.ts";
+import { accessWindowInTimezone, type DofekMcpContext } from "./context.ts";
 import { registerCyclingPerformanceTool } from "./cycling-performance-tool.ts";
 import { registerCyclingPowerCurveTool } from "./cycling-power-curve-tool.ts";
 import { registerCyclingPowerProfileTool } from "./cycling-power-profile-tool.ts";
@@ -213,7 +213,9 @@ function validateSyncWindowTriggerInput(input: {
   }
 }
 
-export function createDofekMcpServer(context: DofekMcpContext): McpServer {
+export function createDofekMcpServer(
+  context: DofekMcpContext & Required<Pick<DofekMcpContext, "accessWindow">>,
+): McpServer {
   const server = new McpServer({
     name: "dofek",
     version: "0.1.0",
@@ -319,8 +321,8 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
     async ({ start_date, end_date, timezone, providers, include_naps }) => {
       requireMcpScope(context.scopes, "health:read");
       assertDateRange(start_date, end_date);
-      const access = context.accessWindow;
       const requestedTimezone = timezone ?? context.timezone;
+      const access = await accessWindowInTimezone(context, requestedTimezone);
       if (!context.sensorStore) {
         throw new Error("get_sleep_summary requires the ClickHouse analytics store");
       }
@@ -345,7 +347,7 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
               ? {
                   startDate: access.startDate,
                   endDate: dateWindowStartString(access.endDateExclusive, 1),
-                  timezone: context.timezone,
+                  timezone: requestedTimezone,
                 }
               : undefined,
         }),
@@ -443,7 +445,7 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
         context.db,
         context.userId,
         analysisZone,
-        context.accessWindow,
+        await accessWindowInTimezone(context, analysisZone),
         context.sensorStore,
       );
       const resultLimit = limit ?? 10;

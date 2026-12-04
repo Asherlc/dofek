@@ -45,7 +45,7 @@ export class InsightsRepository {
   }
 
   async computeInsights(days: RangeDays, endDate: string, accessWindow?: AccessWindow) {
-    // The analysis engine requires at least 14 observed dates.
+    // The seven-day window cannot yield the 14 dates the engine needs. Skip the full-history read.
     if (accessWindow?.kind === "limited") return [];
     const metricWindowStart = dateWindowStartStringOrUndefined(endDate, days);
     const activityDate = postgresActivityCalendarDate(sql`activity`, this.#timezone);

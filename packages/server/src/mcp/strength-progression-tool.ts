@@ -38,6 +38,7 @@ export function registerStrengthProgressionTool(server: McpServer, context: Dofe
           context.db,
           context.userId,
           context.timezone,
+          context.accessWindow,
         ).listRange({
           startDate: start_date,
           endDate: end_date,

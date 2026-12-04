@@ -246,6 +246,7 @@ export class DataQualityRepository {
         this.#userId,
         this.#timezone,
         this.#sensorStore,
+        this.#accessWindow,
       ).getHistory(window.days, endDate),
     ]);
 

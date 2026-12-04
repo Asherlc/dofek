@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import {
+  type AccessWindow,
+  clickHouseAccessParams,
+  clickHouseAccessPredicate,
+} from "../billing/entitlement.ts";
 import { dateSchema } from "../lib/date-schema.ts";
 import { executeWithSchema, type SqlExecutor, timestampStringSchema } from "../lib/typed-sql.ts";
 import { repeatedEffortsResultSchema } from "../mcp/repeated-efforts-output.ts";
@@ -161,16 +166,19 @@ export class RepeatedEffortsRepository {
   readonly #store: Pick<ActivitySensorStore, "query">;
   readonly #userId: string;
   readonly #timezone: string;
+  readonly #accessWindow?: AccessWindow;
   constructor(
     db: SqlExecutor,
     store: Pick<ActivitySensorStore, "query">,
     userId: string,
     timezone: string,
+    accessWindow?: AccessWindow,
   ) {
     this.#db = db;
     this.#store = store;
     this.#userId = userId;
     this.#timezone = timezone;
+    this.#accessWindow = accessWindow;
   }
 
   async find(request: FindRepeatedEffortsInput): Promise<FindRepeatedEffortsOutput> {
@@ -222,6 +230,7 @@ export class RepeatedEffortsRepository {
       providers: input.providers,
       modalities: input.modalities,
       canonicalTypes: input.canonicalTypes,
+      ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
     };
     const rows = bounded(
       await this.#store.query(
@@ -232,6 +241,7 @@ export class RepeatedEffortsRepository {
       canonical_type, modality, name, member_activity_ids, source_providers
       FROM analytics.deduped_activities AS a FINAL
       WHERE user_id = {userId:UUID} AND is_deleted = 0
+        ${clickHouseAccessPredicate(this.#accessWindow, "a.started_at")}
         AND ${clickHouseActivityLocalDate("a")} BETWEEN {startDate:Date} AND {endDate:Date}
         AND (a.ended_at IS NULL OR a.ended_at > a.started_at)
         AND (empty({providers:Array(String)}) OR hasAny(source_providers, {providers:Array(String)}))

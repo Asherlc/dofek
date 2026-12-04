@@ -218,6 +218,7 @@ describe("MCP activity details stable group contract", () => {
       userId: TEST_USER_ID,
       scopes: ["activity:read"],
       timezone: "America/Los_Angeles",
+      accessWindow: { kind: "full", paid: true, reason: "paid_grant" },
       sensorStore,
     });
     client = new Client({ name: "stable-activity-group-integration", version: "1.0.0" });

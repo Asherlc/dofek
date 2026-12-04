@@ -56,6 +56,7 @@ export function registerEffortTrendTool(server: McpServer, context: DofekMcpCont
         context.sensorStore,
         context.userId,
         context.timezone,
+        context.accessWindow,
       );
       return jsonToolResult(
         await new EffortTrendRepository(comparison, discovery).get({

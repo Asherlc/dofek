@@ -618,7 +618,7 @@ describe("FoodRecordService", () => {
       record: current,
       affectedDates: [],
     });
-    expect(repository.get).toHaveBeenCalledWith(recordId, undefined);
+    expect(repository.get).toHaveBeenCalledWith(recordId);
     expect(repository.getAtVersion).not.toHaveBeenCalled();
     expect(invalidateNutritionCaches).not.toHaveBeenCalled();
   });

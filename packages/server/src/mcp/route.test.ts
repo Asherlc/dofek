@@ -806,6 +806,20 @@ describe("createMcpRouter", () => {
     expect(deleteResponse.status).toBe(405);
   });
 
+  it("rejects an invalid analysis timezone before loading entitlement", async () => {
+    authorizeMcpToken();
+    const response = await request(createTestApp(), {
+      authorization: "Bearer good-token",
+      body: initializeRequest,
+      timezone: "Invalid/Timezone",
+    });
+    expect(response.status).toBe(400);
+    expect(JSON.parse(response.text)).toMatchObject({
+      error: { code: -32602, message: "Invalid x-timezone header" },
+    });
+    expect(accessWindowMocks.getAccessWindowForUser).not.toHaveBeenCalled();
+  });
+
   it("initializes MCP for a valid token", async () => {
     authorizeMcpToken();
 

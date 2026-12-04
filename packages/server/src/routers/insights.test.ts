@@ -96,7 +96,7 @@ function makeCaller(rows: Record<string, unknown>[] = []) {
 
 describe("insightsRouter", () => {
   describe("compute", () => {
-    it("returns no correlations when the accessible history cannot meet the minimum sample size", async () => {
+    it("skips the long-history analysis for a free account", async () => {
       const db = { execute: vi.fn() };
       const sensorStore = makeMockSensorStore([]);
       const caller = createCaller({

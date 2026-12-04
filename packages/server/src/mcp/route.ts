@@ -198,9 +198,18 @@ export function createMcpRouter(options: CreateMcpRouterOptions): Router {
       ...runtimeTelemetry,
     });
 
-    const timezone = requestTimezoneSchema.parse(
+    const timezoneResult = requestTimezoneSchema.safeParse(
       getSingleHeaderValue(request.headers["x-timezone"]),
     );
+    if (!timezoneResult.success) {
+      response.status(400).json({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32602, message: "Invalid x-timezone header" },
+      });
+      return;
+    }
+    const timezone = timezoneResult.data;
     const accessWindow = await getAccessWindowForUser(
       options.db,
       verifiedPrincipal.userId,
