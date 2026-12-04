@@ -10,6 +10,7 @@ import { getMotionDeviceType } from "../../../../src/metric-stream/events.ts";
 import type { AccessWindow } from "../billing/entitlement.ts";
 import type { DeviceDiagnosticsCoverage } from "../contracts/device-diagnostics.ts";
 import { MAX_FUTURE_SAMPLE_SKEW_MS } from "../routers/sample-validation.ts";
+import { isOpaqueDeviceIdentifier, motionDeviceKey } from "../services/motion-device-identity.ts";
 import {
   buildDeviceDiagnosticsIntervals,
   deviceDiagnosticsDayBounds,
@@ -142,21 +143,15 @@ function trackLabels(source: Source): Pick<Track, "deviceKey" | "deviceLabel" | 
   const motionType = getMotionDeviceType(source.motion_device_type);
   const isWhoopBluetooth = source.provider_id === "whoop_ble" || motionType === "whoop";
   const deviceId = source.device_id;
-  const isPeripheralId = z.guid().safeParse(deviceId).success;
-  const whoopPeripheralId =
-    isWhoopBluetooth && isPeripheralId ? deviceId?.toLowerCase() : undefined;
-  const deviceKey = JSON.stringify([
-    whoopPeripheralId ? "whoop_ble" : source.provider_id,
-    whoopPeripheralId ?? deviceId,
-  ]);
+  const identity = {
+    providerId: source.provider_id,
+    deviceId,
+    motionDeviceType: motionType ?? null,
+  };
+  const deviceKey = motionDeviceKey(identity);
   const knownMotionLabel =
     motionType === "apple_watch" ? "Apple Watch" : motionType === "iphone" ? "iPhone" : undefined;
-  const opaqueIdentifier =
-    deviceId !== null &&
-    (isPeripheralId ||
-      /^(?:[\da-f]{2}:){5}[\da-f]{2}$/i.test(deviceId) ||
-      /^[a-z_-]+:[\da-f:-]+$/i.test(deviceId) ||
-      (source.provider_id === "amazfit-zepp" && /^[a-z_-]+:\d+-[a-z\d]+$/i.test(deviceId)));
+  const opaqueIdentifier = isOpaqueDeviceIdentifier(identity);
   return {
     deviceKey,
     deviceLabel: isWhoopBluetooth

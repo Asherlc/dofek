@@ -73,3 +73,9 @@ export interface ActivitySensorReadStore extends ActivitySensorQueryStore {
     powerSourceId?: string,
   ): Promise<z.infer<typeof powerZoneRowSchema>[]>;
 }
+
+/** Seconds of replay available for the window; climbing logs have no motion timeline. */
+export function rotationDurationSeconds(window: ActivitySensorWindow): number {
+  if (!window.endedAt || window.providerType === "climbing_log") return 0;
+  return Math.max(0, (Date.parse(window.endedAt) - Date.parse(window.startedAt)) / 1000);
+}

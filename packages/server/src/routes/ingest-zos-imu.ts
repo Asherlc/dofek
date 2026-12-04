@@ -5,6 +5,7 @@ import express, { type Request, type Response, Router } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { SOURCE_TYPE_API } from "../../../../src/db/sensor-channels.ts";
+import { createActivityMotionDevicePartitionKey } from "../../../../src/metric-stream/activity-motion-delivery.ts";
 import type { MetricStreamRowInput } from "../../../../src/metric-stream/events.ts";
 import type { MetricStreamEventPublisher } from "../../../../src/metric-stream/publisher.ts";
 import { getDefaultMetricStreamEventPublisher } from "../../../../src/metric-stream/redpanda-producer.ts";
@@ -88,6 +89,10 @@ const payloadSchema = z
     }
   });
 
+// The Zepp payload carries no hardware name, so the wearable is identified by its family.
+const ZEPP_MOTION_DEVICE_TYPE = "amazfit";
+const ZEPP_MOTION_DEVICE_NAME = "Amazfit";
+
 function sampleRows(
   payload: z.infer<typeof payloadSchema>,
   eventId: string,
@@ -106,6 +111,8 @@ function sampleRows(
     // https://docs.zepp.com/docs/reference/device-app-api/newAPI/sensor/Accelerometer/
     // https://docs.zepp.com/docs/reference/device-app-api/newAPI/sensor/Gyroscope/
     metadata: {
+      motionDeviceType: ZEPP_MOTION_DEVICE_TYPE,
+      motionDeviceName: ZEPP_MOTION_DEVICE_NAME,
       units: sample.sensor === "accelerometer" ? "cm/s²" : "deg/s",
       imuFormatVersion: payload.formatVersion,
       ...(payload.formatVersion === 2
@@ -204,7 +211,17 @@ export function createIngestZosImuRouter(deps: {
       await ensureProvider(deps.db, "amazfit-zepp", "Amazfit / Zepp", undefined, userId);
       const publisher =
         deps.metricStreamPublisher ?? (await getDefaultMetricStreamEventPublisher());
-      await writeMetricStreamRows({ database: deps.db, publisher, rows });
+      await writeMetricStreamRows({
+        database: deps.db,
+        publisher,
+        rows,
+        partitionKey: createActivityMotionDevicePartitionKey(
+          userId,
+          "amazfit-zepp",
+          `${envelope.data.source.connectionType}:${envelope.data.source.installId}`,
+        ),
+        trackActivityMotion: true,
+      });
       res.status(200).json({ status: "ok", acceptedEventIds, rejected });
     } catch (error) {
       captureException(error);

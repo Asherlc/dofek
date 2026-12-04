@@ -841,6 +841,11 @@ export class ProviderDetailRepository {
   async requestProviderDataDeletion(providerId: string): Promise<ProviderDataDeletionRequest> {
     const eventId = randomUUID();
     return this.#db.transaction(async (transaction) => {
+      // Take the account write-fence lock before any statement snapshots: a receipt that holds
+      // the lock must commit before the deletion reads or advances the generation.
+      await transaction.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${this.#userId}::text, 0))`,
+      );
       await this.#deleteProviderTablesInTransaction(transaction, providerId, PROVIDER_DATA_TABLES);
       return createProviderDataDeletionRequest(transaction, this.#userId, providerId, eventId);
     });

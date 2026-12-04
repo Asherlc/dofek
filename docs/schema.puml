@@ -253,6 +253,20 @@ entity "activity_interval" {
   created_at : timestamp
 }
 
+entity "activity_motion_delivery" {
+  * user_id : uuid <<PK>>
+  * activity_id : uuid <<PK>>
+  * provider_id : text <<PK>>
+  * device_id : text <<PK>>
+  --
+  sample_id : uuid
+  recorded_at : timestamp
+  operation_revision : bigint
+  generation : bigint
+  device_type : text
+  device_name : text
+}
+
 entity "daily_metric_type" {
   * id : text <<PK>>
   --
@@ -1383,6 +1397,8 @@ activity_group ||--o{ activity_group_alias
 activity ||--o{ activity_interval
 provider ||--o{ activity_interval
 activity ||--o{ activity_interval
+user_profile ||--o{ activity_motion_delivery
+activity ||--o{ activity_motion_delivery
 daily_metrics ||--o{ daily_metric_value
 daily_metric_type ||--o{ daily_metric_value
 provider ||--o{ daily_metrics
