@@ -347,25 +347,6 @@ final class WhoopBleConnectionManager {
 
     // MARK: - Internal state mutation
 
-    func recordConnectionEvent(
-        _ event: String,
-        peripheralId: String? = nil,
-        error: Error? = nil,
-        reason: String? = nil,
-        previousConnectionState: String? = nil,
-        restoredPeripheralCount: Int? = nil,
-        serviceDiscovery: WhoopBleServiceDiscovery? = nil
-    ) {
-        connectionDiagnostics.record(
-            event: event, connectionState: state.rawValue, centralState: centralState,
-            reconnectIntent: autoReconnect,
-            peripheralId: peripheralId ?? connectedPeripheral?.identifier.uuidString,
-            error: error, reason: reason, previousConnectionState: previousConnectionState,
-            restoredPeripheralCount: restoredPeripheralCount,
-            serviceDiscovery: serviceDiscovery
-        )
-    }
-
     func handleCentralManagerStateUpdated(_ updatedState: CBManagerState) {
         switch updatedState {
         case .unknown: centralState = "unknown"

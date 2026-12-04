@@ -75,13 +75,23 @@ with incomplete power coverage withheld from weekly totals.
 ## Architecture
 
 The [activity sensor rotation router](src/routers/activity-sensor-rotation.ts)
-lists devices with samples that can initialize a pose in the caller's activity window and serves
-30-second replay windows. It reads the [incremental motion projection](../../analytics/models/read_models/sensor_motion_sample.sql)
-and retains each device separately. [Replay frames](src/services/sensor-rotation.ts)
+lists devices whose motion is playable or processing in the caller's activity window. It serves
+continuous replay in two-minute pages from the [incremental motion projection](../../analytics/models/read_models/sensor_motion_sample.sql),
+using bounded reads ordered by timestamp and channel to preserve dense motion. The inventory
+advertises continuous replay and returns each device's name, type and replay status. The
+standalone 30-second replay endpoint remains available to older clients. Bluetooth WHOOP orientation and raw motion
+share a device slot when their peripheral IDs agree. The
+[motion upload writer](../../src/metric-stream/activity-motion-delivery.ts) records the last acknowledged
+sample for each matching completed activity member and device. The inventory shows processing until the
+sample revision reaches replay. If activity scope excludes that sample during ingestion, the device waits
+for any earlier staged motion to reach replay. Older uploads become playable as their samples reach the
+projection.
+[Replay frames](src/services/sensor-rotation.ts)
 use recorded orientation when available, estimate rotation from gyroscope
-and acceleration samples, and show tilt alone from acceleration. Estimates
-reset after gaps and at replay window boundaries. Fresh recorded orientation
-and tilt can carry across a window boundary. Heading can drift without an
+and acceleration samples, and show tilt alone from acceleration. Continuous replay carries
+the estimate across pages and resets it after a recording gap. The standalone endpoint
+starts a new estimate for each request and carries recent recorded orientation and tilt
+across the window boundary. Heading can drift without an
 external heading reference, as described in the [Fusion documentation](https://github.com/xioTechnologies/Fusion).
 For recordings uploaded before the activity was available, see the
 [archived IMU replay procedure](../../docs/metric-stream-redpanda-r2-runbook.md#replay-archived-imu-for-an-activity).

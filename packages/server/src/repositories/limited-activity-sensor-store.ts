@@ -1,5 +1,6 @@
 import { trace } from "@opentelemetry/api";
 import type { z } from "zod";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import type { ActivityMetricSourceSelection } from "../contracts/activity-metric-sources.ts";
 import { ConcurrencyLimiter, type LimitedOperation } from "../lib/concurrency-limiter.ts";
 import type { RangeDays } from "../lib/date-window.ts";
@@ -140,14 +141,21 @@ export class LimitedActivitySensorStore implements ActivitySensorStore {
     );
   }
 
-  getHeartRateCurveRows(days: RangeDays, userId: string, timezone: string) {
+  getHeartRateCurveRows(
+    days: RangeDays,
+    userId: string,
+    timezone: string,
+    accessWindow?: AccessWindow,
+  ) {
     return this.#regularLimiter.run(() =>
-      this.#delegate.getHeartRateCurveRows(days, userId, timezone),
+      this.#delegate.getHeartRateCurveRows(days, userId, timezone, accessWindow),
     );
   }
 
-  getPaceCurveRows(days: RangeDays, userId: string, timezone: string) {
-    return this.#regularLimiter.run(() => this.#delegate.getPaceCurveRows(days, userId, timezone));
+  getPaceCurveRows(days: RangeDays, userId: string, timezone: string, accessWindow?: AccessWindow) {
+    return this.#regularLimiter.run(() =>
+      this.#delegate.getPaceCurveRows(days, userId, timezone, accessWindow),
+    );
   }
 
   getStream(

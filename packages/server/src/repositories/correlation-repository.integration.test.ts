@@ -146,6 +146,29 @@ describe("CorrelationRepository observations", () => {
     expect(JSON.stringify([...first.items, ...second.items])).not.toContain("B private run");
   });
 
+  it("bounds observation data and provenance to the free history window", async () => {
+    const repository = new CorrelationRepository(testContext.db, userA, "UTC", sensorStore, {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-01-03",
+      endDateExclusive: "2026-01-10",
+    });
+    const page = await repository.listObservations(
+      "steps",
+      "exercise_duration",
+      null,
+      0,
+      "2026-01-10",
+      { pageSize: 25 },
+    );
+    expect(page.totalCount).toBe(1);
+    expect(page.items.map(({ x }) => x.date)).toEqual(["2026-01-03"]);
+    const summary = await repository.computeV2("steps", "exercise_duration", 90, 0, "2026-01-10");
+    expect(summary.coverage.selectedDayCount).toBe(7);
+    expect(await repository.listMetricOutcomes("steps", null, "2026-01-02")).toEqual([]);
+  });
+
   it("returns only the authenticated user's paired observations", async () => {
     const repository = new CorrelationRepository(testContext.db, userB, "UTC", sensorStore);
     const page = await repository.listObservations(

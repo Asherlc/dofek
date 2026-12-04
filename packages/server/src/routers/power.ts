@@ -29,7 +29,13 @@ export const powerRouter = router({
           "ClickHouse activity analytics store is required for power analysis. Set CLICKHOUSE_URL and retry.",
       });
     }
-    const repo = new PowerRepository(ctx.userId, ctx.timezone, ctx.sensorStore, ctx.db);
+    const repo = new PowerRepository(
+      ctx.userId,
+      ctx.timezone,
+      ctx.sensorStore,
+      ctx.db,
+      ctx.accessWindow,
+    );
     return repo.getPowerCurve(range);
   }),
   ftpSuggestions: protectedProcedure.input(ftpSuggestionInput).query(async ({ ctx, input }) => {

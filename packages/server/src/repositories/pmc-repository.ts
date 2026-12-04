@@ -72,8 +72,10 @@ export async function loadPmcChartParameters(
   db: Pick<Database, "execute">,
   userId: string,
   range: ChartRange,
+  accessWindow?: ConstructorParameters<typeof BaseRepository>[3],
 ): Promise<PmcChartParameters> {
-  const storedParams = await loadPersonalizedParams(db, userId);
+  const storedParams =
+    accessWindow?.kind === "limited" ? null : await loadPersonalizedParams(db, userId);
   const effective = getEffectiveParams(storedParams);
   const displayRangeBaseDays = range.days === null ? null : Math.max(range.days, 365);
   return {
@@ -105,7 +107,7 @@ export class PmcRepository extends BaseRepository {
 
   async getChart(range: ChartRange): Promise<PmcRepositoryChartResult> {
     // Fetch enough history for EWMA convergence, regardless of display range.
-    const parameters = await loadPmcChartParameters(this.db, this.userId, range);
+    const parameters = await loadPmcChartParameters(this.db, this.userId, range, this.accessWindow);
     const { queryRange } = parameters;
 
     if ((await this.#loadRawActivityCount(queryRange)) === 0) {

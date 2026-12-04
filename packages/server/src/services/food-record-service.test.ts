@@ -1,6 +1,7 @@
 import { AccountErasureUserFencedError } from "dofek/db/account-erasure";
 import { captureException } from "dofek/lib/error-reporting";
 import { describe, expect, it, vi } from "vitest";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import {
   FoodRecordConflictError,
   type FoodRecordHead,
@@ -61,7 +62,7 @@ function head(overrides: Partial<FoodRecordHead> = {}): FoodRecordHead {
   };
 }
 
-function setup(overrides: Partial<FoodRecordRepositoryCommands> = {}) {
+function setup(overrides: Partial<FoodRecordRepositoryCommands> = {}, accessWindow?: AccessWindow) {
   const snapshots = new Map<string, EffectiveFoodRecord>([
     [firstVersion, record()],
     [secondVersion, record({ version: secondVersion })],
@@ -92,6 +93,7 @@ function setup(overrides: Partial<FoodRecordRepositoryCommands> = {}) {
     database,
     userId,
     actor: { channel: "mcp", clientId: "token:token-id" },
+    accessWindow,
     invalidateNutritionCaches,
     repositoryFactory: () => repository,
     withUserWriteFence,
@@ -101,6 +103,62 @@ function setup(overrides: Partial<FoodRecordRepositoryCommands> = {}) {
 
 describe("FoodRecordService", () => {
   const completeNutrition = { calories: 300, protein: 10, carbohydrate: 40, fat: 8 };
+
+  it("does not modify or disclose a record outside the accessible history", async () => {
+    const window: AccessWindow = {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-09-07",
+      endDateExclusive: "2026-09-14",
+    };
+    const get = vi.fn().mockResolvedValue(null);
+    const { service, repository, invalidateNutritionCaches } = setup({ get }, window);
+    await expect(
+      service.delete({
+        recordId,
+        requestId,
+        expectedVersion: firstVersion,
+      }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(get).toHaveBeenCalledWith(recordId, window);
+    expect(repository.appendChange).not.toHaveBeenCalled();
+    expect(invalidateNutritionCaches).not.toHaveBeenCalled();
+  });
+
+  it("reports a precondition when an edit would move a food record out of the visible window", async () => {
+    const get = vi
+      .fn()
+      .mockResolvedValueOnce(record())
+      .mockResolvedValueOnce(
+        record({
+          version: secondVersion,
+          date: "2026-09-06",
+        }),
+      );
+    const { service, invalidateNutritionCaches } = setup(
+      { get },
+      {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-09-07",
+        endDateExclusive: "2026-09-14",
+      },
+    );
+    await expect(
+      service.update({
+        recordId,
+        requestId,
+        expectedVersion: firstVersion,
+        set: { date: "2026-09-06" },
+        clear: [],
+        nutrientSet: {},
+        nutrientClear: [],
+      }),
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(invalidateNutritionCaches).not.toHaveBeenCalled();
+  });
 
   it.each(["calories", "protein", "carbohydrate", "fat"])(
     "requires known %s when creating food",

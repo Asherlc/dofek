@@ -38,7 +38,7 @@ function getRecentWeekLabel(startDate: string, endDateExclusive: string): string
   return `${formatDateMedium(startDate)} to ${formatDateMedium(endInclusive)}`;
 }
 
-const billingRegionClassName = "min-h-44 sm:min-h-32 lg:min-h-28";
+const billingRegionClassName = "min-h-44 sm:min-h-32";
 
 export function SettingsPage() {
   const search = useSearch({ from: "/settings" });
@@ -162,19 +162,17 @@ export function SettingsPage() {
                     ? `Your access is limited to your most recent 7 days (${getRecentWeekLabel(
                         billingStatus.data.access.startDate,
                         billingStatus.data.access.endDateExclusive,
-                      )}).`
+                      )}). Full Access includes long-term workout, sleep, and nutrition trends.`
                     : billingStatus.data.access.reason === "app_store_subscription"
                       ? "Full access is enabled."
                       : "You currently have full access to your data."}
                 </p>
-                <div className="space-y-1">
-                  {billingStatus.data.access.reason === "stripe_subscription" &&
-                  billingStatus.data.stripeSubscriptionStatus ? (
-                    <p className="text-xs text-muted">
-                      Stripe subscription status: {billingStatus.data.stripeSubscriptionStatus}
-                    </p>
-                  ) : null}
-                </div>
+                {billingStatus.data.access.reason === "stripe_subscription" &&
+                billingStatus.data.stripeSubscriptionStatus ? (
+                  <p className="text-xs text-muted">
+                    Stripe subscription status: {billingStatus.data.stripeSubscriptionStatus}
+                  </p>
+                ) : null}
                 <div className="flex flex-wrap items-center gap-2">
                   {!billingStatus.data.hasFullAccess && (
                     <button

@@ -300,7 +300,12 @@ export class CyclingAnalyticsRepository {
   }
 
   async getPerformance(range: ChartRange) {
-    const pmcParameters = await loadPmcChartParameters(this.#db, this.#userId, range);
+    const pmcParameters = await loadPmcChartParameters(
+      this.#db,
+      this.#userId,
+      range,
+      this.#accessWindow,
+    );
     const comparisonRows = await this.#sensorStore.query(
       powerComparisonRowSchema,
       `SELECT

@@ -31,6 +31,7 @@ public class WhoopBleModule: Module {
     internal var lastKnownHistorySupported = false
     internal var managedHistoryPeripheralId: UUID?
     internal var historyOffload = WhoopBleHistoryOffload()
+    internal lazy var historyObserver = Self.makeHistoryObserver(for: self, queue: connectionManager.bleQueue)
     internal var deviceStatePublicationScheduled = false
 
     // MARK: - Diagnostic counters
@@ -244,8 +245,12 @@ public class WhoopBleModule: Module {
                 self.connectionManager.syncOnBleQueue {
                     self.captureSuspended = true
                     self.stopManagedHistory()
+                    self.historyObserver.reset()
                 }
-                try self.uploader.configure(userId: userId, serverURL: serverURL, token: token, headers: headers)
+                let bindingChanged = try self.uploader.configure(
+                    userId: userId, serverURL: serverURL, token: token, headers: headers
+                )
+                if bindingChanged { self.dropRetainedHistorySummaries() }
                 self.connectionManager.syncOnBleQueue {
                     self.captureFailure = nil
                     self.captureSuspended = false
@@ -277,6 +282,7 @@ public class WhoopBleModule: Module {
 
         Function("disconnect") { [self] in
             self.connectionManager.bleQueue.async {
+                self.historyObserver.finish(reason: .disconnect)
                 self.stopManagedHistory()
                 self.connectionManager.disconnect { [weak self] in
                     self?.emitDeviceState()
@@ -304,6 +310,7 @@ public class WhoopBleModule: Module {
                 try self.connectionManager.syncOnBleQueue {
                     self.captureSuspended = true
                     self.stopManagedHistory()
+                    self.historyObserver.reset()
                     self.watchdog.stop()
                     try WhoopBleUploadRuntime.withUploaderForCleanup { uploader in
                         try uploader.purge(cutoff: retainedCutoff)
@@ -361,16 +368,6 @@ public class WhoopBleModule: Module {
                 promise.resolve(success)
             }
         }
-    }
-
-    private func parseIsoDate(_ value: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let parsed = formatter.date(from: value) {
-            return parsed
-        }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
     }
 
     /// Read capture eligibility on the BLE queue, including when a queued request settles.
@@ -449,6 +446,7 @@ public class WhoopBleModule: Module {
             guard captureFailure == nil else { return }
             captureFailure = error.localizedDescription
             stopManagedHistory()
+            historyObserver.finish(reason: .captureFailure)
             SentrySDK.capture(error: error)
             watchdog.stop()
             connectionManager.disconnect()

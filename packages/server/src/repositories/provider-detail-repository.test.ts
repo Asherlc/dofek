@@ -1,3 +1,4 @@
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BodyClickHouseStore } from "./body-clickhouse.ts";
 import {
@@ -237,6 +238,37 @@ describe("ProviderDetailRepository", () => {
   });
 
   describe("getRecords", () => {
+    it.each([
+      ["clinicalRecords", "coalesce(recorded_at, issued_at)", "America/Los_Angeles"],
+      ["healthEvents", "start_date", "America/Los_Angeles"],
+      ["dailyMetrics", '"date" >=', undefined],
+    ] as const)(
+      "applies the accessible date predicate to %s",
+      async (dataType, column, timezone) => {
+        const { db, execute } = makeRepository([]);
+        const repo = new ProviderDetailRepository(db, "user-1", undefined, {
+          timezone: "America/Los_Angeles",
+          accessWindow: {
+            kind: "limited",
+            paid: false,
+            reason: "free_recent_week",
+            startDate: "2026-04-13",
+            endDateExclusive: "2026-04-20",
+          },
+        });
+        await repo.getRecords("strava", dataType, 1, 0);
+        const { sql, params } = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0]);
+        expect(sql).toContain(column);
+        expect(params).toEqual(expect.arrayContaining(["2026-04-13", "2026-04-20"]));
+        if (timezone) {
+          expect(sql).toContain("AT TIME ZONE");
+          expect(params).toContain(timezone);
+        } else {
+          expect(sql).not.toContain("AT TIME ZONE");
+        }
+      },
+    );
+
     it("returns empty array when no data", async () => {
       const { repo } = makeRepository([]);
       const result = await repo.getRecords("strava", "activities", 50, 0);
@@ -621,7 +653,8 @@ describe("ProviderDetailRepository", () => {
       const deletionEventId = "10000000-0000-4000-8000-000000000001";
       const userId = "00000000-0000-4000-8000-000000000001";
       const txExecute = vi.fn().mockImplementation(async (_query: unknown) => {
-        if (txExecute.mock.calls.length === PROVIDER_DATA_TABLES.length + 1) {
+        // Call 1 takes the account lock; calls 2..N+1 delete tables; call N+2 is the outbox insert.
+        if (txExecute.mock.calls.length === PROVIDER_DATA_TABLES.length + 2) {
           return [
             {
               event_id: deletionEventId,
@@ -651,6 +684,10 @@ describe("ProviderDetailRepository", () => {
         userId,
       });
 
+      // The account lock is the first statement, so every later statement reads committed receipts.
+      expect(stringifyQuery(txExecute.mock.calls[0]?.[0])).toContain(
+        "pg_advisory_xact_lock(hashtextextended(",
+      );
       const deleteSql = txExecute.mock.calls.map((call) => stringifyQuery(call[0])).join("\n");
       expect(deleteSql).toContain("fitness.clinical_record");
       expect(deleteSql).toContain("fitness.imu_session");
@@ -658,7 +695,8 @@ describe("ProviderDetailRepository", () => {
       expect(deleteSql).not.toContain("fitness.oauth_token");
       expect(deleteSql).toContain("fitness.provider_data_generation");
       expect(deleteSql).toContain("fitness.provider_data_deletion_outbox");
-      expect(txExecute).toHaveBeenCalledTimes(PROVIDER_DATA_TABLES.length + 1);
+      // The account lock, one delete per provider table, then the generation advance and outbox.
+      expect(txExecute).toHaveBeenCalledTimes(PROVIDER_DATA_TABLES.length + 2);
       expect(mockTransaction).toHaveBeenCalledTimes(1);
     });
   });

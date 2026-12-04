@@ -1,4 +1,5 @@
 import type { Database } from "dofek/db";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import {
   type CreateFoodEntryInput as CreateFoodEntryInputData,
   FoodEntryCreateRepository,
@@ -33,8 +34,13 @@ export class FoodRepository extends FoodReadRepository {
   readonly #createRepository: FoodEntryCreateRepository;
   readonly #updateRepository: FoodEntryUpdateRepository;
 
-  constructor(db: Pick<Database, "execute">, userId: string, timezone: string) {
-    super(db, userId, timezone);
+  constructor(
+    db: Pick<Database, "execute">,
+    userId: string,
+    timezone: string,
+    accessWindow?: AccessWindow,
+  ) {
+    super(db, userId, timezone, accessWindow);
     this.#createRepository = new FoodEntryCreateRepository(db, userId, timezone);
     this.#updateRepository = new FoodEntryUpdateRepository(db, userId, timezone);
   }

@@ -384,7 +384,12 @@ describe("DurationCurvesRepository", () => {
     it("reads heart-rate duration rows from the ClickHouse analytics store", async () => {
       const { repo, sensorStore } = makeRepository([]);
       await repo.getHrCurve(ChartRange.fromDays(30));
-      expect(sensorStore.getHeartRateCurveRows).toHaveBeenCalledWith(30, "user-1", "UTC");
+      expect(sensorStore.getHeartRateCurveRows).toHaveBeenCalledWith(
+        30,
+        "user-1",
+        "UTC",
+        undefined,
+      );
     });
   });
 
@@ -419,19 +424,24 @@ describe("DurationCurvesRepository", () => {
     it("reads pace duration rows from the ClickHouse analytics store", async () => {
       const { repo, sensorStore } = makeRepository([]);
       await repo.getPaceCurve(ChartRange.fromDays(30));
-      expect(sensorStore.getPaceCurveRows).toHaveBeenCalledWith(30, "user-1", "UTC");
+      expect(sensorStore.getPaceCurveRows).toHaveBeenCalledWith(30, "user-1", "UTC", undefined);
     });
 
     it("passes null days through for unbounded selected ranges", async () => {
       const { repo, sensorStore } = makeRepository([]);
       await repo.getPaceCurve(ChartRange.fromDays(null));
-      expect(sensorStore.getPaceCurveRows).toHaveBeenCalledWith(null, "user-1", "UTC");
+      expect(sensorStore.getPaceCurveRows).toHaveBeenCalledWith(null, "user-1", "UTC", undefined);
     });
 
     it("passes null days through to heart rate rows for unbounded selected ranges", async () => {
       const { repo, sensorStore } = makeRepository([]);
       await repo.getHrCurve(ChartRange.fromDays(null));
-      expect(sensorStore.getHeartRateCurveRows).toHaveBeenCalledWith(null, "user-1", "UTC");
+      expect(sensorStore.getHeartRateCurveRows).toHaveBeenCalledWith(
+        null,
+        "user-1",
+        "UTC",
+        undefined,
+      );
     });
 
     it("converts numeric string fields to proper numbers", async () => {

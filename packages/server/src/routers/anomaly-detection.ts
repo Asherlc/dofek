@@ -38,7 +38,13 @@ export const anomalyDetectionRouter = router({
     .input(z.object({ endDate: endDateSchema }))
     .query(async ({ ctx, input }): Promise<AnomalyCheckResult> => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "anomalyDetection.check");
-      const repo = new AnomalyDetectionRepository(ctx.db, ctx.userId, ctx.timezone, sensorStore);
+      const repo = new AnomalyDetectionRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        sensorStore,
+        ctx.accessWindow,
+      );
       return repo.check(input.endDate);
     }),
 
@@ -50,7 +56,13 @@ export const anomalyDetectionRouter = router({
     .input(z.object({ days: z.number().default(90) }))
     .query(async ({ ctx, input }): Promise<AnomalyRow[]> => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "anomalyDetection.history");
-      const repo = new AnomalyDetectionRepository(ctx.db, ctx.userId, ctx.timezone, sensorStore);
+      const repo = new AnomalyDetectionRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        sensorStore,
+        ctx.accessWindow,
+      );
       return repo.getHistory(input.days, new Date().toISOString().slice(0, 10));
     }),
 });

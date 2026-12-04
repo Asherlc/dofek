@@ -43,7 +43,7 @@ export function registerOverviewInsightsTool(server: McpServer, context: DofekMc
         context.userId,
         requestedTimezone,
         context.sensorStore,
-      ).computeInsights(OVERVIEW_INSIGHTS_DAYS, end_date);
+      ).computeInsights(OVERVIEW_INSIGHTS_DAYS, end_date, context.accessWindow);
       return jsonToolResult(
         toOverviewInsightsOutput({ endDate: end_date, timezone: requestedTimezone, insights }),
       );

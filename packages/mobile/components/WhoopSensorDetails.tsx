@@ -97,7 +97,9 @@ export function WhoopSensorPanel() {
       inFlight = true;
       try {
         const native = await import("../modules/whoop-ble");
-        const stats = await native.getDataPathStats();
+        const stats = await native.getDataPathStats((error) =>
+          captureException(error, { source: "whoop-ble-history-summary" }),
+        );
         if (!disposed) {
           setLocalCapture(stats.buffers.sensorRecords);
           setCaptureError(null);

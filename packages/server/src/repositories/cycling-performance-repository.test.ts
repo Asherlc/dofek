@@ -33,6 +33,33 @@ function powerMetrics(
 }
 
 describe("CyclingPerformanceRepository", () => {
+  it("keeps rolling power efforts within the accessible history", async () => {
+    const query = vi.fn().mockResolvedValue([]);
+    const repository = new CyclingPerformanceRepository(
+      { execute: vi.fn() },
+      { query },
+      "user",
+      "UTC",
+      {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-08-26",
+        endDateExclusive: "2026-09-02",
+      },
+    );
+    await repository.listRange("2026-08-26", "2026-09-01");
+    expect(query).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(String),
+      expect.objectContaining({
+        startDate: "2026-08-26",
+        lookbackStartDate: "2026-08-26",
+        endDate: "2026-09-01",
+      }),
+    );
+  });
+
   it("withholds configured FTP attribution for a ride with power but no dated setting", async () => {
     vi.spyOn(CyclingThresholdRepository.prototype, "getForActivities").mockResolvedValue(new Map());
     const query = vi

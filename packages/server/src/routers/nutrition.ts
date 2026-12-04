@@ -7,7 +7,7 @@ export const nutritionRouter = router({
     .input(dateWindowInput)
     .query(async ({ ctx, input }) => {
       const startDate = computeStartDate(input.endDate, input.days);
-      const repo = new NutritionRepository(ctx.db, ctx.userId, ctx.timezone);
+      const repo = new NutritionRepository(ctx.db, ctx.userId, ctx.timezone, ctx.accessWindow);
       const days = await repo.getDailyNutrition(startDate);
       return days.map((day) => day.toDetail());
     }),

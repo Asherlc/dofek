@@ -1,4 +1,8 @@
-import type { RotationFrame, RotationPose } from "../contracts/activity-sensor-rotation.ts";
+import type {
+  RotationEstimatorState,
+  RotationFrame,
+  RotationPose,
+} from "../contracts/activity-sensor-rotation.ts";
 
 export interface MotionReading {
   offsetSeconds: number;
@@ -8,13 +12,13 @@ export interface MotionReading {
 }
 
 type Vector = readonly [number, number, number];
-type Quaternion = readonly [number, number, number, number];
+type Quaternion = [number, number, number, number];
 type TimedPose = { offset: number; orientation: Quaternion };
 
 const radiansToDegrees = 180 / Math.PI;
 export const maximumRotationGapSeconds = 0.25;
 
-function normalizeQuaternion(values: number[]): Quaternion | null {
+function normalizeQuaternion(values: readonly number[]): Quaternion | null {
   const [real, first, second, third] = values;
   if (
     values.length !== 4 ||
@@ -151,6 +155,7 @@ function displayPose(orientation: Quaternion, method: RotationPose["method"]): R
     pitchDegrees: Math.round(pitch * radiansToDegrees),
     headingDegrees: method === "tilt" ? null : Math.round(heading * radiansToDegrees),
     faces: cuboid(orientation),
+    orientation: [real, first, second, third],
   };
 }
 
@@ -178,51 +183,87 @@ function recent(pose: TimedPose | undefined, offsetSeconds: number): pose is Tim
   return pose !== undefined && offsetSeconds - pose.offset <= maximumRotationGapSeconds;
 }
 
+function applyReading(
+  state: RotationEstimatorState,
+  reading: MotionReading,
+  startOffsetSeconds: number,
+) {
+  const offset = reading.offsetSeconds;
+  const vector = accelerationReading(reading);
+  const inclination = vector ? tiltOrientation(vector) : null;
+  if (inclination) state.tilt = { offset, orientation: inclination };
+
+  const measured = reading.channel === "orientation" ? normalizeQuaternion(reading.vector) : null;
+  if (measured) state.recorded = { offset, orientation: measured };
+
+  // A standalone window can include preceding readings to seed tilt or recorded orientation.
+  if (offset < startOffsetSeconds) return;
+  const rate = angularRate(reading);
+  if (!rate) return;
+  if (recent(state.estimated, offset)) {
+    const elapsed = offset - state.estimated.offset;
+    if (elapsed > 0) {
+      const next = normalizeQuaternion(integrate(state.estimated.orientation, rate, elapsed));
+      state.estimated = next ? { offset, orientation: next } : undefined;
+    }
+  } else {
+    state.estimated = recent(state.tilt, offset)
+      ? { offset, orientation: state.tilt.orientation }
+      : undefined;
+  }
+}
+
+function poseAt(state: RotationEstimatorState, offsetSeconds: number): RotationPose | null {
+  if (recent(state.recorded, offsetSeconds))
+    return displayPose(state.recorded.orientation, "recorded");
+  if (recent(state.estimated, offsetSeconds))
+    return displayPose(state.estimated.orientation, "estimated");
+  if (recent(state.tilt, offsetSeconds)) return displayPose(state.tilt.orientation, "tilt");
+  return null;
+}
+
+/** Consumes ordered readings for one device. The previous page already rendered its endpoint. */
+export function createRotationFrameBuilder(
+  startOffsetSeconds: number,
+  endOffsetSeconds: number,
+  previousState?: RotationEstimatorState,
+) {
+  const state: RotationEstimatorState = { ...previousState };
+  const frames: RotationFrame[] = [];
+  const frameIntervals = Math.ceil((endOffsetSeconds - startOffsetSeconds) * 10);
+  let frameIndex = previousState ? 1 : 0;
+
+  function renderFrames(until: number, inclusive: boolean) {
+    while (frameIndex <= frameIntervals) {
+      const offsetSeconds = Math.min(endOffsetSeconds, startOffsetSeconds + frameIndex / 10);
+      if (offsetSeconds > until || (!inclusive && offsetSeconds === until)) break;
+      frames.push({ offsetSeconds, pose: poseAt(state, offsetSeconds) });
+      frameIndex++;
+    }
+  }
+
+  return {
+    add(reading: MotionReading) {
+      renderFrames(reading.offsetSeconds, false);
+      applyReading(state, reading, startOffsetSeconds);
+    },
+    finish() {
+      renderFrames(endOffsetSeconds, true);
+      return { frames, state };
+    },
+  };
+}
+
 /** Readings are ordered by timestamp and belong to one device and replay window. */
 export function buildRotationFrames(
   readings: readonly MotionReading[],
   startOffsetSeconds: number,
   endOffsetSeconds: number,
 ): RotationFrame[] {
-  const frames: RotationFrame[] = [];
-  const frameIntervals = Math.ceil((endOffsetSeconds - startOffsetSeconds) * 10);
-  let readingIndex = 0;
-  let recorded: TimedPose | undefined;
-  let estimated: TimedPose | undefined;
-  let tilt: TimedPose | undefined;
-  for (let frameIndex = 0; frameIndex <= frameIntervals; frameIndex++) {
-    const offsetSeconds = Math.min(endOffsetSeconds, startOffsetSeconds + frameIndex / 10);
-    for (let reading = readings[readingIndex]; reading; reading = readings[readingIndex]) {
-      const offset = reading.offsetSeconds;
-      if (offset > offsetSeconds) break;
-      readingIndex++;
-      const vector = accelerationReading(reading);
-      const inclination = vector ? tiltOrientation(vector) : null;
-      if (inclination) tilt = { offset, orientation: inclination };
-
-      const measured =
-        reading.channel === "orientation" ? normalizeQuaternion(reading.vector) : null;
-      if (measured) recorded = { offset, orientation: measured };
-
-      // Earlier readings can seed tilt or supply a fresh recorded pose. Heading estimates start here.
-      if (offset < startOffsetSeconds) continue;
-      const rate = angularRate(reading);
-      if (!rate) continue;
-      if (recent(estimated, offset)) {
-        const elapsed = offset - estimated.offset;
-        if (elapsed > 0)
-          estimated = { offset, orientation: integrate(estimated.orientation, rate, elapsed) };
-      } else {
-        estimated = recent(tilt, offset) ? { offset, orientation: tilt.orientation } : undefined;
-      }
-    }
-
-    let pose: RotationPose | null = null;
-    if (recent(recorded, offsetSeconds)) pose = displayPose(recorded.orientation, "recorded");
-    else if (recent(estimated, offsetSeconds))
-      pose = displayPose(estimated.orientation, "estimated");
-    else if (recent(tilt, offsetSeconds)) pose = displayPose(tilt.orientation, "tilt");
-    frames.push({ offsetSeconds, pose });
+  const builder = createRotationFrameBuilder(startOffsetSeconds, endOffsetSeconds);
+  for (const reading of readings) {
+    if (reading.offsetSeconds > endOffsetSeconds) break;
+    builder.add(reading);
   }
-  return frames;
+  return builder.finish().frames;
 }

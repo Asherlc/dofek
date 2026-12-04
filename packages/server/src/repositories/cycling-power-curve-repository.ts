@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import {
+  type AccessWindow,
+  clickHouseAccessParams,
+  clickHouseAccessPredicate,
+} from "../billing/entitlement.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import {
   selectNearbyWeight,
@@ -128,10 +133,11 @@ export interface CyclingPowerCurvePage {
   next_cursor: string | null;
 }
 
-function filterSql(alias: string): string {
+function filterSql(alias: string, accessWindow?: AccessWindow): string {
+  const accessPredicate = clickHouseAccessPredicate(accessWindow, `${alias}.started_at`);
   return `
     ${alias}.user_id = {userId:UUID}
-    AND ${alias}.is_deleted = 0
+    AND ${alias}.is_deleted = 0${accessPredicate ? `\n    ${accessPredicate}` : ""}
     AND toDate(toTimeZone(${alias}.started_at, {timezone:String}))
       BETWEEN toDate({startDate:String}) AND toDate({endDate:String})
     AND ${alias}.canonical_type = 'cycling'
@@ -202,7 +208,11 @@ function customCursorClause(cursor: CurveCursor | null): string {
   )`;
 }
 
-function standardSql(mode: "bests" | "page", cursor: CurveCursor | null): string {
+function standardSql(
+  mode: "bests" | "page",
+  cursor: CurveCursor | null,
+  accessWindow?: AccessWindow,
+): string {
   const cursorFilter = cursorClause(cursor, "power_curve");
   const suffix =
     mode === "bests"
@@ -219,7 +229,7 @@ function standardSql(mode: "bests" | "page", cursor: CurveCursor | null): string
     INNER JOIN analytics.deduped_activities AS activity FINAL
       ON activity.activity_id = power_curve.activity_id
       AND activity.user_id = power_curve.user_id
-    WHERE ${filterSql("activity")}
+    WHERE ${filterSql("activity", accessWindow)}
       AND power_curve.is_deleted = 0
       AND power_curve.duration_seconds IN ({durations:Array(UInt32)})
       ${cursorFilter}
@@ -227,7 +237,11 @@ function standardSql(mode: "bests" | "page", cursor: CurveCursor | null): string
     SETTINGS prefer_column_name_to_alias = 1`;
 }
 
-function customSql(mode: "bests" | "page", cursor: CurveCursor | null): string {
+function customSql(
+  mode: "bests" | "page",
+  cursor: CurveCursor | null,
+  accessWindow?: AccessWindow,
+): string {
   const cursorFilter = customCursorClause(cursor);
   const suffix =
     mode === "bests"
@@ -264,7 +278,7 @@ function customSql(mode: "bests" | "page", cursor: CurveCursor | null): string {
         activity_id, user_id, started_at, canonical_type, source_providers,
         member_activity_ids
       FROM analytics.deduped_activities FINAL
-      WHERE ${filterSql("analytics.deduped_activities")}
+      WHERE ${filterSql("analytics.deduped_activities", accessWindow)}
     ),
     power_sample_groups AS (
       SELECT
@@ -608,11 +622,18 @@ export class CyclingPowerCurveRepository {
   readonly #store: Pick<ActivitySensorStore, "query">;
   readonly #userId: string;
   readonly #timezone: string;
+  readonly #accessWindow?: AccessWindow;
 
-  constructor(store: Pick<ActivitySensorStore, "query">, userId: string, timezone: string) {
+  constructor(
+    store: Pick<ActivitySensorStore, "query">,
+    userId: string,
+    timezone: string,
+    accessWindow?: AccessWindow,
+  ) {
     this.#store = store;
     this.#userId = userId;
     this.#timezone = timezone;
+    this.#accessWindow = accessWindow;
   }
 
   async listRange(input: CyclingPowerCurveInput): Promise<CyclingPowerCurvePage> {
@@ -635,6 +656,7 @@ export class CyclingPowerCurveRepository {
       modalities: input.modalities,
       providers: input.providers,
       pageLimit: input.limit + 1,
+      ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
       ...(cursor
         ? {
             cursorDuration: cursor.duration,
@@ -648,19 +670,27 @@ export class CyclingPowerCurveRepository {
     const bestRows: CurveRow[] = [];
     if (modelDurations.length) {
       bestRows.push(
-        ...(await this.#store.query(curveRowSchema, standardSql("bests", null), {
-          ...params,
-          durations: modelDurations,
-        })),
+        ...(await this.#store.query(
+          curveRowSchema,
+          standardSql("bests", null, this.#accessWindow),
+          {
+            ...params,
+            durations: modelDurations,
+          },
+        )),
       );
     }
     if (customDurations.length) {
       bestRows.push(
         ...(
-          await this.#store.query(customCurveRowSchema, customSql("bests", null), {
-            ...params,
-            durations: customDurations,
-          })
+          await this.#store.query(
+            customCurveRowSchema,
+            customSql("bests", null, this.#accessWindow),
+            {
+              ...params,
+              durations: customDurations,
+            },
+          )
         ).map(normalizeCustomCurveRow),
       );
     }
@@ -668,19 +698,27 @@ export class CyclingPowerCurveRepository {
     const pageRows: CurveRow[] = [];
     if (input.includeActivityCurve && modelDurations.length) {
       pageRows.push(
-        ...(await this.#store.query(curveRowSchema, standardSql("page", cursor), {
-          ...params,
-          durations: modelDurations,
-        })),
+        ...(await this.#store.query(
+          curveRowSchema,
+          standardSql("page", cursor, this.#accessWindow),
+          {
+            ...params,
+            durations: modelDurations,
+          },
+        )),
       );
     }
     if (input.includeActivityCurve && customDurations.length) {
       pageRows.push(
         ...(
-          await this.#store.query(customCurveRowSchema, customSql("page", cursor), {
-            ...params,
-            durations: customDurations,
-          })
+          await this.#store.query(
+            customCurveRowSchema,
+            customSql("page", cursor, this.#accessWindow),
+            {
+              ...params,
+              durations: customDurations,
+            },
+          )
         ).map(normalizeCustomCurveRow),
       );
     }
@@ -691,6 +729,7 @@ export class CyclingPowerCurveRepository {
       this.#timezone,
       input.startDate,
       input.endDate,
+      { accessWindow: this.#accessWindow },
     );
     const toEffort = (row: CurveRow) =>
       toCyclingPowerCurveEffort(row, selectNearbyWeight(row.activity_date, weightObservations));

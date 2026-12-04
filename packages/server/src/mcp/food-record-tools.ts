@@ -277,7 +277,12 @@ async function loadDaySummary(
   context: DofekMcpContext,
   date: string,
 ): Promise<DayNutritionPreview | null> {
-  const foodRepository = new FoodRepository(context.db, context.userId, context.timezone);
+  const foodRepository = new FoodRepository(
+    context.db,
+    context.userId,
+    context.timezone,
+    context.accessWindow,
+  );
   const { summary } = await foodRepository.nutritionTotalsByDate(date);
   return summary === null ? null : toDayNutritionPreview(date, summary);
 }
@@ -296,6 +301,7 @@ export function registerFoodRecordTools(server: McpServer, context: DofekMcpCont
     database: context.db,
     userId: context.userId,
     actor: { channel: "mcp", clientId: context.clientId },
+    accessWindow: context.accessWindow,
   });
 
   registerAuthorizedTool(
@@ -321,14 +327,17 @@ export function registerFoodRecordTools(server: McpServer, context: DofekMcpCont
       const rangeError = dateRangeToolError(start_date, end_date);
       if (rangeError) return rangeError;
       return foodToolResult(async () => {
-        const result = await repository.search({
-          startDate: start_date,
-          endDate: end_date,
-          query: query ?? null,
-          visibility: visibility ?? "visible",
-          cursor: cursor ? { recordId: cursor.record_id } : null,
-          limit: limit ?? 50,
-        });
+        const result = await repository.search(
+          {
+            startDate: start_date,
+            endDate: end_date,
+            query: query ?? null,
+            visibility: visibility ?? "visible",
+            cursor: cursor ? { recordId: cursor.record_id } : null,
+            limit: limit ?? 50,
+          },
+          context.accessWindow,
+        );
         return {
           items: result.items.map(foodRecordToTransport),
           next_cursor: result.nextCursor ? { record_id: result.nextCursor.recordId } : null,
@@ -352,7 +361,7 @@ export function registerFoodRecordTools(server: McpServer, context: DofekMcpCont
     async ({ record_id }) => {
       requireMcpScope(context.scopes, "nutrition:read");
       return foodToolResult(async () => {
-        const record = await repository.get(record_id);
+        const record = await repository.get(record_id, context.accessWindow);
         return record ? foodRecordToTransport(record) : null;
       });
     },
@@ -594,7 +603,16 @@ export function registerFoodRecordTools(server: McpServer, context: DofekMcpCont
     async ({ record_id, cursor, limit }) => {
       requireMcpScope(context.scopes, "nutrition:read");
       return foodToolResult(async () =>
-        historyToTransport(await repository.history(record_id, cursor ?? null, limit ?? 50)),
+        historyToTransport(
+          await repository.history(
+            record_id,
+            cursor ?? null,
+            limit ?? 50,
+            context.accessWindow
+              ? { window: context.accessWindow, timezone: context.timezone }
+              : undefined,
+          ),
+        ),
       );
     },
     reportUnexpectedFoodRecordError,

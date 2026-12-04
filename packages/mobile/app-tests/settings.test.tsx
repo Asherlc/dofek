@@ -990,6 +990,12 @@ describe("SettingsScreen billing", () => {
     render(<SettingsScreen />);
 
     await waitFor(() => expect(screen.getByText("Dofek Premium")).toBeTruthy());
+    expect(
+      screen.getByText(
+        "Unlock your full health and fitness history, including long-term trends for workouts, sleep, and nutrition.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Renews monthly until canceled.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Subscribe for $4.99/month" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Terms of Use (EULA)" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Privacy Policy" })).toBeTruthy();

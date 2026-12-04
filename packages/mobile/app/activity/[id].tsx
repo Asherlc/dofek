@@ -691,7 +691,6 @@ function ActivityDetailScreen({ id }: { id: string }) {
           )}
           {isCycling && <PlannedIntervalComparison rows={plannedIntervals.data ?? []} />}
           <ActivityPerceivedExertion value={activity.perceivedExertion} />
-          <ActivitySensorRotation activityId={id} />
           {isCycling && cyclingProgression.error ? (
             <QueryStatePanel variant="error" message={cyclingProgression.error.message} />
           ) : null}
@@ -968,6 +967,8 @@ function ActivityDetailScreen({ id }: { id: string }) {
           />
         </View>
       ) : null}
+
+      {showOverview ? <ActivitySensorRotation activityId={id} /> : null}
 
       <ActivityExportMenu
         visible={exportModalVisible}

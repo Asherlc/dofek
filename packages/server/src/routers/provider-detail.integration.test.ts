@@ -8,6 +8,7 @@ import { setupTestDatabase, type TestContext } from "../../../../src/db/test-hel
 import { executeWithSchema } from "../../../../src/db/typed-sql.ts";
 import { createIntegrationMswFixture } from "../../../../src/test/early-msw-lifecycle.ts";
 import { failOnUnhandledExternalRequest } from "../../../../src/test/msw.ts";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import { providerDetailRouter } from "./provider-detail.ts";
 import { makeMockSensorStore } from "./test-helpers.ts";
 
@@ -60,11 +61,12 @@ describe("provider detail operation fences (integration)", () => {
     }
   });
 
-  function caller() {
+  function caller(accessWindow?: AccessWindow) {
     return providerDetailRouter.createCaller({
       db: context.db,
       userId,
       timezone: "UTC",
+      accessWindow,
       sensorStore: makeMockSensorStore(),
       accountErasureRestoreLedger: {
         findIntent: async () => null,
@@ -74,6 +76,50 @@ describe("provider detail operation fences (integration)", () => {
       },
     });
   }
+
+  it("excludes older provider activities before pagination, lookups and record filters", async () => {
+    const olderId = "30000000-0000-4000-8000-000000000051";
+    const recentId = "30000000-0000-4000-8000-000000000052";
+    const futureId = "30000000-0000-4000-8000-000000000053";
+    await context.db.execute(sql`
+      INSERT INTO fitness.activity (id, provider_id, user_id, external_id, canonical_type, provider_type, started_at)
+      VALUES (${olderId}, 'garmin', ${userId}, 'history-ride', 'cycling', 'cycling', '2026-06-07T10:00:00Z'),
+             (${recentId}, 'garmin', ${userId}, 'history-run', 'running', 'running', '2026-06-08T10:00:00Z'),
+             (${futureId}, 'garmin', ${userId}, 'future-ride', 'cycling', 'cycling', '2026-06-15T10:00:00Z')
+    `);
+    try {
+      const input = { providerId: "garmin", dataType: "activities" as const };
+      const paid = caller();
+      const limited = caller({
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-06-08",
+        endDateExclusive: "2026-06-15",
+      });
+
+      await expect(paid.records({ ...input, limit: 1 })).resolves.toMatchObject({
+        rows: [{ id: futureId }],
+      });
+      await expect(paid.records({ ...input, limit: 1, offset: 2 })).resolves.toMatchObject({
+        rows: [{ id: olderId }],
+      });
+      await expect(limited.records({ ...input, limit: 1 })).resolves.toMatchObject({
+        rows: [{ id: recentId }],
+      });
+      await expect(limited.records({ ...input, limit: 1, offset: 1 })).resolves.toMatchObject({
+        rows: [],
+      });
+      await expect(limited.recordDetail({ ...input, recordId: olderId })).resolves.toBeNull();
+      await expect(limited.recordFilterOptions(input)).resolves.toMatchObject({
+        canonical_type: [{ value: "running" }],
+      });
+    } finally {
+      await context.db.execute(
+        sql`DELETE FROM fitness.activity WHERE id IN (${olderId}, ${recentId}, ${futureId})`,
+      );
+    }
+  });
 
   it("retains the independently committed rotated authorization when disconnect revocation fails", async () => {
     let deregistrations = 0;

@@ -38,6 +38,28 @@ const rawRow = {
 };
 
 describe("RecoveryBaselineRepository", () => {
+  it("keeps the measured value while withholding the long baseline and comparison", async () => {
+    const repository = new RecoveryBaselineRepository(
+      "00000000-0000-4000-8000-000000000001",
+      {
+        query: vi.fn().mockResolvedValue([rawRow]),
+      },
+      {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-07-23",
+        endDateExclusive: "2026-07-30",
+      },
+    );
+    const [day] = await repository.listRange("2026-07-23", "2026-07-29");
+    expect(day?.metrics[0]).toMatchObject({
+      value: 72,
+      baseline: { mean: null, zScore: null, sampleCount: 0, coverage: 0 },
+      comparison: { delta: null, direction: "unknown" },
+    });
+  });
+
   it("maps one compact daily recovery row into all recovery baseline metrics", async () => {
     const sensorStore = { query: vi.fn().mockResolvedValue([rawRow]) };
     const repository = new RecoveryBaselineRepository(

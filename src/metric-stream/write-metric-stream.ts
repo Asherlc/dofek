@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { getProviderDataGenerations } from "../db/provider-data-deletion.ts";
 import type { Database } from "../db/typed-sql.ts";
+import { recordActivityMotionDelivery } from "./activity-motion-delivery.ts";
 import type { MetricStreamEventV2, MetricStreamRowInput } from "./events.ts";
 import type { MetricStreamEventPublisher } from "./publisher.ts";
 import { runWithMetricStreamWriteDatabase } from "./write-fence-context.ts";
@@ -9,6 +10,9 @@ export interface WriteMetricStreamRowsOptions {
   database: Database;
   publisher: MetricStreamEventPublisher;
   rows: readonly MetricStreamRowInput[];
+  partitionKey?: string;
+  /** Records activity motion delivery evidence for the published rows. */
+  trackActivityMotion?: boolean;
 }
 
 export interface WriteMetricStreamRowsResult {
@@ -92,7 +96,11 @@ export async function writeMetricStreamRows(
       const prepared = await prepareMetricStreamRows(transaction, options.rows);
       const events = await options.publisher.publishRows(prepared.rows, {
         operationRevision: prepared.operationRevision,
+        ...(options.partitionKey ? { partitionKey: options.partitionKey } : {}),
       });
+      if (options.trackActivityMotion) {
+        await recordActivityMotionDelivery(transaction, events);
+      }
       return {
         events,
         published: events.length,

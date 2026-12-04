@@ -11,7 +11,7 @@ import {
 } from "./repeated-efforts-output.ts";
 import { requireMcpScope } from "./token-repository.ts";
 import { jsonToolResult } from "./tool-result.ts";
-import { assertDateRange } from "./tool-utils.ts";
+import { restrictHistoryRange } from "./tool-utils.ts";
 
 export function registerRepeatedEffortsTool(server: McpServer, context: DofekMcpContext): void {
   registerAuthorizedTool(
@@ -39,7 +39,11 @@ export function registerRepeatedEffortsTool(server: McpServer, context: DofekMcp
     },
     async (input) => {
       requireMcpScope(context.scopes, "activity:read");
-      assertDateRange(input.start_date, input.end_date);
+      const { start_date, end_date } = restrictHistoryRange(
+        input.start_date,
+        input.end_date,
+        context.accessWindow,
+      );
       if (!context.sensorStore)
         throw new Error("find_repeated_efforts requires the ClickHouse analytics store");
       const result = await new RepeatedEffortsRepository(
@@ -47,9 +51,10 @@ export function registerRepeatedEffortsTool(server: McpServer, context: DofekMcp
         context.sensorStore,
         context.userId,
         context.timezone,
+        context.accessWindow,
       ).find({
-        startDate: input.start_date,
-        endDate: input.end_date,
+        startDate: start_date,
+        endDate: end_date,
         minimumRepetitions: input.minimum_repetitions,
         equivalenceStrength: input.equivalence_strength,
         effortKind: input.effort_kind,

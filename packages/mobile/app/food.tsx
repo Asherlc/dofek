@@ -175,6 +175,8 @@ export default function FoodScreen() {
                 : "Food entries could not be read."
             }
           />
+        ) : resolution.status === "access_restricted" ? (
+          <QueryStatePanel variant="empty" message={resolution.message} />
         ) : (
           MEALS.map(({ key, label }) => (
             <MealSection

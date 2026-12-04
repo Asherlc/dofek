@@ -10,6 +10,12 @@ import { createProviderArtifactStorageFromEnv } from "dofek/provider-artifact-st
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
+  type AccessWindow,
+  clickHouseAccessParams,
+  clickHouseAccessPredicate,
+  dateAccessPredicate,
+} from "../billing/entitlement.ts";
+import {
   assertSqlColumnName,
   buildClickHouseFilterClauses,
   buildPostgresFilterConditions,
@@ -359,15 +365,40 @@ export class ProviderDetailRepository {
   // Postgres: body measurements (analytics.v_body_measurement) and the
   // Redpanda-fed metric stream (ingest.metric_stream).
   readonly #clickHouse: BodyClickHouseStore | undefined;
+  readonly #accessWindow: AccessWindow | undefined;
+  readonly #timezone: string;
 
   constructor(
     db: Pick<Database, "execute" | "transaction">,
     userId: string,
     clickHouse?: BodyClickHouseStore,
+    history?: { timezone: string; accessWindow: AccessWindow },
   ) {
     this.#db = db;
     this.#userId = userId;
     this.#clickHouse = clickHouse;
+    this.#accessWindow = history?.accessWindow;
+    this.#timezone = history?.timezone ?? "UTC";
+  }
+
+  #postgresHistoryClause(dataType: DataType): SQL {
+    const column = sql.identifier(tableInfo(dataType).orderColumn);
+    switch (dataType) {
+      case "clinicalRecords":
+        return dateAccessPredicate(
+          this.#accessWindow,
+          sql`(coalesce(recorded_at, issued_at) AT TIME ZONE ${this.#timezone})::date`,
+        );
+      case "activities":
+      case "sleepSessions":
+      case "healthEvents":
+        return dateAccessPredicate(
+          this.#accessWindow,
+          sql`(${column} AT TIME ZONE ${this.#timezone})::date`,
+        );
+      default:
+        return dateAccessPredicate(this.#accessWindow, sql`${column}`);
+    }
   }
 
   /** Distinct dropdown values for sync history filters scoped to a provider. */
@@ -420,11 +451,7 @@ export class ProviderDetailRepository {
 
     const entries = await Promise.all(
       columns.map(async (column) => {
-        const values = await this.#queryDistinctPostgresValues(
-          tableInfo(dataType).table,
-          providerId,
-          column,
-        );
+        const values = await this.#queryDistinctPostgresValues(dataType, providerId, column);
         return [column, values.map((value) => ({ value }))] as const;
       }),
     );
@@ -445,28 +472,28 @@ export class ProviderDetailRepository {
         sql`SELECT data_type
             FROM (
               SELECT 'activities'::text AS data_type
-              WHERE EXISTS (SELECT 1 FROM fitness.activity WHERE user_id = ${this.#userId} AND provider_id = ${providerId})
+              WHERE EXISTS (SELECT 1 FROM fitness.activity WHERE user_id = ${this.#userId} AND provider_id = ${providerId} ${this.#postgresHistoryClause("activities")})
               UNION ALL
               SELECT 'dailyMetrics'::text
-              WHERE EXISTS (SELECT 1 FROM fitness.daily_metrics WHERE user_id = ${this.#userId} AND provider_id = ${providerId})
+              WHERE EXISTS (SELECT 1 FROM fitness.daily_metrics WHERE user_id = ${this.#userId} AND provider_id = ${providerId} ${this.#postgresHistoryClause("dailyMetrics")})
               UNION ALL
               SELECT 'sleepSessions'::text
-              WHERE EXISTS (SELECT 1 FROM fitness.sleep_session WHERE user_id = ${this.#userId} AND provider_id = ${providerId})
+              WHERE EXISTS (SELECT 1 FROM fitness.sleep_session WHERE user_id = ${this.#userId} AND provider_id = ${providerId} ${this.#postgresHistoryClause("sleepSessions")})
               UNION ALL
               SELECT 'foodEntries'::text
-              WHERE EXISTS (SELECT 1 FROM fitness.food_entry WHERE user_id = ${this.#userId} AND provider_id = ${providerId})
+              WHERE EXISTS (SELECT 1 FROM fitness.food_entry WHERE user_id = ${this.#userId} AND provider_id = ${providerId} ${this.#postgresHistoryClause("foodEntries")})
               UNION ALL
               SELECT 'healthEvents'::text
-              WHERE EXISTS (SELECT 1 FROM fitness.health_event WHERE user_id = ${this.#userId} AND provider_id = ${providerId})
+              WHERE EXISTS (SELECT 1 FROM fitness.health_event WHERE user_id = ${this.#userId} AND provider_id = ${providerId} ${this.#postgresHistoryClause("healthEvents")})
               UNION ALL
               SELECT 'nutritionDaily'::text
-              WHERE EXISTS (SELECT 1 FROM fitness.v_nutrition_provider_daily WHERE user_id = ${this.#userId} AND provider_id = ${providerId})
+              WHERE EXISTS (SELECT 1 FROM fitness.v_nutrition_provider_daily WHERE user_id = ${this.#userId} AND provider_id = ${providerId} ${this.#postgresHistoryClause("nutritionDaily")})
               UNION ALL
               SELECT 'clinicalRecords'::text
-              WHERE EXISTS (SELECT 1 FROM fitness.clinical_record WHERE user_id = ${this.#userId} AND provider_id = ${providerId})
+              WHERE EXISTS (SELECT 1 FROM fitness.clinical_record WHERE user_id = ${this.#userId} AND provider_id = ${providerId} ${this.#postgresHistoryClause("clinicalRecords")})
               UNION ALL
               SELECT 'climbingLogEntries'::text
-              WHERE EXISTS (SELECT 1 FROM fitness.climbing_log_entry WHERE user_id = ${this.#userId} AND provider_id = ${providerId})
+              WHERE EXISTS (SELECT 1 FROM fitness.climbing_log_entry WHERE user_id = ${this.#userId} AND provider_id = ${providerId} ${this.#postgresHistoryClause("climbingLogEntries")})
             ) AS available_data_types`,
       ),
       this.#clickHouse.query(
@@ -478,6 +505,7 @@ export class ProviderDetailRepository {
             FROM analytics.v_body_measurement
             WHERE user_id = {userId:UUID}
               AND provider_id = {providerId:String}
+              ${clickHouseAccessPredicate(this.#accessWindow, "recorded_at")}
             LIMIT 1
 
             UNION ALL
@@ -487,10 +515,15 @@ export class ProviderDetailRepository {
             WHERE user_id = {userId:UUID}
               AND provider_id = {providerId:String}
               AND is_deleted = 0
+              ${clickHouseAccessPredicate(this.#accessWindow, "recorded_at")}
             LIMIT 1
           )
         `,
-        { userId: this.#userId, providerId },
+        {
+          userId: this.#userId,
+          providerId,
+          ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
+        },
       ),
     ]);
 
@@ -551,6 +584,7 @@ export class ProviderDetailRepository {
         : sql`${sql.raw(info.orderColumn)} DESC`;
     const query = sql`SELECT ${sql.raw(listColumns(dataType))} FROM ${source}
               WHERE ${sql.join(whereConditions, sql` AND `)}
+              ${this.#postgresHistoryClause(dataType)}
               ORDER BY ${ordering}
               LIMIT ${limit}
               OFFSET ${offset}`;
@@ -568,7 +602,8 @@ export class ProviderDetailRepository {
       return new ClimbingActivityLogEntryRepository(
         this.#db,
         this.#userId,
-        "UTC",
+        this.#timezone,
+        this.#accessWindow,
       ).getProviderLogEntry(providerId, recordId);
     }
     const info = tableInfo(dataType);
@@ -587,6 +622,7 @@ export class ProviderDetailRepository {
               WHERE user_id = ${this.#userId}
                 AND provider_id = ${providerId}
                 AND ${sql.raw(info.idColumn)} = ${recordId}
+                ${this.#postgresHistoryClause(dataType)}
               LIMIT 1`;
 
     const rows = await executeWithSchema(this.#db, genericRowSchema, query);
@@ -594,7 +630,7 @@ export class ProviderDetailRepository {
   }
 
   async #queryDistinctPostgresValues(
-    table: string,
+    dataType: DataType,
     providerId: string,
     column: string,
   ): Promise<string[]> {
@@ -603,10 +639,11 @@ export class ProviderDetailRepository {
       this.#db,
       distinctValueSchema,
       sql`SELECT DISTINCT ${sql.raw(column)} AS value
-          FROM ${sql.raw(table)}
+          FROM ${sql.raw(tableInfo(dataType).table)}
           WHERE user_id = ${this.#userId}
             AND provider_id = ${providerId}
             AND ${sql.raw(column)} IS NOT NULL
+            ${this.#postgresHistoryClause(dataType)}
           ORDER BY value
           LIMIT ${MAX_DISTINCT_FILTER_OPTIONS}`,
     );
@@ -637,6 +674,7 @@ export class ProviderDetailRepository {
               AND ${column} IS NOT NULL
               AND toString(${column}) != ''
               ${extraWhere}
+              ${clickHouseAccessPredicate(this.#accessWindow, "recorded_at")}
             ORDER BY value
             LIMIT {limit:UInt32}
           `,
@@ -644,6 +682,7 @@ export class ProviderDetailRepository {
             userId: this.#userId,
             providerId,
             limit: MAX_DISTINCT_FILTER_OPTIONS,
+            ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
           },
         );
         return [column, rows.map((row) => ({ value: row.value }))] as const;
@@ -678,6 +717,7 @@ export class ProviderDetailRepository {
           AND provider_id = {providerId:String}
           ${recordFilter}
           ${filterClause}
+          ${clickHouseAccessPredicate(this.#accessWindow, "recorded_at")}
         ORDER BY ${info.orderColumn} DESC
         LIMIT {limit:UInt32}
         OFFSET {offset:UInt32}
@@ -689,6 +729,7 @@ export class ProviderDetailRepository {
         limit,
         offset,
         ...filterParams,
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
       },
     );
   }
@@ -752,6 +793,7 @@ export class ProviderDetailRepository {
         WHERE version_rank = 1
           AND is_deleted = 0
           ${filterClause}
+          ${clickHouseAccessPredicate(this.#accessWindow, "ranked_versions.recorded_at")}
         ORDER BY recorded_at DESC
         LIMIT {limit:UInt32}
         OFFSET {offset:UInt32}
@@ -763,6 +805,7 @@ export class ProviderDetailRepository {
         limit,
         offset,
         ...filterParams,
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
       },
     );
   }
@@ -841,6 +884,11 @@ export class ProviderDetailRepository {
   async requestProviderDataDeletion(providerId: string): Promise<ProviderDataDeletionRequest> {
     const eventId = randomUUID();
     return this.#db.transaction(async (transaction) => {
+      // Take the account write-fence lock before any statement snapshots: a receipt that holds
+      // the lock must commit before the deletion reads or advances the generation.
+      await transaction.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${this.#userId}::text, 0))`,
+      );
       await this.#deleteProviderTablesInTransaction(transaction, providerId, PROVIDER_DATA_TABLES);
       return createProviderDataDeletionRequest(transaction, this.#userId, providerId, eventId);
     });

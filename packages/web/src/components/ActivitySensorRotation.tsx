@@ -2,56 +2,135 @@ import { formatDurationSeconds } from "@dofek/format/format";
 import {
   advanceReplayPosition,
   initialReplayPosition,
+  loadRotationFrames,
+  loadRotationTimeline,
+  motionDeviceTypeLabel,
   replayFrameAt,
   replayWindowOffset,
+  rotationBandPolygons,
   rotationReplayTickMilliseconds,
 } from "@dofek/imu/replay";
-import { chartColors } from "@dofek/scoring/colors";
+import { processingPollInterval } from "@dofek/providers/processing-status";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AppRouterOutputs } from "dofek-server/router";
 import { useEffect, useId, useState } from "react";
 import { trpc } from "../lib/trpc.ts";
 import { QueryStatePanel } from "./QueryStatePanel.tsx";
 
-type Device = AppRouterOutputs["activitySensorRotation"]["devices"]["devices"][number];
-const faceColors = {
-  top: chartColors.teal,
-  bottom: chartColors.blue,
-  front: chartColors.emerald,
-  back: chartColors.green,
-  left: chartColors.purple,
-  right: chartColors.orange,
-};
+type Inventory = AppRouterOutputs["activitySensorRotation"]["devices"];
+type TimelineCursor = NonNullable<
+  AppRouterOutputs["activitySensorRotation"]["timelinePage"]["nextCursor"]
+>;
+type MotionDevice = NonNullable<Inventory["motionDevices"]>[number];
+type ReadyDevice = Extract<MotionDevice, { status: "ready" }>;
+type Pose = NonNullable<
+  AppRouterOutputs["activitySensorRotation"]["replay"]["frames"][number]["pose"]
+>;
+
 const methodLabels = {
   recorded: "Recorded orientation",
   estimated: "Estimated rotation",
   tilt: "Tilt only",
 };
+// Non-WHOOP and legacy playback draws the faces in one muted gray.
+const mutedFaceFill = "#7d838b";
+
+/** Older responses carry only `devices`; those slots take the generic type and existing label. */
+function motionDevicesFor(inventory: Inventory): MotionDevice[] {
+  return (
+    inventory.motionDevices ??
+    inventory.devices.map(
+      (device): MotionDevice => ({
+        status: "ready",
+        deviceKey: device.sourceId,
+        deviceName: device.label,
+        deviceType: "unknown",
+        sourceId: device.sourceId,
+        firstOffsetSeconds: device.firstOffsetSeconds,
+      }),
+    )
+  );
+}
+
+function PoseArtwork({ pose, deviceType }: { pose: Pose; deviceType: string }) {
+  const band =
+    deviceType === "whoop" && pose.orientation ? rotationBandPolygons(pose.orientation) : null;
+  return (
+    <svg aria-hidden="true" width="176" height="152" viewBox="0 0 100 100">
+      {band
+        ? band.map(({ points, fill }) => (
+            <polygon key={points} points={points} fill={fill} stroke={fill} strokeWidth="0.35" />
+          ))
+        : pose.faces.map(({ face, points }) => (
+            <polygon
+              key={face}
+              points={points}
+              fill={mutedFaceFill}
+              stroke="var(--color-page)"
+              strokeWidth="0.7"
+            />
+          ))}
+    </svg>
+  );
+}
 
 function SensorReplay({
   activityId,
   device,
   duration,
+  continuousReplay,
 }: {
   activityId: string;
-  device: Device;
+  device: ReadyDevice;
   duration: number;
+  continuousReplay: boolean;
 }) {
   const initialTime = initialReplayPosition(device.firstOffsetSeconds, duration);
   const [elapsed, setElapsed] = useState(initialTime);
   const [playing, setPlaying] = useState(false);
   const position = Math.min(elapsed, duration);
-  const offsetSeconds = replayWindowOffset(position, device.firstOffsetSeconds, duration);
-  const query = trpc.activitySensorRotation.replay.useQuery({
-    id: activityId,
-    sourceId: device.sourceId,
-    offsetSeconds,
+  const { client } = trpc.useUtils();
+  const queryClient = useQueryClient();
+  const queryKey = [
+    "activitySensorRotationFullReplay",
+    activityId,
+    device.sourceId,
+    duration,
+    continuousReplay,
+  ];
+  const query = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => {
+      const loadLegacy = () =>
+        loadRotationFrames(
+          duration,
+          (offsetSeconds, requestSignal) =>
+            client.activitySensorRotation.replay.query(
+              { id: activityId, sourceId: device.sourceId, offsetSeconds },
+              { signal: requestSignal },
+            ),
+          signal,
+        );
+      return continuousReplay
+        ? loadRotationTimeline(
+            (cursor: TimelineCursor | undefined, requestSignal) =>
+              client.activitySensorRotation.timelinePage.query(
+                { id: activityId, sourceId: device.sourceId, cursor },
+                { signal: requestSignal },
+              ),
+            signal,
+            loadLegacy,
+          )
+        : loadLegacy();
+    },
+    enabled: false,
+    gcTime: 0,
+    retry: false,
+    meta: { persist: false },
   });
-  const replay =
-    query.data?.sourceId === device.sourceId && query.data.startOffsetSeconds === offsetSeconds
-      ? query.data
-      : undefined;
+  const frames = query.data;
   const running = playing && position < duration;
-  const advancing = running && replay !== undefined;
+  const advancing = running && frames !== undefined;
 
   useEffect(() => {
     if (!advancing) return;
@@ -61,65 +140,75 @@ function SensorReplay({
     return () => clearInterval(timer);
   }, [advancing, duration]);
 
-  const pose = replay && replayFrameAt(replay.frames, position)?.pose;
-  const elapsedLabel = formatDurationSeconds(position, { precision: "second" });
-  return (
-    <>
-      {query.error ? (
+  if (!frames) {
+    if (query.isFetching || query.isPaused) {
+      return (
+        <div className="space-y-2">
+          <QueryStatePanel variant="loading" contextLabel="Rotation replay" height={208} />
+          <button
+            type="button"
+            className="rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-surface-hover"
+            onClick={() => void queryClient.cancelQueries({ queryKey, exact: true })}
+          >
+            Cancel load
+          </button>
+        </div>
+      );
+    }
+    if (query.error) {
+      return (
         <QueryStatePanel
           contextLabel="Rotation replay"
           error={query.error}
           height={72}
           onRetry={() => void query.refetch()}
         />
-      ) : null}
-      {replay ? (
-        <div className="flex min-h-52 flex-col items-center justify-center gap-1 rounded-lg border border-border bg-page/50 px-3 pb-3 text-center">
-          {pose ? (
-            <>
-              <svg aria-hidden="true" width="176" height="152" viewBox="0 0 100 100">
-                {pose.faces.map(({ face, points }) => (
-                  <polygon
-                    key={face}
-                    points={points}
-                    fill={faceColors[face]}
-                    stroke="var(--color-page)"
-                    strokeWidth="0.7"
-                  />
-                ))}
-              </svg>
-              <p className="text-sm font-medium">{methodLabels[pose.method]}</p>
-              <p className="flex flex-wrap justify-center gap-x-4 text-xs tabular-nums text-muted">
-                <span>Roll {pose.rollDegrees}°</span>
-                <span>Pitch {pose.pitchDegrees}°</span>
-                <span>
-                  {pose.headingDegrees === null
-                    ? "Heading unavailable"
-                    : `Heading ${pose.headingDegrees}°`}
-                </span>
-              </p>
-              {pose.method === "estimated" ? (
-                <p className="text-xs text-muted">
-                  Relative to this replay window. Heading may drift.
-                </p>
-              ) : null}
-            </>
-          ) : (
-            <p className="text-sm text-muted">No orientation at this time</p>
-          )}
-        </div>
-      ) : !query.error ? (
-        <QueryStatePanel variant="loading" contextLabel="Rotation replay" height={208} />
-      ) : null}
+      );
+    }
+    return (
+      <button
+        type="button"
+        className="rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-surface-hover"
+        onClick={() => void query.refetch()}
+      >
+        Load rotation
+      </button>
+    );
+  }
+
+  const pose = replayFrameAt(frames, position)?.pose;
+  const elapsedLabel = formatDurationSeconds(position, { precision: "second" });
+  const sliderEnd = Math.ceil(duration * 10) / 10;
+  return (
+    <>
+      <div className="flex min-h-52 flex-col items-center justify-center gap-1 rounded-lg border border-border bg-page/50 px-3 pb-3 text-center">
+        {pose ? (
+          <>
+            <PoseArtwork pose={pose} deviceType={device.deviceType} />
+            <p className="text-sm font-medium">{methodLabels[pose.method]}</p>
+            <p className="flex flex-wrap justify-center gap-x-4 text-xs tabular-nums text-muted">
+              <span>Roll {pose.rollDegrees}°</span>
+              <span>Pitch {pose.pitchDegrees}°</span>
+              <span>
+                {pose.headingDegrees === null
+                  ? "Heading unavailable"
+                  : `Heading ${pose.headingDegrees}°`}
+              </span>
+            </p>
+          </>
+        ) : (
+          <p className="text-sm text-muted">No orientation at this time</p>
+        )}
+      </div>
       <input
         aria-label="Rotation timeline"
         aria-valuetext={elapsedLabel}
         className="block w-full accent-accent"
         type="range"
         min={0}
-        max={duration}
+        max={sliderEnd}
         step={0.1}
-        value={position}
+        value={position === duration ? sliderEnd : position}
         onChange={(event) => {
           setPlaying(false);
           setElapsed(event.currentTarget.valueAsNumber);
@@ -131,7 +220,11 @@ function SensorReplay({
           className="rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-surface-hover"
           onClick={() => {
             if (position >= duration) {
-              setElapsed(initialTime >= duration ? offsetSeconds : initialTime);
+              setElapsed(
+                initialTime >= duration
+                  ? replayWindowOffset(duration, device.firstOffsetSeconds, duration)
+                  : initialTime,
+              );
             }
             setPlaying(!running);
           }}
@@ -147,14 +240,28 @@ function SensorReplay({
 }
 
 export function ActivitySensorRotation({ activityId }: { activityId: string }) {
-  const [sourceId, setSourceId] = useState<string>();
+  const [selectedKey, setSelectedKey] = useState<string>();
   const headingId = useId();
   const deviceId = useId();
-  const query = trpc.activitySensorRotation.devices.useQuery({ id: activityId });
+  const query = trpc.activitySensorRotation.devices.useQuery(
+    { id: activityId },
+    {
+      // Processing devices refresh at the active interval; the cached inventory stays visible.
+      refetchInterval: ({ state }) =>
+        state.data?.motionDevices?.some((device) => device.status === "processing")
+          ? processingPollInterval("active")
+          : false,
+    },
+  );
   const inventory = query.data;
-  const device =
-    inventory?.devices.find((item) => item.sourceId === sourceId) ?? inventory?.devices[0];
-  if (!device && !query.isLoading && !query.error) return null;
+  const slots = inventory ? motionDevicesFor(inventory) : [];
+  const selected = slots.find((item) => item.deviceKey === selectedKey) ?? slots[0];
+  const resolvedKey = selected?.deviceKey;
+  // Keep the displayed device across polls and reordering, including a fallback after it leaves.
+  useEffect(() => {
+    if (resolvedKey !== undefined && resolvedKey !== selectedKey) setSelectedKey(resolvedKey);
+  }, [resolvedKey, selectedKey]);
+  if (!selected && !query.isLoading && !query.error) return null;
 
   return (
     <section aria-labelledby={headingId}>
@@ -173,29 +280,41 @@ export function ActivitySensorRotation({ activityId }: { activityId: string }) {
         {!inventory && query.isLoading ? (
           <QueryStatePanel variant="loading" contextLabel="Sensor rotation" height={72} />
         ) : null}
-        {inventory && device ? (
+        {inventory && selected ? (
           <>
             <div className="flex flex-wrap items-center gap-2 text-sm text-muted">
               <label htmlFor={deviceId}>Sensor device</label>
               <select
                 id={deviceId}
                 className="max-w-full rounded-lg border border-border bg-page px-3 py-2 text-foreground"
-                value={device.sourceId}
-                onChange={(event) => setSourceId(event.currentTarget.value)}
+                value={selected.deviceKey}
+                onChange={(event) => setSelectedKey(event.currentTarget.value)}
               >
-                {inventory.devices.map((item) => (
-                  <option key={item.sourceId} value={item.sourceId}>
-                    {item.label}
+                {slots.map((item) => (
+                  <option key={item.deviceKey} value={item.deviceKey}>
+                    {`${item.deviceName} · ${motionDeviceTypeLabel(item.deviceType)}`}
                   </option>
                 ))}
               </select>
             </div>
-            <SensorReplay
-              key={JSON.stringify([activityId, device.sourceId])}
-              activityId={activityId}
-              device={device}
-              duration={inventory.durationSeconds}
-            />
+            {selected.status === "processing" ? (
+              <div
+                role="status"
+                className="space-y-1 rounded-lg border border-border bg-page/50 p-4 text-center"
+              >
+                <p className="text-sm font-medium">Processing motion data…</p>
+                <p className="text-sm">{selected.deviceName}</p>
+                <p className="text-xs text-muted">{motionDeviceTypeLabel(selected.deviceType)}</p>
+              </div>
+            ) : (
+              <SensorReplay
+                key={JSON.stringify([activityId, selected.sourceId])}
+                activityId={activityId}
+                device={selected}
+                duration={inventory.durationSeconds}
+                continuousReplay={inventory.continuousReplay === true}
+              />
+            )}
           </>
         ) : null}
       </div>

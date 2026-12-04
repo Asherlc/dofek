@@ -38,7 +38,7 @@ export function registerActivityDetailsTool(server: McpServer, context: DofekMcp
         context.db,
         context.userId,
         context.timezone,
-        { kind: "full", paid: true, reason: "paid_grant" },
+        context.accessWindow,
         context.sensorStore,
       );
       const activity = await activityRepository.findById(activity_id);
@@ -55,11 +55,7 @@ export function registerActivityDetailsTool(server: McpServer, context: DofekMcp
           context.db,
           context.userId,
           context.timezone,
-          {
-            kind: "full",
-            paid: true,
-            reason: "paid_grant",
-          },
+          context.accessWindow,
           gradePreference,
         ).getActivityLogEntries(stableGroupId),
         readFingerLoadingActivity({

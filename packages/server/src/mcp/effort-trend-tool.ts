@@ -13,7 +13,7 @@ import {
 } from "./performance-comparison-tool.ts";
 import { requireMcpScope } from "./token-repository.ts";
 import { jsonToolResult } from "./tool-result.ts";
-import { assertDateRange } from "./tool-utils.ts";
+import { restrictHistoryRange } from "./tool-utils.ts";
 
 /** Register descriptive trends over a provider-neutral repeated-effort identity. */
 export function registerEffortTrendTool(server: McpServer, context: DofekMcpContext): void {
@@ -36,7 +36,7 @@ export function registerEffortTrendTool(server: McpServer, context: DofekMcpCont
     },
     async ({ start_date, end_date, effort_id, equivalence }) => {
       requireMcpScope(context.scopes, "activity:read");
-      assertDateRange(start_date, end_date);
+      ({ start_date, end_date } = restrictHistoryRange(start_date, end_date, context.accessWindow));
       if (Boolean(effort_id) === Boolean(equivalence)) {
         throw new Error("get_effort_trend requires exactly one effort_id or equivalence");
       }
@@ -48,12 +48,15 @@ export function registerEffortTrendTool(server: McpServer, context: DofekMcpCont
         context.sensorStore,
         context.userId,
         context.timezone,
+        undefined,
+        context.accessWindow,
       );
       const discovery = new RepeatedEffortsRepository(
         context.db,
         context.sensorStore,
         context.userId,
         context.timezone,
+        context.accessWindow,
       );
       return jsonToolResult(
         await new EffortTrendRepository(comparison, discovery).get({

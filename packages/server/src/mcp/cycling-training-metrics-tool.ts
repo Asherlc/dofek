@@ -11,7 +11,7 @@ import {
 } from "./cycling-training-metrics-output.ts";
 import { requireMcpScope } from "./token-repository.ts";
 import { jsonToolResult } from "./tool-result.ts";
-import { assertDateRange } from "./tool-utils.ts";
+import { restrictHistoryRange } from "./tool-utils.ts";
 
 const STANDARD_DURATIONS_SECONDS = [
   1, 5, 15, 30, 60, 120, 180, 300, 420, 600, 720, 1200, 1800, 2400, 3600, 5400, 7200,
@@ -61,7 +61,7 @@ export function registerCyclingTrainingMetricsTool(
       limit,
     }) => {
       requireMcpScope(context.scopes, "activity:read");
-      assertDateRange(start_date, end_date);
+      ({ start_date, end_date } = restrictHistoryRange(start_date, end_date, context.accessWindow));
       if (!context.sensorStore) {
         throw new Error("get_cycling_training_metrics requires the ClickHouse analytics store");
       }

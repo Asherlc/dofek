@@ -246,6 +246,49 @@ export const activityDeviceObservation = fitness.table(
   ],
 );
 
+/**
+ * Current processing evidence for raw motion uploads, one row per owned activity,
+ * provider and recording device. Stores identifiers and timestamps only.
+ */
+export const activityMotionDelivery = fitness.table(
+  "activity_motion_delivery",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => userProfile.id, { onDelete: "cascade" }),
+    activityId: uuid("activity_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    sampleId: uuid("sample_id").notNull(),
+    recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull(),
+    operationRevision: bigint("operation_revision", { mode: "bigint" }).notNull(),
+    generation: bigint("generation", { mode: "number" }).notNull(),
+    deviceType: text("device_type").notNull(),
+    deviceName: text("device_name"),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.userId, table.activityId, table.providerId, table.deviceId],
+    }),
+    foreignKey({
+      name: "activity_motion_delivery_activity_owner_fkey",
+      columns: [table.userId, table.activityId],
+      foreignColumns: [activity.userId, activity.id],
+    }).onDelete("cascade"),
+    index("activity_motion_delivery_provider_generation_idx").on(
+      table.userId,
+      table.providerId,
+      table.generation,
+    ),
+    check("activity_motion_delivery_generation_nonnegative", sql`${table.generation} >= 0`),
+    check("activity_motion_delivery_device_type_nonempty", sql`${table.deviceType} <> ''`),
+    check(
+      "activity_motion_delivery_device_name_nonempty",
+      sql`${table.deviceName} IS NULL OR ${table.deviceName} <> ''`,
+    ),
+  ],
+);
+
 export const effortEquivalenceGroup = fitness.table(
   "effort_equivalence_group",
   {

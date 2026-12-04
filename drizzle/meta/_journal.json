@@ -1387,6 +1387,13 @@
       "when": 1795281538229,
       "tag": "0197_remove_climbing_area_groups",
       "breakpoints": true
+    },
+    {
+      "idx": 198,
+      "version": "7",
+      "when": 1795281538230,
+      "tag": "0198_activity_motion_delivery",
+      "breakpoints": true
     }
   ]
 }

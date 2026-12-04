@@ -41533,3 +41533,104 @@ Local qualification and CI are separate from production throughput acceptance. T
   limits. The pinned image started BuildKit v0.35.1 and built a smoke-test
   image locally. Verify both jobs in GitHub Actions.
   [GitHub Actions limits](https://docs.github.com/en/actions/reference/limits#docker-hubs-rate-limit-for-github-actions).
+
+## 2026-12-03 (UTC) — WHOOP upload acknowledgment disk-write warning recurred
+
+- **Impact and evidence.** Sentry reopened DOFEK-MOBILE-2Z with its second
+  event for one user. At 22:58:47 UTC, build `1796334044` reported 1.07 GB of
+  writes during the MetricKit diagnostic period. The November 19 event for
+  the same issue reported 17.18 GB and recorded the same stack. No thread
+  crashed in the December event. Sample delivery impact remains unverified.
+  [December event](https://east-bay-software.sentry.io/issues/7857169057/events/a2cb6c1d64c24c00b3a7fab8c74cccc6/)
+  · [November event](https://east-bay-software.sentry.io/issues/7857169057/events/4947244e01c34372b2c78a16e8465f59/).
+- **Write path and remaining uncertainty.** The stack shows `pwrite` in
+  SQLite's WAL commit under `WhoopBleBackgroundUploader.completed`. After
+  validating the server acknowledgment, this path deletes the reserved
+  samples and batch and updates confirmation counters in one transaction.
+  The December build includes the previous checkpoint change. The event
+  provides an app-wide diagnostic-period total, and the bytes attributable
+  to this transaction and the source of the remaining write volume are
+  unresolved.
+  [Upload completion](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift#L329)
+  · [Checkpoint change](https://github.com/Asherlc/dofek/pull/3472)
+  · [Apple MetricKit diagnostic](https://developer.apple.com/documentation/metrickit/mxdiskwriteexceptiondiagnostic).
+- **Corroborating telemetry.** The app-emitted WHOOP queue-write logs for
+  earlier build `1796182597` cover December 1 at 08:00 UTC to December 2 at
+  08:00 UTC. They report 116.7 MB of logical writes across 203 acknowledgment
+  intervals and 73.3 MB across 204 reservation intervals. Acknowledgment was
+  the largest measured queue stage in that report.
+  [Sentry acknowledgment log](https://east-bay-software.sentry.io/explore/logs/?project=-1&logsPinned=01a23a89fea678fa9f26b220a28a4aee)
+  · [Sentry reservation log](https://east-bay-software.sentry.io/explore/logs/?project=-1&logsPinned=01a23a89fea370acb0409c6c7632d0d8).
+- **Follow-up.** Check the daily summary for the affected build when it
+  arrives. Use Instruments File Activity on a debuggable Release build
+  during sustained capture and upload to measure database and WAL writes
+  across acknowledgments and verify the associated samples reach the server.
+  [WHOOP queue write diagnostics](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
+  · [Apple disk-write profiling](https://developer.apple.com/documentation/xcode/reducing-disk-writes).
+- **Implemented and measured locally.** The native uploader reserves compressed
+  chunks directly and retires them after a valid acknowledgment. Existing
+  indexed rows can drain with their original reservation identities. The same
+  macOS replay confirmed 12,240 samples in 33 uploads on the indexed upload
+  path at `3cf1d46b7` and the direct chunk upload path at `3bb31591f`. The
+  accounted total fell from 17.19 MB to 7.11 MB (58.7%), including WAL frames,
+  estimated writes for distinct pages in one final checkpoint, and upload
+  body file bytes. Body sizes vary slightly with randomly generated batch IDs.
+  To reproduce, extract `packages/mobile/modules/whoop-ble` at `3cf1d46b7`
+  and `3bb31591f` into separate temporary directories. Copy
+  `Tests/WhoopBleSampleStore+InboxWriteTests.swift` from the candidate copy
+  over the previous copy. To display the results on passing and failing runs,
+  add the following line just before the write-budget assertion in both
+  temporary test copies.
+
+  ```swift
+  print(acknowledged, bodies, wal.count, checkpointBytes, bodyBytes, totalBytes)
+  ```
+
+  The values are confirmed samples, uploads, WAL bytes, checkpoint bytes,
+  body bytes, and total bytes, in that order. From each native package directory,
+  run `swift test --filter testCaptureThroughAcknowledgmentStaysWithinWriteBudget`.
+  The indexed path fails only the 15.45 MB write-budget assertion. The chunk
+  path passes.
+  A persisted counter keeps exact queue counts within 1,000 SQLite instructions
+  in a 10,000-chunk backlog regression. An owner-change regression clears a
+  similarly sized backlog within 4,000 instructions and verifies that the
+  next owner's counts update correctly.
+  The same SQLite file also completed an upgrade, acknowledgment and partial
+  erasure under the previous native code, and a return to the candidate.
+  Production write volume and sample delivery still need verification with a
+  rebuilt app on a reachable iPhone.
+  [Replay regression](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BInboxWriteTests.swift)
+  · [Queue design](superpowers/specs/2026-12-03-whoop-chunk-upload-design.md).
+
+## 2026-12-04 (UTC) — DOMPurify advisory blocked the WHOOP PR's dependency audit
+
+- **Impact and cause.** The Dependency Audit job for PR #3602 failed at
+  `pnpm audit --prod --audit-level=high --ignore-registry-errors`. Its first
+  high-severity finding was GHSA-hrxw-jjj6-2g2j for DOMPurify `3.4.17`, pinned
+  by the existing workspace override and pulled in by web PostHog. The audit
+  exited with code 1 and blocked the required CI Gate. The PR remained open and
+  no production release ran from it. [Failed audit](https://github.com/Asherlc/dofek/actions/runs/47247525568/job/144754536086)
+  · [Security advisory](https://github.com/advisories/GHSA-hrxw-jjj6-2g2j).
+- **Fix and verification.** The existing override and lockfile now pin DOMPurify
+  `3.5.1`. The original audit reproduced locally before the change and exited
+  zero afterward, with three low and 22 moderate findings. The hosted audit
+  and the required checks verify the updated revision before merge.
+  [DOMPurify release](https://github.com/cure53/DOMPurify/releases/tag/3.5.1)
+  · [PR checks](https://github.com/Asherlc/dofek/pull/3602/checks).
+
+## 2026-12-04 (UTC) — DOMPurify advisory blocked the IMU replay PR
+
+- **Impact and evidence.** The Dependency Audit for PR #3603 failed at
+  `pnpm audit --prod --audit-level=high --ignore-registry-errors`. Its first
+  blocking finding was high-severity `GHSA-hrxw-jjj6-2g2j` through
+  `packages/web → posthog-js → dompurify`. The audit exited 1 and blocked the
+  repository checks for the PR. [Failed audit](https://github.com/Asherlc/dofek/actions/runs/47248082083/job/144757401313).
+- **Cause and fix.** The workspace pinned DOMPurify 3.4.17, which falls in the
+  advisory's affected range below 3.5.0. The existing override and its lockfile
+  entry now pin 3.5.1, the latest stable release at the time of the fix.
+  [Advisory](https://github.com/advisories/GHSA-hrxw-jjj6-2g2j) · [DOMPurify 3.5.1](https://github.com/cure53/DOMPurify/releases/tag/3.5.1).
+- **Validation and remaining risk.** A frozen install linked 3.5.1 through
+  PostHog. The same audit command and repository dependency-security checks
+  passed locally, along with workspace lint and typechecks, the production web
+  build, and 134 targeted web tests. The audit still reports 22 moderate and
+  three low findings.

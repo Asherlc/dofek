@@ -294,6 +294,16 @@ export function stripStyle({
 
 export function createReactNativeMock() {
   return {
+    // iOS matches the test-setup default; the rotation timeline reads Platform on mount.
+    Platform: {
+      OS: "ios",
+      select: (options: Record<string, unknown>) => options.ios ?? options.default,
+    },
+    AccessibilityInfo: {
+      announceForAccessibility: vi.fn(),
+      announceForAccessibilityWithOptions: vi.fn(),
+      sendAccessibilityEvent: vi.fn(),
+    },
     View: ({
       children,
       accessibilityLabel,
@@ -535,7 +545,6 @@ export function makeTrpcMock() {
     trpc: {
       activitySensorRotation: {
         devices: { useQuery: (...args: unknown[]) => mocks.sensorRotationDevicesQuery(...args) },
-        replay: { useQuery: (...args: unknown[]) => mocks.sensorRotationReplayQuery(...args) },
       },
       intervals: {
         plannedByActivity: {
@@ -625,6 +634,11 @@ export function makeTrpcMock() {
         },
       },
       useUtils: () => ({
+        client: {
+          activitySensorRotation: {
+            replay: { query: (...args: unknown[]) => mocks.sensorRotationReplayQuery(...args) },
+          },
+        },
         insights: { findings: { invalidate: vi.fn().mockResolvedValue(undefined) } },
         mobileDashboard: { trainingV2: { invalidate: mocks.mobileTrainingInvalidate } },
         trainingProgression: {

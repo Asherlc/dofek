@@ -1,4 +1,6 @@
+import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it, vi } from "vitest";
+import * as activityFeatures from "../ml/activity-features.ts";
 import {
   buildDailyContext,
   PredictionsRepository,
@@ -1055,6 +1057,131 @@ describe("PredictionsRepository getTargets mapping", () => {
 });
 
 describe("PredictionsRepository predict dispatching to activity subtypes", () => {
+  it.each([30, 3])("bounds limited prediction inputs for a %i-day request", async (days) => {
+    const execute = vi.fn().mockResolvedValue([]);
+    const localSensorStore = { ...sensorStore, query: vi.fn().mockResolvedValue([]) };
+    const repo = new PredictionsRepository(
+      { execute },
+      "user-1",
+      "America/Los_Angeles",
+      localSensorStore,
+      {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-05-01",
+        endDateExclusive: "2026-05-08",
+      },
+    );
+
+    await repo.predict("cardio_power", days);
+
+    expect(localSensorStore.query).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining(
+        "GROUP BY toDate(toTimeZone(asum.started_at, {accessTimezone:String}))",
+      ),
+      expect.objectContaining({
+        accessStartDate: "2026-05-01",
+        accessEndDateExclusive: "2026-05-08",
+        accessTimezone: "America/Los_Angeles",
+      }),
+    );
+    expect(localSensorStore.query).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining("activity_summary.started_at >= parseDateTime64BestEffort"),
+      expect.objectContaining({ accessStartDate: "2026-05-01" }),
+    );
+    expect(localSensorStore.query).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining("FROM analytics.v_body_measurement"),
+      expect.objectContaining({
+        endDate: "2026-05-07",
+        days: Math.min(days, 7),
+      }),
+    );
+    const dialect = new PgDialect();
+    const dailyMetricsQuery = execute.mock.calls
+      .map(([query]) => dialect.sqlToQuery(query))
+      .find(({ sql }) => sql.includes("metric_dates"));
+    expect(dailyMetricsQuery?.params).toEqual(
+      expect.arrayContaining(["2026-05-07", Math.min(days, 7)]),
+    );
+  });
+
+  it.each([
+    {
+      tier: "free",
+      access: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-05-01",
+        endDateExclusive: "2026-05-08",
+      },
+      workoutDate: "2026-05-07",
+      exerciseDateSql: "GROUP BY toDate(toTimeZone(asum.started_at, {accessTimezone:String}))",
+      bodyEndDate: "2026-05-07",
+      bodyDays: 7,
+    },
+    {
+      tier: "paid",
+      access: { kind: "full", paid: true, reason: "paid_grant" },
+      workoutDate: "2026-05-08",
+      exerciseDateSql: "GROUP BY toDate(asum.started_at)",
+      bodyEndDate: "now",
+      bodyDays: 30,
+    },
+  ] as const)(
+    "aligns strength prediction dates and baseline reads for a $tier account",
+    async ({ access, workoutDate, exerciseDateSql, bodyEndDate, bodyDays }) => {
+      const dialect = new PgDialect();
+      const execute = vi.fn(async (query) =>
+        dialect.sqlToQuery(query).sql.includes("fitness.strength_set")
+          ? [
+              {
+                workout_id: "workout-1",
+                started_at: "2026-05-08T01:30:00Z",
+                total_volume: 500,
+                working_set_count: 3,
+                max_weight: 100,
+                avg_rpe: 7,
+              },
+            ]
+          : [],
+      );
+      const localSensorStore = { ...sensorStore, query: vi.fn().mockResolvedValue([]) };
+      const repo = new PredictionsRepository(
+        { execute },
+        "user-1",
+        "America/Los_Angeles",
+        localSensorStore,
+        access,
+      );
+      const workoutDataset = vi.spyOn(activityFeatures, "buildActivityDataset");
+      try {
+        await repo.predict("strength_volume", 30);
+        expect(workoutDataset).toHaveBeenCalledWith(
+          [expect.objectContaining({ date: workoutDate, totalVolume: 500 })],
+          expect.any(Array),
+          expect.objectContaining({ id: "strength_volume" }),
+        );
+        expect(localSensorStore.query).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.stringContaining(exerciseDateSql),
+          expect.anything(),
+        );
+        expect(localSensorStore.query).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.stringContaining("FROM analytics.v_body_measurement"),
+          expect.objectContaining({ endDate: bodyEndDate, days: bodyDays }),
+        );
+      } finally {
+        workoutDataset.mockRestore();
+      }
+    },
+  );
+
   it("predict for cardio_power fetches activity-specific query (2 PG + 6 CH calls)", async () => {
     const execute = vi.fn().mockResolvedValue([]);
     const localSensorStore = { ...sensorStore, query: vi.fn().mockResolvedValue([]) };

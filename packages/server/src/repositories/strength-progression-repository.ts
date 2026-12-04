@@ -278,6 +278,8 @@ export class StrengthProgressionRepository extends BaseRepository {
           JOIN fitness.activity AS source_activity ON source_activity.id = strength.activity_id
           JOIN fitness.exercise AS exercise ON exercise.id = strength.exercise_id
           WHERE a.user_id = ${this.userId}::uuid
+            ${this.dateAccessPredicate(localDate)}
+            ${this.timestampAccessPredicate(sql`a.started_at`)}
             AND ${predicate}
           ORDER BY a.started_at ${prior ? sql`ASC` : sql`DESC`}, a.id, strength.exercise_index, strength.set_index,
             strength.created_at, strength.id`,
@@ -287,8 +289,7 @@ export class StrengthProgressionRepository extends BaseRepository {
   async listLoggedSetComparison(days: RangeDays): Promise<LoggedSetComparison> {
     const rows = await this.#readRows(sql`true
       ${ChartRange.fromDays(days).postgresTimestampAfterNow(sql`a.started_at`)}
-      AND a.started_at <= CURRENT_TIMESTAMP
-      ${this.timestampAccessPredicate(sql`a.started_at`)}`);
+      AND a.started_at <= CURRENT_TIMESTAMP`);
     const exercises = new Map<string, LoggedSetExercise>();
     const sessions = new Map<string, LoggedSetExercise["sessions"][number]>();
     for (const set of consolidateSets(groupLoggedSetRows(rows)).sets) {
@@ -430,6 +431,8 @@ export class StrengthProgressionRepository extends BaseRepository {
             ON strength.activity_id = ANY(a.member_activity_ids)
           JOIN fitness.activity AS source_activity ON source_activity.id = strength.activity_id
           WHERE a.user_id = ${this.userId}::uuid
+            ${this.dateAccessPredicate(localDate)}
+            ${this.timestampAccessPredicate(sql`a.started_at`)}
             AND ${providerPredicate}
             AND ${exercisePredicate}`,
     );
@@ -812,8 +815,7 @@ export class StrengthProgressionRepository extends BaseRepository {
   async getStrengthProgression(): Promise<TrainingProgressionStrengthRow[]> {
     const rows = await this.#readRows(sql`/* training_progression_strength */ true
       ${ChartRange.fromDays(STRENGTH_EVIDENCE_WINDOW_DAYS).postgresTimestampAfterNow(sql`a.started_at`)}
-      AND a.started_at <= CURRENT_TIMESTAMP
-      ${this.timestampAccessPredicate(sql`a.started_at`)}`);
+      AND a.started_at <= CURRENT_TIMESTAMP`);
     return selectStrengthProgressionEvidence(consolidateSets(rows).sets);
   }
 }

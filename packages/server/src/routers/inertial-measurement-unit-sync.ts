@@ -24,6 +24,7 @@ const inertialMeasurementUnitSampleSchema = z.object({
 const pushSamplesInput = z.object({
   deviceId: z.string().min(1),
   deviceType: z.string().min(1),
+  deviceName: z.string().min(1).optional(),
   samples: z.array(inertialMeasurementUnitSampleSchema),
   telemetry: sensorUploadTelemetrySchema.optional(),
 });
@@ -82,6 +83,7 @@ export const inertialMeasurementUnitSyncRouter = router({
               input.deviceId,
               input.deviceType,
               validSamples,
+              input.deviceName,
             );
             const insertBatchMs = performance.now() - t1;
             const totalMs = ensureProviderMs + insertBatchMs;

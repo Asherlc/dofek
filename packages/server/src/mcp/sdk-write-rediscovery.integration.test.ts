@@ -30,6 +30,7 @@ describe("MCP SDK write and fresh discovery", () => {
   let endpoint: URL;
   let token: string;
   let readToken: string;
+  let userId: string;
 
   beforeAll(async () => {
     context = await setupTestDatabase();
@@ -40,8 +41,12 @@ describe("MCP SDK write and fresh discovery", () => {
           VALUES ('MCP SDK Test User', 'mcp-sdk-write@test.com')
           RETURNING id`,
     );
-    const userId = rows[0]?.id;
-    if (!userId) throw new Error("Failed to create MCP SDK test user");
+    const user = rows[0];
+    if (!user) throw new Error("Failed to create MCP SDK test user");
+    userId = user.id;
+    await context.db.execute(sql`INSERT INTO fitness.user_billing (user_id, paid_grant_reason)
+      VALUES (${userId}, 'sdk_fixture')
+      ON CONFLICT (user_id) DO UPDATE SET paid_grant_reason = EXCLUDED.paid_grant_reason`);
 
     ({ token } = await createMcpToken(context.db, {
       userId,
@@ -89,7 +94,7 @@ describe("MCP SDK write and fresh discovery", () => {
         name: "create_food_entry",
         arguments: {
           request_id: "22222222-2222-4222-8222-222222222222",
-          date: "2026-09-15",
+          date: "2000-09-15",
           food_name: "Unauthorized isolated oats",
           nutrients: { calories: 300, protein: 12.5, carbohydrate: 40, fat: 0 },
         },
@@ -105,8 +110,8 @@ describe("MCP SDK write and fresh discovery", () => {
           await client.callTool({
             name: "search_food_entries",
             arguments: {
-              start_date: "2026-09-15",
-              end_date: "2026-09-15",
+              start_date: "2000-09-15",
+              end_date: "2000-09-15",
               query: "Unauthorized isolated oats",
             },
           })
@@ -140,7 +145,7 @@ describe("MCP SDK write and fresh discovery", () => {
             name: "create_food_entry",
             arguments: {
               request_id: crypto.randomUUID(),
-              date: "2026-09-15",
+              date: "2000-09-15",
               food_name: "Incomplete isolated oats",
               nutrients: invalid,
             },
@@ -153,8 +158,8 @@ describe("MCP SDK write and fresh discovery", () => {
           await client.callTool({
             name: "search_food_entries",
             arguments: {
-              start_date: "2026-09-15",
-              end_date: "2026-09-15",
+              start_date: "2000-09-15",
+              end_date: "2000-09-15",
               query: "Incomplete isolated oats",
             },
           })
@@ -208,7 +213,7 @@ describe("MCP SDK write and fresh discovery", () => {
         name: "create_food_entry",
         arguments: {
           request_id: requestId,
-          date: "2026-09-15",
+          date: "2000-09-15",
           meal: "breakfast",
           food_name: "SDK isolated oats",
           nutrients: { calories: 300, protein: 12.5, carbohydrate: 40, fat: 0 },
@@ -262,8 +267,8 @@ describe("MCP SDK write and fresh discovery", () => {
         const search = await freshClient.callTool({
           name: "search_food_entries",
           arguments: {
-            start_date: "2026-09-15",
-            end_date: "2026-09-15",
+            start_date: "2000-09-15",
+            end_date: "2000-09-15",
             query: "SDK isolated oats",
           },
         });
@@ -279,6 +284,21 @@ describe("MCP SDK write and fresh discovery", () => {
         const result = foodRecordSearchOutputSchema.parse(search.structuredContent);
         expect(result.result.items).toHaveLength(1);
         expect(result.result.items[0]?.food_name).toBe("SDK isolated oats");
+
+        await context.db.execute(sql`UPDATE fitness.user_billing SET paid_grant_reason = NULL
+          WHERE user_id = ${userId}`);
+        const limited = await freshClient.callTool({
+          name: "search_food_entries",
+          arguments: { start_date: "2000-09-15", end_date: "2000-09-15" },
+        });
+        expect(foodRecordSearchOutputSchema.parse(limited.structuredContent).result.items).toEqual(
+          [],
+        );
+        const detail = await freshClient.callTool({
+          name: "get_food_entry",
+          arguments: { record_id: mutation.result.record.record_id },
+        });
+        expect(detail.structuredContent).toEqual({ result: null });
       } finally {
         await freshClient.close();
       }

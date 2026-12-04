@@ -398,14 +398,17 @@ describe("registerFoodRecordTools", () => {
       limit: 20,
     });
 
-    expect(mocks.search).toHaveBeenCalledWith({
-      startDate: "2026-09-01",
-      endDate: "2026-09-07",
-      query: "oats",
-      visibility: "all",
-      cursor: { recordId },
-      limit: 20,
-    });
+    expect(mocks.search).toHaveBeenCalledWith(
+      {
+        startDate: "2026-09-01",
+        endDate: "2026-09-07",
+        query: "oats",
+        visibility: "all",
+        cursor: { recordId },
+        limit: 20,
+      },
+      undefined,
+    );
     expect(parseResult(result)).toEqual({
       items: [wireRecord],
       next_cursor: { record_id: recordId },
@@ -424,15 +427,18 @@ describe("registerFoodRecordTools", () => {
     });
     await tool("get_food_entry_history").handler({ record_id: recordId });
 
-    expect(mocks.search).toHaveBeenCalledWith({
-      startDate: "2026-09-01",
-      endDate: "2026-09-07",
-      query: null,
-      visibility: "visible",
-      cursor: null,
-      limit: 50,
-    });
-    expect(mocks.history).toHaveBeenCalledWith(recordId, null, 50);
+    expect(mocks.search).toHaveBeenCalledWith(
+      {
+        startDate: "2026-09-01",
+        endDate: "2026-09-07",
+        query: null,
+        visibility: "visible",
+        cursor: null,
+        limit: 50,
+      },
+      undefined,
+    );
+    expect(mocks.history).toHaveBeenCalledWith(recordId, null, 50, undefined);
   });
 
   it("enforces search text and pagination schema boundaries", () => {
@@ -504,7 +510,7 @@ describe("registerFoodRecordTools", () => {
       cursor: null,
       limit: 10,
     });
-    expect(mocks.history).toHaveBeenCalledWith(recordId, null, 10);
+    expect(mocks.history).toHaveBeenCalledWith(recordId, null, 10, undefined);
     expect(parseResult(historyResult)).toEqual({
       record_id: recordId,
       next_cursor: "history-cursor",

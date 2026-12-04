@@ -1,5 +1,6 @@
 import type { Database } from "dofek/db";
 import { z } from "zod";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { CyclingThresholdRepository } from "./cycling-threshold-repository.ts";
 
@@ -140,21 +141,29 @@ export class CyclingPerformanceRepository {
   readonly #store: Pick<ActivitySensorStore, "query">;
   readonly #userId: string;
   readonly #timezone: string;
+  readonly #accessWindow?: AccessWindow;
 
   constructor(
     db: Pick<Database, "execute">,
     store: Pick<ActivitySensorStore, "query">,
     userId: string,
     timezone: string,
+    accessWindow?: AccessWindow,
   ) {
     this.#db = db;
     this.#store = store;
     this.#userId = userId;
     this.#timezone = timezone;
+    this.#accessWindow = accessWindow;
   }
 
   async listRange(startDate: string, endDate: string) {
-    const lookbackStartDate = daysBefore(endDate, 89);
+    const rollingStartDate = daysBefore(endDate, 89);
+    const access = this.#accessWindow;
+    const lookbackStartDate =
+      access?.kind === "limited" && access.startDate > rollingStartDate
+        ? access.startDate
+        : rollingStartDate;
     const params = {
       userId: this.#userId,
       timezone: this.#timezone,

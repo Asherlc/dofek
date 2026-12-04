@@ -271,6 +271,63 @@ const expectedListColumnCases = [
 
 describe("providerDetailRouter", () => {
   const createCaller = createTestCallerFactory(providerDetailRouter);
+  it("passes the free account window to every provider record read", async () => {
+    const execute = vi.fn().mockResolvedValue([]);
+    const query = vi.fn().mockResolvedValue([]);
+    const caller = createCaller({
+      db: { execute },
+      userId: "user-1",
+      timezone: "America/Los_Angeles",
+      sensorStore: { query },
+      accessWindow: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-04-13",
+        endDateExclusive: "2026-04-20",
+      },
+    });
+    const input = { providerId: "strava", dataType: "activities" as const };
+    for (const read of [
+      () => caller.records(input),
+      () => caller.recordDetail({ ...input, recordId: "00000000-0000-4000-8000-000000000001" }),
+      () => caller.recordFilterOptions(input),
+      () => caller.availableDataTypes({ providerId: input.providerId }),
+    ]) {
+      execute.mockClear();
+      await read();
+      expect(execute).toHaveBeenCalled();
+      for (const [query] of execute.mock.calls) {
+        const sql = JSON.stringify(query);
+        expect(sql).toContain("2026-04-13");
+        expect(sql).toContain("2026-04-20");
+        expect(sql).toContain("America/Los_Angeles");
+      }
+    }
+
+    const recordId = "00000000-0000-4000-8000-000000000001";
+    for (const read of [
+      () => caller.availableDataTypes({ providerId: input.providerId }),
+      () => caller.records({ ...input, dataType: "bodyMeasurements" }),
+      () => caller.recordDetail({ ...input, dataType: "bodyMeasurements", recordId }),
+      () => caller.recordFilterOptions({ ...input, dataType: "bodyMeasurements" }),
+      () => caller.records({ ...input, dataType: "metricStream" }),
+      () => caller.recordDetail({ ...input, dataType: "metricStream", recordId }),
+      () => caller.recordFilterOptions({ ...input, dataType: "metricStream" }),
+    ]) {
+      query.mockClear();
+      await read();
+      expect(query).toHaveBeenCalled();
+      for (const [, statement, parameters] of query.mock.calls) {
+        expect(statement).toContain("recorded_at >= parseDateTime64BestEffort");
+        expect(parameters).toMatchObject({
+          accessStartDate: "2026-04-13",
+          accessEndDateExclusive: "2026-04-20",
+          accessTimezone: "America/Los_Angeles",
+        });
+      }
+    }
+  });
 
   beforeEach(() => {
     vi.clearAllMocks();

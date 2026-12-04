@@ -1,5 +1,5 @@
 import * as Sentry from "@sentry/react-native";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import * as Device from "expo-device";
 import { Stack, usePathname, useRouter } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
@@ -112,7 +112,10 @@ const whoopDeps = {
   configureUpload: configureWhoopUploads,
   flushUploads,
   addCaptureErrorListener,
-  getDataPathStats: getWhoopDataPathStats,
+  getDataPathStats: () =>
+    getWhoopDataPathStats((error) =>
+      captureException(error, { source: "whoop-ble-history-summary" }),
+    ),
   findWhoop,
   connect: whoopConnect,
   startImuStreaming,
@@ -238,12 +241,6 @@ function AuthGate() {
     isCurrentSessionOwner,
   });
 
-  const [queryClient] = useState(createAppQueryClient);
-
-  useEffect(() => {
-    return registerSleepWidgetPublisher({ queryClient }).dispose;
-  }, [queryClient]);
-
   useEffect(() => {
     finishStartupPhase("javascript", "ready");
   }, []);
@@ -268,6 +265,40 @@ function AuthGate() {
       links: createMobileTrpcLinks(commonOptions),
     });
   }, [serverUrl, sessionToken]);
+
+  const [billingQueryClient] = useState(createAppQueryClient);
+  useEffect(() => {
+    billingQueryClient.mount();
+    return () => billingQueryClient.unmount();
+  }, [billingQueryClient]);
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const billingStatus = useQuery(
+    {
+      queryKey: ["history-access", userId, accountSessionOwnerNonce, timezone],
+      queryFn: () => trpcClient.billing.status.query(),
+      enabled: Boolean(userId && sessionToken && !localCleanupBlocksSession),
+      refetchOnWindowFocus: "always",
+      refetchOnReconnect: "always",
+      refetchInterval: 60_000,
+      meta: { persist: false },
+    },
+    billingQueryClient,
+  );
+  const access = billingStatus.isError ? undefined : billingStatus.data?.access;
+  const historyScope =
+    access?.kind === "limited"
+      ? `${timezone}:${access.startDate}:${access.endDateExclusive}`
+      : access?.kind;
+  const historyCacheOwner = `${userId ?? "signed-out"}:${historyScope ?? "unverified"}`;
+  const scopedCache = useMemo(
+    () => ({ owner: historyCacheOwner, queryClient: createAppQueryClient() }),
+    [historyCacheOwner],
+  );
+  const { queryClient } = scopedCache;
+
+  useEffect(() => {
+    return registerSleepWidgetPublisher({ queryClient }).dispose;
+  }, [queryClient]);
 
   const healthKitSyncClient: SyncTrpcClient = useMemo(
     () => ({
@@ -620,7 +651,12 @@ function AuthGate() {
     <trpc.Provider client={trpcClient} queryClient={queryClient}>
       <TelemetryRouteSync isAuthenticated isLoading={false} />
       <HealthKitManualSyncProvider controller={manualSyncController}>
-        <MobileQueryPersistenceProvider key={user.id} queryClient={queryClient} userId={user.id}>
+        <MobileQueryPersistenceProvider
+          key={scopedCache.owner}
+          historyScope={historyScope}
+          queryClient={queryClient}
+          userId={user.id}
+        >
           {(Platform.OS !== "ios" || Device.isDevice) &&
             backgroundSyncReady &&
             userId &&

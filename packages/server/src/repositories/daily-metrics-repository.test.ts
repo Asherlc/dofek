@@ -200,6 +200,31 @@ describe("DailyMetricsRepository", () => {
   });
 
   describe("getHrvBaseline", () => {
+    it("applies the accessible dates before the HRV rolling windows", async () => {
+      const execute = vi.fn().mockResolvedValue([]);
+      const repo = new DailyMetricsRepository(
+        { execute },
+        "user-1",
+        "UTC",
+        { query: vi.fn() },
+        {
+          kind: "limited",
+          paid: false,
+          reason: "free_recent_week",
+          startDate: "2025-03-09",
+          endDateExclusive: "2025-03-16",
+        },
+      );
+      await repo.getHrvBaseline(90, "2025-03-15");
+      const query = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0]);
+      expect(query.sql).toMatch(/base_dates\.date >= \$\d+::date/);
+      expect(query.sql).toMatch(/base_dates\.date < \$\d+::date/);
+      expect(query.params).toEqual(expect.arrayContaining(["2025-03-09", "2025-03-16"]));
+      expect(query.sql.indexOf("base_dates.date >=")).toBeLessThan(
+        query.sql.indexOf("AVG(hrv) OVER"),
+      );
+    });
+
     it("returns empty array when no data", async () => {
       const { repo } = makeRepository([]);
       expect(await repo.getHrvBaseline(30, "2025-03-15")).toEqual([]);
