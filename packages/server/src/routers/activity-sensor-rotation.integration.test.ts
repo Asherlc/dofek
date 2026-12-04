@@ -61,14 +61,17 @@ async function createScenario(): Promise<Scenario> {
   return { userId, activityId: created.id };
 }
 
-function callerFor(userId: string) {
-  return createCaller({
-    db: testCtx.db,
-    userId,
-    timezone: "UTC",
-    accessWindow: { kind: "full", paid: true, reason: "paid_grant" },
-    sensorStore,
-  });
+function callerFor(userId: string, signal?: AbortSignal) {
+  return createCaller(
+    {
+      db: testCtx.db,
+      userId,
+      timezone: "UTC",
+      accessWindow: { kind: "full", paid: true, reason: "paid_grant" },
+      sensorStore,
+    },
+    { signal },
+  );
 }
 
 const sensorRow = {
@@ -120,6 +123,29 @@ async function insertEvidence(
 const deviceKey = (uuid: string) => JSON.stringify(["whoop_ble", uuid]);
 
 describe("activity sensor rotation devices through the protected router", () => {
+  it("advertises continuous replay and returns timeline frames only to the activity owner", async () => {
+    const owner = await createScenario();
+    const outsider = await createScenario();
+    await insertSensorRows(owner.userId, [{ vector: [1, 0, 0, 1] }]);
+    const caller = callerFor(owner.userId);
+    const inventory = await caller.devices({ id: owner.activityId });
+    expect(inventory.continuousReplay).toBe(true);
+    const sourceId = inventory.devices[0]?.sourceId;
+    if (!sourceId) throw new Error("Expected the activity owner's motion source");
+
+    const input = { id: owner.activityId, sourceId };
+    const page = await caller.timelinePage(input);
+    expect(page.frames[1]?.pose).toMatchObject({ method: "recorded", headingDegrees: 90 });
+    expect(page.frames.at(-1)?.offsetSeconds).toBe(60);
+    expect(page.nextCursor).toBeNull();
+    await expect(callerFor(outsider.userId).timelinePage(input)).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    await expect(
+      callerFor(owner.userId, AbortSignal.abort()).timelinePage(input),
+    ).rejects.toMatchObject({ code: "CLIENT_CLOSED_REQUEST" });
+  });
+
   it("keeps a raw upload processing until its projection reaches the evidence revision", async () => {
     const scenario = await createScenario();
     const sampleId = randomUUID();

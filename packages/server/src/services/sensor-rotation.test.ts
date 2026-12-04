@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildRotationFrames, type MotionReading } from "./sensor-rotation.ts";
+import {
+  buildRotationFrames,
+  createRotationFrameBuilder,
+  type MotionReading,
+} from "./sensor-rotation.ts";
 
 function reading(
   offsetSeconds: number,
@@ -239,5 +243,26 @@ describe("buildRotationFrames", () => {
     expect(frames[0]?.pose).toBeNull();
     expect(frames[1]?.pose?.method).toBe("recorded");
     expect(buildRotationFrames([], 0, 30)).toHaveLength(301);
+  });
+
+  it("continues an estimated pose across consecutive pages and resets after a recording gap", () => {
+    const rate = Math.PI / 180;
+    const first = createRotationFrameBuilder(0, 30);
+    for (let index = 0; index <= 300; index++) {
+      first.add(reading(index / 10, "imu", [0, 0, 1, 0, 0, rate]));
+    }
+    const initial = first.finish();
+    const second = createRotationFrameBuilder(30, 31, initial.state);
+    second.add(reading(30.1, "imu", [0, 0, 1, 0, 0, rate]));
+    second.add(reading(30.9, "imu", [0, 0, 1, 0, 0, rate]));
+    const next = second.finish().frames;
+
+    expect(initial.frames.at(-1)?.pose).toMatchObject({ headingDegrees: 30 });
+    expect(next[0]).toMatchObject({
+      offsetSeconds: 30.1,
+      pose: { method: "estimated", headingDegrees: 30 },
+    });
+    expect(next[4]?.pose).toBeNull();
+    expect(next[8]?.pose).toMatchObject({ method: "estimated", headingDegrees: 0 });
   });
 });

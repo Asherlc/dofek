@@ -1,5 +1,124 @@
 export const rotationWindowSeconds = 30;
 export const rotationReplayTickMilliseconds = 100;
+const rotationLoadBatchSize = 4;
+const rotationRequestTimeoutMilliseconds = 120_000;
+
+async function requestRotationPage<Page>(
+  request: (signal: AbortSignal) => Promise<Page>,
+  signal: AbortSignal,
+): Promise<Page> {
+  signal.throwIfAborted();
+  const controller = new AbortController();
+  const cancelRequest = () => controller.abort(signal.reason);
+  signal.addEventListener("abort", cancelRequest, { once: true });
+  const deadline = setTimeout(
+    () => controller.abort(new Error("Rotation replay took too long to load.")),
+    rotationRequestTimeoutMilliseconds,
+  );
+  const cancelled = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener("abort", () => reject(controller.signal.reason), {
+      once: true,
+    });
+  });
+  try {
+    const response = Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return request(controller.signal);
+    });
+    return await Promise.race([cancelled, response]);
+  } finally {
+    clearTimeout(deadline);
+    signal.removeEventListener("abort", cancelRequest);
+  }
+}
+
+function isMissingTimelineProcedure(error: unknown): boolean {
+  if (
+    !(error instanceof Error) ||
+    error.message !== 'No procedure found on path "activitySensorRotation.timelinePage"' ||
+    !("data" in error)
+  ) {
+    return false;
+  }
+  const data = error.data;
+  return typeof data === "object" && data !== null && "code" in data && data.code === "NOT_FOUND";
+}
+
+export async function loadRotationTimeline<Frame, Cursor>(
+  loadPage: (
+    cursor: Cursor | undefined,
+    signal: AbortSignal,
+  ) => Promise<{
+    frames: readonly Frame[];
+    nextCursor: Cursor | null;
+  }>,
+  signal: AbortSignal,
+  loadLegacy: () => Promise<Frame[]>,
+): Promise<Frame[]> {
+  const frames: Frame[] = [];
+  let cursor: Cursor | undefined;
+  try {
+    while (true) {
+      const page = await requestRotationPage(
+        (requestSignal) => loadPage(cursor, requestSignal),
+        signal,
+      );
+      signal.throwIfAborted();
+      frames.push(...page.frames);
+      if (page.nextCursor === null) return frames;
+      cursor = page.nextCursor;
+    }
+  } catch (error) {
+    if (!isMissingTimelineProcedure(error)) throw error;
+    // A rolling deployment can route a page to an older server after a newer one advertised it.
+    signal.throwIfAborted();
+    return loadLegacy();
+  }
+}
+
+export async function loadRotationFrames<Frame extends { offsetSeconds: number; pose: unknown }>(
+  durationSeconds: number,
+  loadWindow: (offsetSeconds: number, signal: AbortSignal) => Promise<{ frames: readonly Frame[] }>,
+  signal: AbortSignal,
+): Promise<Frame[]> {
+  signal.throwIfAborted();
+  const windowCount = Math.ceil(durationSeconds / rotationWindowSeconds);
+  const frames: Frame[] = [];
+  const requests = new AbortController();
+  const cancelRequests = () => requests.abort(signal.reason);
+  signal.addEventListener("abort", cancelRequests, { once: true });
+  try {
+    for (let first = 0; first < windowCount; first += rotationLoadBatchSize) {
+      const count = Math.min(rotationLoadBatchSize, windowCount - first);
+      const windows = await Promise.all(
+        Array.from({ length: count }, (_, index) =>
+          requestRotationPage(
+            (requestSignal) => loadWindow((first + index) * rotationWindowSeconds, requestSignal),
+            requests.signal,
+          ),
+        ),
+      );
+      // A shared transport batch can still resolve after this replay has been cancelled.
+      signal.throwIfAborted();
+      for (const window of windows) {
+        for (const frame of window.frames) {
+          const previous = frames.at(-1);
+          // Both windows can cover the boundary. Keep its pose if only one can supply it.
+          if (previous?.offsetSeconds === frame.offsetSeconds) {
+            if (frame.pose === null && previous.pose !== null) continue;
+            frames.pop();
+          }
+          frames.push(frame);
+        }
+      }
+    }
+    return frames;
+  } finally {
+    signal.removeEventListener("abort", cancelRequests);
+    // If one request fails, cancel the rest before the user can retry this load.
+    requests.abort();
+  }
+}
 
 export function initialReplayPosition(firstOffsetSeconds: number, durationSeconds: number): number {
   return Math.min(durationSeconds, Math.ceil(firstOffsetSeconds * 10) / 10);
@@ -35,7 +154,18 @@ export function replayFrameAt<Frame extends { offsetSeconds: number }>(
   frames: readonly Frame[],
   positionSeconds: number,
 ): Frame | undefined {
-  return frames.filter((frame) => frame.offsetSeconds <= positionSeconds + 1e-9).at(-1);
+  let start = 0;
+  let end = frames.length;
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2);
+    const frame = frames[middle];
+    if (frame && frame.offsetSeconds <= positionSeconds + 1e-9) {
+      start = middle + 1;
+    } else {
+      end = middle;
+    }
+  }
+  return frames[start - 1];
 }
 
 export type RotationOrientation = readonly [number, number, number, number];

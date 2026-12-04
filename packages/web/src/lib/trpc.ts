@@ -6,7 +6,10 @@ import type { AppRouter } from "dofek-server/router";
 
 export const trpc: CreateTRPCReact<AppRouter, unknown> = createTRPCReact<AppRouter>();
 
-const unbatchedQueryPaths = new Set(["recovery.workloadRatio"]);
+const unbatchedQueryPaths = new Set([
+  "recovery.workloadRatio",
+  "activitySensorRotation.timelinePage",
+]);
 
 async function fetchWithCredentials(
   url: RequestInfo | URL,

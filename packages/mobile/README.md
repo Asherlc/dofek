@@ -164,7 +164,9 @@ older, zero-speed, and non-running responses keep Avg Speed.
 **Sensor rotation** appears at the bottom of the activity overview when motion
 data is playable or processing. The panel shows each device's name and type
 and refreshes the status while its raw upload is processing. Select a ready
-device to scrub or play its orientation. The player draws WHOOP straps as a
+device and tap **Load rotation** to fetch its complete replay. The load can be
+cancelled or retried, and scrubbing and playback use the frames in memory once
+it finishes. The player draws WHOOP straps as a
 band with a sensor pod and other devices in gray.
 See the [rotation panel](components/activity/ActivitySensorRotation.tsx).
 

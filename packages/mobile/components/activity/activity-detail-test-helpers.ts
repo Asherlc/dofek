@@ -545,7 +545,6 @@ export function makeTrpcMock() {
     trpc: {
       activitySensorRotation: {
         devices: { useQuery: (...args: unknown[]) => mocks.sensorRotationDevicesQuery(...args) },
-        replay: { useQuery: (...args: unknown[]) => mocks.sensorRotationReplayQuery(...args) },
       },
       intervals: {
         plannedByActivity: {
@@ -635,6 +634,11 @@ export function makeTrpcMock() {
         },
       },
       useUtils: () => ({
+        client: {
+          activitySensorRotation: {
+            replay: { query: (...args: unknown[]) => mocks.sensorRotationReplayQuery(...args) },
+          },
+        },
         insights: { findings: { invalidate: vi.fn().mockResolvedValue(undefined) } },
         mobileDashboard: { trainingV2: { invalidate: mocks.mobileTrainingInvalidate } },
         trainingProgression: {

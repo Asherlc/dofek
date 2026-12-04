@@ -2,6 +2,8 @@ import { formatDurationSeconds } from "@dofek/format/format";
 import {
   advanceReplayPosition,
   initialReplayPosition,
+  loadRotationFrames,
+  loadRotationTimeline,
   motionDeviceTypeLabel,
   replayFrameAt,
   replayWindowOffset,
@@ -10,6 +12,7 @@ import {
 } from "@dofek/imu/replay";
 import { processingPollInterval } from "@dofek/providers/processing-status";
 import Slider from "@react-native-community/slider";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AppRouterOutputs } from "dofek-server/router";
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text, View } from "react-native";
@@ -20,6 +23,9 @@ import { Card } from "../Card";
 import { QueryStatePanel } from "../QueryStatePanel";
 
 type Inventory = AppRouterOutputs["activitySensorRotation"]["devices"];
+type TimelineCursor = NonNullable<
+  AppRouterOutputs["activitySensorRotation"]["timelinePage"]["nextCursor"]
+>;
 type MotionDevice = NonNullable<Inventory["motionDevices"]>[number];
 type ReadyDevice = Extract<MotionDevice, { status: "ready" }>;
 type Pose = NonNullable<
@@ -77,27 +83,59 @@ function SensorReplay({
   activityId,
   device,
   duration,
+  continuousReplay,
 }: {
   activityId: string;
   device: ReadyDevice;
   duration: number;
+  continuousReplay: boolean;
 }) {
   const initialTime = initialReplayPosition(device.firstOffsetSeconds, duration);
   const [elapsed, setElapsed] = useState(initialTime);
   const [playing, setPlaying] = useState(false);
   const position = Math.min(elapsed, duration);
-  const offsetSeconds = replayWindowOffset(position, device.firstOffsetSeconds, duration);
-  const query = trpc.activitySensorRotation.replay.useQuery(
-    { id: activityId, sourceId: device.sourceId, offsetSeconds },
-    // Fresh frames on remount, after processing settles, and when returning to a replay window.
-    { meta: { persist: false }, staleTime: 0, refetchOnMount: true },
-  );
-  const replay =
-    query.data?.sourceId === device.sourceId && query.data.startOffsetSeconds === offsetSeconds
-      ? query.data
-      : undefined;
+  const { client } = trpc.useUtils();
+  const queryClient = useQueryClient();
+  const queryKey = [
+    "activitySensorRotationFullReplay",
+    activityId,
+    device.sourceId,
+    duration,
+    continuousReplay,
+  ];
+  const query = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => {
+      const loadLegacy = () =>
+        loadRotationFrames(
+          duration,
+          (offsetSeconds, requestSignal) =>
+            client.activitySensorRotation.replay.query(
+              { id: activityId, sourceId: device.sourceId, offsetSeconds },
+              { signal: requestSignal },
+            ),
+          signal,
+        );
+      return continuousReplay
+        ? loadRotationTimeline(
+            (cursor: TimelineCursor | undefined, requestSignal) =>
+              client.activitySensorRotation.timelinePage.query(
+                { id: activityId, sourceId: device.sourceId, cursor },
+                { signal: requestSignal },
+              ),
+            signal,
+            loadLegacy,
+          )
+        : loadLegacy();
+    },
+    enabled: false,
+    gcTime: 0,
+    retry: false,
+    meta: { persist: false },
+  });
+  const frames = query.data;
   const running = playing && position < duration;
-  const advancing = running && replay !== undefined;
+  const advancing = running && frames !== undefined;
 
   useEffect(() => {
     if (!advancing) return;
@@ -107,44 +145,69 @@ function SensorReplay({
     return () => clearInterval(timer);
   }, [advancing, duration]);
 
-  const pose: Pose | null = (replay && replayFrameAt(replay.frames, position)?.pose) ?? null;
-  const elapsedLabel = formatDurationSeconds(position, { precision: "second" });
-  return (
-    <>
-      {query.error ? (
+  if (!frames) {
+    if (query.isFetching || query.isPaused) {
+      return (
+        <>
+          <QueryStatePanel variant="loading" minHeight={152} />
+          <View style={styles.controls}>
+            <Pressable
+              accessibilityRole="button"
+              style={styles.button}
+              onPress={() => void queryClient.cancelQueries({ queryKey, exact: true })}
+            >
+              <Text style={styles.label}>Cancel load</Text>
+            </Pressable>
+          </View>
+        </>
+      );
+    }
+    if (query.error) {
+      return (
         <QueryStatePanel
           variant="error"
           message={query.error.message}
           minHeight={72}
           onRetry={() => void query.refetch()}
         />
-      ) : null}
-      {replay ? (
-        <View style={styles.preview}>
-          {pose ? (
-            <>
-              <PoseArtwork pose={pose} deviceType={device.deviceType} />
-              <Text style={styles.label}>{methodLabels[pose.method]}</Text>
-              <View style={styles.controls}>
-                <Text style={styles.note}>Roll {pose.rollDegrees}°</Text>
-                <Text style={styles.note}>Pitch {pose.pitchDegrees}°</Text>
-                <Text style={styles.note}>
-                  {pose.headingDegrees === null
-                    ? "Heading unavailable"
-                    : `Heading ${pose.headingDegrees}°`}
-                </Text>
-              </View>
-              {pose.method === "estimated" ? (
-                <Text style={styles.note}>Relative to this replay window. Heading may drift.</Text>
-              ) : null}
-            </>
-          ) : (
-            <Text style={styles.note}>No orientation at this time</Text>
-          )}
-        </View>
-      ) : !query.error ? (
-        <QueryStatePanel variant="loading" minHeight={152} />
-      ) : null}
+      );
+    }
+    return (
+      <View style={styles.controls}>
+        <Pressable
+          accessibilityRole="button"
+          style={styles.button}
+          onPress={() => void query.refetch()}
+        >
+          <Text style={styles.label}>Load rotation</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  const pose = replayFrameAt(frames, position)?.pose;
+  const elapsedLabel = formatDurationSeconds(position, { precision: "second" });
+  return (
+    <>
+      <View style={styles.preview}>
+        {pose ? (
+          <>
+            <PoseArtwork pose={pose} deviceType={device.deviceType} />
+            <Text style={styles.label}>{methodLabels[pose.method]}</Text>
+            <View style={styles.controls}>
+              <Text style={styles.note}>Roll {pose.rollDegrees}°</Text>
+              <Text style={styles.note}>Pitch {pose.pitchDegrees}°</Text>
+              <Text style={styles.note}>
+                {pose.headingDegrees === null
+                  ? "Heading unavailable"
+                  : `Heading ${pose.headingDegrees}°`}
+              </Text>
+            </View>
+          </>
+        ) : (
+          <Text style={styles.note}>No orientation at this time</Text>
+        )}
+      </View>
       <Slider
         accessibilityLabel="Rotation timeline"
         accessibilityValue={{ min: 0, max: duration, now: position, text: elapsedLabel }}
@@ -164,7 +227,11 @@ function SensorReplay({
           style={styles.button}
           onPress={() => {
             if (position >= duration) {
-              setElapsed(initialTime >= duration ? offsetSeconds : initialTime);
+              setElapsed(
+                initialTime >= duration
+                  ? replayWindowOffset(duration, device.firstOffsetSeconds, duration)
+                  : initialTime,
+              );
             }
             setPlaying(!running);
           }}
@@ -230,7 +297,7 @@ export function ActivitySensorRotation({ activityId }: { activityId: string }) {
         { queue: true },
       );
     } else if (sameSlot && prior.status === "processing") {
-      AccessibilityInfo.announceForAccessibilityWithOptions(`${selectedName} is ready to play.`, {
+      AccessibilityInfo.announceForAccessibilityWithOptions(`${selectedName} is ready to load.`, {
         queue: true,
       });
     }
@@ -276,6 +343,7 @@ export function ActivitySensorRotation({ activityId }: { activityId: string }) {
               activityId={activityId}
               device={selected}
               duration={inventory.durationSeconds}
+              continuousReplay={inventory.continuousReplay === true}
             />
           )}
         </>
