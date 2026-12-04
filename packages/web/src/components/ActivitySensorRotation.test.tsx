@@ -182,4 +182,123 @@ describe("ActivitySensorRotation", () => {
     expect(screen.getByRole("option", { name: "Wrist sensor · Motion sensor" })).toBeTruthy();
     expect(screen.getByText("Recorded orientation")).toBeTruthy();
   });
+
+  const keyedInventory = {
+    durationSeconds: 60,
+    devices: [],
+    motionDevices: [
+      {
+        status: "processing",
+        deviceKey: "key-wrist",
+        deviceName: "Left strap",
+        deviceType: "whoop",
+      },
+      {
+        status: "ready",
+        deviceKey: "key-ankle",
+        deviceName: "Ankle sensor",
+        deviceType: "unknown",
+        sourceId: "src-ankle",
+        firstOffsetSeconds: 31,
+      },
+    ],
+  };
+  const readyInventory = {
+    durationSeconds: 60,
+    devices: [],
+    motionDevices: [
+      {
+        status: "ready",
+        deviceKey: "key-new",
+        deviceName: "New strap",
+        deviceType: "iphone",
+        sourceId: "src-new",
+        firstOffsetSeconds: 0,
+      },
+      {
+        status: "ready",
+        deviceKey: "key-wrist",
+        deviceName: "Left strap",
+        deviceType: "whoop",
+        sourceId: "src-wrist",
+        firstOffsetSeconds: 0,
+      },
+      {
+        status: "ready",
+        deviceKey: "key-ankle",
+        deviceName: "Ankle sensor",
+        deviceType: "unknown",
+        sourceId: "src-ankle",
+        firstOffsetSeconds: 31,
+      },
+    ],
+  };
+
+  it("keeps the first resolved device selected when a new device is listed first on ready", () => {
+    queries.devices.mockReturnValue({ data: keyedInventory });
+    const { rerender } = render(<ActivitySensorRotation activityId={activityId} />);
+    expect(screen.getByText("Processing motion data…")).toBeTruthy();
+
+    queries.devices.mockReturnValue({ data: readyInventory });
+    rerender(<ActivitySensorRotation activityId={activityId} />);
+    expect(screen.getByLabelText("Sensor device")).toHaveProperty("value", "key-wrist");
+    expect(queries.replay).toHaveBeenLastCalledWith({
+      id: activityId,
+      sourceId: "src-wrist",
+      offsetSeconds: 0,
+    });
+  });
+
+  it("keeps a manual device selection across polls and reordering", () => {
+    queries.devices.mockReturnValue({ data: readyInventory });
+    const { rerender } = render(<ActivitySensorRotation activityId={activityId} />);
+    fireEvent.change(screen.getByLabelText("Sensor device"), { target: { value: "key-ankle" } });
+
+    queries.devices.mockReturnValue({
+      data: { ...readyInventory, motionDevices: [...readyInventory.motionDevices].reverse() },
+    });
+    rerender(<ActivitySensorRotation activityId={activityId} />);
+    expect(screen.getByLabelText("Sensor device")).toHaveProperty("value", "key-ankle");
+    expect(queries.replay).toHaveBeenLastCalledWith({
+      id: activityId,
+      sourceId: "src-ankle",
+      offsetSeconds: 30,
+    });
+  });
+
+  it("keeps the fallback device after the selected one leaves and a new device is listed first", () => {
+    const device = (key: string, sourceId: string) => ({
+      status: "ready",
+      deviceKey: key,
+      deviceName: key,
+      deviceType: "unknown",
+      sourceId,
+      firstOffsetSeconds: 0,
+    });
+    const inventory = (motionDevices: unknown[]) => ({
+      data: { durationSeconds: 60, devices: [], motionDevices },
+    });
+    queries.devices.mockReturnValue(
+      inventory([device("key-a", "src-a"), device("key-b", "src-b"), device("key-c", "src-c")]),
+    );
+    const { rerender } = render(<ActivitySensorRotation activityId={activityId} />);
+    expect(screen.getByLabelText("Sensor device")).toHaveProperty("value", "key-a");
+
+    queries.devices.mockReturnValue(
+      inventory([device("key-b", "src-b"), device("key-c", "src-c")]),
+    );
+    rerender(<ActivitySensorRotation activityId={activityId} />);
+    expect(screen.getByLabelText("Sensor device")).toHaveProperty("value", "key-b");
+
+    queries.devices.mockReturnValue(
+      inventory([device("key-d", "src-d"), device("key-b", "src-b"), device("key-c", "src-c")]),
+    );
+    rerender(<ActivitySensorRotation activityId={activityId} />);
+    expect(screen.getByLabelText("Sensor device")).toHaveProperty("value", "key-b");
+    expect(queries.replay).toHaveBeenLastCalledWith({
+      id: activityId,
+      sourceId: "src-b",
+      offsetSeconds: 0,
+    });
+  });
 });

@@ -49,7 +49,7 @@ Use the existing web and mobile rotation components, shared IMU replay code, and
 ## Task 4. Verify and push
 
 - [x] Cover a restored activity whose last acknowledged sample was excluded from serving. Use the existing sink tables to distinguish an excluded sample from a staged sample, and wait for any earlier eligible staged motion to project. Verify provider deletion takes the account lock before reading receipts and use the newest metadata when an activity has several receipts. All 33 focused PostgreSQL and ClickHouse integration tests passed.
-- [ ] Refresh iOS inventory and replay on mount with cached data still visible. Preserve the selected device across inventory reordering on both clients. Use the existing queued accessibility announcement pattern for iOS processing transitions.
+- [x] Refresh iOS inventory and replay on mount with cached data still visible. Preserve the selected device across inventory reordering on both clients. Use the existing queued accessibility announcement pattern for iOS processing transitions. The 215 client and geometry tests passed.
 - [ ] Run focused production-path and real-database tests, lint, all workspace typechecks, and the applicable web/mobile tests. Run migrations locally if the schema changes.
 - [ ] Review task scope, account isolation, partial processing, compatibility, and visual parity. Update relevant documentation with verification evidence.
 - [ ] Commit each validated chunk and push it. Check the branch on GitHub and report any checks that failed or could not run.

@@ -11,8 +11,8 @@ import {
 import { processingPollInterval } from "@dofek/providers/processing-status";
 import Slider from "@react-native-community/slider";
 import type { AppRouterOutputs } from "dofek-server/router";
-import { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Polygon } from "react-native-svg";
 import { trpc } from "../../lib/trpc";
 import { colors, radius, spacing } from "../../theme";
@@ -89,7 +89,8 @@ function SensorReplay({
   const offsetSeconds = replayWindowOffset(position, device.firstOffsetSeconds, duration);
   const query = trpc.activitySensorRotation.replay.useQuery(
     { id: activityId, sourceId: device.sourceId, offsetSeconds },
-    { meta: { persist: false } },
+    // Fresh frames on remount, after processing settles, and when returning to a replay window.
+    { meta: { persist: false }, staleTime: 0, refetchOnMount: true },
   );
   const replay =
     query.data?.sourceId === device.sourceId && query.data.startOffsetSeconds === offsetSeconds
@@ -180,10 +181,15 @@ function SensorReplay({
 
 export function ActivitySensorRotation({ activityId }: { activityId: string }) {
   const [selectedKey, setSelectedKey] = useState<string>();
+  const previousSlot = useRef<
+    { activityId: string; key: string; status: MotionDevice["status"] } | undefined
+  >(undefined);
   const query = trpc.activitySensorRotation.devices.useQuery(
     { id: activityId },
     {
       meta: { persist: false },
+      // Revisit the server on mount; cached inventory stays visible while it refreshes.
+      refetchOnMount: "always",
       // Processing devices refresh at the active interval; the cached inventory stays visible.
       refetchInterval: ({ state }) =>
         state.data?.motionDevices?.some((device) => device.status === "processing")
@@ -194,6 +200,41 @@ export function ActivitySensorRotation({ activityId }: { activityId: string }) {
   const inventory = query.data;
   const slots = inventory ? motionDevicesFor(inventory) : [];
   const selected = slots.find((item) => item.deviceKey === selectedKey) ?? slots[0];
+  const resolvedKey = selected?.deviceKey;
+  // Keep the displayed device across polls and reordering, including a fallback after it leaves.
+  useEffect(() => {
+    if (resolvedKey !== undefined && resolvedKey !== selectedKey) setSelectedKey(resolvedKey);
+  }, [resolvedKey, selectedKey]);
+  const selectedKeyValue = selected?.deviceKey;
+  const selectedStatus = selected?.status;
+  const selectedName = selected?.deviceName;
+  // VoiceOver hears a processing start and a same-device ready transition, once each.
+  useEffect(() => {
+    if (Platform.OS !== "ios") return;
+    if (
+      selectedKeyValue === undefined ||
+      selectedStatus === undefined ||
+      selectedName === undefined
+    ) {
+      previousSlot.current = undefined;
+      return;
+    }
+    const prior = previousSlot.current;
+    // Only a transition within this activity counts; another activity starts without history.
+    const sameSlot = prior?.activityId === activityId && prior.key === selectedKeyValue;
+    previousSlot.current = { activityId, key: selectedKeyValue, status: selectedStatus };
+    if (sameSlot && prior.status === selectedStatus) return;
+    if (selectedStatus === "processing") {
+      AccessibilityInfo.announceForAccessibilityWithOptions(
+        `Processing motion data for ${selectedName}.`,
+        { queue: true },
+      );
+    } else if (sameSlot && prior.status === "processing") {
+      AccessibilityInfo.announceForAccessibilityWithOptions(`${selectedName} is ready to play.`, {
+        queue: true,
+      });
+    }
+  }, [activityId, selectedKeyValue, selectedStatus, selectedName]);
   if (!selected && !query.isLoading && !query.error) return null;
   return (
     <Card title="Sensor rotation">

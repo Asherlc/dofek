@@ -1,5 +1,6 @@
 import { processingPollInterval } from "@dofek/providers/processing-status";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { AccessibilityInfo } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivitySensorRotation } from "./ActivitySensorRotation";
 import {
@@ -178,5 +179,173 @@ describe("ActivitySensorRotation", () => {
     render(<ActivitySensorRotation activityId={rotationActivityId} />);
     expect(screen.getByRole("button", { name: "Wrist sensor · Motion sensor" })).toBeTruthy();
     expect(screen.getByText("Recorded orientation")).toBeTruthy();
+  });
+
+  it("refetches inventory on mount and asks for fresh replay frames on remount", () => {
+    const view = render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(queries.devices.mock.calls[0]?.[1]).toMatchObject({
+      meta: { persist: false },
+      refetchOnMount: "always",
+    });
+    expect(queries.replay.mock.calls[0]?.[1]).toMatchObject({
+      meta: { persist: false },
+      staleTime: 0,
+      refetchOnMount: true,
+    });
+    view.unmount();
+  });
+
+  const keyedInventory = {
+    durationSeconds: 60,
+    devices: [],
+    motionDevices: [
+      {
+        status: "processing",
+        deviceKey: "key-wrist",
+        deviceName: "Left strap",
+        deviceType: "whoop",
+      },
+      {
+        status: "ready",
+        deviceKey: "key-ankle",
+        deviceName: "Ankle sensor",
+        deviceType: "unknown",
+        sourceId: "src-ankle",
+        firstOffsetSeconds: 31,
+      },
+    ],
+  };
+  const readyInventory = {
+    durationSeconds: 60,
+    devices: [],
+    motionDevices: [
+      {
+        status: "ready",
+        deviceKey: "key-new",
+        deviceName: "New strap",
+        deviceType: "iphone",
+        sourceId: "src-new",
+        firstOffsetSeconds: 0,
+      },
+      {
+        status: "ready",
+        deviceKey: "key-wrist",
+        deviceName: "Left strap",
+        deviceType: "whoop",
+        sourceId: "src-wrist",
+        firstOffsetSeconds: 0,
+      },
+      {
+        status: "ready",
+        deviceKey: "key-ankle",
+        deviceName: "Ankle sensor",
+        deviceType: "unknown",
+        sourceId: "src-ankle",
+        firstOffsetSeconds: 31,
+      },
+    ],
+  };
+
+  it("keeps the first resolved device selected when a new device is listed first on ready", () => {
+    queries.devices.mockReturnValue({ data: keyedInventory });
+    const view = render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(screen.getByText("Processing motion data…")).toBeTruthy();
+
+    queries.devices.mockReturnValue({ data: readyInventory });
+    view.rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(queries.replay).toHaveBeenLastCalledWith(
+      { id: rotationActivityId, sourceId: "src-wrist", offsetSeconds: 0 },
+      expect.anything(),
+    );
+    expect(screen.getByText("Recorded orientation")).toBeTruthy();
+  });
+
+  it("keeps a manual device selection across polls and reordering", () => {
+    queries.devices.mockReturnValue({ data: readyInventory });
+    const view = render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    fireEvent.click(screen.getByRole("button", { name: "Ankle sensor · Motion sensor" }));
+
+    queries.devices.mockReturnValue({
+      data: { ...readyInventory, motionDevices: [...readyInventory.motionDevices].reverse() },
+    });
+    view.rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(queries.replay).toHaveBeenLastCalledWith(
+      { id: rotationActivityId, sourceId: "src-ankle", offsetSeconds: 30 },
+      expect.anything(),
+    );
+  });
+
+  it("announces once when the selected device starts processing and once when it becomes ready", () => {
+    const announce = vi.mocked(AccessibilityInfo.announceForAccessibilityWithOptions);
+    announce.mockClear();
+    const view = render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(announce).not.toHaveBeenCalled();
+
+    queries.devices.mockReturnValue({ data: processingRotationDevices });
+    view.rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(announce).toHaveBeenCalledExactlyOnceWith("Processing motion data for Left strap.", {
+      queue: true,
+    });
+    view.rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(announce).toHaveBeenCalledOnce();
+
+    queries.devices.mockReturnValue({ data: rotationDevices });
+    view.rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(announce).toHaveBeenCalledTimes(2);
+    expect(announce).toHaveBeenLastCalledWith("Left strap is ready to play.", { queue: true });
+    view.rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(announce).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the fallback device after the selected one leaves and a new device is listed first", () => {
+    const device = (key: string, sourceId: string) => ({
+      status: "ready",
+      deviceKey: key,
+      deviceName: key,
+      deviceType: "unknown",
+      sourceId,
+      firstOffsetSeconds: 0,
+    });
+    const inventory = (motionDevices: unknown[]) => ({
+      data: { durationSeconds: 60, devices: [], motionDevices },
+    });
+    queries.devices.mockReturnValue(
+      inventory([device("key-a", "src-a"), device("key-b", "src-b"), device("key-c", "src-c")]),
+    );
+    const view = render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(queries.replay).toHaveBeenLastCalledWith(
+      { id: rotationActivityId, sourceId: "src-a", offsetSeconds: 0 },
+      expect.anything(),
+    );
+
+    queries.devices.mockReturnValue(
+      inventory([device("key-b", "src-b"), device("key-c", "src-c")]),
+    );
+    view.rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(queries.replay).toHaveBeenLastCalledWith(
+      { id: rotationActivityId, sourceId: "src-b", offsetSeconds: 0 },
+      expect.anything(),
+    );
+
+    queries.devices.mockReturnValue(
+      inventory([device("key-d", "src-d"), device("key-b", "src-b"), device("key-c", "src-c")]),
+    );
+    view.rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(queries.replay).toHaveBeenLastCalledWith(
+      { id: rotationActivityId, sourceId: "src-b", offsetSeconds: 0 },
+      expect.anything(),
+    );
+  });
+
+  it("does not announce a ready transition that belongs to a previously shown activity", () => {
+    const announce = vi.mocked(AccessibilityInfo.announceForAccessibilityWithOptions);
+    announce.mockClear();
+    queries.devices.mockReturnValue({ data: processingRotationDevices });
+    const view = render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    expect(announce).toHaveBeenCalledTimes(1);
+
+    queries.devices.mockReturnValue({ data: rotationDevices });
+    view.rerender(<ActivitySensorRotation activityId="00000000-0000-4000-8000-000000000002" />);
+    expect(announce).toHaveBeenCalledTimes(1);
   });
 });

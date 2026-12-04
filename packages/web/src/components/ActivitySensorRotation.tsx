@@ -194,6 +194,11 @@ export function ActivitySensorRotation({ activityId }: { activityId: string }) {
   const inventory = query.data;
   const slots = inventory ? motionDevicesFor(inventory) : [];
   const selected = slots.find((item) => item.deviceKey === selectedKey) ?? slots[0];
+  const resolvedKey = selected?.deviceKey;
+  // Keep the displayed device across polls and reordering, including a fallback after it leaves.
+  useEffect(() => {
+    if (resolvedKey !== undefined && resolvedKey !== selectedKey) setSelectedKey(resolvedKey);
+  }, [resolvedKey, selectedKey]);
   if (!selected && !query.isLoading && !query.error) return null;
 
   return (
