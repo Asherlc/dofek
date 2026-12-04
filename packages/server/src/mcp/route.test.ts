@@ -546,6 +546,11 @@ const initializeRequest = {
 describe("createMcpRouter", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    accessWindowMocks.getAccessWindowForUser.mockResolvedValue({
+      kind: "full",
+      paid: true,
+      reason: "paid_grant",
+    });
     vi.mocked(verifyMcpAccessToken).mockResolvedValue(null);
     toolTestMocks.activityList.mockResolvedValue({ items: [], totalCount: 0 });
     toolTestMocks.activityListRange.mockResolvedValue([]);
@@ -1658,6 +1663,7 @@ describe("createMcpRouter", () => {
       "user-id",
       "America/Los_Angeles",
       sensorStore,
+      { kind: "full", paid: true, reason: "paid_grant" },
     );
     expect(toolTestMocks.dailyMetricsList).toHaveBeenCalledWith(1, "2026-05-20");
   });

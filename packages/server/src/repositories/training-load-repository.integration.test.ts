@@ -84,5 +84,29 @@ describe("TrainingLoadRepository integration", () => {
         coverage: { acute_window_days: 7, chronic_window_days: 28 },
       }),
     );
+
+    const limited = await new TrainingLoadRepository(store, userId, {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-08-06",
+      endDateExclusive: "2026-08-13",
+    }).listRange("2026-08-05", "2026-09-01");
+    expect(rows[0]?.daily_load).toBeGreaterThan(0);
+    expect(limited.map((row) => row.date)).toEqual([
+      "2026-08-06",
+      "2026-08-07",
+      "2026-08-08",
+      "2026-08-09",
+      "2026-08-10",
+      "2026-08-11",
+      "2026-08-12",
+    ]);
+    expect(limited[0]).toMatchObject({
+      acute_load_7d: 0,
+      chronic_load_28d: 0,
+      workload_ratio: null,
+      coverage: { acute_window_days: 1, chronic_window_days: 1 },
+    });
   });
 });

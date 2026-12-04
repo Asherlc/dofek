@@ -14,6 +14,7 @@ import { captureException } from "dofek/lib/error-reporting";
 import { getAllProviders } from "dofek/providers/registry";
 import { z } from "zod";
 import { dateSchema } from "../lib/date-schema.ts";
+import { dateWindowStartString } from "../lib/date-window.ts";
 import { ActivityRepository } from "../repositories/activity-repository.ts";
 import { BodyRepository } from "../repositories/body-repository.ts";
 import { readFingerLoadingRange } from "../repositories/climbing-training-log-repository.ts";
@@ -60,7 +61,7 @@ import { requireMcpScope } from "./token-repository.ts";
 import { aggregateNumbers, isoWeek } from "./tool-aggregation.ts";
 import { mcpOutputSchemas } from "./tool-output.ts";
 import { jsonToolResult } from "./tool-result.ts";
-import { assertDateRange } from "./tool-utils.ts";
+import { assertDateRange, restrictHistoryRange } from "./tool-utils.ts";
 import { registerTrainingLoadTool } from "./training-load-tool.ts";
 
 export type { DofekMcpContext } from "./context.ts";
@@ -243,6 +244,7 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
         context.userId,
         timezone ?? context.timezone,
         context.sensorStore,
+        context.accessWindow,
       );
       const rows = await repository.list(1, date);
       return jsonToolResult(rows[0] ?? null);
@@ -270,6 +272,7 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
           context.sensorStore,
           context.userId,
           context.timezone,
+          context.accessWindow,
         ).list(),
       );
     },
@@ -316,6 +319,7 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
     async ({ start_date, end_date, timezone, providers, include_naps }) => {
       requireMcpScope(context.scopes, "health:read");
       assertDateRange(start_date, end_date);
+      const access = context.accessWindow;
       const requestedTimezone = timezone ?? context.timezone;
       if (!context.sensorStore) {
         throw new Error("get_sleep_summary requires the ClickHouse analytics store");
@@ -325,6 +329,7 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
         context.userId,
         requestedTimezone,
         context.sensorStore,
+        access,
       );
       const [rows, dailyMetrics] = await Promise.all([
         listSleepEpisodes(context.sensorStore, {
@@ -335,6 +340,14 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
           analysisTimezone: timezone,
           providers,
           includeNaps: include_naps,
+          access:
+            access?.kind === "limited"
+              ? {
+                  startDate: access.startDate,
+                  endDate: dateWindowStartString(access.endDateExclusive, 1),
+                  timezone: context.timezone,
+                }
+              : undefined,
         }),
         metricsRepository.listRange(start_date, end_date),
       ]);
@@ -430,7 +443,7 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
         context.db,
         context.userId,
         analysisZone,
-        { kind: "full", paid: true, reason: "paid_grant" },
+        context.accessWindow,
         context.sensorStore,
       );
       const resultLimit = limit ?? 10;
@@ -525,7 +538,7 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
         context.db,
         context.userId,
         context.timezone,
-        { kind: "full", paid: true, reason: "paid_grant" },
+        context.accessWindow,
         context.sensorStore,
       );
       const rows = await repository.listRange(start_date, end_date, canonical_types);
@@ -556,7 +569,7 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
     },
     async ({ start_date, end_date, timezone }) => {
       requireMcpScope(context.scopes, "activity:read");
-      assertDateRange(start_date, end_date);
+      ({ start_date, end_date } = restrictHistoryRange(start_date, end_date, context.accessWindow));
       const rows = await readFingerLoadingRange({
         database: context.db,
         endDate: end_date,
@@ -613,6 +626,7 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
         context.db,
         context.userId,
         timezone ?? context.timezone,
+        context.accessWindow,
       );
       const rows = await repository.dailyTotalsRange(start_date, end_date);
       return jsonToolResult(rows.map(toNutritionSummaryOutput));
@@ -639,7 +653,12 @@ export function createDofekMcpServer(context: DofekMcpContext): McpServer {
       if (!context.sensorStore) {
         throw new Error("get_body_metrics requires the ClickHouse analytics store");
       }
-      const repository = new BodyRepository(context.sensorStore, context.userId, context.timezone);
+      const repository = new BodyRepository(
+        context.sensorStore,
+        context.userId,
+        context.timezone,
+        context.accessWindow,
+      );
       const rows = await repository.listReconciledRange(start_date, end_date);
       return jsonToolResult(
         rows.map((row) => ({

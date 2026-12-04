@@ -39,7 +39,7 @@ export function registerStrengthSessionsTool(server: McpServer, context: DofekMc
         context.db,
         context.userId,
         context.timezone,
-        { kind: "full", paid: true, reason: "paid_grant" },
+        context.accessWindow,
         context.sensorStore,
       );
       const strengthRepository = new StrengthRepository(

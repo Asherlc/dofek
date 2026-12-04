@@ -13,6 +13,7 @@ import {
 import { requireMcpScope } from "./token-repository.ts";
 import { trainingLoadToolOutputSchema } from "./tool-output.ts";
 import { jsonToolResult } from "./tool-result.ts";
+import { restrictHistoryRange } from "./tool-utils.ts";
 
 /** Register the activity-load analytics tool. */
 export function registerTrainingLoadTool(server: McpServer, context: DofekMcpContext): void {
@@ -35,9 +36,7 @@ export function registerTrainingLoadTool(server: McpServer, context: DofekMcpCon
     },
     async ({ start_date, end_date, detail, include_nutrition }) => {
       requireMcpScope(context.scopes, "activity:read");
-      if (start_date > end_date) {
-        throw new Error("start_date must be on or before end_date");
-      }
+      ({ start_date, end_date } = restrictHistoryRange(start_date, end_date, context.accessWindow));
       if (include_nutrition && detail !== "analytical") {
         throw new Error("include_nutrition requires detail=analytical");
       }
@@ -54,6 +53,7 @@ export function registerTrainingLoadTool(server: McpServer, context: DofekMcpCon
           context.sensorStore,
           context.userId,
           context.timezone,
+          context.accessWindow,
         ).listRange(start_date, end_date);
         if (!include_nutrition) return jsonToolResult(await analyticalPromise);
         const [analytical, nutrition] = await Promise.all([
@@ -74,10 +74,11 @@ export function registerTrainingLoadTool(server: McpServer, context: DofekMcpCon
           end_date,
           timezone: context.timezone,
         },
-        rows: await new TrainingLoadRepository(context.sensorStore, context.userId).listRange(
-          start_date,
-          end_date,
-        ),
+        rows: await new TrainingLoadRepository(
+          context.sensorStore,
+          context.userId,
+          context.accessWindow,
+        ).listRange(start_date, end_date),
       });
     },
   );

@@ -8,7 +8,7 @@ import type { DofekMcpContext } from "./context.ts";
 import { fingerLoadingProgressionOutputSchema } from "./finger-loading-progression-output.ts";
 import { requireMcpScope } from "./token-repository.ts";
 import { jsonToolResult } from "./tool-result.ts";
-import { assertDateRange } from "./tool-utils.ts";
+import { restrictHistoryRange } from "./tool-utils.ts";
 
 /** Register exact-range finger/hangboard loading analytics. */
 export function registerFingerLoadingProgressionTool(
@@ -49,7 +49,7 @@ export function registerFingerLoadingProgressionTool(
       limit,
     }) => {
       requireMcpScope(context.scopes, "activity:read");
-      assertDateRange(start_date, end_date);
+      ({ start_date, end_date } = restrictHistoryRange(start_date, end_date, context.accessWindow));
       return jsonToolResult(
         await new FingerLoadingProgressionRepository(
           context.db,

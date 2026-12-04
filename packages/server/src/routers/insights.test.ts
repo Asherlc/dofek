@@ -96,6 +96,21 @@ function makeCaller(rows: Record<string, unknown>[] = []) {
 
 describe("insightsRouter", () => {
   describe("compute", () => {
+    it("returns no correlations when the accessible history cannot meet the minimum sample size", async () => {
+      const db = { execute: vi.fn() };
+      const sensorStore = makeMockSensorStore([]);
+      const caller = createCaller({
+        db,
+        userId: "user-1",
+        timezone: "UTC",
+        sensorStore,
+        accessWindow: limitedAccess,
+      });
+      expect(await caller.compute({ days: 90, endDate: "2026-11-29" })).toEqual([]);
+      expect(db.execute).not.toHaveBeenCalled();
+      expect(sensorStore.query).not.toHaveBeenCalled();
+    });
+
     it("versions the server-authored evidence cache contract", () => {
       expect(cachedQueryOptions).toContainEqual({
         maxAge: 600_000,

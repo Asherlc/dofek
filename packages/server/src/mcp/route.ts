@@ -5,6 +5,8 @@ import { captureException } from "dofek/lib/error-reporting";
 import express, { Router } from "express";
 import { rateLimit as createRateLimiter } from "express-rate-limit";
 import type { Provider } from "oidc-provider";
+import { getAccessWindowForUser } from "../billing/access-window-repository.ts";
+import { requestTimezoneSchema } from "../lib/request-timezone.ts";
 import { logger } from "../logger.ts";
 import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
 import { verifyMcpAccessToken } from "./access-token-verifier.ts";
@@ -196,12 +198,21 @@ export function createMcpRouter(options: CreateMcpRouterOptions): Router {
       ...runtimeTelemetry,
     });
 
+    const timezone = requestTimezoneSchema.parse(
+      getSingleHeaderValue(request.headers["x-timezone"]),
+    );
+    const accessWindow = await getAccessWindowForUser(
+      options.db,
+      verifiedPrincipal.userId,
+      timezone,
+    );
     const mcpServer = createDofekMcpServer({
       db: options.db,
       userId: verifiedPrincipal.userId,
       clientId,
       scopes: verifiedPrincipal.scopes,
-      timezone: getSingleHeaderValue(request.headers["x-timezone"]) ?? "UTC",
+      timezone,
+      accessWindow,
       sensorStore: options.sensorStore,
     });
     server = mcpServer;

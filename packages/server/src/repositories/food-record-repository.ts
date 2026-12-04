@@ -1,6 +1,7 @@
 import type { Database } from "dofek/db";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
+import { type AccessWindow, dateAccessPredicate } from "../billing/entitlement.ts";
 import { dateStringSchema, executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import {
   consumedAtSchema,
@@ -186,7 +187,7 @@ export interface FoodRecordRepositoryCommands {
   findRequest(requestId: string): Promise<StoredFoodRecordRequest | null>;
   createSourceAndIdentity(input: CreateFoodRecordSourceInput): Promise<FoodRecordHead>;
   appendChange(input: AppendFoodRecordChangeInput): Promise<FoodRecordHead>;
-  get(identityId: string): Promise<EffectiveFoodRecord | null>;
+  get(identityId: string, accessWindow?: AccessWindow): Promise<EffectiveFoodRecord | null>;
   getAtVersion(identityId: string, version: string | null): Promise<EffectiveFoodRecord | null>;
 }
 
@@ -757,7 +758,10 @@ export class FoodRecordRepository {
     }
   }
 
-  async search(input: FoodRecordSearchInput): Promise<FoodRecordSearchResult> {
+  async search(
+    input: FoodRecordSearchInput,
+    accessWindow?: AccessWindow,
+  ): Promise<FoodRecordSearchResult> {
     const parsed = foodRecordSearchInputSchema.parse(input);
     const visibility = visibilityPredicate(parsed.visibility);
     const text = textPredicate(parsed.query);
@@ -778,6 +782,7 @@ export class FoodRecordRepository {
         WHERE effective.user_id = ${this.#userId}
           AND effective.confirmed = TRUE
           AND effective.date BETWEEN ${parsed.startDate}::date AND ${parsed.endDate}::date
+          ${dateAccessPredicate(accessWindow, sql`effective.date`)}
           AND ${text}
           AND ${visibility}
         ON CONFLICT (user_id, domain, namespace, source_key) DO NOTHING
@@ -792,6 +797,7 @@ export class FoodRecordRepository {
             effective.user_id = ${this.#userId}
             AND effective.confirmed = TRUE
             AND effective.date BETWEEN ${parsed.startDate}::date AND ${parsed.endDate}::date
+            ${dateAccessPredicate(accessWindow, sql`effective.date`)}
             AND ${textPredicate(parsed.query)}
             AND ${visibilityPredicate(parsed.visibility)}
             AND ${cursor === null ? sql`TRUE` : sql`effective.record_id < ${cursor.recordId}::uuid`}
@@ -810,7 +816,7 @@ export class FoodRecordRepository {
     });
   }
 
-  async get(recordId: string): Promise<EffectiveFoodRecord | null> {
+  async get(recordId: string, accessWindow?: AccessWindow): Promise<EffectiveFoodRecord | null> {
     const parsedRecordId = z.uuid().parse(recordId);
     const rows = await executeWithSchema(
       this.#database,
@@ -819,6 +825,7 @@ export class FoodRecordRepository {
         effective.user_id = ${this.#userId}
         AND effective.record_id = ${parsedRecordId}
         AND effective.confirmed = TRUE
+        ${dateAccessPredicate(accessWindow, sql`effective.date`)}
       `),
     );
     return rows[0] ? mapRecord(rows[0]) : null;
@@ -1038,6 +1045,7 @@ export class FoodRecordRepository {
     recordId: string,
     cursor: string | null,
     limit: number,
+    access?: { window: AccessWindow; timezone: string },
   ): Promise<FoodRecordHistoryPage> {
     const parsedRecordId = z.uuid().parse(recordId);
     const parsedLimit = z.number().int().min(1).max(100).parse(limit);
@@ -1079,6 +1087,17 @@ export class FoodRecordRepository {
         WHERE identity.user_id = ${this.#userId}
           AND identity.id = ${parsedRecordId}
           AND identity.domain = 'nutrition.food'
+          ${
+            access?.window.kind === "limited"
+              ? sql`AND EXISTS (
+                SELECT 1 FROM fitness.v_food_entry_effective AS effective
+                WHERE effective.user_id = identity.user_id AND effective.record_id = identity.id
+                  AND effective.confirmed = TRUE
+                  ${dateAccessPredicate(access.window, sql`effective.date`)}
+              )
+              ${dateAccessPredicate(access.window, sql`(change.recorded_at AT TIME ZONE ${access.timezone})::date`)}`
+              : sql.empty()
+          }
           AND ${
             parsedCursor === null
               ? sql`TRUE`

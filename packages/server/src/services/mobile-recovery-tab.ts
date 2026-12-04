@@ -166,7 +166,7 @@ export async function loadMobileRecoveryTab(
 
   const [storedParams, recoveryRows, dailyMetricsRows, restingHeartRateCte, goalSetting] =
     await Promise.all([
-      loadPersonalizedParams(ctx.db, ctx.userId),
+      ctx.accessWindow.kind === "limited" ? null : loadPersonalizedParams(ctx.db, ctx.userId),
       recoveryRepo.listRange(recoveryStartDate, endDate, {
         priority: "dashboard",
       }),

@@ -1,6 +1,11 @@
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import {
+  type AccessWindow,
+  clickHouseAccessParams,
+  dateAccessPredicate,
+} from "../billing/entitlement.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
 import {
   clickHouseActivityDateIsAuthoritative,
@@ -485,17 +490,20 @@ export class AnalyticalTrainingLoadRepository {
   readonly #store: Pick<ActivitySensorStore, "query">;
   readonly #userId: string;
   readonly #timezone: string;
+  readonly #accessWindow?: AccessWindow;
 
   constructor(
     db: Pick<Database, "execute">,
     store: Pick<ActivitySensorStore, "query">,
     userId: string,
     timezone: string,
+    accessWindow?: AccessWindow,
   ) {
     this.#db = db;
     this.#store = store;
     this.#userId = userId;
     this.#timezone = timezone;
+    this.#accessWindow = accessWindow;
   }
 
   async listRange(
@@ -511,7 +519,12 @@ export class AnalyticalTrainingLoadRepository {
     },
     datePolicy: "analysis_timezone" | "source_context" = "analysis_timezone",
   ) {
-    const calculationStart = dateShift(startDate, -27);
+    const lookbackStart = dateShift(startDate, -27);
+    const access = this.#accessWindow;
+    const calculationStart =
+      access?.kind === "limited" && access.startDate > lookbackStart
+        ? access.startDate
+        : lookbackStart;
     const postgresLocalDate =
       datePolicy === "source_context"
         ? postgresActivityLocalDate(sql`activity`, this.#timezone)
@@ -562,6 +575,7 @@ export class AnalyticalTrainingLoadRepository {
             ON activity.activity_id = cycling.activity_id AND activity.user_id = cycling.user_id
           WHERE cycling.user_id = {userId:UUID}
             AND cycling.is_deleted = 0 AND activity.is_deleted = 0
+            ${access?.kind === "limited" ? `AND ${clickHouseLocalDate} >= toDate({accessStartDate:String}) AND ${clickHouseLocalDate} < toDate({accessEndDateExclusive:String})` : ""}
             AND (empty({providers:Array(String)})
               OR hasAny(activity.source_providers, {providers:Array(String)}))
             AND (empty({modalities:Array(String)})
@@ -592,6 +606,7 @@ export class AnalyticalTrainingLoadRepository {
           providers: [...filters.providers],
           modalities: [...filters.modalities],
           canonicalTypes: [...(filters.canonicalTypes ?? [])],
+          ...clickHouseAccessParams(access, this.#timezone),
         },
       ),
       executeWithSchema(
@@ -654,6 +669,7 @@ export class AnalyticalTrainingLoadRepository {
               WHERE set.activity_id = ANY(activity.member_activity_ids)
             ) AS strength ON TRUE
             WHERE activity.user_id = ${this.#userId}::uuid
+              ${dateAccessPredicate(access, postgresLocalDate)}
               AND ${providerPredicate}
               AND ${modalityPredicate}
               AND ${canonicalTypePredicate}
@@ -809,6 +825,7 @@ export class AnalyticalTrainingLoadRepository {
               ))::text AS first_strength_date
           FROM fitness.v_activity AS activity
           WHERE activity.user_id = ${this.#userId}::uuid
+            ${dateAccessPredicate(access, postgresLocalDate)}
             AND ${providerPredicate}
             AND ${modalityPredicate}
             AND ${canonicalTypePredicate}

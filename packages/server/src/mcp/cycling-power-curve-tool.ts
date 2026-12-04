@@ -7,7 +7,7 @@ import type { DofekMcpContext } from "./context.ts";
 import { requireMcpScope } from "./token-repository.ts";
 import { cyclingPowerCurveOutputSchema } from "./tool-output.ts";
 import { jsonToolResult } from "./tool-result.ts";
-import { assertDateRange } from "./tool-utils.ts";
+import { restrictHistoryRange } from "./tool-utils.ts";
 
 const DEFAULT_DURATIONS_SECONDS = [
   1, 5, 15, 30, 60, 120, 300, 600, 720, 1200, 1800, 2400, 3600, 5400,
@@ -48,7 +48,7 @@ export function registerCyclingPowerCurveTool(server: McpServer, context: DofekM
       limit,
     }) => {
       requireMcpScope(context.scopes, "activity:read");
-      assertDateRange(start_date, end_date);
+      ({ start_date, end_date } = restrictHistoryRange(start_date, end_date, context.accessWindow));
       if (!context.sensorStore) {
         throw new Error("get_cycling_power_curve requires the ClickHouse analytics store");
       }
@@ -62,6 +62,7 @@ export function registerCyclingPowerCurveTool(server: McpServer, context: DofekM
           context.sensorStore,
           context.userId,
           context.timezone,
+          context.accessWindow,
         ).listRange({
           startDate: start_date,
           endDate: end_date,

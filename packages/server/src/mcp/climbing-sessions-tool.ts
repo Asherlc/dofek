@@ -51,14 +51,14 @@ export function registerClimbingSessionsTool(server: McpServer, context: DofekMc
         context.db,
         context.userId,
         context.timezone,
-        { kind: "full", paid: true, reason: "paid_grant" },
+        context.accessWindow,
         context.sensorStore,
       );
       const climbingRepository = new ClimbingRepository(
         context.db,
         context.userId,
         context.timezone,
-        { kind: "full", paid: true, reason: "paid_grant" },
+        context.accessWindow,
         preference,
       );
       const activities = (

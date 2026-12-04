@@ -1,5 +1,11 @@
 import { healthMetricSchema } from "@dofek/mcp-contracts/health-explorer";
 import { z } from "zod";
+import {
+  type AccessWindow,
+  clickHouseAccessParams,
+  clickHouseAccessPredicate,
+} from "../billing/entitlement.ts";
+import { clickHouseDateAccessWindowClause } from "../lib/clickhouse-date-access-window.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import {
   dailyMetricsSpo2QueryParams,
@@ -48,10 +54,12 @@ function dailyMetricCoverageTuple(metric: keyof typeof dailyMetricColumns): stri
     arraySort(arrayDistinct(arrayFlatten(groupArrayIf(source_providers, ${column} IS NOT NULL)))))`;
 }
 
-const coverageQuery = `WITH ${dailyMetricsWithSpo2ClickHouseCte(false)}
+function coverageQuery(accessWindow?: AccessWindow) {
+  return `WITH ${dailyMetricsWithSpo2ClickHouseCte(false)}
 , daily_metric_coverage AS (
   SELECT arrayJoin([${dailyCoverageMetrics.map(dailyMetricCoverageTuple).join(",\n")}]) AS item
   FROM daily_metrics WHERE user_id = {userId:UUID}
+    ${clickHouseDateAccessWindowClause(accessWindow, "daily_metrics")}
 )
 SELECT item.1 AS metric, item.2 AS first_observed, item.3 AS last_observed,
   item.4 AS total_days_observed, item.5 AS source_providers
@@ -69,6 +77,7 @@ LEFT JOIN postgres_fitness.sleep_session AS sleep FINAL
   AND sleep._peerdb_is_deleted = 0
 WHERE rhr.user_id = {userId:UUID}
   AND rhr.is_deleted = 0
+  ${clickHouseAccessPredicate(accessWindow, "rhr.ended_at")}
 UNION ALL
 SELECT
   'sleep_efficiency' AS metric,
@@ -76,25 +85,34 @@ SELECT
   nullIf(toString(maxIf(date, efficiency_pct IS NOT NULL)), '1970-01-01') AS last_observed,
   countIf(efficiency_pct IS NOT NULL) AS total_days_observed,
   arraySort(arrayDistinct(arrayFlatten(groupArrayIf(source_providers, efficiency_pct IS NOT NULL)))) AS source_providers
-FROM analytics.daily_sleep FINAL
+FROM analytics.daily_sleep AS sleep_day FINAL
 WHERE user_id = {userId:UUID}
   AND is_deleted = 0
+  ${clickHouseDateAccessWindowClause(accessWindow, "sleep_day")}
 ORDER BY metric ASC`;
+}
 
 /** Source-aware first/last-observed inventory for MCP health metrics. */
 export class DataCoverageRepository {
   readonly #store: Pick<ActivitySensorStore, "query">;
   readonly #timezone: string;
   readonly #userId: string;
+  readonly #accessWindow?: AccessWindow;
 
-  constructor(store: Pick<ActivitySensorStore, "query">, userId: string, timezone: string) {
+  constructor(
+    store: Pick<ActivitySensorStore, "query">,
+    userId: string,
+    timezone: string,
+    accessWindow?: AccessWindow,
+  ) {
     this.#store = store;
     this.#userId = userId;
     this.#timezone = timezone;
+    this.#accessWindow = accessWindow;
   }
 
   async list(): Promise<DataCoverageRow[]> {
-    return this.#store.query(dataCoverageRowSchema, coverageQuery, {
+    return this.#store.query(dataCoverageRowSchema, coverageQuery(this.#accessWindow), {
       ...dailyMetricsSpo2QueryParams({
         userId: this.#userId,
         timezone: this.#timezone,
@@ -103,6 +121,7 @@ export class DataCoverageRepository {
       }),
       userId: this.#userId,
       timezone: this.#timezone,
+      ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
     });
   }
 }

@@ -281,6 +281,7 @@ export async function listPreSleepActivities(
   episodes: readonly SleepEpisode[],
   timezone: string,
   filters: ActivityFilters,
+  access?: WorkoutWindowAccess,
 ) {
   const { bySleep, windowBySleep } = await readWakeWindows(
     db,
@@ -288,6 +289,7 @@ export async function listPreSleepActivities(
     episodes,
     filters,
     activityRowSchema,
+    access,
   );
   return new Map(
     episodes.map(({ timing }) => {

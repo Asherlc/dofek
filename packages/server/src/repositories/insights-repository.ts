@@ -1,5 +1,6 @@
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import { computeInsights } from "../insights/engine.ts";
 import {
   activityRowSchema,
@@ -43,7 +44,9 @@ export class InsightsRepository {
     this.#sensorStore = sensorStore;
   }
 
-  async computeInsights(days: RangeDays, endDate: string) {
+  async computeInsights(days: RangeDays, endDate: string, accessWindow?: AccessWindow) {
+    // The analysis engine requires at least 14 observed dates.
+    if (accessWindow?.kind === "limited") return [];
     const metricWindowStart = dateWindowStartStringOrUndefined(endDate, days);
     const activityDate = postgresActivityCalendarDate(sql`activity`, this.#timezone);
     const [metricRows, restingHeartRateRows, sleep, activities, nutrition, bodyComp] =

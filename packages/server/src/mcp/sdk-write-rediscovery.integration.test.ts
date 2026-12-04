@@ -30,6 +30,7 @@ describe("MCP SDK write and fresh discovery", () => {
   let endpoint: URL;
   let token: string;
   let readToken: string;
+  let userId: string;
 
   beforeAll(async () => {
     context = await setupTestDatabase();
@@ -40,8 +41,12 @@ describe("MCP SDK write and fresh discovery", () => {
           VALUES ('MCP SDK Test User', 'mcp-sdk-write@test.com')
           RETURNING id`,
     );
-    const userId = rows[0]?.id;
-    if (!userId) throw new Error("Failed to create MCP SDK test user");
+    const user = rows[0];
+    if (!user) throw new Error("Failed to create MCP SDK test user");
+    userId = user.id;
+    await context.db.execute(sql`INSERT INTO fitness.user_billing (user_id, paid_grant_reason)
+      VALUES (${userId}, 'sdk_fixture')
+      ON CONFLICT (user_id) DO UPDATE SET paid_grant_reason = EXCLUDED.paid_grant_reason`);
 
     ({ token } = await createMcpToken(context.db, {
       userId,
@@ -279,6 +284,21 @@ describe("MCP SDK write and fresh discovery", () => {
         const result = foodRecordSearchOutputSchema.parse(search.structuredContent);
         expect(result.result.items).toHaveLength(1);
         expect(result.result.items[0]?.food_name).toBe("SDK isolated oats");
+
+        await context.db.execute(sql`UPDATE fitness.user_billing SET paid_grant_reason = NULL
+          WHERE user_id = ${userId}`);
+        const limited = await freshClient.callTool({
+          name: "search_food_entries",
+          arguments: { start_date: "2026-09-15", end_date: "2026-09-15" },
+        });
+        expect(foodRecordSearchOutputSchema.parse(limited.structuredContent).result.items).toEqual(
+          [],
+        );
+        const detail = await freshClient.callTool({
+          name: "get_food_entry",
+          arguments: { record_id: mutation.result.record.record_id },
+        });
+        expect(detail.structuredContent).toEqual({ result: null });
       } finally {
         await freshClient.close();
       }

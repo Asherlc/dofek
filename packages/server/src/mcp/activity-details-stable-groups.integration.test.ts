@@ -241,6 +241,46 @@ describe("MCP activity details stable group contract", () => {
     return activityDetailsOutputSchema.parse(response.structuredContent).result;
   }
 
+  it("limits free activity searches and detail lookups to the accessible dates", async () => {
+    const server = createDofekMcpServer({
+      db: context.db,
+      userId: TEST_USER_ID,
+      clientId: "integration",
+      scopes: ["activity:read"],
+      timezone: "America/Los_Angeles",
+      sensorStore,
+      accessWindow: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2099-04-11",
+        endDateExclusive: "2099-04-18",
+      },
+    });
+    const limitedClient = new Client({ name: "limited-history", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await limitedClient.connect(clientTransport);
+    try {
+      const search = await limitedClient.callTool({
+        name: "search_activities",
+        arguments: { from: "2099-04-01", to: "2099-04-17" },
+      });
+      expect(search.isError).not.toBe(true);
+      const results = JSON.stringify(search.structuredContent);
+      expect(results).toContain(ids.secondStrengthGroup);
+      expect(results).not.toContain(ids.firstStrengthGroup);
+      const details = await limitedClient.callTool({
+        name: "get_activity_details",
+        arguments: { activity_id: ids.firstStrengthGroup },
+      });
+      expect(details.isError).toBe(true);
+    } finally {
+      await limitedClient.close();
+      await server.close();
+    }
+  });
+
   it("keeps structured and sensor payloads visible while representative evidence changes", async () => {
     const beforePrimary = primaryActivitySchema.parse(
       (

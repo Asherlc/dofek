@@ -127,7 +127,10 @@ export class StressRepository extends BaseRepository {
       queryOptions,
     );
 
-    const storedParams = await loadPersonalizedParams(this.db, this.userId);
+    const storedParams =
+      this.accessWindow?.kind === "limited"
+        ? null
+        : await loadPersonalizedParams(this.db, this.userId);
     const effective = getEffectiveParams(storedParams);
 
     const daily: DailyStressRow[] = rows.map((row) => {

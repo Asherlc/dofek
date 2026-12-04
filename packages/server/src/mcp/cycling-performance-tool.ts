@@ -7,6 +7,7 @@ import type { DofekMcpContext } from "./context.ts";
 import { requireMcpScope } from "./token-repository.ts";
 import { cyclingPerformanceOutputSchema } from "./tool-output.ts";
 import { jsonToolResult } from "./tool-result.ts";
+import { restrictHistoryRange } from "./tool-utils.ts";
 
 /** Register exact-range, load-normalized cycling analytics. */
 export function registerCyclingPerformanceTool(server: McpServer, context: DofekMcpContext): void {
@@ -24,7 +25,7 @@ export function registerCyclingPerformanceTool(server: McpServer, context: Dofek
     },
     async ({ start_date, end_date }) => {
       requireMcpScope(context.scopes, "activity:read");
-      if (start_date > end_date) throw new Error("start_date must be on or before end_date");
+      ({ start_date, end_date } = restrictHistoryRange(start_date, end_date, context.accessWindow));
       if (!context.sensorStore) {
         throw new Error("get_cycling_performance requires the ClickHouse analytics store");
       }
@@ -35,6 +36,7 @@ export function registerCyclingPerformanceTool(server: McpServer, context: Dofek
           context.sensorStore,
           context.userId,
           context.timezone,
+          context.accessWindow,
         ).listRange(start_date, end_date)),
       });
     },

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import {
   selectNearbyWeight,
@@ -608,11 +609,18 @@ export class CyclingPowerCurveRepository {
   readonly #store: Pick<ActivitySensorStore, "query">;
   readonly #userId: string;
   readonly #timezone: string;
+  readonly #accessWindow?: AccessWindow;
 
-  constructor(store: Pick<ActivitySensorStore, "query">, userId: string, timezone: string) {
+  constructor(
+    store: Pick<ActivitySensorStore, "query">,
+    userId: string,
+    timezone: string,
+    accessWindow?: AccessWindow,
+  ) {
     this.#store = store;
     this.#userId = userId;
     this.#timezone = timezone;
+    this.#accessWindow = accessWindow;
   }
 
   async listRange(input: CyclingPowerCurveInput): Promise<CyclingPowerCurvePage> {
@@ -691,6 +699,7 @@ export class CyclingPowerCurveRepository {
       this.#timezone,
       input.startDate,
       input.endDate,
+      { accessWindow: this.#accessWindow },
     );
     const toEffort = (row: CurveRow) =>
       toCyclingPowerCurveEffort(row, selectNearbyWeight(row.activity_date, weightObservations));

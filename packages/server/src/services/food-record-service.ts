@@ -8,6 +8,7 @@ import { NUTRIENT_FIELD_BY_ID } from "dofek/db/nutrient-columns";
 import { foodCategoryEnum, mealEnum } from "dofek/db/schema/enums";
 import { captureException } from "dofek/lib/error-reporting";
 import { z } from "zod";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import { invalidateNutritionCaches as defaultInvalidateNutritionCaches } from "../lib/nutrition-cache.ts";
 import { dateStringSchema } from "../lib/typed-sql.ts";
 import {
@@ -184,6 +185,7 @@ interface FoodRecordServiceDependencies {
   database: Pick<Database, "transaction">;
   userId: string;
   actor: FoodRecordActor;
+  accessWindow?: AccessWindow;
   invalidateNutritionCaches?: (userId: string) => Promise<void>;
   repositoryFactory?: (
     database: Pick<Database, "execute" | "transaction">,
@@ -380,6 +382,7 @@ export class FoodRecordService {
   readonly #database: Pick<Database, "transaction">;
   readonly #userId: string;
   readonly #actor: FoodRecordActor;
+  readonly #accessWindow?: AccessWindow;
   readonly #invalidateNutritionCaches: (userId: string) => Promise<void>;
   readonly #repositoryFactory: NonNullable<FoodRecordServiceDependencies["repositoryFactory"]>;
   readonly #withUserWriteFence: WriteFence;
@@ -388,6 +391,7 @@ export class FoodRecordService {
     this.#database = dependencies.database;
     this.#userId = dependencies.userId;
     this.#actor = dependencies.actor;
+    this.#accessWindow = dependencies.accessWindow;
     this.#invalidateNutritionCaches =
       dependencies.invalidateNutritionCaches ?? defaultInvalidateNutritionCaches;
     this.#repositoryFactory =
@@ -421,7 +425,7 @@ export class FoodRecordService {
             actor: this.#actor,
           });
           const record = requireRecord(
-            await repository.get(head.identityId),
+            await repository.get(head.identityId, head.replayed ? this.#accessWindow : undefined),
             head.identityId,
             head.version,
           );
@@ -494,6 +498,12 @@ export class FoodRecordService {
         this.#userId,
         async (transaction) => {
           const repository = this.#repositoryFactory(transaction, this.#userId);
+          if (
+            this.#accessWindow?.kind === "limited" &&
+            !(await repository.get(command.recordId, this.#accessWindow))
+          ) {
+            throw new FoodRecordNotFoundError(command.recordId);
+          }
           const evidence =
             "zeroCalorieEvidence" in command ? command.zeroCalorieEvidence : undefined;
           if (kind === "update" && evidence) {
@@ -529,7 +539,7 @@ export class FoodRecordService {
             deleted,
           });
           const record = requireRecord(
-            await repository.get(head.identityId),
+            await repository.get(head.identityId, this.#accessWindow),
             head.identityId,
             head.version,
           );

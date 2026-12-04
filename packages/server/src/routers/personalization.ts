@@ -28,11 +28,17 @@ export const personalizationRouter = router({
   }).query(async ({ ctx }) => {
     const sensorStore = requireSensorStore(ctx.sensorStore, "personalization.status");
     const repo = new PersonalizationRepository(ctx.db, ctx.userId, sensorStore);
-    return repo.getStatus();
+    return repo.getStatus(ctx.accessWindow);
   }),
 
   /** Trigger an immediate refit of personalized parameters */
   refit: protectedProcedure.mutation(async ({ ctx }) => {
+    if (ctx.accessWindow?.kind === "limited") {
+      throw new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message: "The available history is too short to fit personalized parameters.",
+      });
+    }
     const sensorStore = requireSensorStore(ctx.sensorStore, "personalization.refit");
     const repo = new PersonalizationRepository(ctx.db, ctx.userId, sensorStore);
     const result = await repo.refit();
