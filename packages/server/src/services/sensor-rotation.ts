@@ -137,7 +137,13 @@ function cuboid(orientation: Quaternion): RotationPose["faces"] {
     .map(({ face, points: polygon }) => ({ face, points: polygon }));
 }
 
-function displayPose(orientation: Quaternion, method: RotationPose["method"]): RotationPose {
+function unitQuaternion([real, first, second, third]: Quaternion): Quaternion {
+  const magnitude = Math.hypot(real, first, second, third);
+  return [real / magnitude, first / magnitude, second / magnitude, third / magnitude];
+}
+
+function displayPose(input: Quaternion, method: RotationPose["method"]): RotationPose {
+  const orientation = unitQuaternion(input);
   const [real, first, second, third] = orientation;
   const roll = Math.atan2(2 * (real * first + second * third), 1 - 2 * (first ** 2 + second ** 2));
   const pitch = Math.asin(Math.max(-1, Math.min(1, 2 * (real * second - third * first))));
@@ -151,6 +157,7 @@ function displayPose(orientation: Quaternion, method: RotationPose["method"]): R
     pitchDegrees: Math.round(pitch * radiansToDegrees),
     headingDegrees: method === "tilt" ? null : Math.round(heading * radiansToDegrees),
     faces: cuboid(orientation),
+    orientation: [real, first, second, third],
   };
 }
 

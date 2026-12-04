@@ -5,6 +5,7 @@ import {
   rotationReplayInputSchema,
   rotationReplaySchema,
 } from "../contracts/activity-sensor-rotation.ts";
+import { readActivityMotionEvidence } from "../repositories/activity-motion-evidence-repository.ts";
 import { ActivityRepository } from "../repositories/activity-repository.ts";
 import { ActivitySensorRotationRepository } from "../repositories/activity-sensor-rotation-repository.ts";
 import { type AuthenticatedContext, protectedProcedure, router } from "../trpc.ts";
@@ -22,11 +23,17 @@ export const activitySensorRotationRouter = router({
     .output(rotationDevicesSchema)
     .query(async ({ ctx, input }) => {
       const window = await ownedWindow(ctx, input.id);
+      const evidence = await readActivityMotionEvidence(
+        ctx.db,
+        window,
+        ctx.accessWindow,
+        ctx.timezone,
+      );
       return new ActivitySensorRotationRepository(
         ctx.sensorStore,
         ctx.accessWindow,
         ctx.timezone,
-      ).devices(window);
+      ).devices(window, evidence);
     }),
   replay: protectedProcedure
     .input(rotationReplayInputSchema)

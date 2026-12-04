@@ -1,0 +1,285 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildMotionDevices,
+  type MotionDeviceEvidence,
+  type MotionDeviceSource,
+} from "./motion-devices.ts";
+
+const whoopUuid = "7F7AF418-0A1B-4C4D-8E9F-000000000001";
+const whoopUuidLower = whoopUuid.toLowerCase();
+
+function source(overrides: Partial<MotionDeviceSource>): MotionDeviceSource {
+  return {
+    sourceId: "source-1",
+    providerId: "amazfit-zepp",
+    deviceId: "ble:install-1",
+    motionDeviceType: null,
+    motionDeviceName: null,
+    firstOffsetSeconds: 0,
+    rawRows: 0,
+    ...overrides,
+  };
+}
+
+function evidence(overrides: Partial<MotionDeviceEvidence>): MotionDeviceEvidence {
+  return {
+    providerId: "apple_motion",
+    deviceId: "wrist",
+    deviceType: "whoop",
+    deviceName: "Left strap",
+    pending: true,
+    ...overrides,
+  };
+}
+
+describe("buildMotionDevices", () => {
+  it("shows a processing slot without replay fields when a raw upload is pending, even with orientation", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "orientation",
+          providerId: "whoop_ble",
+          deviceId: whoopUuid,
+          rawRows: 0,
+        }),
+      ],
+      [evidence({ providerId: "apple_motion", deviceId: whoopUuid, deviceType: "whoop" })],
+    );
+    expect(devices).toEqual([
+      {
+        status: "processing",
+        deviceKey: JSON.stringify(["whoop_ble", whoopUuidLower]),
+        deviceName: "Left strap",
+        deviceType: "whoop",
+      },
+    ]);
+  });
+
+  it("merges WHOOP BLE orientation and tagged motion feeds with the same UUID case-insensitively", () => {
+    const devices = buildMotionDevices(
+      [
+        source({ sourceId: "orientation", providerId: "whoop_ble", deviceId: whoopUuid }),
+        source({
+          sourceId: "raw",
+          providerId: "apple_motion",
+          deviceId: whoopUuidLower,
+          motionDeviceType: "whoop",
+          rawRows: 4,
+          firstOffsetSeconds: 2,
+        }),
+      ],
+      [],
+    );
+    expect(devices).toHaveLength(1);
+    expect(devices[0]).toMatchObject({ status: "ready", sourceId: "raw", firstOffsetSeconds: 2 });
+  });
+
+  it("prefers a usable raw source over orientation for the same ready device", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "orientation",
+          providerId: "whoop_ble",
+          deviceId: whoopUuid,
+          firstOffsetSeconds: 0,
+        }),
+        source({
+          sourceId: "accel",
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          motionDeviceType: "whoop",
+          rawRows: 9,
+          firstOffsetSeconds: 4,
+        }),
+      ],
+      [],
+    );
+    expect(devices).toMatchObject([{ status: "ready", sourceId: "accel", firstOffsetSeconds: 4 }]);
+  });
+
+  it("keeps other providers and unrelated identifiers distinct", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "a",
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          motionDeviceType: "iphone",
+          motionDeviceName: "iPhone",
+        }),
+        source({ sourceId: "b", providerId: "whoop_ble", deviceId: "Wrist" }),
+      ],
+      [],
+    );
+    expect(devices.map((device) => device.deviceKey)).toEqual(
+      expect.arrayContaining([
+        JSON.stringify(["apple_motion", whoopUuid]),
+        JSON.stringify(["whoop_ble", "Wrist"]),
+      ]),
+    );
+    expect(devices).toHaveLength(2);
+  });
+
+  it("uses a tagged name before the family label and the family label before the source name", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "tagged",
+          providerId: "apple_motion",
+          deviceId: "device-a",
+          motionDeviceType: "whoop",
+          motionDeviceName: "Coach strap",
+        }),
+        source({
+          sourceId: "family",
+          providerId: "apple_motion",
+          deviceId: "device-b",
+          motionDeviceType: "iphone",
+        }),
+        source({ sourceId: "named", providerId: "apple_motion", deviceId: "Ankle sensor" }),
+      ],
+      [],
+    );
+    expect(devices.map((device) => device.deviceName).sort()).toEqual([
+      "Ankle sensor",
+      "Coach strap",
+      "iPhone",
+    ]);
+  });
+
+  it("falls back to a neutral name and unknown type without exposing an opaque identifier", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "opaque",
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          motionDeviceType: null,
+        }),
+      ],
+      [],
+    );
+    expect(devices).toEqual([
+      {
+        status: "ready",
+        deviceKey: JSON.stringify(["apple_motion", whoopUuid]),
+        deviceName: "Motion sensor",
+        deviceType: "unknown",
+        sourceId: "opaque",
+        firstOffsetSeconds: 0,
+      },
+    ]);
+  });
+
+  it("keeps arbitrary uploader types as text and never resolves inherited family labels", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "ctor",
+          providerId: "apple_motion",
+          deviceId: "Wrist",
+          motionDeviceType: "constructor",
+        }),
+        source({
+          sourceId: "proto",
+          providerId: "apple_motion",
+          deviceId: whoopUuid,
+          motionDeviceType: "__proto__",
+        }),
+        source({
+          sourceId: "string",
+          providerId: "apple_motion",
+          deviceId: "device-z",
+          motionDeviceType: "toString",
+        }),
+      ],
+      [],
+    );
+    expect(devices.map((device) => [device.deviceType, device.deviceName]).sort()).toEqual([
+      ["__proto__", "Motion sensor"],
+      ["constructor", "Wrist"],
+      ["toString", "device-z"],
+    ]);
+  });
+
+  it("trims a tagged name and treats a blank tagged name as absent", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "padded",
+          providerId: "apple_motion",
+          deviceId: "device-p",
+          motionDeviceType: "whoop",
+          motionDeviceName: "  Coach strap  ",
+        }),
+        source({
+          sourceId: "blank",
+          providerId: "apple_motion",
+          deviceId: "device-q",
+          motionDeviceType: "whoop",
+          motionDeviceName: "   ",
+        }),
+      ],
+      [],
+    );
+    expect(devices.map((device) => device.deviceName).sort()).toEqual(["Coach strap", "WHOOP"]);
+  });
+
+  it("keeps the stored name on the ready device after its projection settles without a name", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "raw",
+          providerId: "apple_motion",
+          deviceId: "wrist",
+          motionDeviceType: "whoop",
+          motionDeviceName: null,
+          rawRows: 3,
+        }),
+      ],
+      [
+        evidence({
+          providerId: "apple_motion",
+          deviceId: "wrist",
+          deviceName: "Left strap",
+          pending: false,
+        }),
+      ],
+    );
+    expect(devices).toMatchObject([
+      { status: "ready", sourceId: "raw", deviceName: "Left strap", deviceType: "whoop" },
+    ]);
+  });
+
+  it("creates no slot from settled evidence alone", () => {
+    const devices = buildMotionDevices(
+      [],
+      [evidence({ providerId: "apple_motion", deviceId: "wrist", pending: false })],
+    );
+    expect(devices).toEqual([]);
+  });
+
+  it("keeps devices with equal display names distinct", () => {
+    const devices = buildMotionDevices(
+      [
+        source({
+          sourceId: "left",
+          providerId: "apple_motion",
+          deviceId: "device-left",
+          motionDeviceType: "whoop",
+          motionDeviceName: "Strap",
+        }),
+        source({
+          sourceId: "right",
+          providerId: "apple_motion",
+          deviceId: "device-right",
+          motionDeviceType: "whoop",
+          motionDeviceName: "Strap",
+        }),
+      ],
+      [],
+    );
+    expect(devices.map((device) => device.deviceName)).toEqual(["Strap", "Strap"]);
+    expect(new Set(devices.map((device) => device.deviceKey)).size).toBe(2);
+  });
+});

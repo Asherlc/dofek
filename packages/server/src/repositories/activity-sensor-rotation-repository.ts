@@ -9,7 +9,13 @@ import {
   clickHouseAccessPredicate,
 } from "../billing/entitlement.ts";
 import { maximumRotationReadings } from "../contracts/activity-sensor-rotation.ts";
+import {
+  buildMotionDevices,
+  type MotionDevice,
+  type MotionDeviceEvidence,
+} from "../services/motion-devices.ts";
 import { buildRotationFrames, maximumRotationGapSeconds } from "../services/sensor-rotation.ts";
+import type { ActivityMotionEvidence } from "./activity-motion-evidence-repository.ts";
 import type { ActivitySensorQueryStore, ActivitySensorWindow } from "./activity-sensor-types.ts";
 
 const deviceSchema = z.object({
@@ -17,6 +23,16 @@ const deviceSchema = z.object({
   providerId: z.string(),
   deviceId: z.string().nullable(),
   firstOffsetSeconds: z.number(),
+  // ClickHouse serializes UInt64 counts as strings.
+  rawRows: z.coerce.number().int().nonnegative(),
+  motionDeviceType: z.string(),
+  motionDeviceName: z.string(),
+});
+const projectedSampleSchema = z.object({
+  sampleId: z.string(),
+  providerId: z.string(),
+  deviceId: z.string().nullable(),
+  refreshVersion: z.string(),
 });
 const readingSchema = z.object({
   offsetSeconds: z.number(),
@@ -33,8 +49,36 @@ const units = "JSONExtractString(metadata, 'units')";
 const elapsedSeconds = `dateDiff('microsecond', ${startTime}, recorded_at) / 1000000`;
 const hasAcceleration = "arrayExists(value -> value != 0, arraySlice(vector, 1, 3))";
 const canInitializePose = `channel != 'gyroscope' AND (channel != 'imu' OR ${hasAcceleration})`;
+const motionDeviceType = "JSONExtractString(metadata, 'motionDeviceType')";
+const motionDeviceName = "JSONExtractString(metadata, 'motionDeviceName')";
 
-function duration(window: ActivitySensorWindow): number {
+function toMotionEvidence(item: ActivityMotionEvidence, pending: boolean): MotionDeviceEvidence {
+  return {
+    providerId: item.providerId,
+    deviceId: item.deviceId,
+    deviceType: item.deviceType,
+    deviceName: item.deviceName,
+    pending,
+  };
+}
+
+/** A projected sample for the same device at or after the evidence revision has reached replay. */
+function isSettled(
+  item: ActivityMotionEvidence,
+  projected: readonly z.infer<typeof projectedSampleSchema>[],
+): boolean {
+  const threshold = 2n * BigInt(item.operationRevision) + 1n;
+  return projected.some(
+    (row) =>
+      row.sampleId === item.sampleId &&
+      row.providerId === item.providerId &&
+      row.deviceId === item.deviceId &&
+      BigInt(row.refreshVersion) >= threshold,
+  );
+}
+
+/** Seconds of replay available for the window; climbing logs have no motion timeline. */
+export function rotationDurationSeconds(window: ActivitySensorWindow): number {
   if (!window.endedAt || window.providerType === "climbing_log") return 0;
   return Math.max(0, (Date.parse(window.endedAt) - Date.parse(window.startedAt)) / 1000);
 }
@@ -79,13 +123,27 @@ export class ActivitySensorRotationRepository {
     };
   }
 
-  async devices(window: ActivitySensorWindow) {
-    const durationSeconds = duration(window);
-    if (durationSeconds === 0) return { durationSeconds, devices: [] };
+  async devices(
+    window: ActivitySensorWindow,
+    evidence: readonly ActivityMotionEvidence[] = [],
+  ): Promise<{
+    durationSeconds: number;
+    devices: { sourceId: string; label: string; firstOffsetSeconds: number }[];
+    motionDevices: MotionDevice[];
+  }> {
+    const durationSeconds = rotationDurationSeconds(window);
+    if (durationSeconds === 0) return { durationSeconds, devices: [], motionDevices: [] };
+    // Evidence is read before inventory. A projection that completes mid-read can leave the
+    // status processing for one extra poll; that is the intended behavior. The reverse order
+    // could report ready from the stale 1 Hz source and stop polling before raw data is playable.
+    const motionEvidence = await this.#evidenceStatus(window, evidence);
     const rows = await this.#store.query(
       deviceSchema,
       `SELECT ${sourceKey} AS sourceId, provider_id AS providerId, device_id AS deviceId,
-          minIf(${elapsedSeconds}, ${canInitializePose}) AS firstOffsetSeconds
+          minIf(${elapsedSeconds}, ${canInitializePose}) AS firstOffsetSeconds,
+          countIf(channel IN ('accel', 'accelerometer', 'imu') AND ${canInitializePose}) AS rawRows,
+          argMaxIf(${motionDeviceType}, tuple(recorded_at, _peerdb_version), ${motionDeviceType} != '') AS motionDeviceType,
+          argMaxIf(${motionDeviceName}, tuple(recorded_at, _peerdb_version), ${motionDeviceName} != '') AS motionDeviceName
         ${this.#scope}
         GROUP BY provider_id, device_id
         HAVING countIf(${canInitializePose}) > 0
@@ -101,11 +159,51 @@ export class ActivitySensorRotationRepository {
           : `${providerLabel(providerId)} · Unknown device`,
         firstOffsetSeconds,
       })),
+      motionDevices: buildMotionDevices(
+        rows.map((row) => ({
+          sourceId: row.sourceId,
+          providerId: row.providerId,
+          deviceId: row.deviceId,
+          motionDeviceType: row.motionDeviceType === "" ? null : row.motionDeviceType,
+          motionDeviceName: row.motionDeviceName === "" ? null : row.motionDeviceName,
+          firstOffsetSeconds: row.firstOffsetSeconds,
+          rawRows: row.rawRows,
+        })),
+        motionEvidence,
+      ),
     };
   }
 
+  /**
+   * Evidence settles once a projected sample for the same device reaches its operation
+   * revision. Sink versions are 2 × revision + 1; tombstones settle but never replay. Settled
+   * evidence still supplies the stored name and type to its device.
+   */
+  async #evidenceStatus(
+    window: ActivitySensorWindow,
+    evidence: readonly ActivityMotionEvidence[],
+  ): Promise<MotionDeviceEvidence[]> {
+    if (evidence.length === 0 || window.memberActivityIds.length === 0) return [];
+    const projected = await this.#store.query(
+      projectedSampleSchema,
+      `SELECT toString(id) AS sampleId, provider_id AS providerId, device_id AS deviceId,
+          toString(refresh_version) AS refreshVersion
+        FROM analytics.sensor_motion_sample FINAL
+        WHERE user_id = {userId:UUID}
+          AND id IN {sampleIds:Array(UUID)}
+          AND recorded_date BETWEEN toDate(${startTime}) AND toDate(${endTime})
+          AND recorded_at BETWEEN ${startTime} AND ${endTime}
+          AND (activity_id IS NULL OR activity_id IN {memberIds:Array(UUID)})`,
+      {
+        ...this.#params(window),
+        sampleIds: evidence.map((item) => item.sampleId),
+      },
+    );
+    return evidence.map((item) => toMotionEvidence(item, !isSettled(item, projected)));
+  }
+
   async replay(window: ActivitySensorWindow, sourceId: string, startOffsetSeconds: number) {
-    const durationSeconds = duration(window);
+    const durationSeconds = rotationDurationSeconds(window);
     if (durationSeconds === 0 || startOffsetSeconds > durationSeconds) {
       throw new TRPCError({ code: "BAD_REQUEST", message: "Choose a time within this activity." });
     }
