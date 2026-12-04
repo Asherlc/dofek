@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { WHOOP_IMU_PACKET_CHANNEL } from "@dofek/providers/whoop-sensors";
 import { z } from "zod";
 import { captureException } from "../lib/error-reporting.ts";
 import {
@@ -64,7 +65,7 @@ export interface ClickHouseMetricStreamRow {
 
 const MAX_METRIC_STREAM_ROWS_PER_WRITE = 1_000;
 const METRIC_STREAM_HEARTBEAT_INTERVAL_MS = 3_000;
-const CLICKHOUSE_CHANNEL_POLICY = { exclude: ["imu"] };
+const CLICKHOUSE_CHANNEL_POLICY = { exclude: ["imu", WHOOP_IMU_PACKET_CHANNEL] };
 
 function isClickHouseReplicatedEvent(event: MetricStreamRowEvent): boolean {
   return isMetricStreamChannelAdmitted(event.channel, CLICKHOUSE_CHANNEL_POLICY);

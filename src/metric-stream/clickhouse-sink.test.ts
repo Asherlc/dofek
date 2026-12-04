@@ -112,6 +112,17 @@ describe("insertMetricStreamEventsIntoClickHouse", () => {
     expect(insert).not.toHaveBeenCalled();
   });
 
+  it("omits raw IMU packets from the mirror while retaining WHOOP background sensor records", async () => {
+    const insert = vi.fn(async () => undefined);
+    const sensorRecord = { ...heartRateEvent, providerId: "whoop_ble", channel: "sensor_record" };
+    const imuPacket = { ...imuEvent, providerId: "whoop_ble", channel: "imu_packet" };
+
+    await expect(
+      insertMetricStreamEventsIntoClickHouse({ insert }, [imuPacket, sensorRecord]),
+    ).resolves.toBe(1);
+    expectMetricStreamInsert(insert, [expect.objectContaining({ channel: "sensor_record" })]);
+  });
+
   it("does not insert empty batches", async () => {
     const insert = vi.fn(async () => undefined);
 

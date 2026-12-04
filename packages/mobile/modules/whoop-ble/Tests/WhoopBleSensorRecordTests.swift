@@ -2,15 +2,55 @@ import XCTest
 @testable import WhoopBLE
 
 final class WhoopBleSensorRecordTests: XCTestCase {
+    func testImuPacketsRetainExactBytesAndReceiptEvenWithoutDecodedSamples() throws {
+        let receivedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        for payload in [Data([0x33]), Data([0x34]), Data([0x2B, 21])] {
+            let bytes = wireFrame(payload)
+            let parser = WhoopBleFrameParser()
+            XCTAssertTrue(parser.feed(bytes.prefix(9)).isEmpty)
+            let frame = try XCTUnwrap(parser.feed(Data(bytes.dropFirst(9))).first)
+            XCTAssertTrue(WhoopBleFrameParser.extractImuSamples(from: frame).isEmpty)
+            let record = try XCTUnwrap(WhoopBleSensorRecord.serialize(
+                frame: frame, deviceInfo: [:], receivedAt: receivedAt
+            ))
+            XCTAssertEqual(record["timestamp"] as? String, "2027-01-15T08:00:00.000Z")
+            XCTAssertEqual(record["frameHex"] as? String, bytes.map { String(format: "%02x", $0) }.joined())
+            XCTAssertEqual(WhoopBleSensorRecord.erasureTime(sample: record, receivedAt: receivedAt),
+                           receivedAt.timeIntervalSince1970)
+        }
+    }
+
+    func testImuErasureClockNeverReadsThePayloadChecksumAsTimestamp() throws {
+        // The seconds word is present, but the fraction lies in the checksum.
+        let payload = Data([0x34]) + Data(count: 6) + Data([1, 0, 0, 0])
+        let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(wireFrame(payload)))
+        let receipt = Date(timeIntervalSince1970: 1_800_000_000)
+        let record = try XCTUnwrap(WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: [:], receivedAt: receipt))
+        XCTAssertEqual(WhoopBleSensorRecord.erasureTime(sample: record, receivedAt: receipt),
+                       receipt.timeIntervalSince1970)
+    }
+
+    func testUnsupportedImuPacketLayoutsStayOutOfTheUploadBatch() throws {
+        let wrongVersion = try XCTUnwrap(WhoopBleFrameParser.parseFrame(wireFrame(Data([0x33, 0]), version: 2)))
+        let unrecognizedR21 = try XCTUnwrap(WhoopBleFrameParser.parseFrame(wireFrame(Data([0x2F, 21]))))
+        XCTAssertNil(WhoopBleSensorRecord.serialize(frame: wrongVersion, deviceInfo: [:]))
+        XCTAssertNil(WhoopBleSensorRecord.serialize(frame: unrecognizedR21, deviceInfo: [:]))
+    }
+
+    private func wireFrame(_ payload: Data, version: UInt8 = 1) -> Data {
+        var bytes = Data([0xAA, version, UInt8(payload.count + 4), 0, 0, 1])
+        let headerCrc = WhoopBleFrameParser.crc16modbus(bytes)
+        bytes.append(contentsOf: [UInt8(truncatingIfNeeded: headerCrc), UInt8(headerCrc >> 8)])
+        bytes.append(payload)
+        let payloadCrc = WhoopBleFrameParser.crc32ieee(payload)
+        for index in 0..<4 { bytes.append(UInt8(truncatingIfNeeded: payloadCrc >> (index * 8))) }
+        return bytes
+    }
+
     func testAdditionalSensorFramesRequireBothPacketTypeAndLayoutBytes() throws {
         for packetType: UInt8 in [43, 47] {
             for payload in [Data([packetType]), Data([packetType, 18])] {
-                var bytes = Data([0xAA, 1, UInt8(payload.count + 4), 0, 0, 1])
-                let headerCrc = WhoopBleFrameParser.crc16modbus(bytes)
-                bytes.append(contentsOf: [UInt8(truncatingIfNeeded: headerCrc), UInt8(headerCrc >> 8)])
-                bytes.append(payload)
-                let payloadCrc = WhoopBleFrameParser.crc32ieee(payload)
-                for index in 0..<4 { bytes.append(UInt8(truncatingIfNeeded: payloadCrc >> (index * 8))) }
+                let bytes = wireFrame(payload)
                 let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(bytes))
                 let record = WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: [:])
                 if bytes.count == 13 {

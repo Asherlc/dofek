@@ -127,6 +127,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         _ manager: WhoopBleConnectionManager,
         didReceiveData data: Data
     ) {
+        let receivedAt = Date()
         historyObserver.closeIfExpired()
         guard !captureSuspended, captureFailure == nil else {
             // A restored link can deliver data before the outbox is ready.
@@ -147,7 +148,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
 
         var deviceInfo = manager.deviceInfo
         if let name = manager.connectedPeripheral?.name, !name.isEmpty { deviceInfo["name"] = String(name.prefix(200)) }
-        let batch = collectNotificationSamples(frames, deviceInfo: deviceInfo)
+        let batch = collectNotificationSamples(frames, deviceInfo: deviceInfo, receivedAt: receivedAt)
         captureDiagnostics.recordParsed(imuCount: batch.imu.count, realtimeSamples: batch.realtime)
 
         do {
@@ -171,12 +172,12 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
     /// One serialization pass: each parsed frame is classified once, keeping the
     /// existing index identity into the array later staged in the durable inbox.
     private func collectNotificationSamples(
-        _ frames: [WhoopFrame], deviceInfo: [String: String]
+        _ frames: [WhoopFrame], deviceInfo: [String: String], receivedAt: Date
     ) -> WhoopNotificationSamples {
         var batch = WhoopNotificationSamples()
         for (index, frame) in frames.enumerated() {
             let isBiometricR18 = WhoopBleSensorRecord.hasCapturedR18Layout(frame)
-            if let record = WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: deviceInfo) {
+            if let record = WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: deviceInfo, receivedAt: receivedAt) {
                 batch.records.append(record)
                 if isBiometricR18 { batch.retainedR18Frames.insert(index) }
             }
