@@ -202,7 +202,9 @@ function SensorReplay({
 
   const pose = position >= 0 && position <= duration ? replayFrameAt(frames, position)?.pose : null;
   const elapsedLabel = formatDurationSeconds(manualPosition, { precision: "second" });
-  const chartTimeLabel = chartTime ? formatTimeOnly(new Date(chartTime.timestamp)) : null;
+  const chartTimeLabel = chartTime
+    ? formatTimeOnly(new Date(chartTime.timestamp), { seconds: true })
+    : null;
   const sliderPosition = Math.min(duration, Math.max(0, position));
   return (
     <>

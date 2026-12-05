@@ -428,14 +428,14 @@ describe("ActivitySensorRotation", () => {
     const loads = queries.replay.mock.calls.length;
     act(() => chartTime.current(timestamp));
     expect(timeline).toHaveProperty("value", "30");
-    expect(screen.getByText(formatTimeOnly(new Date(timestamp)))).toBeTruthy();
+    expect(screen.getByText(formatTimeOnly(new Date(timestamp), { seconds: true }))).toBeTruthy();
     act(() => vi.advanceTimersByTime(500));
     expect(timeline).toHaveProperty("value", "30");
     expect(queries.replay).toHaveBeenCalledTimes(loads);
 
     act(() => chartTime.current(null));
     expect(timeline).toHaveProperty("value", "0.1");
-    expect(screen.queryByText(formatTimeOnly(new Date(timestamp)))).toBeNull();
+    expect(screen.queryByText(formatTimeOnly(new Date(timestamp), { seconds: true }))).toBeNull();
     act(() => vi.advanceTimersByTime(100));
     expect(timeline).toHaveProperty("value", "0.2");
   });

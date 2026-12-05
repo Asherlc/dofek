@@ -126,7 +126,9 @@ export const EstimatedRotation: Story = {
     await userEvent.click(await canvas.findByRole("button", { name: "Load rotation" }));
     await canvas.findByRole("slider", { name: "Rotation timeline" });
     await userEvent.click(canvas.getByRole("button", { name: "Preview chart time" }));
-    await canvas.findByText(formatTimeOnly(new Date(Date.parse(activityStartedAt) + 30_000)));
+    await canvas.findByText(
+      formatTimeOnly(new Date(Date.parse(activityStartedAt) + 30_000), { seconds: true }),
+    );
   },
 };
 export const Loading: Story = { args: { scenario: "loading" } };

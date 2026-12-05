@@ -265,7 +265,9 @@ describe("ActivityDetailScreen", () => {
     const start = Date.parse(baseCyclingActivity.startedAt);
     act(() => chartScrub.onHoverTime?.(start + 31_000));
     expect(timeline).toHaveProperty("value", "31");
-    expect(within(rotation).getByText(formatTimeOnly(new Date(start + 31_000)))).toBeTruthy();
+    expect(
+      within(rotation).getByText(formatTimeOnly(new Date(start + 31_000), { seconds: true })),
+    ).toBeTruthy();
     expect(within(rotation).getByText("Recorded orientation")).toBeTruthy();
 
     act(() => chartScrub.onHoverTime?.(start - 1000));

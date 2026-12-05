@@ -138,11 +138,11 @@ describe("ActivityDetailPage", () => {
     const timeline = await screen.findByLabelText("Rotation timeline");
     const loads = mockSensorRotationReplayQuery.mock.calls.length;
     act(() => updateAxisPointer({ axesInfo: [{ value: timestamp }] }));
-    expect(screen.getByText(formatTimeOnly(new Date(timestamp)))).toBeTruthy();
+    expect(screen.getByText(formatTimeOnly(new Date(timestamp), { seconds: true }))).toBeTruthy();
     expect(timeline).toHaveProperty("value", "30");
     expect(mockSensorRotationReplayQuery).toHaveBeenCalledTimes(loads);
     act(() => globalout());
-    expect(screen.queryByText(formatTimeOnly(new Date(timestamp)))).toBeNull();
+    expect(screen.queryByText(formatTimeOnly(new Date(timestamp), { seconds: true }))).toBeNull();
   });
   it("uses the server's surrounding HR observations for a climbing activity", async () => {
     mockActivityByIdUseQuery.mockReturnValue(
