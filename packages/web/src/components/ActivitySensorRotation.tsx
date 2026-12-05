@@ -1,4 +1,4 @@
-import { formatDurationSeconds } from "@dofek/format/format";
+import { formatDurationSeconds, formatTimeOnly } from "@dofek/format/format";
 import {
   advanceReplayPosition,
   initialReplayPosition,
@@ -13,7 +13,7 @@ import {
 import { processingPollInterval } from "@dofek/providers/processing-status";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AppRouterOutputs } from "dofek-server/router";
-import { useEffect, useId, useState } from "react";
+import { type RefObject, useEffect, useId, useState } from "react";
 import { trpc } from "../lib/trpc.ts";
 import { QueryStatePanel } from "./QueryStatePanel.tsx";
 
@@ -27,13 +27,23 @@ type Pose = NonNullable<
   AppRouterOutputs["activitySensorRotation"]["replay"]["frames"][number]["pose"]
 >;
 
-const methodLabels = {
+const methodLabels: Record<Pose["method"], string | null> = {
   recorded: "Recorded orientation",
-  estimated: "Estimated rotation",
+  estimated: null,
   tilt: "Tilt only",
 };
 // Non-WHOOP and legacy playback draws the faces in one muted gray.
 const mutedFaceFill = "#7d838b";
+
+interface ChartTimeProps {
+  activityStartedAt?: string;
+  onRegisterChartTime?: RefObject<((timestamp: number | null) => void) | null>;
+}
+
+interface ChartTime {
+  timestamp: number;
+  elapsedSeconds: number;
+}
 
 /** Older responses carry only `devices`; those slots take the generic type and existing label. */
 function motionDevicesFor(inventory: Inventory): MotionDevice[] {
@@ -79,16 +89,21 @@ function SensorReplay({
   device,
   duration,
   continuousReplay,
+  chartTime,
+  onClearChartTime,
 }: {
   activityId: string;
   device: ReadyDevice;
   duration: number;
   continuousReplay: boolean;
+  chartTime: ChartTime | null;
+  onClearChartTime: () => void;
 }) {
   const initialTime = initialReplayPosition(device.firstOffsetSeconds, duration);
   const [elapsed, setElapsed] = useState(initialTime);
   const [playing, setPlaying] = useState(false);
-  const position = Math.min(elapsed, duration);
+  const manualPosition = Math.min(elapsed, duration);
+  const position = chartTime?.elapsedSeconds ?? manualPosition;
   const { client } = trpc.useUtils();
   const queryClient = useQueryClient();
   const queryKey = [
@@ -129,8 +144,8 @@ function SensorReplay({
     meta: { persist: false },
   });
   const frames = query.data;
-  const running = playing && position < duration;
-  const advancing = running && frames !== undefined;
+  const running = playing && manualPosition < duration;
+  const advancing = running && chartTime === null && frames !== undefined;
 
   useEffect(() => {
     if (!advancing) return;
@@ -176,16 +191,22 @@ function SensorReplay({
     );
   }
 
-  const pose = replayFrameAt(frames, position)?.pose;
-  const elapsedLabel = formatDurationSeconds(position, { precision: "second" });
+  const pose = position >= 0 && position <= duration ? replayFrameAt(frames, position)?.pose : null;
+  const elapsedLabel = formatDurationSeconds(manualPosition, { precision: "second" });
+  const chartTimeLabel = chartTime
+    ? formatTimeOnly(new Date(chartTime.timestamp), { seconds: true })
+    : null;
   const sliderEnd = Math.ceil(duration * 10) / 10;
+  const sliderPosition = position >= duration ? sliderEnd : Math.max(position, 0);
   return (
     <>
       <div className="flex min-h-52 flex-col items-center justify-center gap-1 rounded-lg border border-border bg-page/50 px-3 pb-3 text-center">
         {pose ? (
           <>
             <PoseArtwork pose={pose} deviceType={device.deviceType} />
-            <p className="text-sm font-medium">{methodLabels[pose.method]}</p>
+            {methodLabels[pose.method] ? (
+              <p className="text-sm font-medium">{methodLabels[pose.method]}</p>
+            ) : null}
             <p className="flex flex-wrap justify-center gap-x-4 text-xs tabular-nums text-muted">
               <span>Roll {pose.rollDegrees}°</span>
               <span>Pitch {pose.pitchDegrees}°</span>
@@ -202,14 +223,15 @@ function SensorReplay({
       </div>
       <input
         aria-label="Rotation timeline"
-        aria-valuetext={elapsedLabel}
+        aria-valuetext={chartTimeLabel ?? elapsedLabel}
         className="block w-full accent-accent"
         type="range"
         min={0}
         max={sliderEnd}
         step={0.1}
-        value={position === duration ? sliderEnd : position}
+        value={sliderPosition}
         onChange={(event) => {
+          onClearChartTime();
           setPlaying(false);
           setElapsed(event.currentTarget.valueAsNumber);
         }}
@@ -219,7 +241,8 @@ function SensorReplay({
           type="button"
           className="rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-surface-hover"
           onClick={() => {
-            if (position >= duration) {
+            onClearChartTime();
+            if (manualPosition >= duration) {
               setElapsed(
                 initialTime >= duration
                   ? replayWindowOffset(duration, device.firstOffsetSeconds, duration)
@@ -232,15 +255,35 @@ function SensorReplay({
           {running ? "Pause rotation" : "Play rotation"}
         </button>
         <span className="text-xs tabular-nums text-muted">
-          {elapsedLabel} / {formatDurationSeconds(duration, { precision: "second" })}
+          {chartTimeLabel ??
+            `${elapsedLabel} / ${formatDurationSeconds(duration, { precision: "second" })}`}
         </span>
       </div>
     </>
   );
 }
 
-export function ActivitySensorRotation({ activityId }: { activityId: string }) {
+export function ActivitySensorRotation({
+  activityId,
+  activityStartedAt,
+  onRegisterChartTime,
+}: ChartTimeProps & { activityId: string }) {
   const [selectedKey, setSelectedKey] = useState<string>();
+  const [chartTimestamp, setChartTimestamp] = useState<number | null>(null);
+  useEffect(() => {
+    if (!onRegisterChartTime || activityStartedAt === undefined) return;
+    onRegisterChartTime.current = setChartTimestamp;
+    return () => {
+      onRegisterChartTime.current = null;
+    };
+  }, [activityStartedAt, onRegisterChartTime]);
+  const chartTime =
+    chartTimestamp !== null && activityStartedAt !== undefined
+      ? {
+          timestamp: chartTimestamp,
+          elapsedSeconds: (chartTimestamp - Date.parse(activityStartedAt)) / 1000,
+        }
+      : null;
   const headingId = useId();
   const deviceId = useId();
   const query = trpc.activitySensorRotation.devices.useQuery(
@@ -313,6 +356,8 @@ export function ActivitySensorRotation({ activityId }: { activityId: string }) {
                 device={selected}
                 duration={inventory.durationSeconds}
                 continuousReplay={inventory.continuousReplay === true}
+                chartTime={chartTime}
+                onClearChartTime={() => setChartTimestamp(null)}
               />
             )}
           </>

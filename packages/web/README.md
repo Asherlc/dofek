@@ -91,14 +91,15 @@ when the authenticated user changes.
 
 ## Development
 
-**Sensor rotation** sits at the bottom of activity details when motion data is
+**Sensor rotation** appears below Performance in activity details when motion data is
 playable or processing. It shows each device's name and type, such as
 "Left strap · WHOOP strap", and refreshes the status while raw data is processing.
 Select a ready device and choose **Load rotation** to fetch its complete replay.
 The load can be cancelled or retried, and scrubbing and playback use the
-frames in memory once it finishes.
+frames in memory once it finishes. Hover over the Performance chart to preview
+the rotation at its clock time, then move away to return to replay.
 The player draws WHOOP straps as a band with a sensor pod and other devices in
-gray. The panel labels recorded orientation, estimated rotation and tilt-only data.
+gray. The panel labels recorded orientation and tilt-only data.
 See the [server replay contract](../server/src/contracts/activity-sensor-rotation.ts).
 
 Activity details show attached climbing logs and same-day attachment suggestions

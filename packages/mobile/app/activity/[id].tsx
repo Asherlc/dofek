@@ -18,7 +18,7 @@ import { isIndoorCyclingModality } from "@dofek/training/endurance-types";
 import type { MuscleGroupInput } from "@dofek/training/muscle-groups";
 import { cadenceUnit, isActivityDetailType, isCyclingActivity } from "@dofek/training/training";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { type ComponentProps, useCallback, useState } from "react";
+import { type ComponentProps, useCallback, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -350,12 +350,8 @@ function ActivityDetailScreen({ id }: { id: string }) {
   const climbing = useActivityClimbing(id, isClimbingActivity);
   const climbingEntries = climbing.entries;
   const entrySuggestions = climbing.suggestions;
-  const climbingEntriesLoading = climbing.loading;
-  const selectedClimbingEntryId = climbing.selectedEntryId;
   const setSelectedClimbingEntryId = climbing.setSelectedEntryId;
   const [highlightedClimbId, setHighlightedClimbId] = useState<string | null>(null);
-  const selectedClimbingEntry = climbing.selectedEntry;
-  const climbingLocations = climbing.locations;
   const climbMarkers = climbing.markers;
   const entryAttachState = climbing.attachmentStates;
   const handleAttachEntry = climbing.attachEntry;
@@ -371,6 +367,10 @@ function ActivityDetailScreen({ id }: { id: string }) {
     handleHoverIndex,
     handleHoverTime: handleHeartRateHoverTime,
   } = useActivityMapHover(points);
+  const rotationHoverRef = useRef<((timestamp: number | null) => void) | null>(null);
+  const handleChartTime = useCallback((timestamp: number | null) => {
+    rotationHoverRef.current?.(timestamp);
+  }, []);
   const [scrollEnabled, setScrollEnabled] = useState(true);
   const handleScrubStart = useCallback(() => setScrollEnabled(false), []);
   const handleScrubEnd = useCallback(() => setScrollEnabled(true), []);
@@ -440,6 +440,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
     setActionsOpen(false);
     setScrollEnabled(true);
     handleHoverIndex(null);
+    handleChartTime(null);
   };
 
   const exportOptions: ActivityExportOption[] = [
@@ -763,7 +764,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
                   {userFacingErrorMessage(climbingEntries.error)}
                 </Text>
               )}
-              {climbingEntriesLoading && <QueryStatePanel variant="loading" minHeight={72} />}
+              {climbing.loading && <QueryStatePanel variant="loading" minHeight={72} />}
               {((climbingEntries.data?.length ?? 0) > 0 ||
                 (entrySuggestions.data?.length ?? 0) > 0) && (
                 <ActivityClimbingPanel
@@ -776,19 +777,19 @@ function ActivityDetailScreen({ id }: { id: string }) {
                   attachmentStates={entryAttachState}
                   onAttach={handleAttachEntry}
                   entries={climbingEntries.data ?? []}
-                  locations={climbingLocations}
+                  locations={climbing.locations}
                 />
               )}
               {(entrySuggestions.error ||
-                (!climbingEntriesLoading &&
+                (!climbing.loading &&
                   entrySuggestions.isLoading &&
                   entrySuggestions.data === undefined) ||
                 (climbingEntries.data?.length === 0 && entrySuggestions.data?.length === 0)) && (
                 <UnattachedClimbingLogEntries
                   showEntries={false}
                   suggestions={entrySuggestions.data}
-                  locations={climbingLocations}
-                  selectedEntryId={selectedClimbingEntryId}
+                  locations={climbing.locations}
+                  selectedEntryId={climbing.selectedEntryId}
                   error={entrySuggestions.error ?? null}
                   isLoading={entrySuggestions.isLoading}
                   state={entryAttachState}
@@ -798,10 +799,10 @@ function ActivityDetailScreen({ id }: { id: string }) {
             </View>
           )}
 
-          {selectedClimbingEntry && (
+          {climbing.selectedEntry && (
             <ProviderRecordDetailModal
               dataType="climbingLogEntries"
-              state={{ data: selectedClimbingEntry, error: null, isLoading: false }}
+              state={{ data: climbing.selectedEntry, error: null, isLoading: false }}
               onClose={() => setSelectedClimbingEntryId(null)}
             />
           )}
@@ -819,6 +820,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
               onSelect={(metric) => {
                 setRequestedMetric(metric);
                 handleHoverIndex(null);
+                handleChartTime(null);
               }}
             />
           ) : null}
@@ -860,6 +862,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
               hasGps={hasGps}
               onHoverIndex={handleHoverIndex}
               onHoverTime={handleHeartRateHoverTime}
+              onChartTime={handleChartTime}
               onScrubStart={handleScrubStart}
               onScrubEnd={handleScrubEnd}
             />
@@ -881,9 +884,6 @@ function ActivityDetailScreen({ id }: { id: string }) {
           {isClimbingActivity && heartRateContext.error && (
             <QueryStatePanel variant="error" message={heartRateContext.error.message} />
           )}
-          {hasGps ? (
-            <RouteMap points={routePoints} hoveredPosition={hoveredPosition} height={180} />
-          ) : null}
           {!activeMetric &&
           !initialChartPending &&
           !stream.error &&
@@ -968,7 +968,16 @@ function ActivityDetailScreen({ id }: { id: string }) {
         </View>
       ) : null}
 
-      {showOverview ? <ActivitySensorRotation activityId={id} /> : null}
+      {!showDetails && (
+        <ActivitySensorRotation
+          activityId={id}
+          activityStartedAt={activity.startedAt}
+          onRegisterChartTime={rotationHoverRef}
+        />
+      )}
+      {showPerformance && hasGps && (
+        <RouteMap points={routePoints} hoveredPosition={hoveredPosition} height={180} />
+      )}
 
       <ActivityExportMenu
         visible={exportModalVisible}

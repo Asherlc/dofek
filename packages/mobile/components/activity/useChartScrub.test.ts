@@ -82,6 +82,31 @@ function touch(locationX: number) {
 }
 
 describe("useChartScrub", () => {
+  it("locks scrolling once per horizontal scrub and leaves vertical gestures free", () => {
+    const onScrubStart = vi.fn();
+    const onScrubEnd = vi.fn();
+    const series = recording([0, 60]);
+    renderHook(() => useChartScrub({ plotWidth: 280, series, onScrubStart, onScrubEnd }));
+    act(() => {
+      const { event, gesture } = touch(184);
+      native.callbacks.onPanResponderMove?.(event, { ...gesture, dx: 3, dy: 20 });
+      native.callbacks.onPanResponderMove?.(event, { ...gesture, dx: 8, dy: 1 });
+      expect(onScrubStart).not.toHaveBeenCalled();
+
+      native.callbacks.onPanResponderMove?.(event, { ...gesture, dx: 30, dy: 20 });
+      native.callbacks.onPanResponderMove?.(event, { ...gesture, dx: 40, dy: 20 });
+      expect(onScrubStart).toHaveBeenCalledTimes(1);
+      native.callbacks.onPanResponderTerminate?.(event, gesture);
+      expect(onScrubEnd).toHaveBeenCalledTimes(1);
+
+      const next = touch(184);
+      native.callbacks.onPanResponderMove?.(next.event, { ...next.gesture, dx: -20, dy: 1 });
+      expect(onScrubStart).toHaveBeenCalledTimes(2);
+      native.callbacks.onPanResponderRelease?.(next.event, next.gesture);
+      expect(onScrubEnd).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it("reports the touched time independently of the nearest sample and clears it on release", () => {
     const onHoverTime = vi.fn();
     renderHook(() => useChartScrub({ plotWidth: 280, series: recording([0, 60]), onHoverTime }));

@@ -705,6 +705,22 @@ describe("MetricsChart sparse readings", () => {
     expect(onHoverPosition).toHaveBeenLastCalledWith(null);
   });
 
+  it("publishes hovered axis time without GPS and clears it on pointer exit", () => {
+    const onHoverTime = vi.fn();
+    render(<MetricsChart {...args} onHoverTime={onHoverTime} />);
+    const timestamp = Date.parse(points[0].recordedAt) + 6_000;
+    captured.events.updateAxisPointer?.({ axesInfo: [{ value: timestamp }] });
+    expect(onHoverTime).toHaveBeenLastCalledWith(timestamp);
+    const beforeSamples = timestamp - 60_000;
+    captured.events.updateAxisPointer?.({ axesInfo: [{ value: beforeSamples }] });
+    expect(onHoverTime).toHaveBeenLastCalledWith(beforeSamples);
+    captured.events.updateAxisPointer?.({ axesInfo: [] });
+    expect(onHoverTime).toHaveBeenLastCalledWith(null);
+    captured.events.updateAxisPointer?.({ axesInfo: [{ value: timestamp }] });
+    captured.events.globalout?.({});
+    expect(onHoverTime).toHaveBeenLastCalledWith(null);
+  });
+
   it("connects regular HR readings across timestamps belonging to other metrics", () => {
     render(
       <MetricsChart

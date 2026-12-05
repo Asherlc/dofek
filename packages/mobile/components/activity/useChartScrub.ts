@@ -2,10 +2,18 @@ import {
   type ActivityChartSeries,
   nearestActivityChartSample,
 } from "@dofek/training/activity-chart-series";
-import { useCallback, useMemo, useState } from "react";
-import { type GestureResponderEvent, PanResponder } from "react-native";
+import { useCallback, useMemo, useRef, useState } from "react";
+import {
+  type GestureResponderEvent,
+  PanResponder,
+  type PanResponderGestureState,
+} from "react-native";
 
 const CHART_PADDING_LEFT = 44;
+
+function isHorizontalScrub({ dx, dy }: PanResponderGestureState): boolean {
+  return Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy);
+}
 
 interface ChartScrubOptions {
   plotWidth: number;
@@ -25,6 +33,7 @@ export function useChartScrub({
   onScrubEnd,
 }: ChartScrubOptions) {
   const [touchIndex, setTouchIndex] = useState<number | null>(null);
+  const scrubStarted = useRef(false);
 
   const fromX = useCallback(
     (touchX: number) => {
@@ -48,6 +57,7 @@ export function useChartScrub({
   );
 
   const handleTouchEnd = useCallback(() => {
+    scrubStarted.current = false;
     setTouchIndex(null);
     onHoverIndex?.(null);
     onHoverTime?.(null);
@@ -59,14 +69,15 @@ export function useChartScrub({
       PanResponder.create({
         onStartShouldSetPanResponder: () => series.samples.length > 0,
         onMoveShouldSetPanResponder: (_, gestureState) =>
-          series.samples.length > 0 &&
-          Math.abs(gestureState.dx) > 10 &&
-          Math.abs(gestureState.dx) > Math.abs(gestureState.dy),
-        onPanResponderGrant: (event) => {
-          onScrubStart?.();
+          series.samples.length > 0 && isHorizontalScrub(gestureState),
+        onPanResponderGrant: handleTouch,
+        onPanResponderMove: (event, gestureState) => {
+          if (!scrubStarted.current && isHorizontalScrub(gestureState)) {
+            scrubStarted.current = true;
+            onScrubStart?.();
+          }
           handleTouch(event);
         },
-        onPanResponderMove: (event) => handleTouch(event),
         onPanResponderRelease: handleTouchEnd,
         onPanResponderTerminate: handleTouchEnd,
       }),

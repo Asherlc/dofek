@@ -48,33 +48,40 @@ export const CHART_COLORS = {
 };
 
 /**
- * Builds ECharts event handlers that translate axis pointer hover into a GPS position callback.
+ * Builds ECharts event handlers that translate axis pointer hover into the selected time and a
+ * GPS position. The time is published independently of GPS so consumers such as the rotation
+ * preview can follow the chart even when no route was recorded.
  * Used by MetricsChart and ElevationChart to sync hover with the RouteMap.
  */
 export function buildAxisPointerEvents(
   dataPoints: StreamPoint[],
   onHoverPosition?: (position: { lat: number; lng: number } | null) => void,
+  onHoverTime?: (timestamp: number | null) => void,
 ) {
-  if (!onHoverPosition) return undefined;
-  const samples = dataPoints.map((point) => ({ timestamp: Date.parse(point.recordedAt), point }));
+  if (!onHoverPosition && !onHoverTime) return undefined;
+  const samples = onHoverPosition
+    ? dataPoints.map((point) => ({ timestamp: Date.parse(point.recordedAt), point }))
+    : [];
   const startedAt = Math.min(...samples.map((sample) => sample.timestamp));
   const endedAt = Math.max(...samples.map((sample) => sample.timestamp));
+  const publish = (timestamp: number | null) => {
+    onHoverTime?.(timestamp);
+    if (!onHoverPosition) return;
+    const point =
+      timestamp !== null && timestamp >= startedAt && timestamp <= endedAt
+        ? nearestActivityChartSample(samples, timestamp)?.point
+        : undefined;
+    onHoverPosition(
+      point?.lat != null && point?.lng != null ? { lat: point.lat, lng: point.lng } : null,
+    );
+  };
   return {
     updateAxisPointer: (params: Record<string, unknown>) => {
       const axesInfo = params.axesInfo;
-      if (Array.isArray(axesInfo) && axesInfo.length > 0) {
-        const rawValue: unknown = axesInfo[0]?.value;
-        if (typeof rawValue === "number" && rawValue >= startedAt && rawValue <= endedAt) {
-          const point = nearestActivityChartSample(samples, rawValue)?.point;
-          if (point?.lat != null && point?.lng != null) {
-            onHoverPosition({ lat: point.lat, lng: point.lng });
-            return;
-          }
-        }
-      }
-      onHoverPosition(null);
+      const rawValue: unknown = Array.isArray(axesInfo) ? axesInfo[0]?.value : undefined;
+      publish(typeof rawValue === "number" && Number.isFinite(rawValue) ? rawValue : null);
     },
-    globalout: () => onHoverPosition(null),
+    globalout: () => publish(null),
   };
 }
 
@@ -127,6 +134,7 @@ export function MetricsChart({
   loading,
   units,
   onHoverPosition,
+  onHoverTime,
   renderLegend,
   metricSources = [],
   sourceAttribution = {},
@@ -151,6 +159,7 @@ export function MetricsChart({
   loading: boolean;
   units: UnitConverter;
   onHoverPosition?: (position: { lat: number; lng: number } | null) => void;
+  onHoverTime?: (timestamp: number | null) => void;
   error?: { message: string } | null;
   metricSources?: Array<{
     key: string;
@@ -223,7 +232,7 @@ export function MetricsChart({
 
   const chartEvents = useMemo(
     () => ({
-      ...(buildAxisPointerEvents(points, onHoverPosition) ?? {}),
+      ...(buildAxisPointerEvents(points, onHoverPosition, onHoverTime) ?? {}),
       legendselectchanged: handleLegendChange,
       datazoom: handleZoom,
       click: (params: Record<string, unknown>) => {
@@ -239,7 +248,7 @@ export function MetricsChart({
         }
       },
     }),
-    [points, onHoverPosition, handleLegendChange, handleZoom, onSelectClimb],
+    [points, onHoverPosition, onHoverTime, handleLegendChange, handleZoom, onSelectClimb],
   );
 
   if (loading && metricSources.length === 0) return <ChartLoadingSkeleton height={300} />;

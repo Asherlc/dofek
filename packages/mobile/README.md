@@ -161,12 +161,13 @@ runs without cadence; older responses simply omit the readout. A recorded positi
 server-computed pace appears in the key stats as a unit-specific Avg Pace, while
 older, zero-speed, and non-running responses keep Avg Speed.
 
-**Sensor rotation** appears at the bottom of the activity overview when motion
-data is playable or processing. The panel shows each device's name and type
+**Sensor rotation** appears on Overview and Performance when motion data is
+playable or processing. The panel shows each device's name and type
 and refreshes the status while its raw upload is processing. Select a ready
 device and tap **Load rotation** to fetch its complete replay. The load can be
 cancelled or retried, and scrubbing and playback use the frames in memory once
-it finishes. The player draws WHOOP straps as a
+it finishes. Scrub a Performance chart to preview the rotation at its clock
+time, then release to return to replay. The player draws WHOOP straps as a
 band with a sensor pod and other devices in gray.
 See the [rotation panel](components/activity/ActivitySensorRotation.tsx).
 

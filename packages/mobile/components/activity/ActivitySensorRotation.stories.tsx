@@ -1,9 +1,10 @@
+import { formatTimeOnly } from "@dofek/format/format";
 import type { Meta, StoryObj } from "@storybook/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type OperationResultObservable, TRPCClientError, type TRPCLink } from "@trpc/client";
 import type { AppRouter } from "dofek-server/router";
-import { useMemo } from "react";
-import { View } from "react-native";
+import { useMemo, useRef } from "react";
+import { Pressable, Text, View } from "react-native";
 import { z } from "zod";
 import { trpc } from "../../lib/trpc";
 import { ActivitySensorRotation } from "./ActivitySensorRotation";
@@ -23,8 +24,10 @@ type Scenario =
   | "empty"
   | "estimated";
 const replayInput = z.object({ sourceId: z.string() });
+const activityStartedAt = "2026-03-18T07:00:00Z";
 
 function Preview({ scenario }: { scenario: Scenario }) {
+  const chartTime = useRef<((timestamp: number | null) => void) | null>(null);
   const { client, queryClient } = useMemo(() => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const link: TRPCLink<AppRouter> =
@@ -82,7 +85,25 @@ function Preview({ scenario }: { scenario: Scenario }) {
     <trpc.Provider client={client} queryClient={queryClient}>
       <QueryClientProvider client={queryClient}>
         <View style={{ width: "100%", maxWidth: 420 }}>
-          <ActivitySensorRotation key={scenario} activityId={rotationActivityId} />
+          {scenario === "estimated" && (
+            <View style={{ flexDirection: "row", gap: 16, marginBottom: 12 }}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => chartTime.current?.(Date.parse(activityStartedAt) + 30_000)}
+              >
+                <Text>Preview chart time</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" onPress={() => chartTime.current?.(null)}>
+                <Text>Clear chart time</Text>
+              </Pressable>
+            </View>
+          )}
+          <ActivitySensorRotation
+            key={scenario}
+            activityId={rotationActivityId}
+            activityStartedAt={activityStartedAt}
+            onRegisterChartTime={chartTime}
+          />
         </View>
       </QueryClientProvider>
     </trpc.Provider>
@@ -103,6 +124,11 @@ export const EstimatedRotation: Story = {
   args: { scenario: "estimated" },
   play: async ({ canvas, userEvent }) => {
     await userEvent.click(await canvas.findByRole("button", { name: "Load rotation" }));
+    await canvas.findByRole("slider", { name: "Rotation timeline" });
+    await userEvent.click(canvas.getByRole("button", { name: "Preview chart time" }));
+    await canvas.findByText(
+      formatTimeOnly(new Date(Date.parse(activityStartedAt) + 30_000), { seconds: true }),
+    );
   },
 };
 export const Loading: Story = { args: { scenario: "loading" } };

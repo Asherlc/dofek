@@ -129,6 +129,10 @@ export function ActivityDetailPage() {
   const handleChartHover = useCallback((position: { lat: number; lng: number } | null) => {
     mapHoverRef.current(position);
   }, []);
+  const rotationHoverRef = useRef<((timestamp: number | null) => void) | null>(null);
+  const handleChartTime = useCallback((timestamp: number | null) => {
+    rotationHoverRef.current?.(timestamp);
+  }, []);
 
   if (detail.isLoading) {
     return (
@@ -323,6 +327,7 @@ export function ActivityDetailPage() {
               }}
               units={units}
               onHoverPosition={hasGps ? handleChartHover : undefined}
+              onHoverTime={handleChartTime}
             />
           ) : null}
           {hasPerformanceChart &&
@@ -354,6 +359,12 @@ export function ActivityDetailPage() {
         </Section>
       )}
 
+      <ActivitySensorRotation
+        key={`rotation-${id}`}
+        activityId={id}
+        activityStartedAt={activity.startedAt}
+        onRegisterChartTime={rotationHoverRef}
+      />
       {metricSources.error && <QueryStatePanel error={metricSources.error} height={72} />}
       {isClimbingActivity && heartRateContext.error && (
         <QueryStatePanel error={heartRateContext.error} height={72} />
@@ -564,7 +575,6 @@ export function ActivityDetailPage() {
         )}
       </div>
       <GhostSessions key={`ghost-${activity.id}`} activityId={activity.id} />
-      <ActivitySensorRotation key={`rotation-${id}`} activityId={id} />
     </PageLayout>
   );
 }

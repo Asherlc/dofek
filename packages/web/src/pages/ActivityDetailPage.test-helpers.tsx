@@ -12,6 +12,7 @@ import type {
 import type { ClimbingLogEntryDetail } from "../../../server/src/contracts/climbing-log-contracts.ts";
 import type { CyclingThresholdEvidence } from "../../../server/src/contracts/cycling-threshold.ts";
 import type { ActivityDetail } from "../../../server/src/models/activity.ts";
+import { replay as rotationReplay } from "../components/ActivitySensorRotation.fixtures.ts";
 import type { useAuth } from "../lib/auth-context.tsx";
 import * as maplibreTestHelpers from "../lib/maplibre-test-helpers.ts";
 import { UnitContext } from "../lib/unitContext.ts";
@@ -144,6 +145,10 @@ const emptySensorRotationDevices = () => queryResult({ durationSeconds: 0, devic
 export const mockSensorRotationDevicesUseQuery = vi.fn<
   () => MockQueryResult<AppRouterOutputs["activitySensorRotation"]["devices"]>
 >(emptySensorRotationDevices);
+export const mockSensorRotationReplayQuery = vi.fn(
+  async ({ sourceId, offsetSeconds }: { sourceId: string; offsetSeconds: number }) =>
+    rotationReplay(sourceId, offsetSeconds),
+);
 export const mockStrengthExercisesUseQuery = vi.fn(
   (_input?: unknown, _options?: { enabled?: boolean }): MockQueryResult<unknown[]> => ({
     data: [],
@@ -455,6 +460,9 @@ vi.mock("../lib/trpc.ts", () => ({
     },
     useUtils: () => ({
       insights: { findings: { invalidate: vi.fn().mockResolvedValue(undefined) } },
+      client: {
+        activitySensorRotation: { replay: { query: mockSensorRotationReplayQuery } },
+      },
       activity: {
         invalidate: mockActivityInvalidate,
         images: { invalidate: mockActivityImagesInvalidate },
@@ -501,6 +509,7 @@ export function resetActivityDetailPageMocks() {
   mockGhostSessionsGet.mockClear();
   mockSensorRotationDevicesUseQuery.mockClear();
   mockSensorRotationDevicesUseQuery.mockImplementation(emptySensorRotationDevices);
+  mockSensorRotationReplayQuery.mockClear();
   mockRestoreResult.mockReturnValue(undefined);
   mockRestoreStatus.mockReturnValue({ data: undefined, error: null });
   mockHardwareUseQuery.mockReset();
