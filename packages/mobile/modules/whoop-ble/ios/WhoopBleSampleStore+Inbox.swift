@@ -24,17 +24,21 @@ extension WhoopBleSampleStore {
     func append(
         deviceId: String,
         samplesByStream: [WhoopUploadStream: [[String: Any]]],
+        sensorRecords: [WhoopBleSensorRecord] = [],
         historicalImuIndices: IndexSet = []
     ) throws -> WhoopBleHistoricalAppendResult? {
         try transaction {
             guard try readBinding() != nil else { throw StoreError("Configure an authenticated WHOOP account before capture") }
             var historicalResult: WhoopBleHistoricalAppendResult?
             for stream in WhoopUploadStream.allCases {
-                guard let samples = samplesByStream[stream], !samples.isEmpty else { continue }
-                try appendLocked(
+                let samples = samplesByStream[stream] ?? []
+                let records = stream == .sensorRecords ? sensorRecords : []
+                guard !samples.isEmpty || !records.isEmpty else { continue }
+                let result = try appendLocked(
                     stream: stream, deviceId: deviceId, samples: samples,
-                    historicalImuIndices: historicalImuIndices, historicalResult: &historicalResult
+                    sensorRecords: records, historicalImuIndices: stream == .imu ? historicalImuIndices : []
                 )
+                historicalResult = result ?? historicalResult
             }
             return historicalResult
         }
@@ -43,30 +47,37 @@ extension WhoopBleSampleStore {
     /// Validate and stage one stream of a notification inside its FULL transaction.
     private func appendLocked(
         stream: WhoopUploadStream, deviceId: String, samples: [[String: Any]],
-        historicalImuIndices: IndexSet, historicalResult: inout WhoopBleHistoricalAppendResult?
-    ) throws {
+        sensorRecords: [WhoopBleSensorRecord], historicalImuIndices: IndexSet
+    ) throws -> WhoopBleHistoricalAppendResult? {
         let cutoff = try metadata("cutoff").flatMap(Double.init)
         var retained: [(time: Double, payload: Data)] = []
-        retained.reserveCapacity(samples.count)
+        retained.reserveCapacity(samples.count + sensorRecords.count)
         var erased = 0
         var selectedCount = 0
         var selectedOldest: (time: Double, timestamp: String)?
         var selectedNewest: (time: Double, timestamp: String)?
+
         for (position, sample) in samples.enumerated() {
+            try stage(sample, sourceTime: nil, isHistoricalImu: historicalImuIndices.contains(position))
+        }
+        for record in sensorRecords {
+            try stage(record.payload, sourceTime: record.sourceTime, isHistoricalImu: false)
+        }
+
+        func stage(_ sample: [String: Any], sourceTime: TimeInterval?, isHistoricalImu: Bool) throws {
             guard let timestamp = sample["timestamp"] as? String,
                   let date = formatter.date(from: timestamp) ?? ISO8601DateFormatter().date(from: timestamp) else {
                 throw StoreError("WHOOP sample requires a valid ISO8601 timestamp")
             }
             guard JSONSerialization.isValidJSONObject(sample) else { throw StoreError("WHOOP sample is not valid JSON") }
-            let erasureTime = stream == .sensorRecords
-                ? WhoopBleSensorRecord.erasureTime(sample: sample, receivedAt: date)
-                : date.timeIntervalSince1970
-            if let cutoff, erasureTime <= cutoff { erased += 1; continue }
+            let receiptTime = date.timeIntervalSince1970
+            let erasureTime = min(receiptTime, sourceTime ?? receiptTime)
+            if let cutoff, erasureTime <= cutoff { erased += 1; return }
             let payload = try JSONSerialization.data(withJSONObject: sample, options: [.sortedKeys])
             guard payload.count <= stream.bodyLimit - 2048 else {
                 throw StoreError("WHOOP sensor record exceeds the upload body limit")
             }
-            if stream == .imu && historicalImuIndices.contains(position) {
+            if isHistoricalImu {
                 selectedCount += 1
                 if let oldest = selectedOldest {
                     if erasureTime < oldest.time { selectedOldest = (erasureTime, timestamp) }
@@ -81,15 +92,6 @@ extension WhoopBleSampleStore {
             }
             retained.append((erasureTime, payload))
         }
-        if stream == .imu && !historicalImuIndices.isEmpty {
-            historicalResult = WhoopBleHistoricalAppendResult(
-                queuedSampleCount: selectedCount,
-                oldestTime: selectedOldest?.time,
-                newestTime: selectedNewest?.time,
-                oldestTimestamp: selectedOldest?.timestamp,
-                newestTimestamp: selectedNewest?.timestamp
-            )
-        }
         // Immediately erased arrivals are counted without a stored body.
         // Retained samples accrue received when reserved, indexed, or erased.
         if erased > 0 {
@@ -98,8 +100,17 @@ extension WhoopBleSampleStore {
                 [erased, erased, stream.rawValue]
             )
         }
-        guard !retained.isEmpty else { return }
-        try appendInboxLocked(stream: stream, deviceId: deviceId, retained: retained)
+        if !retained.isEmpty {
+            try appendInboxLocked(stream: stream, deviceId: deviceId, retained: retained)
+        }
+        guard !historicalImuIndices.isEmpty else { return nil }
+        return WhoopBleHistoricalAppendResult(
+            queuedSampleCount: selectedCount,
+            oldestTime: selectedOldest?.time,
+            newestTime: selectedNewest?.time,
+            oldestTimestamp: selectedOldest?.timestamp,
+            newestTimestamp: selectedNewest?.timestamp
+        )
     }
 
     /// Stage one notification's retained samples for a single stream. Called

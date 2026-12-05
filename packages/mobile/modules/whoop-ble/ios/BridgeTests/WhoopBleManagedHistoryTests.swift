@@ -50,6 +50,8 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
             historicalImu += Data(count: 12)
             module.connectionManager(manager, didReceiveData: Self.frame(record) + Self.frame(historicalImu))
 
+            XCTAssertEqual(try uploader.sampleCount(stream: .sensorRecords), 2)
+            XCTAssertEqual(try uploader.sampleCount(stream: .imu), 1)
             module.historyObserver.finish(reason: .deadline)
             let events = manager.connectionDiagnostics.payload["events"] as? [[String: Any]]
             let event = try XCTUnwrap(events?.last { $0["event"] as? String == "history_reconnect_summary" })

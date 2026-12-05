@@ -7,7 +7,7 @@ private struct WhoopNotificationSamples {
     var imu: [WhoopImuSample] = []
     var receivedLiveImu = false
     var realtime: [WhoopRealtimeDataSample] = []
-    var records: [[String: Any]] = []
+    var records: [WhoopBleSensorRecord] = []
     var retainedR18Frames = IndexSet()
     var historicalImuIndices = IndexSet()
 }
@@ -126,6 +126,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         _ manager: WhoopBleConnectionManager,
         didReceiveData data: Data
     ) {
+        let receivedAt = Date()
         historyObserver.closeIfExpired()
         guard !captureSuspended, captureFailure == nil else {
             // A restored link can deliver data before the outbox is ready.
@@ -146,7 +147,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
 
         var deviceInfo = manager.deviceInfo
         if let name = manager.connectedPeripheral?.name, !name.isEmpty { deviceInfo["name"] = String(name.prefix(200)) }
-        let batch = collectNotificationSamples(frames, deviceInfo: deviceInfo)
+        let batch = collectNotificationSamples(frames, deviceInfo: deviceInfo, receivedAt: receivedAt)
         if batch.receivedLiveImu { watchdog.recordImuReceived() }
         captureDiagnostics.recordParsed(imuCount: batch.imu.count, realtimeSamples: batch.realtime)
 
@@ -171,12 +172,12 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
     /// One serialization pass: each parsed frame is classified once, keeping the
     /// existing index identity into the array later staged in the durable inbox.
     private func collectNotificationSamples(
-        _ frames: [WhoopFrame], deviceInfo: [String: String]
+        _ frames: [WhoopFrame], deviceInfo: [String: String], receivedAt: Date
     ) -> WhoopNotificationSamples {
         var batch = WhoopNotificationSamples()
         for (index, frame) in frames.enumerated() {
             let isBiometricR18 = WhoopBleSensorRecord.hasCapturedR18Layout(frame)
-            if let record = WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: deviceInfo) {
+            if let record = WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: deviceInfo, receivedAt: receivedAt) {
                 batch.records.append(record)
                 if isBiometricR18 { batch.retainedR18Frames.insert(index) }
             }
@@ -214,7 +215,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
 
     private func persistSamples(
         deviceId: String, imu: [WhoopImuSample], realtime: [WhoopRealtimeDataSample],
-        records: [[String: Any]], historicalImuIndices: IndexSet
+        records: [WhoopBleSensorRecord], historicalImuIndices: IndexSet
     ) throws {
         guard !imu.isEmpty || !realtime.isEmpty || !records.isEmpty else {
             emptyExtractions += 1
@@ -223,10 +224,9 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         totalSamplesExtracted += UInt64(imu.count)
         publishOrientation(imu)
         let historicalResult = try uploader.append(deviceId: deviceId, samplesByStream: [
-            .sensorRecords: records,
             .realtime: WhoopBleSampleSerializer.realtime(realtime),
             .imu: WhoopBleSampleSerializer.imu(imu),
-        ], historicalImuIndices: historicalImuIndices)
+        ], sensorRecords: records, historicalImuIndices: historicalImuIndices)
         historyObserver.recordAppend(historicalResult)
         scheduleDeviceStatePublication()
     }

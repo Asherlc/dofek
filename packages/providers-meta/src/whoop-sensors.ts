@@ -4,6 +4,7 @@ import { z } from "zod";
 export const WHOOP_SENSOR_FRAME_BYTES = 65_543;
 export const WHOOP_SENSOR_BATCH_BYTES = 262_144;
 export const SENSOR_RECORD_CHANNEL = "sensor_record";
+export const WHOOP_IMU_PACKET_CHANNEL = "imu_packet";
 
 export const whoopDeviceInfoSchema = z
   .object({

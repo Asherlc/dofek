@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { WHOOP_IMU_PACKET_CHANNEL } from "@dofek/providers/whoop-sensors";
 import { z } from "zod";
 import { captureException } from "../lib/error-reporting.ts";
 import {
@@ -945,9 +946,11 @@ export async function applyMetricStreamEventsToClickHouse(
       eventIndex += 1;
       continue;
     }
-    rowBuffer.push(event);
-    if (rowBuffer.length >= MAX_METRIC_STREAM_ROWS_PER_WRITE) {
-      await flushRows();
+    if (event.channel !== WHOOP_IMU_PACKET_CHANNEL) {
+      rowBuffer.push(event);
+      if (rowBuffer.length >= MAX_METRIC_STREAM_ROWS_PER_WRITE) {
+        await flushRows();
+      }
     }
     eventIndex += 1;
   }

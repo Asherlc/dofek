@@ -97,7 +97,7 @@ describe("decodeWhoopSensorRecord", () => {
   it.each([16, 17, 21])(
     "rejects excluded layout %i from the additional sensor stream",
     (layout) => {
-      for (const type of [43, 47]) {
+      for (const type of layout === 21 ? [47] : [43, 47]) {
         const frameHex = constructedFrame(124, (frame) => {
           frame[8] = type;
           frame[9] = layout;

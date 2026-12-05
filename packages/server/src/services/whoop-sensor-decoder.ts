@@ -5,12 +5,23 @@ import {
   whoopSensorRecordSchema,
 } from "@dofek/providers/whoop-sensors";
 
+/** Classify the packet type and, for R21, the layout in a format-1 frame. */
+export function isWhoopImuPacket(frameHex: string): boolean {
+  const packetType = frameHex.slice(16, 18);
+  return (
+    packetType === "33" ||
+    packetType === "34" ||
+    (frameHex.length >= 28 && frameHex.slice(16, 20) === "2b15")
+  );
+}
+
 /** Validate the complete wire frame before reading any versioned fields. */
 export function decodeWhoopSensorRecord(input: WhoopSensorRecord): WhoopSensorReading {
   const record = whoopSensorRecordSchema.parse(input);
   const frame = Buffer.from(record.frameHex, "hex");
+  const imuPacket = isWhoopImuPacket(record.frameHex);
   if (
-    frame.length < 14 ||
+    frame.length < (imuPacket ? 13 : 14) ||
     frame[0] !== 0xaa ||
     frame[1] !== 1 ||
     frame.readUInt16LE(2) + 8 !== frame.length
@@ -30,10 +41,10 @@ export function decodeWhoopSensorRecord(input: WhoopSensorRecord): WhoopSensorRe
     throw new Error("WHOOP sensor frame CRC is invalid");
   }
   const packetType = frame.readUInt8(8);
-  const layout = frame.readUInt8(9);
+  const layout = frame.length >= 14 ? frame.readUInt8(9) : 0;
   const fullRealtime = packetType === 40 && frame.length >= 65;
   const additionalSensor = [43, 47].includes(packetType) && ![16, 17, 21].includes(layout);
-  if (!fullRealtime && !additionalSensor) {
+  if (!imuPacket && !fullRealtime && !additionalSensor) {
     throw new Error("WHOOP frame is not an additional background sensor record");
   }
   const result: WhoopSensorReading = {
