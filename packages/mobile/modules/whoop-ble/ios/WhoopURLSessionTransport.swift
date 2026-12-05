@@ -1,4 +1,5 @@
 import Foundation
+import os
 import UIKit
 
 /// Sends new reservations in the app process and reconciles background tasks submitted before upgrade.
@@ -14,23 +15,36 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
     }
 
     private final class Execution {
+        private let interruption = OSAllocatedUnfairLock<WhoopUploadExecutionError?>(initialState: nil)
         @MainActor private var end: (@MainActor () -> Void)?
         @MainActor private var finished = false
+
+        var error: WhoopUploadExecutionError? { interruption.withLock { $0 } }
 
         @MainActor
         func start(_ task: URLSessionTask, begin: BeginExecution) {
             guard task.state == .suspended else { return }
             let end = begin { [weak self, weak task] in
-                task?.cancel()
-                self?.finish()
+                guard let self, !self.finished else { return }
+                self.interrupt(task, reason: .expired)
+                self.finish()
             }
-            guard !finished, let end else {
+            guard !finished else {
                 end?()
-                task.cancel()
+                return
+            }
+            guard let end else {
+                interrupt(task, reason: .denied)
                 return
             }
             self.end = end
             task.resume()
+        }
+
+        private func interrupt(_ task: URLSessionTask?, reason: WhoopUploadExecutionError) {
+            guard let task, task.state == .running || task.state == .suspended else { return }
+            interruption.withLock { $0 = reason }
+            task.cancel()
         }
 
         @MainActor
@@ -116,7 +130,9 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
                         if let delivery = self.deliveries[identity] {
                             if delivery.key != key { self.retire(task, key: key, identity: identity) }
                         } else {
-                            self.deliveries[identity] = Delivery(task: task, key: key, request: task.originalRequest)
+                            self.deliveries[identity] = Delivery(
+                                task: task, key: key, request: task.originalRequest, cancelling: task.state == .canceling
+                            )
                         }
                     }
                     self.hasEnumeratedTasks = true
@@ -133,6 +149,7 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
     func start(request: URLRequest, file: URL, identity: String, attempt: Int) -> Bool {
         // Reserve the transport identity before requesting an execution window on main.
         queue.sync {
+            guard self.hasEnumeratedTasks else { return false }
             let submission = Submission(request: request, file: file, attempt: attempt)
             guard var delivery = self.deliveries[identity] else {
                 guard !self.retired.values.contains(identity) else { return false }
@@ -311,8 +328,9 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
             sentGzip: task.originalRequest?.value(forHTTPHeaderField: "Content-Encoding") == "gzip",
             timing: timing
         )
+        let interruption: Error? = (error as? URLError)?.code == .cancelled ? delivery.execution?.error : nil
         onCompletion?(identity, response?.statusCode, data, context,
-                      wasOversized ? WhoopUploadError(message: "WHOOP upload response exceeds 64 KiB") : error)
+                      wasOversized ? WhoopUploadError(message: "WHOOP upload response exceeds 64 KiB") : interruption ?? error)
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

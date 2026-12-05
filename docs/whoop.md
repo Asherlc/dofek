@@ -31,8 +31,9 @@ size after an eligible failure. The package includes both Core Data and SQLite
 components and a feature flag for the transmission components provider.
 
 `WhoopDataUploadService` delegates requests to `APIInteractor`, which supplies
-`NSURLSession.shared` to its default networking path at `0x10099b4b0`. The
-networking module includes a `URLSessionProtocol` adapter to Foundation's
+`URLSession.shared` to its default networking path through the Objective-C
+`+[NSURLSession sharedSession]` call at `0x10099b4b0`. The networking module
+includes a `URLSessionProtocol` adapter to Foundation's
 `data(for:delegate:)`. The inspected executable has a background-session
 completion handler selector, and the traced raw-upload path did not establish
 an OS-managed file-transfer handoff. Installed feature-flag assignments, which

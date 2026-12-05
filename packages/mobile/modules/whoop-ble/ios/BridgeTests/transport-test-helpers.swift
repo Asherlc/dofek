@@ -3,12 +3,18 @@ import XCTest
 @testable import ExpoWhoopBle
 
 extension WhoopURLSessionTransportTests {
+    func reconcileTransport(_ transport: WhoopURLSessionTransport) async {
+        let reconciled = expectation(description: "Legacy session reconciled")
+        transport.allTasks { _ in reconciled.fulfill() }
+        await fulfillment(of: [reconciled], timeout: 3)
+    }
+
     func makeTransport(
         restored: Int = 0,
         requestHeaders: [String: String] = [:],
         beginExecution: @escaping WhoopURLSessionTransport.BeginExecution = { _ in {} },
         makeBackgroundSession: ((URLSessionConfiguration, URLSessionDelegate, OperationQueue) -> URLSession)? = nil,
-        onCreateLiveSession: (() -> Void)? = nil,
+        onCreateLiveSession: ((URLSession) -> Void)? = nil,
         handler: @escaping (WhoopTransportURLProtocol) -> Void
     ) throws -> (WhoopURLSessionTransport, URLRequest, URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -41,8 +47,8 @@ extension WhoopURLSessionTransportTests {
             if legacy, let makeBackgroundSession {
                 session = makeBackgroundSession(test, delegate, queue)
             } else {
-                if !legacy { onCreateLiveSession?() }
                 session = URLSession(configuration: test, delegate: delegate, delegateQueue: queue)
+                if !legacy { onCreateLiveSession?(session) }
             }
             self.addTeardownBlock { session.invalidateAndCancel() }
             if legacy {
@@ -58,7 +64,7 @@ extension WhoopURLSessionTransportTests {
     }
 }
 
-final class WhoopLegacyCompletionGate: NSObject, URLSessionTaskDelegate {
+final class WhoopLegacyCompletionGate: NSObject, URLSessionDataDelegate {
     typealias Release = (@escaping @Sendable () -> Void) -> Void
 
     private let forward: URLSessionDelegate
@@ -76,6 +82,14 @@ final class WhoopLegacyCompletionGate: NSObject, URLSessionTaskDelegate {
                 forwarded()
             }
         }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        (forward as? URLSessionDataDelegate)?.urlSession?(session, dataTask: dataTask, didReceive: data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        (forward as? URLSessionTaskDelegate)?.urlSession?(session, task: task, didFinishCollecting: metrics)
     }
 }
 

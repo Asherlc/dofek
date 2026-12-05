@@ -41718,9 +41718,11 @@ Local qualification and CI are separate from production throughput acceptance. T
   streaming, 453,896 pending IMU samples, three active uploads, and no IMU
   acknowledgment since 16:19:34 UTC. A later copy of the phone's SQLite
   counters showed 1,073,596 staged IMU samples and the same last acknowledgment.
-  The uploader reserves one batch per stream and uses a file-backed background
-  URLSession task. iOS controls when background-started transfers run. Which
-  scheduling or network condition held the tasks remains unresolved.
+  At the time of the incident, the uploader reserved one batch per stream and
+  used file-backed background URLSession tasks. iOS controls when transfers
+  submitted in the background run. Which scheduling or network condition held
+  the tasks remains unresolved. The current trial uses an ordinary URLSession
+  with a finite UIKit execution window for new submissions.
   [Native uploader](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift)
   · [Apple background transfer scheduling](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/isdiscretionary).
 - **Mitigation.** After two remote foreground attempts timed out, the operator

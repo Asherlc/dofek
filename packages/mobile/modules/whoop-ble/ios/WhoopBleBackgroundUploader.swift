@@ -369,7 +369,7 @@ final class WhoopBleBackgroundUploader: NSObject {
             let operationalHTTPRejection = metrics.recordOperationalHTTPRejection(outcome)
             reportCompletionFailure(
                 identity: identity, error: error, outcome: &outcome,
-                reportToSentry: !operationalHTTPRejection)
+                reportToSentry: !operationalHTTPRejection && !(error is WhoopUploadExecutionError))
         }
         if let outcome, outcome.stage == "outbox_retired" || outcome.stage == "outbox_already_absent" {
             reportOutcome(outcome)

@@ -34,6 +34,7 @@ final class WhoopURLSessionTransportTests: XCTestCase {
             completion.fulfill()
         }
 
+        await reconcileTransport(transport)
         transport.start(request: request, file: file, identity: "generation.batch", attempt: 1)
         transport.start(request: request, file: file, identity: "generation.batch", attempt: 2)
         transport.allTasks { identities in
@@ -86,18 +87,27 @@ final class WhoopURLSessionTransportTests: XCTestCase {
         await fulfillment(of: [oldCanceled, completion], timeout: 3, enforceOrder: true)
     }
 
+    @MainActor
     func testAcknowledgmentRemainsOwnedUntilTheUploaderRetiresIt() async throws {
         let completed = expectation(description: "The network acknowledgment is waiting for the uploader")
         let released = expectation(description: "Acknowledgment releases the execution window")
+        var didRelease = false
         let (transport, request, file) = try makeTransport(
-            beginExecution: { _ in { released.fulfill() } },
+            beginExecution: { _ in
+                return {
+                    didRelease = true
+                    released.fulfill()
+                }
+            },
             handler: { $0.succeed(Data("durable".utf8)) }
         )
         transport.onCompletion = { _, _, _, _, _ in completed.fulfill() }
+        await reconcileTransport(transport)
         transport.start(request: request, file: file, identity: "generation.batch", attempt: 1)
         await fulfillment(of: [completed], timeout: 3)
 
         XCTAssertFalse(transport.start(request: request, file: file, identity: "generation.batch", attempt: 2))
+        XCTAssertFalse(didRelease)
         transport.cancel(identity: "generation.batch")
         await fulfillment(of: [released], timeout: 3)
     }
@@ -123,7 +133,7 @@ final class WhoopURLSessionTransportTests: XCTestCase {
                 }
                 return URLSession(configuration: configuration, delegate: gate, delegateQueue: queue)
             },
-            onCreateLiveSession: { lock.withLock { ordinaryCreated = true } },
+            onCreateLiveSession: { _ in lock.withLock { ordinaryCreated = true } },
             handler: { upload in
                 if !upload.isBackground {
                     XCTAssertNil(upload.request.value(forHTTPHeaderField: "Content-Encoding"))
@@ -184,6 +194,7 @@ final class WhoopURLSessionTransportTests: XCTestCase {
             if source.request.url == request.url { canceled.fulfill() }
         }
         transport.onCompletion = { _, _, _, _, _ in completion.fulfill() }
+        await reconcileTransport(transport)
         transport.start(request: request, file: file, identity: "generation.batch", attempt: 1)
         await fulfillment(of: [started], timeout: 3)
         transport.cancel(identity: "generation.batch")
@@ -200,6 +211,7 @@ final class WhoopURLSessionTransportTests: XCTestCase {
             XCTAssertTrue(error?.localizedDescription.contains("64 KiB") == true)
             completion.fulfill()
         }
+        await reconcileTransport(transport)
         transport.start(request: request, file: file, identity: "generation.batch", attempt: 1)
         await fulfillment(of: [completion], timeout: 3)
     }
@@ -233,7 +245,7 @@ final class WhoopURLSessionTransportTests: XCTestCase {
         await fulfillment(of: [enumerated, canceled], timeout: 3)
     }
 
-    func testDelayedCancellationDoesNotCancelReplacementTask() async throws {
+    func testLegacyCancellationDoesNotCancelOrdinaryTaskWithSameTaskIdentifier() async throws {
         let legacyStarted = expectation(description: "Legacy task is waiting for reconciliation")
         let legacyStopped = expectation(description: "The stale snapshot canceled the legacy task")
         let started = expectation(description: "Replacement active")
@@ -268,14 +280,18 @@ final class WhoopURLSessionTransportTests: XCTestCase {
         // Attach the legacy session without adopting the task, as a cold cancel would.
         transport.cancel(identity: "generation.unrelated")
         await fulfillment(of: [legacyStarted], timeout: 3)
-        transport.start(request: request, file: file, identity: "generation.batch", attempt: 1)
+        let admittedBeforeReconciliation = transport.start(request: request, file: file, identity: "generation.batch", attempt: 1)
+        XCTAssertFalse(admittedBeforeReconciliation)
+        guard !admittedBeforeReconciliation else { return }
+        await reconcileTransport(transport)
+        transport.start(request: request, file: file, identity: "generation.live", attempt: 1)
         await fulfillment(of: [started], timeout: 3)
         lock.withLock { background }?.getAllTasks { tasks in
             XCTAssertEqual(tasks.map(\.taskIdentifier), [1])
             transport.cancelRestoredTasks(tasks, identity: "generation.batch")
             // A second snapshot runs after the delayed cancellation on the transport queue.
             transport.allTasks { identities in
-                XCTAssertEqual(identities, ["generation.batch"])
+                XCTAssertEqual(identities, ["generation.live"])
                 enumerated.fulfill()
             }
         }
@@ -283,7 +299,9 @@ final class WhoopURLSessionTransportTests: XCTestCase {
         lock.withLock { upload }?.succeed(Data("replacement".utf8))
         await fulfillment(of: [completion], timeout: 3)
     }
+}
 
+extension WhoopURLSessionTransportTests {
     @MainActor
     func testExpiredWindowReleasesOnceAndLeavesReplacementAndOtherStreamRunning() async throws {
         let expired = expectation(description: "Expired transfer reports a retryable network failure")
@@ -316,7 +334,7 @@ final class WhoopURLSessionTransportTests: XCTestCase {
         )
         transport.onCompletion = { _, status, _, context, error in
             if context.attempt == 1 {
-                XCTAssertEqual((error as? URLError)?.code, .cancelled)
+                XCTAssertEqual(error as? WhoopUploadExecutionError, .expired)
                 expired.fulfill()
             } else {
                 XCTAssertEqual(status, 200)
@@ -324,6 +342,7 @@ final class WhoopURLSessionTransportTests: XCTestCase {
                 completed.fulfill()
             }
         }
+        await reconcileTransport(transport)
         XCTAssertTrue(transport.start(request: request, file: file, identity: "generation.batch", attempt: 1))
         await fulfillment(of: [firstStarted], timeout: 3)
         var otherRequest = request
@@ -345,8 +364,6 @@ final class WhoopURLSessionTransportTests: XCTestCase {
         lock.withLock { replacementUpload }?.succeed(Data("replacement".utf8))
         await fulfillment(of: [completed], timeout: 3)
         XCTAssertEqual(releases, 1)
-        transport.cancel(identity: "generation.batch")
-        transport.cancel(identity: "generation.other")
     }
 
     func testDeniedWindowReportsFailureWithoutStartingNetworkRequest() async throws {
@@ -359,11 +376,52 @@ final class WhoopURLSessionTransportTests: XCTestCase {
             XCTAssertEqual(identity, "generation.batch")
             XCTAssertNil(status)
             XCTAssertEqual(context.attempt, 1)
-            XCTAssertEqual((error as? URLError)?.code, .cancelled)
+            XCTAssertEqual(error as? WhoopUploadExecutionError, .denied)
             completed.fulfill()
         }
+        await reconcileTransport(transport)
         XCTAssertTrue(transport.start(request: request, file: file, identity: "generation.batch", attempt: 1))
         await fulfillment(of: [completed], timeout: 3)
         transport.cancel(identity: "generation.batch")
+    }
+
+    @MainActor
+    func testExpiryDoesNotRelabelAnExistingURLSessionCancellation() async throws {
+        let started = expectation(description: "Ordinary request started")
+        let enumerated = expectation(description: "The ordinary task is available to cancel")
+        let completed = expectation(description: "Original URLSession cancellation is reported")
+        let lock = NSLock()
+        var liveSession: URLSession?
+        var liveTask: URLSessionTask?
+        var expire: (@MainActor @Sendable () -> Void)?
+        let (transport, request, file) = try makeTransport(
+            beginExecution: { expiration in
+                expire = expiration
+                return {}
+            },
+            onCreateLiveSession: { session in lock.withLock { liveSession = session } },
+            handler: { _ in started.fulfill() }
+        )
+        transport.onCompletion = { _, _, _, _, error in
+            XCTAssertEqual((error as? URLError)?.code, .cancelled)
+            completed.fulfill()
+        }
+        await reconcileTransport(transport)
+        transport.start(request: request, file: file, identity: "generation.batch", attempt: 1)
+        await fulfillment(of: [started], timeout: 3)
+        let session = try XCTUnwrap(lock.withLock { liveSession })
+        session.getAllTasks { tasks in
+            lock.withLock { liveTask = tasks.first }
+            enumerated.fulfill()
+        }
+        await fulfillment(of: [enumerated], timeout: 3)
+        let task = try XCTUnwrap(lock.withLock { liveTask })
+        let expireWindow = try XCTUnwrap(expire)
+        session.delegateQueue.isSuspended = true
+        task.cancel()
+        XCTAssertTrue(task.state == .canceling || task.state == .completed)
+        expireWindow()
+        session.delegateQueue.isSuspended = false
+        await fulfillment(of: [completed], timeout: 3)
     }
 }

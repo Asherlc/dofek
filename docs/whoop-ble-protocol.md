@@ -597,10 +597,10 @@ The [URLSession adapter](../packages/mobile/modules/whoop-ble/ios/WhoopURLSessio
 uses file-backed uploads on an ordinary session to the existing authenticated
 tRPC routes. Each attempt requests a [finite UIKit execution window](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time).
 Denial or expiration cancels that attempt and retains its SQLite reservation.
-A transport file is a disposable projection of the reserved SQLite rows. Startup
-reconstructs missing body files and cancels orphan task identities. A successful
-HTTP response must also contain the valid tRPC result before the exact
-reservation is acknowledged.
+A transport file is a disposable projection of the reserved SQLite rows. The
+uploader writes the body when it submits a reservation and cancels orphan tasks
+during reconciliation. A successful HTTP response must also contain the valid
+tRPC result before the exact reservation is acknowledged.
 The existing routers filter invalid/future samples, and a realtime sample can
 produce several metric rows; `inserted` is therefore not a prefix length or a
 promise that every source sample produced a row. See the

@@ -355,10 +355,12 @@ uses one file-backed upload on an ordinary URLSession. Before starting the
 request, the adapter asks UIKit for a [finite execution window](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time).
 Denial, expiration, or a terminal network failure leaves the same reservation
 in SQLite for retry through the existing scheduling path and 30-second
-backoff. Responses are bounded to 64 KiB per
+backoff. Upload diagnostics distinguish `execution_window_denied` and
+`execution_window_expired` from network errors. Responses are bounded to 64 KiB per
 [task identifier](https://developer.apple.com/documentation/foundation/urlsessiontask/taskidentifier).
-Both sessions disable shared cookies, credentials and caching. Tokens remain
-in application memory.
+Both sessions disable shared cookies, credentials and caching. The uploader
+keeps its token in application memory. iOS owns the submitted headers of
+existing background transfers.
 
 The previous [background URLSession](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background)
 remains attached so native callbacks can acknowledge pre-upgrade batches before
