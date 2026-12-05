@@ -302,6 +302,38 @@ final class WhoopURLSessionTransportTests: XCTestCase {
 }
 
 extension WhoopURLSessionTransportTests {
+    func testLateLegacySnapshotDoesNotReAdoptATaskAfterItsTerminalCallback() async throws {
+        let started = expectation(description: "Legacy task appears in snapshots")
+        let completed = expectation(description: "Legacy terminal callback reaches uploader")
+        let enumerated = expectation(description: "Previously completed task stays unowned")
+        let lock = NSLock()
+        var background: URLSession?
+        let (transport, _, _) = try makeTransport(restored: 1, makeBackgroundSession: { configuration, delegate, queue in
+            let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: queue)
+            lock.withLock { background = session }
+            return session
+        }, handler: { _ in started.fulfill() })
+        transport.onCompletion = { _, _, _, _, _ in completed.fulfill() }
+        transport.cancel(identity: "generation.unrelated")
+        await fulfillment(of: [started], timeout: 3)
+
+        let session = try XCTUnwrap(lock.withLock { background })
+        session.getAllTasks { tasks in
+            guard let task = tasks.first else { return XCTFail("Legacy fixture task is missing") }
+            // Leave the fixture visible after forwarding a terminal event to simulate a stale legacy snapshot.
+            session.delegateQueue.addOperation {
+                transport.urlSession(session, task: task, didCompleteWithError: URLError(.cancelled))
+            }
+        }
+        await fulfillment(of: [completed], timeout: 3)
+        transport.cancel(identity: "generation.batch")
+        transport.allTasks { identities in
+            XCTAssertTrue(identities.isEmpty)
+            enumerated.fulfill()
+        }
+        await fulfillment(of: [enumerated], timeout: 3)
+    }
+
     @MainActor
     func testExpiredWindowReleasesOnceAndLeavesReplacementAndOtherStreamRunning() async throws {
         let expired = expectation(description: "Expired transfer reports a retryable network failure")

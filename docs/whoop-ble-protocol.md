@@ -596,7 +596,8 @@ configured token once, then blocks if that attempt is rejected.
 The [URLSession adapter](../packages/mobile/modules/whoop-ble/ios/WhoopURLSessionTransport.swift)
 uses file-backed uploads on an ordinary session to the existing authenticated
 tRPC routes. Each attempt requests a [finite UIKit execution window](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time).
-Denial or expiration cancels that attempt and retains its SQLite reservation.
+Denial or expiration cancels an unfinished attempt and retains its SQLite
+reservation. A successful completion already queued can still acknowledge it.
 A transport file is a disposable projection of the reserved SQLite rows. The
 uploader writes the body when it submits a reservation and cancels orphan tasks
 during reconciliation. A successful HTTP response must also contain the valid

@@ -77,6 +77,8 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
     private let beginExecution: BeginExecution
     private var deliveries: [String: Delivery] = [:]
     private var retired: [TaskKey: String] = [:]
+    // A legacy snapshot can still contain a task after its terminal callback.
+    private var completedLegacyTasks = Set<Int>()
     private var responses: [TaskKey: Data] = [:]
     private var oversized = Set<TaskKey>()
     private var timingByTask: [TaskKey: WhoopUploadTiming] = [:]
@@ -126,7 +128,8 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
                 self.queue.async {
                     for task in tasks where task.state != .completed {
                         let key = TaskKey(legacy: true, id: task.taskIdentifier)
-                        guard self.retired[key] == nil, let identity = task.taskDescription else { continue }
+                        guard self.retired[key] == nil, !self.completedLegacyTasks.contains(key.id),
+                              let identity = task.taskDescription else { continue }
                         if let delivery = self.deliveries[identity] {
                             if delivery.key != key { self.retire(task, key: key, identity: identity) }
                         } else {
@@ -249,7 +252,7 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
     }
 
     private func retire(_ task: URLSessionTask, key: TaskKey, identity: String) {
-        guard retired[key] == nil else { return }
+        guard retired[key] == nil, !completedLegacyTasks.contains(key.id) else { return }
         retired[key] = identity
         responses[key] = nil
         oversized.remove(key)
@@ -292,6 +295,7 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let key = key(session, task)
+        if key.legacy, !completedLegacyTasks.insert(key.id).inserted { return }
         let data = responses.removeValue(forKey: key) ?? Data()
         let wasOversized = oversized.remove(key) != nil
         let timing = timingByTask.removeValue(forKey: key)

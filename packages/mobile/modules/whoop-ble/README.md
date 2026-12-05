@@ -353,9 +353,9 @@ Actual BLE arrivals coalesce scheduling checks to five seconds, and partial
 batches become eligible after 30 seconds or a lifecycle flush. Each reservation
 uses one file-backed upload on an ordinary URLSession. Before starting the
 request, the adapter asks UIKit for a [finite execution window](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time).
-Denial, expiration, or a terminal network failure leaves the same reservation
-in SQLite for retry through the existing scheduling path and 30-second
-backoff. Upload diagnostics distinguish `execution_window_denied` and
+Denial, expiration before transfer completion, or a terminal network failure
+leaves the same reservation in SQLite for retry through the existing
+scheduling path and 30-second backoff. Upload diagnostics distinguish `execution_window_denied` and
 `execution_window_expired` from network errors. Responses are bounded to 64 KiB per
 [task identifier](https://developer.apple.com/documentation/foundation/urlsessiontask/taskidentifier).
 Both sessions disable shared cookies, credentials and caching. The uploader
