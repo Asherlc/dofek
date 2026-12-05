@@ -1,5 +1,24 @@
 # Production Incident Baseline
 
+## 2026-12-05 — WHOOP orientation replay repeatedly goes blank
+
+- **Symptoms and impact.** Sensor Rotation displayed “No orientation at this
+  time” at 37:04 in a production activity. Replaying the activity’s stored
+  samples through the deployed estimator produced 18,534 blank frames out of
+  24,592, about 75% of the replay.
+- **Evidence and cause.** The activity’s ingest and replay tables each had
+  2,460 valid WHOOP BLE orientation samples, spaced 0.99 to 1.01 seconds apart.
+  The samples bracketing 37:04 were at 37:03.02 and 37:04.02. The estimator
+  replays at 10 frames per second and expires a pose after 250 milliseconds.
+  The 37:04.0 frame was blank and the 37:04.1 frame showed recorded orientation.
+  [Replay estimator](../packages/server/src/services/sensor-rotation.ts)
+  · [WHOOP BLE orientation packet](whoop-ble-protocol.md#packet-types)
+- **Remaining risk and follow-up.** No higher-rate motion rows or matching raw
+  delivery receipts were present for the activity window. The evidence did not
+  establish whether the phone captured a higher-rate stream. For repeat
+  reports, compare sample cadence in ingest and replay with the estimator’s
+  freshness limit before investigating delivery.
+
 ## 2026-12-04 — Kafka rejected iPhone motion uploads
 
 - **Impact.** Two production `inertialMeasurementUnitSync.pushSamples` requests
