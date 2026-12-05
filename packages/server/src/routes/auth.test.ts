@@ -68,13 +68,8 @@ vi.mock("../auth/session.ts", () => ({
   validateSession: vi.fn(() => Promise.resolve(null)),
 }));
 
-vi.mock("../auth/account-linking.ts", () => ({
-  MissingEmailForSignupError: class MissingEmailForSignupError extends Error {
-    constructor(providerName: string) {
-      super(`Email is required to finish signing up with ${providerName}`);
-      this.name = "MissingEmailForSignupError";
-    }
-  },
+vi.mock(import("../auth/account-linking.ts"), async (importOriginal) => ({
+  ...(await importOriginal()),
   resolveOrCreateUser: vi.fn(() => Promise.resolve({ userId: "user-1", isNewUser: false })),
   findExistingUserId: vi.fn(() => Promise.resolve("user-1")),
 }));
@@ -202,6 +197,7 @@ import {
   setPostLoginRedirectCookie,
   setSessionCookie,
 } from "../auth/cookies.ts";
+import { revokeIdentityCredentials } from "../auth/identity-credential-revocation.ts";
 import {
   getIdentityProvider,
   isNativeAppleConfigured,
@@ -1498,9 +1494,6 @@ describe("createAuthRouter", () => {
   describe("identity callback error handling", () => {
     it("does not emit a fenced identity when orphan credential cleanup fails", async () => {
       const cleanupError = new Error("credential cleanup unavailable");
-      const { revokeIdentityCredentials } = await import(
-        "../auth/identity-credential-revocation.ts"
-      );
       vi.mocked(revokeIdentityCredentials).mockRejectedValueOnce(cleanupError);
       vi.mocked(withAccountErasureUserAndIdentityWriteFence).mockRejectedValueOnce(
         new AccountErasureIdentityFencedError(),
@@ -1589,6 +1582,44 @@ describe("createAuthRouter", () => {
   });
 
   describe("GET /auth/callback/:provider (link flow)", () => {
+    it("explains when the Google account belongs to a different Dofek account", async () => {
+      const accountLinking = await vi.importActual<typeof import("../auth/account-linking.ts")>(
+        "../auth/account-linking.ts",
+      );
+      vi.mocked(resolveOrCreateUser).mockImplementationOnce(accountLinking.resolveOrCreateUser);
+      vi.mocked(getLinkUserCookie).mockReturnValueOnce("user-1");
+      vi.mocked(getIdentityProvider).mockReturnValueOnce({
+        createAuthorizationUrl: vi.fn(() => new URL("https://accounts.google.com/authorize")),
+        validateCallback: vi.fn().mockResolvedValue({
+          tokens: {},
+          user: { sub: "google-linked-elsewhere", email: "owner@example.test" },
+        }),
+      });
+      vi.mocked(getOAuthFlowCookies).mockReturnValueOnce({
+        state: "google:link-conflict-state",
+        codeVerifier: "verifier",
+      });
+
+      // A guarded upsert on an identity owned by another user returns no row.
+      const { app, fakeDb } = createTestApp();
+      vi.mocked(fakeDb.execute).mockResolvedValueOnce([]);
+      const res = await request(
+        app,
+        "get",
+        "/auth/callback/google?code=authcode&state=google:link-conflict-state",
+      );
+
+      expect(res.status).toBe(409);
+      expect(res.headers["content-type"]).toContain("text/plain");
+      expect(res.body).toContain("This Google account is already linked to another Dofek account.");
+      expect(res.body).toContain("try linking a different Google account");
+      expect(createSession).not.toHaveBeenCalled();
+      expect(revokeIdentityCredentials).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledWith(
+        "[auth] Google account link rejected because the identity is already linked to another Dofek account",
+      );
+    });
+
     it("redirects to /settings on successful link callback", async () => {
       const mockValidate = vi.fn(() =>
         Promise.resolve({
@@ -1607,13 +1638,19 @@ describe("createAuthRouter", () => {
       // Simulate link cookie present
       const { getLinkUserCookie } = await import("../auth/cookies.ts");
       vi.mocked(getLinkUserCookie).mockReturnValue("user-1");
-      const { app } = createTestApp();
+      const accountLinking = await vi.importActual<typeof import("../auth/account-linking.ts")>(
+        "../auth/account-linking.ts",
+      );
+      vi.mocked(resolveOrCreateUser).mockImplementationOnce(accountLinking.resolveOrCreateUser);
+      const { app, fakeDb } = createTestApp();
+      vi.mocked(fakeDb.execute).mockResolvedValueOnce([{ user_id: "user-1" }]);
       const res = await request(
         app,
         "get",
         "/auth/callback/google?code=authcode&state=google:link-state",
       );
       expect(res.status).toBe(302);
+      expect(res.headers.location).toBe("/settings");
     });
   });
 

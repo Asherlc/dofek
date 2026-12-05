@@ -41701,3 +41701,35 @@ Local qualification and CI are separate from production throughput acceptance. T
   passed locally, along with workspace lint and typechecks, the production web
   build, and 134 targeted web tests. The audit still reports 22 moderate and
   three low findings.
+
+## 2026-12-05 (UTC) — Google OAuth callback returned HTTP 500 on an account-link conflict
+
+- **Impact and evidence.** At 19:14:32 UTC, one Google callback returned
+  `Login failed — please try again`. Axiom recorded one Google identity callback
+  failure in the preceding seven days, corroborated by the Swarm web log and
+  Sentry. Both production web replicas were running at investigation time.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8T).
+- **Cause.** Google authorization completed. The callback's auth-account upsert
+  rejected the write because the Google identity was already attached to a
+  different Dofek user than the callback targeted. The callback returned a
+  generic HTTP 500 before issuing a session. The affected user confirmed the
+  flow started from Settings → Linked Accounts, which targets the current
+  Dofek account.
+  [Deployed account-linking guard](https://github.com/Asherlc/dofek/blob/701f7709fc2c22ee93a77cbc574537beba4673d0/packages/server/src/auth/account-linking.ts#L175-L200)
+  · [Deployed callback](https://github.com/Asherlc/dofek/blob/701f7709fc2c22ee93a77cbc574537beba4673d0/packages/server/src/routes/auth/identity-callback.ts#L180-L227).
+- **Correction and validation.** The Google linking callback now returns HTTP
+  409 with a message that names the conflict and gives two next steps. It
+  responds before requesting Google token revocation for this conflict. The
+  route regression verifies the conflict response, the warning, and the absence
+  of a new session or a revocation request. Production recovery remains
+  unverified.
+- **Follow-up.** The original callback attempted to revoke the incoming token
+  after the rejected write. Google documents that token revocation removes
+  existing OAuth grants for the project. Whether this attempt affected an existing
+  grant remains unverified. After deployment, use a dedicated Google test
+  identity linked to one Dofek test account and attempt to link it from a
+  second account. Verify the HTTP 409 guidance and corresponding server
+  warning, then verify Google sign-in still reaches the original test account.
+  Check the original callback's telemetry for a Google revocation response
+  before attributing any renewed consent prompt to this incident.
+  [Google token revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke).
