@@ -297,6 +297,30 @@ describe("applyMetricStreamEventsToClickHouse", () => {
     });
   });
 
+  it("omits full WHOOP wire packets while keeping sensor records and decoded motion evidence", async () => {
+    const insert = vi.fn(async () => undefined);
+    const sensorRecord = { ...heartRateEvent, providerId: "whoop_ble", channel: "sensor_record" };
+    const source = { ...heartRateEvent, providerId: "whoop_ble", scalar: null };
+    const packet = { ...source, id: "10000000-0000-4000-8000-000000000002", channel: "imu_packet" };
+    const sample = { ...source, id: "10000000-0000-4000-8000-000000000003", channel: "imu" };
+
+    await expect(
+      applyMetricStreamEventsToClickHouse({ insert, query: makeEmptyGenerationQuery() }, [
+        packet,
+        sensorRecord,
+        sample,
+      ]),
+    ).resolves.toBe(1);
+    expectMetricStreamInsert(insert, [expect.objectContaining({ channel: "sensor_record" })]);
+    expect(insert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        table: MOTION_SAMPLE_EVIDENCE_TABLE,
+        values: [expect.objectContaining({ id: sample.id, channel: "imu" })],
+      }),
+    );
+    expect(insert).toHaveBeenCalledTimes(2);
+  });
+
   it("does not schedule heartbeats when Kafka context is absent", async () => {
     vi.useFakeTimers();
     let resolveInsert: (() => void) | undefined;

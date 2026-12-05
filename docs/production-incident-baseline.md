@@ -30,6 +30,22 @@
 - **Remaining risk.** The production requests' exact encoded sizes and a later
   successful sync remain unverified. Confirm production recovery after deployment.
 
+## 2026-12-04 — iOS dashboard connection loss triggered an issue alert
+
+- **Impact.** One production iOS user had a dashboard query fail on the
+  Activities screen at 15:19:49 PST. Sentry sent an issue alert for the
+  failed query. [Sentry event](https://east-bay-software.sentry.io/issues/7883368220/)
+- **Evidence and cause.** tRPC wrapped the native fetch error
+  `fetch failed: The network connection was lost.` The telemetry classifier
+  recognized this connection loss only during session restoration. The cause
+  of the underlying disconnect and subsequent query recovery are unconfirmed.
+  [Apple connection-loss semantics](https://developer.apple.com/library/archive/qa/qa1941/_index.html)
+- **Fix and follow-up.** Count recognized React Query connection drops under
+  `handled_failure` with kind `connection_lost`. The app still surfaces the
+  failed query. After mobile rollout, confirm that a subsequent dashboard
+  request succeeds after a reproduced connection drop, check PostHog for the
+  count, and check Sentry for recurrence from the new release. [Reporting policy](sentry.md#handled-operational-failures)
+
 ## 2026-11-30 — Provider failure counters absent from Axiom
 
 - **Impact.** Operators could investigate provider errors in production logs
@@ -41491,6 +41507,85 @@ Local qualification and CI are separate from production throughput acceptance. T
 - **Remaining risk and follow-up.** Cold service image pulls and runner load
   still vary. If this recurs, compare service startup, uv cache key calculation,
   test execution, and upload timings before proposing another change.
+
+## 2026-12-03 (Pacific) — Cold iOS archive blocked WHOOP PR #3604
+
+- **Impact.** The production dependency audit passed. In iOS Native Build,
+  `xcodebuild archive` was generating the app's debug symbols when GitHub
+  stopped the step. The first fatal line was
+  `The action 'Archive (Release, no signing)' has timed out after 25 minutes.`
+  The bridge suite never ran, and Mobile Build Gate and CI Gate failed.
+  [Failed iOS job](https://github.com/Asherlc/dofek/actions/runs/47273424977/job/144843222073).
+- **Build conditions and recovery.** The runner built without restored CocoaPods
+  or DerivedData caches, and all 1,076 cacheable compiler calls missed.
+  A concurrent cold `main` archive passed in 11 minutes 4 seconds and later
+  published the matching CocoaPods entry and a DerivedData entry under the
+  workflow's restore prefix. A subsequent `main` run restored both and
+  archived in 17 minutes 30 seconds. The reason the PR's cold archive took
+  longer remains unresolved.
+  [Cache-producing job](https://github.com/Asherlc/dofek/actions/runs/47273862986/job/144843262509)
+  · [Passing archive](https://github.com/Asherlc/dofek/actions/runs/47289660874/job/144895275141)
+  · [GitHub cache matching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#cache-key-matching).
+- **Follow-up.** Check the cache restores, archive and simulator bridge
+  results on the [PR's checks](https://github.com/Asherlc/dofek/pull/3604/checks).
+  A fully cold archive can still exceed the deadline. For a recurrence,
+  compare cache creation and restore timestamps before changing the build
+  budget.
+- **SwiftLint on the merge candidate.** When CI checked the PR against the
+  updated `main`, the Run SwiftLint step exited 2 with
+  `Class body should span 400 lines or less excluding comments and whitespace: currently spans 401 lines (type_body_length)`.
+  The PR's historical IMU test and the base branch's added queue assertion
+  combined to put `WhoopBleSampleStoreTests` over the limit. SwiftLint 0.65.1
+  reproduced the error locally on the exact merge tree. The sensor-record
+  erasure tests now live in a separate extension of the same XCTest class
+  with their test names and assertions intact. The corrected merge tree passed
+  strict SwiftLint and all 343 WHOOP Swift tests locally, including the
+  three tests that moved.
+  [Failed SwiftLint job](https://github.com/Asherlc/dofek/actions/runs/47365544628/job/145154887109).
+
+## 2026-12-04 (UTC) — Trends downgrade fixture crossed midnight in CI
+
+- **Impact and evidence.** The required integration shard 2 on WHOOP PR #3604
+  failed on `b90ce48c6` at `pnpm exec vitest run --project integration --coverage --shard=2/5`.
+  The first failing assertion in `trends-data.integration.test.ts:161`
+  expected two activities in the first eligible daily bucket and received one.
+  The shard finished within its deadline and the physical erasure test passed.
+  Production was unaffected. [Failed shard](https://github.com/Asherlc/dofek/actions/runs/47444072180/job/145429826719).
+- **Cause.** Rides began at the test runner's current UTC time minus whole
+  days. At about 23:20 UTC, the paid bucket included 15 heart-rate samples
+  after midnight from a ride that began before the free-history window.
+  The limited query excluded that ride by its start time and returned the
+  40 samples from the eligible ride. A local run at 23:31 UTC reproduced
+  the same activity-count mismatch against Postgres and ClickHouse.
+  [Trend read model](../src/db/clickhouse-activity-trend-read-model.ts).
+- **Fix and validation.** Seed rides and samples from one timestamp per
+  ride anchored at noon UTC. Keep the entitlement logic and full aggregate
+  assertions. All four cases in the real-database suite passed with retries
+  disabled. Check the fixture's ride start and sample dates when paid and
+  limited aggregates disagree at the first eligible bucket.
+
+## 2026-12-04 (UTC) — Integration shard timed out on WHOOP PR #3604
+
+- **Impact and evidence.** Shard 2 on `b35e680e1` failed at
+  `pnpm exec vitest run --project integration --coverage --shard=2/5`.
+  GitHub Actions timed out the step after 12 minutes. The ClickHouse physical
+  erasure case took 357 seconds with one retry, up from 109 seconds in the
+  preceding passing run with the same server and fixture code. Production
+  was unaffected. [Failed shard](https://github.com/Asherlc/dofek/actions/runs/47390209927/job/145243662565)
+  · [Prior passing shard](https://github.com/Asherlc/dofek/actions/runs/47368345914/job/145166037195).
+- **Fixture fix.** The local ClickHouse 26.11 run recorded 366 bulk fixture
+  inserts entering the asynchronous queue. The test awaits each one before
+  sending the next. Use synchronous writes for those already-batched fixture
+  inserts and keep the row volumes, memory assertions, physical erasure
+  checks and deadlines. [ClickHouse insert routing](https://clickhouse.com/docs/concepts/features/operations/insert/async-insert-select).
+- **Integration validation.** Both row-volume proofs passed with retries
+  disabled. The 366 local bulk inserts took 5.1 seconds in total on the
+  synchronous path, down from 15.9 seconds, and logged zero async queue
+  entries. The physical erasure case took 114 seconds in the local run before
+  the fixture edit and 108 seconds after it. Both local runs used the workspace
+  ClickHouse with retries disabled. Runner and erasure runtimes can still vary.
+  Check per-case durations and retries if the shard runs out of time again.
+  [Hosted checks](https://github.com/Asherlc/dofek/pull/3604/checks).
 
 ## 2026-12-03 — Registry mirror quota blocked Web E2E
 

@@ -74,17 +74,17 @@ describe("whoopBleSyncRouter", () => {
   });
 
   describe("pushSensorRecords", () => {
+    const capturedFrames = readFileSync(
+      new URL(
+        "../../../mobile/modules/whoop-ble/Tests/fixtures/imu-activation-capture.tsv",
+        import.meta.url,
+      ),
+      "utf8",
+    )
+      .split("\n")
+      .map((line) => line.split("\t").at(-1) ?? "");
     const frameHex =
-      readFileSync(
-        new URL(
-          "../../../mobile/modules/whoop-ble/Tests/fixtures/imu-activation-capture.tsv",
-          import.meta.url,
-        ),
-        "utf8",
-      )
-        .split("\n")
-        .map((line) => line.split("\t").at(-1) ?? "")
-        .find((hex) => hex.length === 248 && hex.slice(16, 20) === "2f12") ?? "";
+      capturedFrames.find((hex) => hex.length === 248 && hex.slice(16, 20) === "2f12") ?? "";
     const sample = {
       captureId: "1087b7ac-fc32-4c29-8b31-72e366dc974d",
       timestamp: "2026-10-30T12:00:00.000Z",
@@ -113,6 +113,56 @@ describe("whoopBleSyncRouter", () => {
           metadata: sample,
         }),
       ]);
+    });
+
+    it("publishes captured R21 and stream IMU bytes with receipt time on the archive channel", async () => {
+      const start = capturedFrames.findIndex(
+        (hex) => hex.startsWith("aa01d404") && hex.slice(16, 20) === "2b15",
+      );
+      expect(start).toBeGreaterThanOrEqual(0);
+      const r21 = capturedFrames.slice(start, start + 6).join("");
+      expect(r21).toHaveLength(1_244 * 2);
+      // Complete CRC-valid type-only envelopes exercise retention when no samples can be decoded.
+      const streamImu = [0x33, 0x34].map((packetType) => {
+        const bytes = Buffer.from("aa0105000001e4dd0000000000", "hex");
+        bytes[8] = packetType;
+        bytes.writeUInt32LE(crc32(bytes.subarray(8, -4)), 9);
+        return bytes.toString("hex");
+      });
+      const imuRecords = [r21, ...streamImu].map((frameHex, index) => ({
+        ...sample,
+        captureId: `1087b7ac-fc32-4c29-8b31-72e366dc974${index}`,
+        frameHex,
+      }));
+      const caller = whoopBleSyncRouter.createCaller(ctx);
+      const input = { deviceId: "strap-a", samples: [...imuRecords, sample] };
+      await expect(caller.pushSensorRecords(input)).resolves.toEqual({ inserted: 4 });
+      await expect(caller.pushSensorRecords(input)).resolves.toEqual({ inserted: 4 });
+      const expectedRows = [
+        ...imuRecords.map((metadata) =>
+          expect.objectContaining({
+            userId: ctx.userId,
+            providerId: "whoop_ble",
+            channel: "imu_packet",
+            recordedAt: metadata.timestamp,
+            externalId: `whoop_ble:strap-a:imu_packet:${metadata.captureId}`,
+            metadata,
+          }),
+        ),
+        expect.objectContaining({ channel: "sensor_record", metadata: sample }),
+      ];
+      expect(getPublishedRows(metricStreamPublisher)).toEqual([...expectedRows, ...expectedRows]);
+
+      const damaged = Buffer.from(streamImu[1], "hex");
+      damaged[9] ^= 1;
+      metricStreamPublisher.publishRows.mockClear();
+      await expect(
+        caller.pushSensorRecords({
+          deviceId: "strap-a",
+          samples: [sample, { ...imuRecords[2], frameHex: damaged.toString("hex") }],
+        }),
+      ).rejects.toThrow(/CRC/);
+      expect(getPublishedRows(metricStreamPublisher)).toEqual([]);
     });
 
     it("correlates uploads by durable batch and buffer identities", async () => {

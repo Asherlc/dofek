@@ -967,7 +967,8 @@ exercise all 71 captured records and distinguish source time from reception time
 
 The native [serializer](../packages/mobile/modules/whoop-ble/ios/WhoopBleSensorRecord.swift)
 preserves complete CRC-valid full type-40 realtime and type-43/type-47 sensor
-records, excluding compact HR-only packets, existing R21 IMU and ECG layouts.
+records. It also retains live `0x33`, historical `0x34`, and R21 `0x2B/21` IMU
+packets, even when their payload produces zero decoded samples.
 Full realtime records retain their opaque optical region instead of discarding
 it at the ingestion boundary. Each record has a stable capture identity and observed
 device-information strings. Records enter the existing SQLite outbox as
@@ -976,14 +977,27 @@ The native uploader sends them through `whoopBleSync.pushSensorRecords`,
 independently of IMU/realtime delivery. The
 [durability tests](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStoreTests.swift)
 verify reopening, byte bounds and erasure.
-For captured R18 records, erasure checks both reception and source time, so
-a delayed historical offload cannot resurrect measurements preceding deletion.
-Unverified layouts retain observation-time semantics.
+For captured R18 records and IMU packets with a complete source clock, device
+erasure uses the earlier of reception and source time. This prevents a delayed
+historical offload from restoring a packet dated before the deletion cutoff.
+Packets without a usable source clock use reception time.
 
 The [router](../packages/server/src/routers/whoop-ble-sync.ts) validates complete
-frames before publishing canonical `sensor_record` metadata through the existing
-metric-stream path. Reception time is `recordedAt`; original source clocks remain
-in the frame. The [repository](../packages/server/src/repositories/whoop-sensor-repository.ts)
+frames before publishing through the existing metric-stream path. IMU packets
+use the R2 archive channel `imu_packet`. Each event contains the exact wire frame,
+including its header and checksums, in `metadata.frameHex`. `recordedAt` and
+`metadata.timestamp` give the phone's receipt time for the notification that
+completes the frame. The source clock remains in
+the packet for inspection. The ClickHouse sink excludes `imu_packet`. Per-sample
+motion continues on `imu`. Roll out server support before releasing the native
+iOS build that queues these packets.
+
+To investigate a motion gap, select archived `imu_packet` events by account,
+device, and phone receipt time, then compare the source clock in `frameHex`
+against the receipt clock. Include later archive partitions if the phone uploaded
+after a delay. The archive partitions by Kafka record time.
+
+The [repository](../packages/server/src/repositories/whoop-sensor-repository.ts)
 projects R18 temperature at query time, groups replayed source timestamps once,
 and uses measurement dates for daily source selection without writing a derived
 Postgres value. Both clients inspect uploaded records on the WHOOP BLE provider
