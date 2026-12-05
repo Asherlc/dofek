@@ -31,6 +31,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Native iOS connection-loss text reported by mobile React Query (DOFEK-MOBILE-3A),
+ * with and without the Expo UnexpectedException prefix. Anchored so appended
+ * transport details remain reportable.
+ */
+const REACT_QUERY_CONNECTION_LOSS =
+  /^fetch failed:\s*(?:UnexpectedException:\s*)?The network connection was lost\.$/i;
+
 /** Matches the installed tRPC client `isTRPCErrorResponse` / TRPCClientError envelope. */
 function isTrpcErrorEnvelope(value: unknown): boolean {
   return (
@@ -99,6 +107,9 @@ export function classifyHandledFailure(error: unknown, source?: string): Handled
         source === "auth-state-restore" &&
         current.message === "fetch failed: The network connection was lost."
       ) {
+        kind ??= "connection_lost";
+      }
+      if (source === "react-query" && REACT_QUERY_CONNECTION_LOSS.test(current.message)) {
         kind ??= "connection_lost";
       }
       if (

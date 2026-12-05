@@ -172,6 +172,23 @@ describe("ios telemetry", () => {
       "auth-state-restore",
     ],
     [
+      new Error("TRPCClientError: fetch failed: The network connection was lost.", {
+        cause: new Error("fetch failed: The network connection was lost."),
+      }),
+      "connection_lost",
+      "react-query",
+    ],
+    [
+      new Error(
+        "TRPCClientError: fetch failed: UnexpectedException: The network connection was lost.",
+        {
+          cause: new Error("fetch failed: UnexpectedException: The network connection was lost."),
+        },
+      ),
+      "connection_lost",
+      "react-query",
+    ],
+    [
       Object.assign(new Error("Check credentials"), {
         data: { handledFailure: "invalid_credentials" },
       }),
@@ -186,6 +203,7 @@ describe("ios telemetry", () => {
       const mod = await import("./telemetry");
       mod.initTelemetry();
       mod.captureException(error, { source });
+      expect(posthogMocks.capture).toHaveBeenCalledOnce();
       expect(posthogMocks.capture).toHaveBeenCalledWith("handled_failure", { kind });
       expect(mocks.mockCaptureException).not.toHaveBeenCalled();
       expect(posthogMocks.captureException).not.toHaveBeenCalled();
@@ -888,7 +906,7 @@ describe("ios telemetry", () => {
     );
   });
 
-  it("still reports transient network errors from non-HealthKit sources", async () => {
+  it("still reports connection loss from an unrelated source", async () => {
     process.env.EXPO_PUBLIC_SENTRY_DSN = "https://key@sentry.example/789";
 
     const mod = await import("./telemetry");
@@ -897,11 +915,11 @@ describe("ios telemetry", () => {
     const connectionLostError = new Error(
       "fetch failed: UnexpectedException: The network connection was lost.",
     );
-    mod.captureException(connectionLostError, { source: "react-query" });
+    mod.captureException(connectionLostError, { source: "login-screen-password-auth" });
 
     expect(mocks.mockCaptureException).toHaveBeenCalledWith(connectionLostError, {
-      tags: { source: "react-query" },
-      extra: { ...runtimeContext, source: "react-query" },
+      tags: { source: "login-screen-password-auth" },
+      extra: { ...runtimeContext, source: "login-screen-password-auth" },
     });
   });
 

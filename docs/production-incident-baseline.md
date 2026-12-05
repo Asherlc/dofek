@@ -1,5 +1,20 @@
 # Production Incident Baseline
 
+## 2026-12-04 — iOS dashboard connection loss triggered an issue alert
+
+- **Impact.** One production iOS user had a dashboard query fail on the
+  Activities screen at 15:19:49 PST. Sentry sent an issue alert for the
+  handled request. [Sentry event](https://east-bay-software.sentry.io/issues/7883368220/)
+- **Evidence and cause.** tRPC wrapped the native fetch error
+  `fetch failed: The network connection was lost.` The telemetry classifier
+  recognized this connection loss only during session restoration. The cause
+  of the underlying disconnect and subsequent query recovery are unconfirmed.
+  [Apple connection-loss semantics](https://developer.apple.com/library/archive/qa/qa1941/_index.html)
+- **Fix and follow-up.** Count recognized React Query connection drops under
+  `handled_failure` with kind `connection_lost`. The app still surfaces the
+  failed query. After mobile rollout, check PostHog for the count and Sentry for
+  recurrence from the new release. [Reporting policy](sentry.md#handled-operational-failures)
+
 ## 2026-11-30 — Provider failure counters absent from Axiom
 
 - **Impact.** Operators could investigate provider errors in production logs

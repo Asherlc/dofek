@@ -187,8 +187,8 @@ describe("classifyHandledFailure", () => {
     ).toBe("connection_lost");
   });
 
-  it.each([undefined, "react-query", "auth-saved-user-restore", "auth-state-restore-other"])(
-    "retains connection loss outside the approved auth restore source (%s)",
+  it.each([undefined, "auth-saved-user-restore", "auth-state-restore-other", "whoop-ble-sync"])(
+    "retains connection loss outside the approved sources (%s)",
     (source) => {
       expect(
         classifyHandledFailure(new Error("fetch failed: The network connection was lost."), source),
@@ -229,6 +229,53 @@ describe("classifyHandledFailure", () => {
     const error = new Error("fetch failed: The network connection was lost.");
     error.cause = error;
     expect(classifyHandledFailure(error, "auth-state-restore")).toBeNull();
+  });
+
+  const reactQueryConnectionLoss = (message = "fetch failed: The network connection was lost.") =>
+    new Error(`TRPCClientError: ${message}`, { cause: new Error(message) });
+
+  it.each([
+    ["the reported tRPC-wrapped error", reactQueryConnectionLoss()],
+    [
+      "the Expo UnexpectedException prefix",
+      reactQueryConnectionLoss(
+        "fetch failed: UnexpectedException: The network connection was lost.",
+      ),
+    ],
+  ])("classifies %s as connection_lost at source react-query", (_label, error) => {
+    expect(classifyHandledFailure(error, "react-query")).toBe("connection_lost");
+  });
+
+  it.each([
+    new Error("The network connection was lost."),
+    new Error("fetch failed: The network connection was lost.; HTTP 403"),
+    new Error("fetch failed: UnexpectedException: The network connection was lost.; HTTP 403"),
+    new SyntaxError("fetch failed: The network connection was lost."),
+  ])("retains malformed query connection loss %#", (error) => {
+    expect(classifyHandledFailure(error, "react-query")).toBeNull();
+  });
+
+  it.each([undefined, "auth-state-restore-other", "whoop-ble-realtime-upload"])(
+    "retains query connection loss outside the approved source (%s)",
+    (source) => {
+      expect(classifyHandledFailure(reactQueryConnectionLoss(), source)).toBeNull();
+    },
+  );
+
+  it("keeps an unexpected underlying cause reportable under a query connection-loss wrapper", () => {
+    const error = new Error("fetch failed: The network connection was lost.", {
+      cause: new Error("Failed to write value."),
+    });
+    expect(classifyHandledFailure(error, "react-query")).toBeNull();
+  });
+
+  it("respects a schema failure under a query connection-loss wrapper", () => {
+    const cause = Object.assign(new Error("fetch failed: The network connection was lost."), {
+      name: "ZodError",
+    });
+    expect(
+      classifyHandledFailure(new Error("TRPCClientError", { cause }), "react-query"),
+    ).toBeNull();
   });
 
   it.each([new Error("Failed to write value."), new Error("HTTP 403"), "unknown failure"])(
