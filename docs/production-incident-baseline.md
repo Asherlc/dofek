@@ -41724,5 +41724,10 @@ Local qualification and CI are separate from production throughput acceptance. T
 - **Follow-up.** The callback attempts to revoke the incoming token after a
   rejected write. Google documents that token revocation removes existing
   OAuth grants for the project. Whether this attempt affected an existing
-  grant remains unverified.
+  grant remains unverified. After deployment, use a dedicated Google test
+  identity linked to one Dofek test account and attempt to link it from a
+  second account. Verify the HTTP 409 guidance and corresponding server
+  warning, then verify Google sign-in still reaches the original test account.
+  Check the original callback's telemetry for a Google revocation response
+  before attributing any renewed consent prompt to this incident.
   [Google token revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke).

@@ -236,6 +236,9 @@ export async function handleIdentityCallback(
         linkUserId &&
         persistenceError instanceof IdentityAlreadyLinkedError
       ) {
+        logger.warn(
+          "[auth] Google account link rejected because the identity is already linked to another Dofek account",
+        );
         res
           .status(409)
           .type("text/plain")

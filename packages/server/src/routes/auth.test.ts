@@ -1603,7 +1603,8 @@ describe("createAuthRouter", () => {
       });
 
       // A guarded upsert on an identity owned by another user returns no row.
-      const { app } = createTestApp();
+      const { app, fakeDb } = createTestApp();
+      vi.mocked(fakeDb.execute).mockResolvedValueOnce([]);
       const res = await request(
         app,
         "get",
@@ -1615,6 +1616,9 @@ describe("createAuthRouter", () => {
       expect(res.body).toContain("This Google account is already linked to another Dofek account.");
       expect(res.body).toContain("try linking a different Google account");
       expect(createSession).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledWith(
+        "[auth] Google account link rejected because the identity is already linked to another Dofek account",
+      );
     });
 
     it("redirects to /settings on successful link callback", async () => {
@@ -1635,13 +1639,19 @@ describe("createAuthRouter", () => {
       // Simulate link cookie present
       const { getLinkUserCookie } = await import("../auth/cookies.ts");
       vi.mocked(getLinkUserCookie).mockReturnValue("user-1");
-      const { app } = createTestApp();
+      const accountLinking = await vi.importActual<typeof import("../auth/account-linking.ts")>(
+        "../auth/account-linking.ts",
+      );
+      vi.mocked(resolveOrCreateUser).mockImplementationOnce(accountLinking.resolveOrCreateUser);
+      const { app, fakeDb } = createTestApp();
+      vi.mocked(fakeDb.execute).mockResolvedValueOnce([{ user_id: "user-1" }]);
       const res = await request(
         app,
         "get",
         "/auth/callback/google?code=authcode&state=google:link-state",
       );
       expect(res.status).toBe(302);
+      expect(res.headers.location).toBe("/settings");
     });
   });
 
