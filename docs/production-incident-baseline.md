@@ -21,11 +21,14 @@
   at 1,058,408 and 1,058,446 bytes, both above the live limit.
   [Producer](../src/metric-stream/redpanda-producer.ts#L66-L89)
   · [Kafka topic configuration](https://kafka.apache.org/44/configuration/topic-configs/#topicconfigs_max.message.bytes)
-- **Status and follow-up.** The production requests' exact encoded sizes and
-  any later successful upload remain unverified. The proposed fix is to account
-  for record keys and framing when chunking in the shared producer, preserving
-  send order. Verify the 5,000-sample case against Kafka and confirm a successful
-  production sync after deployment.
+- **Fix and verification.** The shared producer now budgets UTF-8 keys and
+  values, the batch header, and per-record framing before sending each chunk.
+  On the pinned Apache Kafka 4.4.0 image, the old producer failed with
+  `MESSAGE_TOO_LARGE`. The updated producer published all 5,000 synthetic
+  accelerometer records, and a consumer read them back in order.
+  [Kafka record batch format](https://kafka.apache.org/44/implementation/message-format/)
+- **Remaining risk.** The production requests' exact encoded sizes and a later
+  successful sync remain unverified. Confirm production recovery after deployment.
 
 ## 2026-11-30 — Provider failure counters absent from Axiom
 

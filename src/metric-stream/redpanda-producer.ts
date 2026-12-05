@@ -23,12 +23,15 @@ export interface KafkaProducerMessage {
 }
 
 /**
- * Max bytes per produce request. Kept under Redpanda's 1 MiB default
- * `kafka_batch_max_bytes` (with headroom for keys + protocol framing) so a
- * single `producer.send` never trips "message larger than the max message size
- * the server will accept".
+ * Conservative bound for one encoded record batch, kept under Apache Kafka's
+ * `max.message.bytes` (1 MiB default). One send can batch several records for a
+ * partition, so count the fixed batch bytes and per-record framing as well as
+ * UTF-8 key and value bytes.
+ * See https://kafka.apache.org/44/implementation/message-format/.
  */
-const MAX_PRODUCE_REQUEST_BYTES = 900_000;
+const MAX_RECORD_BATCH_BYTES = 900_000;
+const KAFKA_BATCH_FIXED_BYTES = 61;
+const KAFKA_RECORD_FRAMING_BYTES = 32;
 
 export interface KafkaProducerSendInput {
   topic: string;
@@ -54,32 +57,35 @@ export class KafkaMetricStreamEventPublisher implements MetricStreamEventPublish
   }
 
   /**
-   * Send messages in chunks that each stay under the broker's max request size.
-   * One `producer.send` is one Kafka produce request, and Redpanda rejects
-   * requests over `kafka_batch_max_bytes` (1 MiB default) with "message larger
-   * than the max message size the server will accept". High-rate sources (e.g.
-   * HealthKit IMU sample bursts) and the historical backfill can exceed that, so
-   * split into ordered sub-requests. Chunks preserve input order, so callers
-   * relying on ordering (e.g. a delete before its replacements on the same
-   * partition key) stay correct.
+   * Send messages in chunks that each stay under the batch byte bound. One send
+   * can batch several records for a partition, so `max.message.bytes` applies to
+   * the whole encoded batch, not one value. High-rate sources (e.g. HealthKit
+   * IMU sample bursts) and the historical backfill can exceed that, so split
+   * into ordered sends. Chunks preserve input order, so callers relying on
+   * ordering (e.g. a delete before its replacements on the same partition key)
+   * stay correct.
    */
   async #sendChunked(messages: readonly KafkaProducerMessage[]): Promise<void> {
     let chunk: KafkaProducerMessage[] = [];
-    let chunkBytes = 0;
+    let chunkBytes = KAFKA_BATCH_FIXED_BYTES;
     for (const message of messages) {
-      const messageBytes = Buffer.byteLength(message.value, "utf8");
-      if (messageBytes > MAX_PRODUCE_REQUEST_BYTES) {
-        // A single Kafka message is atomic — it can't be split across requests,
-        // so one over the cap can never be published. Fail loudly with the key
-        // and size instead of sending a doomed over-limit produce request.
+      const messageBytes =
+        KAFKA_RECORD_FRAMING_BYTES +
+        Buffer.byteLength(message.key, "utf8") +
+        Buffer.byteLength(message.value, "utf8");
+      const singleRecordBatchBytes = KAFKA_BATCH_FIXED_BYTES + messageBytes;
+      if (singleRecordBatchBytes > MAX_RECORD_BATCH_BYTES) {
+        // A single Kafka message is atomic — it can't be split across sends, so
+        // one over the cap can never be published. Fail loudly with its measured
+        // size instead of sending a doomed over-limit batch.
         throw new Error(
-          `metric stream message ${message.key} is ${messageBytes} bytes, over the ${MAX_PRODUCE_REQUEST_BYTES}-byte produce limit`,
+          `metric stream message is ${singleRecordBatchBytes} bytes, over the ${MAX_RECORD_BATCH_BYTES}-byte produce limit`,
         );
       }
-      if (chunk.length > 0 && chunkBytes + messageBytes > MAX_PRODUCE_REQUEST_BYTES) {
+      if (chunk.length > 0 && chunkBytes + messageBytes > MAX_RECORD_BATCH_BYTES) {
         await this.#producer.send({ topic: this.#topic, messages: chunk });
         chunk = [];
-        chunkBytes = 0;
+        chunkBytes = KAFKA_BATCH_FIXED_BYTES;
       }
       chunk.push(message);
       chunkBytes += messageBytes;
