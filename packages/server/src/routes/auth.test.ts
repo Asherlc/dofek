@@ -197,6 +197,7 @@ import {
   setPostLoginRedirectCookie,
   setSessionCookie,
 } from "../auth/cookies.ts";
+import { revokeIdentityCredentials } from "../auth/identity-credential-revocation.ts";
 import {
   getIdentityProvider,
   isNativeAppleConfigured,
@@ -1493,9 +1494,6 @@ describe("createAuthRouter", () => {
   describe("identity callback error handling", () => {
     it("does not emit a fenced identity when orphan credential cleanup fails", async () => {
       const cleanupError = new Error("credential cleanup unavailable");
-      const { revokeIdentityCredentials } = await import(
-        "../auth/identity-credential-revocation.ts"
-      );
       vi.mocked(revokeIdentityCredentials).mockRejectedValueOnce(cleanupError);
       vi.mocked(withAccountErasureUserAndIdentityWriteFence).mockRejectedValueOnce(
         new AccountErasureIdentityFencedError(),
@@ -1616,6 +1614,7 @@ describe("createAuthRouter", () => {
       expect(res.body).toContain("This Google account is already linked to another Dofek account.");
       expect(res.body).toContain("try linking a different Google account");
       expect(createSession).not.toHaveBeenCalled();
+      expect(revokeIdentityCredentials).not.toHaveBeenCalled();
       expect(logger.warn).toHaveBeenCalledWith(
         "[auth] Google account link rejected because the identity is already linked to another Dofek account",
       );

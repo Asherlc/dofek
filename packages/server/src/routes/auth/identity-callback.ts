@@ -221,21 +221,12 @@ export async function handleIdentityCallback(
         }
       }
     } catch (persistenceError: unknown) {
-      try {
-        await revokeIdentityCredentials(providerName, tokens, appleClientId);
-      } catch (cleanupError: unknown) {
-        Sentry.captureException(cleanupError, {
-          tags: {
-            source: "identity-callback",
-            operation: "revoke-orphan-credentials",
-          },
-        });
-      }
       if (
         providerName === "google" &&
         linkUserId &&
         persistenceError instanceof IdentityAlreadyLinkedError
       ) {
+        // Revoking a Google token would remove the existing account's grant for this project.
         logger.warn(
           "[auth] Google account link rejected because the identity is already linked to another Dofek account",
         );
@@ -246,6 +237,16 @@ export async function handleIdentityCallback(
             "This Google account is already linked to another Dofek account. Sign in with Google to access that account, or try linking a different Google account.",
           );
         return;
+      }
+      try {
+        await revokeIdentityCredentials(providerName, tokens, appleClientId);
+      } catch (cleanupError: unknown) {
+        Sentry.captureException(cleanupError, {
+          tags: {
+            source: "identity-callback",
+            operation: "revoke-orphan-credentials",
+          },
+        });
       }
       throw persistenceError;
     }
