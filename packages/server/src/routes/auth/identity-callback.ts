@@ -9,7 +9,11 @@ import { queryCache } from "dofek/lib/cache";
 import { captureException } from "dofek/lib/error-reporting";
 import type { Request, Response } from "express";
 import { z } from "zod";
-import { findExistingUserId, resolveOrCreateUser } from "../../auth/account-linking.ts";
+import {
+  findExistingUserId,
+  IdentityAlreadyLinkedError,
+  resolveOrCreateUser,
+} from "../../auth/account-linking.ts";
 import {
   clearOAuthFlowCookies,
   getLinkUserCookie,
@@ -226,6 +230,19 @@ export async function handleIdentityCallback(
             operation: "revoke-orphan-credentials",
           },
         });
+      }
+      if (
+        providerName === "google" &&
+        linkUserId &&
+        persistenceError instanceof IdentityAlreadyLinkedError
+      ) {
+        res
+          .status(409)
+          .type("text/plain")
+          .send(
+            "This Google account is already linked to another Dofek account. Sign in with Google to access that account, or try linking a different Google account.",
+          );
+        return;
       }
       throw persistenceError;
     }

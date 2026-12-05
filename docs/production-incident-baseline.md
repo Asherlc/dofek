@@ -41712,11 +41712,17 @@ Local qualification and CI are separate from production throughput acceptance. T
 - **Cause.** Google authorization completed. The callback's auth-account upsert
   rejected the write because the Google identity was already attached to a
   different Dofek user than the callback targeted. The callback returned a
-  generic HTTP 500 before issuing a session. The initiating action and the
-  reason the callback selected that target user remain unverified.
+  generic HTTP 500 before issuing a session. The affected user confirmed the
+  flow started from Settings → Linked Accounts, which targets the current
+  Dofek account.
   [Deployed account-linking guard](https://github.com/Asherlc/dofek/blob/701f7709fc2c22ee93a77cbc574537beba4673d0/packages/server/src/auth/account-linking.ts#L175-L200)
   · [Deployed callback](https://github.com/Asherlc/dofek/blob/701f7709fc2c22ee93a77cbc574537beba4673d0/packages/server/src/routes/auth/identity-callback.ts#L180-L227).
-- **Recovery and follow-up.** Start a fresh sign-in with Google from `/login`
-  to use the existing link. Recovery remains unverified. Confirm whether the
-  failed attempt started from Sign in or Linked Accounts before choosing a
-  code change. Account-link conflicts can still surface as a generic error.
+- **Correction and validation.** The Google linking callback now returns HTTP
+  409 with a message that names the conflict and gives two next steps. The
+  route regression reproduced the HTTP 500 before the change and checks the
+  new response without a new session. Production recovery remains unverified.
+- **Follow-up.** The callback attempts to revoke the incoming token after a
+  rejected write. Google documents that token revocation removes existing
+  OAuth grants for the project. Whether this attempt affected an existing
+  grant remains unverified.
+  [Google token revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke).
