@@ -3,6 +3,51 @@
 See the [WHOOP Android app inspection](whoop-android-apk.md) for a versioned
 reference on the app's strap connection, local storage, and upload scheduling.
 
+## iOS background strap uploads
+
+The November 30, 2026 iOS package (`com.whoop.iphone` 5.81.0, build 797255)
+contains a raw-data upload adapter that requests a finite UIKit background
+execution window. The app names the task `com.whoop.DataTransmitter.RawDataUpload`,
+stores its `UIBackgroundTaskIdentifier`, and checks for an existing identifier
+before beginning a new task. Its upload completion and expiration paths release
+the UIKit task. The call at `0x1001aee84` resolves through the Objective-C stub
+at `0x10941d2c0` to `beginBackgroundTaskWithName:expirationHandler:`.
+[Apple's background execution guidance](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time).
+
+The historical-data manager contains routes for ordinary uploads and uploads
+requested by **Process Now**. A background-triggered path calls the processed-
+and raw-data transmit methods at `0x100385ab4` and `0x100385ad0`, respectively.
+The older raw-data transmitter logs a 150-second minimum interval between
+ordinary attempts. The app also declares background fetch. Its two
+`BGTaskSchedulerPermittedIdentifiers` identify time-zone and notification-stat
+refresh tasks.
+
+The Swift `WhoopDataSyncing` path has separate retrieval, upload, and deletion
+components. Its historical packet store includes SQLite tables for raw,
+processed, device-settings, and diagnostic packets. The transmitter retrieves
+bounded batches, sends compressed payloads when compression succeeds, and
+drains the queue sequentially after successful batches. It can reduce the batch
+size after an eligible failure. The package includes both Core Data and SQLite
+components and a feature flag for the transmission components provider.
+
+`WhoopDataUploadService` delegates requests to `APIInteractor`, which supplies
+`NSURLSession.shared` to its default networking path at `0x10099b4b0`. The
+networking module includes a `URLSessionProtocol` adapter to Foundation's
+`data(for:delegate:)`. The inspected executable has a background-session
+completion handler selector, and the traced raw-upload path did not establish
+an OS-managed file-transfer handoff. Installed feature-flag assignments, which
+store handled a particular strap, and delivery timing with the screen locked
+remain unverified. [WHOOP's description of its iOS stack](https://engineering.prod.whoop.com/ios-technologies/).
+
+The inspection used `unzip` and `plutil` for the package metadata, `strings` for
+log and type names, and Xcode's `llvm-objdump` and `dyld_info` to resolve the
+ARM64 calls and selector pointers. The extracted `Payload/Whoop.app/Whoop`
+matched the archive's reported SHA-256
+`7e5be8f0c600b905eceb375174d3c67d1ac39c0d30724f93c40a3ad08f0d7d7a`.
+[App Store listing](https://apps.apple.com/us/app/whoop/id933944389) ·
+[Package inspection](https://ipafilezone.com/report/933944389) ·
+[Captured strap-side history exchange](whoop-ble-protocol.md#historical-offload-checkpoint).
+
 ## Authentication
 
 Uses WHOOP's internal Cognito-based auth (not the public developer OAuth2 API). This gives access to the same endpoints the mobile/web app uses.
