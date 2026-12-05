@@ -63,12 +63,14 @@ export class KafkaMetricStreamEventPublisher implements MetricStreamEventPublish
    * IMU sample bursts) and the historical backfill can exceed that, so split
    * into ordered sends. Chunks preserve input order, so callers relying on
    * ordering (e.g. a delete before its replacements on the same partition key)
-   * stay correct.
+   * stay correct. Size-check every record before sending any chunk, so a late
+   * oversized record cannot publish a partial replace.
    */
   async #sendChunked(messages: readonly KafkaProducerMessage[]): Promise<void> {
+    const chunks: KafkaProducerMessage[][] = [];
     let chunk: KafkaProducerMessage[] = [];
     let chunkBytes = KAFKA_BATCH_FIXED_BYTES;
-    for (const message of messages) {
+    for (const [index, message] of messages.entries()) {
       const messageBytes =
         KAFKA_RECORD_FRAMING_BYTES +
         Buffer.byteLength(message.key, "utf8") +
@@ -76,14 +78,14 @@ export class KafkaMetricStreamEventPublisher implements MetricStreamEventPublish
       const singleRecordBatchBytes = KAFKA_BATCH_FIXED_BYTES + messageBytes;
       if (singleRecordBatchBytes > MAX_RECORD_BATCH_BYTES) {
         // A single Kafka message is atomic — it can't be split across sends, so
-        // one over the cap can never be published. Fail loudly with its measured
-        // size instead of sending a doomed over-limit batch.
+        // one over the cap can never be published. Fail before sending anything
+        // with its measured size and a bounded key prefix for operators.
         throw new Error(
-          `metric stream message is ${singleRecordBatchBytes} bytes, over the ${MAX_RECORD_BATCH_BYTES}-byte produce limit`,
+          `metric stream message #${index + 1} key ${JSON.stringify(message.key.slice(0, 120))} is ${singleRecordBatchBytes} bytes, over the ${MAX_RECORD_BATCH_BYTES}-byte produce limit`,
         );
       }
       if (chunk.length > 0 && chunkBytes + messageBytes > MAX_RECORD_BATCH_BYTES) {
-        await this.#producer.send({ topic: this.#topic, messages: chunk });
+        chunks.push(chunk);
         chunk = [];
         chunkBytes = KAFKA_BATCH_FIXED_BYTES;
       }
@@ -91,7 +93,10 @@ export class KafkaMetricStreamEventPublisher implements MetricStreamEventPublish
       chunkBytes += messageBytes;
     }
     if (chunk.length > 0) {
-      await this.#producer.send({ topic: this.#topic, messages: chunk });
+      chunks.push(chunk);
+    }
+    for (const queuedChunk of chunks) {
+      await this.#producer.send({ topic: this.#topic, messages: queuedChunk });
     }
   }
 
