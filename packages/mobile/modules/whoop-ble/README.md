@@ -351,28 +351,24 @@ at most 16 records and 262,144 encoded bytes, following the
 Each stream uses its existing authenticated ingestion route.
 Actual BLE arrivals coalesce scheduling checks to five seconds, and partial
 batches become eligible after 30 seconds or a lifecycle flush. Each reservation
-uses one file-backed
-[background URLSession transfer](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background)
-for process-independent delivery. Foreground-started tasks are eligible for
-immediate transfer. iOS [schedules background-started tasks at its discretion](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/isdiscretionary),
-including history captured while the phone is locked. Capture retains the same
-immutable SQLite reservation and retries a terminal network failure after the
-existing 30-second backoff. Responses are bounded to 64 KiB per
+uses one file-backed upload on an ordinary URLSession. Before starting the
+request, the adapter asks UIKit for a [finite execution window](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time).
+Denial, expiration, or a terminal network failure leaves the same reservation
+in SQLite for retry through the existing scheduling path and 30-second
+backoff. Responses are bounded to 64 KiB per
 [task identifier](https://developer.apple.com/documentation/foundation/urlsessiontask/taskidentifier).
-The session disables shared cookies, credentials and caching. Tokens remain in
-application memory and iOS owns submitted request headers.
+Both sessions disable shared cookies, credentials and caching. Tokens remain
+in application memory.
 
-Native callbacks can acknowledge restored batches before React loads.
-Credential changes cancel the old task and wait for its terminal callback
-before starting a replacement. A refresh with matching credentials keeps the
-active task, including a gzip transfer restored after relaunch. A completed
-task holds its reservation until the uploader handles the result. Queued
-callbacks carry an in-memory attempt number so retired results cannot block
-a newer submission. Account retirement cancels its tasks.
-The uploader submits the next eligible reservation before releasing the
-background-session completion callback. Canonical mutation endpoints must
-serve directly because the background service follows redirects. An
-acknowledgment requires a response from the configured server origin.
+The previous [background URLSession](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background)
+remains attached so native callbacks can acknowledge pre-upgrade batches before
+React loads. Replacing a restored task or changing credentials cancels the old
+task and waits for its terminal callback. A refresh with matching credentials
+keeps the active ordinary task. A completed task holds its reservation until
+the uploader handles the result. Queued callbacks carry an in-memory attempt
+number. Account retirement cancels its tasks. Canonical mutation endpoints must
+serve directly, and acknowledgment requires a response from the configured
+server origin.
 
 Each upload route starts with JSON. After a direct acknowledgment advertises
 `Accept-Encoding: gzip`, later requests on that route use gzip when the body

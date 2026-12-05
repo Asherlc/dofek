@@ -1,9 +1,45 @@
 import Foundation
+import UIKit
 
-/// Gives the system one file-backed task for each durable reservation.
+/// Sends new reservations in the app process and reconciles background tasks submitted before upgrade.
 final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSessionDataDelegate {
+    typealias BeginExecution = @MainActor (@escaping @MainActor @Sendable () -> Void) -> (@MainActor () -> Void)?
+
     var onCompletion: WhoopUploadCompletion?
     var onFinishEvents: (() -> Void)?
+
+    private struct TaskKey: Hashable {
+        let legacy: Bool
+        let id: Int
+    }
+
+    private final class Execution {
+        @MainActor private var end: (@MainActor () -> Void)?
+        @MainActor private var finished = false
+
+        @MainActor
+        func start(_ task: URLSessionTask, begin: BeginExecution) {
+            guard task.state == .suspended else { return }
+            let end = begin { [weak self, weak task] in
+                task?.cancel()
+                self?.finish()
+            }
+            guard !finished, let end else {
+                end?()
+                task.cancel()
+                return
+            }
+            self.end = end
+            task.resume()
+        }
+
+        @MainActor
+        func finish() {
+            finished = true
+            end?()
+            end = nil
+        }
+    }
 
     private struct Submission {
         let request: URLRequest
@@ -13,8 +49,10 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
 
     private struct Delivery {
         let task: URLSessionTask
+        let key: TaskKey
         let request: URLRequest?
         var attempt: Int?
+        var execution: Execution?
         var cancelling = false
         var completed = false
         var replacement: Submission?
@@ -22,18 +60,22 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
 
     private let queue = DispatchQueue(label: "app.dofek.whoop-ble.transport")
     private let makeSession: (URLSessionConfiguration, URLSessionDelegate, OperationQueue) -> URLSession
+    private let beginExecution: BeginExecution
     private var deliveries: [String: Delivery] = [:]
-    private var retired = Set<Int>()
-    private var responses: [Int: Data] = [:]
-    private var oversized = Set<Int>()
-    private var timingByTask: [Int: WhoopUploadTiming] = [:]
+    private var retired: [TaskKey: String] = [:]
+    private var responses: [TaskKey: Data] = [:]
+    private var oversized = Set<TaskKey>()
+    private var timingByTask: [TaskKey: WhoopUploadTiming] = [:]
     private var hasEnumeratedTasks = false
-    private lazy var session: URLSession = {
+    private var liveSession: URLSession?
+    private lazy var legacySession: URLSession = {
         let configuration = URLSessionConfiguration.background(withIdentifier: WhoopBleUploadRuntime.sessionIdentifier)
         configuration.sessionSendsLaunchEvents = true
-        // iOS schedules background-started transfers at its discretion.
-        // Foreground starts remain eligible for immediate delivery.
         configuration.isDiscretionary = false
+        return makeUploadSession(configuration)
+    }()
+
+    private func makeUploadSession(_ configuration: URLSessionConfiguration) -> URLSession {
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
@@ -42,25 +84,39 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
         delegates.maxConcurrentOperationCount = 1
         delegates.underlyingQueue = queue
         return makeSession(configuration, self, delegates)
-    }()
+    }
 
-    init(makeSession: @escaping (URLSessionConfiguration, URLSessionDelegate, OperationQueue) -> URLSession = {
-        URLSession(configuration: $0, delegate: $1, delegateQueue: $2)
-    }) {
+    init(
+        beginExecution: @escaping BeginExecution = { expiration in
+            let application = UIApplication.shared
+            let id = application.beginBackgroundTask(withName: "WHOOP upload", expirationHandler: expiration)
+            guard id != .invalid else { return nil }
+            return { application.endBackgroundTask(id) }
+        },
+        makeSession: @escaping (URLSessionConfiguration, URLSessionDelegate, OperationQueue) -> URLSession = {
+            URLSession(configuration: $0, delegate: $1, delegateQueue: $2)
+        }
+    ) {
+        self.beginExecution = beginExecution
         self.makeSession = makeSession
         super.init()
     }
 
+    private func key(_ session: URLSession, _ task: URLSessionTask) -> TaskKey {
+        TaskKey(legacy: session !== liveSession, id: task.taskIdentifier)
+    }
+
     func allTasks(_ completion: @escaping (Set<String>) -> Void) {
         queue.async {
-            self.session.getAllTasks { tasks in
+            self.legacySession.getAllTasks { tasks in
                 self.queue.async {
-                    for task in tasks where task.state != .completed && task.state != .canceling {
-                        guard !self.retired.contains(task.taskIdentifier), let identity = task.taskDescription else { continue }
+                    for task in tasks where task.state != .completed {
+                        let key = TaskKey(legacy: true, id: task.taskIdentifier)
+                        guard self.retired[key] == nil, let identity = task.taskDescription else { continue }
                         if let delivery = self.deliveries[identity] {
-                            if delivery.task.taskIdentifier != task.taskIdentifier { self.retire(task) }
+                            if delivery.key != key { self.retire(task, key: key, identity: identity) }
                         } else {
-                            self.deliveries[identity] = Delivery(task: task, request: task.originalRequest)
+                            self.deliveries[identity] = Delivery(task: task, key: key, request: task.originalRequest)
                         }
                     }
                     self.hasEnumeratedTasks = true
@@ -75,15 +131,16 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
 
     @discardableResult
     func start(request: URLRequest, file: URL, identity: String, attempt: Int) -> Bool {
-        // Complete submission before the uploader releases iOS's background callback.
+        // Reserve the transport identity before requesting an execution window on main.
         queue.sync {
             let submission = Submission(request: request, file: file, attempt: attempt)
             guard var delivery = self.deliveries[identity] else {
+                guard !self.retired.values.contains(identity) else { return false }
                 self.submit(submission, identity: identity)
                 return true
             }
-            guard !delivery.completed else { return false }
-            if !delivery.cancelling, self.matchesActiveRequest(delivery.request, request) {
+            guard !delivery.completed || delivery.cancelling else { return false }
+            if !delivery.key.legacy, !delivery.cancelling, self.matchesActiveRequest(delivery.request, request) {
                 delivery.attempt = attempt
                 self.deliveries[identity] = delivery
             } else {
@@ -104,24 +161,26 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
     }
 
     private func submit(_ submission: Submission, identity: String) {
+        let session = liveSession ?? makeUploadSession(.ephemeral)
+        liveSession = session
         let task = session.uploadTask(with: submission.request, fromFile: submission.file)
         task.taskDescription = identity
-        deliveries[identity] = Delivery(task: task, request: submission.request, attempt: submission.attempt)
-        task.resume()
+        let execution = Execution()
+        deliveries[identity] = Delivery(
+            task: task, key: key(session, task), request: submission.request, attempt: submission.attempt, execution: execution
+        )
+        let begin = beginExecution
+        Task { @MainActor in execution.start(task, begin: begin) }
     }
 
     /// The owner calls this after durable acknowledgment or account retirement.
     func cancel(identity: String) {
         queue.async {
             if let delivery = self.deliveries[identity] {
-                if delivery.completed {
-                    self.deliveries[identity] = nil
-                } else {
-                    self.cancel(delivery, identity: identity)
-                }
+                self.cancel(delivery, identity: identity)
             } else {
                 // A cold cancellation may precede the first restoration snapshot.
-                self.session.getAllTasks { tasks in
+                self.legacySession.getAllTasks { tasks in
                     self.cancelRestoredTasks(tasks, identity: identity)
                 }
             }
@@ -134,31 +193,47 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
         cancelled.replacement = replacement
         deliveries[identity] = cancelled
         if !delivery.cancelling {
-            responses[delivery.task.taskIdentifier] = nil
-            oversized.remove(delivery.task.taskIdentifier)
-            timingByTask[delivery.task.taskIdentifier] = nil
-            delivery.task.cancel()
+            responses[delivery.key] = nil
+            oversized.remove(delivery.key)
+            timingByTask[delivery.key] = nil
+            if !delivery.completed { delivery.task.cancel() }
+            finishExecution(delivery)
         }
+        finishCancellation(identity)
+    }
+
+    private func finishCancellation(_ identity: String) {
+        // The adopted task and any canceled legacy duplicates must all finish before a replacement starts.
+        guard let delivery = deliveries[identity], delivery.cancelling, delivery.completed,
+              !retired.values.contains(identity) else { return }
+        deliveries[identity] = nil
+        if let replacement = delivery.replacement { submit(replacement, identity: identity) }
+    }
+
+    private func finishExecution(_ delivery: Delivery) {
+        guard let execution = delivery.execution else { return }
+        Task { @MainActor in execution.finish() }
     }
 
     func cancelRestoredTasks(_ tasks: [URLSessionTask], identity: String) {
         queue.async {
             for task in tasks where task.taskDescription == identity {
                 guard task.state != .completed, task.state != .canceling else { continue }
-                if let current = self.deliveries[identity], current.task.taskIdentifier == task.taskIdentifier {
+                let key = TaskKey(legacy: true, id: task.taskIdentifier)
+                if let current = self.deliveries[identity], current.key == key {
                     // A delayed enumeration cannot cancel a newer, locally submitted request.
-                    guard !current.completed, current.attempt == nil else { continue }
+                    guard !current.completed, current.attempt == nil, current.replacement == nil else { continue }
                     self.cancel(current, identity: identity)
                 } else {
-                    self.retire(task)
+                    self.retire(task, key: key, identity: identity)
                 }
             }
         }
     }
 
-    private func retire(_ task: URLSessionTask) {
-        let key = task.taskIdentifier
-        retired.insert(key)
+    private func retire(_ task: URLSessionTask, key: TaskKey, identity: String) {
+        guard retired[key] == nil else { return }
+        retired[key] = identity
         responses[key] = nil
         oversized.remove(key)
         timingByTask[key] = nil
@@ -166,9 +241,9 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let key = dataTask.taskIdentifier
-        guard !retired.contains(key), !oversized.contains(key),
-              let identity = dataTask.taskDescription, deliveries[identity]?.cancelling != true else { return }
+        let key = key(session, dataTask)
+        guard retired[key] == nil, !oversized.contains(key), let identity = dataTask.taskDescription else { return }
+        if let delivery = deliveries[identity], delivery.cancelling || delivery.key != key { return }
         guard (responses[key]?.count ?? 0) + data.count <= 65_536 else {
             responses[key] = nil
             oversized.insert(key)
@@ -179,10 +254,10 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        let key = task.taskIdentifier
-        guard !retired.contains(key), let identity = task.taskDescription else { return }
+        let key = key(session, task)
+        guard retired[key] == nil, let identity = task.taskDescription else { return }
         if let delivery = deliveries[identity] {
-            guard delivery.task.taskIdentifier == key, !delivery.cancelling, !delivery.completed else { return }
+            guard delivery.key == key, !delivery.cancelling, !delivery.completed else { return }
         } else if hasEnumeratedTasks {
             return
         }
@@ -199,21 +274,24 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let key = task.taskIdentifier
+        let key = key(session, task)
         let data = responses.removeValue(forKey: key) ?? Data()
         let wasOversized = oversized.remove(key) != nil
         let timing = timingByTask.removeValue(forKey: key)
-        guard retired.remove(key) == nil, let identity = task.taskDescription else { return }
-        var delivery = deliveries[identity] ?? Delivery(task: task, request: task.originalRequest)
-        guard delivery.task.taskIdentifier == key, !delivery.completed else { return }
-        if delivery.cancelling {
-            deliveries[identity] = nil
-            if let replacement = delivery.replacement { submit(replacement, identity: identity) }
+        if let retiredIdentity = retired.removeValue(forKey: key) {
+            finishCancellation(retiredIdentity)
             return
         }
+        guard let identity = task.taskDescription else { return }
+        var delivery = deliveries[identity] ?? Delivery(task: task, key: key, request: task.originalRequest)
+        guard delivery.key == key, !delivery.completed else { return }
         // Keep the reservation fenced until its owner applies this result.
         delivery.completed = true
         deliveries[identity] = delivery
+        if delivery.cancelling {
+            finishCancellation(identity)
+            return
+        }
         // OS-delivered completions are valid before the task is restored or React configures uploads.
         let response = task.response as? HTTPURLResponse
         let acceptedEncodings = response?.value(forHTTPHeaderField: "Accept-Encoding")?
@@ -227,7 +305,8 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
             return weight > 0 && weight <= 1
         }
         let context = WhoopUploadCompletionContext(
-            attempt: delivery.attempt, responseURL: response?.url, taskIdentifier: key, transportPath: "background",
+            attempt: delivery.attempt, responseURL: response?.url, taskIdentifier: key.id,
+            transportPath: key.legacy ? "background" : "live",
             acceptsGzip: acceptsGzip,
             sentGzip: task.originalRequest?.value(forHTTPHeaderField: "Content-Encoding") == "gzip",
             timing: timing
@@ -238,8 +317,8 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         // Initial enumeration can omit a completed restored task whose delegate callback is still queued.
-        let ownedTasks = Set(deliveries.values.map(\.task.taskIdentifier))
-        timingByTask = timingByTask.filter { ownedTasks.contains($0.key) }
+        let ownedTasks = Set(deliveries.values.map(\.key))
+        timingByTask = timingByTask.filter { !$0.key.legacy || ownedTasks.contains($0.key) }
         onFinishEvents?()
     }
 }

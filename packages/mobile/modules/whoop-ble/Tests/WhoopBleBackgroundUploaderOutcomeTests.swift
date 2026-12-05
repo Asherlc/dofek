@@ -192,6 +192,30 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(errors.count, 1)
     }
 
+    func testCancelledAttemptRetainsReservationWhileAnotherStreamCompletes() throws {
+        let (uploader, store, transport) = try setup()
+        try uploader.append(deviceId: "a", samplesByStream: [.imu: Array(repeating: rows[0], count: 500)])
+        try settle(uploader)
+        let identity = try XCTUnwrap(transport.requests.first?.2)
+        let pending = try XCTUnwrap(store.pendingBatches().first)
+        transport.fail(0, error: URLError(.cancelled))
+        try settle(uploader)
+        XCTAssertEqual(try store.pendingBatches().map(\.id), [pending.id])
+
+        try uploader.append(deviceId: "a", samplesByStream: [.sensorRecords: rows])
+        try uploader.flush()
+        try settle(uploader)
+        let retry = try XCTUnwrap(transport.requests.indices.dropFirst().first { transport.requests[$0].2 == identity })
+        let other = try XCTUnwrap(transport.requests.indices.first { transport.requests[$0].2 != identity })
+        XCTAssertEqual(try Data(contentsOf: transport.requests[retry].1), pending.body)
+        transport.complete(other)
+        try settle(uploader)
+        XCTAssertEqual(try store.pendingBatches().map(\.id), [pending.id])
+        transport.complete(retry)
+        try settle(uploader)
+        XCTAssertTrue(try store.pendingBatches().isEmpty)
+    }
+
     func testErasedReservationCannotRecoverFromConnectionLoss() throws {
         var outcomes: [WhoopUploadOutcome] = []
         let (uploader, store, transport) = try setup(reportUploadOutcome: { outcomes.append($0) })
