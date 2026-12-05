@@ -41671,3 +41671,23 @@ Local qualification and CI are separate from production throughput acceptance. T
   passed locally, along with workspace lint and typechecks, the production web
   build, and 134 targeted web tests. The audit still reports 22 moderate and
   three low findings.
+
+## 2026-12-04 — Google rejected the production sign-in callback
+
+- **Impact and evidence.** Google sign-in stopped at `redirect_uri_mismatch`
+  before account selection. A fresh `GET https://dofek.fit/auth/login/google`
+  returned HTTP 302 with `https://dofek.fit/auth/callback/google` as its
+  `redirect_uri`. Following that redirect reproduced Google's error. Changing
+  only `redirect_uri` to `https://dofek.asherlc.com/auth/callback/google` in the
+  diagnostic request reached Google's sign-in screen with the same client ID.
+- **Cause.** Google rejected the current callback for the production OAuth
+  client. Commit `096fe7305` switched the configured callback from the legacy
+  hostname to `dofek.fit`. Google requires an exact match against the client's
+  authorized redirect URIs.
+  [Google OAuth redirect URI requirements](https://developers.google.com/identity/protocols/oauth2/web-server#authorization-errors-redirect-uri-mismatch).
+- **Recovery pending.** An operator with access to the Google Cloud project
+  needs to add `https://dofek.fit/auth/callback/google` under Authorized redirect
+  URIs for client `361618439341-eapj1f9um9fbneai157j4fma3d2m23ff.apps.googleusercontent.com`.
+  Google sign-in remains affected until Google accepts the callback. Verify by
+  starting a fresh Google sign-in from `dofek.fit` and confirming that it returns
+  to a signed-in Dofek session. Include that check after future hostname changes.
