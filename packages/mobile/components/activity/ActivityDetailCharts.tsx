@@ -90,6 +90,7 @@ export function ActivityMetricsCharts({
   hasGps,
   onHoverIndex,
   onHoverTime,
+  onChartTime,
   onScrubStart,
   onScrubEnd,
 }: {
@@ -112,6 +113,7 @@ export function ActivityMetricsCharts({
   hasGps: boolean;
   onHoverIndex: (index: number | null) => void;
   onHoverTime: (timestamp: number | null) => void;
+  onChartTime?: (timestamp: number | null) => void;
   onScrubStart: () => void;
   onScrubEnd: () => void;
 }) {
@@ -129,7 +131,17 @@ export function ActivityMetricsCharts({
       />
     </View>
   );
-  const scrub = hasGps ? { onScrubStart, onScrubEnd } : {};
+  const scrub = {
+    onHoverTime: onChartTime,
+    ...(hasGps || onChartTime ? { onScrubStart, onScrubEnd } : {}),
+  };
+  const handleTimedHover = useCallback(
+    (timestamp: number | null) => {
+      onChartTime?.(timestamp);
+      if (hasGps) onHoverTime(timestamp);
+    },
+    [onChartTime, hasGps, onHoverTime],
+  );
   return (
     <>
       {visibleControls
@@ -152,8 +164,8 @@ export function ActivityMetricsCharts({
             color={CHART_COLORS.heartRate}
             label="Heart Rate"
             unit="bpm"
-            onHoverTime={hasGps ? onHoverTime : undefined}
             {...scrub}
+            onHoverTime={handleTimedHover}
           />
           {isClimbingActivity && heartRateContext && (
             <Text style={{ color: colors.textTertiary, fontSize: 13 }}>
@@ -226,8 +238,8 @@ export function ActivityMetricsCharts({
           label="Skin Temperature"
           unit={units.temperatureLabel}
           precision={1}
-          onHoverTime={hasGps ? onHoverTime : undefined}
           {...scrub}
+          onHoverTime={handleTimedHover}
         />
       )}
       {visibleControls
@@ -554,6 +566,7 @@ export function AreaChart({
   unit,
   precision = 0,
   onHoverIndex,
+  onHoverTime,
   onScrubStart,
   onScrubEnd,
 }: ChartProps) {
@@ -563,6 +576,7 @@ export function AreaChart({
     plotWidth,
     series,
     onHoverIndex,
+    onHoverTime,
     onScrubStart,
     onScrubEnd,
   });

@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 
+import { formatTimeOnly } from "@dofek/format/format";
 import { rotationBandPolygons } from "@dofek/imu/replay";
 import { processingPollInterval } from "@dofek/providers/processing-status";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -383,5 +384,75 @@ describe("ActivitySensorRotation", () => {
     rerender(<ActivitySensorRotation activityId={activityId} />);
     expect(screen.getByLabelText("Sensor device")).toHaveProperty("value", "key-b");
     expect(queries.replay).not.toHaveBeenCalled();
+  });
+
+  const activityStartedAt = "2026-03-18T07:00:00Z";
+  function chartTimeRegistration() {
+    return { current: (_timestamp: number | null) => {} };
+  }
+
+  it("follows chart time without loading, suspends playback, and restores the manual pose", async () => {
+    const chartTime = chartTimeRegistration();
+    render(
+      <ActivitySensorRotation
+        activityId={activityId}
+        activityStartedAt={activityStartedAt}
+        onRegisterChartTime={chartTime}
+      />,
+    );
+    const timeline = await loadRotation();
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));
+    act(() => vi.advanceTimersByTime(100));
+    expect(timeline).toHaveProperty("value", "0.1");
+
+    const timestamp = Date.parse(activityStartedAt) + 30_000;
+    const loads = queries.replay.mock.calls.length;
+    act(() => chartTime.current(timestamp));
+    expect(timeline).toHaveProperty("value", "30");
+    expect(screen.getByText(formatTimeOnly(new Date(timestamp)))).toBeTruthy();
+    act(() => vi.advanceTimersByTime(500));
+    expect(timeline).toHaveProperty("value", "30");
+    expect(queries.replay).toHaveBeenCalledTimes(loads);
+
+    act(() => chartTime.current(null));
+    expect(timeline).toHaveProperty("value", "0.1");
+    expect(screen.queryByText(formatTimeOnly(new Date(timestamp)))).toBeNull();
+    act(() => vi.advanceTimersByTime(100));
+    expect(timeline).toHaveProperty("value", "0.2");
+  });
+
+  it("shows no orientation for chart times outside the replay window", async () => {
+    const chartTime = chartTimeRegistration();
+    render(
+      <ActivitySensorRotation
+        activityId={activityId}
+        activityStartedAt={activityStartedAt}
+        onRegisterChartTime={chartTime}
+      />,
+    );
+    const timeline = await loadRotation();
+    act(() => chartTime.current(Date.parse(activityStartedAt) - 5_000));
+    expect(screen.getByText("No orientation at this time")).toBeTruthy();
+    expect(timeline).toHaveProperty("value", "0");
+    act(() => chartTime.current(Date.parse(activityStartedAt) + 120_000));
+    expect(screen.getByText("No orientation at this time")).toBeTruthy();
+    expect(timeline).toHaveProperty("value", "60");
+  });
+
+  it("shows the measured angles for an estimated pose without a caption", async () => {
+    queries.replay.mockImplementation(async ({ sourceId, offsetSeconds }) => {
+      const window = replay(sourceId, offsetSeconds);
+      return {
+        ...window,
+        frames: window.frames.map((frame) =>
+          frame.pose ? { ...frame, pose: { ...frame.pose, method: "estimated" as const } } : frame,
+        ),
+      };
+    });
+    render(<ActivitySensorRotation activityId={activityId} />);
+    await loadRotation();
+    expect(screen.queryByText("Estimated rotation")).toBeNull();
+    expect(screen.getByText("Roll 0°")).toBeTruthy();
   });
 });

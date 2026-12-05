@@ -1,11 +1,14 @@
 /** @vitest-environment jsdom */
 
+import { formatTimeOnly } from "@dofek/format/format";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { AppRouterOutputs } from "dofek-server/router";
 import type { ComponentType } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ActivityMetricSources } from "../../../server/src/contracts/activity-metric-sources.ts";
 import type { ClimbingLogEntryDetail } from "../../../server/src/contracts/climbing-log-contracts.ts";
+import { devices as rotationDevices } from "../components/ActivitySensorRotation.fixtures.ts";
 import { sourceHardware } from "../components/ActivitySourceDisclosure.fixtures.ts";
 import { UnitContext } from "../lib/unitContext.ts";
 import {
@@ -60,6 +63,7 @@ import {
   mockRestoreStatus,
   mockRouteUseQuery,
   mockSensorRotationDevicesUseQuery,
+  mockSensorRotationReplayQuery,
   mockStreamPoints,
   mockStreamUseQuery,
   mockStrengthExercisesUseQuery,
@@ -96,18 +100,49 @@ describe("ActivityDetailPage", () => {
     expect(mockGhostSessionsGet).toHaveBeenCalledWith({ activityId }, expect.any(Object));
     expect(screen.queryByRole("heading", { name: "Ghost Sessions" })).toBeNull();
   });
-  it("places Sensor rotation after the last visible activity content section", () => {
+  it("places Sensor rotation immediately below Performance", () => {
     mockSensorRotationDevicesUseQuery.mockReturnValue(
       queryResult<AppRouterOutputs["activitySensorRotation"]["devices"]>(undefined, {
         isLoading: true,
       }),
     );
     renderWithUnits(<ActivityDetailPage />);
-    const heartRateZones = screen.getByRole("heading", { name: "Heart Rate Zones" });
-    const sensorRotation = screen.getByRole("heading", { name: "Sensor rotation" });
-    expect(
-      heartRateZones.compareDocumentPosition(sensorRotation) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    const performance = screen.getByRole("heading", { name: "Performance" }).closest("section");
+    const sensorRotation = screen
+      .getByRole("heading", { name: "Sensor rotation" })
+      .closest("section");
+    if (!performance || !sensorRotation) throw new Error("Performance or rotation section missing");
+    expect(performance.nextElementSibling).toBe(sensorRotation);
+  });
+
+  it("syncs a loaded rotation with chart hover without GPS", async () => {
+    mockSensorRotationDevicesUseQuery.mockReturnValue(
+      queryResult<AppRouterOutputs["activitySensorRotation"]["devices"]>(rotationDevices),
+    );
+    mockRouteUseQuery.mockReturnValue(queryResult({ status: "ready", points: [] }));
+    renderWithUnits(
+      <QueryClientProvider client={new QueryClient()}>
+        <ActivityDetailPage />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByText("Route Map")).toBeNull();
+    const { updateAxisPointer, globalout } =
+      capturedEvents.find((events) => events.legendselectchanged != null) ?? {};
+    if (!updateAxisPointer || !globalout) {
+      throw new Error("Metrics chart pointer events were not registered");
+    }
+    const timestamp = Date.parse(mockActivity.startedAt) + 30_000;
+    act(() => updateAxisPointer({ axesInfo: [{ value: timestamp }] }));
+    expect(mockSensorRotationReplayQuery).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Load rotation" }));
+    const timeline = await screen.findByLabelText("Rotation timeline");
+    const loads = mockSensorRotationReplayQuery.mock.calls.length;
+    act(() => updateAxisPointer({ axesInfo: [{ value: timestamp }] }));
+    expect(screen.getByText(formatTimeOnly(new Date(timestamp)))).toBeTruthy();
+    expect(timeline).toHaveProperty("value", "30");
+    expect(mockSensorRotationReplayQuery).toHaveBeenCalledTimes(loads);
+    act(() => globalout());
+    expect(screen.queryByText(formatTimeOnly(new Date(timestamp)))).toBeNull();
   });
   it("uses the server's surrounding HR observations for a climbing activity", async () => {
     mockActivityByIdUseQuery.mockReturnValue(
@@ -283,18 +318,6 @@ describe("ActivityDetailPage", () => {
     expect(within(performance()).getByText("Chart controls")).toBeTruthy();
     expect(within(performance()).getByTestId("echarts")).toBeTruthy();
   });
-  it("does not bind chart hover events when stream points have no GPS coordinates", async () => {
-    mockStreamUseQuery.mockReturnValue(
-      queryResult(mockStreamPoints.map((point) => ({ ...point, lat: null, lng: null }))),
-    );
-    mockRouteUseQuery.mockReturnValue(queryResult({ status: "ready", points: [] }));
-    renderWithUnits(<ActivityDetailPage />);
-
-    expect(screen.queryByText("Route Map")).toBeNull();
-    const metricEvents = capturedEvents.find((events) => events.legendselectchanged != null);
-    expect(metricEvents?.updateAxisPointer).toBeUndefined();
-  });
-
   it("shows route processing instead of drawing cached partial GPS", async () => {
     mockRouteUseQuery.mockReturnValue(queryResult({ status: "processing" }));
 

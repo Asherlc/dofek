@@ -1,4 +1,4 @@
-import { formatDurationSeconds } from "@dofek/format/format";
+import { formatDurationSeconds, formatTimeOnly } from "@dofek/format/format";
 import {
   advanceReplayPosition,
   initialReplayPosition,
@@ -14,7 +14,7 @@ import { processingPollInterval } from "@dofek/providers/processing-status";
 import Slider from "@react-native-community/slider";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AppRouterOutputs } from "dofek-server/router";
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Polygon } from "react-native-svg";
 import { trpc } from "../../lib/trpc";
@@ -32,13 +32,18 @@ type Pose = NonNullable<
   AppRouterOutputs["activitySensorRotation"]["replay"]["frames"][number]["pose"]
 >;
 
-const methodLabels = {
+const methodLabels: Record<Pose["method"], string | null> = {
   recorded: "Recorded orientation",
-  estimated: "Estimated rotation",
+  estimated: null,
   tilt: "Tilt only",
 };
 // Non-WHOOP and legacy playback draws the faces in one muted gray.
 const mutedFaceFill = "#7d838b";
+
+interface ChartTimeProps {
+  activityStartedAt?: string;
+  onRegisterChartTime?: RefObject<((timestamp: number | null) => void) | null>;
+}
 
 /** Older responses carry only `devices`; those slots take the generic type and existing label. */
 function motionDevicesFor(inventory: Inventory): MotionDevice[] {
@@ -84,7 +89,9 @@ function SensorReplay({
   device,
   duration,
   continuousReplay,
-}: {
+  activityStartedAt,
+  onRegisterChartTime,
+}: ChartTimeProps & {
   activityId: string;
   device: ReadyDevice;
   duration: number;
@@ -93,7 +100,21 @@ function SensorReplay({
   const initialTime = initialReplayPosition(device.firstOffsetSeconds, duration);
   const [elapsed, setElapsed] = useState(initialTime);
   const [playing, setPlaying] = useState(false);
-  const position = Math.min(elapsed, duration);
+  const [chartTimestamp, setChartTimestamp] = useState<number | null>(null);
+  useEffect(() => {
+    if (!onRegisterChartTime) return;
+    onRegisterChartTime.current = setChartTimestamp;
+    return () => {
+      onRegisterChartTime.current = null;
+    };
+  }, [onRegisterChartTime]);
+
+  const chartTimeSeconds =
+    chartTimestamp !== null && activityStartedAt !== undefined
+      ? (chartTimestamp - Date.parse(activityStartedAt)) / 1000
+      : null;
+  const manualPosition = Math.min(elapsed, duration);
+  const position = chartTimeSeconds ?? manualPosition;
   const { client } = trpc.useUtils();
   const queryClient = useQueryClient();
   const queryKey = [
@@ -134,8 +155,8 @@ function SensorReplay({
     meta: { persist: false },
   });
   const frames = query.data;
-  const running = playing && position < duration;
-  const advancing = running && frames !== undefined;
+  const running = playing && manualPosition < duration;
+  const advancing = running && chartTimeSeconds === null && frames !== undefined;
 
   useEffect(() => {
     if (!advancing) return;
@@ -185,15 +206,19 @@ function SensorReplay({
     );
   }
 
-  const pose = replayFrameAt(frames, position)?.pose;
-  const elapsedLabel = formatDurationSeconds(position, { precision: "second" });
+  const pose = position >= 0 && position <= duration ? replayFrameAt(frames, position)?.pose : null;
+  const elapsedLabel = formatDurationSeconds(manualPosition, { precision: "second" });
+  const chartTimeLabel = chartTimestamp === null ? null : formatTimeOnly(new Date(chartTimestamp));
+  const sliderPosition = Math.min(duration, Math.max(0, position));
   return (
     <>
       <View style={styles.preview}>
         {pose ? (
           <>
             <PoseArtwork pose={pose} deviceType={device.deviceType} />
-            <Text style={styles.label}>{methodLabels[pose.method]}</Text>
+            {methodLabels[pose.method] ? (
+              <Text style={styles.label}>{methodLabels[pose.method]}</Text>
+            ) : null}
             <View style={styles.controls}>
               <Text style={styles.note}>Roll {pose.rollDegrees}°</Text>
               <Text style={styles.note}>Pitch {pose.pitchDegrees}°</Text>
@@ -210,13 +235,19 @@ function SensorReplay({
       </View>
       <Slider
         accessibilityLabel="Rotation timeline"
-        accessibilityValue={{ min: 0, max: duration, now: position, text: elapsedLabel }}
+        accessibilityValue={{
+          min: 0,
+          max: duration,
+          now: sliderPosition,
+          text: chartTimeLabel ?? elapsedLabel,
+        }}
         minimumValue={0}
         maximumValue={duration}
         minimumTrackTintColor={colors.accent}
-        value={position}
+        value={sliderPosition}
         onSlidingStart={() => setPlaying(false)}
         onValueChange={(value) => {
+          setChartTimestamp(null);
           setPlaying(false);
           setElapsed(value);
         }}
@@ -226,7 +257,8 @@ function SensorReplay({
           accessibilityRole="button"
           style={styles.button}
           onPress={() => {
-            if (position >= duration) {
+            setChartTimestamp(null);
+            if (manualPosition >= duration) {
               setElapsed(
                 initialTime >= duration
                   ? replayWindowOffset(duration, device.firstOffsetSeconds, duration)
@@ -239,14 +271,19 @@ function SensorReplay({
           <Text style={styles.label}>{running ? "Pause rotation" : "Play rotation"}</Text>
         </Pressable>
         <Text style={styles.note}>
-          {elapsedLabel} / {formatDurationSeconds(duration, { precision: "second" })}
+          {chartTimeLabel ??
+            `${elapsedLabel} / ${formatDurationSeconds(duration, { precision: "second" })}`}
         </Text>
       </View>
     </>
   );
 }
 
-export function ActivitySensorRotation({ activityId }: { activityId: string }) {
+export function ActivitySensorRotation({
+  activityId,
+  activityStartedAt,
+  onRegisterChartTime,
+}: ChartTimeProps & { activityId: string }) {
   const [selectedKey, setSelectedKey] = useState<string>();
   const previousSlot = useRef<
     { activityId: string; key: string; status: MotionDevice["status"] } | undefined
@@ -344,6 +381,8 @@ export function ActivitySensorRotation({ activityId }: { activityId: string }) {
               device={selected}
               duration={inventory.durationSeconds}
               continuousReplay={inventory.continuousReplay === true}
+              activityStartedAt={activityStartedAt}
+              onRegisterChartTime={onRegisterChartTime}
             />
           )}
         </>

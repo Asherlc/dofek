@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { formatTimeOnly } from "@dofek/format/format";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type React from "react";
@@ -227,8 +228,9 @@ function openPerformance(metric?: string) {
 }
 
 describe("ActivityDetailScreen", () => {
-  it("loads the sensor replay on demand and scrubs the activity timeline locally", async () => {
+  it("loads rotation on demand and follows the Performance chart without GPS", async () => {
     mocks.sensorRotationDevicesQuery.mockReturnValue(defaultObserver(rotationDevices));
+    mocks.routeQuery.mockReturnValue(defaultObserver({ status: "unavailable" }));
     let resolveLastSegment!: (value: ReturnType<typeof rotationReplay>) => void;
     const lastSegment = new Promise<ReturnType<typeof rotationReplay>>((resolve) => {
       resolveLastSegment = resolve;
@@ -256,6 +258,20 @@ describe("ActivityDetailScreen", () => {
       expect.anything(),
     );
     fireEvent.change(timeline, { target: { value: "33" } });
+    expect(timeline).toHaveProperty("value", "33");
+
+    openPerformance("Heart Rate");
+    expect(screen.getByLabelText("Rotation timeline")).toBe(timeline);
+    const start = Date.parse(baseCyclingActivity.startedAt);
+    act(() => chartScrub.onHoverTime?.(start + 31_000));
+    expect(timeline).toHaveProperty("value", "31");
+    expect(within(rotation).getByText(formatTimeOnly(new Date(start + 31_000)))).toBeTruthy();
+    expect(within(rotation).getByText("Recorded orientation")).toBeTruthy();
+
+    act(() => chartScrub.onHoverTime?.(start - 1000));
+    expect(within(rotation).getByText("No orientation at this time")).toBeTruthy();
+
+    act(() => chartScrub.onHoverTime?.(null));
     expect(timeline).toHaveProperty("value", "33");
     expect(mocks.sensorRotationReplayQuery).toHaveBeenCalledTimes(2);
   });

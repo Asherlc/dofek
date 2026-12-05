@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type OperationResultObservable, TRPCClientError, type TRPCLink } from "@trpc/client";
 import type { AppRouter } from "dofek-server/router";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { z } from "zod";
 import { trpc } from "../lib/trpc.ts";
 import {
@@ -22,8 +22,10 @@ type Scenario =
   | "empty"
   | "estimated";
 const replayInput = z.object({ sourceId: z.string() });
+const activityStartedAt = "2026-03-18T07:00:00Z";
 
 function Preview({ scenario }: { scenario: Scenario }) {
+  const chartTime = useRef<((timestamp: number | null) => void) | null>(null);
   const { client, queryClient } = useMemo(() => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const link: TRPCLink<AppRouter> =
@@ -81,7 +83,25 @@ function Preview({ scenario }: { scenario: Scenario }) {
     <trpc.Provider client={client} queryClient={queryClient}>
       <QueryClientProvider client={queryClient}>
         <div className="w-full max-w-lg">
-          <ActivitySensorRotation key={scenario} activityId={activityId} />
+          {scenario === "estimated" && (
+            <div className="mb-3 flex gap-3">
+              <button
+                type="button"
+                onClick={() => chartTime.current?.(Date.parse(activityStartedAt) + 30_000)}
+              >
+                Preview chart time
+              </button>
+              <button type="button" onClick={() => chartTime.current?.(null)}>
+                Clear chart time
+              </button>
+            </div>
+          )}
+          <ActivitySensorRotation
+            key={scenario}
+            activityId={activityId}
+            activityStartedAt={activityStartedAt}
+            onRegisterChartTime={chartTime}
+          />
         </div>
       </QueryClientProvider>
     </trpc.Provider>
@@ -103,6 +123,8 @@ export const EstimatedRotation: Story = {
   render: () => <Preview scenario="estimated" />,
   play: async ({ canvas, userEvent }) => {
     await userEvent.click(await canvas.findByRole("button", { name: "Load rotation" }));
+    await canvas.findByRole("slider", { name: "Rotation timeline" });
+    await userEvent.click(canvas.getByRole("button", { name: "Preview chart time" }));
   },
 };
 export const Loading: Story = { render: () => <Preview scenario="loading" /> };
