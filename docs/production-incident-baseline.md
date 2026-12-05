@@ -1,5 +1,32 @@
 # Production Incident Baseline
 
+## 2026-12-04 — Kafka rejected iPhone motion uploads
+
+- **Impact.** Two production `inertialMeasurementUnitSync.pushSamples` requests
+  from one account and iPhone failed at 23:20:39 and 23:21:05 UTC. Each request
+  contained 5,000 samples, with overlapping recording windows. The second
+  request's trace links the broker error to the mobile background accelerometer
+  sync error. The phone advances its sync cursor only after every upload in the
+  window succeeds. [Server issue](https://east-bay-software.sentry.io/issues/7883369335/)
+  · [Mobile trace](https://east-bay-software.sentry.io/explore/traces/trace/6b89d062c3074ac79f1b70b3432ec409)
+  · [Client cursor](../packages/mobile/lib/inertial-measurement-unit-sync.ts#L118-L135)
+- **Cause and evidence.** Kafka rejected the producer's record batch with
+  `KafkaJSProtocolError: The request included a message larger than the max
+  message size the server will accept`. A read-only `kafka-configs.sh --describe`
+  query confirmed the live metric-stream topic's 1,048,588-byte record-batch
+  limit. The producer chunks at 900,000 bytes of JSON values alone. Each record
+  also includes the device partition key and Kafka framing. With 5,000 synthetic
+  iPhone accelerometer samples, the existing producer sent two chunks whose
+  values totaled 899,551 and 899,589 bytes. KafkaJS 2.2.4 encoded those chunks
+  at 1,058,408 and 1,058,446 bytes, both above the live limit.
+  [Producer](../src/metric-stream/redpanda-producer.ts#L66-L89)
+  · [Kafka topic configuration](https://kafka.apache.org/44/configuration/topic-configs/#topicconfigs_max.message.bytes)
+- **Status and follow-up.** The production requests' exact encoded sizes and
+  any later successful upload remain unverified. The proposed fix is to account
+  for record keys and framing when chunking in the shared producer, preserving
+  send order. Verify the 5,000-sample case against Kafka and confirm a successful
+  production sync after deployment.
+
 ## 2026-11-30 — Provider failure counters absent from Axiom
 
 - **Impact.** Operators could investigate provider errors in production logs
