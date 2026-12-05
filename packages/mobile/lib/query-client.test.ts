@@ -12,6 +12,8 @@ beforeEach(() => {
   mockCaptureException.mockClear();
 });
 
+// captureException is mocked here: these tests assert error forwarding and that
+// the query still rejects, not Sentry delivery or classification.
 describe("createAppQueryClient", () => {
   it("does not automatically retry a failed query", async () => {
     const queryClient = createAppQueryClient();
@@ -41,7 +43,7 @@ describe("createAppQueryClient", () => {
     expect(queryFn).toHaveBeenCalledOnce();
   });
 
-  it("reports handled query errors to Sentry", async () => {
+  it("forwards query errors to telemetry and rejects the query", async () => {
     const queryClient = createAppQueryClient();
     const queryError = new Error("Unexpected end of JSON input");
 
@@ -63,6 +65,7 @@ describe("createAppQueryClient", () => {
   });
 
   it.each([
+    "fetch failed: The network connection was lost.",
     "fetch failed: UnexpectedException: The network connection was lost.",
     "fetch failed: UnexpectedException: The request timed out.",
     "Network request failed",
@@ -70,7 +73,7 @@ describe("createAppQueryClient", () => {
     "User cancelled",
     "fetch failed: canceled",
     "fetch failed: cancelled",
-  ])("reports transient query error %j to Sentry", async (message) => {
+  ])("forwards transient query error %j and rejects the query", async (message) => {
     const queryClient = createAppQueryClient();
     const queryError = new Error(message);
 
@@ -90,7 +93,7 @@ describe("createAppQueryClient", () => {
       failureCount: 1,
     });
   });
-  it("reports a non-transient query error to Sentry", async () => {
+  it("forwards a non-transient query error once", async () => {
     const queryClient = createAppQueryClient();
     const queryError = new Error("Unexpected end of JSON input");
 

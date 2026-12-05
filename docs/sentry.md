@@ -102,13 +102,15 @@ remain reportable. For the production request error rate, use the Traefik
 request counter by response status. [Traefik request counts](axiom-observability-runbook.md#traefik-request-counts)
 · [tRPC error format](https://trpc.io/docs/server/error-formatting).
 
-Auth restore's exact `fetch failed: The network connection was lost.` outcome
-counts as `connection_lost` only with source `auth-state-restore`. Other sources
-retain their existing reporting policy; unknown underlying causes remain
-exceptions. This policy changes reporting only; it does not establish recovery.
-Verify session preservation and subsequent
-successful server authentication separately. Apple describes the underlying
-[connection-loss outcome](https://developer.apple.com/library/archive/qa/qa1941/_index.html).
+The native fetch error `fetch failed: The network connection was lost.` counts
+as `connection_lost` when reported by `auth-state-restore` or mobile
+`react-query`. React Query also counts the same error with Expo's
+`UnexpectedException:` prefix and still surfaces the failure to the UI.
+Unexpected underlying causes still reach exception tracking. Verify query
+recovery with a subsequent successful request. For auth restore, verify session
+preservation and subsequent successful server authentication.
+[Sentry issue](https://east-bay-software.sentry.io/issues/7883368220/)
+· [Apple connection-loss semantics](https://developer.apple.com/library/archive/qa/qa1941/_index.html).
 
 Automatic WHOOP Bluetooth connection attempts at startup and on foreground
 count a native `Error` with code `TIMEOUT` under source `whoop-ble-init-sync` or
