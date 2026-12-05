@@ -68,8 +68,6 @@ export async function createActivityDetailFormatMock(
     formatDurationSeconds: (value: number) => `${value}s`,
     formatNumber: (value: number, decimals?: number) =>
       decimals === undefined ? String(value) : actual.formatNumber(value, decimals),
-    formatTimeOnly: (value: string | number | Date) =>
-      typeof value === "string" ? value : new Date(value).toISOString(),
   };
 }
 
