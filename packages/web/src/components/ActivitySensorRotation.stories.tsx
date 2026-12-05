@@ -1,3 +1,4 @@
+import { formatTimeOnly } from "@dofek/format/format";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type OperationResultObservable, TRPCClientError, type TRPCLink } from "@trpc/client";
@@ -125,6 +126,7 @@ export const EstimatedRotation: Story = {
     await userEvent.click(await canvas.findByRole("button", { name: "Load rotation" }));
     await canvas.findByRole("slider", { name: "Rotation timeline" });
     await userEvent.click(canvas.getByRole("button", { name: "Preview chart time" }));
+    await canvas.findByText(formatTimeOnly(new Date(Date.parse(activityStartedAt) + 30_000)));
   },
 };
 export const Loading: Story = { render: () => <Preview scenario="loading" /> };

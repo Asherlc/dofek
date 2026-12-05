@@ -205,16 +205,27 @@ describe("ActivitySensorRotation", () => {
     expect(screen.getByText("Tilt only")).toBeTruthy();
   });
 
-  it("moves a processing device to replay under the same device key when its projection settles", () => {
+  it("keeps chart time when a processing device becomes ready", async () => {
+    const activityStartedAt = "2026-03-18T07:00:00Z";
+    const chartTime = { current: (_timestamp: number | null) => {} };
+    const panel = () => (
+      <ActivitySensorRotation
+        activityId={rotationActivityId}
+        activityStartedAt={activityStartedAt}
+        onRegisterChartTime={chartTime}
+      />
+    );
     queries.devices.mockReturnValue({ data: processingRotationDevices });
-    const { rerender } = render(<ActivitySensorRotation activityId={rotationActivityId} />);
+    const { rerender } = render(panel());
     expect(screen.getByText("Processing motion data…")).toBeTruthy();
+    act(() => chartTime.current(Date.parse(activityStartedAt) + 30_000));
 
     queries.devices.mockReturnValue({ data: rotationDevices });
-    rerender(<ActivitySensorRotation activityId={rotationActivityId} />);
+    rerender(panel());
     expect(screen.queryByText("Processing motion data…")).toBeNull();
     expect(screen.getByRole("button", { name: "Load rotation" })).toBeTruthy();
     expect(queries.replay).not.toHaveBeenCalled();
+    expect(await loadRotation()).toHaveProperty("value", "30");
   });
 
   it("names each device and its type separately in the device list", () => {

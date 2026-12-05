@@ -237,17 +237,27 @@ describe("ActivitySensorRotation", () => {
     expect(screen.getByText("Tilt only")).toBeTruthy();
   });
 
-  it("moves a processing device to replay under the same device key when its projection settles", () => {
+  it("keeps chart time when a processing device becomes ready", async () => {
+    const chartTime = chartTimeRegistration();
+    const panel = () => (
+      <ActivitySensorRotation
+        activityId={activityId}
+        activityStartedAt={activityStartedAt}
+        onRegisterChartTime={chartTime}
+      />
+    );
     queries.devices.mockReturnValue({ data: processingDevices });
-    const { rerender } = render(<ActivitySensorRotation activityId={activityId} />);
+    const { rerender } = render(panel());
     expect(screen.getByText("Processing motion data…")).toBeTruthy();
+    act(() => chartTime.current(Date.parse(activityStartedAt) + 30_000));
 
     queries.devices.mockReturnValue({ data: devices });
-    rerender(<ActivitySensorRotation activityId={activityId} />);
+    rerender(panel());
     expect(screen.queryByText("Processing motion data…")).toBeNull();
     expect(screen.getByLabelText("Sensor device")).toHaveProperty("value", "wrist");
     expect(screen.getByRole("button", { name: "Load rotation" })).toBeTruthy();
     expect(queries.replay).not.toHaveBeenCalled();
+    expect(await loadRotation()).toHaveProperty("value", "30");
   });
 
   it("names each device and its type separately in the selector", () => {
@@ -390,6 +400,14 @@ describe("ActivitySensorRotation", () => {
   function chartTimeRegistration() {
     return { current: (_timestamp: number | null) => {} };
   }
+
+  it("keeps the manual replay time when the activity start is unavailable", async () => {
+    const chartTime = chartTimeRegistration();
+    render(<ActivitySensorRotation activityId={activityId} onRegisterChartTime={chartTime} />);
+    const timeline = await loadRotation();
+    act(() => chartTime.current(Date.parse(activityStartedAt) + 30_000));
+    expect(timeline.getAttribute("aria-valuetext")).toBe("0s");
+  });
 
   it("follows chart time without loading, suspends playback, and restores the manual pose", async () => {
     const chartTime = chartTimeRegistration();
