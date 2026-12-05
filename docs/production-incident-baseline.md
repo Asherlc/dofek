@@ -13,11 +13,26 @@
   The 37:04.0 frame was blank and the 37:04.1 frame showed recorded orientation.
   [Replay estimator](../packages/server/src/services/sensor-rotation.ts)
   · [WHOOP BLE orientation packet](whoop-ble-protocol.md#packet-types)
-- **Remaining risk and follow-up.** No higher-rate motion rows or matching raw
-  delivery receipts were present for the activity window. The evidence did not
-  establish whether the phone captured a higher-rate stream. For repeat
-  reports, compare sample cadence in ingest and replay with the estimator’s
-  freshness limit before investigating delivery.
+- **Raw IMU delivery.** Axiom snapshots for the same WHOOP and upload buffer
+  show 644,000 additional raw IMU samples between 17:36 and 19:23 UTC, a
+  span that includes the activity. The native background transfer recorded a
+  task start at 16:19:40 UTC and an HTTP request start at 19:23:43 UTC, a
+  delay of 3 hours and 4 minutes before the request. The store reserves one
+  batch at a time per stream, so later IMU samples stayed behind older
+  uploads. The server accepted 34,999 WHOOP raw IMU samples after the app
+  returned to the foreground, with recording times only through 16:25:20 UTC.
+  The phone still reported about 1.08 million pending IMU samples at 19:29 UTC,
+  with zero overflow discards. Realtime uploads independently reached the
+  activity window. [Upload reservation](../packages/mobile/modules/whoop-ble/ios/WhoopBleSampleStore.swift)
+  · [Native transfer timing](../packages/mobile/modules/whoop-ble/ios/WhoopURLSessionTransport.swift)
+  · [Earlier background upload incident](#2026-11-14--whoop-live-uploads-become-os-discretionary-after-backgrounding)
+- **Remaining risk and follow-up.** The activity’s raw IMU samples had yet to
+  reach ingestion. The timing localizes the delay to the phone’s background
+  transfer before HTTP request start. The specific iOS scheduling decision
+  and exact per-second capture coverage remain unverified. For repeat reports,
+  compare the oldest queued IMU timestamp with the activity start and check
+  the gap between the task start and HTTP request start.
+  [Apple background transfer scheduling](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background)
 
 ## 2026-12-04 — Kafka rejected iPhone motion uploads
 
