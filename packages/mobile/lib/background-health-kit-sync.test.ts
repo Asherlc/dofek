@@ -255,7 +255,7 @@ describe("initBackgroundHealthKitSync", () => {
     ];
     vi.mocked(queryWorkouts).mockResolvedValueOnce(workouts).mockResolvedValueOnce(workouts);
     vi.mocked(queryWorkoutRoutes).mockResolvedValueOnce([
-      { latitude: 37.77, longitude: -122.42, timestamp: "2026-03-22T10:00:00Z" },
+      { date: "2026-03-22T10:00:00Z", lat: 37.77, lng: -122.42 },
     ]);
     mockSetupBackgroundObservers.mockImplementationOnce(async () => {
       mockAddSampleUpdateListener.mock.calls[0][0]({
@@ -289,7 +289,17 @@ describe("initBackgroundHealthKitSync", () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
     expect(queryWorkoutRoutes).toHaveBeenCalledExactlyOnceWith("workout-1");
     expect(oldClient.healthKitSync.pushWorkoutRoutes.mutate).not.toHaveBeenCalled();
-    expect(replacementClient.healthKitSync.pushWorkoutRoutes.mutate).toHaveBeenCalledOnce();
+    expect(
+      replacementClient.healthKitSync.pushWorkoutRoutes.mutate,
+    ).toHaveBeenCalledExactlyOnceWith({
+      routes: [
+        {
+          workoutUuid: "workout-1",
+          sourceName: "Apple Watch",
+          locations: [{ date: "2026-03-22T10:00:00Z", lat: 37.77, lng: -122.42 }],
+        },
+      ],
+    });
     expect(mockCompleteObserverUpdates).not.toHaveBeenCalledWith(["old-update"], true);
   });
 
@@ -426,25 +436,21 @@ describe("initBackgroundHealthKitSync", () => {
   });
 
   it("calls onSyncComplete after successful sync", async () => {
-    vi.useFakeTimers();
     const client = createMockClient();
     const onSyncComplete = vi.fn();
     await initBackgroundHealthKitSync(client, onSyncComplete);
+    await vi.waitFor(() => expect(onSyncComplete).toHaveBeenCalledOnce());
 
-    // Trigger the listener callback
     const listener = mockAddSampleUpdateListener.mock.calls[0][0];
     listener({
       typeIdentifier: "HKQuantityTypeIdentifierStepCount",
       updateId: "update-1",
     });
 
-    // Allow the serialized observer sync to settle.
-    await vi.advanceTimersByTimeAsync(5000);
-    // Let sync promises resolve
-    await vi.runAllTimersAsync();
-
+    await vi.waitFor(() => {
+      expect(mockCompleteObserverUpdates).toHaveBeenCalledWith(["update-1"], true);
+    });
     expect(onSyncComplete).toHaveBeenCalledTimes(2);
-    vi.useRealTimers();
   });
 
   it("does not call onSyncComplete on sync failure", async () => {
@@ -649,7 +655,7 @@ describe("initBackgroundHealthKitSync", () => {
       },
     ]);
     vi.mocked(queryWorkoutRoutes).mockResolvedValueOnce([
-      { latitude: 37.77, longitude: -122.42, timestamp: "2026-03-22T10:00:00Z" },
+      { date: "2026-03-22T10:00:00Z", lat: 37.77, lng: -122.42 },
     ]);
     client.healthKitSync.pushWorkoutRoutes.mutate.mockRejectedValueOnce(
       new Error("fetch failed: UnexpectedException: The request timed out."),
