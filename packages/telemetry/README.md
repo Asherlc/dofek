@@ -20,10 +20,11 @@ const axiomExporter = new AxiomLogExporter(new OTLPLogExporter());
 ```
 
 `classifyHandledFailure` from `@dofek/telemetry/handled-failure` shares the
-web/mobile policy for handled offline requests, cancellations, explicitly
-marked invalid credentials, and typed `HttpResponseError` responses with status
-500–599 (`http_5xx`). `guardTrpcHttpResponse` applies that policy at the tRPC
-HTTP response boundary without a tRPC runtime dependency. Unknown authorization,
+web/mobile policy for handled offline requests, cancellations, known mobile
+fetch transport failures, explicitly marked invalid credentials, and typed
+`HttpResponseError` responses with status 500–599 (`http_5xx`).
+`guardTrpcHttpResponse` identifies raw HTTP 5xx responses at the tRPC boundary
+without a tRPC runtime dependency. Unknown authorization,
 parse, and storage failures remain exceptions. The classifier is independent of
 SDK exporters. See the
 [application reporting policy](../../docs/sentry.md#handled-operational-failures)

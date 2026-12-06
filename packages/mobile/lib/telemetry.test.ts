@@ -1,6 +1,7 @@
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import type { LogRecordExporter, ReadableLogRecord } from "@opentelemetry/sdk-logs";
+import { TRPCClientError } from "@trpc/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
@@ -153,6 +154,9 @@ describe("ios telemetry", () => {
     new Error("HTTP 403"),
     new SyntaxError("Invalid JSON"),
     new Error("Failed to write value."),
+    TRPCClientError.from({
+      error: { code: -32603, message: "fetch failed: The request timed out." },
+    }),
   ])("reports unexpected outcome %# to both error trackers", async (error) => {
     vi.stubGlobal("__DEV__", false);
     process.env.EXPO_PUBLIC_SENTRY_DSN = "https://key@sentry.example/789";
@@ -179,6 +183,21 @@ describe("ios telemetry", () => {
       "react-query",
     ],
     [
+      TRPCClientError.from(new Error("fetch failed: The request timed out.")),
+      "network_timeout",
+      "react-query",
+    ],
+    [
+      TRPCClientError.from(new Error("fetch failed: The request timed out.")),
+      "network_timeout",
+      "bg-healthkit-sync",
+    ],
+    [
+      "Push workout routes: fetch failed: A server with the specified hostname could not be found.",
+      "background_transport",
+      "bg-healthkit-sync",
+    ],
+    [
       new Error(
         "TRPCClientError: fetch failed: UnexpectedException: The network connection was lost.",
         {
@@ -187,6 +206,11 @@ describe("ios telemetry", () => {
       ),
       "connection_lost",
       "react-query",
+    ],
+    [
+      new Error("fetch failed: UnexpectedException: The network connection was lost."),
+      "connection_lost",
+      "login-screen-password-auth",
     ],
     [
       Object.assign(new Error("Check credentials"), {
@@ -904,23 +928,6 @@ describe("ios telemetry", () => {
         body: `[exception] ${error.message}`,
       }),
     );
-  });
-
-  it("still reports connection loss from an unrelated source", async () => {
-    process.env.EXPO_PUBLIC_SENTRY_DSN = "https://key@sentry.example/789";
-
-    const mod = await import("./telemetry");
-    mod.initTelemetry();
-
-    const connectionLostError = new Error(
-      "fetch failed: UnexpectedException: The network connection was lost.",
-    );
-    mod.captureException(connectionLostError, { source: "login-screen-password-auth" });
-
-    expect(mocks.mockCaptureException).toHaveBeenCalledWith(connectionLostError, {
-      tags: { source: "login-screen-password-auth" },
-      extra: { ...runtimeContext, source: "login-screen-password-auth" },
-    });
   });
 
   it("captureException emits an OTel ERROR record when OTel is configured", async () => {
