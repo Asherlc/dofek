@@ -192,6 +192,57 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(errors.count, 1)
     }
 
+    func testCancelledAttemptRetainsReservationWhileAnotherStreamCompletes() throws {
+        let (uploader, store, transport) = try setup()
+        try uploader.append(deviceId: "a", samplesByStream: [.imu: Array(repeating: rows[0], count: 500)])
+        try settle(uploader)
+        let identity = try XCTUnwrap(transport.requests.first?.2)
+        let pending = try XCTUnwrap(store.pendingBatches().first)
+        transport.fail(0, error: URLError(.cancelled))
+        try settle(uploader)
+        XCTAssertEqual(try store.pendingBatches().map(\.id), [pending.id])
+
+        try uploader.append(deviceId: "a", samplesByStream: [.sensorRecords: rows])
+        try uploader.flush()
+        try settle(uploader)
+        let retry = try XCTUnwrap(transport.requests.indices.dropFirst().first { transport.requests[$0].2 == identity })
+        let other = try XCTUnwrap(transport.requests.indices.first { transport.requests[$0].2 != identity })
+        XCTAssertEqual(try Data(contentsOf: transport.requests[retry].1), pending.body)
+        transport.complete(other)
+        try settle(uploader)
+        XCTAssertEqual(try store.pendingBatches().map(\.id), [pending.id])
+        transport.complete(retry)
+        try settle(uploader)
+        XCTAssertTrue(try store.pendingBatches().isEmpty)
+    }
+
+    func testExecutionWindowEndIsRecordedWithoutReportingAnException() throws {
+        var errors: [Error] = []
+        var outcomes: [WhoopUploadOutcome] = []
+        let (uploader, store, transport) = try setup(
+            reportError: { errors.append($0) }, reportUploadOutcome: { outcomes.append($0) }
+        )
+        try uploader.append(deviceId: "a", samplesByStream: [.imu: Array(repeating: rows[0], count: 500)])
+        try settle(uploader)
+        let batch = try XCTUnwrap(store.pendingBatches().first)
+        let cases: [(WhoopUploadExecutionError, String, String)] = [
+            (.denied, "execution_window_denied", "iOS denied the WHOOP upload execution window"),
+            (.expired, "execution_window_expired", "The iOS WHOOP upload execution window expired"),
+        ]
+        for (interruption, stage, message) in cases {
+            let attempt = try XCTUnwrap(transport.requests.indices.last)
+            transport.fail(attempt, error: interruption)
+            try settle(uploader)
+            XCTAssertEqual(try store.pendingBatches().map(\.id), [batch.id])
+            XCTAssertEqual(outcomes.last?.outboxState, "pending")
+            XCTAssertEqual(outcomes.last?.stage, stage)
+            XCTAssertEqual(try uploader.diagnostics()["lastUploadError"] as? String, message)
+            XCTAssertTrue(errors.isEmpty)
+            try uploader.flush()
+            try settle(uploader)
+        }
+    }
+
     func testErasedReservationCannotRecoverFromConnectionLoss() throws {
         var outcomes: [WhoopUploadOutcome] = []
         let (uploader, store, transport) = try setup(reportUploadOutcome: { outcomes.append($0) })

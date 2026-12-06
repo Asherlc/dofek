@@ -41702,6 +41702,55 @@ Local qualification and CI are separate from production throughput acceptance. T
   build, and 134 targeted web tests. The audit still reports 22 moderate and
   three low findings.
 
+## 2026-12-05 (UTC) — WHOOP upload backlog leaves an activity without rotation
+
+- **Impact.** The activity from 17:42:00 to 18:22:59 UTC had no sensor
+  rotation replay. The canonical activity had WHOOP, Apple Health, and Peloton
+  members. The replay query found zero motion samples for the activity window.
+  [Replay query](../packages/server/src/repositories/activity-sensor-rotation-repository.ts).
+- **Production evidence.** An account- and time-scoped check found no replay
+  input or motion receipt for the interval and no activity motion delivery
+  records for its members. The latest WHOOP orientation sample was at
+  16:14:44 UTC. The last IMU upload published samples through 16:19:30 UTC,
+  and ClickHouse recorded receipts through the same sample time.
+  [Upload and visibility checks](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility).
+- **Device evidence and cause.** The 17:36:36 UTC device snapshot showed
+  streaming, 453,896 pending IMU samples, three active uploads, and no IMU
+  acknowledgment since 16:19:34 UTC. A later copy of the phone's SQLite
+  counters showed 1,073,596 staged IMU samples and the same last acknowledgment.
+  At the time of the incident, the uploader reserved one batch per stream and
+  used file-backed background URLSession tasks. iOS controls when transfers
+  submitted in the background run. Which scheduling or network condition held
+  the tasks remains unresolved. The current trial uses an ordinary URLSession
+  with a finite UIKit execution window for new submissions.
+  [Native uploader](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift)
+  · [Apple background transfer scheduling](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/isdiscretionary).
+- **Mitigation.** After two remote foreground attempts timed out, the operator
+  opened Dofek. An IMU task created at 16:19:40 UTC completed at 19:23:48 UTC,
+  and new batches reached the server. Delivery paused again after the app
+  returned to the background. At 19:29 UTC, raw storage contained 2,460 WHOOP
+  orientation readings across the workout. By 19:36 UTC the replay read model
+  returned all 2,460 usable readings for one device, and the activity had no
+  pending motion delivery record. Higher-rate motion uploads remained behind
+  the interval. The activity page requires sign-in, so recovery was verified
+  at the serving query.
+  [Foreground sync](../packages/mobile/lib/background-whoop-ble-sync.ts).
+- **Follow-up.** Measure the gap between capture and server acknowledgments
+  on a locked physical phone.
+  Include both metrics in the release check. A connected strap can continue
+  collecting while delivery falls behind. The single-task design's release
+  validation already called for a locked-phone test under weak cellular coverage.
+  [Previous physical-device evidence](evidence/ble-collection-20261114/README.md)
+  · [Single-task upload change](https://github.com/Asherlc/dofek/pull/3460).
+- **WHOOP iOS comparison.** Replayed the retained official-app Bluetooth
+  capture with the 13 history-offload tests. The capture shows five acknowledged
+  history chunks with 71 stored records. The phone had WHOOP 5.81.0, build
+  797255, installed. CoreDevice did not expose the bundle, the App Store download
+  tool had no account session, and Instruments reported the wireless device as
+  offline. WHOOP's iOS phone-to-cloud upload scheduling remains unverified.
+  [Captured Bluetooth behavior](whoop-ble-protocol.md#historical-offload-checkpoint)
+  · [WHOOP App Store listing](https://apps.apple.com/us/app/whoop/id933944389).
+
 ## 2026-12-05 (UTC) — Google OAuth callback returned HTTP 500 on an account-link conflict
 
 - **Impact and evidence.** At 19:14:32 UTC, one Google callback returned

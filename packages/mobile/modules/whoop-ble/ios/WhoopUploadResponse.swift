@@ -1,10 +1,22 @@
+import CoreFoundation
 import Foundation
 
 struct WhoopUploadError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
 }
-import CoreFoundation
+
+enum WhoopUploadExecutionError: String, LocalizedError {
+    case denied = "execution_window_denied"
+    case expired = "execution_window_expired"
+
+    var errorDescription: String? {
+        switch self {
+        case .denied: return "iOS denied the WHOOP upload execution window"
+        case .expired: return "The iOS WHOOP upload execution window expired"
+        }
+    }
+}
 
 struct WhoopUploadResponse {
     let status: Int?

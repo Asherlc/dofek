@@ -89,9 +89,11 @@ struct WhoopUploadOutcome {
         context: WhoopUploadCompletionContext,
         occurredAt: String
     ) -> Self {
-        Self(
+        let interruption = response.error as? WhoopUploadExecutionError
+        return Self(
             batchIdentity: identity, stream: batch.stream.rawValue, route: batch.stream.route,
-            stage: response.error == nil ? "response_received" : "transport_error", statusCode: response.status,
+            stage: interruption?.rawValue ?? (response.error == nil ? "response_received" : "transport_error"),
+            statusCode: response.status,
             responseOriginValidated: nil, acknowledgmentValidated: false, outboxState: "pending",
             batchSampleCount: batch.sampleCount, attempt: context.attempt,
             taskIdentifier: context.taskIdentifier, transportPath: context.transportPath,

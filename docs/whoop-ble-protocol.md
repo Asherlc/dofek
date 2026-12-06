@@ -594,26 +594,28 @@ configuration; a restored task with unknown credentials may retry the currently
 configured token once, then blocks if that attempt is rejected.
 
 The [URLSession adapter](../packages/mobile/modules/whoop-ble/ios/WhoopURLSessionTransport.swift)
-uses file-backed background uploads to the existing authenticated tRPC routes.
-A transport file is a disposable projection of the reserved SQLite rows. Startup
-reconciles OS task identities before resubmission, reconstructs missing body
-files, and cancels orphan task identities. A successful HTTP response must also
-contain the valid tRPC result before the exact reservation is acknowledged.
+uses file-backed uploads on an ordinary session to the existing authenticated
+tRPC routes. Each attempt requests a [finite UIKit execution window](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time).
+Denial or expiration cancels an unfinished attempt and retains its SQLite
+reservation. A successful completion already queued can still acknowledge it.
+A transport file is a disposable projection of the reserved SQLite rows. The
+uploader writes the body when it submits a reservation and cancels orphan tasks
+during reconciliation. A successful HTTP response must also contain the valid
+tRPC result before the exact reservation is acknowledged.
 The existing routers filter invalid/future samples, and a realtime sample can
 produce several metric rows; `inserted` is therefore not a prefix length or a
 promise that every source sample produced a row. See the
 [realtime writer](../packages/server/src/repositories/whoop-ble-sync-repository.ts)
 and [IMU router](../packages/server/src/routers/inertial-measurement-unit-sync.ts).
 
-Apple's [background transfer service](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background)
-controls actual delivery timing and requires file-backed tasks. Submitted
-requests may survive app process recreation. The native app-delegate subscriber
-restores completion handling independently of React. Session tokens remain in
-application memory; iOS owns the submitted request headers. Native callbacks
-can acknowledge restored tasks before JavaScript supplies credentials for new
-requests. Canonical server routes must serve directly: background URLSession
-automatically follows redirects, and a final origin mismatch prevents local
-acknowledgment rather than preventing the redirect itself.
+The previous [background session](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background)
+continues to reconcile pre-upgrade tasks. The native app-delegate subscriber
+can acknowledge a restored task before React supplies credentials. When
+configuration replaces a restored task, the transport waits for its terminal
+callback and those of any duplicate tasks before uploading the reservation on
+the ordinary session. Session
+tokens remain in application memory. Canonical server routes must serve
+directly, and a final origin mismatch prevents local acknowledgment.
 
 Sign-out and account/server changes cancel captured old task identities, rotate
 the generation, and purge old rows, projections, and account counters. Late

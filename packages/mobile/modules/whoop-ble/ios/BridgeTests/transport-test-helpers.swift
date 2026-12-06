@@ -3,10 +3,18 @@ import XCTest
 @testable import ExpoWhoopBle
 
 extension WhoopURLSessionTransportTests {
+    func reconcileTransport(_ transport: WhoopURLSessionTransport) async {
+        let reconciled = expectation(description: "Legacy session reconciled")
+        transport.allTasks { _ in reconciled.fulfill() }
+        await fulfillment(of: [reconciled], timeout: 3)
+    }
+
     func makeTransport(
-        restored: Bool = false,
+        restored: Int = 0,
         requestHeaders: [String: String] = [:],
+        beginExecution: @escaping WhoopURLSessionTransport.BeginExecution = { _ in {} },
         makeBackgroundSession: ((URLSessionConfiguration, URLSessionDelegate, OperationQueue) -> URLSession)? = nil,
+        onCreateLiveSession: ((URLSession) -> Void)? = nil,
         handler: @escaping (WhoopTransportURLProtocol) -> Void
     ) throws -> (WhoopURLSessionTransport, URLRequest, URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -22,32 +30,70 @@ extension WhoopURLSessionTransportTests {
             WhoopTransportURLProtocol.handler = nil
             WhoopTransportURLProtocol.stopped = nil
         }
-        let transport = WhoopURLSessionTransport { configuration, delegate, queue in
+        let transport = WhoopURLSessionTransport(beginExecution: beginExecution) { configuration, delegate, queue in
             XCTAssertNil(configuration.httpCookieStorage)
             XCTAssertFalse(configuration.httpShouldSetCookies)
             XCTAssertNil(configuration.urlCredentialStorage)
             XCTAssertNil(configuration.urlCache)
-            XCTAssertNotNil(configuration.identifier)
-            XCTAssertTrue(configuration.sessionSendsLaunchEvents)
-            XCTAssertFalse(configuration.isDiscretionary)
+            let legacy = configuration.identifier != nil
+            if legacy {
+                XCTAssertTrue(configuration.sessionSendsLaunchEvents)
+                XCTAssertFalse(configuration.isDiscretionary)
+            }
             let test = URLSessionConfiguration.ephemeral
             test.protocolClasses = [WhoopTransportURLProtocol.self]
-            test.httpAdditionalHeaders = ["X-Test-Delivery": "background"]
+            test.httpAdditionalHeaders = ["X-Test-Delivery": legacy ? "background" : "ordinary"]
             let session: URLSession
-            if let makeBackgroundSession {
+            if legacy, let makeBackgroundSession {
                 session = makeBackgroundSession(test, delegate, queue)
             } else {
                 session = URLSession(configuration: test, delegate: delegate, delegateQueue: queue)
+                if !legacy { onCreateLiveSession?(session) }
             }
             self.addTeardownBlock { session.invalidateAndCancel() }
-            if restored {
-                let task = session.uploadTask(with: request, fromFile: file)
-                task.taskDescription = "generation.batch"
-                task.resume()
+            if legacy {
+                for _ in 0..<restored {
+                    let task = session.uploadTask(with: request, fromFile: file)
+                    task.taskDescription = "generation.batch"
+                    task.resume()
+                }
             }
             return session
         }
         return (transport, request, file)
+    }
+}
+
+final class WhoopLegacyCompletionGate: NSObject, URLSessionDataDelegate {
+    typealias Release = (@escaping @Sendable () -> Void) -> Void
+
+    private let forward: URLSessionDelegate
+    private let hold: (@escaping Release) -> Void
+
+    init(forward: URLSessionDelegate, hold: @escaping (@escaping Release) -> Void) {
+        self.forward = forward
+        self.hold = hold
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        hold { forwarded in
+            session.delegateQueue.addOperation {
+                (self.forward as? URLSessionTaskDelegate)?.urlSession?(session, task: task, didCompleteWithError: error)
+                forwarded()
+            }
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        (forward as? URLSessionDataDelegate)?.urlSession?(session, dataTask: dataTask, didReceive: data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        (forward as? URLSessionTaskDelegate)?.urlSession?(session, task: task, didFinishCollecting: metrics)
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        forward.urlSessionDidFinishEvents?(forBackgroundURLSession: session)
     }
 }
 
