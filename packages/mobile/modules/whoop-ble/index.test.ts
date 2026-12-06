@@ -337,6 +337,24 @@ describe("WhoopBle native bridge", () => {
     expect(diagnostics.events[0]).toMatchObject(event);
   });
 
+  it("preserves optional scan metadata from the native journal", async () => {
+    const stats = makeDataPathStats();
+    const service = "61080001-8D6D-82B8-614A-1C8CB0F8DCC6";
+    const event = {
+      ...stats.connectionDiagnostics.events[0],
+      event: "find_finished",
+      reason: "scan",
+      scanServiceUUIDs: [service],
+      advertisedWhoopServiceUUIDs: [],
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      connectionDiagnostics: { events: [event], overflowCount: 0 },
+    });
+    const diagnostics = (await getDataPathStats()).connectionDiagnostics;
+    expect(diagnostics.events[0]).toMatchObject(event);
+  });
+
   it.each([
     { field: "connectionDiagnostics", value: undefined },
     { field: "overflowCount", value: { events: [], overflowCount: -1 } },

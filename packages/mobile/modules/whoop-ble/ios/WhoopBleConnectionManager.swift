@@ -155,6 +155,7 @@ final class WhoopBleConnectionManager {
                     guard let pending = self.pendingPoweredOnCompletion else { return }
                     NSLog("[WhoopBLE] findWhoop: timed out waiting for poweredOn (state=%ld)",
                           manager.state.rawValue)
+                    self.recordConnectionEvent("find_finished", reason: "bluetooth_unavailable")
                     self.pendingPoweredOnCompletion = nil
                     pending(nil)
                 }

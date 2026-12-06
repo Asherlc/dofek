@@ -10,6 +10,7 @@ extension WhoopBleConnectionManager {
         previousConnectionState: String? = nil,
         restoredPeripheralCount: Int? = nil,
         serviceDiscovery: WhoopBleServiceDiscovery? = nil,
+        scan: WhoopBleScanDiagnostics? = nil,
         historySummary: [String: Any]? = nil
     ) {
         connectionDiagnostics.record(
@@ -19,6 +20,7 @@ extension WhoopBleConnectionManager {
             error: error, reason: reason, previousConnectionState: previousConnectionState,
             restoredPeripheralCount: restoredPeripheralCount,
             serviceDiscovery: serviceDiscovery,
+            scan: scan,
             historySummary: historySummary
         )
     }
@@ -28,6 +30,17 @@ enum WhoopBleFindSource: String {
     case activeConnection = "active_connection"
     case systemConnected = "system_connected"
     case scan
+}
+
+struct WhoopBleScanDiagnostics {
+    let serviceUUIDs = WhoopBleConstants.allServiceUUIDs.map(\.uuidString)
+    let advertisedWhoopServiceUUIDs: [String]?
+
+    init(advertisedServices: [CBUUID]? = nil) {
+        advertisedWhoopServiceUUIDs = advertisedServices.map { services in
+            WhoopBleConstants.allServiceUUIDs.filter { services.contains($0) }.map(\.uuidString)
+        }
+    }
 }
 
 struct WhoopBleServiceDiscovery {
@@ -85,6 +98,7 @@ final class WhoopBleConnectionDiagnostics {
         previousConnectionState: String? = nil,
         restoredPeripheralCount: Int? = nil,
         serviceDiscovery: WhoopBleServiceDiscovery? = nil,
+        scan: WhoopBleScanDiagnostics? = nil,
         historySummary: [String: Any]? = nil
     ) {
         var entry: [String: Any] = [
@@ -105,6 +119,8 @@ final class WhoopBleConnectionDiagnostics {
         entry["discoveredServiceCount"] = serviceDiscovery?.serviceCount
         entry["discoveredRequestedServiceUUIDs"] = serviceDiscovery?.requestedServiceUUIDs
         entry["lastFindSource"] = serviceDiscovery?.lastFindSource?.rawValue
+        entry["scanServiceUUIDs"] = scan?.serviceUUIDs
+        entry["advertisedWhoopServiceUUIDs"] = scan?.advertisedWhoopServiceUUIDs
         entry["historySummary"] = historySummary
         if let error = error as NSError? {
             entry["errorDomain"] = error.domain

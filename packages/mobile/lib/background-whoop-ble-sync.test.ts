@@ -156,10 +156,12 @@ describe("native WHOOP lifecycle", () => {
     expect(native.connect).toHaveBeenCalledOnce();
     expect(native.startImuStreaming).toHaveBeenCalledOnce();
   });
-  it("flushes queued uploads when no strap is available", async () => {
+  it("flushes queued uploads and reads the native journal after a search finds no strap", async () => {
     const native = deps();
     native.findWhoop.mockResolvedValue(null);
     await initBackgroundWhoopBleSync(context, native);
+    const search = native.findWhoop.mock.invocationCallOrder[0] ?? 0;
+    expect(native.getDataPathStats.mock.invocationCallOrder.at(-1)).toBeGreaterThan(search);
     expect(native.flushUploads).toHaveBeenCalled();
   });
   it("treats NO_SERVICE during startup as an unsupported device without Sentry or IMU", async () => {
