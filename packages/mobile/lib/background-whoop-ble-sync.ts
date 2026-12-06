@@ -84,7 +84,7 @@ export async function initBackgroundWhoopBleSync(
       }
       if (!session.active || session.syncing) return;
       session.syncing = true;
-      await connectWhoop(session)
+      await connectWhoop(session, "foreground")
         .catch((error: unknown) => {
           if (isUnsupportedWhoopDevice(error)) return;
           captureException(error, {
@@ -100,7 +100,7 @@ export async function initBackgroundWhoopBleSync(
     await deps.flushUploads();
     if (!session.active) return;
     try {
-      await connectWhoop(session);
+      await connectWhoop(session, "initial");
     } catch (error: unknown) {
       if (!isUnsupportedWhoopDevice(error)) {
         captureException(error, {
@@ -134,7 +134,10 @@ export async function retryWhoopBleConnection(): Promise<void> {
 }
 
 /** Authenticated collection continues across app-state changes; retirement stops it. */
-async function connectWhoop(session: WhoopBleSyncSession): Promise<void> {
+async function connectWhoop(
+  session: WhoopBleSyncSession,
+  trigger: "initial" | "foreground",
+): Promise<void> {
   const { deps: whoopDeps } = session;
   // Connect if not already connected.
   //
@@ -149,29 +152,32 @@ async function connectWhoop(session: WhoopBleSyncSession): Promise<void> {
   if (!session.active) return;
 
   if (!session.connected) {
-    logger.info(LOG_CATEGORY, "not connected, searching for WHOOP strap");
-    const device = await whoopDeps.findWhoop();
-    if (!session.active) return;
-    if (!device) {
-      logger.warn(LOG_CATEGORY, "no WHOOP strap found");
+    try {
+      logger.info(LOG_CATEGORY, "not connected, searching for WHOOP strap");
+      const device = await whoopDeps.findWhoop();
+      if (!session.active) return;
+      if (!device) {
+        logger.warn(LOG_CATEGORY, "no WHOOP strap found");
+        Sentry.addBreadcrumb({
+          category: "whoop-ble",
+          message: "No WHOOP strap found",
+          level: "warning",
+        });
+        return;
+      }
+
+      const deviceLabel = device.name ?? device.id;
+      logger.info(LOG_CATEGORY, `connecting to ${deviceLabel}`);
       Sentry.addBreadcrumb({
         category: "whoop-ble",
-        message: "No WHOOP strap found",
-        level: "warning",
+        message: `Connecting to ${deviceLabel}`,
+        level: "info",
       });
-      return;
+      session.connectionIntent = true;
+      await whoopDeps.connect(device.id);
+    } finally {
+      void captureSnapshot(session, trigger);
     }
-    if (!session.active) return;
-
-    const deviceLabel = device.name ?? device.id;
-    logger.info(LOG_CATEGORY, `connecting to ${deviceLabel}`);
-    Sentry.addBreadcrumb({
-      category: "whoop-ble",
-      message: `Connecting to ${deviceLabel}`,
-      level: "info",
-    });
-    session.connectionIntent = true;
-    await whoopDeps.connect(device.id);
     if (!session.active) return;
     logger.info(LOG_CATEGORY, "connected, sending TOGGLE_IMU_MODE");
     // Send TOGGLE_IMU_MODE to keep IMU data flowing even when the WHOOP

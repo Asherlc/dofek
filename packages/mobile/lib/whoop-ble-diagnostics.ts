@@ -81,6 +81,14 @@ export class WhoopBleDiagnostics {
               lastFindSource: nativeEvent.lastFindSource,
             }
           : {}),
+        ...(nativeEvent.scanServiceUUIDs
+          ? {
+              scanServiceUUIDs: nativeEvent.scanServiceUUIDs.join(","),
+              advertisedWhoopServiceCount: nativeEvent.advertisedWhoopServiceUUIDs?.length,
+              advertisedWhoopServiceUUIDs:
+                nativeEvent.advertisedWhoopServiceUUIDs?.join(",") || undefined,
+            }
+          : {}),
         ...(nativeEvent.historySummary
           ? {
               historyReconnectWindowStartedAt: nativeEvent.historySummary.windowStartedAt,

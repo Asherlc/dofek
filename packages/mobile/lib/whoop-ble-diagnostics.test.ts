@@ -206,6 +206,42 @@ describe("WhoopBleDiagnostics", () => {
     );
   });
 
+  it("exports scan filters and observed WHOOP service UUIDs as primitive journal fields", () => {
+    const stats = makeWhoopCaptureStats();
+    const service = "61080001-8D6D-82B8-614A-1C8CB0F8DCC6";
+    Object.assign(stats, {
+      connectionDiagnostics: {
+        overflowCount: 0,
+        events: [
+          {
+            eventId: "11111111-1111-4111-8111-111111111111",
+            occurredAt: "2026-10-23T01:00:00.000Z",
+            nativeSessionId: "22222222-2222-4222-8222-222222222222",
+            processId: 4321,
+            event: "find_finished",
+            reason: "scan",
+            peripheralId: "33333333-3333-4333-8333-333333333333",
+            connectionState: "scanning",
+            centralState: "poweredOn",
+            reconnectIntent: false,
+            scanServiceUUIDs: [service],
+            advertisedWhoopServiceUUIDs: [service],
+          },
+        ],
+      },
+    });
+    new WhoopBleDiagnostics().snapshot(stats, "foreground", "active");
+    expect(logger.info).toHaveBeenCalledWith(
+      "whoop-ble",
+      "native_connection_event",
+      expect.objectContaining({
+        nativeEvent: "find_finished",
+        scanServiceUUIDs: service,
+        advertisedWhoopServiceUUIDs: service,
+      }),
+    );
+  });
+
   it("flattens one native history reconnect summary into primitive Axiom metadata", () => {
     const stats = makeWhoopCaptureStats();
     const event = {

@@ -50,7 +50,7 @@ extension WhoopBleConnectionManager {
         }
     }
 
-    func handlePeripheralDiscovered(_ peripheral: any WhoopBlePeripheralConnection) {
+    func handlePeripheralDiscovered(_ peripheral: any WhoopBlePeripheralConnection, advertisedServices: [CBUUID]?) {
         if state == .scanning {
             centralManager?.stopScan()
             setState(.idle)
@@ -60,7 +60,10 @@ extension WhoopBleConnectionManager {
                 "name": peripheral.name,
             ]
             if findCompletion != nil {
-                connectionDiagnostics.lastFindResult = (peripheral.identifier, .scan)
+                recordFindSelection(
+                    peripheralId: peripheral.identifier, source: .scan,
+                    scan: WhoopBleScanDiagnostics(advertisedServices: advertisedServices)
+                )
             }
             findCompletion?(result)
             findCompletion = nil
@@ -74,7 +77,10 @@ extension WhoopBleConnectionManager {
             setConnectedPeripheral(peripheral)
             peripheral.delegate = bleDelegate
             setState(.connecting)
-            recordConnectionEvent("connect_requested", reason: "scan_reconnect")
+            recordConnectionEvent(
+                "connect_requested", reason: "scan_reconnect",
+                scan: WhoopBleScanDiagnostics(advertisedServices: advertisedServices)
+            )
             peripheral.connect()
             startHandshakeTimeout(for: peripheral)
         }

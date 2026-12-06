@@ -29,7 +29,7 @@ extension WhoopBleConnectionManager {
     ) {
         connectionDiagnostics.lastFindResult = nil
         if let peripheral = connectedPeripheral {
-            connectionDiagnostics.lastFindResult = (peripheral.identifier, .activeConnection)
+            recordFindSelection(peripheralId: peripheral.identifier, source: .activeConnection)
             completion([
                 "id": peripheral.identifier.uuidString,
                 "name": peripheral.name,
@@ -41,7 +41,7 @@ extension WhoopBleConnectionManager {
         for serviceUUID in WhoopBleConstants.allServiceUUIDs {
             let connected = manager.retrieveConnectedPeripherals(withServices: [serviceUUID])
             if let peripheral = connected.first {
-                connectionDiagnostics.lastFindResult = (peripheral.identifier, .systemConnected)
+                recordFindSelection(peripheralId: peripheral.identifier, source: .systemConnected)
                 NSLog("[WhoopBLE] performFind: found connected peripheral %@ (%@)",
                       peripheral.identifier.uuidString, peripheral.name ?? "unnamed")
                 completion([
@@ -63,11 +63,17 @@ extension WhoopBleConnectionManager {
         bleQueue.asyncAfter(deadline: .now() + 5) {
             if self.state == .scanning {
                 NSLog("[WhoopBLE] performFind: scan timed out, no WHOOP found")
+                self.recordConnectionEvent("find_finished", reason: "scan_timeout", scan: WhoopBleScanDiagnostics())
                 manager.stopScan()
                 self.setState(.idle)
                 self.findCompletion?(nil)
                 self.findCompletion = nil
             }
         }
+    }
+
+    func recordFindSelection(peripheralId: UUID, source: WhoopBleFindSource, scan: WhoopBleScanDiagnostics? = nil) {
+        connectionDiagnostics.lastFindResult = (peripheralId, source)
+        recordConnectionEvent("find_finished", peripheralId: peripheralId.uuidString, reason: source.rawValue, scan: scan)
     }
 }
