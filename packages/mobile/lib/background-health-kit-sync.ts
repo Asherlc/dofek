@@ -127,7 +127,7 @@ async function performHealthKitSync(
       return false;
     }
     if (isBackgroundHealthKitTransientNetworkError(error)) {
-      logger.info(TAG, "Background HealthKit upload timed out; retrying on next delivery");
+      logger.info(TAG, "Background HealthKit transport failed. Retrying on next delivery.");
       return false;
     }
     logger.warn(TAG, `Sync failed: ${message}`);
@@ -164,7 +164,7 @@ async function performHealthKitSync(
     );
     if (actionableErrors.length === 0) {
       stageTelemetry.complete("failed");
-      logger.info(TAG, "Background HealthKit upload timed out; retrying on next delivery");
+      logger.info(TAG, "Background HealthKit transport failed. Retrying on next delivery.");
       return false;
     }
     stageTelemetry.complete("failed");

@@ -41,19 +41,12 @@ export function isStructuredTrpcError(error: Error): boolean {
 const EXPO_FETCH_PREFIX = /^fetch failed:[ \t]*(?:UnexpectedException:[ \t]*)?/i;
 const EXPO_FETCH_LOCATION = /^ \(at [^)\r\n]+\)$/i;
 
-function classifyFetchTransportFailure(error: Error): HandledFailure | null {
-  if (error.name === "AbortError" || error.message.toLowerCase() === "the operation was aborted.") {
-    return "cancelled";
-  }
-  if (error instanceof TypeError) {
-    if (error.message === "Network request failed") return "network_failure";
-    if (error.message === "Network request timed out") return "network_timeout";
-  }
-
-  const prefix = EXPO_FETCH_PREFIX.exec(error.message);
+/** Interpret an Expo fetch message, including its optional native source location. */
+export function classifyExpoFetchFailure(errorMessage: string): HandledFailure | null {
+  const prefix = EXPO_FETCH_PREFIX.exec(errorMessage);
   if (prefix === null) return null;
 
-  const detail = error.message.slice(prefix[0].length);
+  const detail = errorMessage.slice(prefix[0].length);
   const locationStart = detail.indexOf(" (");
   if (locationStart !== -1 && !EXPO_FETCH_LOCATION.test(detail.slice(locationStart))) return null;
 
@@ -74,6 +67,17 @@ function classifyFetchTransportFailure(error: Error): HandledFailure | null {
     default:
       return null;
   }
+}
+
+function classifyFetchTransportFailure(error: Error): HandledFailure | null {
+  if (error.name === "AbortError" || error.message.toLowerCase() === "the operation was aborted.") {
+    return "cancelled";
+  }
+  if (error instanceof TypeError) {
+    if (error.message === "Network request failed") return "network_failure";
+    if (error.message === "Network request timed out") return "network_timeout";
+  }
+  return classifyExpoFetchFailure(error.message);
 }
 
 /** Matches the installed tRPC client `isTRPCErrorResponse` / TRPCClientError envelope. */

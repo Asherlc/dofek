@@ -524,7 +524,7 @@ describe("initBackgroundHealthKitSync", () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
     expect(mockLoggerInfo).toHaveBeenCalledWith(
       "bg-healthkit-sync",
-      "Background HealthKit upload timed out; retrying on next delivery",
+      "Background HealthKit transport failed. Retrying on next delivery.",
     );
     expect(mockCompleteObserverUpdates).toHaveBeenCalledWith(["update-1"], false);
     vi.useRealTimers();
@@ -564,7 +564,7 @@ describe("initBackgroundHealthKitSync", () => {
         expect(mockCaptureException).not.toHaveBeenCalled();
         expect(mockLoggerInfo).toHaveBeenCalledWith(
           "bg-healthkit-sync",
-          "Background HealthKit upload timed out; retrying on next delivery",
+          "Background HealthKit transport failed. Retrying on next delivery.",
         );
         expect(mockCompleteObserverUpdates).toHaveBeenCalledWith(["update-1"], false);
       } finally {
@@ -573,7 +573,11 @@ describe("initBackgroundHealthKitSync", () => {
     },
   );
 
-  it("does not report observer sync result errors that are only transient timeouts", async () => {
+  it.each([
+    "fetch failed: UnexpectedException: The request timed out.",
+    "fetch failed: Could not connect to the server.",
+    "fetch failed: A server with the specified hostname could not be found.",
+  ])("does not report a transient observer sync result error: %s", async (message) => {
     vi.useFakeTimers();
     const client = createMockClient();
     await initBackgroundHealthKitSync(client);
@@ -593,9 +597,7 @@ describe("initBackgroundHealthKitSync", () => {
     vi.mocked(queryWorkoutRoutes).mockResolvedValueOnce([
       { latitude: 37.77, longitude: -122.42, timestamp: "2026-03-22T10:00:00Z" },
     ]);
-    client.healthKitSync.pushWorkoutRoutes.mutate.mockRejectedValueOnce(
-      new Error("fetch failed: UnexpectedException: The request timed out."),
-    );
+    client.healthKitSync.pushWorkoutRoutes.mutate.mockRejectedValueOnce(new Error(message));
 
     const listener = mockAddSampleUpdateListener.mock.calls[0][0];
     listener({
@@ -609,7 +611,7 @@ describe("initBackgroundHealthKitSync", () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
     expect(mockLoggerInfo).toHaveBeenCalledWith(
       "bg-healthkit-sync",
-      "Background HealthKit upload timed out; retrying on next delivery",
+      "Background HealthKit transport failed. Retrying on next delivery.",
     );
     expect(mockCompleteObserverUpdates).toHaveBeenCalledWith(["update-1"], false);
     vi.useRealTimers();

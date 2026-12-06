@@ -1,4 +1,4 @@
-import { isStructuredTrpcError } from "@dofek/telemetry/handled-failure";
+import { classifyExpoFetchFailure, isStructuredTrpcError } from "@dofek/telemetry/handled-failure";
 
 const HEALTHKIT_AUTHORIZATION_NOT_DETERMINED_CODE = "HEALTHKIT_AUTHORIZATION_NOT_DETERMINED";
 const HEALTHKIT_DATABASE_INACCESSIBLE_CODE = "HEALTHKIT_DATABASE_INACCESSIBLE";
@@ -30,16 +30,14 @@ const NON_JSON_PUSH_QUANTITY_SAMPLES_408 =
   /^Non-JSON tRPC response from healthKitSync\.pushQuantitySamples: 408(?: [^,]+)?,/;
 
 export function isTransientNetworkErrorMessage(message: string): boolean {
-  // Match the React Native fetch failure shapes seen in DOFEK-MOBILE-19, including
-  // when the message is prefixed by sync-stage labels or TRPC wrappers. iOS surfaces
-  // the same class of transient failure two ways: a request timeout
-  // (NSURLErrorTimedOut) and a dropped connection (NSURLErrorNetworkConnectionLost,
-  // "The network connection was lost.").
+  // Mixed sync failures should remain reportable even when one operation failed in fetch.
   if (message.includes(";")) return false;
   if (NON_JSON_PUSH_QUANTITY_SAMPLES_408.test(message)) return true;
-  return /fetch failed:\s*(?:UnexpectedException:\s*)?(?:the request timed out\.|the network connection was lost\.|the Internet connection appears to be offline\.|cancelled|canceled)(?: \(at [^)]+\))?$/i.test(
-    message,
-  );
+
+  // Sync stages may prepend an operation name to the native fetch message.
+  const detail = message.toLowerCase();
+  const fetchStart = detail.lastIndexOf("fetch failed:");
+  return fetchStart >= 0 && classifyExpoFetchFailure(detail.slice(fetchStart)) !== null;
 }
 
 export function isBackgroundHealthKitTransientNetworkError(error: unknown): boolean {
