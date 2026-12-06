@@ -1297,7 +1297,7 @@ Collect snapshots during simultaneous web requests, sync and ingestion work,
 and a rolling update. Compare client backends with `max_connections` and leave
 room for operator connections. PostgreSQL tracks replication senders against
 `max_wal_senders`. Compare the snapshots with the
-[Axiom pool gauges](../docs/axiom-observability-runbook.md#postgres-pool-metrics)
+[Axiom pool gauges](../docs/axiom-observability-runbook.md#postgresql-pool-gauges)
 to see whether requests queued for a process pool before a rejection. [PostgreSQL connection settings](https://www.postgresql.org/docs/18/runtime-config-connection.html) ·
 [Replication settings](https://www.postgresql.org/docs/18/runtime-config-replication.html) ·
 [Node-postgres pool sizing](https://node-postgres.com/guides/pool-sizing)

@@ -56,7 +56,7 @@ processors:
     metric_conditions:
       - >-
         (resource.attributes["service.name"] == "dofek-web" or resource.attributes["service.name"] == "dofek-worker")
-        and not IsMatch(metric.name, "^(sync[.]errors[.]total|sync[.]operations[.]total|sync[.]records[.]total|provider[.]http[.]authorization_rejections|provider[.]http[.]timeouts|provider[.]auth[.]events|postgres[.]pool[.]connections[.](total|idle)|postgres[.]pool[.]requests[.]waiting)$")
+        and not IsMatch(metric.name, "^(sync[.]errors[.]total|sync[.]operations[.]total|sync[.]records[.]total|provider[.]http[.]authorization_rejections|provider[.]http[.]timeouts|provider[.]auth[.]events|postgres[.]pool[.](connections[.](total|idle)|requests[.]waiting))$")
 
   # Drop Winston console lines from Docker logs. App services already ship
   # structured logs via OTLP, so keeping both roughly doubles log ingest.

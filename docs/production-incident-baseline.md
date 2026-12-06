@@ -7,12 +7,15 @@
   failed `providerDetail.logs` request for Apple Health sync history. An iOS
   error on the same trace confirms one affected user. The December 6 triage
   found no later matching rejections in retained database logs or the
-  seven-day Sentry search. [Server event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8R/events/e6a22a4ce3964e44b7727422d0fbe022/) ·
+  seven-day Sentry search. A later request batch containing the procedure
+  returned HTTP 200. [Server event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8R/events/e6a22a4ce3964e44b7727422d0fbe022/) ·
   [iOS event](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-38/events/9e311a02ed0244ebbcec2f36ea2779ff/)
 - **Cause and remaining risk.** PostgreSQL ran out of client connections before
   executing the query. Two web replicas and a worker can account for 30 of
   the 40 slots, before other services and replacement tasks are counted. The
-  services that occupied the slots during the incident are unknown.
+  services that occupied the slots during the incident are unknown. The
+  collector allowlist filtered out the web and worker pool gauges until
+  [PR #3616](https://github.com/Asherlc/dofek/pull/3616) enabled them.
   [PostgreSQL error source](https://raw.githubusercontent.com/postgres/postgres/REL_18_STABLE/src/backend/storage/lmgr/proc.c) ·
   [Pool configuration](../src/db/index.ts) · [Swarm configuration](../deploy/docker-compose.yml)
 - **Local validation.** With the production 40-slot limit, three ten-slot web
@@ -24,10 +27,13 @@
   succeeded across the 10-, 9-, and 8-connection settings, which left one,
   four, and seven slots free, respectively. At 12 concurrent users, the
   eight-connection setting increased p95 checkout time from 525 ms to 672 ms.
-- **Follow-up.** Collect pool gauges and session counts by service across
-  representative workload and a release to size background pools. Validate
-  the eight-connection candidate against the full production connection
-  budget and monitor checkout and request latency. [Connection diagnostics](../deploy/README.md#postgres-connection-diagnostics)
+- **Follow-up.** Verify that the web and worker pool gauges arrive in Axiom
+  after the collector rollout. Collect those gauges and session counts by
+  service across representative workload and a release to size background
+  pools. Validate the eight-connection candidate against the full production
+  connection budget and monitor checkout and request latency.
+  [Axiom pool gauges](axiom-observability-runbook.md#postgresql-pool-gauges) ·
+  [Connection diagnostics](../deploy/README.md#postgres-connection-diagnostics)
 
 ## 2026-12-04 — Kafka rejected iPhone motion uploads
 

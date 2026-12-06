@@ -25,8 +25,8 @@ public class BleHeartRateModule: Module {
         Name("BleHeartRate")
 
         Events(
-            "onConnectionStateChanged",
-            "onDeviceStateChanged",
+            "onBleHeartRateConnectionStateChanged",
+            "onBleHeartRateDeviceStateChanged",
             "onDeviceListChanged",
             "onHeartRateMeasurement"
         )
@@ -295,7 +295,7 @@ public class BleHeartRateModule: Module {
 
     private func emitDeviceState(_ snapshot: BleHeartRateDeviceSnapshot) {
         let payload = deviceSnapshotPayload(snapshot)
-        emitOnMainThread("onDeviceStateChanged", payload.mapValues { Optional($0) })
+        emitOnMainThread("onBleHeartRateDeviceStateChanged", payload.mapValues { Optional($0) })
     }
 
     private func emitDeviceListChanged() {
@@ -305,13 +305,13 @@ public class BleHeartRateModule: Module {
     private func emitConnectionEvent(_ event: BleHeartRateConnectionEvent) {
         switch event {
         case .connected(let device):
-            emitOnMainThread("onConnectionStateChanged", [
+            emitOnMainThread("onBleHeartRateConnectionStateChanged", [
                 "state": "connected",
                 "peripheralId": device.id,
                 "name": device.name,
             ])
         case .disconnected(let peripheralId, let error):
-            emitOnMainThread("onConnectionStateChanged", [
+            emitOnMainThread("onBleHeartRateConnectionStateChanged", [
                 "state": "disconnected",
                 "peripheralId": peripheralId,
                 "error": error?.localizedDescription,
@@ -330,7 +330,7 @@ public class BleHeartRateModule: Module {
     }
 
     private func emitRegistryError(deviceId: String, error: Error) {
-        emitOnMainThread("onConnectionStateChanged", [
+        emitOnMainThread("onBleHeartRateConnectionStateChanged", [
             "state": "error",
             "peripheralId": deviceId,
             "error": error.localizedDescription,
