@@ -117,12 +117,22 @@ restore, verify session preservation and subsequent successful authentication.
 · [Fetch polyfill](https://github.com/github/fetch/blob/v3.6.20/fetch.js#L559-L574).
 
 Automatic WHOOP Bluetooth connection attempts at startup and on foreground
-count a native `Error` with code `TIMEOUT` under source `whoop-ble-init-sync` or
-`whoop-ble-foreground-sync` as `bluetooth_timeout`. The mobile app writes an
-informational log for every classified timeout. For current sessions it also
-emits a PostHog `handled_failure` event with kind `bluetooth_timeout`. Other
-Bluetooth failures, unrelated sources, and unexpected underlying causes still
-reach exception reporting.
+count Dofek's `TIMEOUT` deadline as `bluetooth_timeout` and the native
+`WHOOP_BLE_CONNECTION_TIMEOUT` rejection as `bluetooth_link_timeout`. The
+native rejection identifies [Core Bluetooth's connection timeout](https://developer.apple.com/documentation/corebluetooth/cberror-swift.struct/code/connectiontimeout).
+Sources `whoop-ble-init-sync` and `whoop-ble-foreground-sync` emit an
+informational log for each classified timeout and a PostHog `handled_failure`
+event for current sessions. Other Bluetooth failures, unrelated sources, and
+unexpected underlying causes still reach exception reporting. The PostHog
+total counts rejected JavaScript connection calls. The public Swift client
+reports the OS timeout as `WhoopBleError.disconnected` with the native message.
+
+To count native link timeouts, including automatic reconnects with no pending
+JavaScript call, filter `native_connection_event` by `nativeEvent=disconnected`,
+`errorDomain=CBErrorDomain`, and `errorCode=6` in Axiom. Deduplicate by `eventId`
+and use `nativeOccurredAt` and `connectionState` for timing and phase. Check
+for a fresh `lastParsedImuAt` after the interruption to verify capture recovery.
+[WHOOP native connection journal](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility)
 
 The background sync policy also counts known failures reported in sync-specific
 formats as `background_transport`. It includes WHOOP IMU/realtime uploads and
