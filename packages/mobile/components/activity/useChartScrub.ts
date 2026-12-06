@@ -20,6 +20,7 @@ interface ChartScrubOptions {
   series: ActivityChartSeries;
   onHoverIndex?: (index: number | null) => void;
   onHoverTime?: (timestamp: number | null) => void;
+  onSelectTime?: (timestamp: number) => void;
   onScrubStart?: () => void;
   onScrubEnd?: () => void;
 }
@@ -29,6 +30,7 @@ export function useChartScrub({
   series,
   onHoverIndex,
   onHoverTime,
+  onSelectTime,
   onScrubStart,
   onScrubEnd,
 }: ChartScrubOptions) {
@@ -56,13 +58,18 @@ export function useChartScrub({
     [fromX, onHoverIndex, onHoverTime, series.samples],
   );
 
-  const handleTouchEnd = useCallback(() => {
-    scrubStarted.current = false;
-    setTouchIndex(null);
-    onHoverIndex?.(null);
-    onHoverTime?.(null);
-    onScrubEnd?.();
-  }, [onHoverIndex, onHoverTime, onScrubEnd]);
+  const handleTouchEnd = useCallback(
+    (event: GestureResponderEvent, commit: boolean) => {
+      // A tap selects an exact time; a horizontal scrub and a scroll takeover stay previews.
+      if (commit && !scrubStarted.current) onSelectTime?.(fromX(event.nativeEvent.locationX));
+      scrubStarted.current = false;
+      setTouchIndex(null);
+      onHoverIndex?.(null);
+      onHoverTime?.(null);
+      onScrubEnd?.();
+    },
+    [fromX, onHoverIndex, onHoverTime, onSelectTime, onScrubEnd],
+  );
 
   const panResponder = useMemo(
     () =>
@@ -78,8 +85,9 @@ export function useChartScrub({
           }
           handleTouch(event);
         },
-        onPanResponderRelease: handleTouchEnd,
-        onPanResponderTerminate: handleTouchEnd,
+        onPanResponderRelease: (event, { dx, dy }) =>
+          handleTouchEnd(event, Math.abs(dx) <= 10 && Math.abs(dy) <= 10),
+        onPanResponderTerminate: (event) => handleTouchEnd(event, false),
       }),
     [series, onScrubStart, handleTouch, handleTouchEnd],
   );

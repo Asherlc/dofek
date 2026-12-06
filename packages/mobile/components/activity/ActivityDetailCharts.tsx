@@ -10,7 +10,7 @@ import {
   type ClimbingChartAnnotation,
   climbingChartPositions,
 } from "@dofek/training/climbing-chart";
-import { useCallback, useMemo, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Svg, {
   Circle,
@@ -32,6 +32,7 @@ import type { StreamPoint } from "../../../server/src/routers/activity.ts";
 import { colors } from "../../theme";
 import { AccessibleChart } from "../AccessibleChart";
 import { ActivityMetricSourcePicker } from "./ActivityMetricSourcePicker";
+import type { RotationChartBridge } from "./ActivitySensorRotation";
 import { ACTIVITY_CHART_WIDTH } from "./chartDimensions";
 import { useChartScrub } from "./useChartScrub";
 
@@ -93,6 +94,7 @@ export function ActivityMetricsCharts({
   onChartTime,
   onScrubStart,
   onScrubEnd,
+  rotationBridge,
 }: {
   points: StreamPoint[];
   sourceControls: ActivityMetricControl[];
@@ -116,7 +118,28 @@ export function ActivityMetricsCharts({
   onChartTime?: (timestamp: number | null) => void;
   onScrubStart: () => void;
   onScrubEnd: () => void;
+  rotationBridge?: RefObject<RotationChartBridge>;
 }) {
+  const [cursorTime, setCursorTime] = useState<number | null>(null);
+  useEffect(() => {
+    const bridge = rotationBridge?.current;
+    if (!bridge) return;
+    bridge.listener = setCursorTime;
+    setCursorTime(bridge.timestamp);
+    return () => {
+      if (bridge.listener === setCursorTime) bridge.listener = null;
+    };
+  }, [rotationBridge]);
+  const handleSelectTime = useCallback(
+    (timestamp: number) => {
+      const bridge = rotationBridge?.current;
+      if (!bridge) return;
+      bridge.timestamp = timestamp;
+      setCursorTime(timestamp);
+      bridge.select?.(timestamp);
+    },
+    [rotationBridge],
+  );
   const visible = (metric: ActivityMetric) => visibleMetric == null || visibleMetric === metric;
   const visibleControls = sourceControls.filter((metric) => visible(metric.key));
   const sourcePicker = (metric: ActivityMetricControl, showLabel: boolean) => (
@@ -133,6 +156,7 @@ export function ActivityMetricsCharts({
   );
   const scrub = {
     onHoverTime: onChartTime,
+    ...(rotationBridge ? { onSelectTime: handleSelectTime, selectedTime: cursorTime } : {}),
     ...(hasGps || onChartTime ? { onScrubStart, onScrubEnd } : {}),
   };
   const handleTimedHover = useCallback(
@@ -294,6 +318,8 @@ interface ChartProps {
   precision?: number;
   onHoverIndex?: (index: number | null) => void;
   onHoverTime?: (timestamp: number | null) => void;
+  onSelectTime?: (timestamp: number) => void;
+  selectedTime?: number | null;
   onScrubStart?: () => void;
   onScrubEnd?: () => void;
 }
@@ -337,6 +363,8 @@ export function LineChart({
   precision = 0,
   onHoverIndex,
   onHoverTime,
+  onSelectTime,
+  selectedTime = null,
   onScrubStart,
   onScrubEnd,
   climbAnnotations = NO_CLIMB_ANNOTATIONS,
@@ -394,6 +422,7 @@ export function LineChart({
     series,
     onHoverTime: handleHoverTime,
     onHoverIndex,
+    onSelectTime,
     onScrubStart,
     onScrubEnd,
   });
@@ -423,6 +452,14 @@ export function LineChart({
   });
 
   const touchedValue = touchIndex != null ? values.find((v) => v.index === touchIndex) : null;
+  const cursorX =
+    selectedTime !== null &&
+    series.endedAt > series.startedAt &&
+    selectedTime >= series.startedAt &&
+    selectedTime <= series.endedAt
+      ? CHART_PADDING.left +
+        ((selectedTime - series.startedAt) / (series.endedAt - series.startedAt)) * plotWidth
+      : null;
 
   return (
     <AccessibleChart
@@ -521,6 +558,16 @@ export function LineChart({
                   fill={color}
                 />
               ))}
+            {cursorX !== null && (
+              <Line
+                x1={cursorX}
+                y1={CHART_PADDING.top}
+                x2={cursorX}
+                y2={CHART_PADDING.top + plotHeight}
+                stroke={colors.accent}
+                strokeWidth={2}
+              />
+            )}
             {touchedValue != null && (
               <Line
                 x1={toX(touchedValue)}
@@ -567,6 +614,8 @@ export function AreaChart({
   precision = 0,
   onHoverIndex,
   onHoverTime,
+  onSelectTime,
+  selectedTime = null,
   onScrubStart,
   onScrubEnd,
 }: ChartProps) {
@@ -577,6 +626,7 @@ export function AreaChart({
     series,
     onHoverIndex,
     onHoverTime,
+    onSelectTime,
     onScrubStart,
     onScrubEnd,
   });
@@ -592,6 +642,15 @@ export function AreaChart({
   const toX = (sample: (typeof values)[number]) => CHART_PADDING.left + sample.position * plotWidth;
   const toY = (value: number) =>
     CHART_PADDING.top + plotHeight - ((value - minVal) / range) * plotHeight;
+
+  const cursorX =
+    selectedTime !== null &&
+    series.endedAt > series.startedAt &&
+    selectedTime >= series.startedAt &&
+    selectedTime <= series.endedAt
+      ? CHART_PADDING.left +
+        ((selectedTime - series.startedAt) / (series.endedAt - series.startedAt)) * plotWidth
+      : null;
 
   const baselineY = CHART_PADDING.top + plotHeight;
 
@@ -689,6 +748,16 @@ export function AreaChart({
                   fill={color}
                 />
               ))}
+            {cursorX !== null && (
+              <Line
+                x1={cursorX}
+                y1={CHART_PADDING.top}
+                x2={cursorX}
+                y2={CHART_PADDING.top + plotHeight}
+                stroke={colors.accent}
+                strokeWidth={2}
+              />
+            )}
             {touchedValue != null && (
               <Line
                 x1={toX(touchedValue)}

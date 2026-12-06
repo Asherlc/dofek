@@ -25,6 +25,7 @@ export const capturedOptions: Array<Record<string, unknown>> = [];
 export const capturedEvents: Array<
   Record<string, (...params: Array<Record<string, unknown>>) => void>
 > = [];
+export const capturedChartReady: Array<(instance: unknown) => void> = [];
 
 vi.mock("maplibre-gl", async () => {
   const helper = await import("../lib/maplibre-test-helpers.ts");
@@ -47,9 +48,11 @@ vi.mock("echarts-for-react", () => ({
   default: (props: {
     option: Record<string, unknown>;
     onEvents?: Record<string, (...params: Array<Record<string, unknown>>) => void>;
+    onChartReady?: (instance: unknown) => void;
   }) => {
     capturedOptions.push(props.option);
     if (props.onEvents) capturedEvents.push(props.onEvents);
+    if (props.onChartReady) capturedChartReady.push(props.onChartReady);
     return <div data-testid="echarts" />;
   },
 }));
@@ -633,6 +636,7 @@ export function resetActivityDetailPageMocks() {
 export function renderWithUnits(ui: ReactNode, unitSystem: UnitSystem = "metric") {
   capturedOptions.length = 0;
   capturedEvents.length = 0;
+  capturedChartReady.length = 0;
   maplibreTestHelpers.resetMaps();
   mockStrengthExercisesUseQuery.mockClear();
   mockHangboardDetailsUseQuery.mockClear();

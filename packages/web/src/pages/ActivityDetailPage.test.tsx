@@ -36,6 +36,7 @@ import {
 } from "./ActivityDetailPage.fixtures.ts";
 import {
   activityRouteParams,
+  capturedChartReady,
   capturedEvents,
   capturedOptions,
   maps,
@@ -89,7 +90,10 @@ beforeAll(async () => {
   ActivityDetailPage = (await import("./ActivityDetailPage.tsx")).ActivityDetailPage;
 });
 
-afterEach(resetActivityDetailPageMocks);
+afterEach(() => {
+  resetActivityDetailPageMocks();
+  vi.useRealTimers();
+});
 
 describe("ActivityDetailPage", () => {
   it("checks Ghost availability for the canonical activity independent of the ordinary GPS map", () => {
@@ -144,6 +148,54 @@ describe("ActivityDetailPage", () => {
     act(() => globalout());
     expect(screen.queryByText(formatTimeOnly(new Date(timestamp), { seconds: true }))).toBeNull();
   });
+  it("a chart click selects an exact time, pauses rotation, and leaves the cursor after pointer exit", async () => {
+    mockSensorRotationDevicesUseQuery.mockReturnValue(
+      queryResult<AppRouterOutputs["activitySensorRotation"]["devices"]>(rotationDevices),
+    );
+    mockRouteUseQuery.mockReturnValue(queryResult({ status: "ready", points: [] }));
+    renderWithUnits(
+      <QueryClientProvider client={new QueryClient()}>
+        <ActivityDetailPage />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Load rotation" }));
+    const timeline = await screen.findByLabelText("Rotation timeline");
+    const selected = Date.parse(mockActivity.startedAt) + 30_000;
+    const zrHandlers: Record<string, (event: Record<string, unknown>) => void> = {};
+    const convertToPixel = vi.fn(() => 180);
+    const chart = {
+      containPixel: vi.fn(() => true),
+      convertFromPixel: vi.fn(() => selected),
+      convertToPixel,
+      getZr: () => ({
+        on: (name: string, handler: (event: Record<string, unknown>) => void) => {
+          zrHandlers[name] = handler;
+        },
+        off: (name: string, handler: (event: Record<string, unknown>) => void) => {
+          if (zrHandlers[name] === handler) delete zrHandlers[name];
+        },
+      }),
+      on: vi.fn(),
+      off: vi.fn(),
+    };
+    act(() => capturedChartReady.at(-1)?.(chart));
+    act(() => zrHandlers.click?.({ offsetX: 180, offsetY: 100 }));
+    expect(timeline).toHaveProperty("value", "30");
+    expect(screen.getByRole("button", { name: "Play rotation" })).toBeTruthy();
+    const cursor = screen.getByTestId("rotation-cursor");
+    expect(cursor.style.left).toBe("180px");
+
+    const { globalout } = capturedEvents.find((events) => events.legendselectchanged != null) ?? {};
+    act(() => globalout?.({}));
+    expect(screen.getByTestId("rotation-cursor")).toBe(cursor);
+
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));
+    convertToPixel.mockReturnValue(190);
+    act(() => vi.advanceTimersByTime(100));
+    expect(cursor.style.left).toBe("190px");
+  });
+
   it("uses the server's surrounding HR observations for a climbing activity", async () => {
     mockActivityByIdUseQuery.mockReturnValue(
       queryResult({ ...mockActivity, activityType: "climbing" }),

@@ -17,17 +17,20 @@ vi.mock("echarts-for-react", () => ({
     style,
     notMerge,
     opts,
+    onChartReady,
   }: {
     option: Record<string, unknown>;
     style: Record<string, unknown>;
     notMerge: boolean;
     opts?: Record<string, unknown>;
+    onChartReady?: (instance: unknown) => void;
   }) => (
     <div
       data-testid="echarts-mock"
       data-option={JSON.stringify(option)}
       data-not-merge={String(notMerge)}
       data-opts={opts ? JSON.stringify(opts) : undefined}
+      data-ready={String(typeof onChartReady === "function")}
       style={style satisfies React.CSSProperties}
     />
   ),
@@ -242,6 +245,11 @@ describe("DofekChart", () => {
     render(<DofekChart option={{}} />);
     const chart = screen.getByTestId("echarts-mock");
     expect(chart.getAttribute("data-not-merge")).toBe("true");
+  });
+
+  it("forwards onChartReady for callers that need the chart instance", () => {
+    render(<DofekChart option={{}} onChartReady={() => {}} />);
+    expect(screen.getByTestId("echarts-mock").getAttribute("data-ready")).toBe("true");
   });
 
   it("passes opts to ECharts", () => {

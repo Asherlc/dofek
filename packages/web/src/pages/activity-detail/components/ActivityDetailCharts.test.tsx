@@ -5,6 +5,7 @@ import { activityMetricSourcePreview } from "@dofek/training/fixtures/activity-m
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { init, setPlatformAPI } from "echarts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { RotationChartBridge } from "../../../components/ActivitySensorRotation.tsx";
 import { buildChartTable } from "../../../components/chart-accessibility.ts";
 import {
   args,
@@ -22,7 +23,20 @@ const captured = vi.hoisted(() => {
   const option: Record<string, unknown> = {};
   const events: Record<string, (params: Record<string, unknown>) => void> = {};
   const replaceMerge: string[] = [];
-  return { option, events, notMerge: true, renders: 0, replaceMerge };
+  let onChartReady: ((instance: unknown) => void) | undefined;
+  return {
+    option,
+    events,
+    replaceMerge,
+    notMerge: true,
+    renders: 0,
+    set onChartReady(value: ((instance: unknown) => void) | undefined) {
+      onChartReady = value;
+    },
+    get onChartReady() {
+      return onChartReady;
+    },
+  };
 });
 
 vi.mock("echarts-for-react", () => ({
@@ -31,17 +45,20 @@ vi.mock("echarts-for-react", () => ({
     onEvents,
     notMerge,
     replaceMerge,
+    onChartReady,
   }: {
     option: Record<string, unknown>;
     onEvents: typeof captured.events;
     notMerge: boolean;
     replaceMerge?: string[];
+    onChartReady?: (instance: unknown) => void;
   }) => {
     captured.renders += 1;
     captured.option = option;
     captured.events = onEvents;
     captured.notMerge = notMerge;
     captured.replaceMerge = replaceMerge ?? [];
+    captured.onChartReady = onChartReady;
     return null;
   },
 }));
@@ -719,6 +736,92 @@ describe("MetricsChart sparse readings", () => {
     captured.events.updateAxisPointer?.({ axesInfo: [{ value: timestamp }] });
     captured.events.globalout?.({});
     expect(onHoverTime).toHaveBeenLastCalledWith(null);
+  });
+
+  function fakeChart(time: number) {
+    const zrHandlers: Record<string, (event: Record<string, unknown>) => void> = {};
+    const renderListeners: Array<() => void> = [];
+    const convertToPixel = vi.fn(() => 360);
+    return {
+      containPixel: vi.fn(() => true),
+      convertFromPixel: vi.fn(() => time),
+      convertToPixel,
+      getZr: () => ({
+        on: (name: string, handler: (event: Record<string, unknown>) => void) => {
+          zrHandlers[name] = handler;
+        },
+        off: (name: string, handler: (event: Record<string, unknown>) => void) => {
+          if (zrHandlers[name] === handler) delete zrHandlers[name];
+        },
+      }),
+      on: (name: string, handler: () => void) => {
+        if (name === "rendered") renderListeners.push(handler);
+      },
+      off: (name: string, handler: () => void) => {
+        if (name !== "rendered") return;
+        const index = renderListeners.indexOf(handler);
+        if (index >= 0) renderListeners.splice(index, 1);
+      },
+      click: (target?: unknown, x = 120, y = 100) =>
+        zrHandlers.click?.({ offsetX: x, offsetY: y, target }),
+      rendered: () => {
+        for (const handler of renderListeners) handler();
+      },
+      convertToPixelCalls: convertToPixel,
+    };
+  }
+
+  it("selects an exact plot time on a blank click and keeps the cursor after pointer exit", () => {
+    const selected = Date.parse(points[0].recordedAt) + 17_000;
+    const chart = fakeChart(selected);
+    const rotationBridge: { current: RotationChartBridge } = {
+      current: {
+        timestamp: null,
+        listener: null,
+        select: vi.fn(),
+      },
+    };
+    const { container } = render(<MetricsChart {...args} rotationBridge={rotationBridge} />);
+    act(() => captured.onChartReady?.(chart));
+    act(() => chart.click());
+    expect(rotationBridge.current.select).toHaveBeenCalledExactlyOnceWith(selected);
+
+    const cursor = container.querySelector<HTMLDivElement>('[data-testid="rotation-cursor"]');
+    expect(cursor?.style.left).toBe("360px");
+    expect(cursor?.style.display).toBe("block");
+
+    act(() => captured.events.globalout?.({}));
+    expect(container.querySelector('[data-testid="rotation-cursor"]')).not.toBeNull();
+    expect(cursor?.style.left).toBe("360px");
+
+    const advanced = selected + 100;
+    act(() => {
+      rotationBridge.current.timestamp = advanced;
+      rotationBridge.current.listener?.(advanced);
+      chart.convertToPixel.mockReturnValue(128);
+      chart.rendered();
+    });
+    expect(cursor?.style.left).toBe("128px");
+    expect(chart.convertToPixelCalls).toHaveBeenCalledWith({ xAxisIndex: 0 }, advanced);
+  });
+
+  it("pins a plot click on a chart element without a rotation player and excludes clicks outside the grid", () => {
+    const selected = Date.parse(points[0].recordedAt);
+    const chart = fakeChart(selected);
+    const rotationBridge: { current: RotationChartBridge } = {
+      current: {
+        timestamp: null,
+        listener: null,
+        select: null,
+      },
+    };
+    render(<MetricsChart {...args} rotationBridge={rotationBridge} />);
+    act(() => captured.onChartReady?.(chart));
+    chart.containPixel.mockReturnValueOnce(false);
+    act(() => chart.click({}));
+    expect(rotationBridge.current.timestamp).toBeNull();
+    act(() => chart.click({}));
+    expect(rotationBridge.current.timestamp).toBe(selected);
   });
 
   it("connects regular HR readings across timestamps belonging to other metrics", () => {
