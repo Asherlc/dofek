@@ -120,6 +120,7 @@ services:
       CLICKHOUSE_URL: http://default:${CLICKHOUSE_PASSWORD_ENCODED:?CLICKHOUSE_PASSWORD_ENCODED is required}@clickhouse:8123
       REDIS_URL: redis://redis:6379
       OTEL_SERVICE_NAME: dofek-web
+      PGAPPNAME: dofek-web
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${DEPLOY_ENVIRONMENT:-production}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://collector:4318/v1/logs
@@ -186,6 +187,7 @@ services:
       CLICKHOUSE_URL: http://default:${CLICKHOUSE_PASSWORD_ENCODED:?CLICKHOUSE_PASSWORD_ENCODED is required}@clickhouse:8123
       REDIS_URL: redis://redis:6379
       OTEL_SERVICE_NAME: dofek-worker
+      PGAPPNAME: dofek-worker
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${DEPLOY_ENVIRONMENT:-production}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://collector:4318/v1/logs
@@ -241,6 +243,7 @@ services:
       ANALYTICS_BUILD_INTERVAL_SECONDS: ${ANALYTICS_BUILD_INTERVAL_SECONDS:?ANALYTICS_BUILD_INTERVAL_SECONDS is required}
       ANALYTICS_BUILD_RETRY_DELAY_SECONDS: ${ANALYTICS_BUILD_RETRY_DELAY_SECONDS:?ANALYTICS_BUILD_RETRY_DELAY_SECONDS is required}
       OTEL_SERVICE_NAME: dofek-analytics-worker
+      PGAPPNAME: dofek-analytics-worker
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${DEPLOY_ENVIRONMENT:-production}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://collector:4318/v1/logs
@@ -279,6 +282,7 @@ services:
       CLICKHOUSE_URL: http://default:${CLICKHOUSE_PASSWORD_ENCODED:?CLICKHOUSE_PASSWORD_ENCODED is required}@clickhouse:8123
       CDC_HEALTH_INTERVAL_SECONDS: ${CDC_HEALTH_INTERVAL_SECONDS:-300}
       OTEL_SERVICE_NAME: dofek-cdc-health
+      PGAPPNAME: dofek-cdc-health
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${DEPLOY_ENVIRONMENT:-production}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://collector:4318/v1/logs
@@ -317,6 +321,7 @@ services:
       CLICKHOUSE_URL: http://default:${CLICKHOUSE_PASSWORD_ENCODED:?CLICKHOUSE_PASSWORD_ENCODED is required}@clickhouse:8123
       REDIS_URL: redis://redis:6379
       OTEL_SERVICE_NAME: dofek-processing-reconciliation
+      PGAPPNAME: dofek-processing-reconciliation
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${DEPLOY_ENVIRONMENT:-production}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://collector:4318/v1/logs
@@ -489,6 +494,7 @@ services:
       DATABASE_URL: postgres://health:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/health
       CLICKHOUSE_URL: http://default:${CLICKHOUSE_PASSWORD_ENCODED:?CLICKHOUSE_PASSWORD_ENCODED is required}@clickhouse:8123
       OTEL_SERVICE_NAME: dofek-metric-stream-clickhouse-sink
+      PGAPPNAME: dofek-metric-stream-clickhouse-sink
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${DEPLOY_ENVIRONMENT:-production}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://collector:4318/v1/logs
@@ -519,6 +525,7 @@ services:
     environment:
       <<: *metric-stream-clickhouse-sink-environment
       OTEL_SERVICE_NAME: dofek-metric-stream-live-clickhouse-sink
+      PGAPPNAME: dofek-metric-stream-live-clickhouse-sink
 
   metric-stream-history-clickhouse-sink:
     <<: *metric-stream-clickhouse-sink
@@ -526,6 +533,7 @@ services:
     environment:
       <<: *metric-stream-clickhouse-sink-environment
       OTEL_SERVICE_NAME: dofek-metric-stream-history-clickhouse-sink
+      PGAPPNAME: dofek-metric-stream-history-clickhouse-sink
 
   metric-stream-r2-archive: &metric-stream-r2-archive
     image: docker.redpanda.com/redpandadata/connect:4.99.0
@@ -854,7 +862,7 @@ services:
     volumes:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     configs:
-      - source: otel_collector_config_v7
+      - source: otel_collector_config_v9
         target: /etc/otelcol-contrib/config.yaml
 
   ota:
@@ -997,7 +1005,7 @@ configs:
   # Swarm config objects are immutable: when otel-collector-config.yaml changes,
   # bump this key's version suffix (e.g. _v2) so a new config object is created
   # and the collector rolls onto it — same convention as netdata_db_limits_v2.
-  otel_collector_config_v7:
+  otel_collector_config_v9:
     file: ./otel-collector-config.yaml
   kafka_jmx_exporter_v1:
     file: ./kafka/jmx-exporter.yaml

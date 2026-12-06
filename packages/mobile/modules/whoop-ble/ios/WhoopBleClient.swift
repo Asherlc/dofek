@@ -359,6 +359,8 @@ public final class WhoopBleClient: @unchecked Sendable {
             .characteristicsNotFound
         case .notificationSubscriptionFailed(let detail):
             .notificationSubscriptionFailed(detail)
+        case .cancelled:
+            .disconnected(nil)
         case .disconnected(let detail):
             .disconnected(detail)
         }

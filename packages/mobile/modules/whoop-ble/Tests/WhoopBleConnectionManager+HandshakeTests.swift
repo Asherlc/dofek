@@ -443,8 +443,9 @@ final class WhoopBleHandshakeTests: XCTestCase {
         waitForExpectations(timeout: 1)
         manager.finishConnect(.success(true))
         XCTAssertEqual(results.count, 1)
-        guard case .failure(.disconnected(nil)) = results.first else {
-            return XCTFail("Expected explicit cancellation to settle as disconnected")
+        guard case .failure(let error) = results.first else {
+            return XCTFail("Expected explicit disconnect to reject the pending connection")
         }
+        XCTAssertEqual(error.rejection.code, "CONNECT_CANCELLED")
     }
 }

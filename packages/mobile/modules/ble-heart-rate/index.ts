@@ -165,14 +165,14 @@ export interface ConnectionStateEvent {
 export function addConnectionStateListener(
   callback: (event: ConnectionStateEvent) => void,
 ): EventSubscription {
-  return BleHeartRateModule.addListener("onConnectionStateChanged", callback);
+  return BleHeartRateModule.addListener("onBleHeartRateConnectionStateChanged", callback);
 }
 
 /** Subscribe to a persisted monitor's latest native snapshot. */
 export function addDeviceStateListener(
   callback: (snapshot: BleHeartRateDeviceSnapshot) => void,
 ): EventSubscription {
-  return BleHeartRateModule.addListener("onDeviceStateChanged", (event: unknown) =>
+  return BleHeartRateModule.addListener("onBleHeartRateDeviceStateChanged", (event: unknown) =>
     callback(BleHeartRateDeviceSnapshotSchema.parse(event)),
   );
 }

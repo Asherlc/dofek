@@ -46,24 +46,28 @@ This directory contains background job processing logic using BullMQ and Redis.
 
 ## WHOOP cloud alarms
 
-Alarm requests are enqueued by [enqueue-whoop-alarm.ts](enqueue-whoop-alarm.ts),
-and the [router](../../packages/server/src/routers/whoop-alarm.ts) waits 20
-seconds for the job. A result reported after that boundary falls outside the
-request counter. The worker classifies failures before BullMQ can turn an
-exception into a message. It returns `networkFailure` for confirmed transport
-failures. See [worker-queues.ts](worker-queues.ts) and
-[process-whoop-alarm-job.ts](process-whoop-alarm-job.ts).
+`whoop.alarm.network.failures` is a native OTel counter exposed through the
+existing metrics pipeline (OTLP → collector → Axiom). It counts confirmed
+transport failures during WHOOP cloud alarm requests with phase `queue`
+(confirmed failure while enqueueing/waiting) or `worker` (confirmed failure in
+the worker). The worker records the metric before throwing the typed
+`WhoopAlarmNetworkFailure` marker (`WHOOP alarm request failed due to a network error`).
+BullMQ preserves that marker as the failed-job message. The router maps that
+marker to the existing HTTP 502 and does not recount it. Unknown failures remain
+reportable. The router waits 20 seconds for the job but a worker failure that
+arrives after that wait is still counted by the worker. During compatible
+rollout, an older API replica may still return HTTP 502 and emit its existing
+Sentry exception for the worker marker until replaced. Missing credentials
+still return HTTP 412. Counted scope includes Redis, PostgreSQL, and WHOOP
+transport failures during alarm handling.
 
-The `whoop_alarm_network_failures_total` counter is exposed on the existing web
-`/metrics` registry ([metrics.ts](../../packages/server/src/lib/metrics.ts)).
-It counts confirmed transport failures encountered while enqueuing an alarm
-request or reported by the worker within that wait. That scope includes Redis,
-PostgreSQL, and WHOOP transport failures during alarm handling. The router
-increments the counter once per request and preserves the existing HTTP 502
-response. Failures without that classification evidence remain on the existing
-error path, as shown in the
-[router](../../packages/server/src/routers/whoop-alarm.ts) and the
-[classifier's colocated test](process-whoop-alarm-job.test.ts).
+[enqueue-whoop-alarm.ts](enqueue-whoop-alarm.ts),
+[worker-queues.ts](worker-queues.ts),
+[worker-events.ts](worker-events.ts),
+[process-whoop-alarm-job.ts](process-whoop-alarm-job.ts),
+[the router](../../packages/server/src/routers/whoop-alarm.ts),
+[collector config](../../deploy/otel-collector-config.yaml), and the colocated
+[classifier test](process-whoop-alarm-job.test.ts).
 
 ## Provider execution ordering
 

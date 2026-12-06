@@ -1,5 +1,8 @@
+import {
+  recordWhoopAlarmNetworkFailure,
+  WHOOP_ALARM_NETWORK_FAILURE_MESSAGE,
+} from "dofek/jobs/process-whoop-alarm-job";
 import { describe, expect, it, vi } from "vitest";
-import { registry } from "../lib/metrics.ts";
 import { whoopAlarmRouter } from "./whoop-alarm.ts";
 
 const { enqueue, captureException } = vi.hoisted(() => ({
@@ -9,6 +12,14 @@ const { enqueue, captureException } = vi.hoisted(() => ({
 
 vi.mock("dofek/jobs/enqueue-whoop-alarm", () => ({ enqueueWhoopAlarm: enqueue }));
 vi.mock("dofek/lib/error-reporting", () => ({ captureException }));
+vi.mock("dofek/jobs/process-whoop-alarm-job", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("dofek/jobs/process-whoop-alarm-job")>();
+  return {
+    ...actual,
+    isWhoopAlarmNetworkFailure: vi.fn(actual.isWhoopAlarmNetworkFailure),
+    recordWhoopAlarmNetworkFailure: vi.fn(),
+  };
+});
 vi.mock("../trpc.ts", async () => {
   const { initTRPC, TRPCError } = await import("@trpc/server");
   const trpc = initTRPC.context<{ userId: string | null }>().create();
@@ -24,13 +35,6 @@ vi.mock("../trpc.ts", async () => {
 const timezone = "America/Los_Angeles";
 const gatewayMessage =
   "The WHOOP alarm service is unavailable. Check that WHOOP is connected in Dofek and refresh before trying again.";
-
-async function networkFailureCount(): Promise<number> {
-  const metric = registry.getSingleMetric("whoop_alarm_network_failures_total");
-  if (!metric) return 0;
-  const { values } = await metric.get();
-  return values[0]?.value ?? 0;
-}
 
 const state = {
   enabled: true,
@@ -105,7 +109,7 @@ describe("whoopAlarmRouter", () => {
 
   it("maps connectionRequired to PRECONDITION_FAILED without counting a network failure", async () => {
     captureException.mockClear();
-    const before = await networkFailureCount();
+    vi.mocked(recordWhoopAlarmNetworkFailure).mockClear();
     enqueue.mockResolvedValueOnce({ error: "connectionRequired" });
     const caller = whoopAlarmRouter.createCaller({ userId: "signed-in-user" });
     await expect(caller.schedule({ timezone })).rejects.toMatchObject({
@@ -117,12 +121,12 @@ describe("whoopAlarmRouter", () => {
       timezone,
     });
     expect(captureException).not.toHaveBeenCalled();
-    expect(await networkFailureCount()).toBe(before);
+    expect(recordWhoopAlarmNetworkFailure).not.toHaveBeenCalled();
   });
 
   it("reports unknown queue failures and returns a gateway error", async () => {
     captureException.mockClear();
-    const before = await networkFailureCount();
+    vi.mocked(recordWhoopAlarmNetworkFailure).mockClear();
     const failure = new Error("Queue connection failed");
     enqueue.mockRejectedValueOnce(failure);
     const caller = whoopAlarmRouter.createCaller({ userId: "signed-in-user" });
@@ -133,12 +137,12 @@ describe("whoopAlarmRouter", () => {
     expect(captureException).toHaveBeenCalledExactlyOnceWith(failure, {
       tags: { operation: "whoopAlarm" },
     });
-    expect(await networkFailureCount()).toBe(before);
+    expect(recordWhoopAlarmNetworkFailure).not.toHaveBeenCalled();
   });
 
   it("counts a confirmed enqueue transport failure once and suppresses Sentry", async () => {
     captureException.mockClear();
-    const before = await networkFailureCount();
+    vi.mocked(recordWhoopAlarmNetworkFailure).mockClear();
     const cause = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:6379"), {
       code: "ECONNREFUSED",
     });
@@ -148,20 +152,20 @@ describe("whoopAlarmRouter", () => {
       code: "BAD_GATEWAY",
       message: gatewayMessage,
     });
-    expect(await networkFailureCount()).toBe(before + 1);
+    expect(recordWhoopAlarmNetworkFailure).toHaveBeenCalledExactlyOnceWith("queue");
     expect(captureException).not.toHaveBeenCalled();
   });
 
-  it("counts a typed worker network result once and suppresses Sentry", async () => {
+  it("maps a failed job with the exact WHOOP network marker to 502 without recounting or Sentry", async () => {
     captureException.mockClear();
-    const before = await networkFailureCount();
-    enqueue.mockResolvedValueOnce({ error: "networkFailure" });
+    vi.mocked(recordWhoopAlarmNetworkFailure).mockClear();
+    enqueue.mockRejectedValueOnce(new Error(WHOOP_ALARM_NETWORK_FAILURE_MESSAGE));
     const caller = whoopAlarmRouter.createCaller({ userId: "signed-in-user" });
     await expect(caller.schedule({ timezone })).rejects.toMatchObject({
       code: "BAD_GATEWAY",
       message: gatewayMessage,
     });
-    expect(await networkFailureCount()).toBe(before + 1);
+    expect(recordWhoopAlarmNetworkFailure).not.toHaveBeenCalled();
     expect(captureException).not.toHaveBeenCalled();
   });
 });

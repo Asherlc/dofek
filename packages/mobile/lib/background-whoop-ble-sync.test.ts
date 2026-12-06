@@ -192,9 +192,9 @@ describe("native WHOOP lifecycle", () => {
     );
     expect(Alert.alert).not.toHaveBeenCalled();
   });
-  it("still reports unrelated WHOOP connect failures to Sentry", async () => {
+  it.each(["TIMEOUT", "CONNECT_CANCELLED"])("reports %s during active startup", async (code) => {
     const native = deps();
-    const failure = Object.assign(new Error("Connection timed out"), { code: "TIMEOUT" });
+    const failure = Object.assign(new Error("Connection failed"), { code });
     native.connect.mockRejectedValueOnce(failure);
     await initBackgroundWhoopBleSync(context, native);
     expect(telemetry.captureException).toHaveBeenCalledWith(failure, {
@@ -203,6 +203,47 @@ describe("native WHOOP lifecycle", () => {
     });
     expect(native.startImuStreaming).not.toHaveBeenCalled();
   });
+  it.each([
+    { phase: "startup", code: "CONNECT_CANCELLED", reportsFailure: false },
+    { phase: "foreground", code: "CONNECT_CANCELLED", reportsFailure: false },
+    { phase: "startup", code: "DISCONNECTED", reportsFailure: true },
+  ])(
+    "reports $code from retired $phase only when unexpected",
+    async ({ phase, code, reportsFailure }) => {
+      const native = deps();
+      const failure = Object.assign(new Error("Disconnected"), { code });
+      const started = deferred<void>();
+      const settled = deferred<void>();
+      native.connect.mockImplementationOnce(async () => {
+        started.resolve(undefined);
+        await settled.promise;
+        throw failure;
+      });
+      native.disconnect.mockImplementationOnce(() => settled.resolve(undefined));
+      if (phase === "foreground") {
+        native.findWhoop.mockResolvedValueOnce(null);
+        await initBackgroundWhoopBleSync(context, native);
+      }
+      const connecting =
+        phase === "startup" ? initBackgroundWhoopBleSync(context, native) : stateChanged("active");
+      await started.promise;
+
+      const replacement = deps();
+      await initBackgroundWhoopBleSync({ ...context, token: "replacement" }, replacement);
+      await connecting;
+
+      if (reportsFailure) {
+        expect(telemetry.captureException).toHaveBeenCalledWith(failure, {
+          source: "whoop-ble-init-sync",
+          retiredLifetime: true,
+        });
+      } else {
+        expect(telemetry.captureException).not.toHaveBeenCalled();
+      }
+      expect(native.disconnect).toHaveBeenCalledOnce();
+      expect(replacement.startImuStreaming).toHaveBeenCalledOnce();
+    },
+  );
   it("background refresh flushes without requiring a connection", async () => {
     AppState.currentState = "background";
     const native = deps();

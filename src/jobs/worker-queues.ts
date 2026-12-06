@@ -40,8 +40,10 @@ import { processSyncJob } from "./process-sync-job.ts";
 import {
   isWhoopAlarmNetworkFailure,
   processWhoopAlarmJob,
+  recordWhoopAlarmNetworkFailure,
   type WhoopAlarmJobData,
   type WhoopAlarmJobResult,
+  WhoopAlarmNetworkFailure,
 } from "./process-whoop-alarm-job.ts";
 import { processZipEntryExtractJob } from "./process-zip-entry-extract-job.ts";
 import { createProviderDataDeletionDependencies } from "./provider-data-deletion-dependencies.ts";
@@ -383,7 +385,10 @@ export function createWorkerQueues({
           return result ?? { error: "accountUnavailable" };
         } catch (error) {
           // Classify before BullMQ replaces the typed error with a message.
-          if (isWhoopAlarmNetworkFailure(error)) return { error: "networkFailure" };
+          if (isWhoopAlarmNetworkFailure(error)) {
+            recordWhoopAlarmNetworkFailure("worker");
+            throw new WhoopAlarmNetworkFailure();
+          }
           throw error;
         }
       }),

@@ -3,6 +3,7 @@
 import { ProviderRequestTimeoutError } from "@dofek/provider-http/rate-limit";
 import { WhoopClient } from "@dofek/whoop/client";
 import type { WhoopAuthToken } from "@dofek/whoop/types";
+import { metrics } from "@opentelemetry/api";
 import { z } from "zod";
 import type { SyncDatabase } from "../db/index.ts";
 import {
@@ -51,7 +52,6 @@ export const whoopAlarmJobResultSchema = z.union([
       "requestExpired",
       "accountUnavailable",
       "connectionRequired",
-      "networkFailure",
     ]),
   }),
 ]);
@@ -71,6 +71,31 @@ const WHOOP_ALARM_TRANSPORT_CODES = new Set([
   "UND_ERR_BODY_TIMEOUT",
   "UND_ERR_SOCKET",
 ]);
+
+const whoopAlarmMeter = metrics.getMeter("dofek-whoop-alarm", "1.0.0");
+const whoopAlarmNetworkFailures = whoopAlarmMeter.createCounter("whoop.alarm.network.failures", {
+  description: "WHOOP alarm requests that reached a confirmed transport failure",
+  unit: "{failures}",
+});
+
+export function recordWhoopAlarmNetworkFailure(phase: "queue" | "worker"): void {
+  whoopAlarmNetworkFailures.add(1, { phase });
+}
+
+export const WHOOP_ALARM_NETWORK_FAILURE_MESSAGE =
+  "WHOOP alarm request failed due to a network error";
+
+export class WhoopAlarmNetworkFailure extends Error {
+  override name = "WhoopAlarmNetworkFailure";
+
+  constructor() {
+    super(WHOOP_ALARM_NETWORK_FAILURE_MESSAGE);
+  }
+}
+
+export function isWhoopAlarmNetworkFailureMessage(message: unknown): boolean {
+  return message === WHOOP_ALARM_NETWORK_FAILURE_MESSAGE;
+}
 
 function hasNetworkEvidence(error: unknown, ancestors: Set<unknown>, confirmed = false): boolean {
   if (error === null || typeof error !== "object") return confirmed;

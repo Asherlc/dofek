@@ -124,6 +124,7 @@ The collector forwards the following application counters to
 | `provider.http.authorization_rejections` | `provider`, `status_code` | Upstream HTTP 401 and 403 responses. |
 | `provider.http.timeouts` | `provider` | Requests classified as provider timeouts. |
 | `provider.auth.events` | `provider`, `event` | Credential lifecycle events. Filter for `sign_in_failed` or `refresh_failed` to see failures. |
+| `whoop.alarm.network.failures` | `phase` | Confirmed WHOOP alarm transport failures. `phase` is `queue` or `worker`. |
 
 The app exporters send delta values. Use `sum` over the selected interval to
 count recorded increments. An empty panel means the query found no samples in
@@ -150,6 +151,23 @@ counter and dimensions in Axiom for that release and time window. Record the
 query and sample with the release evidence. This checks delivery from the
 provider code through the deployed exporter and collector to Axiom.
 See the [provider failure reporting policy](sentry.md#provider-sync-failures).
+
+## PostgreSQL pool gauges
+
+The collector forwards the web and worker pools' `postgres.pool.connections.total`,
+`postgres.pool.connections.idle`, and `postgres.pool.requests.waiting` gauges to
+`dofek-host-metrics`. In Axiom Metrics Builder, inspect `service.name` and
+`service.instance.id` across the same time window. Compare the samples with
+[PostgreSQL session counts](../deploy/README.md#postgres-connection-diagnostics)
+and the database's connection limit during peak load and rollouts before tuning
+a pool. The session counts also include other services and the worker's
+separate advisory-lock pool.
+[Pool instrumentation](../src/db/pool-metrics.ts) ·
+[PostgreSQL session statistics](https://www.postgresql.org/docs/18/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW).
+
+After rollout, confirm that all three gauges and the existing provider counters
+appear for the running web and worker instances in Axiom. See
+[Metrics Builder](https://axiom.co/docs/query-data/explore#query-metrics).
 
 ## Traefik server-error access logs
 

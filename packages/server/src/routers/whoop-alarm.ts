@@ -2,12 +2,13 @@ import { TRPCError } from "@trpc/server";
 import { enqueueWhoopAlarm } from "dofek/jobs/enqueue-whoop-alarm";
 import {
   isWhoopAlarmNetworkFailure,
+  recordWhoopAlarmNetworkFailure,
+  WHOOP_ALARM_NETWORK_FAILURE_MESSAGE,
   type WhoopAlarmJobData,
   whoopAlarmInputs,
 } from "dofek/jobs/process-whoop-alarm-job";
 import { captureException } from "dofek/lib/error-reporting";
 import { whoopAlarmStateSchema } from "dofek/providers/whoop/alarm-schedule";
-import { whoopAlarmNetworkFailuresTotal } from "../lib/metrics.ts";
 import { protectedProcedure, router } from "../trpc.ts";
 
 const unavailableMessage =
@@ -22,8 +23,11 @@ async function runAlarmOperation(userId: string, operation: WhoopAlarmJobData["o
   try {
     result = await enqueueWhoopAlarm(userId, operation);
   } catch (error: unknown) {
+    if (error instanceof Error && error.message === WHOOP_ALARM_NETWORK_FAILURE_MESSAGE) {
+      throw gatewayError();
+    }
     if (isWhoopAlarmNetworkFailure(error)) {
-      whoopAlarmNetworkFailuresTotal.inc();
+      recordWhoopAlarmNetworkFailure("queue");
       throw gatewayError();
     }
     captureException(error, { tags: { operation: "whoopAlarm" } });
@@ -57,9 +61,6 @@ async function runAlarmOperation(userId: string, operation: WhoopAlarmJobData["o
         code: "PRECONDITION_FAILED",
         message: "Connect WHOOP in Dofek before using cloud alarm controls.",
       });
-    case "networkFailure":
-      whoopAlarmNetworkFailuresTotal.inc();
-      throw gatewayError();
   }
 }
 

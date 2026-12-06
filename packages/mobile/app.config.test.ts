@@ -7,7 +7,6 @@ import type { ConfigContext, ExpoConfig } from "expo/config";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import createConfig from "./app.config";
 import appJson from "./app.json";
-import sentryPodspec from "./plugins/Sentry.podspec.json";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -114,7 +113,7 @@ describe("mobile app config", () => {
     });
   });
 
-  it("writes the watchdog experiment into native Sentry options", async () => {
+  it("writes the memory diagnostic and existing exit telemetry into native Sentry options", async () => {
     const config = createConfig({
       config: appJson.expo satisfies ExpoConfig,
     } satisfies ConfigContext);
@@ -132,6 +131,15 @@ describe("mobile app config", () => {
         _experiments: { enableWatchdogTerminationsV2: true },
         enableMetricKit: true,
         enableMetricKitRawPayload: true,
+        metrickit: {
+          enabledDiagnosticReports: [
+            "cpuException",
+            "diskWriteException",
+            "hang",
+            "memoryException",
+          ],
+          enabledMetricReports: ["exitForegroundMemoryResourceLimit", "exitForegroundWatchdog"],
+        },
       });
     } finally {
       await rm(projectRoot, { recursive: true, force: true });
@@ -184,7 +192,7 @@ describe("mobile app config", () => {
     ]);
   });
 
-  it("keeps the binary CocoaPod and watch SPM on the RNSentry Cocoa version", async () => {
+  it("keeps the iOS CocoaPod and watch SPM on the RNSentry Cocoa version", async () => {
     const require = createRequire(import.meta.url);
     const sentryPackagePath = require.resolve("@sentry/react-native/package.json");
     const nativePodspec = await readFile(
@@ -195,12 +203,16 @@ describe("mobile app config", () => {
       path.resolve("packages/mobile/plugins/with-watch-sentry-spm.js"),
       "utf8",
     );
+    const sentryPodspec = await readFile(
+      path.resolve("packages/mobile/plugins/Sentry.podspec"),
+      "utf8",
+    );
     const nativeVersion = nativePodspec.match(/sentry_cocoa_version = '([^']+)'/)?.[1];
+    const podVersion = sentryPodspec.match(/spec\.version = "([^"]+)"/)?.[1];
     const watchVersion = watchPlugin.match(/const PACKAGE_VERSION = "([^"]+)"/)?.[1];
 
     expect(nativeVersion).toBeDefined();
-    expect(sentryPodspec.version).toBe(nativeVersion);
-    expect(sentryPodspec.source.http).toContain(`/${nativeVersion}/`);
+    expect(podVersion).toBe(nativeVersion);
     expect(watchVersion).toBe(nativeVersion);
   });
 });

@@ -5,10 +5,12 @@ import {
   ProviderServiceUnavailableError,
 } from "@dofek/provider-http/rate-limit";
 import { describe, expect, it, vi } from "vitest";
+import { WHOOP_ALARM_QUEUE } from "./enqueue-whoop-alarm.ts";
 import {
   APPLE_HEALTH_IMPORT_VALIDATION_ERROR_NAME,
   STRONG_CSV_IMPORT_VALIDATION_ERROR_NAME,
 } from "./import-validation-error.ts";
+import { WhoopAlarmNetworkFailure } from "./process-whoop-alarm-job.ts";
 import { EXPORT_QUEUE, POST_SYNC_QUEUE, providerSyncQueueName, SYNC_QUEUE } from "./queues.ts";
 import { attachWorkerEvents } from "./worker-events.ts";
 import { createWorkerQueues } from "./worker-queues.ts";
@@ -138,6 +140,41 @@ describe("worker events", () => {
     const loggedMessages = vi.mocked(logger.error).mock.calls.flat().map(String).join("\n");
     expect(`${capturedMessages}\n${loggedMessages}`).not.toContain(privateRequestId);
     expect(`${capturedMessages}\n${loggedMessages}`).not.toContain("private@example.com");
+  });
+
+  it("skips Sentry and BullMQ failure log for the typed WHOOP alarm network wrapper only on the WHOOP queue", async () => {
+    const Sentry = await import("@sentry/node");
+    const { logger } = await import("../logger.ts");
+    vi.mocked(Sentry.captureException).mockClear();
+    vi.mocked(logger.error).mockClear();
+    mockAddJobLog.mockClear();
+
+    getQueueWorkerHandler(WHOOP_ALARM_QUEUE, "failed")(
+      { id: "whoop-alarm-1", attemptsMade: 1, opts: {} },
+      new WhoopAlarmNetworkFailure(),
+    );
+
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(mockAddJobLog).not.toHaveBeenCalled();
+  });
+
+  it("reports a non-wrapper WHOOP queue failure normally", async () => {
+    const Sentry = await import("@sentry/node");
+    const { logger } = await import("../logger.ts");
+    vi.mocked(Sentry.captureException).mockClear();
+    vi.mocked(logger.error).mockClear();
+
+    const error = new Error("WHOOP alarm failed unexpectedly");
+    getQueueWorkerHandler(WHOOP_ALARM_QUEUE, "failed")(
+      { id: "whoop-alarm-2", attemptsMade: 1, opts: {} },
+      error,
+    );
+
+    expect(Sentry.captureException).toHaveBeenCalledWith(error);
+    expect(logger.error).toHaveBeenCalledWith(
+      "[worker] Job failed: WHOOP alarm failed unexpectedly",
+    );
   });
 
   it("sanitizes account erasure stalled, lock, and worker errors", async () => {
