@@ -3,6 +3,8 @@ type HandledFailure =
   | "cancelled"
   | "invalid_credentials"
   | "connection_lost"
+  | "network_timeout"
+  | "network_failure"
   | "bluetooth_timeout"
   | "http_5xx";
 
@@ -31,13 +33,48 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/**
- * Native iOS connection-loss text reported by mobile React Query (DOFEK-MOBILE-3A),
- * with and without the Expo UnexpectedException prefix. Anchored so appended
- * transport details remain reportable.
- */
-const REACT_QUERY_CONNECTION_LOSS =
-  /^fetch failed:\s*(?:UnexpectedException:\s*)?The network connection was lost\.$/i;
+/** tRPC populates shape when the server returned a structured error response. */
+export function isStructuredTrpcError(error: Error): boolean {
+  return error.name === "TRPCClientError" && "shape" in error && isRecord(error.shape);
+}
+
+const EXPO_FETCH_PREFIX = /^fetch failed:[ \t]*(?:UnexpectedException:[ \t]*)?/i;
+const EXPO_FETCH_LOCATION = /^ \(at [^)\r\n]+\)$/i;
+
+function classifyFetchTransportFailure(error: Error): HandledFailure | null {
+  if (error.name === "AbortError" || error.message.toLowerCase() === "the operation was aborted.") {
+    return "cancelled";
+  }
+  if (error instanceof TypeError) {
+    if (error.message === "Network request failed") return "network_failure";
+    if (error.message === "Network request timed out") return "network_timeout";
+  }
+
+  const prefix = EXPO_FETCH_PREFIX.exec(error.message);
+  if (prefix === null) return null;
+
+  const detail = error.message.slice(prefix[0].length);
+  const locationStart = detail.indexOf(" (");
+  if (locationStart !== -1 && !EXPO_FETCH_LOCATION.test(detail.slice(locationStart))) return null;
+
+  const message = locationStart === -1 ? detail : detail.slice(0, locationStart);
+  switch (message.toLowerCase()) {
+    case "canceled":
+    case "cancelled":
+      return "cancelled";
+    case "the internet connection appears to be offline.":
+      return "offline";
+    case "the network connection was lost.":
+      return "connection_lost";
+    case "the request timed out.":
+      return "network_timeout";
+    case "could not connect to the server.":
+    case "a server with the specified hostname could not be found.":
+      return "network_failure";
+    default:
+      return null;
+  }
+}
 
 /** Matches the installed tRPC client `isTRPCErrorResponse` / TRPCClientError envelope. */
 function isTrpcErrorEnvelope(value: unknown): boolean {
@@ -100,17 +137,9 @@ export function classifyHandledFailure(error: unknown, source?: string): Handled
       kind ??= "invalid_credentials";
     }
     if (current instanceof Error) {
-      if (current instanceof HttpResponseError && isHttpServerErrorStatus(current.status)) {
-        kind ??= "http_5xx";
-      }
-      if (
-        source === "auth-state-restore" &&
-        current.message === "fetch failed: The network connection was lost."
-      ) {
-        kind ??= "connection_lost";
-      }
-      if (source === "react-query" && REACT_QUERY_CONNECTION_LOSS.test(current.message)) {
-        kind ??= "connection_lost";
+      if (isStructuredTrpcError(current)) {
+        // A structured server response may contain the same text as a local fetch error.
+        return current.cause === undefined ? kind : null;
       }
       if (
         (source === "whoop-ble-init-sync" || source === "whoop-ble-foreground-sync") &&
@@ -119,18 +148,10 @@ export function classifyHandledFailure(error: unknown, source?: string): Handled
       ) {
         kind ??= "bluetooth_timeout";
       }
-      if (
-        current.name === "AbortError" ||
-        /^(?:fetch failed:\s*cancel(?:led|ed)|The operation was aborted\.)$/i.test(current.message)
-      ) {
-        kind ??= "cancelled";
-      }
-      if (
-        /^fetch failed:\s*(?:UnexpectedException:\s*)?The Internet connection appears to be offline\.(?: \(at [^)]+\))?$/i.test(
-          current.message,
-        )
-      ) {
-        kind ??= "offline";
+      if (current instanceof HttpResponseError) {
+        if (isHttpServerErrorStatus(current.status)) kind ??= "http_5xx";
+      } else {
+        kind ??= classifyFetchTransportFailure(current);
       }
       if (current.cause === undefined) return kind;
       current = current.cause;

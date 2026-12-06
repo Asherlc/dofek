@@ -1,3 +1,5 @@
+import { isStructuredTrpcError } from "@dofek/telemetry/handled-failure";
+
 const HEALTHKIT_AUTHORIZATION_NOT_DETERMINED_CODE = "HEALTHKIT_AUTHORIZATION_NOT_DETERMINED";
 const HEALTHKIT_DATABASE_INACCESSIBLE_CODE = "HEALTHKIT_DATABASE_INACCESSIBLE";
 
@@ -45,7 +47,13 @@ export function isBackgroundHealthKitTransientNetworkError(error: unknown): bool
   let current = error;
   while (current instanceof Error && !visited.has(current)) {
     visited.add(current);
-    if (current instanceof SyntaxError || current.name === "ZodError") return false;
+    if (
+      current instanceof SyntaxError ||
+      current.name === "ZodError" ||
+      isStructuredTrpcError(current)
+    ) {
+      return false;
+    }
     if (current.cause === undefined) return isTransientNetworkErrorMessage(current.message);
     current = current.cause;
   }
