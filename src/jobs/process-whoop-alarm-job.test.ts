@@ -1,8 +1,13 @@
+import {
+  ProviderRequestTimeoutError,
+  ProviderServiceUnavailableError,
+} from "@dofek/provider-http/rate-limit";
 import type { WhoopSmartAlarmScheduleResponse } from "@dofek/whoop/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockDatabase } from "../providers/test-helpers.ts";
 import { resolveWhoopTokens, WhoopNotConnectedError } from "../providers/whoop/resolve-tokens.ts";
 import {
+  isWhoopAlarmNetworkFailure,
   processWhoopAlarm,
   processWhoopAlarmJob,
   type WhoopAlarmJobData,
@@ -314,5 +319,99 @@ describe("processWhoopAlarmJob", () => {
     vi.mocked(resolveWhoopTokens).mockRejectedValueOnce(error);
     await expect(processWhoopAlarmJob(job, db)).rejects.toBe(error);
     expect(createClient).not.toHaveBeenCalled();
+  });
+});
+
+describe("isWhoopAlarmNetworkFailure", () => {
+  const transportError = (code: string) => Object.assign(new Error(`connect ${code}`), { code });
+  const cyclicCause = new Error("cyclic");
+  cyclicCause.cause = cyclicCause;
+  const cyclicAggregate = new AggregateError([new Error("placeholder")]);
+  cyclicAggregate.errors[0] = cyclicAggregate;
+
+  it("accepts a typed provider request timeout", () => {
+    expect(
+      isWhoopAlarmNetworkFailure(
+        new ProviderRequestTimeoutError({ providerId: "whoop", timeoutMs: 1000 }),
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    "ECONNREFUSED",
+    "ECONNRESET",
+    "ECONNABORTED",
+    "ETIMEDOUT",
+    "ENETUNREACH",
+    "EHOSTUNREACH",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "EPIPE",
+    "UND_ERR_CONNECT_TIMEOUT",
+    "UND_ERR_HEADERS_TIMEOUT",
+    "UND_ERR_BODY_TIMEOUT",
+    "UND_ERR_SOCKET",
+  ])("accepts transport code %s in the cause chain", (code) => {
+    expect(
+      isWhoopAlarmNetworkFailure(new TypeError("fetch failed", { cause: transportError(code) })),
+    ).toBe(true);
+  });
+
+  it("accepts an all-network aggregate wrapped by fetch", () => {
+    const aggregate = new AggregateError([
+      transportError("ECONNREFUSED"),
+      transportError("ECONNRESET"),
+    ]);
+    expect(isWhoopAlarmNetworkFailure(new TypeError("fetch failed", { cause: aggregate }))).toBe(
+      true,
+    );
+  });
+
+  it("accepts an undici connect timeout name", () => {
+    const failure = new Error("connect timeout");
+    failure.name = "ConnectTimeoutError";
+    expect(isWhoopAlarmNetworkFailure(failure)).toBe(true);
+  });
+
+  it.each([
+    ["an uncoded error", new Error("Queue connection failed")],
+    ["a generic timeout name", Object.assign(new Error("timed out"), { name: "TimeoutError" })],
+    ["a cancelled request", Object.assign(new Error("cancelled"), { name: "AbortError" })],
+    [
+      "an HTTP status-only failure",
+      new ProviderServiceUnavailableError({
+        providerId: "whoop",
+        statusCode: 502,
+        message: "WHOOP API service unavailable (502)",
+        responseBody: "",
+      }),
+    ],
+    ["missing WHOOP credentials", new WhoopNotConnectedError()],
+    [
+      "a mixed network and programming aggregate",
+      new AggregateError([transportError("ECONNREFUSED"), new TypeError("bad response shape")]),
+    ],
+    [
+      "a typed outer transport code with a mixed aggregate cause",
+      Object.assign(new Error("fetch failed"), {
+        code: "ECONNRESET",
+        cause: new AggregateError([
+          transportError("ECONNREFUSED"),
+          new TypeError("bad response shape"),
+        ]),
+      }),
+    ],
+    [
+      "an aggregate with a cancelled member",
+      new AggregateError([
+        transportError("ECONNREFUSED"),
+        Object.assign(new Error("cancelled"), { name: "AbortError" }),
+      ]),
+    ],
+    ["an empty aggregate", new AggregateError([])],
+    ["a cyclic aggregate", cyclicAggregate],
+    ["a cyclic cause chain", cyclicCause],
+  ] as const)("rejects %s", (_label, error) => {
+    expect(isWhoopAlarmNetworkFailure(error)).toBe(false);
   });
 });
