@@ -1,21 +1,37 @@
 import { TRPCError } from "@trpc/server";
 import { enqueueWhoopAlarm } from "dofek/jobs/enqueue-whoop-alarm";
-import { type WhoopAlarmJobData, whoopAlarmInputs } from "dofek/jobs/process-whoop-alarm-job";
+import {
+  isWhoopAlarmNetworkFailure,
+  recordWhoopAlarmNetworkFailure,
+  WHOOP_ALARM_NETWORK_FAILURE_MESSAGE,
+  type WhoopAlarmJobData,
+  whoopAlarmInputs,
+} from "dofek/jobs/process-whoop-alarm-job";
 import { captureException } from "dofek/lib/error-reporting";
 import { whoopAlarmStateSchema } from "dofek/providers/whoop/alarm-schedule";
 import { protectedProcedure, router } from "../trpc.ts";
+
+const unavailableMessage =
+  "The WHOOP alarm service is unavailable. Check that WHOOP is connected in Dofek and refresh before trying again.";
+
+function gatewayError(): TRPCError {
+  return new TRPCError({ code: "BAD_GATEWAY", message: unavailableMessage });
+}
 
 async function runAlarmOperation(userId: string, operation: WhoopAlarmJobData["operation"]) {
   let result: Awaited<ReturnType<typeof enqueueWhoopAlarm>>;
   try {
     result = await enqueueWhoopAlarm(userId, operation);
   } catch (error: unknown) {
+    if (error instanceof Error && error.message === WHOOP_ALARM_NETWORK_FAILURE_MESSAGE) {
+      throw gatewayError();
+    }
+    if (isWhoopAlarmNetworkFailure(error)) {
+      recordWhoopAlarmNetworkFailure("queue");
+      throw gatewayError();
+    }
     captureException(error, { tags: { operation: "whoopAlarm" } });
-    throw new TRPCError({
-      code: "BAD_GATEWAY",
-      message:
-        "The WHOOP alarm service is unavailable. Check that WHOOP is connected in Dofek and refresh before trying again.",
-    });
+    throw gatewayError();
   }
 
   if ("state" in result) return result.state;

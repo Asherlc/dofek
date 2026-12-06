@@ -124,6 +124,7 @@ The collector forwards the following application counters to
 | `provider.http.authorization_rejections` | `provider`, `status_code` | Upstream HTTP 401 and 403 responses. |
 | `provider.http.timeouts` | `provider` | Requests classified as provider timeouts. |
 | `provider.auth.events` | `provider`, `event` | Credential lifecycle events. Filter for `sign_in_failed` or `refresh_failed` to see failures. |
+| `whoop.alarm.network.failures` | `phase` | Confirmed WHOOP alarm transport failures. `phase` is `queue` or `worker`. |
 
 The app exporters send delta values. Use `sum` over the selected interval to
 count recorded increments. An empty panel means the query found no samples in

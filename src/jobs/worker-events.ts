@@ -9,7 +9,9 @@ import {
   isRetryingZeppHttp500ServiceUnavailableError,
 } from "../lib/provider-transport-error.ts";
 import { logger } from "../logger.ts";
+import { WHOOP_ALARM_QUEUE } from "./enqueue-whoop-alarm.ts";
 import { isImportValidationError } from "./import-validation-error.ts";
+import { WhoopAlarmNetworkFailure } from "./process-whoop-alarm-job.ts";
 import {
   ACCOUNT_ERASURE_QUEUE,
   FIT_FILE_IMPORT_QUEUE,
@@ -117,6 +119,9 @@ export function attachWorkerEvents(
       const isSyncQueue =
         worker.name === SYNC_QUEUE || worker.name.startsWith(`${SYNC_QUEUE_PREFIX}-`);
       const isKnownSyncProviderFailure = isSyncQueue && !shouldReportProviderError(err);
+      if (worker.name === WHOOP_ALARM_QUEUE && err instanceof WhoopAlarmNetworkFailure) {
+        return;
+      }
       if (
         !isFitBatchChildFailure &&
         !isImportValidationFailure &&

@@ -11,7 +11,12 @@ import {
   processGhostRouteLabelsJob,
 } from "./process-ghost-route-labels-job.ts";
 import { processSyncJob } from "./process-sync-job.ts";
-import { processWhoopAlarmJob } from "./process-whoop-alarm-job.ts";
+import {
+  processWhoopAlarmJob,
+  recordWhoopAlarmNetworkFailure,
+  WHOOP_ALARM_NETWORK_FAILURE_MESSAGE,
+  WhoopAlarmNetworkFailure,
+} from "./process-whoop-alarm-job.ts";
 import { getConfiguredProviderIds, getProviderQueueConfig } from "./provider-queue-config.ts";
 import { createWorkerQueues } from "./worker-queues.ts";
 import {
@@ -37,10 +42,14 @@ vi.mock("./process-ghost-route-labels-job.ts", () => ({
   processGhostRouteClimbsJob: vi.fn(),
   processGhostRouteLabelsJob: vi.fn(),
 }));
-vi.mock("./process-whoop-alarm-job.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./process-whoop-alarm-job.ts")>()),
-  processWhoopAlarmJob: vi.fn(),
-}));
+vi.mock("./process-whoop-alarm-job.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./process-whoop-alarm-job.ts")>();
+  return {
+    ...actual,
+    processWhoopAlarmJob: vi.fn(),
+    recordWhoopAlarmNetworkFailure: vi.fn(),
+  };
+});
 
 describe("worker queues", () => {
   it("creates per-provider workers plus standard workers", async () => {
@@ -128,6 +137,64 @@ describe("worker queues", () => {
       "whoop",
     );
     expect(processWhoopAlarmJob).toHaveBeenLastCalledWith(data, mockDatabase);
+  });
+
+  it("records and throws a typed WHOOP network failure before BullMQ serializes it", async () => {
+    const processor = workerProcessors["whoop-alarm"];
+    if (!processor) throw new Error("WHOOP alarm processor was not registered");
+    const cause = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:6379"), {
+      code: "ECONNREFUSED",
+    });
+    const failure = new TypeError("fetch failed", { cause });
+    vi.mocked(processWhoopAlarmJob).mockRejectedValueOnce(failure);
+    vi.mocked(recordWhoopAlarmNetworkFailure).mockClear();
+
+    await expect(processor({ id: "alarm-job", data: { userId: "user-1" } })).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof WhoopAlarmNetworkFailure &&
+        error.message === WHOOP_ALARM_NETWORK_FAILURE_MESSAGE,
+    );
+    expect(recordWhoopAlarmNetworkFailure).toHaveBeenCalledExactlyOnceWith("worker");
+  });
+
+  it("counts a late confirmed WHOOP network failure independently of waiter timing", async () => {
+    const processor = workerProcessors["whoop-alarm"];
+    if (!processor) throw new Error("WHOOP alarm processor was not registered");
+    const cause = Object.assign(new Error("read ETIMEDOUT"), { code: "ETIMEDOUT" });
+    vi.mocked(processWhoopAlarmJob).mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          setTimeout(() => reject(new TypeError("fetch failed", { cause })), 20_001);
+        }),
+    );
+    vi.mocked(recordWhoopAlarmNetworkFailure).mockClear();
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      const promise = processor({
+        id: "alarm-job",
+        data: {
+          userId: "user-1",
+          expiresAt: Date.now() + 20_000,
+          operation: { action: "read", timezone: "America/Los_Angeles" },
+        },
+      });
+      const assertion = expect(promise).rejects.toBeInstanceOf(WhoopAlarmNetworkFailure);
+      await vi.advanceTimersByTimeAsync(20_001);
+      await assertion;
+      expect(recordWhoopAlarmNetworkFailure).toHaveBeenCalledExactlyOnceWith("worker");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("propagates an unknown WHOOP processor rejection to BullMQ", async () => {
+    const processor = workerProcessors["whoop-alarm"];
+    if (!processor) throw new Error("WHOOP alarm processor was not registered");
+    const failure = new Error("WHOOP alarm failed unexpectedly");
+    vi.mocked(processWhoopAlarmJob).mockRejectedValueOnce(failure);
+
+    await expect(processor({ id: "alarm-job", data: { userId: "user-1" } })).rejects.toBe(failure);
   });
 
   it("reports an unavailable account when the erasure guard declines WHOOP alarm work", async () => {
