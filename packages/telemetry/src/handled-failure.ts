@@ -38,8 +38,8 @@ export function isStructuredTrpcError(error: Error): boolean {
   return error.name === "TRPCClientError" && "shape" in error && isRecord(error.shape);
 }
 
-const EXPO_FETCH_FAILURE =
-  /^fetch failed:[ \t]*(?:UnexpectedException:[ \t]*)?([^(\r\n]+?)(?: \(at [^)\r\n]+\))?$/i;
+const EXPO_FETCH_PREFIX = /^fetch failed:[ \t]*(?:UnexpectedException:[ \t]*)?/i;
+const EXPO_FETCH_LOCATION = /^ \(at [^)\r\n]+\)$/i;
 
 function classifyFetchTransportFailure(error: Error): HandledFailure | null {
   if (error.name === "AbortError" || error.message.toLowerCase() === "the operation was aborted.") {
@@ -50,8 +50,15 @@ function classifyFetchTransportFailure(error: Error): HandledFailure | null {
     if (error.message === "Network request timed out") return "network_timeout";
   }
 
-  const message = EXPO_FETCH_FAILURE.exec(error.message)?.[1]?.toLowerCase();
-  switch (message) {
+  const prefix = EXPO_FETCH_PREFIX.exec(error.message);
+  if (prefix === null) return null;
+
+  const detail = error.message.slice(prefix[0].length);
+  const locationStart = detail.indexOf(" (");
+  if (locationStart !== -1 && !EXPO_FETCH_LOCATION.test(detail.slice(locationStart))) return null;
+
+  const message = locationStart === -1 ? detail : detail.slice(0, locationStart);
+  switch (message.toLowerCase()) {
     case "canceled":
     case "cancelled":
       return "cancelled";

@@ -358,6 +358,8 @@ describe("classifyHandledFailure", () => {
     new Error("HTTP 403"),
     new Error("The request timed out."),
     new Error("fetch failed: The request timed out.; HTTP 403"),
+    new Error("fetch failed: The request timed out. (at NativeRequest.swift:50) HTTP 403"),
+    new Error("fetch failed: The request timed out. (at )"),
     new Error("fetch failed: An SSL error has occurred."),
     new Error("Network request failed"),
     new Error("Non-JSON response: 404 page not found"),
