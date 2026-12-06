@@ -478,6 +478,54 @@ describe("ActivitySensorRotation", () => {
     expect(timeline).toHaveProperty("value", "20.1");
   });
 
+  it("clears a pending chart selection when the unloaded replay unmounts", () => {
+    const bridge = rotationBridgeRegistration();
+    const view = render(
+      <ActivitySensorRotation
+        activityId={rotationActivityId}
+        activityStartedAt={committedActivityStartedAt}
+        rotationBridge={bridge}
+      />,
+    );
+    const onCursor = vi.fn();
+    bridge.current.listener = onCursor;
+    const selected = Date.parse(committedActivityStartedAt) + 20_000;
+    act(() => {
+      bridge.current.timestamp = selected;
+      bridge.current.select?.(selected);
+    });
+
+    view.unmount();
+
+    expect(bridge.current.timestamp).toBeNull();
+    expect(onCursor).toHaveBeenLastCalledWith(null);
+    expect(queries.replay).not.toHaveBeenCalled();
+  });
+
+  it("plays from a chart selection before the activity until the first orientation arrives", async () => {
+    const bridge = rotationBridgeRegistration();
+    render(
+      <ActivitySensorRotation
+        activityId={rotationActivityId}
+        activityStartedAt={committedActivityStartedAt}
+        rotationBridge={bridge}
+      />,
+    );
+    await loadRotation();
+    const start = Date.parse(committedActivityStartedAt);
+    act(() => bridge.current.select?.(start - 200));
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));
+
+    act(() => vi.advanceTimersByTime(100));
+    expect(bridge.current.timestamp).toBe(start - 100);
+    expect(screen.getByText("No orientation at this time")).toBeTruthy();
+
+    act(() => vi.advanceTimersByTime(100));
+    expect(bridge.current.timestamp).toBe(start);
+    expect(screen.getByText("Recorded orientation")).toBeTruthy();
+  });
+
   it("clears a committed timestamp when the activity changes", async () => {
     const bridge = rotationBridgeRegistration();
     const onCursor = vi.fn();

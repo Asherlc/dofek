@@ -219,12 +219,12 @@ function SensorReplay({
 
   useEffect(() => {
     const bridge = rotationBridge?.current;
-    if (!bridge || !frames) return;
+    if (!bridge || activityStart === null) return;
     return () => {
       bridge.timestamp = null;
       bridge.listener?.(null);
     };
-  }, [rotationBridge, frames]);
+  }, [rotationBridge, activityStart]);
 
   if (!frames) {
     if (query.isFetching || query.isPaused) {
@@ -323,7 +323,7 @@ function SensorReplay({
           style={styles.button}
           onPress={() => {
             onClearChartTime();
-            if (manualPosition < 0 || manualPosition >= duration) {
+            if (manualPosition >= duration) {
               setElapsed(
                 initialTime >= duration
                   ? replayWindowOffset(duration, device.firstOffsetSeconds, duration)

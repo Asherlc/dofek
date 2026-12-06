@@ -168,8 +168,10 @@ device and tap **Load rotation** to fetch its complete replay. The load can be
 cancelled or retried, and scrubbing and playback use the frames in memory once
 it finishes. Scrub a Performance chart to preview the rotation at its clock
 time. Tap the chart to pause rotation and keep the cursor at that time.
-**Play rotation** continues from the selection when it falls within the replay.
-The cursor also follows playback and the rotation timeline slider.
+**Play rotation** continues from the selected time before or during the
+recording. Orientation appears when playback reaches a frame with orientation
+data. At the end of the replay, **Play rotation** starts it again. The cursor
+also follows the rotation timeline slider.
 See the [rotation panel](components/activity/ActivitySensorRotation.tsx) and
 the [Performance charts](components/activity/ActivityDetailCharts.tsx).
 

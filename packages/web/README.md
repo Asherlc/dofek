@@ -99,8 +99,10 @@ The load can be cancelled or retried, and scrubbing and playback use the
 frames in memory once it finishes. Hover over the Performance chart to preview
 the rotation at its clock time. Click the plot to pause rotation at that time
 and keep the cursor in place after the pointer leaves. **Play rotation**
-continues from the selected time when it falls within the replay. The cursor
-also follows playback and the rotation timeline slider.
+continues from the selected time before or during the recording. Orientation
+appears when playback reaches a frame with orientation data. At the end of the
+replay, **Play rotation** starts it again. The cursor also follows the rotation
+timeline slider.
 The player draws WHOOP straps as a band with a sensor pod and other devices in
 gray. The panel labels recorded orientation and tilt-only data.
 See the [server replay contract](../server/src/contracts/activity-sensor-rotation.ts)

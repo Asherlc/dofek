@@ -584,7 +584,7 @@ describe("ActivitySensorRotation", () => {
     expect(timeline).toHaveProperty("value", "18.1");
   });
 
-  it("preserves a chart selection before the activity and starts Play at the first replay time", async () => {
+  it("plays from a chart selection before the activity until the first orientation arrives", async () => {
     const bridge = rotationBridgeRegistration();
     render(
       <ActivitySensorRotation
@@ -595,10 +595,18 @@ describe("ActivitySensorRotation", () => {
     );
     await loadRotation();
     const start = Date.parse(activityStartedAt);
-    act(() => bridge.current.select?.(start - 5000));
-    expect(bridge.current.timestamp).toBe(start - 5000);
+    act(() => bridge.current.select?.(start - 200));
+    expect(bridge.current.timestamp).toBe(start - 200);
     expect(screen.getByText("No orientation at this time")).toBeTruthy();
+
+    vi.useFakeTimers();
     fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));
+    act(() => vi.advanceTimersByTime(100));
+    expect(bridge.current.timestamp).toBe(start - 100);
+    expect(screen.getByText("No orientation at this time")).toBeTruthy();
+
+    act(() => vi.advanceTimersByTime(100));
     expect(bridge.current.timestamp).toBe(start);
+    expect(screen.getByText("Recorded orientation")).toBeTruthy();
   });
 });
