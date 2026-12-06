@@ -237,12 +237,14 @@ export const chartScrub: {
   startedAt: number | null;
   endedAt: number | null;
   onHoverTime: ((timestamp: number | null) => void) | null;
+  onSelectTime: ((timestamp: number) => void) | null;
   onScrubStart: (() => void) | null;
   onScrubEnd: (() => void) | null;
 } = {
   startedAt: null,
   endedAt: null,
   onHoverTime: null,
+  onSelectTime: null,
   onScrubStart: null,
   onScrubEnd: null,
 };
@@ -252,12 +254,14 @@ export function createChartScrubMock() {
     useChartScrub: (options: {
       series: { startedAt: number; endedAt: number };
       onHoverTime?: (timestamp: number | null) => void;
+      onSelectTime?: (timestamp: number) => void;
       onScrubStart?: () => void;
       onScrubEnd?: () => void;
     }) => {
       chartScrub.startedAt = options.series.startedAt;
       chartScrub.endedAt = options.series.endedAt;
       chartScrub.onHoverTime = options.onHoverTime ?? null;
+      chartScrub.onSelectTime = options.onSelectTime ?? null;
       chartScrub.onScrubStart = options.onScrubStart ?? null;
       chartScrub.onScrubEnd = options.onScrubEnd ?? null;
       return { touchIndex: null, panResponder: { panHandlers: {} } };
@@ -434,6 +438,7 @@ export function resetActivityDetailMocks(options: {
   chartScrub.startedAt = null;
   chartScrub.endedAt = null;
   chartScrub.onHoverTime = null;
+  chartScrub.onSelectTime = null;
   chartScrub.onScrubStart = null;
   chartScrub.onScrubEnd = null;
   options.routeParams.id = options.routeId;

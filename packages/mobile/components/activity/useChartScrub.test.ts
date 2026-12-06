@@ -30,14 +30,14 @@ function recording(seconds: number[]) {
     })),
   );
 }
-function touch(locationX: number) {
+function touch(locationX: number, locationY = 70) {
   const event: GestureResponderEvent = {
     nativeEvent: {
       changedTouches: [],
       touches: [],
       identifier: 0,
       locationX,
-      locationY: 0,
+      locationY,
       pageX: locationX,
       pageY: 0,
       target: 1,
@@ -117,6 +117,50 @@ describe("useChartScrub", () => {
     });
     expect(onHoverTime).toHaveBeenLastCalledWith(null);
   });
+  it("commits the exact tapped time on release and treats drags as previews", () => {
+    const onSelectTime = vi.fn();
+    renderHook(() => useChartScrub({ plotWidth: 280, series: recording([0, 60]), onSelectTime }));
+    act(() => {
+      const { event, gesture } = touch(184);
+      native.callbacks.onPanResponderRelease?.(event, gesture);
+    });
+    expect(onSelectTime).toHaveBeenCalledExactlyOnceWith(startedAt + 30_000);
+
+    act(() => {
+      const { event, gesture } = touch(184);
+      native.callbacks.onPanResponderMove?.(event, { ...gesture, dx: 40, dy: 4 });
+      native.callbacks.onPanResponderRelease?.(event, gesture);
+    });
+    expect(onSelectTime).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      const { event, gesture } = touch(184);
+      native.callbacks.onPanResponderTerminate?.(event, gesture);
+    });
+    act(() => {
+      const { event, gesture } = touch(184);
+      native.callbacks.onPanResponderRelease?.(event, { ...gesture, dy: 50 });
+    });
+    expect(onSelectTime).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores taps on the axes and outside the plot", () => {
+    const onSelectTime = vi.fn();
+    renderHook(() => useChartScrub({ plotWidth: 280, series: recording([0, 60]), onSelectTime }));
+    act(() => {
+      for (const [locationX, locationY] of [
+        [20, 70],
+        [335, 70],
+        [184, 10],
+        [184, 165],
+      ]) {
+        const { event, gesture } = touch(locationX, locationY);
+        native.callbacks.onPanResponderRelease?.(event, gesture);
+      }
+    });
+    expect(onSelectTime).not.toHaveBeenCalled();
+  });
+
   it("selects the measured sample nearest the touched time", () => {
     const onHoverIndex = vi.fn();
     const { result } = renderHook(() =>

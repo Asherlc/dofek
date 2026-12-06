@@ -7,6 +7,7 @@ import {
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { colors } from "../../theme";
 import { ActivityMetricsCharts, AreaChart, LineChart } from "./ActivityDetailCharts";
 
 const scrub = vi.hoisted(() => {
@@ -265,6 +266,39 @@ describe("ActivityDetailCharts", () => {
     fireEvent.click(screen.getByRole("button", { name: /Earlier/ }));
     expect(screen.getByText(/Earlier ·/)).toBeDefined();
   });
+  it("draws a persistent cursor at an exact committed time inside the displayed series", () => {
+    const { container } = render(
+      <LineChart
+        data={[
+          { recordedAt: "2026-10-18T10:00:00Z", value: 130 },
+          { recordedAt: "2026-10-18T12:00:00Z", value: 150 },
+        ]}
+        color="#ff0000"
+        label="Heart Rate"
+        unit="bpm"
+        selectedTime={Date.parse("2026-10-18T11:00:00Z")}
+      />,
+    );
+    const cursor = container.querySelector(`line[stroke="${colors.accent}"]`);
+    expect(cursor).not.toBeNull();
+    expect(cursor?.getAttribute("x1")).toBe("184");
+    expect(cursor?.getAttribute("x2")).toBe("184");
+
+    const outside = render(
+      <LineChart
+        data={[
+          { recordedAt: "2026-10-18T10:00:00Z", value: 130 },
+          { recordedAt: "2026-10-18T12:00:00Z", value: 150 },
+        ]}
+        color="#ff0000"
+        label="Heart Rate"
+        unit="bpm"
+        selectedTime={Date.parse("2026-10-18T09:00:00Z")}
+      />,
+    );
+    expect(outside.container.querySelector(`line[stroke="${colors.accent}"]`)).toBeNull();
+  });
+
   it("highlights the selected list occurrence and range, then clears the highlight", () => {
     const args = {
       data: [

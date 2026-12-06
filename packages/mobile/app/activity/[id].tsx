@@ -18,7 +18,7 @@ import { isIndoorCyclingModality } from "@dofek/training/endurance-types";
 import type { MuscleGroupInput } from "@dofek/training/muscle-groups";
 import { cadenceUnit, isActivityDetailType, isCyclingActivity } from "@dofek/training/training";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { type ComponentProps, useCallback, useRef, useState } from "react";
+import { type ComponentProps, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -43,6 +43,7 @@ import { PlannedIntervalComparison } from "../../components/activity/PlannedInte
 import { RecomputeActivityButton } from "../../components/activity/RecomputeActivityButton";
 import { RunningFormStats } from "../../components/activity/RunningFormStats";
 import { exerciseStyles, statsStyles, styles } from "../../components/activity/styles";
+import { useActivityChartInteraction } from "../../components/activity/useActivityChartInteraction";
 import { useActivityClimbing } from "../../components/activity/useActivityClimbing";
 import { useActivityMapHover } from "../../components/activity/useActivityMapHover";
 import { useActivityMetrics } from "../../components/activity/useActivityMetrics";
@@ -367,13 +368,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
     handleHoverIndex,
     handleHoverTime: handleHeartRateHoverTime,
   } = useActivityMapHover(points);
-  const rotationHoverRef = useRef<((timestamp: number | null) => void) | null>(null);
-  const handleChartTime = useCallback((timestamp: number | null) => {
-    rotationHoverRef.current?.(timestamp);
-  }, []);
-  const [scrollEnabled, setScrollEnabled] = useState(true);
-  const handleScrubStart = useCallback(() => setScrollEnabled(false), []);
-  const handleScrubEnd = useCallback(() => setScrollEnabled(true), []);
+  const chartInteraction = useActivityChartInteraction();
 
   if (detail.isLoading) {
     return (
@@ -438,9 +433,9 @@ function ActivityDetailScreen({ id }: { id: string }) {
   const changeSection = (next: ActivitySection) => {
     setSection(next);
     setActionsOpen(false);
-    setScrollEnabled(true);
+    chartInteraction.onScrubEnd();
     handleHoverIndex(null);
-    handleChartTime(null);
+    chartInteraction.onPreview(null);
   };
 
   const exportOptions: ActivityExportOption[] = [
@@ -584,7 +579,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
     <ScrollView
       style={styles.container}
       contentContainerStyle={styles.content}
-      scrollEnabled={scrollEnabled}
+      scrollEnabled={chartInteraction.scrollEnabled}
     >
       {/* Activity Header */}
       <ActivityDetailHeader
@@ -820,7 +815,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
               onSelect={(metric) => {
                 setRequestedMetric(metric);
                 handleHoverIndex(null);
-                handleChartTime(null);
+                chartInteraction.onPreview(null);
               }}
             />
           ) : null}
@@ -862,9 +857,10 @@ function ActivityDetailScreen({ id }: { id: string }) {
               hasGps={hasGps}
               onHoverIndex={handleHoverIndex}
               onHoverTime={handleHeartRateHoverTime}
-              onChartTime={handleChartTime}
-              onScrubStart={handleScrubStart}
-              onScrubEnd={handleScrubEnd}
+              onChartTime={chartInteraction.onPreview}
+              onScrubStart={chartInteraction.onScrubStart}
+              onScrubEnd={chartInteraction.onScrubEnd}
+              rotationBridge={chartInteraction.rotationBridge}
             />
           ) : null}
           {(stream.isFetching ||
@@ -972,7 +968,8 @@ function ActivityDetailScreen({ id }: { id: string }) {
         <ActivitySensorRotation
           activityId={id}
           activityStartedAt={activity.startedAt}
-          onRegisterChartTime={rotationHoverRef}
+          onRegisterChartTime={chartInteraction.rotationHover}
+          rotationBridge={chartInteraction.rotationBridge}
         />
       )}
       {showPerformance && hasGps && (

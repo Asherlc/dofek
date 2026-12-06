@@ -10,7 +10,7 @@ import {
 import type { ReactElement } from "react";
 import { AccessibilityInfo } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ActivitySensorRotation } from "./ActivitySensorRotation";
+import { ActivitySensorRotation, type RotationChartBridge } from "./ActivitySensorRotation";
 import {
   legacyRotationDevices,
   processingRotationDevices,
@@ -414,5 +414,126 @@ describe("ActivitySensorRotation", () => {
     queries.devices.mockReturnValue({ data: rotationDevices });
     view.rerender(<ActivitySensorRotation activityId="00000000-0000-4000-8000-000000000002" />);
     expect(announce).toHaveBeenCalledTimes(1);
+  });
+
+  const committedActivityStartedAt = "2026-03-18T07:00:00Z";
+  function rotationBridgeRegistration(): { current: RotationChartBridge } {
+    return {
+      current: {
+        timestamp: null,
+        listener: null,
+        select: null,
+      },
+    };
+  }
+
+  it("reports committed replay time for playback ticks, pause, and slider seeks", async () => {
+    const bridge = rotationBridgeRegistration();
+    const onCursor = vi.fn();
+    render(
+      <ActivitySensorRotation
+        activityId={rotationActivityId}
+        activityStartedAt={committedActivityStartedAt}
+        rotationBridge={bridge}
+      />,
+    );
+    bridge.current.listener = onCursor;
+    const timeline = await loadRotation();
+    const start = Date.parse(committedActivityStartedAt);
+    expect(bridge.current.timestamp).toBe(start);
+
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));
+    act(() => vi.advanceTimersByTime(100));
+    expect(onCursor).toHaveBeenLastCalledWith(start + 100);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pause rotation" }));
+    act(() => vi.advanceTimersByTime(100));
+    expect(onCursor).toHaveBeenLastCalledWith(start + 100);
+
+    fireEvent.change(timeline, { target: { value: "12.5" } });
+    expect(onCursor).toHaveBeenLastCalledWith(start + 12_500);
+    expect(bridge.current.timestamp).toBe(start + 12_500);
+  });
+
+  it("accepts a chart selection before the replay loads and starts playback there", async () => {
+    const bridge = rotationBridgeRegistration();
+    render(
+      <ActivitySensorRotation
+        activityId={rotationActivityId}
+        activityStartedAt={committedActivityStartedAt}
+        rotationBridge={bridge}
+      />,
+    );
+    expect(typeof bridge.current.select).toBe("function");
+    act(() => bridge.current.select?.(Date.parse(committedActivityStartedAt) + 20_000));
+    expect(queries.replay).not.toHaveBeenCalled();
+
+    const timeline = await loadRotation();
+    expect(timeline).toHaveProperty("value", "20");
+    expect(screen.getByRole("button", { name: "Play rotation" })).toBeTruthy();
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));
+    act(() => vi.advanceTimersByTime(100));
+    expect(timeline).toHaveProperty("value", "20.1");
+  });
+
+  it("clears a committed timestamp when the activity changes", async () => {
+    const bridge = rotationBridgeRegistration();
+    const onCursor = vi.fn();
+    const view = render(
+      <ActivitySensorRotation
+        activityId={rotationActivityId}
+        activityStartedAt={committedActivityStartedAt}
+        rotationBridge={bridge}
+      />,
+    );
+    bridge.current.listener = onCursor;
+    await loadRotation();
+    const start = Date.parse(committedActivityStartedAt);
+    act(() => bridge.current.select?.(start + 20_000));
+    expect(bridge.current.timestamp).toBe(start + 20_000);
+
+    view.rerender(
+      <ActivitySensorRotation
+        activityId="00000000-0000-4000-8000-000000000002"
+        activityStartedAt={committedActivityStartedAt}
+        rotationBridge={bridge}
+      />,
+    );
+    expect(bridge.current.timestamp).toBeNull();
+    expect(onCursor).toHaveBeenLastCalledWith(null);
+    expect(screen.getByRole("button", { name: "Load rotation" })).toBeTruthy();
+    expect(await loadRotation()).toHaveProperty("value", "0");
+    expect(bridge.current.timestamp).toBe(start);
+  });
+
+  it("pauses mid-playback on a chart selection and resumes from the selected time", async () => {
+    const bridge = rotationBridgeRegistration();
+    const onCursor = vi.fn();
+    render(
+      <ActivitySensorRotation
+        activityId={rotationActivityId}
+        activityStartedAt={committedActivityStartedAt}
+        rotationBridge={bridge}
+      />,
+    );
+    bridge.current.listener = onCursor;
+    const timeline = await loadRotation();
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));
+    act(() => vi.advanceTimersByTime(200));
+
+    const selected = Date.parse(committedActivityStartedAt) + 18_000;
+    act(() => bridge.current.select?.(selected));
+    expect(screen.getByRole("button", { name: "Play rotation" })).toBeTruthy();
+    expect(timeline).toHaveProperty("value", "18");
+    expect(onCursor).toHaveBeenLastCalledWith(selected);
+
+    act(() => vi.advanceTimersByTime(500));
+    expect(timeline).toHaveProperty("value", "18");
+    fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));
+    act(() => vi.advanceTimersByTime(100));
+    expect(timeline).toHaveProperty("value", "18.1");
   });
 });

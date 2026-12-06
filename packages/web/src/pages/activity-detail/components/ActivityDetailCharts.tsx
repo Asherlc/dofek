@@ -13,8 +13,10 @@ import {
   climbingChartPositions,
 } from "@dofek/training/climbing-chart";
 import { cadenceAxisLabel } from "@dofek/training/training";
+import type { EChartsInstance } from "echarts-for-react";
 import {
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useMemo,
@@ -28,6 +30,7 @@ import type {
 } from "../../../../../server/src/contracts/activity-metric-sources.ts";
 import type { StreamPoint } from "../../../../../server/src/routers/activity.ts";
 import { ActivityMetricSourcePicker } from "../../../components/ActivityMetricSourcePicker.tsx";
+import type { RotationChartBridge } from "../../../components/ActivitySensorRotation.tsx";
 import { DofekChart } from "../../../components/DofekChart.tsx";
 import { ChartLoadingSkeleton } from "../../../components/LoadingSkeleton.tsx";
 import {
@@ -46,6 +49,8 @@ export const CHART_COLORS = {
   skinTemperature: activityMetricColors.skinTemperature,
   altitude: "#6b7280",
 };
+
+const METRICS_CHART_HEIGHT = 380;
 
 /**
  * Builds ECharts event handlers that translate axis pointer hover into the selected time and a
@@ -143,6 +148,7 @@ export function MetricsChart({
   highlightedClimbId,
   selectedClimbId,
   onSelectClimb,
+  rotationBridge,
 }: {
   points: StreamPoint[];
   activityWindow?: ActivityChartWindow;
@@ -151,6 +157,7 @@ export function MetricsChart({
   highlightedClimbId?: string | null;
   selectedClimbId?: string | null;
   onSelectClimb?: (entryId: string) => void;
+  rotationBridge?: RefObject<RotationChartBridge>;
   activityType: string;
   hasHr: boolean;
   hasPower: boolean;
@@ -183,6 +190,69 @@ export function MetricsChart({
       zoomRef.current = { start: range.start, end: range.end };
     }
   }, []);
+  const chartInstanceRef = useRef<EChartsInstance | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const chartCleanupRef = useRef<(() => void) | null>(null);
+
+  const positionRotationCursor = useCallback((timestamp: number | null) => {
+    const chart = chartInstanceRef.current;
+    const overlay = overlayRef.current;
+    if (!chart || !overlay) return;
+    if (timestamp === null) {
+      overlay.style.display = "none";
+      return;
+    }
+    const cursorX = chart.convertToPixel({ xAxisIndex: 0 }, timestamp);
+    if (
+      typeof cursorX !== "number" ||
+      !Number.isFinite(cursorX) ||
+      !chart.containPixel({ gridIndex: 0 }, [cursorX, METRICS_CHART_HEIGHT / 2])
+    ) {
+      overlay.style.display = "none";
+      return;
+    }
+    overlay.style.display = "block";
+    overlay.style.left = `${cursorX}px`;
+  }, []);
+
+  const registerCursorOverlay = useCallback((element: HTMLDivElement | null) => {
+    overlayRef.current = element;
+    if (element === null) chartCleanupRef.current?.();
+  }, []);
+
+  const handleChartReady = useCallback(
+    (chart: EChartsInstance) => {
+      chartCleanupRef.current?.();
+      const bridge = rotationBridge?.current;
+      if (!bridge || !overlayRef.current) return;
+      chartInstanceRef.current = chart;
+      bridge.listener = positionRotationCursor;
+      const zr = chart.getZr();
+      const onClick = (event: { offsetX: number; offsetY: number }) => {
+        const point: [number, number] = [event.offsetX, event.offsetY];
+        if (!chart.containPixel({ gridIndex: 0 }, point)) return;
+        const timestamp = chart.convertFromPixel({ xAxisIndex: 0 }, event.offsetX);
+        if (typeof timestamp === "number" && Number.isFinite(timestamp)) {
+          bridge.timestamp = timestamp;
+          positionRotationCursor(timestamp);
+          bridge.select?.(timestamp);
+        }
+      };
+      const onRendered = () => positionRotationCursor(bridge.timestamp);
+      zr.on("click", onClick);
+      chart.on("rendered", onRendered);
+      chartCleanupRef.current = () => {
+        zr.off("click", onClick);
+        chart.off("rendered", onRendered);
+        if (bridge.listener === positionRotationCursor) bridge.listener = null;
+        chartInstanceRef.current = null;
+        chartCleanupRef.current = null;
+      };
+      positionRotationCursor(bridge.timestamp);
+    },
+    [rotationBridge, positionRotationCursor],
+  );
+
   const timeline = activityChartSeries(
     heartRateContext?.points ??
       (activityWindow
@@ -566,14 +636,30 @@ export function MetricsChart({
         error ? null : points.length === 0 && !heartRateContext?.points.length ? (
         <p className="py-6 text-sm text-muted">No samples for the selected sources.</p>
       ) : (
-        <DofekChart
-          option={option}
-          height={380}
-          onEvents={chartEvents}
-          timeRangeMode="data"
-          notMerge={false}
-          replaceMerge={["series"]}
-        />
+        <div className="relative">
+          <DofekChart
+            option={option}
+            height={METRICS_CHART_HEIGHT}
+            onEvents={chartEvents}
+            timeRangeMode="data"
+            notMerge={false}
+            replaceMerge={["series"]}
+            onChartReady={rotationBridge ? handleChartReady : undefined}
+          />
+          {rotationBridge && (
+            <div
+              ref={registerCursorOverlay}
+              data-testid="rotation-cursor"
+              aria-hidden="true"
+              className="pointer-events-none absolute z-10 w-0.5 bg-accent"
+              style={{
+                display: "none",
+                top: option.grid.top,
+                height: METRICS_CHART_HEIGHT - option.grid.top - option.grid.bottom,
+              }}
+            />
+          )}
+        </div>
       )}
       {metrics
         .filter(
