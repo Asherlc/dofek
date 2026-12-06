@@ -91,6 +91,10 @@ final class WhoopLegacyCompletionGate: NSObject, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
         (forward as? URLSessionTaskDelegate)?.urlSession?(session, task: task, didFinishCollecting: metrics)
     }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        forward.urlSessionDidFinishEvents?(forBackgroundURLSession: session)
+    }
 }
 
 final class WhoopTransportURLProtocol: URLProtocol {

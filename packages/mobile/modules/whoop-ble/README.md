@@ -354,8 +354,10 @@ batches become eligible after 30 seconds or a lifecycle flush. Each reservation
 uses one file-backed upload on an ordinary URLSession. Before starting the
 request, the adapter asks UIKit for a [finite execution window](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time).
 Denial, expiration before transfer completion, or a terminal network failure
-leaves the same reservation in SQLite for retry through the existing
-scheduling path and 30-second backoff. Upload diagnostics distinguish `execution_window_denied` and
+leaves the same reservation in SQLite. Later BLE arrivals or a lifecycle flush
+trigger retries. The 30-second backoff limits capture-triggered retries, and
+the reservation stays queued while the app has no execution opportunity.
+Upload diagnostics distinguish `execution_window_denied` and
 `execution_window_expired` from network errors. Responses are bounded to 64 KiB per
 [task identifier](https://developer.apple.com/documentation/foundation/urlsessiontask/taskidentifier).
 Both sessions disable shared cookies, credentials and caching. The uploader
@@ -371,6 +373,10 @@ the uploader handles the result. Queued callbacks carry an in-memory attempt
 number. Account retirement cancels its tasks. Canonical mutation endpoints must
 serve directly, and acknowledgment requires a response from the configured
 server origin.
+
+Before approving a native release, confirm that the server acknowledges a
+WHOOP IMU batch while a paired test iPhone stays locked. Follow the
+[iOS physical-device release audit](../../../../docs/ios-physical-device-release-audit.md).
 
 Each upload route starts with JSON. After a direct acknowledgment advertises
 `Accept-Encoding: gzip`, later requests on that route use gzip when the body

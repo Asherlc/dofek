@@ -142,6 +142,7 @@ final class WhoopURLSessionTransportTests: XCTestCase {
             }
         )
         transport.allTasks { _ in restored.fulfill() }
+        // Reconciliation cancels only the duplicate. We cancel the adopted task below, after this callback is held.
         await fulfillment(of: [restored, duplicateHeld], timeout: 3)
         transport.onCompletion = { identity, status, data, context, error in
             XCTAssertEqual(identity, "generation.batch")
