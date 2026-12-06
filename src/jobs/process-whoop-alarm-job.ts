@@ -1,5 +1,6 @@
 /// <reference lib="esnext.temporal" />
 
+import { ProviderRequestTimeoutError } from "@dofek/provider-http/rate-limit";
 import { WhoopClient } from "@dofek/whoop/client";
 import type { WhoopAuthToken } from "@dofek/whoop/types";
 import { z } from "zod";
@@ -50,9 +51,66 @@ export const whoopAlarmJobResultSchema = z.union([
       "requestExpired",
       "accountUnavailable",
       "connectionRequired",
+      "networkFailure",
     ]),
   }),
 ]);
+
+const WHOOP_ALARM_TRANSPORT_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ECONNABORTED",
+  "ETIMEDOUT",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EPIPE",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
+
+function hasNetworkEvidence(error: unknown, ancestors: Set<unknown>, confirmed = false): boolean {
+  if (error === null || typeof error !== "object") return confirmed;
+  if (ancestors.has(error)) return false;
+
+  ancestors.add(error);
+  try {
+    if (error instanceof AggregateError) {
+      const members: unknown[] = [
+        ...error.errors,
+        ...("cause" in error && error.cause !== undefined ? [error.cause] : []),
+      ];
+      // An aggregate classifies on its own: inherited evidence never rescues a
+      // mixed member, so a mixed aggregate vetoes the whole chain.
+      return members.length > 0 && members.every((member) => hasNetworkEvidence(member, ancestors));
+    }
+    if (error instanceof Error && error.name === "AbortError") return false;
+
+    const code = "code" in error ? error.code : undefined;
+    const directNetwork =
+      error instanceof ProviderRequestTimeoutError ||
+      (error instanceof Error && error.name === "ConnectTimeoutError") ||
+      (typeof code === "string" && WHOOP_ALARM_TRANSPORT_CODES.has(code));
+
+    if (!("cause" in error) || error.cause === undefined) return confirmed || directNetwork;
+    return hasNetworkEvidence(error.cause, ancestors, confirmed || directNetwork);
+  } finally {
+    ancestors.delete(error);
+  }
+}
+
+/**
+ * Count only transport failures with positive evidence: a typed provider
+ * timeout, a connect-timeout name or a finite connection/DNS/Undici code.
+ * Cancellations, bare HTTP statuses, unknown causes and mixed, empty or cyclic
+ * aggregates stay on the existing error path.
+ */
+export function isWhoopAlarmNetworkFailure(error: unknown): boolean {
+  return hasNetworkEvidence(error, new Set());
+}
 
 export type WhoopAlarmJobData = z.infer<typeof whoopAlarmJobDataSchema>;
 export type WhoopAlarmJobResult = z.infer<typeof whoopAlarmJobResultSchema>;

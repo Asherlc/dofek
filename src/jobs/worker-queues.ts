@@ -38,6 +38,7 @@ import { processProviderDataDeletionJob } from "./process-provider-data-deletion
 import { processScheduledSyncJob } from "./process-scheduled-sync-job.ts";
 import { processSyncJob } from "./process-sync-job.ts";
 import {
+  isWhoopAlarmNetworkFailure,
   processWhoopAlarmJob,
   type WhoopAlarmJobData,
   type WhoopAlarmJobResult,
@@ -370,15 +371,21 @@ export function createWorkerQueues({
     WHOOP_ALARM_QUEUE,
     (job) =>
       jobContext.run(job, async (): Promise<WhoopAlarmJobResult> => {
-        const result = await runQueuedUserWorkUnlessAccountErasing(
-          accountErasureWorkLockPool,
-          db,
-          job.data.userId,
-          "WHOOP alarm changes",
-          () => processWhoopAlarmJob(job.data, db),
-          "whoop",
-        );
-        return result ?? { error: "accountUnavailable" };
+        try {
+          const result = await runQueuedUserWorkUnlessAccountErasing(
+            accountErasureWorkLockPool,
+            db,
+            job.data.userId,
+            "WHOOP alarm changes",
+            () => processWhoopAlarmJob(job.data, db),
+            "whoop",
+          );
+          return result ?? { error: "accountUnavailable" };
+        } catch (error) {
+          // Classify before BullMQ replaces the typed error with a message.
+          if (isWhoopAlarmNetworkFailure(error)) return { error: "networkFailure" };
+          throw error;
+        }
       }),
     { autorun: false, connection },
   );

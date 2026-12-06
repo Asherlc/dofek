@@ -92,3 +92,9 @@ export const supportTicketDuration = new Histogram({
   buckets: [0.1, 0.5, 1, 2.5, 5, 10, 15, 30],
   registers: [registry],
 });
+
+export const whoopAlarmNetworkFailuresTotal = new Counter({
+  name: "whoop_alarm_network_failures_total",
+  help: "Total number of WHOOP cloud alarm requests that reached a confirmed network failure",
+  registers: [registry],
+});

@@ -130,6 +130,29 @@ describe("worker queues", () => {
     expect(processWhoopAlarmJob).toHaveBeenLastCalledWith(data, mockDatabase);
   });
 
+  it("classifies a WHOOP processor network rejection before BullMQ serializes it", async () => {
+    const processor = workerProcessors["whoop-alarm"];
+    if (!processor) throw new Error("WHOOP alarm processor was not registered");
+    const cause = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:6379"), {
+      code: "ECONNREFUSED",
+    });
+    const failure = new TypeError("fetch failed", { cause });
+    vi.mocked(processWhoopAlarmJob).mockRejectedValueOnce(failure);
+
+    await expect(processor({ id: "alarm-job", data: { userId: "user-1" } })).resolves.toEqual({
+      error: "networkFailure",
+    });
+  });
+
+  it("propagates an unknown WHOOP processor rejection to BullMQ", async () => {
+    const processor = workerProcessors["whoop-alarm"];
+    if (!processor) throw new Error("WHOOP alarm processor was not registered");
+    const failure = new Error("WHOOP alarm failed unexpectedly");
+    vi.mocked(processWhoopAlarmJob).mockRejectedValueOnce(failure);
+
+    await expect(processor({ id: "alarm-job", data: { userId: "user-1" } })).rejects.toBe(failure);
+  });
+
   it("reports an unavailable account when the erasure guard declines WHOOP alarm work", async () => {
     const processor = workerProcessors["whoop-alarm"];
     if (!processor) throw new Error("WHOOP alarm processor was not registered");
