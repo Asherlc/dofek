@@ -51,6 +51,7 @@ interface ChartTimeProps {
  * its committed absolute time for the chart cursor and accepts exact chart taps as seeks.
  */
 export interface RotationChartBridge {
+  activityId?: string;
   timestamp: number | null;
   listener: ((timestamp: number | null) => void) | null;
   select: ((timestamp: number) => void) | null;
@@ -122,7 +123,11 @@ function SensorReplay({
   const initialTime = initialReplayPosition(device.firstOffsetSeconds, duration);
   const activityStart = activityStartedAt === undefined ? null : Date.parse(activityStartedAt);
   const [manualPosition, setElapsed] = useState(() => {
-    const selectedTime = rotationBridge?.current.timestamp;
+    const bridge = rotationBridge?.current;
+    const selectedTime =
+      bridge?.activityId === undefined || bridge.activityId === activityId
+        ? bridge?.timestamp
+        : null;
     return selectedTime != null && activityStart !== null
       ? (selectedTime - activityStart) / 1000
       : initialTime;
@@ -193,11 +198,16 @@ function SensorReplay({
   useEffect(() => {
     const bridge = rotationBridge?.current;
     if (!bridge) return;
+    if (bridge.activityId !== undefined && bridge.activityId !== activityId) {
+      bridge.timestamp = null;
+      bridge.listener?.(null);
+    }
+    bridge.activityId = activityId;
     bridge.select = seek;
     return () => {
       if (bridge.select === seek) bridge.select = null;
     };
-  }, [rotationBridge, seek]);
+  }, [activityId, rotationBridge, seek]);
 
   useEffect(() => {
     const bridge = rotationBridge?.current;
@@ -359,11 +369,13 @@ export function ActivitySensorRotation({
       : null;
   const previousActivityId = useRef(activityId);
   useEffect(() => {
-    if (previousActivityId.current === activityId) return;
+    const previousId = previousActivityId.current;
+    if (previousId === activityId) return;
     previousActivityId.current = activityId;
     setChartTimestamp(null);
     const bridge = rotationBridge?.current;
-    if (bridge) {
+    if (bridge?.activityId === previousId) {
+      bridge.activityId = activityId;
       bridge.timestamp = null;
       bridge.listener?.(null);
     }

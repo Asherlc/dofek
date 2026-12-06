@@ -325,8 +325,10 @@ describe("ActivityDetailScreen", () => {
     renderActivityDetail();
     openPerformance("Heart Rate");
     expect(screen.queryByRole("button", { name: "Load rotation" })).toBeNull();
-    act(() => chartScrub.onSelectTime?.(Date.parse(baseCyclingActivity.startedAt) + 20_000));
-    expect(document.querySelector(`line[stroke="${colors.accent}"]`)).not.toBeNull();
+    act(() => chartScrub.onSelectTime?.(Date.parse(baseCyclingActivity.startedAt) + 30 * 60_000));
+    const cursor = document.querySelector(`line[stroke="${colors.accent}"]`);
+    expect(cursor?.getAttribute("x1")).toBe("184");
+    expect(cursor?.getAttribute("x2")).toBe("184");
   });
 
   it("places Sensor rotation after the Climbs overview section", () => {

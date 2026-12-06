@@ -506,6 +506,7 @@ describe("ActivitySensorRotation", () => {
     expect(onCursor).toHaveBeenLastCalledWith(start + 100);
 
     fireEvent.click(screen.getByRole("button", { name: "Pause rotation" }));
+    act(() => vi.advanceTimersByTime(100));
     expect(onCursor).toHaveBeenLastCalledWith(start + 100);
 
     fireEvent.change(timeline, { target: { value: "12.5" } });

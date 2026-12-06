@@ -781,9 +781,13 @@ describe("MetricsChart sparse readings", () => {
         select: vi.fn(),
       },
     };
-    const { container } = render(<MetricsChart {...args} rotationBridge={rotationBridge} />);
+    const onHoverTime = vi.fn();
+    const { container } = render(
+      <MetricsChart {...args} rotationBridge={rotationBridge} onHoverTime={onHoverTime} />,
+    );
     act(() => captured.onChartReady?.(chart));
-    act(() => chart.click());
+    act(() => chart.click(undefined, 149));
+    expect(chart.convertFromPixel).toHaveBeenCalledExactlyOnceWith({ xAxisIndex: 0 }, 149);
     expect(rotationBridge.current.select).toHaveBeenCalledExactlyOnceWith(selected);
 
     const cursor = container.querySelector<HTMLDivElement>('[data-testid="rotation-cursor"]');
@@ -791,7 +795,9 @@ describe("MetricsChart sparse readings", () => {
     expect(cursor?.style.display).toBe("block");
 
     act(() => captured.events.globalout?.({}));
+    expect(onHoverTime).toHaveBeenLastCalledWith(null);
     expect(container.querySelector('[data-testid="rotation-cursor"]')).not.toBeNull();
+    expect(cursor?.style.display).toBe("block");
     expect(cursor?.style.left).toBe("360px");
 
     const advanced = selected + 100;
@@ -803,6 +809,22 @@ describe("MetricsChart sparse readings", () => {
     });
     expect(cursor?.style.left).toBe("128px");
     expect(chart.convertToPixelCalls).toHaveBeenCalledWith({ xAxisIndex: 0 }, advanced);
+  });
+
+  it("detaches replay and click handlers while the plot is replaced by a loading state", () => {
+    const selected = Date.parse(points[0].recordedAt);
+    const chart = fakeChart(selected);
+    const rotationBridge: { current: RotationChartBridge } = {
+      current: { timestamp: null, listener: null, select: vi.fn() },
+    };
+    const { rerender } = render(<MetricsChart {...args} rotationBridge={rotationBridge} />);
+    act(() => captured.onChartReady?.(chart));
+    expect(rotationBridge.current.listener).toBeTypeOf("function");
+
+    rerender(<MetricsChart {...args} rotationBridge={rotationBridge} loading />);
+    expect(rotationBridge.current.listener).toBeNull();
+    act(() => chart.click());
+    expect(rotationBridge.current.select).not.toHaveBeenCalled();
   });
 
   it("pins a plot click on a chart element without a rotation player and excludes clicks outside the grid", () => {

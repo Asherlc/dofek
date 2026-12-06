@@ -33,12 +33,13 @@ import { colors } from "../../theme";
 import { AccessibleChart } from "../AccessibleChart";
 import { ActivityMetricSourcePicker } from "./ActivityMetricSourcePicker";
 import type { RotationChartBridge } from "./ActivitySensorRotation";
-import { ACTIVITY_CHART_WIDTH } from "./chartDimensions";
+import {
+  ACTIVITY_METRIC_CHART_HEIGHT as CHART_HEIGHT,
+  ACTIVITY_METRIC_CHART_PADDING as CHART_PADDING,
+  ACTIVITY_CHART_WIDTH as CHART_WIDTH,
+} from "./chartDimensions";
 import { useChartScrub } from "./useChartScrub";
 
-const CHART_WIDTH = ACTIVITY_CHART_WIDTH;
-const CHART_HEIGHT = 180;
-const CHART_PADDING = { top: 20, right: 16, bottom: 28, left: 44 };
 const NO_CLIMB_ANNOTATIONS: readonly ClimbingChartAnnotation[] = [];
 
 export const CHART_COLORS = {
@@ -324,6 +325,31 @@ interface ChartProps {
   onScrubEnd?: () => void;
 }
 
+function ActivityChartCursor({
+  series: { startedAt, endedAt },
+  timestamp,
+}: {
+  series: ActivityChartSeries;
+  timestamp: number | null;
+}) {
+  if (timestamp === null || endedAt <= startedAt || timestamp < startedAt || timestamp > endedAt) {
+    return null;
+  }
+  const plotWidth = CHART_WIDTH - CHART_PADDING.left - CHART_PADDING.right;
+  const cursorX =
+    CHART_PADDING.left + ((timestamp - startedAt) / (endedAt - startedAt)) * plotWidth;
+  return (
+    <Line
+      x1={cursorX}
+      y1={CHART_PADDING.top}
+      x2={cursorX}
+      y2={CHART_HEIGHT - CHART_PADDING.bottom}
+      stroke={colors.accent}
+      strokeWidth={2}
+    />
+  );
+}
+
 function accessibleRows(series: ActivityChartSeries, unit: string, precision: number) {
   return series.samples.map((sample) => ({
     label: `Sample ${sample.index + 1} · ${formatDateTime(new Date(sample.timestamp))}`,
@@ -452,14 +478,6 @@ export function LineChart({
   });
 
   const touchedValue = touchIndex != null ? values.find((v) => v.index === touchIndex) : null;
-  const cursorX =
-    selectedTime !== null &&
-    series.endedAt > series.startedAt &&
-    selectedTime >= series.startedAt &&
-    selectedTime <= series.endedAt
-      ? CHART_PADDING.left +
-        ((selectedTime - series.startedAt) / (series.endedAt - series.startedAt)) * plotWidth
-      : null;
 
   return (
     <AccessibleChart
@@ -558,16 +576,7 @@ export function LineChart({
                   fill={color}
                 />
               ))}
-            {cursorX !== null && (
-              <Line
-                x1={cursorX}
-                y1={CHART_PADDING.top}
-                x2={cursorX}
-                y2={CHART_PADDING.top + plotHeight}
-                stroke={colors.accent}
-                strokeWidth={2}
-              />
-            )}
+            <ActivityChartCursor series={series} timestamp={selectedTime} />
             {touchedValue != null && (
               <Line
                 x1={toX(touchedValue)}
@@ -642,15 +651,6 @@ export function AreaChart({
   const toX = (sample: (typeof values)[number]) => CHART_PADDING.left + sample.position * plotWidth;
   const toY = (value: number) =>
     CHART_PADDING.top + plotHeight - ((value - minVal) / range) * plotHeight;
-
-  const cursorX =
-    selectedTime !== null &&
-    series.endedAt > series.startedAt &&
-    selectedTime >= series.startedAt &&
-    selectedTime <= series.endedAt
-      ? CHART_PADDING.left +
-        ((selectedTime - series.startedAt) / (series.endedAt - series.startedAt)) * plotWidth
-      : null;
 
   const baselineY = CHART_PADDING.top + plotHeight;
 
@@ -748,16 +748,7 @@ export function AreaChart({
                   fill={color}
                 />
               ))}
-            {cursorX !== null && (
-              <Line
-                x1={cursorX}
-                y1={CHART_PADDING.top}
-                x2={cursorX}
-                y2={CHART_PADDING.top + plotHeight}
-                stroke={colors.accent}
-                strokeWidth={2}
-              />
-            )}
+            <ActivityChartCursor series={series} timestamp={selectedTime} />
             {touchedValue != null && (
               <Line
                 x1={toX(touchedValue)}

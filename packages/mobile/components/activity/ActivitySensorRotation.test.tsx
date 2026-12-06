@@ -448,6 +448,7 @@ describe("ActivitySensorRotation", () => {
     expect(onCursor).toHaveBeenLastCalledWith(start + 100);
 
     fireEvent.click(screen.getByRole("button", { name: "Pause rotation" }));
+    act(() => vi.advanceTimersByTime(100));
     expect(onCursor).toHaveBeenLastCalledWith(start + 100);
 
     fireEvent.change(timeline, { target: { value: "12.5" } });
@@ -489,7 +490,9 @@ describe("ActivitySensorRotation", () => {
     );
     bridge.current.listener = onCursor;
     await loadRotation();
-    expect(bridge.current.timestamp).not.toBeNull();
+    const start = Date.parse(committedActivityStartedAt);
+    act(() => bridge.current.select?.(start + 20_000));
+    expect(bridge.current.timestamp).toBe(start + 20_000);
 
     view.rerender(
       <ActivitySensorRotation
@@ -501,6 +504,8 @@ describe("ActivitySensorRotation", () => {
     expect(bridge.current.timestamp).toBeNull();
     expect(onCursor).toHaveBeenLastCalledWith(null);
     expect(screen.getByRole("button", { name: "Load rotation" })).toBeTruthy();
+    expect(await loadRotation()).toHaveProperty("value", "0");
+    expect(bridge.current.timestamp).toBe(start);
   });
 
   it("pauses mid-playback on a chart selection and resumes from the selected time", async () => {

@@ -2,8 +2,9 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { mockUseFetchingCount } = vi.hoisted(() => ({
+const { mockUseFetchingCount, captureChartReady } = vi.hoisted(() => ({
   mockUseFetchingCount: vi.fn(() => 0),
+  captureChartReady: vi.fn(),
 }));
 
 vi.mock("../lib/FetchingContext.tsx", () => ({
@@ -24,16 +25,18 @@ vi.mock("echarts-for-react", () => ({
     notMerge: boolean;
     opts?: Record<string, unknown>;
     onChartReady?: (instance: unknown) => void;
-  }) => (
-    <div
-      data-testid="echarts-mock"
-      data-option={JSON.stringify(option)}
-      data-not-merge={String(notMerge)}
-      data-opts={opts ? JSON.stringify(opts) : undefined}
-      data-ready={String(typeof onChartReady === "function")}
-      style={style satisfies React.CSSProperties}
-    />
-  ),
+  }) => {
+    captureChartReady(onChartReady);
+    return (
+      <div
+        data-testid="echarts-mock"
+        data-option={JSON.stringify(option)}
+        data-not-merge={String(notMerge)}
+        data-opts={opts ? JSON.stringify(opts) : undefined}
+        style={style satisfies React.CSSProperties}
+      />
+    );
+  },
 }));
 
 vi.mock("./LoadingSkeleton.tsx", () => ({
@@ -248,8 +251,9 @@ describe("DofekChart", () => {
   });
 
   it("forwards onChartReady for callers that need the chart instance", () => {
-    render(<DofekChart option={{}} onChartReady={() => {}} />);
-    expect(screen.getByTestId("echarts-mock").getAttribute("data-ready")).toBe("true");
+    const onChartReady = vi.fn();
+    render(<DofekChart option={{}} onChartReady={onChartReady} />);
+    expect(captureChartReady).toHaveBeenLastCalledWith(onChartReady);
   });
 
   it("passes opts to ECharts", () => {

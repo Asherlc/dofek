@@ -8,8 +8,7 @@ import {
   PanResponder,
   type PanResponderGestureState,
 } from "react-native";
-
-const CHART_PADDING_LEFT = 44;
+import { ACTIVITY_METRIC_CHART_HEIGHT, ACTIVITY_METRIC_CHART_PADDING } from "./chartDimensions";
 
 function isHorizontalScrub({ dx, dy }: PanResponderGestureState): boolean {
   return Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy);
@@ -39,7 +38,7 @@ export function useChartScrub({
 
   const fromX = useCallback(
     (touchX: number) => {
-      const relativeX = touchX - CHART_PADDING_LEFT;
+      const relativeX = touchX - ACTIVITY_METRIC_CHART_PADDING.left;
       const normalizedX = Math.max(0, Math.min(1, relativeX / plotWidth));
       const timestamp = series.startedAt + normalizedX * (series.endedAt - series.startedAt);
       return timestamp;
@@ -60,15 +59,21 @@ export function useChartScrub({
 
   const handleTouchEnd = useCallback(
     (event: GestureResponderEvent, commit: boolean) => {
-      // A tap selects an exact time; a horizontal scrub and a scroll takeover stay previews.
-      if (commit && !scrubStarted.current) onSelectTime?.(fromX(event.nativeEvent.locationX));
+      const { locationX, locationY } = event.nativeEvent;
+      const { left, top, bottom } = ACTIVITY_METRIC_CHART_PADDING;
+      const insidePlot =
+        locationX >= left &&
+        locationX <= left + plotWidth &&
+        locationY >= top &&
+        locationY <= ACTIVITY_METRIC_CHART_HEIGHT - bottom;
+      if (commit && !scrubStarted.current && insidePlot) onSelectTime?.(fromX(locationX));
       scrubStarted.current = false;
       setTouchIndex(null);
       onHoverIndex?.(null);
       onHoverTime?.(null);
       onScrubEnd?.();
     },
-    [fromX, onHoverIndex, onHoverTime, onSelectTime, onScrubEnd],
+    [fromX, plotWidth, onHoverIndex, onHoverTime, onSelectTime, onScrubEnd],
   );
 
   const panResponder = useMemo(

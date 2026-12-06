@@ -180,6 +180,7 @@ describe("ActivityDetailPage", () => {
     };
     act(() => capturedChartReady.at(-1)?.(chart));
     act(() => zrHandlers.click?.({ offsetX: 180, offsetY: 100 }));
+    expect(chart.convertFromPixel).toHaveBeenCalledExactlyOnceWith({ xAxisIndex: 0 }, 180);
     expect(timeline).toHaveProperty("value", "30");
     expect(screen.getByRole("button", { name: "Play rotation" })).toBeTruthy();
     const cursor = screen.getByTestId("rotation-cursor");
@@ -188,6 +189,7 @@ describe("ActivityDetailPage", () => {
     const { globalout } = capturedEvents.find((events) => events.legendselectchanged != null) ?? {};
     act(() => globalout?.({}));
     expect(screen.getByTestId("rotation-cursor")).toBe(cursor);
+    expect(cursor.style.display).toBe("block");
 
     vi.useFakeTimers();
     fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));

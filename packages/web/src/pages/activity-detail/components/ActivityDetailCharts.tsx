@@ -215,24 +215,18 @@ export function MetricsChart({
     overlay.style.left = `${cursorX}px`;
   }, []);
 
-  useEffect(() => {
-    const bridge = rotationBridge?.current;
-    if (!bridge) return;
-    bridge.listener = positionRotationCursor;
-    positionRotationCursor(bridge.timestamp);
-    return () => {
-      if (bridge.listener === positionRotationCursor) bridge.listener = null;
-    };
-  }, [rotationBridge, positionRotationCursor]);
-
-  useEffect(() => () => chartCleanupRef.current?.(), []);
+  const registerCursorOverlay = useCallback((element: HTMLDivElement | null) => {
+    overlayRef.current = element;
+    if (element === null) chartCleanupRef.current?.();
+  }, []);
 
   const handleChartReady = useCallback(
     (chart: EChartsInstance) => {
       chartCleanupRef.current?.();
       const bridge = rotationBridge?.current;
-      if (!bridge) return;
+      if (!bridge || !overlayRef.current) return;
       chartInstanceRef.current = chart;
+      bridge.listener = positionRotationCursor;
       const zr = chart.getZr();
       const onClick = (event: { offsetX: number; offsetY: number }) => {
         const point: [number, number] = [event.offsetX, event.offsetY];
@@ -250,7 +244,9 @@ export function MetricsChart({
       chartCleanupRef.current = () => {
         zr.off("click", onClick);
         chart.off("rendered", onRendered);
+        if (bridge.listener === positionRotationCursor) bridge.listener = null;
         chartInstanceRef.current = null;
+        chartCleanupRef.current = null;
       };
       positionRotationCursor(bridge.timestamp);
     },
@@ -652,7 +648,7 @@ export function MetricsChart({
           />
           {rotationBridge && (
             <div
-              ref={overlayRef}
+              ref={registerCursorOverlay}
               data-testid="rotation-cursor"
               aria-hidden="true"
               className="pointer-events-none absolute z-10 w-0.5 bg-accent"
