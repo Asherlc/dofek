@@ -644,8 +644,12 @@ Release archive. The check exercises strict web bundling and native press
 behavior; it does not replace a native build or device validation.
 
 Sentry React Native 8.35.0 and the separate watch Swift package use Cocoa 9.34.0.
-The [binary podspec](./plugins/Sentry.podspec.json) pins its release URL and
-SHA256 from Sentry's [Swift package manifest](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Package.swift).
+The [iOS podspec](./plugins/Sentry.podspec) pins the release's source commit and
+builds the static device and Simulator slices with Xcode 27 or later.
+CocoaPods runs this build when it prepares the pod. The watch target continues
+to use the upstream Swift package's binary.
+See [CocoaPods preparation](https://guides.cocoapods.org/syntax/podspec.html#prepare_command)
+and [Sentry's static framework build](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Makefile#L590-L604).
 The RNSentry package patch declares this CocoaPod dependency, and Expo's
 [extraPods configuration](https://docs.expo.dev/versions/latest/sdk/build-properties/#extraiospoddependency)
 registers the podspec. CocoaPods selects the platform slice and exports the
@@ -654,8 +658,8 @@ to the local Swift modules consuming RNSentry. The patch uses a single
 CocoaPods framework link with inherited `-ObjC` retention for Objective-C
 categories ([Apple QA1490](https://developer.apple.com/library/archive/qa/qa1490/_index.html))
 and Swift metadata ([Swift compiler guidance](https://forums.swift.org/t/linker-flag-objc-force-loads-swift-libraries/47466/3)).
-When upgrading Sentry, update the React Native package patch and binary
-podspec together, then verify all native consumers and the Release archive.
+When upgrading Sentry, keep the React Native package patch, iOS podspec, and
+watch package on the same Cocoa version. Verify the Release archive.
 
 The [Apple patch](../../patches/expo-apple-authentication@58.0.3.patch) preserves
 Expo's authorization exception mapping and cancellation. Other authorization
@@ -789,10 +793,14 @@ The options take effect with a new native build.
 [Apple MetricKit](https://developer.apple.com/documentation/metrickit)
 · [Sentry metric recorder](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Core/MetricKit/SentryMXMetricRecorder.swift).
 
-Individual iOS 27 memory-exception diagnostics require Sentry Cocoa compiled
-with Xcode 27 or later. The pinned Cocoa 9.34.0 binary was built with Swift
-6.1.2 and uses the legacy MetricKit API.
-[Sentry MetricKit integration](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Core/MetricKit/SentryMetricKitIntegration.swift).
+On iOS 27 and later, MetricKit can send a `MXMemoryException` event with the
+stack Apple associates with exceeding the app's memory limit. The Sentry
+mechanism is `mx_memory_exception`. The same exit can also produce an inferred
+`WatchdogTermination`, so correlate the device, build, and session before
+counting the reports as separate exits. Older iOS versions keep the legacy
+MetricKit diagnostics and exit counters.
+[Apple memory diagnostics](https://developer.apple.com/documentation/metrickit/memoryexceptiondiagnostic)
+· [Sentry memory exception support](https://github.com/getsentry/sentry-cocoa/pull/9465).
 
 Release startup tracing samples the `Mobile Startup` lifecycle and Sentry's
 native `App Start` span. The lifecycle attributes time to the Expo
