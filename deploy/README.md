@@ -1288,7 +1288,6 @@ SELECT backend_type,
        count(*) AS connections
 FROM pg_stat_activity
 WHERE backend_type IN ('client backend', 'walsender')
-  AND pid <> pg_backend_pid()
 GROUP BY 1, 2, 3
 ORDER BY 1, 4 DESC, 2, 3;
 ```
