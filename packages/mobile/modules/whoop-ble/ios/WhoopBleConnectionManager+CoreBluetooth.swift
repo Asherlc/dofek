@@ -130,7 +130,13 @@ extension WhoopBleConnectionManager {
         // waiters that joined during native cancellation remain, and those belong to
         // the automatic reconnect this disconnect precedes.
         if !isRecoveryCancellation {
-            finishConnect(.failure(.disconnected(error?.localizedDescription)))
+            if let nativeError = error as NSError?,
+               nativeError.domain == CBErrorDomain,
+               nativeError.code == CBError.Code.connectionTimeout.rawValue {
+                finishConnect(.failure(.coreBluetoothTimeout(nativeError.localizedDescription)))
+            } else {
+                finishConnect(.failure(.disconnected(error?.localizedDescription)))
+            }
         }
 
         if shouldReconnect {

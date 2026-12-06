@@ -97,6 +97,34 @@ final class WhoopBleConnectionManagerDiagnosticsTests: XCTestCase {
 }
 
 final class WhoopBleConnectionManagerTests: XCTestCase {
+    func testDisconnectOnlyClassifiesCoreBluetoothConnectionTimeouts() {
+        let cases = [
+            (CBErrorDomain, CBError.Code.connectionTimeout.rawValue, "WHOOP_BLE_CONNECTION_TIMEOUT"),
+            (CBErrorDomain, CBError.Code.peripheralDisconnected.rawValue, "DISCONNECTED"),
+            (CBATTErrorDomain, CBError.Code.connectionTimeout.rawValue, "DISCONNECTED"),
+        ]
+        for (domain, code, expectedRejectionCode) in cases {
+            let manager = WhoopBleConnectionManager()
+            manager.syncOnBleQueue {
+                manager.setState(.discoveringServices)
+                manager.autoReconnect = true
+                var rejectionCode: String?
+                manager.connectCompletion = { result in
+                    if case .failure(let error) = result { rejectionCode = error.rejection.code }
+                }
+
+                var reconnects = 0
+                manager.handleDisconnection(
+                    peripheralId: "strap-id", error: NSError(domain: domain, code: code)
+                ) { reconnects += 1 }
+
+                XCTAssertEqual(rejectionCode, expectedRejectionCode, "\(domain) \(code)")
+                XCTAssertEqual(reconnects, 1)
+                XCTAssertEqual(manager.state, .connecting)
+            }
+        }
+    }
+
     func testDisconnectStopsBackgroundRetryScanBeforeCompletion() {
         let manager = WhoopBleConnectionManager()
         let central = TestWhoopCentralManager()

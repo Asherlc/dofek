@@ -20,13 +20,15 @@ enum WhoopBleConnectionError: Error {
     case serviceNotFound
     case characteristicsNotFound
     case notificationSubscriptionFailed(String)
+    case coreBluetoothTimeout(String)
     case disconnected(String?)
 
     var isTransientSetupFailure: Bool {
         switch self {
         case .timeout, .serviceDiscoveryFailed, .characteristicDiscoveryFailed, .notificationSubscriptionFailed:
             true
-        case .invalidPeripheralId, .peripheralNotFound, .serviceNotFound, .characteristicsNotFound, .disconnected:
+        case .invalidPeripheralId, .peripheralNotFound, .serviceNotFound, .characteristicsNotFound,
+             .coreBluetoothTimeout, .disconnected:
             false
         }
     }
@@ -49,6 +51,8 @@ enum WhoopBleConnectionError: Error {
             ("NO_CHARACTERISTICS", "Required characteristics not found")
         case .notificationSubscriptionFailed(let message):
             ("NOTIFICATION_SUBSCRIPTION_FAILED", message)
+        case .coreBluetoothTimeout(let message):
+            ("WHOOP_BLE_CONNECTION_TIMEOUT", message)
         case .disconnected(let message):
             ("DISCONNECTED", message ?? "Disconnected")
         }

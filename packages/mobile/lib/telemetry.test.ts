@@ -167,6 +167,13 @@ describe("ios telemetry", () => {
     [new Error("fetch failed: cancelled"), "cancelled"],
     [new Error("fetch failed: The Internet connection appears to be offline."), "offline"],
     [
+      Object.assign(new Error("The connection has timed out unexpectedly."), {
+        code: "WHOOP_BLE_CONNECTION_TIMEOUT",
+      }),
+      "bluetooth_link_timeout",
+      "whoop-ble-init-sync",
+    ],
+    [
       new Error("fetch failed: The network connection was lost."),
       "connection_lost",
       "auth-state-restore",
