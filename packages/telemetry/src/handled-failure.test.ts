@@ -187,12 +187,12 @@ describe("classifyHandledFailure", () => {
     ).toBe("connection_lost");
   });
 
-  it.each([undefined, "auth-saved-user-restore", "auth-state-restore-other", "whoop-ble-sync"])(
-    "retains connection loss outside the approved sources (%s)",
+  it.each([undefined, "auth-saved-user-restore", "login-screen-password-auth", "whoop-ble-sync"])(
+    "counts connection loss regardless of the reporting source (%s)",
     (source) => {
       expect(
         classifyHandledFailure(new Error("fetch failed: The network connection was lost."), source),
-      ).toBeNull();
+      ).toBe("connection_lost");
     },
   );
 
@@ -216,7 +216,6 @@ describe("classifyHandledFailure", () => {
 
   it.each([
     new Error("The network connection was lost."),
-    new Error("fetch failed: UnexpectedException: The network connection was lost."),
     new Error("fetch failed: The network connection was lost.; HTTP 403"),
     new SyntaxError("Invalid JSON", {
       cause: new Error("fetch failed: The network connection was lost."),
@@ -255,13 +254,6 @@ describe("classifyHandledFailure", () => {
     expect(classifyHandledFailure(error, "react-query")).toBeNull();
   });
 
-  it.each([undefined, "auth-state-restore-other", "whoop-ble-realtime-upload"])(
-    "retains query connection loss outside the approved source (%s)",
-    (source) => {
-      expect(classifyHandledFailure(reactQueryConnectionLoss(), source)).toBeNull();
-    },
-  );
-
   it("keeps an unexpected underlying cause reportable under a query connection-loss wrapper", () => {
     const error = new Error("fetch failed: The network connection was lost.", {
       cause: new Error("Failed to write value."),
@@ -296,10 +288,46 @@ describe("classifyHandledFailure", () => {
   it.each([
     ["fetch failed: cancelled", "cancelled"],
     ["fetch failed: canceled", "cancelled"],
+    ["fetch failed: UnexpectedException: cancelled (at NativeRequest.swift:50)", "cancelled"],
     ["The operation was aborted.", "cancelled"],
     ["fetch failed: The Internet connection appears to be offline.", "offline"],
+    ["fetch failed: The request timed out.", "network_timeout"],
+    ["fetch failed: UnexpectedException: The request timed out.", "network_timeout"],
+    [
+      "fetch failed: UnexpectedException: The network connection was lost. (at NativeRequest.swift:50)",
+      "connection_lost",
+    ],
+    ["fetch failed: Could not connect to the server.", "network_failure"],
+    ["fetch failed: A server with the specified hostname could not be found.", "network_failure"],
   ])("classifies known transport outcome %s", (message, kind) => {
-    expect(classifyHandledFailure(new Error(message))).toBe(kind);
+    const cause = new Error(message);
+    expect(classifyHandledFailure(cause)).toBe(kind);
+    expect(classifyHandledFailure(new Error("Request failed", { cause }), "react-query")).toBe(
+      kind,
+    );
+  });
+
+  it.each([
+    ["Network request failed", "network_failure"],
+    ["Network request timed out", "network_timeout"],
+  ])("classifies the React Native fetch TypeError %s", (message, kind) => {
+    expect(classifyHandledFailure(new TypeError(message))).toBe(kind);
+  });
+
+  it("reports a structured server error even when its message matches a fetch timeout", () => {
+    const message = "fetch failed: The request timed out.";
+    const error = Object.assign(new Error(message), {
+      name: "TRPCClientError",
+      shape: { code: -32603, message },
+    });
+    expect(classifyHandledFailure(error, "react-query")).toBeNull();
+  });
+
+  it("preserves an unexpected cause beneath a matching timeout wrapper", () => {
+    const error = new Error("fetch failed: The request timed out.", {
+      cause: new Error("Failed to write value."),
+    });
+    expect(classifyHandledFailure(error, "react-query")).toBeNull();
   });
 
   it("recognizes native aborts and wrapped transport causes", () => {
@@ -328,7 +356,10 @@ describe("classifyHandledFailure", () => {
 
   it.each([
     new Error("HTTP 403"),
-    new Error("fetch failed: The request timed out."),
+    new Error("The request timed out."),
+    new Error("fetch failed: The request timed out.; HTTP 403"),
+    new Error("fetch failed: An SSL error has occurred."),
+    new Error("Network request failed"),
     new Error("Non-JSON response: 404 page not found"),
     new Error("Failed to write value."),
     new Error("JSON contains cancelled"),
