@@ -1267,6 +1267,41 @@ and dbt is responsible for keeping derived analytics tables current. Do not add
 deploy-time Postgres view refreshes or serving-path ClickHouse full refreshes for
 normal releases.
 
+### Postgres Connection Diagnostics
+
+Use `pg_stat_activity` to count current client and replication sessions by
+application and state. Swarm sets `PGAPPNAME` on Dofek database clients so the
+web, worker, analytics, reconciliation, CDC check, and sink sessions can be
+attributed. The worker's account-erasure lock pool has its own application
+name. Include sessions with an unset application name in the connection
+budget. [PostgreSQL session statistics](https://www.postgresql.org/docs/18/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW) ·
+[PostgreSQL client environment variables](https://www.postgresql.org/docs/18/libpq-envars.html)
+
+```sql
+SHOW max_connections;
+SHOW superuser_reserved_connections;
+SHOW reserved_connections;
+
+SELECT backend_type,
+       coalesce(nullif(application_name, ''), '(unset)') AS application,
+       state,
+       count(*) AS connections
+FROM pg_stat_activity
+WHERE backend_type IN ('client backend', 'walsender')
+  AND pid <> pg_backend_pid()
+GROUP BY 1, 2, 3
+ORDER BY 1, 4 DESC, 2, 3;
+```
+
+Collect snapshots during simultaneous web requests, sync and ingestion work,
+and a rolling update. Compare client backends with `max_connections` and leave
+room for operator connections. PostgreSQL tracks replication senders against
+`max_wal_senders`. Compare the snapshots with the
+[Axiom pool gauges](../docs/axiom-observability-runbook.md#postgres-pool-metrics)
+to see whether requests queued for a process pool before a rejection. [PostgreSQL connection settings](https://www.postgresql.org/docs/18/runtime-config-connection.html) ·
+[Replication settings](https://www.postgresql.org/docs/18/runtime-config-replication.html) ·
+[Node-postgres pool sizing](https://node-postgres.com/guides/pool-sizing)
+
 ### Postgres Statement Diagnostics
 
 Production Postgres enables two built-in diagnostics to support incident triage:

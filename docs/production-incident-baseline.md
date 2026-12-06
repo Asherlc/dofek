@@ -1,5 +1,34 @@
 # Production Incident Baseline
 
+## 2026-12-04 — PostgreSQL rejected provider sync history connections
+
+- **Impact and evidence.** PostgreSQL logged two `FATAL: sorry, too many clients
+  already` rejections at 07:31:35 and 07:31:37 UTC. The first coincided with a
+  failed `providerDetail.logs` request for Apple Health sync history. An iOS
+  error on the same trace confirms one affected user. The December 6 triage
+  found no later matching rejections in retained database logs or the
+  seven-day Sentry search. [Server event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8R/events/e6a22a4ce3964e44b7727422d0fbe022/) ·
+  [iOS event](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-38/events/9e311a02ed0244ebbcec2f36ea2779ff/)
+- **Cause and remaining risk.** PostgreSQL ran out of client connections before
+  executing the query. Two web replicas and a worker can account for 30 of
+  the 40 slots, before other services and replacement tasks are counted. The
+  services that occupied the slots during the incident are unknown.
+  [PostgreSQL error source](https://raw.githubusercontent.com/postgres/postgres/REL_18_STABLE/src/backend/storage/lmgr/proc.c) ·
+  [Pool configuration](../src/db/index.ts) · [Swarm configuration](../deploy/docker-compose.yml)
+- **Local validation.** With the production 40-slot limit, three ten-slot web
+  pools and nine modeled worker and CDC sessions left room for one operator
+  connection. A second operator connection reproduced SQLSTATE `53300`. A
+  subsequent local benchmark used the same database limit and background
+  connection count, three web instances, and up to 12 concurrent users
+  sending uncached dashboard and provider-detail batches. All 288 HTTP batches
+  succeeded across the 10-, 9-, and 8-connection settings, which left one,
+  four, and seven slots free, respectively. At 12 concurrent users, the
+  eight-connection setting increased p95 checkout time from 525 ms to 672 ms.
+- **Follow-up.** Collect pool gauges and session counts by service across
+  representative workload and a release to size background pools. Validate
+  the eight-connection candidate against the full production connection
+  budget and monitor checkout and request latency. [Connection diagnostics](../deploy/README.md#postgres-connection-diagnostics)
+
 ## 2026-12-04 — Kafka rejected iPhone motion uploads
 
 - **Impact.** Two production `inertialMeasurementUnitSync.pushSamples` requests
