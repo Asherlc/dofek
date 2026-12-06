@@ -523,6 +523,11 @@ no per-file or per-checkpoint physical byte counts.
 
 ## Native bridge tests
 
+Expo Modules Core 58.2.0's iOS `sendEvent` dispatches by event name across
+registered modules. Use module-specific names for events declared by multiple
+Bluetooth integrations and verify delivery with both modules registered.
+[Expo dispatch source](https://github.com/expo/expo/blob/expo-modules-core%4058.2.0/packages/expo-modules-core/ios/Core/Events/LegacyEventEmitterCompat.swift#L19-L35)
+
 On macOS with Xcode and an installed iPhone Simulator runtime, run from
 `packages/mobile`:
 
