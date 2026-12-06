@@ -1,20 +1,39 @@
 # Production Incident Baseline
 
-## 2026-12-06 (UTC) — Mobile sync-history triage found missing pool metrics
+## 2026-12-04 — PostgreSQL rejected provider sync history connections
 
-- **Impact and evidence.** `providerDetail.logs` failed on December 4 at
-  07:31:35 UTC. The mobile and server errors shared a trace, and the PostgreSQL
-  logs recorded `sorry, too many clients already` twice within two seconds.
-  A later request batch containing the procedure returned HTTP 200.
-  [MOBILE-38](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-38) ·
-  [SERVER-8R](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8R).
-- **Diagnosis and correction.** The existing collector allowlist filtered out
-  the web and worker pool gauges. A synthetic OTLP probe on the pinned
-  Collector image confirmed that the updated allowlist passes all three gauges
-  and preserves the existing metric filters. Verify their arrival after
-  rollout, then compare them with database sessions during peak load or a
-  rollout. Attribution for the original connection spike remains unresolved.
-  [Axiom pool metrics runbook](axiom-observability-runbook.md#postgresql-pool-gauges).
+- **Impact and evidence.** PostgreSQL logged two `FATAL: sorry, too many clients
+  already` rejections at 07:31:35 and 07:31:37 UTC. The first coincided with a
+  failed `providerDetail.logs` request for Apple Health sync history. An iOS
+  error on the same trace confirms one affected user. The December 6 triage
+  found no later matching rejections in retained database logs or the
+  seven-day Sentry search. A later request batch containing the procedure
+  returned HTTP 200. [Server event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8R/events/e6a22a4ce3964e44b7727422d0fbe022/) ·
+  [iOS event](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-38/events/9e311a02ed0244ebbcec2f36ea2779ff/)
+- **Cause and remaining risk.** PostgreSQL ran out of client connections before
+  executing the query. Two web replicas and a worker can account for 30 of
+  the 40 slots, before other services and replacement tasks are counted. The
+  services that occupied the slots during the incident are unknown. The
+  collector allowlist filtered out the web and worker pool gauges until
+  [PR #3616](https://github.com/Asherlc/dofek/pull/3616) enabled them.
+  [PostgreSQL error source](https://raw.githubusercontent.com/postgres/postgres/REL_18_STABLE/src/backend/storage/lmgr/proc.c) ·
+  [Pool configuration](../src/db/index.ts) · [Swarm configuration](../deploy/docker-compose.yml)
+- **Local validation.** With the production 40-slot limit, three ten-slot web
+  pools and nine modeled worker and CDC sessions left room for one operator
+  connection. A second operator connection reproduced SQLSTATE `53300`. A
+  subsequent local benchmark used the same database limit and background
+  connection count, three web instances, and up to 12 concurrent users
+  sending uncached dashboard and provider-detail batches. All 288 HTTP batches
+  succeeded across the 10-, 9-, and 8-connection settings, which left one,
+  four, and seven slots free, respectively. At 12 concurrent users, the
+  eight-connection setting increased p95 checkout time from 525 ms to 672 ms.
+- **Follow-up.** Verify that the web and worker pool gauges arrive in Axiom
+  after the collector rollout. Collect those gauges and session counts by
+  service across representative workload and a release to size background
+  pools. Validate the eight-connection candidate against the full production
+  connection budget and monitor checkout and request latency.
+  [Axiom pool gauges](axiom-observability-runbook.md#postgresql-pool-gauges) ·
+  [Connection diagnostics](../deploy/README.md#postgres-connection-diagnostics)
 
 ## 2026-12-04 — Kafka rejected iPhone motion uploads
 

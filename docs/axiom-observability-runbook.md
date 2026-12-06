@@ -157,8 +157,10 @@ The collector forwards the web and worker pools' `postgres.pool.connections.tota
 `postgres.pool.connections.idle`, and `postgres.pool.requests.waiting` gauges to
 `dofek-host-metrics`. In Axiom Metrics Builder, inspect `service.name` and
 `service.instance.id` across the same time window. Compare the samples with
-PostgreSQL session counts from `pg_stat_activity` and the database's connection
-limit during peak load and rollouts before tuning a pool.
+[PostgreSQL session counts](../deploy/README.md#postgres-connection-diagnostics)
+and the database's connection limit during peak load and rollouts before tuning
+a pool. The session counts also include other services and the worker's
+separate advisory-lock pool.
 [Pool instrumentation](../src/db/pool-metrics.ts) ·
 [PostgreSQL session statistics](https://www.postgresql.org/docs/18/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW).
 
