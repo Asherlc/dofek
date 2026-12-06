@@ -501,16 +501,15 @@ describe("initBackgroundHealthKitSync", () => {
     vi.useRealTimers();
   });
 
-  it("does not report background fetch timeouts to Sentry (DOFEK-MOBILE-19)", async () => {
+  it("forwards background fetch timeouts to the telemetry classifier (DOFEK-MOBILE-19)", async () => {
     vi.useFakeTimers();
     const client = createMockClient();
     await initBackgroundHealthKitSync(client);
     await vi.runAllTimersAsync();
     mockCaptureException.mockClear();
     vi.mocked(queryDailyStatistics).mockResolvedValueOnce([{ date: "2026-03-22", value: 1_000 }]);
-    client.healthKitSync.pushQuantitySamples.mutate.mockRejectedValueOnce(
-      new Error("fetch failed: UnexpectedException: The request timed out."),
-    );
+    const timeout = new Error("fetch failed: UnexpectedException: The request timed out.");
+    client.healthKitSync.pushQuantitySamples.mutate.mockRejectedValueOnce(timeout);
 
     const listener = mockAddSampleUpdateListener.mock.calls[0][0];
     listener({
@@ -521,7 +520,9 @@ describe("initBackgroundHealthKitSync", () => {
     await vi.advanceTimersByTimeAsync(5000);
     await vi.runAllTimersAsync();
 
-    expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(mockCaptureException).toHaveBeenCalledExactlyOnceWith(timeout, {
+      source: "bg-healthkit-sync",
+    });
     expect(mockLoggerInfo).toHaveBeenCalledWith(
       "bg-healthkit-sync",
       "Background HealthKit transport failed. Retrying on next delivery.",
@@ -537,7 +538,7 @@ describe("initBackgroundHealthKitSync", () => {
       "Non-JSON tRPC response from healthKitSync.pushQuantitySamples: 408 request timed out, content-type absent, ",
     ],
   ])(
-    "does not report a wrapped %s to Sentry (DOFEK-MOBILE-19/37)",
+    "forwards a wrapped %s to the telemetry classifier (DOFEK-MOBILE-19/37)",
     async (_label, diagnosticMessage) => {
       vi.useFakeTimers();
       try {
@@ -548,9 +549,8 @@ describe("initBackgroundHealthKitSync", () => {
         vi.mocked(queryDailyStatistics).mockResolvedValueOnce([
           { date: "2026-03-22", value: 1_000 },
         ]);
-        client.healthKitSync.pushQuantitySamples.mutate.mockRejectedValueOnce(
-          new Error("TRPCClientError", { cause: new Error(diagnosticMessage) }),
-        );
+        const failure = new Error("TRPCClientError", { cause: new Error(diagnosticMessage) });
+        client.healthKitSync.pushQuantitySamples.mutate.mockRejectedValueOnce(failure);
 
         const listener = mockAddSampleUpdateListener.mock.calls[0][0];
         listener({
@@ -561,7 +561,9 @@ describe("initBackgroundHealthKitSync", () => {
         await vi.advanceTimersByTimeAsync(5000);
         await vi.runAllTimersAsync();
 
-        expect(mockCaptureException).not.toHaveBeenCalled();
+        expect(mockCaptureException).toHaveBeenCalledExactlyOnceWith(failure, {
+          source: "bg-healthkit-sync",
+        });
         expect(mockLoggerInfo).toHaveBeenCalledWith(
           "bg-healthkit-sync",
           "Background HealthKit transport failed. Retrying on next delivery.",
@@ -577,7 +579,7 @@ describe("initBackgroundHealthKitSync", () => {
     "fetch failed: UnexpectedException: The request timed out.",
     "fetch failed: Could not connect to the server.",
     "fetch failed: A server with the specified hostname could not be found.",
-  ])("does not report a transient observer sync result error: %s", async (message) => {
+  ])("forwards a transient observer sync result error: %s", async (message) => {
     vi.useFakeTimers();
     const client = createMockClient();
     await initBackgroundHealthKitSync(client);
@@ -608,7 +610,12 @@ describe("initBackgroundHealthKitSync", () => {
     await vi.advanceTimersByTimeAsync(5000);
     await vi.runAllTimersAsync();
 
-    expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(mockCaptureException).toHaveBeenCalledExactlyOnceWith(
+      `Push workout routes: ${message}`,
+      {
+        source: "bg-healthkit-sync",
+      },
+    );
     expect(mockLoggerInfo).toHaveBeenCalledWith(
       "bg-healthkit-sync",
       "Background HealthKit transport failed. Retrying on next delivery.",

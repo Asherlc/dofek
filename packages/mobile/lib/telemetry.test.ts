@@ -188,6 +188,16 @@ describe("ios telemetry", () => {
       "react-query",
     ],
     [
+      TRPCClientError.from(new Error("fetch failed: The request timed out.")),
+      "network_timeout",
+      "bg-healthkit-sync",
+    ],
+    [
+      "Push workout routes: fetch failed: A server with the specified hostname could not be found.",
+      "background_transport",
+      "bg-healthkit-sync",
+    ],
+    [
       new Error(
         "TRPCClientError: fetch failed: UnexpectedException: The network connection was lost.",
         {
