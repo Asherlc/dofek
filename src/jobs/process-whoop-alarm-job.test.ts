@@ -374,7 +374,49 @@ describe("isWhoopAlarmNetworkFailure", () => {
   });
 
   it.each([
+    [
+      "a non-network cause under an authoritative transport error",
+      Object.assign(transportError("ECONNREFUSED"), { cause: new TypeError("bad response shape") }),
+    ],
+    [
+      "an all-network aggregate with an explicit network cause",
+      Object.assign(new AggregateError([transportError("ECONNREFUSED")]), {
+        cause: transportError("ECONNRESET"),
+      }),
+    ],
+    [
+      "an empty aggregate with a network cause",
+      Object.assign(new AggregateError([]), { cause: transportError("ECONNREFUSED") }),
+    ],
+    [
+      "a repeated sibling error",
+      (() => {
+        const sibling = transportError("ECONNREFUSED");
+        return new AggregateError([sibling, sibling]);
+      })(),
+    ],
+  ] as const)("accepts %s", (_label, error) => {
+    expect(isWhoopAlarmNetworkFailure(error)).toBe(true);
+  });
+
+  it.each([
     ["an error without a code", new Error("Queue connection failed")],
+    ["null", null],
+    ["a primitive string", "ECONNREFUSED"],
+    [
+      "an unrelated error code",
+      Object.assign(new Error("invalid input"), { code: "ERR_INVALID_ARG_TYPE" }),
+    ],
+    [
+      "an AbortError wrapping a connection error",
+      Object.assign(new Error("cancelled", { cause: transportError("ECONNREFUSED") }), {
+        name: "AbortError",
+      }),
+    ],
+    [
+      "an unknown wrapper with an unknown cause",
+      new TypeError("fetch failed", { cause: new Error("Queue connection failed") }),
+    ],
     ["a generic timeout name", Object.assign(new Error("timed out"), { name: "TimeoutError" })],
     ["a cancelled request", Object.assign(new Error("cancelled"), { name: "AbortError" })],
     [
@@ -390,6 +432,12 @@ describe("isWhoopAlarmNetworkFailure", () => {
     [
       "a mixed network and programming aggregate",
       new AggregateError([transportError("ECONNREFUSED"), new TypeError("bad response shape")]),
+    ],
+    [
+      "an otherwise network aggregate with an explicit programming cause",
+      Object.assign(new AggregateError([transportError("ECONNREFUSED")]), {
+        cause: new TypeError("bad response shape"),
+      }),
     ],
     [
       "a typed outer transport code with a mixed aggregate cause",
