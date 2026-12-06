@@ -356,6 +356,10 @@ describe("classifyHandledFailure", () => {
 
   const nativeWhoopTimeout = () =>
     Object.assign(new Error("Connection timed out"), { code: "TIMEOUT" });
+  const coreBluetoothTimeout = () =>
+    Object.assign(new Error("The connection has timed out unexpectedly."), {
+      code: "WHOOP_BLE_CONNECTION_TIMEOUT",
+    });
 
   it.each(["whoop-ble-init-sync", "whoop-ble-foreground-sync"])(
     "classifies the native WHOOP BLE connection timeout under %s",
@@ -364,6 +368,7 @@ describe("classifyHandledFailure", () => {
       expect(
         classifyHandledFailure(new Error("connect", { cause: nativeWhoopTimeout() }), source),
       ).toBe("bluetooth_timeout");
+      expect(classifyHandledFailure(coreBluetoothTimeout(), source)).toBe("bluetooth_link_timeout");
     },
   );
 
@@ -371,11 +376,18 @@ describe("classifyHandledFailure", () => {
     "retains the WHOOP timeout outside the approved connection sources (%s)",
     (source) => {
       expect(classifyHandledFailure(nativeWhoopTimeout(), source)).toBeNull();
+      expect(classifyHandledFailure(coreBluetoothTimeout(), source)).toBeNull();
     },
   );
 
   it.each([
     ["message only", new Error("Connection timed out")],
+    [
+      "the Core Bluetooth message with a generic disconnect code",
+      Object.assign(new Error("The connection has timed out unexpectedly."), {
+        code: "DISCONNECTED",
+      }),
+    ],
     [
       "a different native code",
       Object.assign(new Error("Connection timed out"), { code: "DISCONNECTED" }),

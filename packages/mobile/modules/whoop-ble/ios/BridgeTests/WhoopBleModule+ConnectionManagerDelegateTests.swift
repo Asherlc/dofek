@@ -7,6 +7,40 @@ import XCTest
 import SQLite3
 
 final class WhoopBleModuleConnectionManagerDelegateTests: XCTestCase {
+    func testCoreBluetoothTimeoutRejectsWithDistinctExpoErrorCode() async throws {
+        let (context, module) = try makeModule()
+        let manager = module.connectionManager
+        let peripheral = BridgeTestPeripheral()
+        let peripheralId = peripheral.identifier.uuidString
+        manager.syncOnBleQueue {
+            module.captureSuspended = false
+            manager.centralManager = BridgeTestCentral()
+            manager.setConnectedPeripheral(peripheral)
+            manager.setState(.discoveringServices)
+            manager.autoReconnect = true
+            peripheral.onIdentifierRead = { [weak manager, weak peripheral] in
+                guard let manager, let peripheral else { return }
+                // Deliver the callback after the Expo caller joins the restored setup.
+                manager.bleQueue.async {
+                    manager.handlePeripheralDisconnected(
+                        peripheral,
+                        error: NSError(domain: CBErrorDomain, code: CBError.Code.connectionTimeout.rawValue)
+                    )
+                }
+            }
+        }
+
+        let runtime = try context.runtime
+        let rejection = try await runtime.evalAsync("""
+            expo.modules.WhoopBle.connect('\(peripheralId)').then(
+                () => 'unexpected success',
+                error => error instanceof Error ? error.code : 'not an Error'
+            )
+            """).ref()
+        let code = try await runtime.execute { try rejection.take().asString() }
+        XCTAssertEqual(code, "WHOOP_BLE_CONNECTION_TIMEOUT")
+    }
+
     func testBatterySnapshotPreservesExplicitNullZeroAndFalseAcrossExpo() async throws {
         let (context, module) = try makeModule()
         let runtime = try context.runtime
@@ -115,7 +149,7 @@ final class WhoopBleModuleConnectionManagerDelegateTests: XCTestCase {
         defer { XCTAssertNoThrow(try uploader.disable()) }
 
         let manager = module.connectionManager
-        let peripheral = WatchdogTestPeripheral()
+        let peripheral = BridgeTestPeripheral()
         let command = CBMutableCharacteristic(
             type: CBUUID(string: "FD4B"), properties: .write, value: nil, permissions: .writeable
         )
@@ -174,7 +208,7 @@ final class WhoopBleModuleConnectionManagerDelegateTests: XCTestCase {
         let (context, module) = try makeModule()
         defer { withExtendedLifetime(context) {} }
         let manager = module.connectionManager
-        let peripheral = WatchdogTestPeripheral()
+        let peripheral = BridgeTestPeripheral()
         let command = CBMutableCharacteristic(
             type: CBUUID(string: "FD4B"), properties: .write, value: nil, permissions: .writeable
         )
@@ -218,8 +252,15 @@ final class WhoopBleModuleConnectionManagerDelegateTests: XCTestCase {
     }
 }
 
-private final class WatchdogTestPeripheral: WhoopBlePeripheralConnection {
-    let identifier = UUID()
+private final class BridgeTestPeripheral: WhoopBlePeripheralConnection {
+    private let id = UUID()
+    var onIdentifierRead: (() -> Void)?
+    var identifier: UUID {
+        let callback = onIdentifierRead
+        onIdentifierRead = nil
+        callback?()
+        return id
+    }
     var name: String? { "WHOOP" }
     var state: CBPeripheralState { .connected }
     var delegate: CBPeripheralDelegate?
@@ -236,6 +277,17 @@ private final class WatchdogTestPeripheral: WhoopBlePeripheralConnection {
     func writeValue(_ data: Data, for _: CBCharacteristic, type _: CBCharacteristicWriteType) {
         writes.append(data)
     }
+}
+
+private final class BridgeTestCentral: WhoopBleCentralManaging {
+    let state: CBManagerState = .poweredOn
+
+    func scanForPeripherals(withServices _: [CBUUID]?, options _: [String: Any]?) {}
+    func stopScan() {}
+    func retrievePeripherals(withIdentifiers _: [UUID]) -> [CBPeripheral] { [] }
+    func retrieveConnectedPeripherals(withServices _: [CBUUID]) -> [CBPeripheral] { [] }
+    func connect(_: CBPeripheral, options _: [String: Any]?) {}
+    func cancelPeripheralConnection(_: CBPeripheral) {}
 }
 
 private final class WatchdogSilenceObserver: WhoopBleDataWatchdogDelegate {

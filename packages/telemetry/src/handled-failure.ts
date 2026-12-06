@@ -4,6 +4,7 @@ type HandledFailure =
   | "invalid_credentials"
   | "connection_lost"
   | "bluetooth_timeout"
+  | "bluetooth_link_timeout"
   | "http_5xx";
 
 /** Typed HTTP response failure carrying a status from an actual Response. */
@@ -114,10 +115,10 @@ export function classifyHandledFailure(error: unknown, source?: string): Handled
       }
       if (
         (source === "whoop-ble-init-sync" || source === "whoop-ble-foreground-sync") &&
-        "code" in current &&
-        current.code === "TIMEOUT"
+        "code" in current
       ) {
-        kind ??= "bluetooth_timeout";
+        if (current.code === "TIMEOUT") kind ??= "bluetooth_timeout";
+        if (current.code === "WHOOP_BLE_CONNECTION_TIMEOUT") kind ??= "bluetooth_link_timeout";
       }
       if (
         current.name === "AbortError" ||
