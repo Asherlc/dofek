@@ -2,7 +2,7 @@ import * as Sentry from "@sentry/react-native";
 import { Alert, AppState } from "react-native";
 import { captureException, logger } from "./telemetry";
 import { WhoopBleDiagnostics, type WhoopSyncTrigger } from "./whoop-ble-diagnostics";
-import { isUnsupportedWhoopDevice } from "./whoop-ble-errors";
+import { isExpectedWhoopConnectError } from "./whoop-ble-errors";
 import type { WhoopBleSyncDeps, WhoopUploadContext } from "./whoop-ble-sync-types";
 
 const LOG_CATEGORY = "whoop-ble";
@@ -86,11 +86,10 @@ export async function initBackgroundWhoopBleSync(
       session.syncing = true;
       await connectWhoop(session)
         .catch((error: unknown) => {
-          if (isUnsupportedWhoopDevice(error)) return;
-          captureException(error, {
-            source: "whoop-ble-foreground-sync",
-            retiredLifetime: !session.active,
-          });
+          const retiredLifetime = !session.active;
+          if (!isExpectedWhoopConnectError(error, retiredLifetime)) {
+            captureException(error, { source: "whoop-ble-foreground-sync", retiredLifetime });
+          }
         })
         .finally(() => {
           session.syncing = false;
@@ -102,11 +101,9 @@ export async function initBackgroundWhoopBleSync(
     try {
       await connectWhoop(session);
     } catch (error: unknown) {
-      if (!isUnsupportedWhoopDevice(error)) {
-        captureException(error, {
-          source: "whoop-ble-init-sync",
-          retiredLifetime: !session.active,
-        });
+      const retiredLifetime = !session.active;
+      if (!isExpectedWhoopConnectError(error, retiredLifetime)) {
+        captureException(error, { source: "whoop-ble-init-sync", retiredLifetime });
       }
     } finally {
       session.syncing = false;

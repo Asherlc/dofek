@@ -311,7 +311,7 @@ final class WhoopBleConnectionManager {
             }
             self.cleanup()
             self.clearRejectedUnsupportedPeripheral()
-            self.finishConnect(.failure(.disconnected(nil)))
+            self.finishConnect(.failure(.cancelled))
             WhoopBleConnectionEvent.intentionallyDisconnected.post()
             completion?()
         }
