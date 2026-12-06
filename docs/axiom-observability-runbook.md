@@ -151,6 +151,21 @@ query and sample with the release evidence. This checks delivery from the
 provider code through the deployed exporter and collector to Axiom.
 See the [provider failure reporting policy](sentry.md#provider-sync-failures).
 
+## PostgreSQL pool gauges
+
+The collector forwards the web and worker pools' `postgres.pool.connections.total`,
+`postgres.pool.connections.idle`, and `postgres.pool.requests.waiting` gauges to
+`dofek-host-metrics`. In Axiom Metrics Builder, inspect `service.name` and
+`service.instance.id` across the same time window. Compare the samples with
+PostgreSQL session counts from `pg_stat_activity` and the database's connection
+limit during peak load and rollouts before tuning a pool.
+[Pool instrumentation](../src/db/pool-metrics.ts) ·
+[PostgreSQL session statistics](https://www.postgresql.org/docs/18/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW).
+
+After rollout, confirm that all three gauges and the existing provider counters
+appear for the running web and worker instances in Axiom. See
+[Metrics Builder](https://axiom.co/docs/query-data/explore#query-metrics).
+
 ## Traefik server-error access logs
 
 Traefik sends only `500`–`599` access-log records as OTLP logs to `dofek-logs`

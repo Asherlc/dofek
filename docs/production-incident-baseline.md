@@ -1,5 +1,21 @@
 # Production Incident Baseline
 
+## 2026-12-06 (UTC) — Mobile sync-history triage found missing pool metrics
+
+- **Impact and evidence.** `providerDetail.logs` failed on December 4 at
+  07:31:35 UTC. The mobile and server errors shared a trace, and the PostgreSQL
+  logs recorded `sorry, too many clients already` twice within two seconds.
+  A later request batch containing the procedure returned HTTP 200.
+  [MOBILE-38](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-38) ·
+  [SERVER-8R](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8R).
+- **Diagnosis and correction.** The existing collector allowlist filtered out
+  the web and worker pool gauges. A synthetic OTLP probe on the pinned
+  Collector image confirmed that the updated allowlist passes all three gauges
+  and preserves the existing metric filters. Verify their arrival after
+  rollout, then compare them with database sessions during peak load or a
+  rollout. Attribution for the original connection spike remains unresolved.
+  [Axiom pool metrics runbook](axiom-observability-runbook.md#postgresql-pool-gauges).
+
 ## 2026-12-04 — Kafka rejected iPhone motion uploads
 
 - **Impact.** Two production `inertialMeasurementUnitSync.pushSamples` requests
