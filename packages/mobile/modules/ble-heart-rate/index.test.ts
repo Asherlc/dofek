@@ -10,6 +10,7 @@ vi.unmock("../ble-heart-rate");
 vi.mock("./src/BleHeartRateModule", () => ({ default: nativeModule }));
 
 import {
+  addConnectionStateListener,
   addDeviceStateListener,
   addHeartRateListener,
   getDevices,
@@ -21,6 +22,25 @@ describe("BleHeartRate native bridge", () => {
     nativeModule.addListener.mockReset();
     nativeModule.getDevices.mockReset();
     nativeModule.peekBufferedSamples.mockReset();
+  });
+
+  it("subscribes to the standard monitor's own state events", () => {
+    const connectionListener = vi.fn();
+    const deviceListener = vi.fn();
+
+    addConnectionStateListener(connectionListener);
+    addDeviceStateListener(deviceListener);
+
+    expect(nativeModule.addListener).toHaveBeenNthCalledWith(
+      1,
+      "onBleHeartRateConnectionStateChanged",
+      connectionListener,
+    );
+    expect(nativeModule.addListener).toHaveBeenNthCalledWith(
+      2,
+      "onBleHeartRateDeviceStateChanged",
+      expect.any(Function),
+    );
   });
 
   it("rejects malformed device snapshots returned by native code", () => {

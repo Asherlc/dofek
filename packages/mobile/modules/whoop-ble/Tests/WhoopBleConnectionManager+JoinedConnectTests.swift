@@ -233,7 +233,9 @@ final class WhoopBleJoinedConnectTests: XCTestCase {
 
         manager.disconnect {
             XCTAssertEqual(results.count, 1)
-            if case .failure(.disconnected) = results.first {} else {
+            if case .failure(let error) = results.first {
+                XCTAssertEqual(error.rejection.code, "CONNECT_CANCELLED")
+            } else {
                 XCTFail("Expected intentional disconnect to settle the caller")
             }
             XCTAssertEqual(manager.state, .idle)

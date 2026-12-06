@@ -119,10 +119,16 @@ native rejection identifies [Core Bluetooth's connection timeout](https://develo
 Sources `whoop-ble-init-sync` and `whoop-ble-foreground-sync` emit an
 informational log for each classified timeout and a PostHog `handled_failure`
 event for current sessions. Other Bluetooth failures, unrelated sources, and
-unexpected underlying causes still reach exception reporting. Use the
+unexpected underlying causes still reach exception reporting. The PostHog
+total counts rejected JavaScript connection calls. The public Swift client
+reports the OS timeout as `WhoopBleError.disconnected` with the native message.
+
+To count native link timeouts, including automatic reconnects with no pending
+JavaScript call, filter `native_connection_event` by `nativeEvent=disconnected`,
+`errorDomain=CBErrorDomain`, and `errorCode=6` in Axiom. Deduplicate by `eventId`
+and use `nativeOccurredAt` and `connectionState` for timing and phase. Check
+for a fresh `lastParsedImuAt` after the interruption to verify capture recovery.
 [WHOOP native connection journal](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility)
-for connection phase and recovery timing. Deduplicate its events by `eventId`
-and check for a fresh `lastParsedImuAt` after the interruption.
 
 The existing background sync policy counts known timeouts and lost connections
 as `background_transport`;

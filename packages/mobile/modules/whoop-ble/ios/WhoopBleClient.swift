@@ -361,6 +361,8 @@ public final class WhoopBleClient: @unchecked Sendable {
             .notificationSubscriptionFailed(detail)
         case .coreBluetoothTimeout(let detail):
             .disconnected(detail)
+        case .cancelled:
+            .disconnected(nil)
         case .disconnected(let detail):
             .disconnected(detail)
         }
