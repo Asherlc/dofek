@@ -374,7 +374,7 @@ describe("isWhoopAlarmNetworkFailure", () => {
   });
 
   it.each([
-    ["an uncoded error", new Error("Queue connection failed")],
+    ["an error without a code", new Error("Queue connection failed")],
     ["a generic timeout name", Object.assign(new Error("timed out"), { name: "TimeoutError" })],
     ["a cancelled request", Object.assign(new Error("cancelled"), { name: "AbortError" })],
     [

@@ -44,6 +44,27 @@ This directory contains background job processing logic using BullMQ and Redis.
   `sync-provider-failure.ts` applies failure and retry policy. Each module has
   a matching colocated unit test.
 
+## WHOOP cloud alarms
+
+Alarm requests are enqueued by [enqueue-whoop-alarm.ts](enqueue-whoop-alarm.ts),
+and the [router](../../packages/server/src/routers/whoop-alarm.ts) waits 20
+seconds for the job. A result reported after that boundary falls outside the
+request counter. The worker classifies failures before BullMQ can turn an
+exception into a message. It returns `networkFailure` for confirmed transport
+failures. See [worker-queues.ts](worker-queues.ts) and
+[process-whoop-alarm-job.ts](process-whoop-alarm-job.ts).
+
+The `whoop_alarm_network_failures_total` counter is exposed on the existing web
+`/metrics` registry ([metrics.ts](../../packages/server/src/lib/metrics.ts)).
+It counts confirmed transport failures encountered while enqueuing an alarm
+request or reported by the worker within that wait. That scope includes Redis,
+PostgreSQL, and WHOOP transport failures during alarm handling. The router
+increments the counter once per request and preserves the existing HTTP 502
+response. Failures without that classification evidence remain on the existing
+error path, as shown in the
+[router](../../packages/server/src/routers/whoop-alarm.ts) and the
+[classifier's colocated test](process-whoop-alarm-job.test.ts).
+
 ## Provider execution ordering
 
 Provider workers, the shared sync worker, and the inline CLI worker serialize
