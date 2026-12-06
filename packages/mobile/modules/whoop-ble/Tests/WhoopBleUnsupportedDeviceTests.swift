@@ -24,7 +24,7 @@ final class WhoopBleUnsupportedDeviceTests: XCTestCase {
                 let peripheral = TestWhoopPeripheralConnection()
                 peripheral.services = services
                 if result == "returned" {
-                    manager.findCompletion = { _ in }
+                    manager.findCompletions.append { _ in }
                     manager.setState(.scanning)
                     manager.handlePeripheralDiscovered(
                         peripheral, advertisedServices: [WhoopBleConstants.gen4ServiceUUID, CBUUID(string: "DEAD")]

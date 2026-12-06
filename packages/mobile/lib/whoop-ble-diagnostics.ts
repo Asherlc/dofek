@@ -18,7 +18,9 @@ export type WhoopCaptureStats = Pick<
 >;
 export type WhoopSyncTrigger =
   | "initial"
+  | "initial_settled"
   | "foreground"
+  | "foreground_settled"
   | "periodic"
   | "background"
   | "connection"

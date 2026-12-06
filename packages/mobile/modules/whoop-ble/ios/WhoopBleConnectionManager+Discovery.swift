@@ -23,17 +23,11 @@ extension WhoopBleConnectionManager {
         return manager
     }
 
-    func performFind(
-        manager: any WhoopBleCentralManaging,
-        completion: @escaping ([String: Any?]?) -> Void
-    ) {
+    func performFind(manager: any WhoopBleCentralManaging) {
         connectionDiagnostics.lastFindResult = nil
         if let peripheral = connectedPeripheral {
-            recordFindSelection(peripheralId: peripheral.identifier, source: .activeConnection)
-            completion([
-                "id": peripheral.identifier.uuidString,
-                "name": peripheral.name,
-            ])
+            let source: WhoopBleFindSource = peripheral.state == .connected ? .activeConnection : .retainedPeripheral
+            finishFindSelection(peripheralId: peripheral.identifier, name: peripheral.name, source: source)
             return
         }
 
@@ -41,39 +35,66 @@ extension WhoopBleConnectionManager {
         for serviceUUID in WhoopBleConstants.allServiceUUIDs {
             let connected = manager.retrieveConnectedPeripherals(withServices: [serviceUUID])
             if let peripheral = connected.first {
-                recordFindSelection(peripheralId: peripheral.identifier, source: .systemConnected)
                 NSLog("[WhoopBLE] performFind: found connected peripheral %@ (%@)",
                       peripheral.identifier.uuidString, peripheral.name ?? "unnamed")
-                completion([
-                    "id": peripheral.identifier.uuidString,
-                    "name": peripheral.name,
-                ])
+                finishFindSelection(peripheralId: peripheral.identifier, name: peripheral.name, source: .systemConnected)
                 return
             }
         }
 
         NSLog("[WhoopBLE] performFind: no connected peripheral found, scanning for 5s")
-        findCompletion = completion
         setState(.scanning)
         manager.scanForPeripherals(
             withServices: WhoopBleConstants.allServiceUUIDs,
             options: nil
         )
 
-        bleQueue.asyncAfter(deadline: .now() + 5) {
-            if self.state == .scanning {
-                NSLog("[WhoopBLE] performFind: scan timed out, no WHOOP found")
-                self.recordConnectionEvent("find_finished", reason: "scan_timeout", scan: WhoopBleScanDiagnostics())
-                manager.stopScan()
-                self.setState(.idle)
-                self.findCompletion?(nil)
-                self.findCompletion = nil
+        scheduleFindTimeout(seconds: 5) { [weak self] in
+            guard let self else { return }
+            let scan = WhoopBleScanDiagnostics()
+            guard self.state == .scanning else {
+                self.finishFind(reason: "cancelled", scan: scan)
+                return
             }
+            let bluetoothAvailable = manager.state == .poweredOn
+            if bluetoothAvailable {
+                NSLog("[WhoopBLE] performFind: scan timed out, no WHOOP found")
+                manager.stopScan()
+            }
+            self.setState(.idle)
+            self.finishFind(reason: bluetoothAvailable ? "scan_timeout" : "bluetooth_unavailable", scan: scan)
         }
     }
 
-    func recordFindSelection(peripheralId: UUID, source: WhoopBleFindSource, scan: WhoopBleScanDiagnostics? = nil) {
+    func scheduleFindTimeout(seconds: TimeInterval, action: @escaping () -> Void) {
+        findTimeout?.cancel()
+        let timeout = DispatchWorkItem(block: action)
+        findTimeout = timeout
+        bleQueue.asyncAfter(deadline: .now() + seconds, execute: timeout)
+    }
+
+    func finishFindSelection(
+        peripheralId: UUID, name: String?, source: WhoopBleFindSource, scan: WhoopBleScanDiagnostics? = nil
+    ) {
         connectionDiagnostics.lastFindResult = (peripheralId, source)
-        recordConnectionEvent("find_finished", peripheralId: peripheralId.uuidString, reason: source.rawValue, scan: scan)
+        finishFind(
+            reason: source.rawValue, scan: scan, peripheralId: peripheralId,
+            result: ["id": peripheralId.uuidString, "name": name]
+        )
+    }
+
+    func finishFind(
+        reason: String, scan: WhoopBleScanDiagnostics? = nil, peripheralId: UUID? = nil, result: [String: Any?]? = nil
+    ) {
+        guard !findCompletions.isEmpty else { return }
+        let completions = findCompletions
+        findCompletions.removeAll()
+        findTimeout?.cancel()
+        findTimeout = nil
+        connectionDiagnostics.record(
+            event: "find_finished", connectionState: state.rawValue, centralState: bluetoothState,
+            reconnectIntent: autoReconnect, peripheralId: peripheralId?.uuidString, reason: reason, scan: scan
+        )
+        for completion in completions { completion(result) }
     }
 }

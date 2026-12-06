@@ -28,6 +28,7 @@ extension WhoopBleConnectionManager {
 
 enum WhoopBleFindSource: String {
     case activeConnection = "active_connection"
+    case retainedPeripheral = "retained_peripheral"
     case systemConnected = "system_connected"
     case scan
 }

@@ -84,7 +84,7 @@ export async function initBackgroundWhoopBleSync(
       }
       if (!session.active || session.syncing) return;
       session.syncing = true;
-      await connectWhoop(session, "foreground")
+      await connectWhoop(session, "foreground_settled")
         .catch((error: unknown) => {
           if (isUnsupportedWhoopDevice(error)) return;
           captureException(error, {
@@ -100,7 +100,7 @@ export async function initBackgroundWhoopBleSync(
     await deps.flushUploads();
     if (!session.active) return;
     try {
-      await connectWhoop(session, "initial");
+      await connectWhoop(session, "initial_settled");
     } catch (error: unknown) {
       if (!isUnsupportedWhoopDevice(error)) {
         captureException(error, {
@@ -136,7 +136,7 @@ export async function retryWhoopBleConnection(): Promise<void> {
 /** Authenticated collection continues across app-state changes; retirement stops it. */
 async function connectWhoop(
   session: WhoopBleSyncSession,
-  trigger: "initial" | "foreground",
+  trigger: "initial_settled" | "foreground_settled",
 ): Promise<void> {
   const { deps: whoopDeps } = session;
   // Connect if not already connected.

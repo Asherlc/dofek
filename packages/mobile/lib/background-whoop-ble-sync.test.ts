@@ -1,5 +1,5 @@
 import { Alert, AppState } from "react-native";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { retryConnection as nativeRetryConnection } from "../modules/whoop-ble";
 import {
   initBackgroundWhoopBleSync,
@@ -158,10 +158,18 @@ describe("native WHOOP lifecycle", () => {
   });
   it("flushes queued uploads and reads the native journal after a search finds no strap", async () => {
     const native = deps();
+    const info = vi.spyOn(telemetry.logger, "info");
     native.findWhoop.mockResolvedValue(null);
     await initBackgroundWhoopBleSync(context, native);
-    const search = native.findWhoop.mock.invocationCallOrder[0] ?? 0;
+    expect(native.findWhoop).toHaveBeenCalledOnce();
+    const [search] = native.findWhoop.mock.invocationCallOrder;
+    assert.isDefined(search);
     expect(native.getDataPathStats.mock.invocationCallOrder.at(-1)).toBeGreaterThan(search);
+    expect(info).toHaveBeenCalledWith(
+      "whoop-ble",
+      "capture_snapshot",
+      expect.objectContaining({ trigger: "initial_settled" }),
+    );
     expect(native.flushUploads).toHaveBeenCalled();
   });
   it("treats NO_SERVICE during startup as an unsupported device without Sentry or IMU", async () => {

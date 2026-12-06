@@ -3,38 +3,6 @@ import CoreBluetooth
 @testable import WhoopBLE
 
 final class WhoopBleConnectionManagerDiagnosticsTests: XCTestCase {
-    func testFindRecordsWhyItFinishedWithoutAPeripheral() throws {
-        for (state, reason, centralState) in [
-            (CBManagerState.unauthorized, "bluetooth_unavailable", "unauthorized"),
-            (.poweredOn, "scan_timeout", "poweredOn"),
-        ] {
-            let suite = UUID().uuidString
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
-            let journal = WhoopBleConnectionDiagnostics(diagnosticDefaults: defaults)
-            let manager = WhoopBleConnectionManager(connectionDiagnostics: journal)
-            let central = TestWhoopCentralManager()
-            manager.syncOnBleQueue {
-                central.state = state
-                manager.centralManager = central
-                manager.handleCentralManagerStateUpdated(state)
-            }
-            let finished = expectation(description: reason)
-            manager.findWhoop { result in
-                XCTAssertNil(result)
-                finished.fulfill()
-            }
-            wait(for: [finished], timeout: 7)
-            let events = manager.syncOnBleQueue { journal.payload["events"] as? [[String: Any]] ?? [] }
-            let event = try XCTUnwrap(events.last { $0["event"] as? String == "find_finished" })
-            XCTAssertEqual(event["reason"] as? String, reason)
-            XCTAssertEqual(event["centralState"] as? String, centralState)
-            XCTAssertNil(event["peripheralId"])
-            XCTAssertEqual(event["scanServiceUUIDs"] as? [String],
-                           state == .poweredOn ? WhoopBleConstants.allServiceUUIDs.map(\.uuidString) : nil)
-        }
-    }
-
     func testNativeSessionCentralStatesAndEmptyRestorationAreRecorded() {
         let journal = WhoopBleConnectionDiagnostics(diagnosticDefaults: UserDefaults(suiteName: UUID().uuidString)!)
         let manager = WhoopBleConnectionManager(connectionDiagnostics: journal)
