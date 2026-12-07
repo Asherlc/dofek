@@ -1,5 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
-import { publishAppStore } from "./publish-app-store.ts";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
 const version = "1.2.3312";
 const build = "1796681070";
@@ -18,38 +22,82 @@ function appStore({
   whatsNew = null,
   releaseType = "AFTER_APPROVAL",
   hasEnglishListing = true,
+  confirm = true,
 }: {
   versions?: (typeof live)[];
   builds?: { id: string; attributes: { version: string; processingState: string } }[];
   whatsNew?: string | null;
   releaseType?: string;
   hasEnglishListing?: boolean;
+  confirm?: boolean;
 } = {}) {
-  return vi.fn((args: string[]): unknown => {
-    switch (args.slice(0, 2).join(" ")) {
-      case "versions list":
-        return { data: versions };
-      case "versions create":
-        return { id: "new-version", versionString: version, platform: "IOS" };
-      case "versions view":
-        return { data: { id: "new-version", attributes: { versionString: version, releaseType } } };
-      case "builds list":
-        return { data: builds };
-      case "localizations list":
-        return {
-          data: hasEnglishListing
-            ? [{ id: "english", attributes: { locale: "en-US", whatsNew } }]
-            : [],
-        };
-      case "review submit":
-        return { submissionId: "review-submission" };
-      default:
-        return {};
-    }
-  });
+  const directory = mkdtempSync(join(tmpdir(), "dofek-app-store-"));
+  const callsFile = join(directory, "calls.jsonl");
+  const outputFile = join(directory, "output");
+  const replies = {
+    "versions list": { data: versions },
+    "versions create": { id: "new-version", versionString: version, platform: "IOS" },
+    "versions view": {
+      data: { id: "new-version", attributes: { versionString: version, releaseType } },
+    },
+    "builds list": { data: builds },
+    "localizations list": {
+      data: hasEnglishListing ? [{ id: "english", attributes: { locale: "en-US", whatsNew } }] : [],
+    },
+    "review submit": { submissionId: "review-submission" },
+  };
+  try {
+    writeFileSync(callsFile, "");
+    writeFileSync(outputFile, "");
+    writeFileSync(
+      join(directory, "asc"),
+      `#!/usr/bin/env node
+const { appendFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+const outputArgs = args.splice(-2);
+if (outputArgs.join(" ") !== "--output json") process.exit(2);
+appendFileSync(process.env.ASC_TEST_CALLS, JSON.stringify(args) + "\\n");
+const replies = JSON.parse(process.env.ASC_TEST_REPLIES);
+console.log(JSON.stringify(replies[args.slice(0, 2).join(" ")] ?? {}));
+`,
+      { mode: 0o755 },
+    );
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "scripts/publish-app-store.ts",
+        version,
+        build,
+        ...(confirm ? ["--confirm"] : []),
+      ],
+      {
+        encoding: "utf8",
+        timeout: 5_000,
+        env: {
+          ...process.env,
+          PATH: [directory, process.env.PATH].join(delimiter),
+          ASC_TEST_CALLS: callsFile,
+          ASC_TEST_REPLIES: JSON.stringify(replies),
+          GITHUB_OUTPUT: outputFile,
+          GITHUB_STEP_SUMMARY: join(directory, "summary"),
+        },
+      },
+    );
+    if (result.error) throw result.error;
+    const calls = readFileSync(callsFile, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => z.array(z.string()).parse(JSON.parse(line)));
+    return { ...result, calls, output: readFileSync(outputFile, "utf8").trim() };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
-describe("publishAppStore", () => {
+describe("App Store publisher CLI", () => {
   it.each(["WAITING_FOR_REVIEW", "IN_REVIEW", "PROCESSING_FOR_DISTRIBUTION"])(
     "defers while another release is %s without changing it",
     (appVersionState) => {
@@ -62,8 +110,8 @@ describe("publishAppStore", () => {
           },
         ],
       });
-      expect(publishAppStore(version, build, true, run).outcome).toBe("deferred");
-      expect(run).toHaveBeenCalledTimes(1);
+      expect(run.output).toBe("outcome=deferred");
+      expect(run.calls).toHaveLength(1);
     },
   );
 
@@ -77,30 +125,31 @@ describe("publishAppStore", () => {
         },
       ],
     });
-    expect(publishAppStore(version, build, true, run).outcome).toBe("already-submitted");
-    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.output).toBe("outcome=already-submitted");
+    expect(run.calls).toHaveLength(1);
   });
 
   it("skips an older source once a newer version is live", () => {
     const run = appStore({
       versions: [{ ...live, attributes: { ...live.attributes, versionString: "1.2.10000" } }],
     });
-    expect(publishAppStore(version, build, true, run).outcome).toBe("superseded");
-    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.output).toBe("outcome=superseded");
+    expect(run.calls).toHaveLength(1);
   });
 
   it("fails before staging when the requested build identity does not match", () => {
     const run = appStore({
       builds: [{ id: "other-build", attributes: { version: "42", processingState: "VALID" } }],
     });
-    expect(() => publishAppStore(version, build, true, run)).toThrow("exact processed build");
-    expect(run.mock.calls.some(([args]) => args.includes("--confirm"))).toBe(false);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("exact processed build");
+    expect(run.calls.some((args) => args.includes("--confirm"))).toBe(false);
   });
 
   it("previews staging without creating a version or submitting", () => {
-    const run = appStore();
-    expect(publishAppStore(version, build, false, run).outcome).toBe("preview");
-    expect(run).toHaveBeenCalledWith([
+    const run = appStore({ confirm: false });
+    expect(run.output).toBe("outcome=preview");
+    expect(run.calls).toContainEqual([
       "release",
       "stage",
       "--app",
@@ -117,19 +166,15 @@ describe("publishAppStore", () => {
       "whatsNew",
       "--dry-run",
     ]);
-    expect(
-      run.mock.calls.some(([args]) => args.includes("--confirm") || args.includes("create")),
-    ).toBe(false);
+    expect(run.calls.some((args) => args.includes("--confirm") || args.includes("create"))).toBe(
+      false,
+    );
   });
 
   it("supplies the required first update notes and submits the exact processed build", () => {
-    const run = appStore();
-    const result = publishAppStore(version, build, true, run);
-    expect(result).toMatchObject({
-      outcome: "submitted",
-      message: expect.stringContaining("review-submission"),
-    });
-    const calls = run.mock.calls.map(([args]) => args);
+    const { output, stdout, calls } = appStore();
+    expect(output).toBe("outcome=submitted");
+    expect(stdout).toContain("review-submission");
     expect(calls).toContainEqual([
       "localizations",
       "update",
@@ -179,16 +224,16 @@ describe("publishAppStore", () => {
       ],
       whatsNew: "Improves activity sync.",
     });
-    expect(publishAppStore(version, build, true, run).outcome).toBe("submitted");
-    expect(
-      run.mock.calls.some(([args]) => args.slice(0, 2).join(" ") === "localizations update"),
-    ).toBe(false);
+    expect(run.output).toBe("outcome=submitted");
+    expect(run.calls.some((args) => args.slice(0, 2).join(" ") === "localizations update")).toBe(
+      false,
+    );
   });
 
   it("creates the Dofek listing locale when Apple did not copy it to the new version", () => {
     const run = appStore({ hasEnglishListing: false });
-    expect(publishAppStore(version, build, true, run).outcome).toBe("submitted");
-    expect(run).toHaveBeenCalledWith([
+    expect(run.output).toBe("outcome=submitted");
+    expect(run.calls).toContainEqual([
       "localizations",
       "create",
       "--version",
@@ -202,7 +247,8 @@ describe("publishAppStore", () => {
 
   it("refuses review submission when the version is still set to manual release", () => {
     const run = appStore({ releaseType: "MANUAL" });
-    expect(() => publishAppStore(version, build, true, run)).toThrow("automatic release");
-    expect(run.mock.calls.some(([args]) => args[0] === "review")).toBe(false);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("automatic release");
+    expect(run.calls.some((args) => args[0] === "review")).toBe(false);
   });
 });

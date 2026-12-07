@@ -249,6 +249,7 @@ jobs:
       needs.ios-archive.outputs.should_deploy == 'true' &&
       needs.ios-archive.outputs.commit_sha == needs.resolve-source.outputs.commit_sha &&
       needs.ios-archive.outputs.artifact_id != '' && needs.ios-archive.outputs.build_number != '' &&
+      needs.ios-archive.outputs.marketing_version != '' &&
       (inputs.target != 'all' || (needs.web-stack.result == 'success' && needs.web-stack.outputs.publication_decision != 'superseded'))
     permissions:
       actions: read
@@ -260,6 +261,7 @@ jobs:
       commit_sha: ${{ needs.resolve-source.outputs.commit_sha }}
       archive_commit_sha: ${{ needs.ios-archive.outputs.commit_sha }}
       build_number: ${{ needs.ios-archive.outputs.build_number }}
+      marketing_version: ${{ needs.ios-archive.outputs.marketing_version }}
       artifact_id: ${{ needs.ios-archive.outputs.artifact_id }}
       ci_run_id: ${{ format('{0}', github.run_id) }}
   ota:

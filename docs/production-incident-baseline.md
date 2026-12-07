@@ -1,5 +1,26 @@
 # Production Incident Baseline
 
+## 2026-12-07 — Apple rejected upload to the closed iOS version train
+
+- **Impact.** The automatic release for `3d504777` published an OTA update,
+  but Apple rejected signed iOS build `1796667269`. Dofek `1.01` remained
+  available on the App Store. The pending TestFlight upload receipt blocks
+  later iOS uploads until reconciled.
+  [Production release](https://github.com/Asherlc/dofek/actions/runs/47893655168) ·
+  [Upload job](https://github.com/Asherlc/dofek/actions/runs/47893655168/job/146890441241).
+- **Cause and evidence.** The **Export IPA & Upload to TestFlight** step ran
+  `xcodebuild -exportArchive` with the archive's fixed marketing version
+  `1.0.0`. Apple required a higher version and reported that the `1.0.0`
+  prerelease train was closed. A later exact version-and-build query returned
+  no build in App Store Connect.
+- **Fix and follow-up.** Build increasing `1.2` App Store versions from main
+  and submit the exact processed build for automatic publication after
+  approval. Reconcile the rejected upload's original receipt
+  (`8357892229`) before the first versioned upload. Verify the first green
+  main release's signed archive, upload receipt, and App Review submission.
+  [Deployment runbook](../deploy/README.md#app-store-submission) ·
+  [Apple's new-version requirements](https://developer.apple.com/help/app-store-connect/update-your-app/create-a-new-version).
+
 ## 2026-12-07 — WHOOP uploads recovered after iOS connection loss
 
 - **Symptoms and impact.** Sentry grouped 176 lifetime `NSURLErrorDomain -1005`

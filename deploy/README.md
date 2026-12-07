@@ -464,8 +464,9 @@ CI main push -> resolve exact pushed SHA -> detect changes
                 |      -> verify image, schema/CDC, backups and Sentry receipt
                 |-> OTA: repository + shared + mobile checks + OTA build
                 |   -> deploy-ota lock -> publish -> verify manifest/assets -> finalize same receipt
-                |-> TestFlight: repository + shared + mobile checks + native build gate
-                    -> exact signed archive -> deploy-ios lock -> upload -> finalize same receipt
+                |-> iOS: green main CI + exact signed archive
+                    -> deploy-ios lock -> upload -> finalize same receipt
+                    -> App Review -> publish automatically after Apple approval
              -> standalone release summary reports each target separately
 
 Manual Release / Production -> resolve selected source/image before checks
@@ -566,18 +567,19 @@ and Docker's [service inspect](https://docs.docker.com/reference/cli/docker/serv
 and [container inspect](https://docs.docker.com/reference/cli/docker/container/inspect/)
 references.
 
-Automatic CI runs start the signed iOS build alongside applicable validation and
-image builds. The [release builder](../.github/workflows/build-ios-release.yml)
-compares native changes with the last successful TestFlight upload and returns
-the signed archive's artifact ID, source SHA and build number. Build detection
-uses the last successful receipt, skipping unresolved intents without taking the
-publication lock. Only the publisher enters `deploy-ios` and checks unresolved
-intents immediately before upload; a build cannot replace a pending publisher.
+CI starts the [signed iOS build](../.github/workflows/build-ios-release.yml) on
+every main push alongside applicable validation and image builds. The builder
+uses the tested commit's first-parent count for the patch component in the
+`1.2` series and its commit timestamp for the build number. Both values stay
+stable when CI reruns that commit. The archive verifies the app, Watch app, and
+widget use those values and passes them with the source SHA and artifact ID.
+The [iOS publisher](../.github/workflows/deploy-ios.yml) uses the exact archive
+from a successful main CI attempt and checks unresolved intents under the
+`deploy-ios` lock immediately before upload.
+[Apple's bundle version format](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleshortversionstring).
 GitHub documents [pending-job replacement in concurrency groups](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
-[iOS publisher](../.github/workflows/deploy-ios.yml) requires the selected
-repository/shared/mobile checks, the existing mobile build gate, and the exact
-signed archive. OTA publication requires its own repository/shared/mobile
-checks and validated OTA build. Neither publisher requires server rollout.
+OTA publication requires its own repository/shared/mobile checks and validated
+OTA build. The mobile publishers run independently of server rollout.
 These branches use GitHub's
 [job dependencies](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds),
 [reusable workflow outputs](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-outputs-from-a-reusable-workflow)
@@ -645,9 +647,9 @@ Superseded OTA summaries keep the requested candidate source/runtime separate
 from the source/runtime/update UUID on the successful record that superseded it.
 Each publisher also writes its own attempt summary, so an admission ID and
 incomplete verification or receipt remain visible when the parent workflow
-cannot receive outputs from a failed reusable workflow. It reports server, OTA, and
-TestFlight outcomes separately, so a failed lane does not hide a different
-target that completed. The manual release path writes the same per-target
+cannot receive outputs from a failed reusable workflow. It reports server, OTA,
+TestFlight upload, and App Review separately. The manual release path writes the
+same per-target
 outcome view for the selected targets. These summaries are navigation aids;
 they do not admit a release or replace target verification. If cancellation
 prevents a summary from being written, inspect the publisher attempt and its
@@ -679,22 +681,39 @@ explicitly reconciled `inactive` record is skipped. The
 GitHub supports multiple statuses on the
 [same deployment](https://docs.github.com/en/rest/deployments/statuses#about-deployment-statuses).
 
-Automatic releases compare native inputs with the latest successfully uploaded
-revision, including rollback targets, and skip an already-uploaded SHA. No prior
-successful receipt selects a first build; unavailable or malformed evidence
-fails the check. Manual `ios` and `all` requests force a signed build after the
-unresolved-attempt check. Apple
-[processing and tester availability](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
-follow upload separately. History reads fetch bounded pages in descending
-creation order and inspect each deployment's latest status, stopping at the first
-successful upload or unresolved attempt. Older pages are fetched only when
-needed; the entire history is never collected into one response. See GitHub's
+The uploader skips a source SHA that already has a successful receipt and skips
+an older source superseded by a newer successful upload. The manual `ios` and
+`all` targets support signed TestFlight uploads. Apple
+[processes uploaded builds](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
+separately. History reads fetch bounded pages in descending creation order and
+inspect each deployment's latest status. See GitHub's
 [deployment fields and ordering](https://docs.github.com/en/graphql/reference/deployments#deployment)
 and [cursor pagination](https://docs.github.com/en/graphql/guides/using-pagination-in-the-graphql-api).
 Receipt reads use `deployments: read`; the uploader and finalizer receive
 `deployments: write`. GitHub documents deployment
 [creation](https://docs.github.com/en/rest/deployments/deployments#create-a-deployment)
 and [status reporting](https://docs.github.com/en/rest/deployments/statuses#create-a-deployment-status).
+
+### App Store submission
+
+After recording a successful automatic upload, **Submit to App Review** checks
+for the exact processed Dofek iOS version and build in App Store Connect. It
+copies the live listing text, keeps any release notes on the selected draft,
+and supplies the required English update notes when missing. It validates the
+listing and products, then submits with the automatic release option.
+[Apple's required metadata](https://developer.apple.com/help/app-store-connect/reference/app-information/required-localizable-and-editable-properties/)
+and [release options](https://developer.apple.com/help/app-store-connect/manage-your-apps-availability/select-an-app-store-version-release-option/).
+
+If another version is in review or awaiting distribution, the job reports a
+deferral. The build stays uploaded and the next green main merge attempts
+submission with its own version. When the job fails after a successful upload,
+rerun **Submit to App Review** using the link in the release summary. It reuses
+the original processed build and checks the version's current state before
+changing it. If the summary reports a conflicting draft or a rejected version,
+resolve it in App Store Connect before retrying.
+[Apple's app and submission statuses](https://developer.apple.com/help/app-store-connect/reference/app-information/app-and-submission-statuses/).
+
+### Recovering a TestFlight upload
 
 If upload succeeds but finalizing its receipt fails, rerun only **Record
 successful TestFlight upload**, using `gh run rerun --job <record-job-id>` or the

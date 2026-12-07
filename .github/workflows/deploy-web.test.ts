@@ -7,6 +7,28 @@ import { z } from "zod";
 const sourceSha = "a".repeat(40);
 const imageRef = `ghcr.io/asherlc/dofek@sha256:${"b".repeat(64)}`;
 const job = (outputs: Record<string, string> = {}) => ({ result: "success", outputs });
+const workflowSteps = z.object({
+  steps: z.array(
+    z.object({
+      id: z.string().optional(),
+      run: z.string().optional(),
+    }),
+  ),
+});
+const workflow = z
+  .object({
+    jobs: z.object({
+      automatic: workflowSteps,
+      "release-summary": workflowSteps,
+    }),
+  })
+  .parse(parse(readFileSync(".github/workflows/deploy-web.yml", "utf8")));
+
+function nodeScript(run: string | undefined): string {
+  const script = run?.split("<<'NODE'\n")[1]?.replace(/\nNODE\s*$/, "");
+  if (!script) throw new Error("Missing executable release workflow step");
+  return script;
+}
 
 function releaseInputs() {
   return {
@@ -30,30 +52,15 @@ function releaseInputs() {
       commit_sha: sourceSha,
       artifact_id: "123",
       build_number: "456",
+      marketing_version: "1.2.789",
     }),
   };
 }
 
 function selectRelease(inputs = releaseInputs(), runOverrides: Record<string, unknown> = {}) {
-  const workflow = z
-    .object({
-      jobs: z.object({
-        automatic: z.object({
-          steps: z.array(
-            z.object({
-              id: z.string().optional(),
-              run: z.string().optional(),
-            }),
-          ),
-        }),
-      }),
-    })
-    .parse(parse(readFileSync(".github/workflows/deploy-web.yml", "utf8")));
-  const script = workflow.jobs.automatic.steps
-    .find((step) => step.id === "select")
-    ?.run?.split("<<'NODE'\n")[1]
-    ?.replace(/\nNODE\s*$/, "");
-  if (!script) throw new Error("Missing executable release selection step");
+  const script = nodeScript(
+    workflow.jobs.automatic.steps.find((step) => step.id === "select")?.run,
+  );
   const outputs: Record<string, string> = {};
   runInNewContext(script, {
     require: () => ({
@@ -73,6 +80,7 @@ function selectRelease(inputs = releaseInputs(), runOverrides: Record<string, un
           head_branch: "main",
           head_sha: sourceSha,
           status: "completed",
+          conclusion: "success",
           path: ".github/workflows/ci.yml",
           head_repository: { full_name: "Asherlc/dofek" },
           ...runOverrides,
@@ -93,6 +101,7 @@ describe("automatic production release selection", () => {
       ios_ready: "true",
       ios_artifact_id: "123",
       ios_build_number: "456",
+      ios_marketing_version: "1.2.789",
     });
   });
 
@@ -119,7 +128,7 @@ describe("automatic production release selection", () => {
     (name) => {
       const inputs = releaseInputs();
       inputs[name].result = "failure";
-      expect(selectRelease(inputs)).toMatchObject({
+      expect(selectRelease(inputs, { conclusion: "failure" })).toMatchObject({
         server_ready: "false",
         ota_ready: "false",
         ios_ready: "false",
@@ -128,11 +137,11 @@ describe("automatic production release selection", () => {
   );
 
   it.each(["failure", "cancelled", "skipped"])(
-    "blocks mobile on a %s mobile lane without blocking server",
+    "blocks OTA on a %s mobile lane without blocking server",
     (result) => {
       const inputs = releaseInputs();
       inputs["check-mobile"].result = result;
-      expect(selectRelease(inputs)).toMatchObject({
+      expect(selectRelease(inputs, { conclusion: "failure" })).toMatchObject({
         server_ready: "true",
         ota_ready: "false",
         ios_ready: "false",
@@ -141,14 +150,14 @@ describe("automatic production release selection", () => {
   );
 
   it.each(["check-server", "build-docker", "build-ota-publish"] as const)(
-    "blocks server on failed %s without blocking mobile",
+    "blocks server on failed %s while preserving OTA eligibility",
     (name) => {
       const inputs = releaseInputs();
       inputs[name].result = "failure";
-      expect(selectRelease(inputs)).toMatchObject({
+      expect(selectRelease(inputs, { conclusion: "failure" })).toMatchObject({
         server_ready: "false",
         ota_ready: "true",
-        ios_ready: "true",
+        ios_ready: "false",
       });
     },
   );
@@ -179,30 +188,44 @@ describe("automatic production release selection", () => {
       commit_sha: "",
       artifact_id: "",
       build_number: "",
+      marketing_version: "",
     };
     expect(selectRelease(inputs)).toMatchObject({ ios_ready: "false", ota_ready: "true" });
   });
 
-  it.each([{ artifact_id: "" }, { build_number: "" }, { commit_sha: "d".repeat(40) }])(
-    "blocks iOS on incomplete or mismatched archive identity: %j",
-    (identity) => {
-      const inputs = releaseInputs();
-      Object.assign(inputs["build-ios-release"].outputs, identity);
-      expect(selectRelease(inputs)).toMatchObject({ ios_ready: "false", ota_ready: "true" });
-    },
-  );
+  it.each([
+    { artifact_id: "" },
+    { artifact_id: "123\n456" },
+    { build_number: "" },
+    { build_number: "0" },
+    { marketing_version: "" },
+    { marketing_version: "1.2" },
+    { marketing_version: "1.2.3-beta" },
+    { commit_sha: "d".repeat(40) },
+  ])("blocks iOS on incomplete or mismatched archive identity: %j", (identity) => {
+    const inputs = releaseInputs();
+    Object.assign(inputs["build-ios-release"].outputs, identity);
+    expect(selectRelease(inputs)).toMatchObject({
+      ios_ready: "false",
+      server_ready: "true",
+      ota_ready: "true",
+      ios_artifact_id: "",
+      ios_build_number: "",
+      ios_marketing_version: "",
+    });
+  });
 
   it("blocks all targets when change detection failed", () => {
     const inputs = releaseInputs();
     inputs["detect-changes"].result = "failure";
-    expect(selectRelease(inputs)).toMatchObject({
+    expect(selectRelease(inputs, { conclusion: "failure" })).toMatchObject({
       server_ready: "false",
       ota_ready: "false",
       ios_ready: "false",
     });
   });
 
-  it("leaves unselected targets idle", () => {
+  it("selects a matching signed archive on a green nonmobile main push", () => {
     const inputs = releaseInputs();
     inputs["detect-changes"].outputs = {
       docker_server: "false",
@@ -211,10 +234,75 @@ describe("automatic production release selection", () => {
       docker_ota: "false",
       mobile: "false",
     };
+    for (const lane of ["check-shared", "check-mobile"] as const) inputs[lane].result = "skipped";
     expect(selectRelease(inputs)).toMatchObject({
       server_ready: "false",
       ota_ready: "false",
+      ios_ready: "true",
+      ios_marketing_version: "1.2.789",
+    });
+  });
+
+  it.each(["failure", "cancelled", "neutral", undefined])(
+    "requires a successful conclusion (%s) for iOS alone",
+    (conclusion) => {
+      expect(selectRelease(releaseInputs(), { conclusion })).toMatchObject({
+        server_ready: "true",
+        ota_ready: "true",
+        ios_ready: "false",
+      });
+    },
+  );
+
+  it("leaves server and OTA eligible when the signed archive fails", () => {
+    const inputs = releaseInputs();
+    inputs["build-ios-release"].result = "failure";
+    expect(selectRelease(inputs, { conclusion: "failure" })).toMatchObject({
+      server_ready: "true",
+      ota_ready: "true",
       ios_ready: "false",
     });
   });
+});
+
+it("reports an App Review failure separately from the recorded TestFlight upload", () => {
+  const results = {
+    automatic: job(selectRelease()),
+    "deploy-server": job({ publication_decision: "publish" }),
+    "deploy-ota": job({ decision: "publish" }),
+    "deploy-ios": {
+      result: "failure",
+      outputs: {
+        decision: "upload",
+        upload_outcome: "success",
+        receipt_outcome: "success",
+        deployment_id: "789",
+        app_review_job_url: "https://github.com/Asherlc/dofek/actions/runs/42/job/567",
+      },
+    },
+  };
+  let summary = "";
+  runInNewContext(nodeScript(workflow.jobs["release-summary"].steps[0]?.run), {
+    require: () => ({
+      appendFileSync: (_path: string, value: string) => {
+        summary += value;
+      },
+    }),
+    process: {
+      env: {
+        RESULTS: JSON.stringify(results),
+        GITHUB_SERVER_URL: "https://github.com",
+        GITHUB_REPOSITORY: "Asherlc/dofek",
+        GITHUB_RUN_ID: "42",
+        GITHUB_RUN_ATTEMPT: "2",
+        CI_RUN_ID: "123",
+        CI_RUN_ATTEMPT: "1",
+      },
+    },
+  });
+  expect(summary).toContain("| TestFlight | Uploaded to TestFlight");
+  expect(summary).toContain("| App Review | Failed");
+  expect(summary).toContain(
+    "[Submit to App Review](https://github.com/Asherlc/dofek/actions/runs/42/job/567)",
+  );
 });

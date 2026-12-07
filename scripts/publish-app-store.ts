@@ -68,7 +68,7 @@ function compareVersions(first: string, second: string): number {
   return 0;
 }
 
-function runAsc(args: string[]): unknown {
+function asc(args: string[]): unknown {
   return JSON.parse(
     execFileSync("asc", [...args, "--output", "json"], {
       encoding: "utf8",
@@ -77,12 +77,7 @@ function runAsc(args: string[]): unknown {
   );
 }
 
-export function publishAppStore(
-  version: string,
-  buildNumber: string,
-  confirm: boolean,
-  asc: typeof runAsc = runAsc,
-) {
+function publishAppStore(version: string, buildNumber: string, confirm: boolean) {
   z.string()
     .regex(/^\d+\.\d+\.\d+$/)
     .parse(version);
