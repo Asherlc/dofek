@@ -41843,3 +41843,27 @@ Local qualification and CI are separate from production throughput acceptance. T
   Check the original callback's telemetry for a Google revocation response
   before attributing any renewed consent prompt to this incident.
   [Google token revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke).
+
+## 2026-12-07 (UTC) — R2 listing interrupted import cleanup
+
+- **Impact and evidence.** At 17:22:25 UTC, the production worker skipped
+  orphan-object cleanup for one scheduled pass. Sentry recorded three HTTP 500
+  responses to `ListObjectsV2` on `dofek-imports` with prefix `imports/`,
+  followed by one handled `InternalError`. Axiom and Swarm logs corroborated
+  the same failure. The list runs after the upload-record repair loop and before
+  orphan deletions. No failed user upload was identified from this event.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7887254830/events/6a3c96c6cb474274935ad0b623dcbe7d/)
+  · [Deployed reconciler](https://github.com/Asherlc/dofek/blob/abe18343d37b0694b06447051414ee1ce2b6475f/src/jobs/file-upload-reconciliation.ts#L93-L111).
+- **Cause and recovery.** R2 returned server errors on all three attempts.
+  Cloudflare's public history did not identify a matching R2 incident, so the
+  provider-side cause remains unknown. At 17:25:50 UTC, a read-only
+  `ListObjectsV2` from the same worker container returned HTTP 200 on the first
+  attempt for the same bucket and prefix. Listing recovered without operator
+  intervention. The next cleanup pass runs on the existing 15-minute schedule.
+  Its completion was unverified.
+  [Cloudflare status history](https://www.cloudflarestatus.com/history)
+  · [Upload recovery runbook](file-upload-architecture.md#recovery-and-cleanup).
+- **Follow-up.** If the failure recurs, capture the R2 response request ID and
+  repeat the same read-only bucket and prefix listing from the worker. Sentry's
+  HTTP breadcrumbs identified the operation and retry count, while the generic
+  exception did not include provider request identifiers.
