@@ -46,11 +46,13 @@ final class AppStoreBillingDiagnosticsTests: XCTestCase {
         XCTAssertEqual(notEntitled.storeKitErrorCase, "notEntitled")
         XCTAssertEqual(notEntitled.nsErrorDomain, "StoreKit.StoreKitError")
 
-        if #available(macOS 27.0, *) {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, macOS 27.0, *) {
             let presentation = AppStoreBillingDiagnostics.extract(StoreKitError.invalidPresentationContext)
             XCTAssertEqual(presentation.errorCode, "invalidPresentationContext")
             XCTAssertEqual(presentation.storeKitErrorCase, "invalidPresentationContext")
         }
+        #endif
     }
 
     func testAppleServiceUnderlyingChainIsBoundedWithoutUserInfo() {
@@ -119,9 +121,10 @@ final class AppStoreBillingDiagnosticsTests: XCTestCase {
     }
 
     func testUnverifiedWrapperKeepsVerificationDomainAndCodeWithoutPayload() {
+        let verification = VerificationResult<Transaction>.VerificationError.invalidSignature as NSError
         let wrapper = AppStoreUnverifiedTransactionError(
-            verificationDomain: "StoreKit.StoreKitError",
-            verificationCode: 2
+            verificationDomain: verification.domain,
+            verificationCode: verification.code
         )
 
         XCTAssertEqual(
@@ -131,9 +134,11 @@ final class AppStoreBillingDiagnosticsTests: XCTestCase {
         let diagnostics = AppStoreBillingDiagnostics.extract(wrapper)
         XCTAssertEqual(diagnostics.errorType, "AppStoreUnverifiedTransactionError")
         XCTAssertEqual(diagnostics.errorCode, "unverifiedTransaction")
-        XCTAssertEqual(diagnostics.chain.last?.domain, "StoreKit.StoreKitError")
+        XCTAssertEqual(diagnostics.nsErrorDomain, verification.domain)
+        XCTAssertEqual(diagnostics.nsErrorCode, verification.code)
+        XCTAssertEqual(diagnostics.chain.last?.domain, verification.domain)
         XCTAssertEqual(diagnostics.chain.last?.type, "VerificationError")
-        XCTAssertEqual(diagnostics.chain.last?.code, 2)
+        XCTAssertEqual(diagnostics.chain.last?.code, verification.code)
         XCTAssertFalse(diagnostics.fields.values.contains { $0.contains("signed") })
     }
 
@@ -207,81 +212,51 @@ final class AppStoreBillingDiagnosticsTests: XCTestCase {
         XCTAssertEqual(AppStoreBillingDiagnostics.environment(fromRawValue: nil), .unknown)
     }
 
-    func testEnvironmentTrackerStartsUnknownAndRecordsBestEffortObservation() async {
+    func testEnvironmentTrackerStartsUnknownAndRecordsBestEffortObservation() async throws {
         let tracker = AppStoreBillingEnvironmentTracker()
         XCTAssertEqual(tracker.current(), .unavailable)
 
-        tracker.start {
-            AppStoreBillingEnvironmentObservation(value: .sandbox, source: "appTransaction")
-        }
-
-        let deadline = Date().addingTimeInterval(1)
-        while tracker.current() == .unavailable && Date() < deadline {
-            await Task.yield()
-        }
-        XCTAssertEqual(
-            tracker.current(),
-            AppStoreBillingEnvironmentObservation(value: .sandbox, source: "appTransaction")
-        )
+        let known = AppStoreBillingEnvironmentObservation(value: .sandbox, source: "appTransaction")
+        let probe = try XCTUnwrap(tracker.start { known })
+        await probe.value
+        XCTAssertEqual(tracker.current(), known)
     }
 
-    func testEnvironmentTrackerDoesNotWaitForObservation() {
+    func testEnvironmentTrackerDoesNotWaitForObservation() async throws {
         let tracker = AppStoreBillingEnvironmentTracker()
-        let started = expectation(description: "observation started")
-        tracker.start {
-            started.fulfill()
-            return .unavailable
-        }
+        let known = AppStoreBillingEnvironmentObservation(value: .sandbox, source: "appTransaction")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
 
+        let probe = try XCTUnwrap(tracker.start {
+            var iterator = gate.makeAsyncIterator()
+            _ = await iterator.next()
+            return known
+        })
         XCTAssertEqual(tracker.current(), .unavailable)
-        wait(for: [started], timeout: 1)
+        XCTAssertNil(tracker.start { .unavailable })
+
+        release.finish()
+        await probe.value
+        XCTAssertEqual(tracker.current(), known)
     }
 
-    func testFailedProbeCanRunAgainAndDoesNotReplaceVerifiedResult() async {
+    func testFailedProbeCanRunAgainAndDoesNotReplaceVerifiedResult() async throws {
         let tracker = AppStoreBillingEnvironmentTracker()
-        let firstStarted = expectation(description: "first probe started")
-        tracker.start {
-            firstStarted.fulfill()
-            return .unavailable
-        }
-        await fulfillment(of: [firstStarted], timeout: 1)
-        await waitForProbeCompletion(tracker)
-        XCTAssertFalse(tracker.isProbeInFlight)
+        let first = try XCTUnwrap(tracker.start { .unavailable })
+        await first.value
         XCTAssertEqual(tracker.current(), .unavailable)
 
         let known = AppStoreBillingEnvironmentObservation(
             value: .sandbox,
             source: "appTransaction"
         )
-        tracker.start { known }
-        await waitForValue(known, on: tracker)
+        let second = try XCTUnwrap(tracker.start { known })
+        await second.value
         XCTAssertEqual(tracker.current(), known)
-        await waitForProbeCompletion(tracker)
 
-        let laterStarted = expectation(description: "later probe started")
-        tracker.start {
-            laterStarted.fulfill()
-            return .unavailable
-        }
-        await fulfillment(of: [laterStarted], timeout: 1)
-        await waitForProbeCompletion(tracker)
+        let third = try XCTUnwrap(tracker.start { .unavailable })
+        await third.value
         XCTAssertEqual(tracker.current(), known)
-    }
-
-    private func waitForProbeCompletion(_ tracker: AppStoreBillingEnvironmentTracker) async {
-        let deadline = Date().addingTimeInterval(1)
-        while tracker.isProbeInFlight && Date() < deadline {
-            await Task.yield()
-        }
-    }
-
-    private func waitForValue(
-        _ value: AppStoreBillingEnvironmentObservation,
-        on tracker: AppStoreBillingEnvironmentTracker
-    ) async {
-        let deadline = Date().addingTimeInterval(1)
-        while tracker.current() != value && Date() < deadline {
-            await Task.yield()
-        }
     }
 }

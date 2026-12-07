@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const stripeMocks = vi.hoisted(() => ({
@@ -635,6 +636,7 @@ describe("billingRouter", () => {
         expect.objectContaining({
           event: "app_store_purchase_context",
           outcome: "failed",
+          errorCode: "INTERNAL_SERVER_ERROR",
           purchaseAttemptId,
           durationMs: expect.any(Number),
         }),
@@ -642,6 +644,33 @@ describe("billingRouter", () => {
       expect(JSON.stringify(stripeMocks.loggerInfo.mock.calls)).not.toContain(
         "private token failure",
       );
+    });
+
+    it.each([
+      ["CONFLICT", new stripeMocks.AccountErasureUserFencedError("private fence details")],
+      [
+        "PRECONDITION_FAILED",
+        new TRPCError({ code: "PRECONDITION_FAILED", message: "private verification details" }),
+      ],
+    ])("logs the verification failure code %s without its message", async (code, error) => {
+      stripeMocks.withUserWriteFence.mockRejectedValueOnce(error);
+      const caller = createCaller({ db: database(), userId: "user-1", timezone: "UTC" });
+
+      await expect(
+        caller.verifyAppStoreTransaction({ signedTransaction: "private-jws", purchaseAttemptId }),
+      ).rejects.toMatchObject({ code });
+      expect(stripeMocks.loggerInfo).toHaveBeenCalledWith(
+        "[billing] App Store transaction verification",
+        expect.objectContaining({
+          event: "app_store_verify",
+          outcome: "failed",
+          purchaseAttemptId,
+          errorCode: code,
+        }),
+      );
+      const logged = JSON.stringify(stripeMocks.loggerInfo.mock.calls);
+      expect(logged).not.toContain(error.message);
+      expect(logged).not.toContain("private-jws");
     });
 
     it("keeps callers without an attempt ID valid without emitting attempt telemetry", async () => {

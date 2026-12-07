@@ -122,6 +122,7 @@ export class AppStoreBillingService {
     const purchaseAttemptId = randomUUID();
     const attemptStartedAt = performance.now();
     const preflightLookup = this.#lastProductLookup;
+    this.#lastProductLookup = undefined;
     if (preflightLookup) {
       logPurchaseEvent(
         "purchase_lookup",
@@ -173,6 +174,7 @@ export class AppStoreBillingService {
         stage = "purchase_finish";
         stageStartedAt = performance.now();
         await this.#finish(result);
+        logPurchaseEvent(stage, "ok", performance.now() - stageStartedAt, purchaseAttemptId);
       }
       return result;
     } catch (error: unknown) {

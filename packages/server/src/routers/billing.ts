@@ -52,7 +52,7 @@ function logAppStoreBilling(
   outcome: string,
   startedAt: number,
   purchaseAttemptId: string,
-  environment?: string,
+  details?: { environment?: "Production" | "Sandbox"; errorCode?: TRPCError["code"] },
 ) {
   logger.info(
     event === "app_store_purchase_context"
@@ -63,9 +63,14 @@ function logAppStoreBilling(
       outcome,
       durationMs: performance.now() - startedAt,
       purchaseAttemptId,
-      ...(environment ? { environment } : {}),
+      ...details,
     },
   );
+}
+
+function appStoreBillingErrorCode(error: unknown): TRPCError["code"] {
+  if (error instanceof AccountErasureUserFencedError) return "CONFLICT";
+  return error instanceof TRPCError ? error.code : "INTERNAL_SERVER_ERROR";
 }
 
 async function getBillingStatus(db: Pick<Database, "execute">, userId: string, timezone: string) {
@@ -123,6 +128,7 @@ export const billingRouter = router({
             "failed",
             startedAt,
             input.purchaseAttemptId,
+            { errorCode: appStoreBillingErrorCode(error) },
           );
         }
         if (error instanceof AccountErasureUserFencedError) {
@@ -160,13 +166,9 @@ export const billingRouter = router({
           },
         );
         if (input.purchaseAttemptId) {
-          logAppStoreBilling(
-            "app_store_verify",
-            "verified",
-            startedAt,
-            input.purchaseAttemptId,
-            verified.environment,
-          );
+          logAppStoreBilling("app_store_verify", "verified", startedAt, input.purchaseAttemptId, {
+            environment: verified.environment,
+          });
         }
         try {
           await invalidateAllUserQueries(ctx.userId);
@@ -178,7 +180,9 @@ export const billingRouter = router({
         return verified.status;
       } catch (error) {
         if (input.purchaseAttemptId) {
-          logAppStoreBilling("app_store_verify", "failed", startedAt, input.purchaseAttemptId);
+          logAppStoreBilling("app_store_verify", "failed", startedAt, input.purchaseAttemptId, {
+            errorCode: appStoreBillingErrorCode(error),
+          });
         }
         if (error instanceof AccountErasureUserFencedError) {
           throw new TRPCError({ code: "CONFLICT", message: error.message });

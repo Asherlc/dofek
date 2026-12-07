@@ -9,6 +9,7 @@ import type {
 
 const mockCaptureException = vi.fn();
 const mockLoggerInfo = vi.fn();
+const mockRandomUUID = vi.fn(() => attemptId);
 
 vi.mock("./telemetry", () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
@@ -18,7 +19,7 @@ vi.mock("./telemetry", () => ({
 }));
 
 vi.mock("expo-crypto", () => ({
-  randomUUID: () => "11111111-1111-4111-8111-111111111111",
+  randomUUID: () => mockRandomUUID(),
 }));
 
 const attemptId = "11111111-1111-4111-8111-111111111111";
@@ -314,37 +315,48 @@ describe("AppStoreBillingService", () => {
   describe("purchase attempt telemetry", () => {
     it("uses one attempt ID for context, native purchase, verification, and one terminal result", async () => {
       const fixture = createFixture();
+      const retryId = "22222222-2222-4222-8222-222222222222";
+      mockRandomUUID.mockReturnValueOnce(attemptId).mockReturnValueOnce(retryId);
 
       await expect(fixture.service.subscribe()).resolves.toEqual({
         outcome: "verified",
         ...purchaseTransaction,
       });
 
-      expect(fixture.trpcClient.billing.appStorePurchaseContext.query).toHaveBeenCalledWith({
-        purchaseAttemptId: attemptId,
-      });
-      expect(fixture.native.purchase).toHaveBeenCalledWith(
-        "com.dofek.premium.monthly",
-        "00000000-0000-4000-8000-000000000001",
-        attemptId,
-      );
-      expect(fixture.trpcClient.billing.verifyAppStoreTransaction.mutate).toHaveBeenCalledWith({
-        signedTransaction: "verified-jws",
-        purchaseAttemptId: attemptId,
-      });
+      await fixture.service.subscribe();
+
+      for (const [index, purchaseAttemptId] of [attemptId, retryId].entries()) {
+        expect(fixture.trpcClient.billing.appStorePurchaseContext.query).toHaveBeenNthCalledWith(
+          index + 1,
+          { purchaseAttemptId },
+        );
+        expect(fixture.native.purchase).toHaveBeenNthCalledWith(
+          index + 1,
+          "com.dofek.premium.monthly",
+          "00000000-0000-4000-8000-000000000001",
+          purchaseAttemptId,
+        );
+        expect(fixture.trpcClient.billing.verifyAppStoreTransaction.mutate).toHaveBeenNthCalledWith(
+          index + 1,
+          { signedTransaction: "verified-jws", purchaseAttemptId },
+        );
+      }
       for (const [event, outcome] of [
         ["purchase_context", "ok"],
         ["purchase_native", "verified"],
         ["purchase_verify", "ok"],
+        ["purchase_finish", "ok"],
+        ["purchase_attempt", "verified"],
       ] as const) {
-        expect(eventData(event)).toMatchObject({ event, outcome, purchaseAttemptId: attemptId });
+        expect(purchaseEvents().filter((data) => data.event === event)).toMatchObject(
+          [attemptId, retryId].map((purchaseAttemptId) => ({
+            event,
+            outcome,
+            purchaseAttemptId,
+            durationMs: expect.any(Number),
+          })),
+        );
       }
-      expect(purchaseEvents().filter((data) => data.event === "purchase_attempt")).toHaveLength(1);
-      expect(eventData("purchase_attempt")).toMatchObject({
-        event: "purchase_attempt",
-        outcome: "verified",
-        purchaseAttemptId: attemptId,
-      });
     });
 
     it("records cancelled and pending attempts without verification", async () => {
@@ -406,7 +418,7 @@ describe("AppStoreBillingService", () => {
       });
     });
 
-    it("snapshots the product lookup result and timing under the attempt ID", async () => {
+    it("attaches a product lookup observation only to the next attempt", async () => {
       const now = vi.spyOn(performance, "now").mockReturnValueOnce(100).mockReturnValueOnce(140);
       try {
         const fixture = createFixture({
@@ -420,12 +432,16 @@ describe("AppStoreBillingService", () => {
         await fixture.service.loadProduct();
         now.mockReturnValue(200);
         await fixture.service.subscribe();
-        expect(eventData("purchase_lookup")).toMatchObject({
-          event: "purchase_lookup",
-          outcome: "found",
-          durationMs: 40,
-          purchaseAttemptId: attemptId,
-        });
+        mockRandomUUID.mockReturnValueOnce("22222222-2222-4222-8222-222222222222");
+        await fixture.service.subscribe();
+        expect(purchaseEvents().filter((data) => data.event === "purchase_lookup")).toEqual([
+          {
+            event: "purchase_lookup",
+            outcome: "found",
+            durationMs: 40,
+            purchaseAttemptId: attemptId,
+          },
+        ]);
       } finally {
         now.mockRestore();
       }

@@ -70,23 +70,21 @@ final class AppStoreBillingEnvironmentTracker: @unchecked Sendable {
     private var task: Task<Void, Never>?
     private var observation: AppStoreBillingEnvironmentObservation = .unavailable
 
-    func start(load: @escaping @Sendable () async -> AppStoreBillingEnvironmentObservation) {
+    @discardableResult
+    func start(
+        load: @escaping @Sendable () async -> AppStoreBillingEnvironmentObservation
+    ) -> Task<Void, Never>? {
         lock.lock()
+        defer { lock.unlock() }
         guard task == nil else {
-            lock.unlock()
-            return
+            return nil
         }
-        task = Task.detached { [weak self] in
+        let probe = Task.detached { [weak self] in
             let observation = await load()
             self?.complete(observation)
         }
-        lock.unlock()
-    }
-
-    var isProbeInFlight: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return task != nil
+        task = probe
+        return probe
     }
 
     func current() -> AppStoreBillingEnvironmentObservation {
@@ -116,6 +114,7 @@ enum AppStoreBillingDiagnostics {
         "StoreKit.Product.PurchaseError",
         "StoreKit.VerificationResult.VerificationError",
         "StoreKit.VerificationError",
+        String(reflecting: VerificationResult<Transaction>.VerificationError.self),
         "ASDErrorDomain",
         "AMSErrorDomain",
     ]
@@ -132,7 +131,6 @@ enum AppStoreBillingDiagnostics {
             )
         }
         if let unverified = error as? AppStoreUnverifiedTransactionError {
-            let bridged = error as NSError
             let verification = NSError(
                 domain: unverified.verificationDomain,
                 code: unverified.verificationCode
@@ -141,8 +139,8 @@ enum AppStoreBillingDiagnostics {
                 errorType: "AppStoreUnverifiedTransactionError",
                 errorCode: "unverifiedTransaction",
                 storeKitErrorCase: nil,
-                nsErrorDomain: safeDomain(bridged.domain),
-                nsErrorCode: bridged.code,
+                nsErrorDomain: safeDomain(verification.domain),
+                nsErrorCode: verification.code,
                 chain: [entry(from: verification, type: "VerificationError")]
             )
         }
@@ -237,8 +235,10 @@ enum AppStoreBillingDiagnostics {
             return namedStoreKitCase("notEntitled", domain: domain, code: code)
         case .unsupported:
             return namedStoreKitCase("unsupported", domain: domain, code: code)
+        #if compiler(>=6.4)
         case .invalidPresentationContext:
             return namedStoreKitCase("invalidPresentationContext", domain: domain, code: code)
+        #endif
         @unknown default:
             return namedStoreKitCase("other", domain: domain, code: code)
         }
