@@ -139,7 +139,7 @@ how the iPhone installed the app (TestFlight or App Store), and what appeared on
 screen. Capture a device sysdiagnose immediately afterward using the
 Instructions entry under [Sysdiagnose for iOS/iPadOS](https://developer.apple.com/feedback-assistant/profiles-and-logs/?name=sysdiagnose&platform=ios).
 Use [Feedback Assistant](https://developer.apple.com/feedback-assistant/) to submit
-the capture to Apple. See the [incident record](production-incident-baseline.md#2026-12-07-utc--storekit-returned-an-unknown-error-during-a-premium-purchase).
+the capture to Apple. See the [incident record](production-incident-baseline.md#2026-12-07--storekit-subscription-failure-reported-twice).
 
 ## Production latency dashboard
 

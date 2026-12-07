@@ -197,10 +197,43 @@ describe("AppStoreBillingService", () => {
     expect(fixture.queryClient.getQueryState(fixture.billingStatusQueryKey)?.isInvalidated).toBe(
       false,
     );
-    expect(mockCaptureException).toHaveBeenCalledWith(rejection, {
-      source: "app-store-billing-subscribe",
-      purchaseAttemptId: attemptId,
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      rejection,
+      { source: "app-store-billing-subscribe", purchaseAttemptId: attemptId },
+      { sentryAlreadyReported: false },
+    );
+  });
+
+  it("keeps JS reporting for a native-reported StoreKit failure without reporting to Sentry twice", async () => {
+    const fixture = createFixture();
+    const nativeError = Object.assign(new Error("Unable to Complete Request"), {
+      code: "APP_STORE_BILLING_ERROR",
     });
+    vi.mocked(fixture.native.purchase).mockRejectedValueOnce(nativeError);
+
+    await expect(fixture.service.subscribe()).rejects.toBe(nativeError);
+
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      nativeError,
+      { source: "app-store-billing-subscribe", purchaseAttemptId: attemptId },
+      { sentryAlreadyReported: true },
+    );
+  });
+
+  it("still marks other App Store bridge failures as unreported to Sentry", async () => {
+    const fixture = createFixture();
+    const nativeError = Object.assign(new Error("The App Store account token must be a UUID."), {
+      code: "APP_STORE_INVALID_ACCOUNT_TOKEN",
+    });
+    vi.mocked(fixture.native.purchase).mockRejectedValueOnce(nativeError);
+
+    await expect(fixture.service.subscribe()).rejects.toBe(nativeError);
+
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      nativeError,
+      { source: "app-store-billing-subscribe", purchaseAttemptId: attemptId },
+      { sentryAlreadyReported: false },
+    );
   });
 
   it("treats purchase cancellation as a successful user outcome", async () => {
@@ -249,6 +282,65 @@ describe("AppStoreBillingService", () => {
     expect(fixture.native.finishTransaction).toHaveBeenNthCalledWith(2, "transaction-2");
   });
 
+  it("marks a native-reported restore failure as already reported to Sentry", async () => {
+    const fixture = createFixture();
+    const nativeError = Object.assign(new Error("Unable to Complete Request"), {
+      code: "APP_STORE_BILLING_ERROR",
+    });
+    vi.mocked(fixture.native.restoreCurrentEntitlements).mockRejectedValueOnce(nativeError);
+
+    await expect(fixture.service.restore()).rejects.toBe(nativeError);
+
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      nativeError,
+      { source: "app-store-billing-restore" },
+      { sentryAlreadyReported: true },
+    );
+  });
+
+  const noArgBridgeMethods = [
+    ["loadProduct", "app-store-billing-load-product"],
+    ["showManageSubscriptions", "app-store-billing-manage-subscriptions"],
+  ] as const;
+
+  it.each(noArgBridgeMethods)(
+    "marks the native-reported %s failure as already reported to Sentry",
+    async (methodName, source) => {
+      const fixture = createFixture();
+      const nativeError = Object.assign(new Error("Unable to Complete Request"), {
+        code: "APP_STORE_BILLING_ERROR",
+      });
+      vi.mocked(fixture.native[methodName]).mockRejectedValueOnce(nativeError);
+
+      await expect(fixture.service[methodName]()).rejects.toBe(nativeError);
+
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        nativeError,
+        { source },
+        { sentryAlreadyReported: true },
+      );
+    },
+  );
+
+  it("marks a native-reported finishTransaction failure as already reported to Sentry", async () => {
+    const fixture = createFixture();
+    const nativeError = Object.assign(new Error("Unable to Complete Request"), {
+      code: "APP_STORE_BILLING_ERROR",
+    });
+    vi.mocked(fixture.native.finishTransaction).mockRejectedValueOnce(nativeError);
+
+    fixture.service.startTransactionUpdates();
+    fixture.emitTransactionUpdate(purchaseTransaction);
+
+    await vi.waitFor(() => {
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        nativeError,
+        { source: "app-store-billing-transaction-update" },
+        { sentryAlreadyReported: true },
+      );
+    });
+  });
+
   it("verifies transaction updates and stops observing on cleanup", async () => {
     const fixture = createFixture();
 
@@ -277,9 +369,11 @@ describe("AppStoreBillingService", () => {
     fixture.emitTransactionUpdate(purchaseTransaction);
 
     await vi.waitFor(() => {
-      expect(mockCaptureException).toHaveBeenCalledWith(rejection, {
-        source: "app-store-billing-transaction-update",
-      });
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        rejection,
+        { source: "app-store-billing-transaction-update" },
+        { sentryAlreadyReported: false },
+      );
     });
     expect(fixture.native.finishTransaction).not.toHaveBeenCalled();
   });
@@ -307,9 +401,11 @@ describe("AppStoreBillingService", () => {
 
     await expect(fixture.service.showManageSubscriptions()).rejects.toBe(error);
 
-    expect(mockCaptureException).toHaveBeenCalledWith(error, {
-      source: "app-store-billing-manage-subscriptions",
-    });
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      error,
+      { source: "app-store-billing-manage-subscriptions" },
+      { sentryAlreadyReported: false },
+    );
   });
 
   describe("purchase attempt telemetry", () => {
@@ -413,9 +509,11 @@ describe("AppStoreBillingService", () => {
         event: "purchase_lookup",
         outcome: "error",
       });
-      expect(mockCaptureException).toHaveBeenCalledWith(error, {
-        source: "app-store-billing-load-product",
-      });
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        error,
+        { source: "app-store-billing-load-product" },
+        { sentryAlreadyReported: false },
+      );
     });
 
     it("attaches a product lookup observation only to the next attempt", async () => {

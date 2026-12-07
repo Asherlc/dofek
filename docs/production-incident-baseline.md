@@ -1,5 +1,48 @@
 # Production Incident Baseline
 
+## 2026-12-07 — StoreKit subscription failure reported twice
+
+- **Impact.** One production subscription attempt by one user failed at 15:13:49
+  UTC. Native `StoreKitError.unknown (Code: 2)` and JS `Unable to Complete Request`
+  arrived about 10 ms apart on the same trace.
+  [Native event](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-3D) ·
+  [JS event](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-3E) ·
+  [Trace](https://east-bay-software.sentry.io/explore/traces/trace/f24942461745420cac560ca2b701afd8)
+- **Cause.** The native bridge captures the StoreKit error with `SentrySDK.capture`
+  before rejecting with `APP_STORE_BILLING_ERROR`, and the JavaScript subscription
+  handler reported the same failure to Sentry again. Restore and other async billing
+  operations shared the same bridge rejection path. The underlying purchase
+  failure remains unresolved.
+  [Bridge](../packages/mobile/modules/app-store-billing/ios/AppStoreBillingModule.swift#L159-L168) ·
+  [Apple StoreKitError.unknown](https://developer.apple.com/documentation/storekit/storekiterror/unknown.md)
+- **Purchase evidence.** A 14-day Sentry search found one occurrence under each
+  billing error tag. On build `1796412961`, the Settings screen enabled
+  Subscribe after loading a product with a display price. Axiom recorded
+  `POST /api/trpc/billing.appStorePurchaseContext?batch=1 200 14ms`
+  at 15:13:37 UTC. StoreKit threw before Dofek could verify a transaction, and
+  the native event exposed no underlying error. App Store Connect showed the
+  product approved and available in the US when checked. The build was
+  distributed through both the App Store and internal TestFlight, leaving
+  the environment and transaction outcome unconfirmed.
+  [Shipped Settings screen](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/app/settings.tsx#L802-L816) ·
+  [Shipped purchase wrapper](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/lib/app-store-billing.ts#L67-L77) ·
+  [Apple TestFlight purchase environment](https://developer.apple.com/documentation/technotes/tn3186-troubleshooting-in-app-purchases-availability-in-the-sandbox)
+- **Fix and follow-up.** The app passes a `sentryAlreadyReported` flag at the existing
+  telemetry boundary, so the native error yields one Sentry event while JavaScript
+  still records PostHog and OTel. Settings still receives the original error, and
+  other bridge and server errors keep their Sentry reports. The focused regression
+  verified that the native rejection propagates without a second Sentry event, that
+  PostHog and OTel remain, and that another bridge error still reports. After
+  rollout, check for repeat events.
+  [Billing service](../packages/mobile/lib/app-store-billing.ts) ·
+  [Telemetry](../packages/mobile/lib/telemetry.ts) ·
+  [Regression test](../packages/mobile/lib/app-store-billing.test.ts)
+- **Recurrence evidence.** Use the purchase attempt ID to find the mobile,
+  native, and server records after the telemetry ships. If StoreKit still
+  reports a generic error, record how the affected iPhone installed Dofek
+  and capture a sysdiagnose immediately after the failure.
+  [Purchase diagnostics runbook](axiom-observability-runbook.md#app-store-purchase-attempts)
+
 ## 2026-12-04 — PostgreSQL rejected provider sync history connections
 
 - **Impact and evidence.** PostgreSQL logged two `FATAL: sorry, too many clients
@@ -41817,32 +41860,3 @@ Local qualification and CI are separate from production throughput acceptance. T
   Check the original callback's telemetry for a Google revocation response
   before attributing any renewed consent prompt to this incident.
   [Google token revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke).
-
-## 2026-12-07 (UTC) — StoreKit returned an unknown error during a Premium purchase
-
-- **Impact.** At 15:13:49 UTC, one iOS user attempting to subscribe from
-  Settings received “Unable to Complete Request” on build `1796412961`.
-  The native event and the handled JavaScript error share one trace.
-  A 14-day Sentry search found one occurrence under each billing error tag.
-  [Native event](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-3D)
-  · [JavaScript event](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-3E).
-- **Evidence and cause.** Axiom logged
-  `POST /api/trpc/billing.appStorePurchaseContext?batch=1 200 14ms`
-  at 15:13:37 UTC. The shipped Settings screen enables Subscribe after
-  StoreKit returns a product with a display price. StoreKit then threw
-  `StoreKit.StoreKitError.unknown` (code 2) before Dofek could verify a
-  transaction. The native event exposed a single exception without an
-  underlying error. App Store Connect showed the product approved and the
-  US among its available territories when checked. The build was listed for
-  both App Store distribution and internal TestFlight, so the StoreKit
-  environment for this attempt is unconfirmed. The underlying cause and
-  transaction outcome remain unresolved.
-  [Shipped Settings screen](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/app/settings.tsx#L802-L816)
-  · [Shipped purchase wrapper](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/lib/app-store-billing.ts#L67-L77)
-  · [App Store Connect](https://appstoreconnect.apple.com/apps/6760842046/distribution)
-  · [Apple StoreKit error reference](https://developer.apple.com/documentation/storekit/storekiterror/unknown)
-  · [Apple TestFlight purchase environment](https://developer.apple.com/documentation/technotes/tn3186-troubleshooting-in-app-purchases-availability-in-the-sandbox).
-- **Follow-up.** Recovery has not been verified. If the error recurs, record
-  how the affected iPhone installed the app and capture an on-device
-  sysdiagnose at the purchase attempt to investigate the StoreKit failure.
-  [Apple Feedback Assistant diagnostics](https://developer.apple.com/feedback-assistant/).
