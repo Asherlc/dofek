@@ -8,7 +8,7 @@ import type {
 } from "../modules/app-store-billing";
 import * as defaultNative from "../modules/app-store-billing";
 import { APP_STORE_PREMIUM_MONTHLY_PRODUCT_ID } from "../modules/app-store-billing";
-import { captureException, logger } from "./telemetry";
+import { captureException, captureTelemetrySessionGuard, logger } from "./telemetry";
 
 type PurchaseEvent =
   | "purchase_lookup"
@@ -28,17 +28,21 @@ type PurchaseAttemptOutcome =
 
 const purchaseTelemetryCategory = "app-store-billing";
 
+function telemetryLifetime(isCurrent: () => boolean): { retiredLifetime?: true } {
+  return isCurrent() ? {} : { retiredLifetime: true };
+}
+
 function logPurchaseEvent(
   event: PurchaseEvent,
   outcome: string,
   durationMs: number,
-  purchaseAttemptId?: string,
+  context: { purchaseAttemptId?: string; retiredLifetime?: true },
 ): void {
   logger.info(purchaseTelemetryCategory, "Purchase telemetry", {
     event,
     outcome,
     durationMs,
-    ...(purchaseAttemptId ? { purchaseAttemptId } : {}),
+    ...context,
   });
 }
 
@@ -94,7 +98,9 @@ export class AppStoreBillingService {
   readonly #queryClient: Pick<QueryClient, "invalidateQueries">;
   readonly #trpcClient: AppStoreBillingTrpcClient;
   #transactionUpdatesSubscription: AppStoreTransactionSubscription | null = null;
-  #lastProductLookup: { outcome: "found" | "not_found" | "error"; durationMs: number } | undefined;
+  #lastProductLookup:
+    | { outcome: "found" | "not_found" | "error"; durationMs: number; isCurrent: () => boolean }
+    | undefined;
 
   constructor(input: {
     native?: AppStoreBillingNative;
@@ -107,6 +113,7 @@ export class AppStoreBillingService {
   }
 
   async loadProduct(): Promise<AppStoreProduct | null> {
+    const isCurrent = captureTelemetrySessionGuard();
     const startedAt = performance.now();
     let product: AppStoreProduct | null = null;
     let outcome: "found" | "not_found" | "error" = "error";
@@ -117,32 +124,36 @@ export class AppStoreBillingService {
     } catch (error: unknown) {
       captureException(
         error,
-        { source: "app-store-billing-load-product" },
+        { source: "app-store-billing-load-product", ...telemetryLifetime(isCurrent) },
         { sentryAlreadyReported: isNativeReportedBillingError(error) },
       );
       throw error;
     } finally {
       const durationMs = performance.now() - startedAt;
-      this.#lastProductLookup = { outcome, durationMs };
+      if (isCurrent()) {
+        this.#lastProductLookup = { outcome, durationMs, isCurrent };
+      }
       // Without a product there is no Subscribe tap and therefore no attempt
       // ID to correlate, so emit the lookup observation on its own.
       if (outcome !== "found") {
-        logPurchaseEvent("purchase_lookup", outcome, durationMs);
+        logPurchaseEvent("purchase_lookup", outcome, durationMs, telemetryLifetime(isCurrent));
       }
     }
   }
 
   async subscribe(): Promise<AppStorePurchaseResult> {
     const purchaseAttemptId = randomUUID();
+    const isCurrent = captureTelemetrySessionGuard();
+    const attemptContext = () => ({ purchaseAttemptId, ...telemetryLifetime(isCurrent) });
     const attemptStartedAt = performance.now();
     const preflightLookup = this.#lastProductLookup;
     this.#lastProductLookup = undefined;
-    if (preflightLookup) {
+    if (preflightLookup?.isCurrent()) {
       logPurchaseEvent(
         "purchase_lookup",
         preflightLookup.outcome,
         preflightLookup.durationMs,
-        purchaseAttemptId,
+        attemptContext(),
       );
     }
     let outcome: PurchaseAttemptOutcome = "failed";
@@ -156,7 +167,7 @@ export class AppStoreBillingService {
         "purchase_context",
         "ok",
         performance.now() - stageStartedAt,
-        purchaseAttemptId,
+        attemptContext(),
       );
 
       stage = "purchase_native";
@@ -171,7 +182,7 @@ export class AppStoreBillingService {
         "purchase_native",
         result.outcome,
         performance.now() - stageStartedAt,
-        purchaseAttemptId,
+        attemptContext(),
       );
 
       if (result.outcome === "verified") {
@@ -182,13 +193,13 @@ export class AppStoreBillingService {
           "purchase_verify",
           "ok",
           performance.now() - stageStartedAt,
-          purchaseAttemptId,
+          attemptContext(),
         );
 
         stage = "purchase_finish";
         stageStartedAt = performance.now();
         await this.#finish(result);
-        logPurchaseEvent(stage, "ok", performance.now() - stageStartedAt, purchaseAttemptId);
+        logPurchaseEvent(stage, "ok", performance.now() - stageStartedAt, attemptContext());
       }
       return result;
     } catch (error: unknown) {
@@ -196,7 +207,7 @@ export class AppStoreBillingService {
         stage,
         stage === "purchase_context" ? "error" : "failed",
         performance.now() - stageStartedAt,
-        purchaseAttemptId,
+        attemptContext(),
       );
       if (stage === "purchase_verify") {
         outcome = "verification_failed";
@@ -205,7 +216,7 @@ export class AppStoreBillingService {
       }
       captureException(
         error,
-        { source: "app-store-billing-subscribe", purchaseAttemptId },
+        { source: "app-store-billing-subscribe", ...attemptContext() },
         { sentryAlreadyReported: isNativeReportedBillingError(error) },
       );
       throw error;
@@ -214,7 +225,7 @@ export class AppStoreBillingService {
         "purchase_attempt",
         outcome,
         performance.now() - attemptStartedAt,
-        purchaseAttemptId,
+        attemptContext(),
       );
     }
   }

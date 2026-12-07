@@ -78,7 +78,8 @@ monitors; their configuration is not automatically applied.
 The mobile client generates a `purchaseAttemptId` UUID for each Subscribe
 action. Use it to join mobile and server logs and find the native Sentry
 event by its `purchase_attempt_id` tag. Restore and transaction updates run
-independently of these attempts.
+independently of these attempts. If the mobile session changes during checkout,
+later JavaScript records retain the attempt ID without a user attribution.
 
 - Mobile logs use the `app-store-billing` category and carry `event`,
   `outcome`, and `durationMs`. `purchase_lookup` records the latest

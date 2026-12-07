@@ -10,9 +10,11 @@ import type {
 const mockCaptureException = vi.fn();
 const mockLoggerInfo = vi.fn();
 const mockRandomUUID = vi.fn(() => attemptId);
+const mockCaptureTelemetrySessionGuard = vi.fn(() => () => true);
 
 vi.mock("./telemetry", () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
+  captureTelemetrySessionGuard: () => mockCaptureTelemetrySessionGuard(),
   logger: {
     info: (...args: unknown[]) => mockLoggerInfo(...args),
   },
@@ -409,6 +411,41 @@ describe("AppStoreBillingService", () => {
   });
 
   describe("purchase attempt telemetry", () => {
+    it("keeps a retired attempt correlated without attributing it to the next account", async () => {
+      const fixture = createFixture();
+      let current = true;
+      mockCaptureTelemetrySessionGuard.mockReturnValueOnce(() => current);
+      const verification = createDeferred<unknown>();
+      const mutate = vi.mocked(fixture.trpcClient.billing.verifyAppStoreTransaction.mutate);
+      mutate.mockReturnValueOnce(verification.promise);
+
+      const purchase = fixture.service.subscribe();
+      await vi.waitFor(() => expect(mutate).toHaveBeenCalled());
+      expect(eventData("purchase_native")).not.toHaveProperty("retiredLifetime");
+
+      current = false;
+      const error = new Error("Verification failed");
+      const rejection = expect(purchase).rejects.toBe(error);
+      verification.reject(error);
+      await rejection;
+
+      for (const event of ["purchase_verify", "purchase_attempt"]) {
+        expect(eventData(event)).toMatchObject({
+          purchaseAttemptId: attemptId,
+          retiredLifetime: true,
+        });
+      }
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        error,
+        {
+          source: "app-store-billing-subscribe",
+          purchaseAttemptId: attemptId,
+          retiredLifetime: true,
+        },
+        { sentryAlreadyReported: false },
+      );
+    });
+
     it("uses one attempt ID for context, native purchase, verification, and one terminal result", async () => {
       const fixture = createFixture();
       const retryId = "22222222-2222-4222-8222-222222222222";
@@ -492,28 +529,37 @@ describe("AppStoreBillingService", () => {
     });
 
     it("emits a lookup result and elapsed time when no Subscribe tap is possible", async () => {
-      const notFound = createFixture({ product: null });
-      await expect(notFound.service.loadProduct()).resolves.toBeNull();
-      expect(eventData("purchase_lookup")).toMatchObject({
-        event: "purchase_lookup",
-        outcome: "not_found",
-      });
-      expect(eventData("purchase_lookup")?.purchaseAttemptId).toBeUndefined();
+      const now = vi.spyOn(performance, "now");
+      try {
+        const notFound = createFixture({ product: null });
+        now.mockReturnValueOnce(100).mockReturnValueOnce(140);
+        await expect(notFound.service.loadProduct()).resolves.toBeNull();
+        expect(eventData("purchase_lookup")).toMatchObject({
+          event: "purchase_lookup",
+          outcome: "not_found",
+          durationMs: 40,
+        });
+        expect(eventData("purchase_lookup")?.purchaseAttemptId).toBeUndefined();
 
-      mockLoggerInfo.mockClear();
-      const error = new Error("StoreKit product query failed");
-      const failed = createFixture();
-      vi.mocked(failed.native.loadProduct).mockRejectedValueOnce(error);
-      await expect(failed.service.loadProduct()).rejects.toBe(error);
-      expect(eventData("purchase_lookup")).toMatchObject({
-        event: "purchase_lookup",
-        outcome: "error",
-      });
-      expect(mockCaptureException).toHaveBeenCalledWith(
-        error,
-        { source: "app-store-billing-load-product" },
-        { sentryAlreadyReported: false },
-      );
+        mockLoggerInfo.mockClear();
+        const error = new Error("StoreKit product query failed");
+        const failed = createFixture();
+        vi.mocked(failed.native.loadProduct).mockRejectedValueOnce(error);
+        now.mockReturnValueOnce(200).mockReturnValueOnce(235);
+        await expect(failed.service.loadProduct()).rejects.toBe(error);
+        expect(eventData("purchase_lookup")).toMatchObject({
+          event: "purchase_lookup",
+          outcome: "error",
+          durationMs: 35,
+        });
+        expect(mockCaptureException).toHaveBeenCalledWith(
+          error,
+          { source: "app-store-billing-load-product" },
+          { sentryAlreadyReported: false },
+        );
+      } finally {
+        now.mockRestore();
+      }
     });
 
     it("attaches a product lookup observation only to the next attempt", async () => {
@@ -571,10 +617,18 @@ describe("AppStoreBillingService", () => {
       });
 
       fixture.service.startTransactionUpdates();
-      fixture.emitTransactionUpdate(purchaseTransaction);
-      await vi.waitFor(() => {
-        expect(fixture.native.finishTransaction).toHaveBeenCalledWith("transaction-1");
+      fixture.emitTransactionUpdate({
+        ...purchaseTransaction,
+        transactionID: "updated-transaction",
+        signedTransaction: "updated-jws",
       });
+      await vi.waitFor(() => {
+        expect(fixture.native.finishTransaction).toHaveBeenCalledWith("updated-transaction");
+      });
+      expect(fixture.trpcClient.billing.verifyAppStoreTransaction.mutate).toHaveBeenNthCalledWith(
+        2,
+        { signedTransaction: "updated-jws" },
+      );
       expect(purchaseEvents()).toEqual([]);
     });
   });

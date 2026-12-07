@@ -78,10 +78,11 @@ final class AppStoreBillingDiagnosticsTests: XCTestCase {
     }
 
     func testDeepNSUnderlyingChainIsBoundedToFourEntriesWithoutUserInfo() {
+        let fourth = NSError(domain: NSURLErrorDomain, code: 4)
         let third = NSError(
             domain: "AMSErrorDomain",
             code: 3,
-            userInfo: ["token": "deep-secret"]
+            userInfo: [NSUnderlyingErrorKey: fourth, "token": "deep-secret"]
         )
         let second = NSError(
             domain: "ASDErrorDomain",

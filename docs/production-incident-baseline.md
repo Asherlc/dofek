@@ -27,6 +27,13 @@
   [Shipped Settings screen](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/app/settings.tsx#L802-L816) ·
   [Shipped purchase wrapper](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/lib/app-store-billing.ts#L67-L77) ·
   [Apple TestFlight purchase environment](https://developer.apple.com/documentation/technotes/tn3186-troubleshooting-in-app-purchases-availability-in-the-sandbox)
+- **Evidence queries.** In Sentry project `dofek-mobile`, search the 14 days
+  ending December 7 at 15:21 UTC with
+  `environment:production app_store_billing.operation:purchase` and
+  `environment:production source:app-store-billing-subscribe` as separate
+  filters. In Axiom `dofek-logs`, filter `service.name` to `dofek-web`
+  and search for `billing.appStorePurchaseContext` from
+  `2026-12-07T15:13:37Z` to `2026-12-07T15:13:38Z`.
 - **Fix and follow-up.** The app passes a `sentryAlreadyReported` flag at the existing
   telemetry boundary, so the native error yields one Sentry event while JavaScript
   still records PostHog and OTel. Settings still receives the original error, and
