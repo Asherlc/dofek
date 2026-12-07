@@ -8,6 +8,7 @@ export function ouraOAuthConfig(host?: string): OAuthConfig | null {
   if (!clientId || !clientSecret) return null;
 
   return {
+    providerId: "oura",
     clientId,
     clientSecret,
     authorizeUrl: "https://cloud.ouraring.com/oauth/authorize",

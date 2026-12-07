@@ -378,6 +378,7 @@ export function stravaOAuthConfig(host?: string): OAuthConfig | null {
   const clientSecret = process.env.STRAVA_CLIENT_SECRET;
   if (!clientId || !clientSecret) return null;
   return {
+    providerId: "strava",
     clientId,
     clientSecret,
     authorizeUrl: `${STRAVA_AUTH_BASE}/authorize`,

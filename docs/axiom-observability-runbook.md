@@ -127,12 +127,13 @@ The collector forwards the following application counters to
 | `provider.auth.events` | `provider`, `event` | Credential lifecycle events. Filter for `sign_in_failed` or `refresh_failed` to see failures. |
 | `whoop.alarm.network.failures` | `phase` | Confirmed WHOOP alarm transport failures. `phase` is `queue` or `worker`. |
 
-Record confirmed upstream 5xx responses at the integration boundary and pass
-the original failure to the caller. R2 and Stripe count a terminal wire
-response after SDK retries. Use stable labels and omit URLs, request
-bodies, and identifiers. The recorded failure stays out of exception tracking
-while the caller retains its normal failure and recovery behavior.
-Unclassified exceptions and mixed failures still report to error tracking.
+Count confirmed upstream 5xx responses when the integration operation fails
+after its retries. Recovered attempts are excluded. R2 and Stripe use the
+terminal wire response after SDK retries. Use stable labels and omit URLs,
+request bodies, and identifiers. An integration may replace an error to remove
+sensitive content while retaining its recorded failure provenance. Confirmed
+upstream failures stay out of exception tracking. Unclassified exceptions and
+mixed failures still report to error tracking.
 [Upstream metric recording](../src/lib/upstream-http-metrics.ts)
 · [R2 client](../src/r2-storage.ts)
 · [AWS SDK middleware lifecycle](https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/Package/-smithy-types/Interface/HandlerOptions).

@@ -49,7 +49,14 @@ export async function sendPlainTextEmail(input: PlainTextEmailInput): Promise<vo
 
   if (!response.ok) {
     const status = `Brevo email request failed with status ${response.status}`;
-    const body = (await response.text().catch(() => "")).trim();
+    let body: string;
+    try {
+      body = (await response.text()).trim();
+    } catch (cause: unknown) {
+      input.signal?.throwIfAborted();
+      recordUpstreamHttpFailure(response, "brevo", "send-email", response.status);
+      throw new Error(status, { cause });
+    }
     throw recordUpstreamHttpFailure(
       new Error(body.length > 0 ? `${status}: ${body}` : status),
       "brevo",

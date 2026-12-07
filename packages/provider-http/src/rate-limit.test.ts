@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -116,6 +117,51 @@ it("awaits an asynchronous response observer before returning the readable respo
   const result = await fetchFn("https://api.example.com/me");
   expect(observationCompleted).toBe(true);
   expect(await result.json()).toEqual({ error: "invalid_token" });
+});
+
+it("awaits the service-unavailable observer before delivering the HTTP failure", async () => {
+  const endpoint = "https://api.example.com/data";
+  const server = setupServer(
+    http.get(endpoint, () => HttpResponse.text("unavailable", { status: 503 })),
+  );
+  const releaseObserver = new AbortController();
+  const started = new AbortController();
+  const rejection = vi.fn();
+  server.listen({ onUnhandledFrame: "error" });
+  try {
+    const fetchFn = createRateLimitAwareFetch(globalThis.fetch, {
+      providerId: "example",
+      onServiceUnavailable: async () => {
+        started.abort();
+        await once(releaseObserver.signal, "abort");
+      },
+    });
+    const observerStarted = once(started.signal, "abort");
+    const result = fetchFn(endpoint).catch(rejection);
+    await observerStarted;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(rejection).not.toHaveBeenCalled();
+    releaseObserver.abort();
+    await result;
+    expect(rejection).toHaveBeenCalledWith(expect.any(ProviderServiceUnavailableError));
+  } finally {
+    releaseObserver.abort();
+    server.close();
+  }
+});
+
+it("delivers response status to the observer if reading the upstream body fails", async () => {
+  const bodyFailure = new TypeError("response body truncated");
+  const body = new ReadableStream({ start: (controller) => controller.error(bodyFailure) });
+  const response = new Response(body, { status: 503 });
+  const onServiceUnavailable = vi.fn();
+  const fetchFn = createRateLimitAwareFetch(async () => response, {
+    providerId: "example",
+    onServiceUnavailable,
+  });
+
+  await expect(fetchFn("https://api.example.com/data")).rejects.toBe(bodyFailure);
+  expect(onServiceUnavailable).toHaveBeenCalledExactlyOnceWith(bodyFailure, response, true);
 });
 
 function createMockAdaptiveStore(): AdaptiveRateLimitStore & {

@@ -1,4 +1,5 @@
 import {
+  PROVIDER_HTTP_REQUEST_TIMEOUT_MS,
   ProviderRateLimitError,
   ProviderRequestTimeoutError,
   ProviderServiceUnavailableError,
@@ -27,6 +28,7 @@ describe("Trailforks OAuth configuration", () => {
     const config = trailforksOAuthConfig();
 
     expect(config).toEqual({
+      providerId: "trailforks",
       clientId: "trailforks-public-client-id",
       authorizeUrl: "https://www.trailforks.com/mcp/oauth/authorize/",
       tokenUrl: "https://www.trailforks.com/mcp/oauth/token/",
@@ -242,7 +244,7 @@ describe("Trailforks OAuth configuration", () => {
         });
       }
       if (caught instanceof ProviderRequestTimeoutError) {
-        expect(caught).toMatchObject({ timeoutMs: 1_000 });
+        expect(caught).toMatchObject({ timeoutMs: PROVIDER_HTTP_REQUEST_TIMEOUT_MS });
       }
       if (caught instanceof ProviderServiceUnavailableError) {
         expect(caught).toMatchObject({

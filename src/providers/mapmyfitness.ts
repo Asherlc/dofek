@@ -140,6 +140,7 @@ export function mapMyFitnessOAuthConfig(host?: string): OAuthConfig | null {
   if (!clientId || !clientSecret) return null;
 
   return {
+    providerId: "mapmyfitness",
     clientId,
     clientSecret,
     authorizeUrl: "https://www.mapmyfitness.com/v7.1/oauth2/authorize/",

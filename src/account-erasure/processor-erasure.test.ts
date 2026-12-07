@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { PROVIDER_HTTP_REQUEST_TIMEOUT_MS } from "@dofek/provider-http/rate-limit";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -142,6 +144,7 @@ describe("accountErasureProcessorConfigFromEnv", () => {
     expect(mocks.getZohoDeskClient).toHaveBeenCalledOnce();
     expect(mocks.listTicketIdsByDofekUserId).toHaveBeenCalledWith(
       snapshotWithoutZohoEffects.localIdentifiers.userId,
+      expect.any(AbortSignal),
     );
     expect(mocks.deleteTicket).not.toHaveBeenCalled();
   });
@@ -176,6 +179,7 @@ describe("accountErasureProcessorConfigFromEnv", () => {
     expect(mocks.getZohoDeskClient).toHaveBeenCalledOnce();
     expect(mocks.listTicketIdsByDofekUserId).toHaveBeenCalledWith(
       snapshotWithoutZohoEffects.localIdentifiers.userId,
+      expect.any(AbortSignal),
     );
   });
 
@@ -237,8 +241,8 @@ describe("accountErasureProcessorConfigFromEnv", () => {
       zohoTicketIds: ["ticket-recorded", "ticket-legacy"],
     });
     expect(savedPersonUuids).toEqual([[personUuid]]);
-    expect(mocks.deleteTicket).toHaveBeenCalledWith("ticket-recorded");
-    expect(mocks.deleteTicket).toHaveBeenCalledWith("ticket-legacy");
+    expect(mocks.deleteTicket).toHaveBeenCalledWith("ticket-recorded", expect.any(AbortSignal));
+    expect(mocks.deleteTicket).toHaveBeenCalledWith("ticket-legacy", expect.any(AbortSignal));
   });
 
   it("verifies completed processor deletion and persists newly discovered people", async () => {
@@ -293,7 +297,7 @@ describe("accountErasureProcessorConfigFromEnv", () => {
       zohoTickets: 1,
     });
     expect(personLookupCount).toBe(2);
-    expect(mocks.deleteTicket).toHaveBeenCalledWith("ticket-legacy");
+    expect(mocks.deleteTicket).toHaveBeenCalledWith("ticket-legacy", expect.any(AbortSignal));
   });
 
   it("stops processor verification while PostHog deletion is pending", async () => {
@@ -394,7 +398,7 @@ describe("accountErasureProcessorConfigFromEnv", () => {
       zohoTicketIds: ["zoho-ticket"],
     });
     expect(savedPersonUuids).toEqual([[firstPerson, secondPerson]]);
-    expect(mocks.deleteTicket).toHaveBeenCalledWith("zoho-ticket");
+    expect(mocks.deleteTicket).toHaveBeenCalledWith("zoho-ticket", expect.any(AbortSignal));
     expect(mocks.deleteTicket).not.toHaveBeenCalledWith("not-zoho");
     expect(requests).toHaveLength(2);
   });
@@ -512,6 +516,43 @@ describe("accountErasureProcessorConfigFromEnv", () => {
     ]);
     expect(isRecordedUpstreamHttpServerError(error.errors[0])).toBe(true);
     expect(isMetricsOnlyUpstreamHttpFailure(error)).toBe(false);
+  });
+
+  it("cancels a stalled PostHog request before returning a sibling failure", async () => {
+    const started = new AbortController();
+    const releaseResponse = new AbortController();
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const localFailure = new Error("Invalid Zoho processor state");
+    mocks.listTicketIdsByDofekUserId.mockRejectedValueOnce(localFailure);
+    server.use(
+      http.get(posthogPersons, async () => {
+        started.abort();
+        await once(releaseResponse.signal, "abort");
+        return HttpResponse.json({ results: [] });
+      }),
+    );
+    const requestStarted = once(started.signal, "abort");
+    const result = eraseAccountProcessors(
+      snapshotWithoutZohoEffects,
+      config,
+      processorProgress(),
+    ).catch((error: unknown) => error);
+    try {
+      await requestStarted;
+      expect(timeout).toHaveBeenCalledWith(PROVIDER_HTTP_REQUEST_TIMEOUT_MS);
+      const reason = new DOMException("Processor deadline exceeded", "TimeoutError");
+      deadline.abort(reason);
+      const failure = await result;
+      expect(failure).toMatchObject({
+        errors: [localFailure, reason],
+      });
+      expect(isMetricsOnlyUpstreamHttpFailure(failure)).toBe(false);
+    } finally {
+      releaseResponse.abort();
+      timeout.mockRestore();
+      await result;
+    }
   });
 
   it.each([

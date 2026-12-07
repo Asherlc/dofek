@@ -33,9 +33,11 @@ describe("OAuth", () => {
     const bodyFailure = new TypeError("response body truncated");
     const body = new ReadableStream({ start: (controller) => controller.error(bodyFailure) });
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { status: 503 }));
-    await expect(exchangeCodeForTokens(config, "code", fetchFn)).rejects.toBe(bodyFailure);
+    await expect(
+      exchangeCodeForTokens({ ...config, providerId: "example" }, "code", fetchFn),
+    ).rejects.toBe(bodyFailure);
     expect(upstreamCounter).toHaveBeenCalledExactlyOnceWith(1, {
-      service: "oauth-provider",
+      service: "example",
       operation: "exchange-token",
       status_code: 503,
     });

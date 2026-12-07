@@ -149,6 +149,28 @@ describe("captureException dual reporting", () => {
     expect(isRecordedUpstreamHttpServerError(error)).toBe(false);
     expect(captureException(error)).toBeUndefined();
     expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
+    expect(upstreamCounter).toHaveBeenCalledExactlyOnceWith(1, {
+      service: "fixture-provider",
+      operation: "request",
+      status_code: 525,
+    });
+  });
+
+  it("does not count a Stripe response that the SDK returns as a successful result", async () => {
+    server.use(
+      http.get(stripeCustomerEndpoint, () =>
+        HttpResponse.json({ object: "customer", id: "cus_fixture" }, { status: 503 }),
+      ),
+    );
+    const { createStripeClient } = await import("../billing/stripe-client.ts");
+    await expect(
+      createStripeClient("sk_test_fixture").customers.retrieve(
+        "cus_fixture",
+        {},
+        { maxNetworkRetries: 0 },
+      ),
+    ).resolves.toMatchObject({ id: "cus_fixture" });
+    expect(upstreamCounter).not.toHaveBeenCalled();
   });
 
   it("keeps direct, wrapped, and aggregate provider timeouts out of exception tracking", async () => {
@@ -196,7 +218,6 @@ describe("captureException dual reporting", () => {
     ];
 
     for (const failure of failures) captureException(failure);
-
     expect(vi.mocked(sentryCaptureException).mock.calls).toEqual(failures.map((error) => [error]));
   });
 

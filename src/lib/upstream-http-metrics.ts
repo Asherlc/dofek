@@ -4,14 +4,7 @@ import {
 } from "@dofek/provider-http/rate-limit";
 import { isHttpServerErrorStatus } from "@dofek/telemetry/handled-failure";
 import { metrics } from "@opentelemetry/api";
-import Stripe from "stripe";
 
-const upstreamErrors = metrics
-  .getMeter("dofek-upstream-http")
-  .createCounter("external.http.server_errors", {
-    description: "External HTTP operations that failed with a confirmed 5xx response",
-    unit: "{operations}",
-  });
 const recorded = new WeakSet<object>();
 
 /** Call at an external response boundary using the status from the response. */
@@ -22,7 +15,14 @@ export function recordUpstreamHttpFailure<Failure extends object>(
   status: number | undefined,
 ): Failure {
   if (status !== undefined && isHttpServerErrorStatus(status)) {
-    upstreamErrors.add(1, { service, operation, status_code: status });
+    // The portable worker installs its meter provider after loading this module.
+    metrics
+      .getMeter("dofek-upstream-http")
+      .createCounter("external.http.server_errors", {
+        description: "External HTTP operations that failed with a confirmed 5xx response",
+        unit: "{operations}",
+      })
+      .add(1, { service, operation, status_code: status });
     recorded.add(error);
   }
   return error;
@@ -64,10 +64,10 @@ function everyFailureMatches(
 
 function hasRecordedFailure(candidate: Error): boolean {
   if (recorded.has(candidate)) return true;
-  if (!(candidate instanceof Stripe.errors.StripeError)) return false;
-  const raw = candidate.raw;
+  // Stripe retains the exact payload or parse exception from the terminal response.
+  const raw: unknown = Reflect.getOwnPropertyDescriptor(candidate, "raw")?.value;
   if (typeof raw !== "object" || raw === null) return false;
-  const exception = "exception" in raw ? raw.exception : undefined;
+  const exception: unknown = Reflect.getOwnPropertyDescriptor(raw, "exception")?.value;
   return recorded.has(raw) || (exception instanceof Error && recorded.has(exception));
 }
 

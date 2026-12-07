@@ -26,7 +26,11 @@ export interface FetchRateLimitHandlingOptions {
   ) => void | Promise<void>;
   createRateLimitError: (response: Response, responseBody: string) => Error;
   createServiceUnavailableError?: (response: Response, responseBody: string) => Error;
-  onServiceUnavailable?: (error: Error, response: Response) => void;
+  onServiceUnavailable?: (
+    error: Error,
+    response: Response,
+    bodyReadFailed?: true,
+  ) => void | Promise<void>;
   additionalServiceUnavailableStatusCodes?: readonly number[];
 }
 
@@ -146,7 +150,13 @@ export async function fetchWithRateLimitHandling(
   if (
     isServiceUnavailableStatus(response.status, options.additionalServiceUnavailableStatusCodes)
   ) {
-    const responseBody = await response.text();
+    let responseBody: string;
+    try {
+      responseBody = await response.text();
+    } catch (error: unknown) {
+      if (error instanceof Error) await options.onServiceUnavailable?.(error, response, true);
+      throw error;
+    }
     const createServiceUnavailableError =
       options.createServiceUnavailableError ??
       ((unavailableResponse, unavailableResponseBody) =>
@@ -159,7 +169,7 @@ export async function fetchWithRateLimitHandling(
         ));
     const error = createServiceUnavailableError(response, responseBody);
     serviceUnavailableResponses.set(error, response.status);
-    options.onServiceUnavailable?.(error, response);
+    await options.onServiceUnavailable?.(error, response);
     throw error;
   }
   return response;

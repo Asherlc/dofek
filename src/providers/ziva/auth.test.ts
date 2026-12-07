@@ -71,6 +71,7 @@ describe("Ziva OAuth configuration", () => {
     const setup = createZivaAuthSetup();
 
     expect(setup?.oauthConfig).toEqual({
+      providerId: "ziva",
       clientId: "ziva-client-id",
       clientSecret: "ziva-client-secret",
       authorizeUrl: "https://connect.ziva.fit/authorize",

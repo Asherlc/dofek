@@ -68,6 +68,8 @@ export function getOAuthRedirectUri(host?: string): string {
 }
 
 export interface OAuthConfig {
+  /** Stable service label for token endpoint failures. */
+  providerId?: string;
   clientId: string;
   clientSecret?: string;
   authorizeUrl: string;
@@ -168,8 +170,9 @@ async function oauthResponseError(
   response: Response,
   description: string,
   operation: string,
+  providerId = "oauth-provider",
 ): Promise<Error> {
-  recordUpstreamHttpFailure(response, "oauth-provider", operation, response.status);
+  recordUpstreamHttpFailure(response, providerId, operation, response.status);
   const text = await response.text();
   return preserveUpstreamHttpFailure(
     response,
@@ -211,7 +214,12 @@ export async function exchangeCodeForTokens(
   });
 
   if (!response.ok) {
-    throw await oauthResponseError(response, "Token exchange failed", "exchange-token");
+    throw await oauthResponseError(
+      response,
+      "Token exchange failed",
+      "exchange-token",
+      config.providerId,
+    );
   }
 
   const data = await response.json();
@@ -250,7 +258,12 @@ export async function refreshAccessToken(
   });
 
   if (!response.ok) {
-    throw await oauthResponseError(response, "Token refresh failed", "refresh-token");
+    throw await oauthResponseError(
+      response,
+      "Token refresh failed",
+      "refresh-token",
+      config.providerId,
+    );
   }
 
   const data = await response.json();
@@ -293,6 +306,11 @@ export async function revokeToken(
   });
 
   if (!response.ok) {
-    throw await oauthResponseError(response, "Token revocation failed", "revoke-token");
+    throw await oauthResponseError(
+      response,
+      "Token revocation failed",
+      "revoke-token",
+      config.providerId,
+    );
   }
 }

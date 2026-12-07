@@ -3,6 +3,14 @@ import { createServer } from "node:http";
 import { HttpResponse, http, passthrough } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+
+const upstreamCounter = vi.hoisted(() => vi.fn());
+
+vi.mock("@opentelemetry/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@opentelemetry/api")>()),
+  metrics: { getMeter: () => ({ createCounter: () => ({ add: upstreamCounter }) }) },
+}));
+
 import { sendPlainTextEmail } from "./email.ts";
 import { isRecordedUpstreamHttpServerError } from "./lib/upstream-http-metrics.ts";
 
@@ -21,6 +29,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.clearAllMocks();
   server.resetHandlers();
 });
 afterAll(() => server.close());
@@ -28,6 +37,7 @@ afterAll(() => server.close());
 it.each([
   [503, true],
   [403, false],
+  [400, false],
 ])(
   "classifies email failures using Brevo's actual HTTP %i response",
   async (status, metricOnly) => {
@@ -41,6 +51,15 @@ it.each([
       message: `Brevo email request failed with status ${status}: delivery failed`,
     });
     expect(isRecordedUpstreamHttpServerError(error)).toBe(metricOnly);
+    if (status >= 500) {
+      expect(upstreamCounter).toHaveBeenCalledExactlyOnceWith(1, {
+        service: "brevo",
+        operation: "send-email",
+        status_code: status,
+      });
+    } else {
+      expect(upstreamCounter).not.toHaveBeenCalled();
+    }
   },
 );
 
@@ -71,8 +90,16 @@ it("keeps the Brevo status when reading the response body fails", async () => {
 
     const error = await sendPlainTextEmail(email).catch((failure: unknown) => failure);
 
-    expect(error).toMatchObject({ message: "Brevo email request failed with status 503" });
-    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
+    expect(error).toMatchObject({
+      message: "Brevo email request failed with status 503",
+      cause: expect.any(TypeError),
+    });
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(false);
+    expect(upstreamCounter).toHaveBeenCalledExactlyOnceWith(1, {
+      service: "brevo",
+      operation: "send-email",
+      status_code: 503,
+    });
   } finally {
     await new Promise<void>((resolve) => fixture.close(() => resolve()));
   }

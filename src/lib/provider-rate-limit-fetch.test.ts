@@ -3,13 +3,19 @@ import {
   ProviderRequestTimeoutError,
   ProviderServiceUnavailableError,
 } from "@dofek/provider-http/rate-limit";
+import { WhoopClient } from "@dofek/whoop/client";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
 import { beforeEach, expect, it, vi } from "vitest";
 import { runWithTokenUser } from "../db/token-user-context.ts";
 import { runTransactionEffects } from "../db/transaction-effects.ts";
 import { reportProviderAuthDiagnostic } from "./provider-diagnostics.ts";
 import { createProviderRateLimitFetch } from "./provider-rate-limit-fetch.ts";
 import { redactProviderServiceUnavailableError } from "./provider-transport-error.ts";
-import { isRecordedUpstreamHttpServerError } from "./upstream-http-metrics.ts";
+import {
+  isMetricsOnlyUpstreamHttpFailure,
+  isRecordedUpstreamHttpServerError,
+} from "./upstream-http-metrics.ts";
 
 const { addTimeout, addUpstreamError, warn } = vi.hoisted(() => ({
   addTimeout: vi.fn(),
@@ -113,21 +119,66 @@ it("keeps the canonical wrapper idempotent so diagnostics and admission are not 
   expect(createProviderRateLimitFetch("peloton", fetchFn)).toBe(fetchFn);
 });
 
-it("counts an upstream 503 even if the response body cannot be read", async () => {
-  const bodyFailure = new TypeError("response body truncated");
-  const body = new ReadableStream({ start: (controller) => controller.error(bodyFailure) });
-  const fetchFn = createProviderRateLimitFetch(
-    "peloton",
-    vi.fn().mockResolvedValue(new Response(body, { status: 503 })),
-  );
-  await expect(fetchFn("https://api.onepeloton.com/api/me")).rejects.toBe(bodyFailure);
-  expect(addUpstreamError).toHaveBeenCalledExactlyOnceWith(1, {
-    service: "peloton",
-    operation: "request",
-    status_code: 503,
-  });
-  expect(isRecordedUpstreamHttpServerError(bodyFailure)).toBe(false);
-});
+it.each([true, false])(
+  "counts a WHOOP workout 5xx only when retries fail (recovers=%s)",
+  async (recovers) => {
+    let attempts = 0;
+    const server = setupServer(
+      http.get("*/developer/v2/activity/workout", () => {
+        attempts += 1;
+        return recovers && attempts === 2
+          ? HttpResponse.json({ records: [], next_token: null })
+          : HttpResponse.text("Unavailable", { status: 503 });
+      }),
+    );
+    server.listen({ onUnhandledFrame: "error" });
+    try {
+      const fetchFn = createProviderRateLimitFetch("whoop", globalThis.fetch, {
+        deferUpstreamHttpFailure: true,
+      });
+      const client = new WhoopClient(
+        { accessToken: "test", refreshToken: "test", expiresInSeconds: 3600, userId: 1 },
+        fetchFn,
+      );
+      const result = await client.listDeveloperWorkouts().catch((error: unknown) => error);
+      expect(addUpstreamError).not.toHaveBeenCalled();
+      if (recovers) {
+        expect(result).toEqual({ records: [], next_token: null });
+        expect(attempts).toBe(2);
+      } else {
+        expect(attempts).toBe(4);
+        expect(isMetricsOnlyUpstreamHttpFailure(result)).toBe(true);
+        expect(addUpstreamError).toHaveBeenCalledExactlyOnceWith(1, {
+          service: "whoop",
+          operation: "request",
+          status_code: 503,
+        });
+      }
+    } finally {
+      server.close();
+    }
+  },
+);
+
+it.each([true, false])(
+  "counts an unreadable 503 once with deferred recording %s",
+  async (deferUpstreamHttpFailure) => {
+    const bodyFailure = new TypeError("response body truncated");
+    const body = new ReadableStream({ start: (controller) => controller.error(bodyFailure) });
+    const fetchFn = createProviderRateLimitFetch(
+      "peloton",
+      vi.fn().mockResolvedValue(new Response(body, { status: 503 })),
+      { deferUpstreamHttpFailure },
+    );
+    await expect(fetchFn("https://api.onepeloton.com/api/me")).rejects.toBe(bodyFailure);
+    expect(addUpstreamError).toHaveBeenCalledExactlyOnceWith(1, {
+      service: "peloton",
+      operation: "request",
+      status_code: 503,
+    });
+    expect(isRecordedUpstreamHttpServerError(bodyFailure)).toBe(false);
+  },
+);
 
 it("preserves package-level fetch wrapper idempotence", () => {
   const fetchFn = createRateLimitAwareFetch(vi.fn(), { providerId: "peloton" });

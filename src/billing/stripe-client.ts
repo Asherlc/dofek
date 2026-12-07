@@ -16,19 +16,19 @@ export function createStripeClient(secretKey: string): Stripe {
     response.toJSON = async () => {
       try {
         const result: unknown = await toJSON();
-        const rawError =
+        if (
           typeof result === "object" &&
           result !== null &&
           "error" in result &&
           typeof result.error === "object" &&
           result.error !== null
-            ? result.error
-            : response;
-        recordUpstreamHttpFailure(rawError, "stripe", "request", status);
+        ) {
+          recordUpstreamHttpFailure(result.error, "stripe", "request", status);
+        }
         return result;
       } catch (error: unknown) {
         recordUpstreamHttpFailure(
-          error instanceof Error ? error : response,
+          error instanceof SyntaxError ? error : response,
           "stripe",
           "request",
           status,
