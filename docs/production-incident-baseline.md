@@ -1,5 +1,34 @@
 # Production Incident Baseline
 
+## 2026-12-07 — WHOOP uploads recovered after iOS connection loss
+
+- **Symptoms and impact.** Sentry grouped 176 lifetime `NSURLErrorDomain -1005`
+  events from one user. All 11 events on iOS build `1796603883` occurred while
+  Dofek was in the background on an iPhone using Wi-Fi or cellular. The latest
+  three occurred within 65 ms at 16:49:59 UTC. Each event reported a pending
+  native outbox reservation awaiting a validated acknowledgment.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2K) ·
+  [Latest event](https://east-bay-software.sentry.io/issues/7848698610/events/ce28e6cc74d349b1a3b560de3e9da1dc/).
+- **Cause and recovery.** iOS reported that the connections were severed during
+  upload. The cause of the disconnects remains unresolved. Axiom matched each
+  event's batch ID and queue generation to Redpanda publication 31–62 seconds
+  later. All 2,180 source samples in the 11 reservations were accepted. Four
+  batches had also been published before iOS reported the disconnect, and the
+  retry published them again. All three streams continued publishing from the
+  same queue generation after the 16:49 UTC failures. The existing uploader
+  kept the reservations eligible for retry. The 30-second per-stream deadline
+  limits attempts driven by subsequent capture and lifecycle events.
+  [Apple's URL loading error](https://developer.apple.com/documentation/foundation/nsurlerrornetworkconnectionlost-swift.var) ·
+  [Shipped upload policy](https://github.com/Asherlc/dofek/pull/3612) ·
+  [Server publication telemetry](../packages/server/src/lib/sensor-upload-telemetry.ts).
+- **Remaining evidence.** Exact native acknowledgment and downstream visibility
+  for the matched batches remain unverified. The investigation was read-only in
+  production. For the next alert, match the batch ID and generation and check
+  publication on both sides of the error timestamp. Check for a later
+  reservation on the same stream and verify chart visibility if the user
+  reports missing data.
+  [WHOOP diagnostic procedure](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility).
+
 ## 2026-12-07 — StoreKit subscription failure reported twice
 
 - **Impact.** One production subscription attempt by one user failed at 15:13:49
