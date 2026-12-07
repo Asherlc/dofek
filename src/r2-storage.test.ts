@@ -161,6 +161,35 @@ describe("createR2Client", () => {
     }
   });
 
+  it.each([
+    new Error("Local SDK failure without a response"),
+    Object.assign(new Error("Local SDK failure"), { $response: { statusCode: 503 } }),
+    Object.defineProperty(new Error("Local SDK accessor failure"), "$response", {
+      get() {
+        throw new Error("Accessor must not be invoked");
+      },
+    }),
+    "Local middleware rejection",
+  ])("preserves a local SDK failure without a recorded wire response (%s)", async (failure) => {
+    const client = createR2Client({
+      ...credentials,
+      endpoint: "http://127.0.0.1:1",
+    });
+    client.middlewareStack.add(() => () => Promise.reject(failure), {
+      step: "build",
+      name: "simulateLocalFailure",
+    });
+    try {
+      await expect(client.send(new ListObjectsV2Command({ Bucket: "dofek-imports" }))).rejects.toBe(
+        failure,
+      );
+      expect(captureException(failure)).toBe("event-id");
+      expect(addUpstreamError).not.toHaveBeenCalled();
+    } finally {
+      client.destroy();
+    }
+  });
+
   it("keeps SDK-generated 503 errors from an HTTP 200 response reportable", async () => {
     const storage = await serveStorage(
       [200],

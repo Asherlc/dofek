@@ -1,3 +1,5 @@
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { admissionDelayMs, createInitialAdaptiveState } from "./adaptive-rate-limit.ts";
 import {
@@ -5,6 +7,7 @@ import {
   fetchWithRateLimitHandling,
   isProviderConnectFailure,
   isServiceUnavailableStatus,
+  observedServiceUnavailableStatus,
   PROVIDER_HTTP_REQUEST_TIMEOUT_MS,
   ProviderRateLimitError,
   ProviderRequestTimeoutError,
@@ -57,6 +60,47 @@ it("observes HTTP responses before classification without consuming their body",
     expect.any(Object),
     expect.any(Number),
   );
+});
+
+it("retains the observed status only for errors from a provider HTTP response", async () => {
+  const endpoint = "https://api.example.com/data";
+  const server = setupServer(
+    http.get(endpoint, () => HttpResponse.text("unavailable", { status: 503 })),
+  );
+  const onResponse = vi.fn();
+  const onServiceUnavailable = vi.fn();
+  server.listen({ onUnhandledFrame: "error" });
+  const fetchFn = createRateLimitAwareFetch(globalThis.fetch, {
+    providerId: "example",
+    onResponse,
+    onServiceUnavailable,
+  });
+
+  try {
+    const error = await fetchFn(endpoint).catch((failure: unknown) => failure);
+
+    expect(error).toBeInstanceOf(ProviderServiceUnavailableError);
+    if (!(error instanceof ProviderServiceUnavailableError))
+      throw new Error("Expected provider error");
+    expect(observedServiceUnavailableStatus(error)).toBe(503);
+    expect(onResponse).toHaveBeenCalledOnce();
+    expect(onServiceUnavailable).toHaveBeenCalledExactlyOnceWith(
+      error,
+      onResponse.mock.calls[0][0],
+    );
+  } finally {
+    server.close();
+  }
+  expect(
+    observedServiceUnavailableStatus(
+      new ProviderServiceUnavailableError({
+        message: "local failure",
+        providerId: "example",
+        statusCode: 503,
+        responseBody: "",
+      }),
+    ),
+  ).toBeUndefined();
 });
 
 it("awaits an asynchronous response observer before returning the readable response", async () => {

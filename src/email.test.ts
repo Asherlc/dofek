@@ -1,12 +1,24 @@
-import { HttpResponse, http } from "msw";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { HttpResponse, http, passthrough } from "msw";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { sendPlainTextEmail } from "./email.ts";
 import { isRecordedUpstreamHttpServerError } from "./lib/upstream-http-metrics.ts";
 
 const server = setupServer();
+const emailEndpoint = "https://api.brevo.com/v3/smtp/email";
+const email = {
+  subject: "Test subject",
+  text: "Test email",
+  toEmail: "recipient@example.test",
+};
 
 beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
+beforeEach(() => {
+  vi.stubEnv("BREVO_API_KEY", "test-key");
+  vi.stubEnv("EXPORT_EMAIL_FROM", "sender@example.test");
+});
 afterEach(() => {
   vi.unstubAllEnvs();
   server.resetHandlers();
@@ -19,19 +31,11 @@ it.each([
 ])(
   "classifies email failures using Brevo's actual HTTP %i response",
   async (status, metricOnly) => {
-    vi.stubEnv("BREVO_API_KEY", "test-key");
-    vi.stubEnv("EXPORT_EMAIL_FROM", "sender@example.test");
     server.use(
-      http.post("https://api.brevo.com/v3/smtp/email", () =>
-        HttpResponse.text("delivery failed", { status }),
-      ),
+      http.post(emailEndpoint, () => HttpResponse.text("  delivery failed  ", { status })),
     );
 
-    const error = await sendPlainTextEmail({
-      subject: "Test subject",
-      text: "Test email",
-      toEmail: "recipient@example.test",
-    }).catch((failure: unknown) => failure);
+    const error = await sendPlainTextEmail(email).catch((failure: unknown) => failure);
 
     expect(error).toMatchObject({
       message: `Brevo email request failed with status ${status}: delivery failed`,
@@ -39,3 +43,37 @@ it.each([
     expect(isRecordedUpstreamHttpServerError(error)).toBe(metricOnly);
   },
 );
+
+it("keeps the Brevo status when the response body is whitespace", async () => {
+  server.use(http.post(emailEndpoint, () => HttpResponse.text("  ", { status: 503 })));
+
+  const error = await sendPlainTextEmail(email).catch((failure: unknown) => failure);
+
+  expect(error).toMatchObject({ message: "Brevo email request failed with status 503" });
+  expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
+});
+
+it("keeps the Brevo status when reading the response body fails", async () => {
+  const fixture = createServer((_request, response) => {
+    response.writeHead(503, { connection: "close", "content-length": "50" });
+    response.end("truncated");
+  });
+  fixture.listen(0, "127.0.0.1");
+  await once(fixture, "listening");
+  try {
+    const address = fixture.address();
+    if (address === null || typeof address === "string") throw new Error("Expected TCP address");
+    const fixtureUrl = `http://127.0.0.1:${address.port}/email`;
+    server.use(
+      http.post(emailEndpoint, () => HttpResponse.redirect(fixtureUrl, 303)),
+      http.get(fixtureUrl, () => passthrough()),
+    );
+
+    const error = await sendPlainTextEmail(email).catch((failure: unknown) => failure);
+
+    expect(error).toMatchObject({ message: "Brevo email request failed with status 503" });
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
+  } finally {
+    await new Promise<void>((resolve) => fixture.close(() => resolve()));
+  }
+});

@@ -1,4 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  isMetricsOnlyUpstreamHttpFailure,
+  isRecordedUpstreamHttpServerError,
+} from "../lib/upstream-http-metrics.ts";
 
 const mocks = vi.hoisted(() => ({
   deleteTicket: vi.fn(async () => undefined),
@@ -27,6 +33,13 @@ const config = {
   posthogPersonalApiKey: "posthog-key",
   posthogProjectId: "12345",
 };
+const server = setupServer();
+const brevoApi = "https://api.brevo.com/v3";
+const posthogPersons = `${config.posthogApiHost}/api/projects/${config.posthogProjectId}/persons/`;
+
+beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
 
 const snapshotWithoutZohoEffects: AccountErasureRemoteSnapshot = {
   appleCredentials: [],
@@ -431,49 +444,105 @@ describe("accountErasureProcessorConfigFromEnv", () => {
     "rejects an invalid PostHog bulk deletion response: %s",
     async (_name, status, body, message) => {
       const personUuid = "80000000-0000-4000-8000-000000001994";
-      const fetchFn: typeof globalThis.fetch = async (input) => {
-        const requestUrl = new URL(input instanceof Request ? input.url : input.toString());
-        if (requestUrl.pathname.endsWith("/persons/")) {
-          return Response.json({ next: null, results: [{ uuid: personUuid }] });
-        }
-        if (requestUrl.pathname.endsWith("/bulk_delete/")) {
-          return Response.json(body, { status });
-        }
-        throw new Error(`Unexpected request: ${requestUrl}`);
-      };
+      server.use(
+        http.get(posthogPersons, () =>
+          HttpResponse.json({ next: null, results: [{ uuid: personUuid }] }),
+        ),
+        http.post(`${posthogPersons}bulk_delete/`, () => HttpResponse.json(body, { status })),
+      );
 
-      await expect(
-        eraseAccountProcessors(snapshotWithoutZohoEffects, config, processorProgress(), {
-          fetchFn,
-        }),
-      ).rejects.toThrow(message);
+      const error = await eraseAccountProcessors(
+        snapshotWithoutZohoEffects,
+        config,
+        processorProgress(),
+      ).catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ message: expect.stringContaining(message) });
+      expect(isRecordedUpstreamHttpServerError(error)).toBe(status === 500);
     },
   );
 
   it.each([
-    [
-      "Brevo HTTP failure",
-      async () => new Response(null, { status: 500 }),
-      "Brevo transactional-log deletion failed",
-    ],
-    [
-      "PostHog HTTP failure",
-      async (input: RequestInfo | URL) => {
-        const requestUrl = new URL(input instanceof Request ? input.url : input.toString());
-        if (requestUrl.pathname.endsWith("/persons/")) return new Response(null, { status: 503 });
-        return Response.json({ process_id: 1 });
-      },
-      "PostHog person lookup failed",
-    ],
-  ])("fails closed on a processor lookup error: %s", async (_name, fetchFn, message) => {
+    ["Brevo", "Brevo transactional-log deletion failed with status 500"],
+    ["PostHog", "PostHog person lookup failed with status 503"],
+  ])("fails closed on an HTTP error from %s", async (processor, message) => {
+    server.use(
+      http.delete(`${brevoApi}/smtp/log/:email`, () =>
+        processor === "Brevo"
+          ? new HttpResponse(null, { status: 500 })
+          : HttpResponse.json({ process_id: 1 }),
+      ),
+      http.get(posthogPersons, () =>
+        processor === "PostHog"
+          ? new HttpResponse(null, { status: 503 })
+          : HttpResponse.json({ next: null, results: [] }),
+      ),
+    );
     const snapshot: AccountErasureRemoteSnapshot = {
       ...snapshotWithoutZohoEffects,
       processorEmails: ["first@example.com"],
     };
 
-    await expect(
-      eraseAccountProcessors(snapshot, config, processorProgress(), { fetchFn }),
-    ).rejects.toThrow(message);
+    const error = await eraseAccountProcessors(snapshot, config, processorProgress()).catch(
+      (failure: unknown) => failure,
+    );
+    expect(error).toMatchObject({ message });
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
+  });
+
+  it("retains both failures when a Brevo outage coincides with a local Zoho failure", async () => {
+    const snapshot = { ...snapshotWithoutZohoEffects, processorEmails: ["first@example.com"] };
+    server.use(
+      http.get(posthogPersons, () => HttpResponse.json({ next: null, results: [] })),
+      http.delete(`${brevoApi}/smtp/log/:email`, () => new HttpResponse(null, { status: 503 })),
+    );
+    const localFailure = new Error("Invalid Zoho processor state");
+    mocks.listTicketIdsByDofekUserId.mockRejectedValueOnce(localFailure);
+
+    const error = await eraseAccountProcessors(snapshot, config, processorProgress()).catch(
+      (failure: unknown) => failure,
+    );
+
+    expect(error).toBeInstanceOf(AggregateError);
+    if (!(error instanceof AggregateError)) throw new Error("Expected grouped processor failures");
+    expect(error.errors).toEqual([
+      expect.objectContaining({
+        message: "Brevo transactional-log deletion failed with status 503",
+      }),
+      localFailure,
+    ]);
+    expect(isRecordedUpstreamHttpServerError(error.errors[0])).toBe(true);
+    expect(isMetricsOnlyUpstreamHttpFailure(error)).toBe(false);
+  });
+
+  it.each([
+    [`${brevoApi}/processes/123`, "Brevo deletion-process lookup"],
+    [`${brevoApi}/smtp/emails`, "Brevo transactional-log verification"],
+    [`${posthogPersons}deletion_status/`, "PostHog deletion-status lookup"],
+  ])("records an HTTP 503 during processor verification at %s", async (endpoint, description) => {
+    server.use(
+      http.get(`${brevoApi}/processes/123`, () => HttpResponse.json({ status: "completed" })),
+      http.get(`${brevoApi}/smtp/emails`, () =>
+        HttpResponse.json({ count: 0, transactionalEmails: [] }),
+      ),
+      http.get(posthogPersons, () => HttpResponse.json({ results: [] })),
+    );
+    server.use(http.get(endpoint, () => new HttpResponse(null, { status: 503 })));
+    const checkpoint = {
+      brevoProcesses: [{ email: "first@example.com", processId: 123 }],
+      posthogPersonUuids: ["80000000-0000-4000-8000-000000001994"],
+      posthogQueued: true,
+      zohoTicketIds: [],
+    };
+
+    const error = await verifyAccountProcessors(
+      snapshotWithoutZohoEffects,
+      checkpoint,
+      config,
+      processorProgress(),
+    ).catch((failure: unknown) => failure);
+
+    expect(error).toMatchObject({ message: `${description} failed with status 503` });
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
   });
 
   it("rejects a PostHog result that unexpectedly has another page", async () => {

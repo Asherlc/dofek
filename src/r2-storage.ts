@@ -35,15 +35,11 @@ export function createR2Client(config = readR2ClientConfig()): S3Client {
   client.middlewareStack.add(
     (next) => async (args) => {
       const result = await next(args);
-      const response: unknown = result.response;
-      if (
-        typeof response === "object" &&
-        response !== null &&
-        "statusCode" in response &&
-        typeof response.statusCode === "number"
-      ) {
+      const response = result.response;
+      if (typeof response === "object" && response !== null) {
+        const status: unknown = Reflect.get(response, "statusCode");
         // Capture the wire status before the S3 SDK can turn an XML error in a 2xx into a 503.
-        wireStatuses.set(response, response.statusCode);
+        if (typeof status === "number") wireStatuses.set(response, status);
       }
       return result;
     },
@@ -54,17 +50,14 @@ export function createR2Client(config = readR2ClientConfig()): S3Client {
       try {
         return await next(args);
       } catch (error) {
-        if (
-          error instanceof Error &&
-          "$response" in error &&
-          typeof error.$response === "object" &&
-          error.$response !== null
-        ) {
+        if (error instanceof Error) {
+          // Smithy attaches the response as an own data property on deserialization errors.
+          const response = Reflect.getOwnPropertyDescriptor(error, "$response")?.value;
           recordUpstreamHttpFailure(
             error,
             "cloudflare-r2",
             context.commandName ?? "request",
-            wireStatuses.get(error.$response),
+            wireStatuses.get(response),
           );
         }
         throw error;
