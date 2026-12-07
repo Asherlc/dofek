@@ -85,8 +85,9 @@ independently of these attempts.
   Settings preflight lookup on the first attempt that follows it.
   Unavailable or failed lookups also emit a standalone record.
   `purchase_native` measures the full native call, including the internal
-  product lookup on a cache miss. `purchase_finish` measures finishing the
-  transaction and invalidating the mobile billing cache on both outcomes.
+  product lookup on a cache miss. `purchase_finish` records elapsed time
+  through transaction finishing and any cache invalidation. The mobile
+  billing cache is invalidated after StoreKit finishes the transaction.
 - Server logs record `app_store_purchase_context` and `app_store_verify`
   with the validated attempt ID. A successful verification includes the
   environment reported by the verified transaction. A failure includes
