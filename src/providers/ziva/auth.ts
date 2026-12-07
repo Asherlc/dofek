@@ -28,6 +28,7 @@ function zivaOAuthConfig(host?: string): OAuthConfig | undefined {
   if (!clientId || !clientSecret) return undefined;
 
   return {
+    providerId: "ziva",
     clientId,
     clientSecret,
     authorizeUrl: "https://connect.ziva.fit/authorize",

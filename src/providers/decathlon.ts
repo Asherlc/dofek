@@ -141,6 +141,7 @@ export function decathlonOAuthConfig(host?: string): OAuthConfig | null {
   if (!clientId || !clientSecret) return null;
 
   return {
+    providerId: "decathlon",
     clientId,
     clientSecret,
     authorizeUrl: "https://api.decathlon.net/connect/oauth/authorize",

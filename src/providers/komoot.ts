@@ -130,6 +130,7 @@ export function komootOAuthConfig(host?: string): OAuthConfig | null {
   if (!clientId || !clientSecret) return null;
 
   return {
+    providerId: "komoot",
     clientId,
     clientSecret,
     authorizeUrl: "https://auth.komoot.de/oauth/authorize",

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockSend = vi.fn();
 const mockS3Client = vi.fn(function vitestConstructor() {
-  return { send: mockSend };
+  return { send: mockSend, middlewareStack: { add: vi.fn() } };
 });
 const mockPutObjectCommand = vi.fn(function vitestConstructor(input: unknown) {
   return { command: "put", input };

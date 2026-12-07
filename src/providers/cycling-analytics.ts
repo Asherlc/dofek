@@ -116,6 +116,7 @@ export function cyclingAnalyticsOAuthConfig(host?: string): OAuthConfig | null {
   if (!clientId || !clientSecret) return null;
 
   return {
+    providerId: "cycling_analytics",
     clientId,
     clientSecret,
     authorizeUrl: "https://www.cyclinganalytics.com/api/auth",

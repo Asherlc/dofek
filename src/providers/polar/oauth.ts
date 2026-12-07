@@ -11,6 +11,7 @@ export function polarOAuthConfig(host?: string): OAuthConfig | null {
   if (!clientId || !clientSecret) return null;
 
   return {
+    providerId: "polar",
     clientId,
     clientSecret,
     authorizeUrl: POLAR_AUTHORIZE_URL,

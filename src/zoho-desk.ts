@@ -1,4 +1,6 @@
+import { PROVIDER_HTTP_REQUEST_TIMEOUT_MS } from "@dofek/provider-http/rate-limit";
 import { z } from "zod";
+import { recordUpstreamHttpFailure } from "./lib/upstream-http-metrics.ts";
 
 /**
  * Zoho data centers map to distinct OAuth (`accounts`) and Desk API domains.
@@ -135,6 +137,23 @@ export class ZohoDeskError extends Error {
   }
 }
 
+function zohoHttpFailure(
+  response: Response,
+  operation: string,
+  description: string,
+): ZohoDeskError {
+  return recordUpstreamHttpFailure(
+    new ZohoDeskError(`Zoho ${description} failed with status ${response.status}`, response.status),
+    "zoho-desk",
+    operation,
+    response.status,
+  );
+}
+
+function fetchZoho(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  return fetch(input, { ...init, signal: AbortSignal.timeout(PROVIDER_HTTP_REQUEST_TIMEOUT_MS) });
+}
+
 export class ZohoDeskClient {
   #accessToken: string | null = null;
   #accessTokenExpiresAt = 0;
@@ -165,16 +184,13 @@ export class ZohoDeskClient {
       client_secret: this.#config.clientSecret,
       grant_type: "refresh_token",
     });
-    const response = await fetch(`https://${this.#domains.accounts}/oauth/v2/token`, {
+    const response = await fetchZoho(`https://${this.#domains.accounts}/oauth/v2/token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: params.toString(),
     });
     if (!response.ok) {
-      throw new ZohoDeskError(
-        `Zoho token refresh failed with status ${response.status}`,
-        response.status,
-      );
+      throw zohoHttpFailure(response, "refresh-token", "token refresh");
     }
     const parsed = tokenResponseSchema.parse(await response.json());
     this.#accessToken = parsed.access_token;
@@ -184,7 +200,7 @@ export class ZohoDeskClient {
 
   async createTicket(input: SupportTicketInput): Promise<CreatedTicket> {
     const accessToken = await this.#getAccessToken();
-    const response = await fetch(`https://${this.#domains.desk}/api/v1/tickets`, {
+    const response = await fetchZoho(`https://${this.#domains.desk}/api/v1/tickets`, {
       method: "POST",
       headers: {
         ...this.#authorizedHeaders(accessToken),
@@ -201,10 +217,7 @@ export class ZohoDeskClient {
       }),
     });
     if (!response.ok) {
-      throw new ZohoDeskError(
-        `Zoho ticket creation failed with status ${response.status}`,
-        response.status,
-      );
+      throw zohoHttpFailure(response, "create-ticket", "ticket creation");
     }
     return createTicketResponseSchema.parse(await response.json());
   }
@@ -218,14 +231,11 @@ export class ZohoDeskClient {
       url.searchParams.set("description", `User ID: ${parsedUserId}`);
       url.searchParams.set("from", String(from));
       url.searchParams.set("limit", String(TICKET_SEARCH_PAGE_SIZE));
-      const response = await fetch(url, {
+      const response = await fetchZoho(url, {
         headers: this.#authorizedHeaders(await this.#getAccessToken()),
       });
       if (!response.ok) {
-        throw new ZohoDeskError(
-          `Zoho legacy ticket search failed with status ${response.status}`,
-          response.status,
-        );
+        throw zohoHttpFailure(response, "search-tickets", "legacy ticket search");
       }
       const result = ticketSearchResponseSchema.parse(await response.json());
       if (result.count > TICKET_SEARCH_MAX_RESULTS) {
@@ -252,16 +262,13 @@ export class ZohoDeskClient {
   }
 
   async #ticketIsActive(ticketId: string, accessToken: string): Promise<boolean> {
-    const response = await fetch(
+    const response = await fetchZoho(
       `https://${this.#domains.desk}/api/v1/tickets/${encodeURIComponent(ticketId)}`,
       { headers: this.#authorizedHeaders(accessToken) },
     );
     if (response.status === 404) return false;
     if (!response.ok) {
-      throw new ZohoDeskError(
-        `Zoho ticket lookup failed with status ${response.status}`,
-        response.status,
-      );
+      throw zohoHttpFailure(response, "lookup-ticket", "ticket lookup");
     }
     return true;
   }
@@ -273,14 +280,11 @@ export class ZohoDeskClient {
       url.searchParams.set("module", "tickets");
       url.searchParams.set("from", String(from));
       url.searchParams.set("limit", String(RECYCLE_BIN_PAGE_SIZE));
-      const response = await fetch(url, {
+      const response = await fetchZoho(url, {
         headers: this.#authorizedHeaders(accessToken),
       });
       if (!response.ok) {
-        throw new ZohoDeskError(
-          `Zoho recycle-bin lookup failed with status ${response.status}`,
-          response.status,
-        );
+        throw zohoHttpFailure(response, "lookup-recycle-bin", "recycle-bin lookup");
       }
       const resources = recycleBinListResponseSchema.parse(await response.json()).data;
       if (resources.some((resource) => resource.id === ticketId)) return true;
@@ -290,7 +294,7 @@ export class ZohoDeskClient {
   }
 
   async #permanentlyDeleteTicket(ticketId: string, accessToken: string): Promise<void> {
-    const response = await fetch(`https://${this.#domains.desk}/api/v1/recycleBin/delete`, {
+    const response = await fetchZoho(`https://${this.#domains.desk}/api/v1/recycleBin/delete`, {
       method: "POST",
       headers: {
         ...this.#authorizedHeaders(accessToken),
@@ -299,10 +303,7 @@ export class ZohoDeskClient {
       body: JSON.stringify({ ids: [ticketId] }),
     });
     if (!response.ok) {
-      throw new ZohoDeskError(
-        `Zoho permanent ticket deletion failed with status ${response.status}`,
-        response.status,
-      );
+      throw zohoHttpFailure(response, "delete-ticket", "permanent ticket deletion");
     }
     const result = recycleBinDeleteResponseSchema
       .parse(await response.json())
@@ -319,7 +320,7 @@ export class ZohoDeskClient {
     const parsedTicketId = z.string().min(1).parse(ticketId);
     const accessToken = await this.#getAccessToken();
     if (await this.#ticketIsActive(parsedTicketId, accessToken)) {
-      const response = await fetch(`https://${this.#domains.desk}/api/v1/tickets/moveToTrash`, {
+      const response = await fetchZoho(`https://${this.#domains.desk}/api/v1/tickets/moveToTrash`, {
         method: "POST",
         headers: {
           ...this.#authorizedHeaders(accessToken),
@@ -328,10 +329,7 @@ export class ZohoDeskClient {
         body: JSON.stringify({ ticketIds: [parsedTicketId] }),
       });
       if (!response.ok) {
-        throw new ZohoDeskError(
-          `Zoho ticket move-to-trash failed with status ${response.status}`,
-          response.status,
-        );
+        throw zohoHttpFailure(response, "trash-ticket", "ticket move-to-trash");
       }
     } else if (!(await this.#ticketIsInRecycleBin(parsedTicketId, accessToken))) {
       return;

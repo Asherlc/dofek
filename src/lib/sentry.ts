@@ -6,6 +6,7 @@ import {
   redactTelemetryQuery,
   redactTelemetryUrl,
 } from "./telemetry-url.ts";
+import { isMetricsOnlyUpstreamHttpFailure } from "./upstream-http-metrics.ts";
 
 const SENTRY_ENVIRONMENT = "production";
 const ACCOUNT_ERASURE_DATABASE_FENCE_CODE = "55000";
@@ -81,8 +82,11 @@ export function initProductionSentry(dsn: string | undefined): void {
   initProductionPostHog("dofek-worker");
 
   Sentry.init({
-    beforeSend: (event, hint) =>
-      isExpectedAccountErasureFence(hint.originalException) ? null : redactSentryEvent(event),
+    beforeSend: (event, { originalException }) =>
+      isExpectedAccountErasureFence(originalException) ||
+      isMetricsOnlyUpstreamHttpFailure(originalException)
+        ? null
+        : redactSentryEvent(event),
     beforeSendSpan: redactSentrySpan,
     beforeSendTransaction: redactSentryEvent,
     dsn,

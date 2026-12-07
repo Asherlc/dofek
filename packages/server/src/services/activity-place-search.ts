@@ -1,3 +1,4 @@
+import { recordUpstreamHttpFailure } from "dofek/lib/upstream-http-metrics";
 import { z } from "zod";
 
 export const activityPlaceCoordinatesSchema = z.object({
@@ -32,7 +33,12 @@ export async function searchActivityPlaces(query: string, apiKey: string) {
   }).toString();
   const response = await fetch(url, { signal: AbortSignal.timeout(5_000), redirect: "error" });
   if (!response.ok) {
-    throw new Error(`Geoapify place search failed with HTTP ${response.status}.`);
+    throw recordUpstreamHttpFailure(
+      new Error(`Geoapify place search failed with HTTP ${response.status}.`),
+      "geoapify",
+      "search-places",
+      response.status,
+    );
   }
   const parsed = geoapifyResponseSchema.safeParse(await response.json().catch(() => undefined));
   if (!parsed.success) throw new Error("Geoapify returned an invalid place search response.");

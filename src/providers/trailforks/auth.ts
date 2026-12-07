@@ -5,6 +5,8 @@ import {
 } from "@dofek/provider-http/rate-limit";
 import { z } from "zod";
 import { exchangeCodeForTokens, getOAuthRedirectUri, type OAuthConfig } from "../../auth/oauth.ts";
+import { captureException } from "../../lib/error-reporting.ts";
+import { createProviderRateLimitFetch } from "../../lib/provider-rate-limit-fetch.ts";
 import { redactProviderServiceUnavailableError } from "../../lib/provider-transport-error.ts";
 import { ProviderAuthorizationFailedError } from "../auth-errors.ts";
 import type { ProviderAuthSetup } from "../types.ts";
@@ -37,6 +39,7 @@ export function trailforksOAuthConfig(options?: { host?: string }): OAuthConfig 
   if (!clientId) return undefined;
 
   return {
+    providerId: "trailforks",
     clientId,
     authorizeUrl: "https://www.trailforks.com/mcp/oauth/authorize/",
     tokenUrl: "https://www.trailforks.com/mcp/oauth/token/",
@@ -53,6 +56,18 @@ export function validateTrailforksAuthConfiguration(): string | null {
   return null;
 }
 
+export function createTrailforksOAuthFetch(
+  fetchFn: typeof globalThis.fetch,
+): typeof globalThis.fetch {
+  return createProviderRateLimitFetch("trailforks", fetchFn, {
+    onAdaptiveSuccessError: (error) => {
+      captureException(error, {
+        tags: { provider: "trailforks", phase: "oauth-rate-limit-accounting" },
+      });
+    },
+  });
+}
+
 function discardResponseBody(response: Response): void {
   void response.body?.cancel().catch(() => undefined);
 }
@@ -67,15 +82,6 @@ function sanitizedRateLimitError(error: ProviderRateLimitError): ProviderRateLim
 
 function sanitizedTimeoutError(error: ProviderRequestTimeoutError): ProviderRequestTimeoutError {
   return new ProviderRequestTimeoutError({ ...error, cause: undefined });
-}
-
-function serviceUnavailable(statusCode: number): ProviderServiceUnavailableError {
-  return new ProviderServiceUnavailableError({
-    providerId: "trailforks",
-    statusCode,
-    message: `Trailforks is temporarily unavailable (${statusCode}). Try again.`,
-    responseBody: "",
-  });
 }
 
 function rethrowSanitizedTransport(error: unknown): never {
@@ -119,11 +125,6 @@ function createTrailforksTokenExchangeFetch(
 
     if (response.ok) return response;
 
-    if (response.status >= 500 && response.status <= 599) {
-      discardResponseBody(response);
-      throw serviceUnavailable(response.status);
-    }
-
     if (response.status === 400 || response.status === 401) {
       if (await isAuthorizationRejection(response)) {
         throw new ProviderAuthorizationFailedError("Trailforks");
@@ -143,7 +144,7 @@ export function createTrailforksAuthSetup(
   const config = trailforksOAuthConfig(options);
   if (!config) return undefined;
 
-  const tokenFetch = createTrailforksTokenExchangeFetch(fetchFn);
+  const tokenFetch = createTrailforksTokenExchangeFetch(createTrailforksOAuthFetch(fetchFn));
 
   return {
     oauthConfig: config,

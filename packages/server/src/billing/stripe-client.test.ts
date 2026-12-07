@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 const stripeConstructors = vi.hoisted(() => ({
-  httpClient: {},
+  httpClient: { makeRequest: vi.fn() },
   createFetchHttpClient: vi.fn(),
   stripe: vi.fn(),
 }));

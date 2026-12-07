@@ -16,7 +16,6 @@ import {
 } from "../../db/provider-activity-sync.ts";
 import { runWithTokenUser } from "../../db/token-user-context.ts";
 import { captureException } from "../../lib/error-reporting.ts";
-import { createProviderRateLimitFetch } from "../../lib/provider-rate-limit-fetch.ts";
 import { redactProviderServiceUnavailableError } from "../../lib/provider-transport-error.ts";
 import {
   ProviderAccessDeniedError,
@@ -27,6 +26,7 @@ import type { SyncRun } from "../sync-run.ts";
 import type { ProviderAuthSetup, SyncError, SyncProvider, SyncResult } from "../types.ts";
 import {
   createTrailforksAuthSetup,
+  createTrailforksOAuthFetch,
   trailforksOAuthConfig,
   validateTrailforksAuthConfiguration,
 } from "./auth.ts";
@@ -163,7 +163,7 @@ export class TrailforksProvider implements SyncProvider {
 
   constructor(fetchFn: typeof globalThis.fetch = globalThis.fetch) {
     this.#fetchFn = fetchFn;
-    this.#oauthFetchFn = createProviderRateLimitFetch(this.id, fetchFn);
+    this.#oauthFetchFn = createTrailforksOAuthFetch(fetchFn);
   }
 
   validate(): string | null {

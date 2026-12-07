@@ -1,3 +1,5 @@
+import { recordUpstreamHttpFailure } from "./lib/upstream-http-metrics.ts";
+
 interface PlainTextEmailInput {
   subject: string;
   text: string;
@@ -47,12 +49,19 @@ export async function sendPlainTextEmail(input: PlainTextEmailInput): Promise<vo
 
   if (!response.ok) {
     const status = `Brevo email request failed with status ${response.status}`;
-    let body = "";
+    let body: string;
     try {
       body = (await response.text()).trim();
-    } catch {
-      throw new Error(status);
+    } catch (cause: unknown) {
+      input.signal?.throwIfAborted();
+      recordUpstreamHttpFailure(response, "brevo", "send-email", response.status);
+      throw new Error(status, { cause });
     }
-    throw new Error(body.length > 0 ? `${status}: ${body}` : status);
+    throw recordUpstreamHttpFailure(
+      new Error(body.length > 0 ? `${status}: ${body}` : status),
+      "brevo",
+      "send-email",
+      response.status,
+    );
   }
 }
