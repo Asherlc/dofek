@@ -683,6 +683,51 @@ incident's app/runtime version before applying either interpretation. The
 [October 28 incident](production-incident-baseline.md#2026-10-28--missing-whoop-bluetooth-heart-rate-for-afternoon-ride)
 records the transition and validation limits.
 
+#### Correlating an interrupted upload
+
+For live uploads from builds with attempt IDs, filter Sentry Logs on
+`operation:whoop_upload_attempt`. Use `uploadAttemptId` to join the failure
+log with the origin response and publication in Axiom. The first retry that
+retires the same reservation in the same app process includes
+`recoveredFromUploadAttemptId`. For background tasks restored from an older
+build, read `whoop_upload.batchIdentity` from the Sentry error event. Split
+`generation.batch` into Axiom's `bufferInstanceId` and `batchId` for
+the lookup. These fields also join retries across app restarts.
+
+```apl
+['dofek-logs']
+| where tostring(['attributes.custom']['uploadAttemptId']) == 'replace-with-attempt-uuid'
+| project _time, body, trace_id,
+    responseOutcome = tostring(['attributes.custom']['responseOutcome']),
+    httpStatus = ['attributes.custom']['httpStatus'],
+    cfRay = tostring(['attributes.custom']['cfRay']),
+    batchId = tostring(['attributes.custom']['batchId']),
+    boundary = tostring(['attributes.custom']['boundary']),
+    publishedRowCount = ['attributes.custom']['publishedRowCount']
+| sort by _time asc
+```
+
+Compare the device's request and response timings, bytes transferred, and
+background execution end with the origin response. The path change fields
+describe the latest device path transition observed within the task's measured
+lifetime. Request and response times, byte counts, and the cellular flag come
+from the last URLSession transaction. The same attempt ID can appear on
+several origin requests when URLSession makes multiple transactions for one task.
+The origin can finish writing a response while the client still reports no
+response bytes. An `upload_published` event with `boundary=redpanda` confirms
+the broker accepted `publishedRowCount` rows. The `no_metric_rows` boundary
+records an upload that produced zero publishable metric rows. The client's
+validated acknowledgment and outbox retirement confirm the device applied the
+response. Check publication on both sides of the error timestamp before counting
+repeat publications or missing samples.
+
+When Cloudflare request logs are available, use the Ray ID recorded at the
+origin to look up the edge and origin response statuses. The origin can only
+record requests that reach it. Traefik access logs cover server errors.
+[Cloudflare HTTP request fields](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/zone/http_requests/) ·
+[Traefik access log configuration](../deploy/docker-compose.yml) ·
+[Apple URLSession transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics).
+
 ### Verify six-axis motion on fresh recordings
 
 Record UTC intervals for a workout, a phone lock, and a real Bluetooth

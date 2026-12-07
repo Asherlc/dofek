@@ -410,7 +410,7 @@ function setupRoutes(
     app,
     createExpressMiddleware({
       router: appRouter,
-      createContext: async ({ req }): Promise<Context> => {
+      createContext: async ({ req, res }): Promise<Context> => {
         const sessionId = getSessionIdFromRequest(req);
         const session = sessionId ? await validateSession(db, sessionId) : null;
         const timezoneResult = requestTimezoneSchema.safeParse(
@@ -422,6 +422,7 @@ function setupRoutes(
         const timezone = timezoneResult.data;
         const appVersion = getSingleHeaderValue(req.headers["x-app-version"]);
         const assetsVersion = getSingleHeaderValue(req.headers["x-assets-version"]);
+        const uploadAttemptId: unknown = res.locals.uploadAttemptId;
         let accessWindow: Context["accessWindow"];
         try {
           accessWindow = session
@@ -443,6 +444,7 @@ function setupRoutes(
           timezone,
           appVersion,
           assetsVersion,
+          uploadAttemptId: typeof uploadAttemptId === "string" ? uploadAttemptId : undefined,
           accessWindow,
         };
       },

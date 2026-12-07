@@ -4,11 +4,63 @@ struct WhoopUploadTiming {
     let taskCreatedAtMs: Int64
     let fetchStartedAtMs: Int64?
     let requestStartedAtMs: Int64?
+    var transaction: WhoopUploadTransaction?
+    var networkPathChange: WhoopUploadNetworkPathChange?
 
     var requestStartDelayMs: Int64? {
         guard let requestStartedAtMs, requestStartedAtMs >= taskCreatedAtMs else { return nil }
         return requestStartedAtMs - taskCreatedAtMs
     }
+}
+
+struct WhoopUploadTransaction {
+    let count: Int
+    let fetchStartedAtMs: Int64?
+    let requestStartedAtMs: Int64?
+    let requestEndedAtMs: Int64?
+    let responseStartedAtMs: Int64?
+    let responseEndedAtMs: Int64?
+    let requestBodyBytesSent: Int64
+    let responseBodyBytesReceived: Int64
+    let networkProtocol: String?
+    let reusedConnection: Bool
+    let cellular: Bool
+
+    var sentryData: [String: Any] {
+        var data: [String: Any] = [
+            "transactionCount": count,
+            "requestBodyBytesSent": requestBodyBytesSent,
+            "responseBodyBytesReceived": responseBodyBytesReceived,
+            "reusedConnection": reusedConnection,
+            "cellular": cellular,
+        ]
+        data["requestEndedAtMs"] = requestEndedAtMs
+        data["responseStartedAtMs"] = responseStartedAtMs
+        data["responseEndedAtMs"] = responseEndedAtMs
+        data["networkProtocol"] = networkProtocol
+        return data
+    }
+}
+
+struct WhoopUploadNetworkPath: Equatable {
+    let status: String
+    let interface: String
+}
+
+struct WhoopUploadNetworkPathChange {
+    let previous: WhoopUploadNetworkPath
+    let current: WhoopUploadNetworkPath
+    let observedAtMs: Int64
+
+    static func latest(in changes: [Self], startedAtMs: Int64, endedAtMs: Int64) -> Self? {
+        changes.last { $0.observedAtMs >= startedAtMs && $0.observedAtMs <= endedAtMs }
+    }
+}
+
+struct WhoopUploadAttempt {
+    let id: String
+    var timing: WhoopUploadTiming?
+    var executionInterruptedAtMs: Int64?
 }
 
 struct WhoopUploadCompletionContext {
@@ -19,6 +71,7 @@ struct WhoopUploadCompletionContext {
     var acceptsGzip = false
     var sentGzip = false
     var timing: WhoopUploadTiming?
+    var uploadAttempt: WhoopUploadAttempt?
 }
 typealias WhoopUploadCompletion = (
     String, Int?, Data, WhoopUploadCompletionContext, Error?
@@ -41,6 +94,14 @@ struct WhoopUploadOutcome {
     var transportConnectionLost = false
     var connectionLossRecoveryDuration: Duration?
     var timing: WhoopUploadTiming?
+    var uploadAttempt: WhoopUploadAttempt?
+    var recoveredFromUploadAttemptId: String?
+    var transportErrorDomain: String?
+    var transportErrorCode: Int?
+
+    var reportsFailedUploadAttempt: Bool {
+        uploadAttempt != nil && (outboxState == "pending" || outboxState == "unknown")
+    }
 
     static func isNetworkConnectionLost(_ error: Error?) -> Bool {
         guard let error else { return false }
@@ -82,6 +143,30 @@ struct WhoopUploadOutcome {
         return data
     }
 
+    var attemptLogData: [String: Any]? {
+        guard let uploadAttempt, reportsFailedUploadAttempt || recoveredFromUploadAttemptId != nil else { return nil }
+        var data = sentryData
+        let transaction = uploadAttempt.timing?.transaction
+        data["taskCreatedAtMs"] = uploadAttempt.timing?.taskCreatedAtMs
+        data["fetchStartedAtMs"] = transaction?.fetchStartedAtMs
+        data["requestStartedAtMs"] = transaction?.requestStartedAtMs
+        data["uploadAttemptId"] = uploadAttempt.id
+        data["recoveredFromUploadAttemptId"] = recoveredFromUploadAttemptId
+        data["transportErrorDomain"] = transportErrorDomain
+        data["transportErrorCode"] = transportErrorCode
+        let pathChange = uploadAttempt.timing?.networkPathChange
+        data["networkPathStatus"] = pathChange?.current.status
+        data["networkPathInterface"] = pathChange?.current.interface
+        data["previousNetworkPathStatus"] = pathChange?.previous.status
+        data["previousNetworkPathInterface"] = pathChange?.previous.interface
+        data["networkPathChangedAtMs"] = pathChange?.observedAtMs
+        data["executionInterruptedAtMs"] = uploadAttempt.executionInterruptedAtMs
+        if let transaction {
+            data.merge(transaction.sentryData) { _, value in value }
+        }
+        return data
+    }
+
     static func received(
         identity: String,
         batch: WhoopStoredBatch,
@@ -90,6 +175,7 @@ struct WhoopUploadOutcome {
         occurredAt: String
     ) -> Self {
         let interruption = response.error as? WhoopUploadExecutionError
+        let transportError = response.error as NSError?
         return Self(
             batchIdentity: identity, stream: batch.stream.rawValue, route: batch.stream.route,
             stage: interruption?.rawValue ?? (response.error == nil ? "response_received" : "transport_error"),
@@ -98,7 +184,8 @@ struct WhoopUploadOutcome {
             batchSampleCount: batch.sampleCount, attempt: context.attempt,
             taskIdentifier: context.taskIdentifier, transportPath: context.transportPath,
             occurredAt: occurredAt,
-            transportConnectionLost: isNetworkConnectionLost(response.error))
+            transportConnectionLost: isNetworkConnectionLost(response.error), uploadAttempt: context.uploadAttempt,
+            transportErrorDomain: transportError?.domain, transportErrorCode: transportError?.code)
     }
 
     static func batchNotFound(
@@ -126,6 +213,7 @@ struct WhoopUploadMetrics {
     private var http408RecoveredBatchCount = 0
     private var http408BatchIdentities: Set<String> = []
     private var firstConnectionLoss: [WhoopUploadStream: (identity: String, instant: ContinuousClock.Instant)] = [:]
+    private var failedUploadAttempts: [String: String] = [:]
 
     init(now: @escaping () -> ContinuousClock.Instant) {
         self.now = now
@@ -159,6 +247,15 @@ struct WhoopUploadMetrics {
         firstConnectionLoss[stream] = (outcome.batchIdentity, now())
     }
 
+    mutating func recordFailedUploadAttempt(_ outcome: WhoopUploadOutcome) {
+        guard outcome.reportsFailedUploadAttempt, let attempt = outcome.uploadAttempt else { return }
+        failedUploadAttempts[outcome.batchIdentity] = attempt.id
+    }
+
+    mutating func removeFailedUploadAttempt(_ identity: String) -> String? {
+        failedUploadAttempts.removeValue(forKey: identity)
+    }
+
     mutating func finishReservation(_ identity: String, stream: WhoopUploadStream, retired: Bool) -> Duration? {
         let hadHTTP408 = http408BatchIdentities.remove(identity) != nil
         if retired, hadHTTP408 { http408RecoveredBatchCount += 1 }
@@ -170,6 +267,7 @@ struct WhoopUploadMetrics {
     mutating func retainReservations(_ identities: Set<String>) {
         http408BatchIdentities.formIntersection(identities)
         firstConnectionLoss = firstConnectionLoss.filter { identities.contains($0.value.identity) }
+        failedUploadAttempts = failedUploadAttempts.filter { identities.contains($0.key) }
     }
 
     mutating func recordUploadTiming(_ outcome: WhoopUploadOutcome) {
@@ -184,6 +282,7 @@ struct WhoopUploadMetrics {
         longestImuUploadTiming = nil
         http408BatchIdentities.removeAll()
         firstConnectionLoss.removeAll()
+        failedUploadAttempts.removeAll()
     }
 }
 

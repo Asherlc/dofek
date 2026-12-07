@@ -29,7 +29,8 @@ const mockCreateExpressMiddleware = vi.fn(
   (_options: {
     createContext: (input: {
       req: { headers: Record<string, string | string[] | undefined> };
-    }) => Promise<{ metricStreamPublisher?: unknown }>;
+      res: { locals: Record<string, unknown> };
+    }) => Promise<{ metricStreamPublisher?: unknown; uploadAttemptId?: string }>;
     onError?: (input: { error: TRPCError; path?: string }) => void;
   }) => express.Router(),
 );
@@ -220,6 +221,7 @@ function request(
   app: express.Express,
   method: string,
   path: string,
+  headers: http.OutgoingHttpHeaders = {},
 ): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const server = app.listen(0, "127.0.0.1", () => {
@@ -229,14 +231,17 @@ function request(
         reject(new Error("unexpected address"));
         return;
       }
-      const req = http.request({ hostname: "127.0.0.1", port: addr.port, path, method }, (res) => {
-        let body = "";
-        res.on("data", (chunk) => (body += chunk));
-        res.on("end", () => {
-          server.close();
-          resolve({ status: res.statusCode ?? 0, body });
-        });
-      });
+      const req = http.request(
+        { hostname: "127.0.0.1", port: addr.port, path, method, headers },
+        (res) => {
+          let body = "";
+          res.on("data", (chunk) => (body += chunk));
+          res.on("end", () => {
+            server.close();
+            resolve({ status: res.statusCode ?? 0, body });
+          });
+        },
+      );
       req.on("error", (err) => {
         server.close();
         reject(err);
@@ -706,7 +711,10 @@ describe("main", () => {
       await main();
       const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
       expect(middlewareOptions).toBeDefined();
-      const context = await middlewareOptions?.createContext({ req: { headers: {} } });
+      const context = await middlewareOptions?.createContext({
+        req: { headers: {} },
+        res: { locals: {} },
+      });
       expect(context?.metricStreamPublisher).toBe(metricStreamPublisher);
     } finally {
       listen.mockRestore();
@@ -781,6 +789,7 @@ describe("main", () => {
 
     await middlewareOptions?.createContext({
       req: { headers: { "x-timezone": "America/Los_Angeles" } },
+      res: { locals: {} },
     });
 
     expect(getAccessWindowForUser).toHaveBeenCalledWith(fakeDb, "user-1", "America/Los_Angeles");
@@ -798,9 +807,43 @@ describe("main", () => {
     createApp(fakeDb, makeMockSensorStore());
     const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
 
-    await middlewareOptions?.createContext({ req: { headers: {} } });
+    await middlewareOptions?.createContext({ req: { headers: {} }, res: { locals: {} } });
 
     expect(getAccessWindowForUser).toHaveBeenCalledWith(fakeDb, "user-1", "UTC");
+  });
+
+  it("passes the normalized upload attempt ID from an HTTP request into tRPC context", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    mockCreateExpressMiddleware.mockImplementationOnce(({ createContext }) => {
+      const router = express.Router();
+      router.post("/whoopBleSync.pushRealtimeData", async (req, res) => {
+        const context = await createContext({ req, res });
+        res.json({ uploadAttemptId: context.uploadAttemptId });
+      });
+      return router;
+    });
+    const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+    const uploadAttemptId = "5469db30-09c7-4121-91de-65e8adfbe2a0";
+
+    const response = await request(app, "POST", "/api/trpc/whoopBleSync.pushRealtimeData", {
+      "x-dofek-upload-attempt-id": uploadAttemptId.toUpperCase(),
+    });
+
+    expect(response).toEqual({ status: 200, body: JSON.stringify({ uploadAttemptId }) });
+  });
+
+  it("omits a non-string upload attempt ID from the request context", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    createApp(createDatabaseFromEnv(), makeMockSensorStore());
+    const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
+
+    const context = await middlewareOptions?.createContext({
+      req: { headers: {} },
+      res: { locals: { uploadAttemptId: 42 } },
+    });
+
+    expect(context).toBeDefined();
+    expect(context?.uploadAttemptId).toBeUndefined();
   });
 
   it("maps a missing authenticated profile to NOT_FOUND during context creation", async () => {
@@ -816,7 +859,9 @@ describe("main", () => {
     createApp(fakeDb, makeMockSensorStore());
     const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
 
-    await expect(middlewareOptions?.createContext({ req: { headers: {} } })).rejects.toMatchObject({
+    await expect(
+      middlewareOptions?.createContext({ req: { headers: {} }, res: { locals: {} } }),
+    ).rejects.toMatchObject({
       code: "NOT_FOUND",
       message: "Authenticated user profile not found",
     });
@@ -837,6 +882,7 @@ describe("main", () => {
     await expect(
       middlewareOptions?.createContext({
         req: { headers: { "x-timezone": "Not/A_Timezone" } },
+        res: { locals: {} },
       }),
     ).rejects.toMatchObject({
       code: "BAD_REQUEST",

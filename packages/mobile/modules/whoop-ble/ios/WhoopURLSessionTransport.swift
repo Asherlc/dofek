@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import os
 import UIKit
 
@@ -9,17 +10,24 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
     var onCompletion: WhoopUploadCompletion?
     var onFinishEvents: (() -> Void)?
 
+    private static let attemptHeader = "X-Dofek-Upload-Attempt-Id"
+
     private struct TaskKey: Hashable {
         let legacy: Bool
         let id: Int
     }
 
+    private struct Interruption {
+        let reason: WhoopUploadExecutionError
+        let occurredAtMs: Int64
+    }
+
     private final class Execution {
-        private let interruption = OSAllocatedUnfairLock<WhoopUploadExecutionError?>(initialState: nil)
+        private let interrupted = OSAllocatedUnfairLock<Interruption?>(initialState: nil)
         @MainActor private var end: (@MainActor () -> Void)?
         @MainActor private var finished = false
 
-        var error: WhoopUploadExecutionError? { interruption.withLock { $0 } }
+        var interruption: Interruption? { interrupted.withLock { $0 } }
 
         @MainActor
         func start(_ task: URLSessionTask, begin: BeginExecution) {
@@ -43,7 +51,8 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
 
         private func interrupt(_ task: URLSessionTask?, reason: WhoopUploadExecutionError) {
             guard let task, task.state == .running || task.state == .suspended else { return }
-            interruption.withLock { $0 = reason }
+            let occurredAtMs = WhoopURLSessionTransport.milliseconds(Date())
+            interrupted.withLock { $0 = Interruption(reason: reason, occurredAtMs: occurredAtMs) }
             task.cancel()
         }
 
@@ -70,9 +79,12 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
         var cancelling = false
         var completed = false
         var replacement: Submission?
+        var networkPathChanges: [WhoopUploadNetworkPathChange] = []
     }
 
     private let queue = DispatchQueue(label: "app.dofek.whoop-ble.transport")
+    private let networkMonitor = NWPathMonitor()
+    private var networkPath: WhoopUploadNetworkPath?
     private let makeSession: (URLSessionConfiguration, URLSessionDelegate, OperationQueue) -> URLSession
     private let beginExecution: BeginExecution
     private var deliveries: [String: Delivery] = [:]
@@ -116,6 +128,39 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
         self.beginExecution = beginExecution
         self.makeSession = makeSession
         super.init()
+        networkMonitor.pathUpdateHandler = { [weak self] path in self?.recordPath(path) }
+        networkMonitor.start(queue: queue)
+    }
+
+    deinit { networkMonitor.cancel() }
+
+    private func recordPath(_ path: NWPath) {
+        let status: String
+        switch path.status {
+        case .satisfied: status = "satisfied"
+        case .unsatisfied: status = "unsatisfied"
+        case .requiresConnection: status = "requires_connection"
+        @unknown default: status = "unknown"
+        }
+        let interface: String
+        if path.usesInterfaceType(.wifi) {
+            interface = "wifi"
+        } else if path.usesInterfaceType(.cellular) {
+            interface = "cellular"
+        } else if path.usesInterfaceType(.wiredEthernet) {
+            interface = "wired"
+        } else {
+            interface = "other"
+        }
+        let current = WhoopUploadNetworkPath(status: status, interface: interface)
+        guard current != networkPath else { return }
+        let previous = networkPath
+        networkPath = current
+        guard let previous else { return }
+        let change = WhoopUploadNetworkPathChange(previous: previous, current: current, observedAtMs: Self.milliseconds(Date()))
+        for (identity, delivery) in deliveries where !delivery.key.legacy && !delivery.completed && !delivery.cancelling {
+            deliveries[identity]?.networkPathChanges.append(change)
+        }
     }
 
     private func key(_ session: URLSession, _ task: URLSessionTask) -> TaskKey {
@@ -183,7 +228,9 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
     private func submit(_ submission: Submission, identity: String) {
         let session = liveSession ?? makeUploadSession(.ephemeral)
         liveSession = session
-        let task = session.uploadTask(with: submission.request, fromFile: submission.file)
+        var request = submission.request
+        request.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: Self.attemptHeader)
+        let task = session.uploadTask(with: request, fromFile: submission.file)
         task.taskDescription = identity
         let execution = Execution()
         deliveries[identity] = Delivery(
@@ -282,10 +329,32 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
             return
         }
         // Restored tasks can report metrics before enumeration. Timing must not claim ownership of the reservation.
+        let transaction = metrics.transactionMetrics.last.map {
+            WhoopUploadTransaction(
+                count: metrics.transactionMetrics.count,
+                fetchStartedAtMs: $0.fetchStartDate.map(Self.milliseconds),
+                requestStartedAtMs: $0.requestStartDate.map(Self.milliseconds),
+                requestEndedAtMs: $0.requestEndDate.map(Self.milliseconds),
+                responseStartedAtMs: $0.responseStartDate.map(Self.milliseconds),
+                responseEndedAtMs: $0.responseEndDate.map(Self.milliseconds),
+                requestBodyBytesSent: $0.countOfRequestBodyBytesSent,
+                responseBodyBytesReceived: $0.countOfResponseBodyBytesReceived,
+                networkProtocol: $0.networkProtocolName,
+                reusedConnection: $0.isReusedConnection,
+                cellular: $0.isCellular
+            )
+        }
+        let taskCreatedAtMs = Self.milliseconds(metrics.taskInterval.start)
+        let pathChange = WhoopUploadNetworkPathChange.latest(
+            in: deliveries[identity]?.networkPathChanges ?? [],
+            startedAtMs: taskCreatedAtMs, endedAtMs: Self.milliseconds(metrics.taskInterval.end)
+        )
         timingByTask[key] = WhoopUploadTiming(
-            taskCreatedAtMs: Self.milliseconds(metrics.taskInterval.start),
+            taskCreatedAtMs: taskCreatedAtMs,
             fetchStartedAtMs: metrics.transactionMetrics.compactMap(\.fetchStartDate).min().map(Self.milliseconds),
-            requestStartedAtMs: metrics.transactionMetrics.compactMap(\.requestStartDate).min().map(Self.milliseconds)
+            requestStartedAtMs: metrics.transactionMetrics.compactMap(\.requestStartDate).min().map(Self.milliseconds),
+            transaction: transaction,
+            networkPathChange: pathChange
         )
     }
 
@@ -325,14 +394,19 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
             guard quality.hasPrefix("q="), let weight = Double(quality.dropFirst(2)) else { return false }
             return weight > 0 && weight <= 1
         }
+        let executionInterruption = delivery.execution?.interruption
+        let uploadAttemptId = key.legacy ? nil : task.originalRequest?.value(forHTTPHeaderField: Self.attemptHeader)
+        let uploadAttempt = uploadAttemptId.map {
+            WhoopUploadAttempt(id: $0, timing: timing, executionInterruptedAtMs: executionInterruption?.occurredAtMs)
+        }
         let context = WhoopUploadCompletionContext(
             attempt: delivery.attempt, responseURL: response?.url, taskIdentifier: key.id,
             transportPath: key.legacy ? "background" : "live",
             acceptsGzip: acceptsGzip,
             sentGzip: task.originalRequest?.value(forHTTPHeaderField: "Content-Encoding") == "gzip",
-            timing: timing
+            timing: timing, uploadAttempt: uploadAttempt
         )
-        let interruption: Error? = (error as? URLError)?.code == .cancelled ? delivery.execution?.error : nil
+        let interruption: Error? = (error as? URLError)?.code == .cancelled ? executionInterruption?.reason : nil
         onCompletion?(identity, response?.statusCode, data, context,
                       wasOversized ? WhoopUploadError(message: "WHOOP upload response exceeds 64 KiB") : interruption ?? error)
     }
