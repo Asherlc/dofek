@@ -213,7 +213,35 @@ function publishAppStore(version: string, buildNumber: string, confirm: boolean)
     );
   }
   const review = ["review", "submit", ...app, ...selectedVersion, "--build-id", build.id];
-  asc([...review, "--dry-run"]);
+  const preview = z
+    .object({
+      dryRun: z.literal(true),
+      versionId: z.literal(versionId),
+      buildId: z.literal(build.id),
+      platform: z.literal("IOS"),
+      alreadySubmitted: z.boolean().optional(),
+      reviewItems: z
+        .array(z.object({ type: z.string(), id: z.string(), named: z.boolean() }))
+        .optional(),
+    })
+    .parse(asc([...review, "--dry-run"]));
+  if (preview.alreadySubmitted) {
+    return {
+      outcome: "already-submitted",
+      message: `${label} is already submitted to App Review.`,
+    };
+  }
+  const item = preview.reviewItems?.[0];
+  if (
+    preview.reviewItems?.length !== 1 ||
+    item?.type !== "appStoreVersions" ||
+    item.id !== versionId ||
+    !item.named
+  ) {
+    throw new Error(
+      `Review preview contains missing or unrelated App Review items for ${label}. Inspect the draft in App Store Connect.`,
+    );
+  }
   const submission = z
     .object({ submissionId: z.string().min(1) })
     .parse(asc([...review, "--confirm"]));

@@ -700,17 +700,20 @@ After recording a successful automatic upload, **Submit to App Review** checks
 for the exact processed Dofek iOS version and build in App Store Connect. It
 copies the live listing text, keeps any release notes on the selected draft,
 and supplies the required English update notes when missing. It validates the
-listing and products, then submits with the automatic release option.
+listing and products, then submits only the specified app version with the
+automatic release option. Other items staged in the App Review draft block
+automatic submission.
 [Apple's required metadata](https://developer.apple.com/help/app-store-connect/reference/app-information/required-localizable-and-editable-properties/)
 and [release options](https://developer.apple.com/help/app-store-connect/manage-your-apps-availability/select-an-app-store-version-release-option/).
 
 If another version is in review or awaiting distribution, the job reports a
 deferral. The build stays uploaded and the next green main merge attempts
 submission with its own version. When the job fails after a successful upload,
-rerun **Submit to App Review** using the link in the release summary. It reuses
-the original processed build and checks the version's current state before
-changing it. If the summary reports a conflicting draft or a rejected version,
-resolve it in App Store Connect before retrying.
+open the job linked in the release summary, then use **Re-run all jobs** on that
+Release / Production attempt. This rechecks whether the original source has
+been superseded before reusing its processed build. If the summary reports a
+conflicting draft or a rejected version, review it in App Store Connect before
+retrying.
 [Apple's app and submission statuses](https://developer.apple.com/help/app-store-connect/reference/app-information/app-and-submission-statuses/).
 
 ### Recovering a TestFlight upload

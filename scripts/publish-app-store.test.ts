@@ -23,6 +23,7 @@ function appStore({
   releaseType = "AFTER_APPROVAL",
   hasEnglishListing = true,
   confirm = true,
+  reviewItems = [{ type: "appStoreVersions", id: "new-version", named: true }],
 }: {
   versions?: (typeof live)[];
   builds?: { id: string; attributes: { version: string; processingState: string } }[];
@@ -30,6 +31,7 @@ function appStore({
   releaseType?: string;
   hasEnglishListing?: boolean;
   confirm?: boolean;
+  reviewItems?: { type: string; id: string; named: boolean }[];
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "dofek-app-store-"));
   const callsFile = join(directory, "calls.jsonl");
@@ -45,6 +47,13 @@ function appStore({
       data: hasEnglishListing ? [{ id: "english", attributes: { locale: "en-US", whatsNew } }] : [],
     },
     "review submit": { submissionId: "review-submission" },
+    "review submit --dry-run": {
+      dryRun: true,
+      versionId: "new-version",
+      buildId: "build",
+      platform: "IOS",
+      reviewItems,
+    },
   };
   try {
     writeFileSync(callsFile, "");
@@ -58,7 +67,9 @@ const outputArgs = args.splice(-2);
 if (outputArgs.join(" ") !== "--output json") process.exit(2);
 appendFileSync(process.env.ASC_TEST_CALLS, JSON.stringify(args) + "\\n");
 const replies = JSON.parse(process.env.ASC_TEST_REPLIES);
-console.log(JSON.stringify(replies[args.slice(0, 2).join(" ")] ?? {}));
+const command = args.slice(0, 2).join(" ");
+const dryRun = args.includes("--dry-run") ? replies[command + " --dry-run"] : undefined;
+console.log(JSON.stringify(dryRun ?? replies[command] ?? {}));
 `,
       { mode: 0o755 },
     );
@@ -250,5 +261,19 @@ describe("App Store publisher CLI", () => {
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("automatic release");
     expect(run.calls.some((args) => args[0] === "review")).toBe(false);
+  });
+
+  it("preserves unrelated items on an existing review draft", () => {
+    const run = appStore({
+      reviewItems: [
+        { type: "appStoreVersions", id: "new-version", named: true },
+        { type: "subscriptionVersions", id: "subscription", named: false },
+      ],
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("unrelated App Review items");
+    expect(run.calls.some((args) => args[0] === "review" && args.includes("--confirm"))).toBe(
+      false,
+    );
   });
 });
