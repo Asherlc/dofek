@@ -76,6 +76,25 @@ describe("App Store billing native boundary", () => {
     });
   });
 
+  it("forwards an optional purchase attempt ID and keeps two-argument calls valid", async () => {
+    nativeModule.purchase.mockResolvedValue({ outcome: "cancelled" });
+
+    await purchase("com.dofek.premium.monthly", "account-token", "attempt-1");
+    expect(nativeModule.purchase).toHaveBeenNthCalledWith(
+      1,
+      "com.dofek.premium.monthly",
+      "account-token",
+      "attempt-1",
+    );
+
+    await purchase("com.dofek.premium.monthly", "account-token");
+    expect(nativeModule.purchase).toHaveBeenNthCalledWith(
+      2,
+      "com.dofek.premium.monthly",
+      "account-token",
+    );
+  });
+
   it("rejects malformed restored transactions and transaction updates", async () => {
     nativeModule.restoreCurrentEntitlements.mockResolvedValue([{ transactionID: "transaction-1" }]);
     const subscription = { remove: vi.fn() };

@@ -13,8 +13,27 @@
   handler reported the same failure to Sentry again. Restore and other async billing
   operations shared the same bridge rejection path. The underlying purchase
   failure remains unresolved.
-  [Bridge](../packages/mobile/modules/app-store-billing/ios/AppStoreBillingModule.swift#L139-L144) ·
+  [Bridge](../packages/mobile/modules/app-store-billing/ios/AppStoreBillingModule.swift#L159-L168) ·
   [Apple StoreKitError.unknown](https://developer.apple.com/documentation/storekit/storekiterror/unknown.md)
+- **Purchase evidence.** A 14-day Sentry search found one occurrence under each
+  billing error tag. On build `1796412961`, the Settings screen enabled
+  Subscribe after loading a product with a display price. Axiom recorded
+  `POST /api/trpc/billing.appStorePurchaseContext?batch=1 200 14ms`
+  at 15:13:37 UTC. StoreKit threw before Dofek could verify a transaction, and
+  the native event exposed no underlying error. App Store Connect showed the
+  product approved and available in the US when checked. The build was
+  distributed through both the App Store and internal TestFlight, leaving
+  the environment and transaction outcome unconfirmed.
+  [Shipped Settings screen](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/app/settings.tsx#L802-L816) ·
+  [Shipped purchase wrapper](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/lib/app-store-billing.ts#L67-L77) ·
+  [Apple TestFlight purchase environment](https://developer.apple.com/documentation/technotes/tn3186-troubleshooting-in-app-purchases-availability-in-the-sandbox)
+- **Evidence queries.** In Sentry project `dofek-mobile`, search the 14 days
+  ending December 7 at 15:21 UTC with
+  `environment:production app_store_billing.operation:purchase` and
+  `environment:production source:app-store-billing-subscribe` as separate
+  filters. In Axiom `dofek-logs`, filter `service.name` to `dofek-web`
+  and search for `billing.appStorePurchaseContext` from
+  `2026-12-07T15:13:37Z` to `2026-12-07T15:13:38Z`.
 - **Fix and follow-up.** The app passes a `sentryAlreadyReported` flag at the existing
   telemetry boundary, so the native error yields one Sentry event while JavaScript
   still records PostHog and OTel. Settings still receives the original error, and
@@ -25,6 +44,11 @@
   [Billing service](../packages/mobile/lib/app-store-billing.ts) ·
   [Telemetry](../packages/mobile/lib/telemetry.ts) ·
   [Regression test](../packages/mobile/lib/app-store-billing.test.ts)
+- **Recurrence evidence.** Use the purchase attempt ID to find the mobile,
+  native, and server records after the telemetry ships. If StoreKit still
+  reports a generic error, record how the affected iPhone installed Dofek
+  and capture a sysdiagnose immediately after the failure.
+  [Purchase diagnostics runbook](axiom-observability-runbook.md#app-store-purchase-attempts)
 
 ## 2026-12-04 — PostgreSQL rejected provider sync history connections
 

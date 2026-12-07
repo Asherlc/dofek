@@ -1,4 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
+import { randomUUID } from "expo-crypto";
 import { useEffect } from "react";
 import type {
   AppStoreProduct,
@@ -7,7 +8,43 @@ import type {
 } from "../modules/app-store-billing";
 import * as defaultNative from "../modules/app-store-billing";
 import { APP_STORE_PREMIUM_MONTHLY_PRODUCT_ID } from "../modules/app-store-billing";
-import { captureException } from "./telemetry";
+import { captureException, captureTelemetrySessionGuard, logger } from "./telemetry";
+
+type PurchaseEvent =
+  | "purchase_lookup"
+  | "purchase_context"
+  | "purchase_native"
+  | "purchase_verify"
+  | "purchase_finish"
+  | "purchase_attempt";
+
+type PurchaseAttemptOutcome =
+  | "verified"
+  | "cancelled"
+  | "pending"
+  | "failed"
+  | "verification_failed"
+  | "post_verification_failed";
+
+const purchaseTelemetryCategory = "app-store-billing";
+
+function telemetryLifetime(isCurrent: () => boolean): { retiredLifetime?: true } {
+  return isCurrent() ? {} : { retiredLifetime: true };
+}
+
+function logPurchaseEvent(
+  event: PurchaseEvent,
+  outcome: string,
+  durationMs: number,
+  context: { purchaseAttemptId?: string; retiredLifetime?: true },
+): void {
+  logger.info(purchaseTelemetryCategory, "Purchase telemetry", {
+    event,
+    outcome,
+    durationMs,
+    ...context,
+  });
+}
 
 interface AppStoreTransactionSubscription {
   remove(): void;
@@ -15,7 +52,11 @@ interface AppStoreTransactionSubscription {
 
 export interface AppStoreBillingNative {
   loadProduct(productID?: string): Promise<AppStoreProduct | null>;
-  purchase(productID: string, appAccountToken: string): Promise<AppStorePurchaseResult>;
+  purchase(
+    productID: string,
+    appAccountToken: string,
+    purchaseAttemptId?: string,
+  ): Promise<AppStorePurchaseResult>;
   restoreCurrentEntitlements(productID?: string): Promise<AppStoreTransaction[]>;
   startTransactionUpdates(
     onTransaction: (transaction: AppStoreTransaction) => void,
@@ -29,10 +70,13 @@ export interface AppStoreBillingNative {
 export interface AppStoreBillingTrpcClient {
   billing: {
     appStorePurchaseContext: {
-      query(): Promise<{ productId: string; appAccountToken: string }>;
+      query(input?: { purchaseAttemptId?: string }): Promise<{
+        productId: string;
+        appAccountToken: string;
+      }>;
     };
     verifyAppStoreTransaction: {
-      mutate(input: { signedTransaction: string }): Promise<unknown>;
+      mutate(input: { signedTransaction: string; purchaseAttemptId?: string }): Promise<unknown>;
     };
   };
 }
@@ -54,6 +98,9 @@ export class AppStoreBillingService {
   readonly #queryClient: Pick<QueryClient, "invalidateQueries">;
   readonly #trpcClient: AppStoreBillingTrpcClient;
   #transactionUpdatesSubscription: AppStoreTransactionSubscription | null = null;
+  #lastProductLookup:
+    | { outcome: "found" | "not_found" | "error"; durationMs: number; isCurrent: () => boolean }
+    | undefined;
 
   constructor(input: {
     native?: AppStoreBillingNative;
@@ -66,33 +113,120 @@ export class AppStoreBillingService {
   }
 
   async loadProduct(): Promise<AppStoreProduct | null> {
+    const isCurrent = captureTelemetrySessionGuard();
+    const startedAt = performance.now();
+    let product: AppStoreProduct | null = null;
+    let outcome: "found" | "not_found" | "error" = "error";
     try {
-      return await this.#native.loadProduct(APP_STORE_PREMIUM_MONTHLY_PRODUCT_ID);
+      product = await this.#native.loadProduct(APP_STORE_PREMIUM_MONTHLY_PRODUCT_ID);
+      outcome = product ? "found" : "not_found";
+      return product;
     } catch (error: unknown) {
       captureException(
         error,
-        { source: "app-store-billing-load-product" },
+        { source: "app-store-billing-load-product", ...telemetryLifetime(isCurrent) },
         { sentryAlreadyReported: isNativeReportedBillingError(error) },
       );
       throw error;
+    } finally {
+      const durationMs = performance.now() - startedAt;
+      if (isCurrent()) {
+        this.#lastProductLookup = { outcome, durationMs, isCurrent };
+      }
+      // Without a product there is no Subscribe tap and therefore no attempt
+      // ID to correlate, so emit the lookup observation on its own.
+      if (outcome !== "found") {
+        logPurchaseEvent("purchase_lookup", outcome, durationMs, telemetryLifetime(isCurrent));
+      }
     }
   }
 
   async subscribe(): Promise<AppStorePurchaseResult> {
+    const purchaseAttemptId = randomUUID();
+    const isCurrent = captureTelemetrySessionGuard();
+    const attemptContext = () => ({ purchaseAttemptId, ...telemetryLifetime(isCurrent) });
+    const attemptStartedAt = performance.now();
+    const preflightLookup = this.#lastProductLookup;
+    this.#lastProductLookup = undefined;
+    if (preflightLookup?.isCurrent()) {
+      logPurchaseEvent(
+        "purchase_lookup",
+        preflightLookup.outcome,
+        preflightLookup.durationMs,
+        attemptContext(),
+      );
+    }
+    let outcome: PurchaseAttemptOutcome = "failed";
+    let stage: PurchaseEvent = "purchase_context";
+    let stageStartedAt = performance.now();
     try {
-      const context = await this.#trpcClient.billing.appStorePurchaseContext.query();
-      const result = await this.#native.purchase(context.productId, context.appAccountToken);
+      const context = await this.#trpcClient.billing.appStorePurchaseContext.query({
+        purchaseAttemptId,
+      });
+      logPurchaseEvent(
+        "purchase_context",
+        "ok",
+        performance.now() - stageStartedAt,
+        attemptContext(),
+      );
+
+      stage = "purchase_native";
+      stageStartedAt = performance.now();
+      const result = await this.#native.purchase(
+        context.productId,
+        context.appAccountToken,
+        purchaseAttemptId,
+      );
+      outcome = result.outcome;
+      logPurchaseEvent(
+        "purchase_native",
+        result.outcome,
+        performance.now() - stageStartedAt,
+        attemptContext(),
+      );
+
       if (result.outcome === "verified") {
-        await this.#verifyAndFinish(result);
+        stage = "purchase_verify";
+        stageStartedAt = performance.now();
+        await this.#verify(result, purchaseAttemptId);
+        logPurchaseEvent(
+          "purchase_verify",
+          "ok",
+          performance.now() - stageStartedAt,
+          attemptContext(),
+        );
+
+        stage = "purchase_finish";
+        stageStartedAt = performance.now();
+        await this.#finish(result);
+        logPurchaseEvent(stage, "ok", performance.now() - stageStartedAt, attemptContext());
       }
       return result;
     } catch (error: unknown) {
+      logPurchaseEvent(
+        stage,
+        stage === "purchase_context" ? "error" : "failed",
+        performance.now() - stageStartedAt,
+        attemptContext(),
+      );
+      if (stage === "purchase_verify") {
+        outcome = "verification_failed";
+      } else if (stage === "purchase_finish") {
+        outcome = "post_verification_failed";
+      }
       captureException(
         error,
-        { source: "app-store-billing-subscribe" },
+        { source: "app-store-billing-subscribe", ...attemptContext() },
         { sentryAlreadyReported: isNativeReportedBillingError(error) },
       );
       throw error;
+    } finally {
+      logPurchaseEvent(
+        "purchase_attempt",
+        outcome,
+        performance.now() - attemptStartedAt,
+        attemptContext(),
+      );
     }
   }
 
@@ -155,12 +289,21 @@ export class AppStoreBillingService {
     }
   }
 
-  async #verifyAndFinish(transaction: AppStoreTransaction): Promise<void> {
+  async #verify(transaction: AppStoreTransaction, purchaseAttemptId?: string): Promise<void> {
     await this.#trpcClient.billing.verifyAppStoreTransaction.mutate({
       signedTransaction: transaction.signedTransaction,
+      ...(purchaseAttemptId ? { purchaseAttemptId } : {}),
     });
+  }
+
+  async #finish(transaction: AppStoreTransaction): Promise<void> {
     await this.#native.finishTransaction(transaction.transactionID);
     await this.#queryClient.invalidateQueries({ queryKey: billingStatusQueryKey });
+  }
+
+  async #verifyAndFinish(transaction: AppStoreTransaction): Promise<void> {
+    await this.#verify(transaction);
+    await this.#finish(transaction);
   }
 }
 
