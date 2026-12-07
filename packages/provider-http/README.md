@@ -95,10 +95,14 @@ coordination appropriate to their runtime.
   when the wrapper classifies a request as a `ProviderRequestTimeoutError`.
   The caller still receives the typed error and controls retry behavior.
 - `onServiceUnavailable(error, response, bodyReadFailed?)` is an optional observer
-  that may return a promise. The wrapper awaits it before throwing. The third
+  that may return a promise. The wrapper awaits it until it settles or the
+  request signal aborts. The third
   argument is `true` when reading the response body failed. In that case the
   wrapper rethrows the original body rejection.
   [Response handling](src/rate-limit.ts).
+- `onAdaptiveSuccessError(error)` lets a caller report failed adaptive
+  accounting while keeping the successful response available. Use it when the
+  upstream response contains credentials that the caller must retain.
 - `observedServiceUnavailableStatus(error)` returns the response status for
   an error produced by the HTTP handling helper. Manually constructed errors
   have no observed status. [Response status tracking](src/rate-limit.ts).

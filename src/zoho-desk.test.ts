@@ -1,6 +1,7 @@
+import { PROVIDER_HTTP_REQUEST_TIMEOUT_MS } from "@dofek/provider-http/rate-limit";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { isRecordedUpstreamHttpServerError } from "./lib/upstream-http-metrics.ts";
 import { ZohoDeskClient, type ZohoDeskConfig, ZohoDeskError } from "./zoho-desk.ts";
 
@@ -71,6 +72,14 @@ it.each([
     }),
   );
 
-  await new ZohoDeskClient(config).deleteTicket("123", new AbortController().signal);
-  expect(calls).toEqual(path);
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  try {
+    await new ZohoDeskClient(config).deleteTicket("123");
+    expect(calls).toEqual(path);
+    expect(
+      timeout.mock.calls.filter(([ms]) => ms === PROVIDER_HTTP_REQUEST_TIMEOUT_MS),
+    ).toHaveLength(path.length + 1);
+  } finally {
+    timeout.mockRestore();
+  }
 });

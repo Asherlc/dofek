@@ -7,6 +7,7 @@ import { invalidateAllUserQueries } from "../lib/cache.ts";
 import { providerRequiresStoredTokens } from "../lib/custom-auth-providers.ts";
 import { captureException } from "../lib/error-reporting.ts";
 import { shouldReportProviderError } from "../lib/provider-error-reporting.ts";
+import { isMetricsOnlyUpstreamHttpFailure } from "../lib/upstream-http-metrics.ts";
 import { logger } from "../logger.ts";
 import { ProviderAccessDeniedError } from "../providers/auth-errors.ts";
 import { isPushProvider, isWebhookProvider, type SyncProvider } from "../providers/types.ts";
@@ -140,6 +141,8 @@ export async function executeSyncProvider(
         );
       },
     );
+    // The provider returned its terminal HTTP outcomes. Record them before writes can fail.
+    for (const error of result.errors) isMetricsOnlyUpstreamHttpFailure(error.cause);
     if (result.recordsSynced > 0) {
       if (
         !(await accountErasureAllowsQueuedUserWork(db, job.data.userId, "sync cache invalidation"))

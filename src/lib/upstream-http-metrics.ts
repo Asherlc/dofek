@@ -48,13 +48,13 @@ function everyFailureMatches(
   ancestors.add(error);
   try {
     if (error instanceof AggregateError) {
-      return (
-        error.errors.length > 0 &&
-        error.errors.every((failure: unknown) =>
-          everyFailureMatches(failure, matches, ancestors),
-        ) &&
-        (error.cause === undefined || everyFailureMatches(error.cause, matches, ancestors))
+      // Visit every member so a reportable sibling cannot prevent metric recording.
+      const members = error.errors.map((failure: unknown) =>
+        everyFailureMatches(failure, matches, ancestors),
       );
+      const causeMatches =
+        error.cause === undefined || everyFailureMatches(error.cause, matches, ancestors);
+      return members.length > 0 && members.every(Boolean) && causeMatches;
     }
     return matches(error) || everyFailureMatches(error.cause, matches, ancestors);
   } finally {

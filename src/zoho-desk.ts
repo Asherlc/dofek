@@ -1,3 +1,4 @@
+import { PROVIDER_HTTP_REQUEST_TIMEOUT_MS } from "@dofek/provider-http/rate-limit";
 import { z } from "zod";
 import { recordUpstreamHttpFailure } from "./lib/upstream-http-metrics.ts";
 
@@ -149,6 +150,10 @@ function zohoHttpFailure(
   );
 }
 
+function fetchZoho(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  return fetch(input, { ...init, signal: AbortSignal.timeout(PROVIDER_HTTP_REQUEST_TIMEOUT_MS) });
+}
+
 export class ZohoDeskClient {
   #accessToken: string | null = null;
   #accessTokenExpiresAt = 0;
@@ -169,7 +174,7 @@ export class ZohoDeskClient {
     };
   }
 
-  async #getAccessToken(signal?: AbortSignal): Promise<string> {
+  async #getAccessToken(): Promise<string> {
     if (this.#accessToken && Date.now() < this.#accessTokenExpiresAt) {
       return this.#accessToken;
     }
@@ -179,11 +184,10 @@ export class ZohoDeskClient {
       client_secret: this.#config.clientSecret,
       grant_type: "refresh_token",
     });
-    const response = await fetch(`https://${this.#domains.accounts}/oauth/v2/token`, {
+    const response = await fetchZoho(`https://${this.#domains.accounts}/oauth/v2/token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: params.toString(),
-      signal,
     });
     if (!response.ok) {
       throw zohoHttpFailure(response, "refresh-token", "token refresh");
@@ -196,7 +200,7 @@ export class ZohoDeskClient {
 
   async createTicket(input: SupportTicketInput): Promise<CreatedTicket> {
     const accessToken = await this.#getAccessToken();
-    const response = await fetch(`https://${this.#domains.desk}/api/v1/tickets`, {
+    const response = await fetchZoho(`https://${this.#domains.desk}/api/v1/tickets`, {
       method: "POST",
       headers: {
         ...this.#authorizedHeaders(accessToken),
@@ -218,7 +222,7 @@ export class ZohoDeskClient {
     return createTicketResponseSchema.parse(await response.json());
   }
 
-  async listTicketIdsByDofekUserId(userId: string, signal?: AbortSignal): Promise<string[]> {
+  async listTicketIdsByDofekUserId(userId: string): Promise<string[]> {
     const parsedUserId = z.uuid().parse(userId);
     const ticketIds = new Set<string>();
     let from = 0;
@@ -227,9 +231,8 @@ export class ZohoDeskClient {
       url.searchParams.set("description", `User ID: ${parsedUserId}`);
       url.searchParams.set("from", String(from));
       url.searchParams.set("limit", String(TICKET_SEARCH_PAGE_SIZE));
-      const response = await fetch(url, {
-        headers: this.#authorizedHeaders(await this.#getAccessToken(signal)),
-        signal,
+      const response = await fetchZoho(url, {
+        headers: this.#authorizedHeaders(await this.#getAccessToken()),
       });
       if (!response.ok) {
         throw zohoHttpFailure(response, "search-tickets", "legacy ticket search");
@@ -258,14 +261,10 @@ export class ZohoDeskClient {
     }
   }
 
-  async #ticketIsActive(
-    ticketId: string,
-    accessToken: string,
-    signal?: AbortSignal,
-  ): Promise<boolean> {
-    const response = await fetch(
+  async #ticketIsActive(ticketId: string, accessToken: string): Promise<boolean> {
+    const response = await fetchZoho(
       `https://${this.#domains.desk}/api/v1/tickets/${encodeURIComponent(ticketId)}`,
-      { headers: this.#authorizedHeaders(accessToken), signal },
+      { headers: this.#authorizedHeaders(accessToken) },
     );
     if (response.status === 404) return false;
     if (!response.ok) {
@@ -274,20 +273,15 @@ export class ZohoDeskClient {
     return true;
   }
 
-  async #ticketIsInRecycleBin(
-    ticketId: string,
-    accessToken: string,
-    signal?: AbortSignal,
-  ): Promise<boolean> {
+  async #ticketIsInRecycleBin(ticketId: string, accessToken: string): Promise<boolean> {
     let from = 0;
     for (;;) {
       const url = new URL(`https://${this.#domains.desk}/api/v1/recycleBin`);
       url.searchParams.set("module", "tickets");
       url.searchParams.set("from", String(from));
       url.searchParams.set("limit", String(RECYCLE_BIN_PAGE_SIZE));
-      const response = await fetch(url, {
+      const response = await fetchZoho(url, {
         headers: this.#authorizedHeaders(accessToken),
-        signal,
       });
       if (!response.ok) {
         throw zohoHttpFailure(response, "lookup-recycle-bin", "recycle-bin lookup");
@@ -299,19 +293,14 @@ export class ZohoDeskClient {
     }
   }
 
-  async #permanentlyDeleteTicket(
-    ticketId: string,
-    accessToken: string,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    const response = await fetch(`https://${this.#domains.desk}/api/v1/recycleBin/delete`, {
+  async #permanentlyDeleteTicket(ticketId: string, accessToken: string): Promise<void> {
+    const response = await fetchZoho(`https://${this.#domains.desk}/api/v1/recycleBin/delete`, {
       method: "POST",
       headers: {
         ...this.#authorizedHeaders(accessToken),
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ ids: [ticketId] }),
-      signal,
     });
     if (!response.ok) {
       throw zohoHttpFailure(response, "delete-ticket", "permanent ticket deletion");
@@ -327,26 +316,25 @@ export class ZohoDeskClient {
     }
   }
 
-  async deleteTicket(ticketId: string, signal?: AbortSignal): Promise<void> {
+  async deleteTicket(ticketId: string): Promise<void> {
     const parsedTicketId = z.string().min(1).parse(ticketId);
-    const accessToken = await this.#getAccessToken(signal);
-    if (await this.#ticketIsActive(parsedTicketId, accessToken, signal)) {
-      const response = await fetch(`https://${this.#domains.desk}/api/v1/tickets/moveToTrash`, {
+    const accessToken = await this.#getAccessToken();
+    if (await this.#ticketIsActive(parsedTicketId, accessToken)) {
+      const response = await fetchZoho(`https://${this.#domains.desk}/api/v1/tickets/moveToTrash`, {
         method: "POST",
         headers: {
           ...this.#authorizedHeaders(accessToken),
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ ticketIds: [parsedTicketId] }),
-        signal,
       });
       if (!response.ok) {
         throw zohoHttpFailure(response, "trash-ticket", "ticket move-to-trash");
       }
-    } else if (!(await this.#ticketIsInRecycleBin(parsedTicketId, accessToken, signal))) {
+    } else if (!(await this.#ticketIsInRecycleBin(parsedTicketId, accessToken))) {
       return;
     }
-    await this.#permanentlyDeleteTicket(parsedTicketId, accessToken, signal);
+    await this.#permanentlyDeleteTicket(parsedTicketId, accessToken);
   }
 }
 

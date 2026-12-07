@@ -5,6 +5,7 @@ import {
 } from "@dofek/provider-http/rate-limit";
 import { z } from "zod";
 import { exchangeCodeForTokens, getOAuthRedirectUri, type OAuthConfig } from "../../auth/oauth.ts";
+import { captureException } from "../../lib/error-reporting.ts";
 import { createProviderRateLimitFetch } from "../../lib/provider-rate-limit-fetch.ts";
 import { redactProviderServiceUnavailableError } from "../../lib/provider-transport-error.ts";
 import { ProviderAuthorizationFailedError } from "../auth-errors.ts";
@@ -53,6 +54,18 @@ export function trailforksOAuthConfig(options?: { host?: string }): OAuthConfig 
 export function validateTrailforksAuthConfiguration(): string | null {
   if (!process.env.TRAILFORKS_CLIENT_ID) return "TRAILFORKS_CLIENT_ID is not set";
   return null;
+}
+
+export function createTrailforksOAuthFetch(
+  fetchFn: typeof globalThis.fetch,
+): typeof globalThis.fetch {
+  return createProviderRateLimitFetch("trailforks", fetchFn, {
+    onAdaptiveSuccessError: (error) => {
+      captureException(error, {
+        tags: { provider: "trailforks", phase: "oauth-rate-limit-accounting" },
+      });
+    },
+  });
 }
 
 function discardResponseBody(response: Response): void {
@@ -131,9 +144,7 @@ export function createTrailforksAuthSetup(
   const config = trailforksOAuthConfig(options);
   if (!config) return undefined;
 
-  const tokenFetch = createTrailforksTokenExchangeFetch(
-    createProviderRateLimitFetch("trailforks", fetchFn),
-  );
+  const tokenFetch = createTrailforksTokenExchangeFetch(createTrailforksOAuthFetch(fetchFn));
 
   return {
     oauthConfig: config,

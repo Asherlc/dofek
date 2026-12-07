@@ -156,6 +156,23 @@ describe("captureException dual reporting", () => {
     });
   });
 
+  it("counts a deferred 5xx in a mixed aggregate while reporting the aggregate", async () => {
+    const endpoint = "https://api.example.com/failure";
+    server.use(http.get(endpoint, () => new HttpResponse(null, { status: 503 })));
+    const { createRateLimitAwareFetch } = await import("@dofek/provider-http/rate-limit");
+    const { captureException } = await import("./error-reporting.ts");
+    const fetchFn = createRateLimitAwareFetch(globalThis.fetch, { providerId: "fixture-provider" });
+    const upstream = await fetchFn(endpoint).catch((error: unknown) => error);
+
+    const error = new AggregateError([new Error("failed to persist operation"), upstream]);
+    expect(captureException(error)).toBe("sentry-event-id");
+    expect(upstreamCounter).toHaveBeenCalledExactlyOnceWith(1, {
+      service: "fixture-provider",
+      operation: "request",
+      status_code: 503,
+    });
+  });
+
   it("does not count a Stripe response that the SDK returns as a successful result", async () => {
     server.use(
       http.get(stripeCustomerEndpoint, () =>

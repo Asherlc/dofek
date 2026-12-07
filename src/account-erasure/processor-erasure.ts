@@ -193,20 +193,16 @@ async function verifyBrevoTransactionalLogs(
 async function deleteZohoTickets(
   snapshot: AccountErasureRemoteSnapshot,
   knownTicketIds: readonly string[],
-  signal: AbortSignal,
   zohoDesk?: Pick<ZohoDeskClient, "deleteTicket" | "listTicketIdsByDofekUserId">,
 ): Promise<string[]> {
   const client = zohoDesk ?? getZohoDeskClient();
   const recordedTicketIds = snapshot.externalEffects
     .filter((effect) => effect.system === "zoho_desk")
     .map((effect) => effect.externalId);
-  const legacyTicketIds = await client.listTicketIdsByDofekUserId(
-    snapshot.localIdentifiers.userId,
-    signal,
-  );
+  const legacyTicketIds = await client.listTicketIdsByDofekUserId(snapshot.localIdentifiers.userId);
   const ticketIds = [...new Set([...recordedTicketIds, ...knownTicketIds, ...legacyTicketIds])];
   for (const ticketId of ticketIds) {
-    await client.deleteTicket(ticketId, signal);
+    await client.deleteTicket(ticketId);
   }
   return ticketIds;
 }
@@ -310,13 +306,11 @@ async function persistPosthogPersonUuids(
 
 function resolveDependencies(dependencies: AccountErasureProcessorDependencies) {
   const fetchFn = dependencies.fetchFn ?? globalThis.fetch;
-  const signal = AbortSignal.timeout(PROVIDER_HTTP_REQUEST_TIMEOUT_MS);
   const boundedFetch: typeof globalThis.fetch = (input, init) =>
-    fetchFn(input, { ...init, signal });
+    fetchFn(input, { ...init, signal: AbortSignal.timeout(PROVIDER_HTTP_REQUEST_TIMEOUT_MS) });
   return {
     fetchFn: boundedFetch,
     zohoDesk: dependencies.zohoDesk,
-    signal,
   };
 }
 
@@ -350,7 +344,7 @@ export async function eraseAccountProcessors(
     const [brevoProcesses, zohoTicketIds, discoveredPosthogPersonUuids] =
       await awaitProcessorRequests([
         deleteBrevoTransactionalLogs(snapshot.processorEmails, config, dependencies.fetchFn),
-        deleteZohoTickets(snapshot, [], dependencies.signal, dependencies.zohoDesk),
+        deleteZohoTickets(snapshot, [], dependencies.zohoDesk),
         listPosthogPersonUuids(snapshot.posthogDistinctId, config, dependencies.fetchFn),
       ]);
     const posthogPersonUuids = await persistPosthogPersonUuids(
@@ -383,12 +377,7 @@ export async function verifyAccountProcessors(
     const [brevoLogsVerified, zohoTicketIds, currentPosthogPersonUuids] =
       await awaitProcessorRequests([
         verifyBrevoTransactionalLogs(checkpoint.brevoProcesses, config, dependencies.fetchFn),
-        deleteZohoTickets(
-          snapshot,
-          checkpoint.zohoTicketIds,
-          dependencies.signal,
-          dependencies.zohoDesk,
-        ),
+        deleteZohoTickets(snapshot, checkpoint.zohoTicketIds, dependencies.zohoDesk),
         listPosthogPersonUuids(snapshot.posthogDistinctId, config, dependencies.fetchFn),
       ]);
     const personUuids = await persistPosthogPersonUuids(

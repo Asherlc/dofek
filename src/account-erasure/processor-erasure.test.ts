@@ -144,7 +144,6 @@ describe("accountErasureProcessorConfigFromEnv", () => {
     expect(mocks.getZohoDeskClient).toHaveBeenCalledOnce();
     expect(mocks.listTicketIdsByDofekUserId).toHaveBeenCalledWith(
       snapshotWithoutZohoEffects.localIdentifiers.userId,
-      expect.any(AbortSignal),
     );
     expect(mocks.deleteTicket).not.toHaveBeenCalled();
   });
@@ -179,7 +178,6 @@ describe("accountErasureProcessorConfigFromEnv", () => {
     expect(mocks.getZohoDeskClient).toHaveBeenCalledOnce();
     expect(mocks.listTicketIdsByDofekUserId).toHaveBeenCalledWith(
       snapshotWithoutZohoEffects.localIdentifiers.userId,
-      expect.any(AbortSignal),
     );
   });
 
@@ -241,8 +239,8 @@ describe("accountErasureProcessorConfigFromEnv", () => {
       zohoTicketIds: ["ticket-recorded", "ticket-legacy"],
     });
     expect(savedPersonUuids).toEqual([[personUuid]]);
-    expect(mocks.deleteTicket).toHaveBeenCalledWith("ticket-recorded", expect.any(AbortSignal));
-    expect(mocks.deleteTicket).toHaveBeenCalledWith("ticket-legacy", expect.any(AbortSignal));
+    expect(mocks.deleteTicket).toHaveBeenCalledWith("ticket-recorded");
+    expect(mocks.deleteTicket).toHaveBeenCalledWith("ticket-legacy");
   });
 
   it("verifies completed processor deletion and persists newly discovered people", async () => {
@@ -297,7 +295,7 @@ describe("accountErasureProcessorConfigFromEnv", () => {
       zohoTickets: 1,
     });
     expect(personLookupCount).toBe(2);
-    expect(mocks.deleteTicket).toHaveBeenCalledWith("ticket-legacy", expect.any(AbortSignal));
+    expect(mocks.deleteTicket).toHaveBeenCalledWith("ticket-legacy");
   });
 
   it("stops processor verification while PostHog deletion is pending", async () => {
@@ -398,7 +396,7 @@ describe("accountErasureProcessorConfigFromEnv", () => {
       zohoTicketIds: ["zoho-ticket"],
     });
     expect(savedPersonUuids).toEqual([[firstPerson, secondPerson]]);
-    expect(mocks.deleteTicket).toHaveBeenCalledWith("zoho-ticket", expect.any(AbortSignal));
+    expect(mocks.deleteTicket).toHaveBeenCalledWith("zoho-ticket");
     expect(mocks.deleteTicket).not.toHaveBeenCalledWith("not-zoho");
     expect(requests).toHaveLength(2);
   });

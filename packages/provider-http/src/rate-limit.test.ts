@@ -45,6 +45,34 @@ it.each([200, 400, 429, 499, 600])("does not classify HTTP %s as a server error"
   expect(isServiceUnavailableStatus(status)).toBe(false);
 });
 
+it("honors caller cancellation while the service-unavailable observer is pending", async () => {
+  const controller = new AbortController();
+  const started = new AbortController();
+  const release = new AbortController();
+  const fetchFn = createRateLimitAwareFetch(async () => new Response(null, { status: 503 }), {
+    providerId: "example",
+    onServiceUnavailable: async () => {
+      started.abort();
+      await once(release.signal, "abort");
+    },
+  });
+  const ready = once(started.signal, "abort");
+  const rejection = fetchFn("https://example.com/data", { signal: controller.signal }).catch(
+    (error: unknown) => error,
+  );
+  try {
+    await ready;
+    const reason = new DOMException("Caller canceled", "AbortError");
+    controller.abort(reason);
+    await expect(
+      Promise.race([rejection, new Promise((resolve) => setImmediate(resolve))]),
+    ).resolves.toBe(reason);
+  } finally {
+    release.abort();
+    await rejection;
+  }
+});
+
 it("observes HTTP responses before classification without consuming their body", async () => {
   const onResponse = vi.fn();
   const response = new Response("limited", { status: 429 });
@@ -864,6 +892,27 @@ describe("fetchWithRateLimitHandling", () => {
 
     expect(result.status).toBe(404);
     expect(adaptiveStore.recordSuccess).not.toHaveBeenCalled();
+  });
+
+  it("preserves a successful response when the caller handles adaptive accounting failure", async () => {
+    const adaptiveStore = createMockAdaptiveStore();
+    const failure = new Error("Adaptive store unavailable");
+    adaptiveStore.recordSuccess.mockRejectedValue(failure);
+    const onAdaptiveSuccessError = vi.fn();
+    const fetchFn = createRateLimitAwareFetch(async () => Response.json({ ok: true }), {
+      providerId: "example",
+      adaptiveStore,
+      onAdaptiveSuccessError,
+    });
+    const response = await fetchFn("https://example.com/data");
+    await expect(response.json()).resolves.toEqual({ ok: true });
+    expect(onAdaptiveSuccessError).toHaveBeenCalledExactlyOnceWith(failure);
+
+    const defaultFetch = createRateLimitAwareFetch(async () => Response.json({ ok: true }), {
+      providerId: "example",
+      adaptiveStore,
+    });
+    await expect(defaultFetch("https://example.com/data")).rejects.toBe(failure);
   });
 
   it("records adaptive rate limits when a provider rate-limit error is thrown", async () => {
