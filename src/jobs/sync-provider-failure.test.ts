@@ -1,10 +1,14 @@
 import {
+  createRateLimitAwareFetch,
   ProviderRateLimitError,
   ProviderRequestTimeoutError,
   ProviderServiceUnavailableError,
 } from "@dofek/provider-http/rate-limit";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SyncDatabase } from "../db/index.ts";
+import { isRecordedUpstreamHttpServerError } from "../lib/upstream-http-metrics.ts";
 import { AccessTokenExpiredError, ProviderAccessDeniedError } from "../providers/auth-errors.ts";
 import { SyncWindow } from "../providers/sync-window.ts";
 import type { SyncResult } from "../providers/types.ts";
@@ -32,9 +36,8 @@ import {
 
 const { SyncJobContext } = await import("./sync-job-context.ts");
 const { SyncProcessingOperation } = await import("./sync-processing-operation.ts");
-const { handleSyncProviderFailure, throwRetryableSyncResultError } = await import(
-  "./sync-provider-failure.ts"
-);
+const { handleSyncProviderFailure, recordProviderSyncFailures, throwRetryableSyncResultError } =
+  await import("./sync-provider-failure.ts");
 async function runSyncJob(job: SyncJob, db: SyncDatabase, signal?: AbortSignal) {
   const context = await SyncJobContext.create(job, db, signal);
   const providers = mockGetEnabledSyncProviders().filter(
@@ -58,6 +61,26 @@ describe("sync-provider-failure", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("records a terminal provider HTTP response without calling the exception reporter", async () => {
+    const endpoint = "https://api.prod.whoop.com/developer/v2/activity/workout";
+    const server = setupServer(
+      http.get(endpoint, () => HttpResponse.text("Unavailable", { status: 503 })),
+    );
+    server.listen({ onUnhandledFrame: "error" });
+    try {
+      const fetchFn = createRateLimitAwareFetch(globalThis.fetch, { providerId: "whoop" });
+      const failure = await fetchFn(endpoint).catch((error: unknown) => error);
+      expect(isRecordedUpstreamHttpServerError(failure)).toBe(false);
+
+      recordProviderSyncFailures("whoop", "unknown", [failure]);
+
+      expect(isRecordedUpstreamHttpServerError(failure)).toBe(true);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      server.close();
+    }
   });
 
   it("records push processing failures without prescribing a manual sync", async () => {
