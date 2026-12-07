@@ -8,10 +8,45 @@ import type {
 } from "../modules/app-store-billing";
 
 const mockCaptureException = vi.fn();
+const mockLoggerInfo = vi.fn();
 
 vi.mock("./telemetry", () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
+  logger: {
+    info: (...args: unknown[]) => mockLoggerInfo(...args),
+  },
 }));
+
+vi.mock("expo-crypto", () => ({
+  randomUUID: () => "11111111-1111-4111-8111-111111111111",
+}));
+
+const attemptId = "11111111-1111-4111-8111-111111111111";
+
+type PurchaseEventData = {
+  event: string;
+  outcome: string;
+  durationMs?: number;
+  purchaseAttemptId?: string;
+};
+
+function isPurchaseEventData(value: unknown): value is PurchaseEventData {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "event" in value &&
+    typeof value.event === "string" &&
+    value.event.startsWith("purchase_")
+  );
+}
+
+function purchaseEvents() {
+  return mockLoggerInfo.mock.calls.map((call) => call[2]).filter(isPurchaseEventData);
+}
+
+function eventData(event: string) {
+  return purchaseEvents().find((data) => data.event === event);
+}
 
 import {
   type AppStoreBillingNative,
@@ -123,6 +158,7 @@ describe("AppStoreBillingService", () => {
     await vi.waitFor(() => {
       expect(fixture.trpcClient.billing.verifyAppStoreTransaction.mutate).toHaveBeenCalledWith({
         signedTransaction: "verified-jws",
+        purchaseAttemptId: attemptId,
       });
     });
     expect(fixture.native.finishTransaction).not.toHaveBeenCalled();
@@ -143,6 +179,7 @@ describe("AppStoreBillingService", () => {
     expect(fixture.native.purchase).toHaveBeenCalledWith(
       "com.dofek.premium.monthly",
       "00000000-0000-4000-8000-000000000001",
+      attemptId,
     );
   });
 
@@ -161,6 +198,7 @@ describe("AppStoreBillingService", () => {
     );
     expect(mockCaptureException).toHaveBeenCalledWith(rejection, {
       source: "app-store-billing-subscribe",
+      purchaseAttemptId: attemptId,
     });
   });
 
@@ -270,6 +308,160 @@ describe("AppStoreBillingService", () => {
 
     expect(mockCaptureException).toHaveBeenCalledWith(error, {
       source: "app-store-billing-manage-subscriptions",
+    });
+  });
+
+  describe("purchase attempt telemetry", () => {
+    it("uses one attempt ID for context, native purchase, verification, and one terminal result", async () => {
+      const fixture = createFixture();
+
+      await expect(fixture.service.subscribe()).resolves.toEqual({
+        outcome: "verified",
+        ...purchaseTransaction,
+      });
+
+      expect(fixture.trpcClient.billing.appStorePurchaseContext.query).toHaveBeenCalledWith({
+        purchaseAttemptId: attemptId,
+      });
+      expect(fixture.native.purchase).toHaveBeenCalledWith(
+        "com.dofek.premium.monthly",
+        "00000000-0000-4000-8000-000000000001",
+        attemptId,
+      );
+      expect(fixture.trpcClient.billing.verifyAppStoreTransaction.mutate).toHaveBeenCalledWith({
+        signedTransaction: "verified-jws",
+        purchaseAttemptId: attemptId,
+      });
+      for (const [event, outcome] of [
+        ["purchase_context", "ok"],
+        ["purchase_native", "verified"],
+        ["purchase_verify", "ok"],
+      ] as const) {
+        expect(eventData(event)).toMatchObject({ event, outcome, purchaseAttemptId: attemptId });
+      }
+      expect(purchaseEvents().filter((data) => data.event === "purchase_attempt")).toHaveLength(1);
+      expect(eventData("purchase_attempt")).toMatchObject({
+        event: "purchase_attempt",
+        outcome: "verified",
+        purchaseAttemptId: attemptId,
+      });
+    });
+
+    it("records cancelled and pending attempts without verification", async () => {
+      const cancelled = createFixture({ purchaseResult: { outcome: "cancelled" } });
+      await cancelled.service.subscribe();
+      expect(eventData("purchase_native")).toMatchObject({ outcome: "cancelled" });
+      expect(eventData("purchase_attempt")).toMatchObject({ outcome: "cancelled" });
+      expect(eventData("purchase_verify")).toBeUndefined();
+
+      mockLoggerInfo.mockClear();
+      const pending = createFixture({ purchaseResult: { outcome: "pending" } });
+      await pending.service.subscribe();
+      expect(eventData("purchase_native")).toMatchObject({ outcome: "pending" });
+      expect(eventData("purchase_attempt")).toMatchObject({ outcome: "pending" });
+      expect(eventData("purchase_verify")).toBeUndefined();
+    });
+
+    it("distinguishes a native purchase failure from a verification failure", async () => {
+      const nativeError = new Error("StoreKit is unavailable");
+      const failedPurchase = createFixture();
+      vi.mocked(failedPurchase.native.purchase).mockRejectedValueOnce(nativeError);
+      await expect(failedPurchase.service.subscribe()).rejects.toBe(nativeError);
+      expect(eventData("purchase_native")).toMatchObject({ outcome: "failed" });
+      expect(eventData("purchase_verify")).toBeUndefined();
+      expect(eventData("purchase_attempt")).toMatchObject({ outcome: "failed" });
+
+      mockLoggerInfo.mockClear();
+      const verificationError = new Error("Verification rejected");
+      const failedVerification = createFixture();
+      vi.mocked(
+        failedVerification.trpcClient.billing.verifyAppStoreTransaction.mutate,
+      ).mockRejectedValueOnce(verificationError);
+      await expect(failedVerification.service.subscribe()).rejects.toBe(verificationError);
+      expect(eventData("purchase_native")).toMatchObject({ outcome: "verified" });
+      expect(eventData("purchase_verify")).toMatchObject({ outcome: "failed" });
+      expect(eventData("purchase_attempt")).toMatchObject({ outcome: "verification_failed" });
+    });
+
+    it("emits a lookup result and elapsed time when no Subscribe tap is possible", async () => {
+      const notFound = createFixture({ product: null });
+      await expect(notFound.service.loadProduct()).resolves.toBeNull();
+      expect(eventData("purchase_lookup")).toMatchObject({
+        event: "purchase_lookup",
+        outcome: "not_found",
+      });
+      expect(eventData("purchase_lookup")?.purchaseAttemptId).toBeUndefined();
+
+      mockLoggerInfo.mockClear();
+      const error = new Error("StoreKit product query failed");
+      const failed = createFixture();
+      vi.mocked(failed.native.loadProduct).mockRejectedValueOnce(error);
+      await expect(failed.service.loadProduct()).rejects.toBe(error);
+      expect(eventData("purchase_lookup")).toMatchObject({
+        event: "purchase_lookup",
+        outcome: "error",
+      });
+      expect(mockCaptureException).toHaveBeenCalledWith(error, {
+        source: "app-store-billing-load-product",
+      });
+    });
+
+    it("snapshots the product lookup result and timing under the attempt ID", async () => {
+      const now = vi.spyOn(performance, "now").mockReturnValueOnce(100).mockReturnValueOnce(140);
+      try {
+        const fixture = createFixture({
+          product: {
+            productID: "com.dofek.premium.monthly",
+            displayName: "Dofek Premium",
+            description: "Full access",
+            displayPrice: "€4.99",
+          },
+        });
+        await fixture.service.loadProduct();
+        now.mockReturnValue(200);
+        await fixture.service.subscribe();
+        expect(eventData("purchase_lookup")).toMatchObject({
+          event: "purchase_lookup",
+          outcome: "found",
+          durationMs: 40,
+          purchaseAttemptId: attemptId,
+        });
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    it("does not label an optional finish or cache failure as a verification failure", async () => {
+      const fixture = createFixture();
+      const finishError = new Error("Finish failed");
+      vi.mocked(fixture.native.finishTransaction).mockRejectedValueOnce(finishError);
+
+      await expect(fixture.service.subscribe()).rejects.toBe(finishError);
+
+      expect(eventData("purchase_verify")).toMatchObject({ outcome: "ok" });
+      expect(eventData("purchase_finish")).toMatchObject({ outcome: "failed" });
+      expect(eventData("purchase_attempt")).toMatchObject({
+        outcome: "post_verification_failed",
+      });
+    });
+
+    it("keeps restore and transaction updates working without an attempt ID", async () => {
+      const fixture = createFixture({
+        restoredTransactions: [purchaseTransaction],
+      });
+
+      await expect(fixture.service.restore()).resolves.toBe(1);
+      expect(fixture.trpcClient.billing.appStorePurchaseContext.query).toHaveBeenCalledWith();
+      expect(fixture.trpcClient.billing.verifyAppStoreTransaction.mutate).toHaveBeenCalledWith({
+        signedTransaction: "verified-jws",
+      });
+
+      fixture.service.startTransactionUpdates();
+      fixture.emitTransactionUpdate(purchaseTransaction);
+      await vi.waitFor(() => {
+        expect(fixture.native.finishTransaction).toHaveBeenCalledWith("transaction-1");
+      });
+      expect(purchaseEvents()).toEqual([]);
     });
   });
 });

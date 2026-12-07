@@ -73,6 +73,67 @@ and [loading runbook](performance/loading-performance-runbook.md) for performanc
 investigation. Run monitor queries against the live datasets before creating
 monitors; their configuration is not automatically applied.
 
+## App Store purchase attempts
+
+The mobile client generates a `purchaseAttemptId` UUID for each Subscribe
+action. Use it to join mobile and server logs and find the native Sentry
+event by its `purchase_attempt_id` tag. Restore and transaction updates run
+independently of these attempts.
+
+- Mobile logs use the `app-store-billing` category and carry `event`,
+  `outcome`, and `durationMs`. `purchase_lookup` records the latest
+  Settings preflight lookup. Unavailable or failed lookups also emit a
+  standalone record. `purchase_native` measures the full native call,
+  including the internal product lookup on a cache miss.
+- Server logs record `app_store_purchase_context` and `app_store_verify`
+  with the validated attempt ID. A successful verification includes the
+  environment reported by the verified transaction.
+- Native Sentry failures include `app_store_billing` context with the
+  typed error, NSError domain and code, a bounded chain of allowlisted
+  domain and code pairs, and scene state at purchase start. Product load
+  starts a separate probe for the app transaction environment. Until a
+  verified result is available, the environment is `unknown` and a later
+  product load can try again. [Apple's app transaction documentation](https://developer.apple.com/documentation/storekit/apptransaction/shared).
+
+Count one terminal `purchase_attempt` event per Subscribe action.
+`verified` indicates completed checkout. `verification_failed` identifies
+a server verification failure. `post_verification_failed` identifies a
+finish or cache failure after successful verification. StoreKit also reports
+`cancelled` and `pending` as distinct outcomes.
+[Apple's purchase result documentation](https://developer.apple.com/documentation/storekit/product/purchaseresult).
+
+Use this query to reconstruct an attempt.
+
+```apl
+['dofek-logs']
+| where _time > ago(1d)
+| where tostring(['attributes.custom']['purchaseAttemptId']) == '<attempt-uuid>'
+| project _time, service = ['service.name'],
+    event = tostring(['attributes.custom']['event']),
+    outcome = tostring(['attributes.custom']['outcome']),
+    duration_ms = todouble(['attributes.custom']['durationMs']),
+    environment = tostring(['attributes.custom']['environment']),
+    body
+| sort by _time asc
+```
+
+Use this query to count attempts and completed checkouts by day.
+
+```apl
+['dofek-logs']
+| where _time > ago(7d)
+| where tostring(['attributes.custom']['event']) == 'purchase_attempt'
+| summarize attempts = count(),
+    completed = countif(tostring(['attributes.custom']['outcome']) == 'verified')
+    by day = bin(_time, 1d)
+```
+
+If a failure still exposes only a generic StoreKit case, record the exact time,
+how the iPhone installed the app (TestFlight or App Store), and what appeared on
+screen, then capture a device sysdiagnose immediately afterward. See
+[Apple's diagnostic guide](https://developer.apple.com/feedback-assistant/) and
+the [incident record](production-incident-baseline.md#2026-12-07-utc--storekit-returned-an-unknown-error-during-a-premium-purchase).
+
 ## Production latency dashboard
 
 In Axiom, open **Dofek Production Latency** to rank provider sync attempts,

@@ -45,7 +45,11 @@ type AppStoreBillingEvents = {
 
 declare class AppStoreBillingNativeModule extends NativeModule<AppStoreBillingEvents> {
   loadProduct(productID: string): Promise<AppStoreProduct | null>;
-  purchase(productID: string, appAccountToken: string): Promise<AppStorePurchaseResult>;
+  purchase(
+    productID: string,
+    appAccountToken: string,
+    purchaseAttemptId?: string,
+  ): Promise<AppStorePurchaseResult>;
   restoreCurrentEntitlements(productID: string): Promise<AppStoreTransaction[]>;
   startTransactionUpdates(productID: string): void;
   stopTransactionUpdates(): void;
@@ -64,10 +68,12 @@ export async function loadProduct(
 export async function purchase(
   productID: string,
   appAccountToken: string,
+  purchaseAttemptId?: string,
 ): Promise<AppStorePurchaseResult> {
-  return appStorePurchaseResultSchema.parse(
-    await AppStoreBillingModule.purchase(productID, appAccountToken),
-  );
+  const nativeResult = purchaseAttemptId
+    ? await AppStoreBillingModule.purchase(productID, appAccountToken, purchaseAttemptId)
+    : await AppStoreBillingModule.purchase(productID, appAccountToken);
+  return appStorePurchaseResultSchema.parse(nativeResult);
 }
 
 export async function restoreCurrentEntitlements(

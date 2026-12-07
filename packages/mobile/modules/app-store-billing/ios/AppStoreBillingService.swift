@@ -107,6 +107,7 @@ protocol AppStoreKitProviding: Sendable {
 final class AppStoreBillingService: @unchecked Sendable {
     private let store: any AppStoreKitProviding
     private let now: @Sendable () -> Date
+    private let environmentTracker = AppStoreBillingEnvironmentTracker()
     private let updatesLock = NSLock()
     private var updatesTask: Task<Void, Never>?
 
@@ -120,6 +121,33 @@ final class AppStoreBillingService: @unchecked Sendable {
 
     deinit {
         updatesTask?.cancel()
+    }
+
+    /// Starts a detached, best-effort AppTransaction lookup. It may need network
+    /// and is never awaited by a purchase, so failures keep an unknown value.
+    func beginEnvironmentObservation() {
+        environmentTracker.start {
+            do {
+                let result = try await AppTransaction.shared
+                switch result {
+                case .verified(let transaction):
+                    return AppStoreBillingEnvironmentObservation(
+                        value: AppStoreBillingDiagnostics.environment(
+                            fromRawValue: transaction.environment.rawValue
+                        ),
+                        source: "appTransaction"
+                    )
+                case .unverified:
+                    return .unavailable
+                }
+            } catch {
+                return .unavailable
+            }
+        }
+    }
+
+    func currentEnvironment() -> AppStoreBillingEnvironmentObservation {
+        environmentTracker.current()
     }
 
     func loadProduct(productID: String) async throws -> AppStoreProductInfo? {
@@ -289,8 +317,12 @@ actor StoreKitAdapter: AppStoreKitProviding {
                 return .verified(
                     record(transaction, signedTransaction: verification.jwsRepresentation)
                 )
-            case .unverified:
-                return .unverified
+            case .unverified(_, let verificationError):
+                let bridged = verificationError as NSError
+                throw AppStoreUnverifiedTransactionError(
+                    verificationDomain: bridged.domain,
+                    verificationCode: bridged.code
+                )
             }
         case .userCancelled:
             return .cancelled
