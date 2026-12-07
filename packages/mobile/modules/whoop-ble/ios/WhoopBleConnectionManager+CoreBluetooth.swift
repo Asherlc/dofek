@@ -6,13 +6,12 @@ extension WhoopBleConnectionManager {
     func handleCentralManagerPoweredOn() {
         NSLog("[WhoopBLE] centralManager poweredOn")
 
-        if let pending = pendingPoweredOnCompletion, let manager = centralManager {
+        if !findCompletions.isEmpty, state != .scanning, let manager = centralManager {
             NSLog("[WhoopBLE] resolving pending findWhoop after poweredOn")
-            pendingPoweredOnCompletion = nil
-            performFind(manager: manager, completion: pending)
+            performFind(manager: manager)
         }
 
-        if connectedPeripheral == nil && pendingPoweredOnCompletion == nil && autoReconnect {
+        if connectedPeripheral == nil && findCompletions.isEmpty && autoReconnect {
             NSLog("[WhoopBLE] no strap connected, starting background scan for WHOOP")
             centralManager?.scanForPeripherals(
                 withServices: WhoopBleConstants.allServiceUUIDs,
@@ -50,20 +49,14 @@ extension WhoopBleConnectionManager {
         }
     }
 
-    func handlePeripheralDiscovered(_ peripheral: any WhoopBlePeripheralConnection) {
+    func handlePeripheralDiscovered(_ peripheral: any WhoopBlePeripheralConnection, advertisedServices: [CBUUID]?) {
         if state == .scanning {
             centralManager?.stopScan()
             setState(.idle)
-
-            let result: [String: Any?] = [
-                "id": peripheral.identifier.uuidString,
-                "name": peripheral.name,
-            ]
-            if findCompletion != nil {
-                connectionDiagnostics.lastFindResult = (peripheral.identifier, .scan)
-            }
-            findCompletion?(result)
-            findCompletion = nil
+            finishFindSelection(
+                peripheralId: peripheral.identifier, name: peripheral.name, source: .scan,
+                scan: WhoopBleScanDiagnostics(advertisedServices: advertisedServices)
+            )
             return
         }
 
@@ -74,7 +67,10 @@ extension WhoopBleConnectionManager {
             setConnectedPeripheral(peripheral)
             peripheral.delegate = bleDelegate
             setState(.connecting)
-            recordConnectionEvent("connect_requested", reason: "scan_reconnect")
+            recordConnectionEvent(
+                "connect_requested", reason: "scan_reconnect",
+                scan: WhoopBleScanDiagnostics(advertisedServices: advertisedServices)
+            )
             peripheral.connect()
             startHandshakeTimeout(for: peripheral)
         }

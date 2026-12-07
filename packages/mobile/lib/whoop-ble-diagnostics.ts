@@ -18,7 +18,9 @@ export type WhoopCaptureStats = Pick<
 >;
 export type WhoopSyncTrigger =
   | "initial"
+  | "initial_settled"
   | "foreground"
+  | "foreground_settled"
   | "periodic"
   | "background"
   | "connection"
@@ -79,6 +81,14 @@ export class WhoopBleDiagnostics {
               discoveredRequestedServiceUUIDs:
                 nativeEvent.discoveredRequestedServiceUUIDs?.join(",") || undefined,
               lastFindSource: nativeEvent.lastFindSource,
+            }
+          : {}),
+        ...(nativeEvent.scanServiceUUIDs
+          ? {
+              scanServiceUUIDs: nativeEvent.scanServiceUUIDs.join(","),
+              advertisedWhoopServiceCount: nativeEvent.advertisedWhoopServiceUUIDs?.length,
+              advertisedWhoopServiceUUIDs:
+                nativeEvent.advertisedWhoopServiceUUIDs?.join(",") || undefined,
             }
           : {}),
         ...(nativeEvent.historySummary

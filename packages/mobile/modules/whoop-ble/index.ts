@@ -232,7 +232,11 @@ const WhoopConnectionEventSchema = z.object({
   serviceDiscoveryResult: z.enum(["unavailable", "empty", "returned"]).optional(),
   discoveredServiceCount: DiagnosticCountSchema.optional(),
   discoveredRequestedServiceUUIDs: z.array(z.string().max(36)).max(8).optional(),
-  lastFindSource: z.enum(["active_connection", "system_connected", "scan"]).optional(),
+  lastFindSource: z
+    .enum(["active_connection", "retained_peripheral", "system_connected", "scan"])
+    .optional(),
+  scanServiceUUIDs: z.array(z.string().max(36)).max(8).optional(),
+  advertisedWhoopServiceUUIDs: z.array(z.string().max(36)).max(8).optional(),
 });
 
 function connectionDiagnosticsSchema(reportInvalidHistorySummary?: (error: z.ZodError) => void) {

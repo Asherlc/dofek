@@ -652,6 +652,30 @@ sample produces several channels. The
 these fields; KafkaJS documents the producer's
 [acknowledgment boundary](https://kafka.js.org/docs/producing#producing-messages).
 
+For a failed WHOOP search, look for `nativeEvent=find_finished` and read
+`reason` with `centralState`. `bluetooth_unavailable` means Bluetooth stayed
+unavailable while the search was waiting or became unavailable during scanning.
+`scan_timeout` means the filtered scan ended without picking a peripheral.
+`cancelled` means the search was interrupted, for example by an intentional disconnect.
+A successful find reports `active_connection`, `retained_peripheral`,
+`system_connected`, or `scan`. A retained peripheral can still be reconnecting.
+Join that entry to any `handshake_aborted` by native session, peripheral ID,
+and occurrence time.
+Automatic WHOOP sync reads the journal when its search or subsequent connection
+attempt settles, tagged `initial_settled` or `foreground_settled`.
+
+`scanServiceUUIDs` records the scan's filter. For a selected scan result,
+`advertisedWhoopServiceUUIDs` contains the supported UUIDs from the received
+advertisement.
+`advertisedWhoopServiceCount=0` means those fields arrived without a supported
+UUID. An absent count means Core Bluetooth did not supply the fields or the
+scan selected no device.
+[Core Bluetooth advertisement fields](https://developer.apple.com/documentation/corebluetooth/advertisement-data-retrieval-keys).
+
+Compare fresh pairing and foreground reconnect on the same iPad and strap.
+Record the strap model and firmware, and use a local unfiltered Bluetooth scan
+or full service inventory to investigate UUIDs outside the app's filter.
+
 Older mobile builds used memory-only queues and emitted `previous_buffer_checkpoint`,
 JavaScript `worker_started`/`upload_started`/`buffer_confirmed` events.
 Those historical events do not describe the native durable queue. Consult the

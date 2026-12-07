@@ -24,9 +24,11 @@ final class WhoopBleUnsupportedDeviceTests: XCTestCase {
                 let peripheral = TestWhoopPeripheralConnection()
                 peripheral.services = services
                 if result == "returned" {
-                    manager.findCompletion = { _ in }
+                    manager.findCompletions.append { _ in }
                     manager.setState(.scanning)
-                    manager.handlePeripheralDiscovered(peripheral)
+                    manager.handlePeripheralDiscovered(
+                        peripheral, advertisedServices: [WhoopBleConstants.gen4ServiceUUID, CBUUID(string: "DEAD")]
+                    )
                 }
                 manager.setConnectedPeripheral(peripheral)
                 manager.setState(.discoveringServices)
@@ -38,6 +40,15 @@ final class WhoopBleUnsupportedDeviceTests: XCTestCase {
                 XCTAssertEqual(entry["discoveredServiceCount"] as? Int, count)
                 XCTAssertEqual(entry["discoveredRequestedServiceUUIDs"] as? [String], knownUUIDs)
                 XCTAssertEqual(entry["lastFindSource"] as? String, result == "returned" ? "scan" : nil)
+                if result == "returned" {
+                    let selected = try XCTUnwrap(events.last { $0["event"] as? String == "find_finished" })
+                    XCTAssertEqual(selected["reason"] as? String, "scan")
+                    XCTAssertEqual(selected["peripheralId"] as? String, entry["peripheralId"] as? String)
+                    XCTAssertEqual(selected["scanServiceUUIDs"] as? [String],
+                                   WhoopBleConstants.allServiceUUIDs.map(\.uuidString))
+                    XCTAssertEqual(selected["advertisedWhoopServiceUUIDs"] as? [String],
+                                   [WhoopBleConstants.gen4ServiceUUID.uuidString])
+                }
                 XCTAssertEqual(manager.state, .idle)
             }
         }

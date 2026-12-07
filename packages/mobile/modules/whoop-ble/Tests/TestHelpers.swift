@@ -7,9 +7,11 @@ import XCTest
 final class TestWhoopCentralManager: WhoopBleCentralManaging {
     var state: CBManagerState = .poweredOn
     private(set) var isScanning = false
+    private(set) var scanCount = 0
 
     func scanForPeripherals(withServices serviceUUIDs: [CBUUID]?, options: [String: Any]?) {
         isScanning = true
+        scanCount += 1
     }
     func stopScan() { isScanning = false }
     func retrievePeripherals(withIdentifiers identifiers: [UUID]) -> [CBPeripheral] { [] }
