@@ -38,6 +38,16 @@ export interface AppStoreBillingTrpcClient {
 }
 
 const billingStatusQueryKey = [["billing", "status"]] as const;
+const NATIVE_REPORTED_BILLING_ERROR_CODE = "APP_STORE_BILLING_ERROR";
+
+function isNativeReportedBillingError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === NATIVE_REPORTED_BILLING_ERROR_CODE
+  );
+}
 
 export class AppStoreBillingService {
   readonly #native: AppStoreBillingNative;
@@ -73,7 +83,11 @@ export class AppStoreBillingService {
       }
       return result;
     } catch (error: unknown) {
-      captureException(error, { source: "app-store-billing-subscribe" });
+      // The native bridge owns APP_STORE_BILLING_ERROR reporting: it captures the
+      // StoreKit error before rejecting, so a JS capture here would duplicate it.
+      if (!isNativeReportedBillingError(error)) {
+        captureException(error, { source: "app-store-billing-subscribe" });
+      }
       throw error;
     }
   }

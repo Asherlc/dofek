@@ -1,5 +1,27 @@
 # Production Incident Baseline
 
+## 2026-12-07 — StoreKit subscription failure reported twice
+
+- **Impact.** One production subscription attempt by one user failed at 15:13:49
+  UTC. Native `StoreKitError.unknown (Code: 2)` and JS `Unable to Complete Request`
+  arrived about 10 ms apart on the same trace.
+  [Native event](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-3D) ·
+  [JS event](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-3E) ·
+  [Trace](https://east-bay-software.sentry.io/explore/traces/trace/f24942461745420cac560ca2b701afd8)
+- **Cause.** The native bridge captures the StoreKit error with `SentrySDK.capture`
+  before rejecting with `APP_STORE_BILLING_ERROR`, and the JS catch captured the
+  same failure again. The underlying purchase failure remains unresolved.
+  [Bridge](../packages/mobile/modules/app-store-billing/ios/AppStoreBillingModule.swift#L139-L144) ·
+  [Apple StoreKitError.unknown](https://developer.apple.com/documentation/storekit/storekiterror/unknown.md)
+- **Fix and follow-up.** The subscription handler skips a second JavaScript report
+  for the native error code. Settings still receives the original error, and
+  JavaScript continues to capture other bridge and server errors. The focused
+  regression verified that the native rejection propagates without a second
+  capture and that another bridge error still produces a report. After rollout,
+  check for repeat events. The underlying purchase failure remains open for
+  investigation. [Billing service](../packages/mobile/lib/app-store-billing.ts) ·
+  [Regression test](../packages/mobile/lib/app-store-billing.test.ts)
+
 ## 2026-12-04 — PostgreSQL rejected provider sync history connections
 
 - **Impact and evidence.** PostgreSQL logged two `FATAL: sorry, too many clients

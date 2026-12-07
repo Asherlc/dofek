@@ -164,6 +164,32 @@ describe("AppStoreBillingService", () => {
     });
   });
 
+  it("propagates a native-reported StoreKit failure without capturing it again", async () => {
+    const fixture = createFixture();
+    const nativeError = Object.assign(new Error("Unable to Complete Request"), {
+      code: "APP_STORE_BILLING_ERROR",
+    });
+    vi.mocked(fixture.native.purchase).mockRejectedValueOnce(nativeError);
+
+    await expect(fixture.service.subscribe()).rejects.toBe(nativeError);
+
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it("still captures other App Store bridge failures from purchase", async () => {
+    const fixture = createFixture();
+    const nativeError = Object.assign(new Error("The App Store account token must be a UUID."), {
+      code: "APP_STORE_INVALID_ACCOUNT_TOKEN",
+    });
+    vi.mocked(fixture.native.purchase).mockRejectedValueOnce(nativeError);
+
+    await expect(fixture.service.subscribe()).rejects.toBe(nativeError);
+
+    expect(mockCaptureException).toHaveBeenCalledWith(nativeError, {
+      source: "app-store-billing-subscribe",
+    });
+  });
+
   it("treats purchase cancellation as a successful user outcome", async () => {
     const fixture = createFixture({ purchaseResult: { outcome: "cancelled" } });
 
