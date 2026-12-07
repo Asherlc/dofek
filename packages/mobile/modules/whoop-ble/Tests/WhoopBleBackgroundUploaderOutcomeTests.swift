@@ -175,8 +175,8 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertTrue(outcomes.compactMap(\.connectionLossRecoveryDuration).isEmpty)
         XCTAssertEqual(errors.count, 1)
         let capturedError = try XCTUnwrap(errors.first as NSError?)
-        let exceptionContext = capturedError.userInfo[WhoopUploadTelemetry.contextKey] as? [String: Any]
-        XCTAssertNil(exceptionContext?["uploadAttemptId"])
+        let exceptionContext = try XCTUnwrap(capturedError.userInfo[WhoopUploadTelemetry.contextKey] as? [String: Any])
+        XCTAssertNil(exceptionContext["uploadAttemptId"])
 
         try uploader.append(deviceId: "a", samplesByStream: [.sensorRecords: rows])
         try uploader.configure(userId: "alice", serverURL: "https://example.com", token: "refreshed", headers: [:])

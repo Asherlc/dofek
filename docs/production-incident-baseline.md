@@ -16,8 +16,8 @@
   batches had also been published before iOS reported the disconnect, and the
   retry published them again. All three streams continued publishing from the
   same queue generation after the 16:49 UTC failures. The existing uploader
-  kept the reservations eligible for retry. The 30-second per-stream deadline
-  limits attempts driven by subsequent capture and lifecycle events.
+  kept the reservations eligible for retry. A 30-second per-stream delay limits
+  capture-triggered retries. An explicit lifecycle flush can retry sooner.
   [Apple's URL loading error](https://developer.apple.com/documentation/foundation/nsurlerrornetworkconnectionlost-swift.var) ·
   [Shipped upload policy](https://github.com/Asherlc/dofek/pull/3612) ·
   [Server publication telemetry](../packages/server/src/lib/sensor-upload-telemetry.ts).

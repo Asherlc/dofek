@@ -98,7 +98,12 @@ describe("SensorUploadTelemetry", () => {
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain(error.message);
     expect(captureException).toHaveBeenCalledWith(error, {
       tags: { source: "whoop-ble-push-realtime-data" },
-      extra: expect.objectContaining({ batchId, bufferInstanceId, userId: "user-1" }),
+      extra: expect.objectContaining({
+        batchId,
+        bufferInstanceId,
+        userId: "user-1",
+        uploadAttemptId,
+      }),
     });
   });
 

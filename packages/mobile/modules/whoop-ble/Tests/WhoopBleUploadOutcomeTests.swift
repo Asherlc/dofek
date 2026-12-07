@@ -3,6 +3,24 @@ import XCTest
 @testable import WhoopBLE
 
 extension WhoopBleBackgroundUploaderTests {
+    func testNetworkPathChangeUsesTheLastObservationInsideTheTaskInterval() {
+        let wifi = WhoopUploadNetworkPath(status: "satisfied", interface: "wifi")
+        let cellular = WhoopUploadNetworkPath(status: "satisfied", interface: "cellular")
+        let changes = [
+            WhoopUploadNetworkPathChange(previous: wifi, current: cellular, observedAtMs: 100),
+            WhoopUploadNetworkPathChange(previous: cellular, current: wifi, observedAtMs: 180),
+            WhoopUploadNetworkPathChange(previous: wifi, current: cellular, observedAtMs: 240),
+            WhoopUploadNetworkPathChange(previous: cellular, current: wifi, observedAtMs: 300),
+        ]
+
+        let change = WhoopUploadNetworkPathChange.latest(in: changes, startedAtMs: 150, endedAtMs: 250)
+        XCTAssertEqual(change?.observedAtMs, 240)
+        XCTAssertEqual(change?.previous, wifi)
+        XCTAssertEqual(change?.current, cellular)
+        XCTAssertEqual(WhoopUploadNetworkPathChange.latest(in: changes, startedAtMs: 240, endedAtMs: 240)?.observedAtMs, 240)
+        XCTAssertNil(WhoopUploadNetworkPathChange.latest(in: changes, startedAtMs: 110, endedAtMs: 170))
+    }
+
     func testUnknownOutboxStateKeepsTheFailedAttemptUntilReconciliation() {
         let identity = "generation.batch"
         let attemptId = UUID().uuidString.lowercased()

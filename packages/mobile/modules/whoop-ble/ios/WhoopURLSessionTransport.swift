@@ -79,13 +79,12 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
         var cancelling = false
         var completed = false
         var replacement: Submission?
+        var networkPathChanges: [WhoopUploadNetworkPathChange] = []
     }
 
     private let queue = DispatchQueue(label: "app.dofek.whoop-ble.transport")
     private let networkMonitor = NWPathMonitor()
     private var networkPath: WhoopUploadNetworkPath?
-    private var previousNetworkPath: WhoopUploadNetworkPath?
-    private var networkPathChangedAtMs: Int64?
     private let makeSession: (URLSessionConfiguration, URLSessionDelegate, OperationQueue) -> URLSession
     private let beginExecution: BeginExecution
     private var deliveries: [String: Delivery] = [:]
@@ -155,11 +154,13 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
         }
         let current = WhoopUploadNetworkPath(status: status, interface: interface)
         guard current != networkPath else { return }
-        if let networkPath {
-            previousNetworkPath = networkPath
-            networkPathChangedAtMs = Self.milliseconds(Date())
-        }
+        let previous = networkPath
         networkPath = current
+        guard let previous else { return }
+        let change = WhoopUploadNetworkPathChange(previous: previous, current: current, observedAtMs: Self.milliseconds(Date()))
+        for (identity, delivery) in deliveries where !delivery.key.legacy && !delivery.completed && !delivery.cancelling {
+            deliveries[identity]?.networkPathChanges.append(change)
+        }
     }
 
     private func key(_ session: URLSession, _ task: URLSessionTask) -> TaskKey {
@@ -343,11 +344,17 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
                 cellular: $0.isCellular
             )
         }
+        let taskCreatedAtMs = Self.milliseconds(metrics.taskInterval.start)
+        let pathChange = WhoopUploadNetworkPathChange.latest(
+            in: deliveries[identity]?.networkPathChanges ?? [],
+            startedAtMs: taskCreatedAtMs, endedAtMs: Self.milliseconds(metrics.taskInterval.end)
+        )
         timingByTask[key] = WhoopUploadTiming(
-            taskCreatedAtMs: Self.milliseconds(metrics.taskInterval.start),
+            taskCreatedAtMs: taskCreatedAtMs,
             fetchStartedAtMs: metrics.transactionMetrics.compactMap(\.fetchStartDate).min().map(Self.milliseconds),
             requestStartedAtMs: metrics.transactionMetrics.compactMap(\.requestStartDate).min().map(Self.milliseconds),
-            transaction: transaction
+            transaction: transaction,
+            networkPathChange: pathChange
         )
     }
 
@@ -390,10 +397,7 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
         let executionInterruption = delivery.execution?.interruption
         let uploadAttemptId = key.legacy ? nil : task.originalRequest?.value(forHTTPHeaderField: Self.attemptHeader)
         let uploadAttempt = uploadAttemptId.map {
-            WhoopUploadAttempt(
-                id: $0, timing: timing, networkPath: networkPath, previousNetworkPath: previousNetworkPath,
-                networkPathChangedAtMs: networkPathChangedAtMs, executionInterruptedAtMs: executionInterruption?.occurredAtMs
-            )
+            WhoopUploadAttempt(id: $0, timing: timing, executionInterruptedAtMs: executionInterruption?.occurredAtMs)
         }
         let context = WhoopUploadCompletionContext(
             attempt: delivery.attempt, responseURL: response?.url, taskIdentifier: key.id,

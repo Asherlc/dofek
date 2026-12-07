@@ -221,6 +221,7 @@ function request(
   app: express.Express,
   method: string,
   path: string,
+  headers: http.OutgoingHttpHeaders = {},
 ): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const server = app.listen(0, "127.0.0.1", () => {
@@ -230,14 +231,17 @@ function request(
         reject(new Error("unexpected address"));
         return;
       }
-      const req = http.request({ hostname: "127.0.0.1", port: addr.port, path, method }, (res) => {
-        let body = "";
-        res.on("data", (chunk) => (body += chunk));
-        res.on("end", () => {
-          server.close();
-          resolve({ status: res.statusCode ?? 0, body });
-        });
-      });
+      const req = http.request(
+        { hostname: "127.0.0.1", port: addr.port, path, method, headers },
+        (res) => {
+          let body = "";
+          res.on("data", (chunk) => (body += chunk));
+          res.on("end", () => {
+            server.close();
+            resolve({ status: res.statusCode ?? 0, body });
+          });
+        },
+      );
       req.on("error", (err) => {
         server.close();
         reject(err);
@@ -808,18 +812,24 @@ describe("main", () => {
     expect(getAccessWindowForUser).toHaveBeenCalledWith(fakeDb, "user-1", "UTC");
   });
 
-  it("passes the upload attempt ID set by the HTTP boundary into the request context", async () => {
+  it("passes the normalized upload attempt ID from an HTTP request into tRPC context", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
-    createApp(createDatabaseFromEnv(), makeMockSensorStore());
-    const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
+    mockCreateExpressMiddleware.mockImplementationOnce(({ createContext }) => {
+      const router = express.Router();
+      router.post("/whoopBleSync.pushRealtimeData", async (req, res) => {
+        const context = await createContext({ req, res });
+        res.json({ uploadAttemptId: context.uploadAttemptId });
+      });
+      return router;
+    });
+    const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
     const uploadAttemptId = "5469db30-09c7-4121-91de-65e8adfbe2a0";
 
-    const context = await middlewareOptions?.createContext({
-      req: { headers: {} },
-      res: { locals: { uploadAttemptId } },
+    const response = await request(app, "POST", "/api/trpc/whoopBleSync.pushRealtimeData", {
+      "x-dofek-upload-attempt-id": uploadAttemptId.toUpperCase(),
     });
 
-    expect(context?.uploadAttemptId).toBe(uploadAttemptId);
+    expect(response).toEqual({ status: 200, body: JSON.stringify({ uploadAttemptId }) });
   });
 
   it("omits a non-string upload attempt ID from the request context", async () => {

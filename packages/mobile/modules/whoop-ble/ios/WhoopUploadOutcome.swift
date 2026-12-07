@@ -5,6 +5,7 @@ struct WhoopUploadTiming {
     let fetchStartedAtMs: Int64?
     let requestStartedAtMs: Int64?
     var transaction: WhoopUploadTransaction?
+    var networkPathChange: WhoopUploadNetworkPathChange?
 
     var requestStartDelayMs: Int64? {
         guard let requestStartedAtMs, requestStartedAtMs >= taskCreatedAtMs else { return nil }
@@ -46,12 +47,19 @@ struct WhoopUploadNetworkPath: Equatable {
     let interface: String
 }
 
+struct WhoopUploadNetworkPathChange {
+    let previous: WhoopUploadNetworkPath
+    let current: WhoopUploadNetworkPath
+    let observedAtMs: Int64
+
+    static func latest(in changes: [Self], startedAtMs: Int64, endedAtMs: Int64) -> Self? {
+        changes.last { $0.observedAtMs >= startedAtMs && $0.observedAtMs <= endedAtMs }
+    }
+}
+
 struct WhoopUploadAttempt {
     let id: String
     var timing: WhoopUploadTiming?
-    var networkPath: WhoopUploadNetworkPath?
-    var previousNetworkPath: WhoopUploadNetworkPath?
-    var networkPathChangedAtMs: Int64?
     var executionInterruptedAtMs: Int64?
 }
 
@@ -146,11 +154,12 @@ struct WhoopUploadOutcome {
         data["recoveredFromUploadAttemptId"] = recoveredFromUploadAttemptId
         data["transportErrorDomain"] = transportErrorDomain
         data["transportErrorCode"] = transportErrorCode
-        data["networkPathStatus"] = uploadAttempt.networkPath?.status
-        data["networkPathInterface"] = uploadAttempt.networkPath?.interface
-        data["previousNetworkPathStatus"] = uploadAttempt.previousNetworkPath?.status
-        data["previousNetworkPathInterface"] = uploadAttempt.previousNetworkPath?.interface
-        data["networkPathChangedAtMs"] = uploadAttempt.networkPathChangedAtMs
+        let pathChange = uploadAttempt.timing?.networkPathChange
+        data["networkPathStatus"] = pathChange?.current.status
+        data["networkPathInterface"] = pathChange?.current.interface
+        data["previousNetworkPathStatus"] = pathChange?.previous.status
+        data["previousNetworkPathInterface"] = pathChange?.previous.interface
+        data["networkPathChangedAtMs"] = pathChange?.observedAtMs
         data["executionInterruptedAtMs"] = uploadAttempt.executionInterruptedAtMs
         if let transaction {
             data.merge(transaction.sentryData) { _, value in value }

@@ -178,14 +178,16 @@ private final class WhoopQueueWriteDailySubscriber: NSObject, MXMetricManagerSub
 }
 
 extension WhoopBleModule {
-    /// Install during native Sentry initialization so retired cleanup logs and
-    /// daily write aggregates cannot inherit the current account.
+    /// Install during native Sentry initialization to scrub account attribution
+    /// from cleanup, upload attempt, and daily write logs.
     public static func configureCleanupLogAttribution(_ options: Sentry.Options) {
         let beforeSendLog = options.beforeSendLog
         options.beforeSendLog = { log in
             let operation = log.attributes["operation"]?.value as? String
-            if operation == "disableUploads" {
-                for key in ["user.id", "user.name", "user.email"] {
+            let isUploadAttempt = operation == WhoopBleUploadRuntime.uploadAttemptLogOperation
+            let accountAttributes = ["user.id", "user.name", "user.email"]
+            if operation == "disableUploads" || isUploadAttempt {
+                for key in accountAttributes {
                     log.attributes.removeValue(forKey: key)
                 }
             }
@@ -196,8 +198,8 @@ extension WhoopBleModule {
             } else {
                 filtered = log
             }
-            if operation == WhoopBleUploadRuntime.uploadAttemptLogOperation {
-                for key in ["user.id", "user.name", "user.email"] {
+            if isUploadAttempt {
+                for key in accountAttributes {
                     filtered.attributes.removeValue(forKey: key)
                 }
             }

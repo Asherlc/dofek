@@ -7,6 +7,9 @@ extension WhoopBleModuleTests {
         let options = Sentry.Options()
         let attempt = SentryLog(level: .info, body: "WHOOP upload attempt", attributes: [
             "operation": .init(string: "whoop_upload_attempt"),
+            "user.id": .init(string: "account-A"),
+            "user.name": .init(string: "Synthetic account-A"),
+            "user.email": .init(string: "account-A@sentry.example"),
         ])
         let replacement = SentryLog(level: .info, body: attempt.body, attributes: [
             "uploadAttemptId": .init(string: "5469db30-09c7-4121-91de-65e8adfbe2a0"),
@@ -14,7 +17,12 @@ extension WhoopBleModuleTests {
             "user.name": .init(string: "Synthetic account-B"),
             "user.email": .init(string: "account-B@sentry.example"),
         ])
-        options.beforeSendLog = { _ in replacement }
+        options.beforeSendLog = { input in
+            XCTAssertNil(input.attributes["user.id"])
+            XCTAssertNil(input.attributes["user.name"])
+            XCTAssertNil(input.attributes["user.email"])
+            return replacement
+        }
         WhoopBleModule.configureCleanupLogAttribution(options)
 
         let filtered = try XCTUnwrap(options.beforeSendLog?(attempt))
