@@ -73,6 +73,40 @@ it("honors caller cancellation while the service-unavailable observer is pending
   }
 });
 
+it("honors cancellation triggered inside the observer", async () => {
+  const controller = new AbortController();
+  const reason = new DOMException("Canceled by the caller", "AbortError");
+  const fetchFn = createRateLimitAwareFetch(async () => new Response(null, { status: 503 }), {
+    providerId: "example",
+    onServiceUnavailable: async () => {
+      controller.abort(reason);
+    },
+  });
+
+  await expect(fetchFn("https://example.com/data", { signal: controller.signal })).rejects.toBe(
+    reason,
+  );
+});
+
+it("removes the cancellation listener after an async observer settles normally", async () => {
+  const signal = new AbortController().signal;
+  const addListener = vi.spyOn(signal, "addEventListener");
+  const removeListener = vi.spyOn(signal, "removeEventListener");
+  await expect(
+    fetchWithRateLimitHandling(
+      async () => new Response(null, { status: 503 }),
+      "https://example.com/data",
+      { signal },
+      {
+        createRateLimitError: () => new Error("Rate limited"),
+        onServiceUnavailable: async () => {},
+      },
+    ),
+  ).rejects.toBeInstanceOf(ProviderServiceUnavailableError);
+  expect(addListener).toHaveBeenCalledOnce();
+  expect(removeListener).toHaveBeenCalledExactlyOnceWith("abort", addListener.mock.calls[0][1]);
+});
+
 it("observes HTTP responses before classification without consuming their body", async () => {
   const onResponse = vi.fn();
   const response = new Response("limited", { status: 429 });

@@ -237,10 +237,9 @@ describe("Trailforks OAuth configuration", () => {
           accessToken: "tf-access",
           refreshToken: "tf-refresh",
         });
-        expect(captureException).toHaveBeenCalledExactlyOnceWith(
-          accountingFailure,
-          expect.any(Object),
-        );
+        expect(captureException).toHaveBeenCalledExactlyOnceWith(accountingFailure, {
+          tags: { provider: "trailforks", phase: "oauth-rate-limit-accounting" },
+        });
       } finally {
         recordSuccess.mockRestore();
         captureException.mockRestore();
