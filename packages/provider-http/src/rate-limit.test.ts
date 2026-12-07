@@ -150,19 +150,25 @@ it("awaits the service-unavailable observer before delivering the HTTP failure",
   }
 });
 
-it("delivers response status to the observer if reading the upstream body fails", async () => {
-  const bodyFailure = new TypeError("response body truncated");
-  const body = new ReadableStream({ start: (controller) => controller.error(bodyFailure) });
-  const response = new Response(body, { status: 503 });
-  const onServiceUnavailable = vi.fn();
-  const fetchFn = createRateLimitAwareFetch(async () => response, {
-    providerId: "example",
-    onServiceUnavailable,
-  });
+it.each([new TypeError("response body truncated"), "stream closed unexpectedly"])(
+  "delivers response status to the observer when the body rejects with %s",
+  async (bodyFailure) => {
+    const body = new ReadableStream({ start: (controller) => controller.error(bodyFailure) });
+    const response = new Response(body, { status: 503 });
+    const onServiceUnavailable = vi.fn();
+    const fetchFn = createRateLimitAwareFetch(async () => response, {
+      providerId: "example",
+      onServiceUnavailable,
+    });
 
-  await expect(fetchFn("https://api.example.com/data")).rejects.toBe(bodyFailure);
-  expect(onServiceUnavailable).toHaveBeenCalledExactlyOnceWith(bodyFailure, response, true);
-});
+    await expect(fetchFn("https://api.example.com/data")).rejects.toBe(bodyFailure);
+    expect(onServiceUnavailable).toHaveBeenCalledExactlyOnceWith(
+      bodyFailure instanceof Error ? bodyFailure : expect.objectContaining({ cause: bodyFailure }),
+      response,
+      true,
+    );
+  },
+);
 
 function createMockAdaptiveStore(): AdaptiveRateLimitStore & {
   awaitAdmission: CallableVitestMock;

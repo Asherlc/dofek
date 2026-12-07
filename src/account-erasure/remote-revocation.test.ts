@@ -311,6 +311,13 @@ describe("remote account revocation", () => {
     expect(existingRevoke).toHaveBeenCalledOnce();
     expect(fallbackRevoke).toHaveBeenCalledOnce();
     expect(remoteMocks.revokeToken).toHaveBeenCalledTimes(2);
+    for (const token of [tokenSet.accessToken, tokenSet.refreshToken]) {
+      expect(remoteMocks.revokeToken).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: "fallback-provider" }),
+        token,
+        fetchFn,
+      );
+    }
     expect(unregisterWebhook).toHaveBeenCalledWith("sub-1");
   });
 });

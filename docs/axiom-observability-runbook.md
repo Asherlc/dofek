@@ -127,11 +127,14 @@ The collector forwards the following application counters to
 | `provider.auth.events` | `provider`, `event` | Credential lifecycle events. Filter for `sign_in_failed` or `refresh_failed` to see failures. |
 | `whoop.alarm.network.failures` | `phase` | Confirmed WHOOP alarm transport failures. `phase` is `queue` or `worker`. |
 
-Count confirmed upstream 5xx responses when the integration operation fails
-after its retries. Recovered attempts are excluded. R2 and Stripe use the
-terminal wire response after SDK retries. Use stable labels and omit URLs,
-request bodies, and identifiers. An integration may replace an error to remove
-sensitive content while retaining its recorded failure provenance. Confirmed
+Count confirmed 5xx responses when an external HTTP operation fails. The
+shared provider fetch wrapper treats each request as an operation and records
+its terminal response. R2 and Stripe record after SDK retries. WHOOP defers
+recording until its retrying client returns a failure. Recovered attempts within
+those operations are excluded. A later job retry starts a new operation. Use
+stable labels and omit URLs, request bodies, and identifiers. An integration
+may replace an error to remove sensitive content while retaining its recorded
+failure provenance. Confirmed
 upstream failures stay out of exception tracking. Unclassified exceptions and
 mixed failures still report to error tracking.
 [Upstream metric recording](../src/lib/upstream-http-metrics.ts)

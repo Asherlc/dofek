@@ -36,8 +36,9 @@ import {
 
 const { SyncJobContext } = await import("./sync-job-context.ts");
 const { SyncProcessingOperation } = await import("./sync-processing-operation.ts");
-const { handleSyncProviderFailure, recordProviderSyncFailures, throwRetryableSyncResultError } =
-  await import("./sync-provider-failure.ts");
+const { handleSyncProviderFailure, throwRetryableSyncResultError } = await import(
+  "./sync-provider-failure.ts"
+);
 async function runSyncJob(job: SyncJob, db: SyncDatabase, signal?: AbortSignal) {
   const context = await SyncJobContext.create(job, db, signal);
   const providers = mockGetEnabledSyncProviders().filter(
@@ -74,7 +75,13 @@ describe("sync-provider-failure", () => {
       const failure = await fetchFn(endpoint).catch((error: unknown) => error);
       expect(isRecordedUpstreamHttpServerError(failure)).toBe(false);
 
-      recordProviderSyncFailures("whoop", "unknown", [failure]);
+      const provider = createMockProvider({
+        id: "whoop",
+        name: "WHOOP",
+        sync: vi.fn().mockRejectedValue(failure),
+      });
+      mockGetEnabledSyncProviders.mockReturnValue([provider]);
+      await runSyncJob(createMockJob({ providerId: "whoop" }), mockDb);
 
       expect(isRecordedUpstreamHttpServerError(failure)).toBe(true);
       expect(mockCaptureException).not.toHaveBeenCalled();

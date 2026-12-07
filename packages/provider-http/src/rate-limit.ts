@@ -154,7 +154,13 @@ export async function fetchWithRateLimitHandling(
     try {
       responseBody = await response.text();
     } catch (error: unknown) {
-      if (error instanceof Error) await options.onServiceUnavailable?.(error, response, true);
+      await options.onServiceUnavailable?.(
+        error instanceof Error
+          ? error
+          : new Error("Upstream response body read failed", { cause: error }),
+        response,
+        true,
+      );
       throw error;
     }
     const createServiceUnavailableError =
