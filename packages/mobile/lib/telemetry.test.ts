@@ -937,6 +937,39 @@ describe("ios telemetry", () => {
     );
   });
 
+  it("keeps PostHog and OTel while skipping Sentry for an already-reported error", async () => {
+    vi.stubGlobal("__DEV__", false);
+    process.env.EXPO_PUBLIC_SENTRY_DSN = "https://key@sentry.example/789";
+    process.env.EXPO_PUBLIC_OTEL_ENDPOINT = "https://api.axiom.co/v1/logs";
+
+    const mod = await import("./telemetry");
+    mod.initTelemetry();
+
+    const error = new Error("Unable to Complete Request");
+    mod.captureException(
+      error,
+      { source: "app-store-billing-subscribe" },
+      { sentryAlreadyReported: true },
+    );
+
+    expect(mocks.mockCaptureException).not.toHaveBeenCalled();
+    expect(posthogMocks.captureException).toHaveBeenCalledWith(error, {
+      ...runtimeContext,
+      source: "app-store-billing-subscribe",
+    });
+    expect(mocks.mockEmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        severityText: "ERROR",
+        body: `[exception] ${error.message}`,
+        attributes: {
+          ...runtimeContext,
+          source: "app-store-billing-subscribe",
+          errorName: "Error",
+        },
+      }),
+    );
+  });
+
   it("captureException emits an OTel ERROR record when OTel is configured", async () => {
     process.env.EXPO_PUBLIC_SENTRY_DSN = "https://key@sentry.example/789";
     process.env.EXPO_PUBLIC_OTEL_ENDPOINT = "https://api.axiom.co/v1/logs";

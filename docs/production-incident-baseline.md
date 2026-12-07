@@ -9,17 +9,21 @@
   [JS event](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-3E) ·
   [Trace](https://east-bay-software.sentry.io/explore/traces/trace/f24942461745420cac560ca2b701afd8)
 - **Cause.** The native bridge captures the StoreKit error with `SentrySDK.capture`
-  before rejecting with `APP_STORE_BILLING_ERROR`, and the JS catch captured the
-  same failure again. The underlying purchase failure remains unresolved.
+  before rejecting with `APP_STORE_BILLING_ERROR`, and the JavaScript subscription
+  handler reported the same failure to Sentry again. Restore and other async billing
+  operations shared the same bridge rejection path. The underlying purchase
+  failure remains unresolved.
   [Bridge](../packages/mobile/modules/app-store-billing/ios/AppStoreBillingModule.swift#L139-L144) ·
   [Apple StoreKitError.unknown](https://developer.apple.com/documentation/storekit/storekiterror/unknown.md)
-- **Fix and follow-up.** The subscription handler skips a second JavaScript report
-  for the native error code. Settings still receives the original error, and
-  JavaScript continues to capture other bridge and server errors. The focused
-  regression verified that the native rejection propagates without a second
-  capture and that another bridge error still produces a report. After rollout,
-  check for repeat events. The underlying purchase failure remains open for
-  investigation. [Billing service](../packages/mobile/lib/app-store-billing.ts) ·
+- **Fix and follow-up.** The app passes a `sentryAlreadyReported` flag at the existing
+  telemetry boundary, so the native error yields one Sentry event while JavaScript
+  still records PostHog and OTel. Settings still receives the original error, and
+  other bridge and server errors keep their Sentry reports. The focused regression
+  verified that the native rejection propagates without a second Sentry event, that
+  PostHog and OTel remain, and that another bridge error still reports. After
+  rollout, check for repeat events.
+  [Billing service](../packages/mobile/lib/app-store-billing.ts) ·
+  [Telemetry](../packages/mobile/lib/telemetry.ts) ·
   [Regression test](../packages/mobile/lib/app-store-billing.test.ts)
 
 ## 2026-12-04 — PostgreSQL rejected provider sync history connections
