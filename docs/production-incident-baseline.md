@@ -41867,3 +41867,20 @@ Local qualification and CI are separate from production throughput acceptance. T
   repeat the same read-only bucket and prefix listing from the worker. Sentry's
   HTTP breadcrumbs identified the operation and retry count, while the generic
   exception did not include provider request identifiers.
+
+## 2026-12-07 (UTC) — GitHub Actions disruption delayed PR #3629 verification
+
+- **Impact and evidence.** GitHub reported Actions queueing and execution delays
+  at 19:32 UTC. At 19:50 UTC the CI workflow for the updated PR head had yet to
+  appear in `gh run list`, delaying merge verification. No production user
+  impact was identified from the delay. [GitHub incident](https://www.githubstatus.com/incidents/53t083fsgv4t)
+  · [PR #3629](https://github.com/Asherlc/dofek/pull/3629).
+- **Cause and validation.** GitHub applied mitigations and reported a remaining
+  backlog. GitHub had not published the underlying cause at the time of the
+  check. The earlier failed PR run had separately exposed an account-erasure
+  test fixture that returned HTTP 500 to both Brevo and PostHog while expecting
+  a single failure. The updated fixture isolates the failing vendor, and focused
+  network fixtures cover the missing upstream 5xx branches. The full local
+  server unit suite and affected mutation checks passed. [Earlier failed unit job](https://github.com/Asherlc/dofek/actions/runs/47890873120/job/146881384427).
+- **Follow-up.** Verify the required checks on the PR head as Actions processes
+  the backlog. Merge verification remains pending until those checks finish.
