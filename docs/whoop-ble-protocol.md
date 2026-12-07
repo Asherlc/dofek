@@ -683,6 +683,43 @@ incident's app/runtime version before applying either interpretation. The
 [October 28 incident](production-incident-baseline.md#2026-10-28--missing-whoop-bluetooth-heart-rate-for-afternoon-ride)
 records the transition and validation limits.
 
+#### Correlating an interrupted upload
+
+In Sentry Logs, filter on `operation:whoop_upload_attempt`. A failure log
+includes `uploadAttemptId`. The first retry that retires the same reservation
+in the same app process includes `recoveredFromUploadAttemptId`. The batch ID
+and queue generation join retries across app restarts and releases. Use the
+attempt ID to find the corresponding origin response and publication in Axiom.
+
+```apl
+['dofek-logs']
+| where tostring(['attributes.custom']['uploadAttemptId']) == 'replace-with-attempt-uuid'
+| project _time, body, trace_id,
+    responseOutcome = tostring(['attributes.custom']['responseOutcome']),
+    httpStatus = ['attributes.custom']['httpStatus'],
+    cfRay = tostring(['attributes.custom']['cfRay']),
+    batchId = tostring(['attributes.custom']['batchId'])
+| sort by _time asc
+```
+
+Compare the device's request and response timings, bytes transferred, latest
+observed network path change, and background execution end with the origin
+response. Request and response times and byte counts come from the last
+URLSession transaction. The same attempt ID can appear on several origin
+requests when URLSession makes multiple transactions for one task.
+The origin can finish writing a response while the client still reports no
+response bytes. Broker publication confirms delivery to Redpanda. The
+client's validated acknowledgment and outbox retirement confirm the device
+applied the response. Check publication on both sides of the error timestamp
+before counting repeat publications or missing samples.
+
+When Cloudflare request logs are available, use the Ray ID recorded at the
+origin to look up the edge and origin response statuses. The origin can only
+record requests that reach it. Traefik access logs cover server errors.
+[Cloudflare HTTP request fields](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/zone/http_requests/) ·
+[Traefik access log configuration](../deploy/docker-compose.yml) ·
+[Apple URLSession transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics).
+
 ### Verify six-axis motion on fresh recordings
 
 Record UTC intervals for a workout, a phone lock, and a real Bluetooth

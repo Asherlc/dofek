@@ -7,6 +7,7 @@ import os
 /// Dofek application bootstrap; excluded from the standalone protocol package.
 enum WhoopBleUploadRuntime {
     static let sessionIdentifier = "app.dofek.whoop-ble.upload.v1"
+    static let uploadAttemptLogOperation = "whoop_upload_attempt"
     private static let bootstrap = WhoopBleUploadBootstrap(makeUploader: { try makeUploader() }, reportError: reportNativeError)
 
     static func shared() throws -> WhoopBleBackgroundUploader {
@@ -57,6 +58,20 @@ enum WhoopBleUploadRuntime {
     }
 
     private static func reportNativeUploadOutcome(_ outcome: WhoopUploadOutcome) {
+        if let attemptLogData = outcome.attemptLogData {
+            var attributes = attemptLogData.compactMapValues { value -> SentryAttribute? in
+                switch value {
+                case let boolean as Bool: return .init(boolean: boolean)
+                case let number as Int64: return .init(integer: Int(clamping: number))
+                case let number as Int: return .init(integer: number)
+                case let string as String: return .init(string: string)
+                default: return nil
+                }
+            }
+            attributes["operation"] = .init(string: uploadAttemptLogOperation)
+            attributes["result"] = .init(string: outcome.reportsFailedUploadAttempt ? "failed" : "recovered")
+            SentrySDK.logger.info("WHOOP upload attempt", attributes: attributes)
+        }
         if outcome.isValidatedHttp5xxRejection { return }
         let breadcrumb = Breadcrumb(level: .info, category: "whoop.upload")
         breadcrumb.message = outcome.stage
@@ -180,6 +195,11 @@ extension WhoopBleModule {
                 filtered = result
             } else {
                 filtered = log
+            }
+            if operation == WhoopBleUploadRuntime.uploadAttemptLogOperation {
+                for key in ["user.id", "user.name", "user.email"] {
+                    filtered.attributes.removeValue(forKey: key)
+                }
             }
             if operation == WhoopQueueWriteMetrics.operation {
                 filtered.attributes = filtered.attributes.filter { WhoopQueueWriteMetrics.logAttributes.contains($0.key) }

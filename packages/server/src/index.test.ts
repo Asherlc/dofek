@@ -29,7 +29,8 @@ const mockCreateExpressMiddleware = vi.fn(
   (_options: {
     createContext: (input: {
       req: { headers: Record<string, string | string[] | undefined> };
-    }) => Promise<{ metricStreamPublisher?: unknown }>;
+      res: { locals: Record<string, unknown> };
+    }) => Promise<{ metricStreamPublisher?: unknown; uploadAttemptId?: string }>;
     onError?: (input: { error: TRPCError; path?: string }) => void;
   }) => express.Router(),
 );
@@ -706,7 +707,10 @@ describe("main", () => {
       await main();
       const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
       expect(middlewareOptions).toBeDefined();
-      const context = await middlewareOptions?.createContext({ req: { headers: {} } });
+      const context = await middlewareOptions?.createContext({
+        req: { headers: {} },
+        res: { locals: {} },
+      });
       expect(context?.metricStreamPublisher).toBe(metricStreamPublisher);
     } finally {
       listen.mockRestore();
@@ -781,6 +785,7 @@ describe("main", () => {
 
     await middlewareOptions?.createContext({
       req: { headers: { "x-timezone": "America/Los_Angeles" } },
+      res: { locals: {} },
     });
 
     expect(getAccessWindowForUser).toHaveBeenCalledWith(fakeDb, "user-1", "America/Los_Angeles");
@@ -798,9 +803,23 @@ describe("main", () => {
     createApp(fakeDb, makeMockSensorStore());
     const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
 
-    await middlewareOptions?.createContext({ req: { headers: {} } });
+    await middlewareOptions?.createContext({ req: { headers: {} }, res: { locals: {} } });
 
     expect(getAccessWindowForUser).toHaveBeenCalledWith(fakeDb, "user-1", "UTC");
+  });
+
+  it("passes the upload attempt ID set by the HTTP boundary into the request context", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    createApp(createDatabaseFromEnv(), makeMockSensorStore());
+    const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
+    const uploadAttemptId = "5469db30-09c7-4121-91de-65e8adfbe2a0";
+
+    const context = await middlewareOptions?.createContext({
+      req: { headers: {} },
+      res: { locals: { uploadAttemptId } },
+    });
+
+    expect(context?.uploadAttemptId).toBe(uploadAttemptId);
   });
 
   it("maps a missing authenticated profile to NOT_FOUND during context creation", async () => {
@@ -816,7 +835,9 @@ describe("main", () => {
     createApp(fakeDb, makeMockSensorStore());
     const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
 
-    await expect(middlewareOptions?.createContext({ req: { headers: {} } })).rejects.toMatchObject({
+    await expect(
+      middlewareOptions?.createContext({ req: { headers: {} }, res: { locals: {} } }),
+    ).rejects.toMatchObject({
       code: "NOT_FOUND",
       message: "Authenticated user profile not found",
     });
@@ -837,6 +858,7 @@ describe("main", () => {
     await expect(
       middlewareOptions?.createContext({
         req: { headers: { "x-timezone": "Not/A_Timezone" } },
+        res: { locals: {} },
       }),
     ).rejects.toMatchObject({
       code: "BAD_REQUEST",

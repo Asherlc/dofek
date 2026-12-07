@@ -18,6 +18,9 @@ final class WhoopURLSessionTransportTests: XCTestCase {
         var source: WhoopTransportURLProtocol?
         let (transport, request, file) = try makeTransport { upload in
             XCTAssertEqual(upload.request.value(forHTTPHeaderField: "X-Test-Delivery"), "ordinary")
+            let attemptId = upload.request.value(forHTTPHeaderField: "X-Dofek-Upload-Attempt-Id")
+            XCTAssertNotNil(attemptId.flatMap(UUID.init(uuidString:)))
+            XCTAssertEqual(attemptId, attemptId?.lowercased())
             lock.withLock { source = upload }
             started.fulfill()
         }
@@ -31,6 +34,10 @@ final class WhoopURLSessionTransportTests: XCTestCase {
             XCTAssertEqual(context.transportPath, "live")
             XCTAssertEqual(context.acceptsGzip, gzipAccepted)
             XCTAssertNotNil(context.taskIdentifier)
+            let requestAttemptId = lock.withLock {
+                source?.request.value(forHTTPHeaderField: "X-Dofek-Upload-Attempt-Id")
+            }
+            XCTAssertEqual(context.uploadAttempt?.id, requestAttemptId)
             completion.fulfill()
         }
 
@@ -410,6 +417,7 @@ extension WhoopURLSessionTransportTests {
             XCTAssertNil(status)
             XCTAssertEqual(context.attempt, 1)
             XCTAssertEqual(error as? WhoopUploadExecutionError, .denied)
+            XCTAssertNotNil(context.uploadAttempt?.executionInterruptedAtMs)
             completed.fulfill()
         }
         await reconcileTransport(transport)

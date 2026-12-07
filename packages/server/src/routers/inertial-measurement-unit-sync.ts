@@ -44,6 +44,7 @@ export const inertialMeasurementUnitSyncRouter = router({
       deviceId: input.deviceId,
       appVersion: ctx.appVersion,
       assetsVersion: ctx.assetsVersion,
+      uploadAttemptId: ctx.uploadAttemptId,
       telemetry: input.telemetry,
       inputSamples: input.samples,
       acceptedSamples: validSamples,

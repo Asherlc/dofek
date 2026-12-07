@@ -11,6 +11,7 @@ import { SensorUploadTelemetry, sensorUploadTelemetrySchema } from "./sensor-upl
 
 const batchId = "268dc563-bc67-4d37-8ff1-0067a7f7ce85";
 const bufferInstanceId = "9a5b18b9-6037-47b7-ac55-fc2484191178";
+const uploadAttemptId = "5469db30-09c7-4121-91de-65e8adfbe2a0";
 
 function startTelemetry() {
   const acceptedSamples = [
@@ -23,6 +24,7 @@ function startTelemetry() {
     deviceId: "WHOOP Strap",
     appVersion: "1.12.0",
     assetsVersion: "ota-1",
+    uploadAttemptId,
     telemetry: { batchId, bufferInstanceId },
     inputSamples: [...acceptedSamples, { timestamp: "invalid" }],
     acceptedSamples,
@@ -42,6 +44,7 @@ describe("SensorUploadTelemetry", () => {
       deviceId: "WHOOP Strap",
       appVersion: "1.12.0",
       assetsVersion: "ota-1",
+      uploadAttemptId,
       batchId,
       bufferInstanceId,
       inputSampleCount: 3,
@@ -63,6 +66,7 @@ describe("SensorUploadTelemetry", () => {
       expect.objectContaining({
         event: "upload_published",
         batchId,
+        uploadAttemptId,
         publishedRowCount: 6,
         boundary: "redpanda",
         elapsedMs: 123,
@@ -84,7 +88,12 @@ describe("SensorUploadTelemetry", () => {
     startTelemetry().failed(error);
     expect(logger.error).toHaveBeenCalledWith(
       "[sensor-upload] upload_failed",
-      expect.objectContaining({ event: "upload_failed", batchId, bufferInstanceId }),
+      expect.objectContaining({
+        event: "upload_failed",
+        batchId,
+        bufferInstanceId,
+        uploadAttemptId,
+      }),
     );
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain(error.message);
     expect(captureException).toHaveBeenCalledWith(error, {

@@ -133,7 +133,8 @@ final class TestWhoopUploadTransport: WhoopUploadTransport {
         body: String = "{\"result\":{\"data\":{\"inserted\":0}}}",
         responseURL: URL? = nil,
         acceptsGzip: Bool = false,
-        timing: WhoopUploadTiming? = nil
+        timing: WhoopUploadTiming? = nil,
+        uploadAttempt: WhoopUploadAttempt? = nil
     ) {
         let task = requests[index]
         guard requests.last(where: { $0.2 == task.2 })?.0 == task.0 else { return }
@@ -146,12 +147,12 @@ final class TestWhoopUploadTransport: WhoopUploadTransport {
                 attempt: attempts[task.2], responseURL: responseURL ?? task.0.url,
                 taskIdentifier: index + 1, transportPath: "test", acceptsGzip: acceptsGzip,
                 sentGzip: task.0.value(forHTTPHeaderField: "Content-Encoding") == "gzip",
-                timing: timing
+                timing: timing, uploadAttempt: uploadAttempt
             ),
             nil
         )
     }
-    func fail(_ index: Int, error: Error = URLError(.unknown)) {
+    func fail(_ index: Int, error: Error = URLError(.unknown), uploadAttempt: WhoopUploadAttempt? = nil) {
         let task = requests[index]
         tasks.removeAll { $0 == task.2 }
         onCompletion?(
@@ -159,7 +160,8 @@ final class TestWhoopUploadTransport: WhoopUploadTransport {
             nil,
             Data(),
             WhoopUploadCompletionContext(
-                attempt: attempts[task.2], responseURL: nil, taskIdentifier: index + 1, transportPath: "test"
+                attempt: attempts[task.2], responseURL: nil, taskIdentifier: index + 1, transportPath: "test",
+                uploadAttempt: uploadAttempt
             ),
             error
         )

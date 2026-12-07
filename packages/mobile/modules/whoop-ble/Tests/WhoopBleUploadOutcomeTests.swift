@@ -3,6 +3,50 @@ import XCTest
 @testable import WhoopBLE
 
 extension WhoopBleBackgroundUploaderTests {
+    func testUnknownOutboxStateKeepsTheFailedAttemptUntilReconciliation() {
+        let identity = "generation.batch"
+        let attemptId = UUID().uuidString.lowercased()
+        let outcome = WhoopUploadOutcome(
+            batchIdentity: identity, stream: "imu", route: "inertialMeasurementUnitSync.pushSamples",
+            stage: "transport_error", statusCode: nil, acknowledgmentValidated: false,
+            outboxState: "unknown", batchSampleCount: 1, attempt: 1, taskIdentifier: 7,
+            transportPath: "live", occurredAt: "2026-12-07T00:00:00Z", uploadAttempt: WhoopUploadAttempt(id: attemptId)
+        )
+        var metrics = WhoopUploadMetrics(now: { .now })
+
+        metrics.recordFailedUploadAttempt(outcome)
+        metrics.retainReservations([identity])
+        XCTAssertEqual(metrics.removeFailedUploadAttempt(identity), attemptId)
+
+        metrics.recordFailedUploadAttempt(outcome)
+        metrics.retainReservations([])
+        XCTAssertNil(metrics.removeFailedUploadAttempt(identity))
+    }
+
+    func testAttemptLogUsesFinalTransactionTimingAlongsideItsByteCounts() {
+        let timing = WhoopUploadTiming(
+            taskCreatedAtMs: 9, fetchStartedAtMs: 10, requestStartedAtMs: 11,
+            transaction: WhoopUploadTransaction(
+                count: 2, fetchStartedAtMs: 18, requestStartedAtMs: nil, requestEndedAtMs: nil,
+                responseStartedAtMs: nil, responseEndedAtMs: nil, requestBodyBytesSent: 0,
+                responseBodyBytesReceived: 0, networkProtocol: nil, reusedConnection: false, cellular: true
+            )
+        )
+        let outcome = WhoopUploadOutcome(
+            batchIdentity: "generation.batch", stream: "imu", route: "inertialMeasurementUnitSync.pushSamples",
+            stage: "transport_error", statusCode: nil, acknowledgmentValidated: false,
+            outboxState: "pending", batchSampleCount: 1, attempt: 1, taskIdentifier: 7,
+            transportPath: "live", occurredAt: "2026-12-07T00:00:00Z", timing: timing,
+            uploadAttempt: WhoopUploadAttempt(id: UUID().uuidString.lowercased(), timing: timing)
+        )
+
+        XCTAssertEqual(outcome.sentryData["requestStartedAtMs"] as? Int64, 11)
+        XCTAssertNil(outcome.sentryData["requestBodyBytesSent"])
+        XCTAssertEqual(outcome.attemptLogData?["fetchStartedAtMs"] as? Int64, 18)
+        XCTAssertNil(outcome.attemptLogData?["requestStartedAtMs"])
+        XCTAssertEqual(outcome.attemptLogData?["requestBodyBytesSent"] as? Int64, 0)
+    }
+
     func testOnlyValidatedOriginHttp5xxOutcomesAreSuppressed() {
         func outcome(stage: String, status: Int, originValidated: Bool?) -> WhoopUploadOutcome {
             WhoopUploadOutcome(

@@ -356,6 +356,8 @@ final class WhoopBleBackgroundUploader: NSObject {
             outcome?.outboxState = retired ? "retired" : "absent"
             authRetriedEpoch[identity] = nil
             outcome?.connectionLossRecoveryDuration = metrics.finishReservation(identity, stream: batch.stream, retired: retired)
+            let failedAttemptId = metrics.removeFailedUploadAttempt(identity)
+            if retired, outcome?.uploadAttempt != nil { outcome?.recoveredFromUploadAttemptId = failedAttemptId }
             let bodyFiles = ["json", "gz"].map { directory.appendingPathComponent(identity + "." + $0) }
             for file in bodyFiles where FileManager.default.fileExists(atPath: file.path) {
                 do { try removeBodyFile(file) } catch {
@@ -405,6 +407,7 @@ private extension WhoopBleBackgroundUploader {
     func reportOutcome(_ outcome: WhoopUploadOutcome) {
         lastUploadOutcome = outcome
         metrics.recordUploadTiming(outcome)
+        metrics.recordFailedUploadAttempt(outcome)
         reportUploadOutcome(outcome)
     }
 

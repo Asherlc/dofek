@@ -33,6 +33,8 @@ export interface Context {
   appVersion?: string;
   /** Client asset/update identifier, if provided (e.g. Expo updateId). */
   assetsVersion?: string;
+  /** Validated native upload request correlation identifier. */
+  uploadAttemptId?: string;
   /** Time this login session was created; destructive account changes require it to be recent. */
   authenticatedAt?: Date;
   /** Billing-derived read access window for authenticated users. */
