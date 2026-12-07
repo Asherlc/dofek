@@ -279,6 +279,7 @@ function sanitizePostHogProperties(
 
 export type CaptureExceptionOptions = {
   reportToErrorTracking?: boolean;
+  sentryAlreadyReported?: boolean;
   tags?: Record<string, string>;
 };
 
@@ -309,7 +310,7 @@ export function captureException(
     return;
   }
   const captureToErrorTracking = options.reportToErrorTracking !== false;
-  if (captureToErrorTracking) {
+  if (captureToErrorTracking && !options.sentryAlreadyReported) {
     if (retiredLifetime) {
       Sentry.captureException(error, (scope) => {
         scope.setUser(null);
@@ -327,10 +328,12 @@ export function captureException(
           : {}),
         extra: telemetryContext,
       });
-      // PostHog's mobile captureException binds to its current distinct ID;
-      // retired failures stay in Sentry and OTel without borrowing that identity.
-      posthogClient?.captureException(error, sanitizePostHogProperties(telemetryContext));
     }
+  }
+  if (captureToErrorTracking && !retiredLifetime) {
+    // PostHog's mobile captureException binds to its current distinct ID;
+    // retired failures stay in Sentry and OTel without borrowing that identity.
+    posthogClient?.captureException(error, sanitizePostHogProperties(telemetryContext));
   }
   const errorMessage =
     error instanceof Error ? error.message : typeof error === "string" ? error : "Unknown error";

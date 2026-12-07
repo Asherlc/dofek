@@ -38,6 +38,16 @@ export interface AppStoreBillingTrpcClient {
 }
 
 const billingStatusQueryKey = [["billing", "status"]] as const;
+const NATIVE_REPORTED_BILLING_ERROR_CODE = "APP_STORE_BILLING_ERROR";
+
+function isNativeReportedBillingError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === NATIVE_REPORTED_BILLING_ERROR_CODE
+  );
+}
 
 export class AppStoreBillingService {
   readonly #native: AppStoreBillingNative;
@@ -59,7 +69,11 @@ export class AppStoreBillingService {
     try {
       return await this.#native.loadProduct(APP_STORE_PREMIUM_MONTHLY_PRODUCT_ID);
     } catch (error: unknown) {
-      captureException(error, { source: "app-store-billing-load-product" });
+      captureException(
+        error,
+        { source: "app-store-billing-load-product" },
+        { sentryAlreadyReported: isNativeReportedBillingError(error) },
+      );
       throw error;
     }
   }
@@ -73,7 +87,11 @@ export class AppStoreBillingService {
       }
       return result;
     } catch (error: unknown) {
-      captureException(error, { source: "app-store-billing-subscribe" });
+      captureException(
+        error,
+        { source: "app-store-billing-subscribe" },
+        { sentryAlreadyReported: isNativeReportedBillingError(error) },
+      );
       throw error;
     }
   }
@@ -87,7 +105,11 @@ export class AppStoreBillingService {
       }
       return transactions.length;
     } catch (error: unknown) {
-      captureException(error, { source: "app-store-billing-restore" });
+      captureException(
+        error,
+        { source: "app-store-billing-restore" },
+        { sentryAlreadyReported: isNativeReportedBillingError(error) },
+      );
       throw error;
     }
   }
@@ -97,7 +119,11 @@ export class AppStoreBillingService {
     try {
       this.#transactionUpdatesSubscription = this.#native.startTransactionUpdates((transaction) => {
         void this.#verifyAndFinish(transaction).catch((error: unknown) => {
-          captureException(error, { source: "app-store-billing-transaction-update" });
+          captureException(
+            error,
+            { source: "app-store-billing-transaction-update" },
+            { sentryAlreadyReported: isNativeReportedBillingError(error) },
+          );
         });
       }, APP_STORE_PREMIUM_MONTHLY_PRODUCT_ID);
     } catch (error: unknown) {
@@ -120,7 +146,11 @@ export class AppStoreBillingService {
     try {
       await this.#native.showManageSubscriptions();
     } catch (error: unknown) {
-      captureException(error, { source: "app-store-billing-manage-subscriptions" });
+      captureException(
+        error,
+        { source: "app-store-billing-manage-subscriptions" },
+        { sentryAlreadyReported: isNativeReportedBillingError(error) },
+      );
       throw error;
     }
   }
