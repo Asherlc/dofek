@@ -1,11 +1,13 @@
 import { formatTimeOnly } from "@dofek/format/format";
+import { UnitConverter } from "@dofek/format/units";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type OperationResultObservable, TRPCClientError, type TRPCLink } from "@trpc/client";
 import type { AppRouter } from "dofek-server/router";
-import { useMemo, useRef } from "react";
+import { type ComponentProps, useMemo, useRef } from "react";
 import { z } from "zod";
 import { trpc } from "../lib/trpc.ts";
+import { MetricsChart } from "../pages/activity-detail/components/ActivityDetailCharts.tsx";
 import {
   activityId,
   devices,
@@ -21,12 +23,28 @@ type Scenario =
   | "replayLoading"
   | "error"
   | "empty"
-  | "estimated";
+  | "estimated"
+  | "performance";
 const replayInput = z.object({ sourceId: z.string() });
 const activityStartedAt = "2026-03-18T07:00:00Z";
+const performancePoints = [128, 141, 137, 152, 145].map((heartRate, index) => ({
+  recordedAt: new Date(Date.parse(activityStartedAt) + index * 15_000).toISOString(),
+  heartRate,
+  power: null,
+  speed: null,
+  cadence: null,
+  altitude: null,
+  lat: null,
+  lng: null,
+}));
+const units = new UnitConverter("metric");
+type RotationBridge = NonNullable<
+  ComponentProps<typeof ActivitySensorRotation>["rotationBridge"]
+>["current"];
 
 function Preview({ scenario }: { scenario: Scenario }) {
   const chartTime = useRef<((timestamp: number | null) => void) | null>(null);
+  const rotationBridge = useRef<RotationBridge>({ timestamp: null, listener: null, select: null });
   const { client, queryClient } = useMemo(() => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const link: TRPCLink<AppRouter> =
@@ -84,6 +102,20 @@ function Preview({ scenario }: { scenario: Scenario }) {
     <trpc.Provider client={client} queryClient={queryClient}>
       <QueryClientProvider client={queryClient}>
         <div className="w-full max-w-lg">
+          {scenario === "performance" && (
+            <MetricsChart
+              points={performancePoints}
+              activityType="running"
+              hasHr
+              hasPower={false}
+              hasSpeed={false}
+              hasCadence={false}
+              loading={false}
+              units={units}
+              onHoverTime={(timestamp) => chartTime.current?.(timestamp)}
+              rotationBridge={rotationBridge}
+            />
+          )}
           {scenario === "estimated" && (
             <div className="mb-3 flex gap-3">
               <button
@@ -102,6 +134,7 @@ function Preview({ scenario }: { scenario: Scenario }) {
             activityId={activityId}
             activityStartedAt={activityStartedAt}
             onRegisterChartTime={chartTime}
+            rotationBridge={scenario === "performance" ? rotationBridge : undefined}
           />
         </div>
       </QueryClientProvider>
@@ -119,6 +152,14 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const WhoopAndGenericSensor: Story = {};
+export const PerformanceCursor: Story = {
+  parameters: { layout: "fullscreen" },
+  render: () => (
+    <div className="p-6">
+      <Preview scenario="performance" />
+    </div>
+  ),
+};
 export const Processing: Story = { render: () => <Preview scenario="processing" /> };
 export const EstimatedRotation: Story = {
   render: () => <Preview scenario="estimated" />,

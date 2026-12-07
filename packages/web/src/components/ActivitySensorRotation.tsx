@@ -13,7 +13,7 @@ import {
 import { processingPollInterval } from "@dofek/providers/processing-status";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AppRouterOutputs } from "dofek-server/router";
-import { type RefObject, useEffect, useId, useState } from "react";
+import { type RefObject, useCallback, useEffect, useId, useState } from "react";
 import { trpc } from "../lib/trpc.ts";
 import { QueryStatePanel } from "./QueryStatePanel.tsx";
 
@@ -38,6 +38,18 @@ const mutedFaceFill = "#7d838b";
 interface ChartTimeProps {
   activityStartedAt?: string;
   onRegisterChartTime?: RefObject<((timestamp: number | null) => void) | null>;
+  rotationBridge?: RefObject<RotationChartBridge>;
+}
+
+/**
+ * Ref-based channel between the Performance chart and the rotation player. The player publishes
+ * its committed absolute time for the chart's persistent cursor and accepts exact chart clicks as
+ * seeks. Refs keep playback ticks out of the page's React render path.
+ */
+export interface RotationChartBridge {
+  timestamp: number | null;
+  listener: ((timestamp: number | null) => void) | null;
+  select: ((timestamp: number) => void) | null;
 }
 
 interface ChartTime {
@@ -90,6 +102,8 @@ function SensorReplay({
   duration,
   continuousReplay,
   chartTime,
+  activityStartedAt,
+  rotationBridge,
   onClearChartTime,
 }: {
   activityId: string;
@@ -97,12 +111,19 @@ function SensorReplay({
   duration: number;
   continuousReplay: boolean;
   chartTime: ChartTime | null;
+  activityStartedAt?: string;
+  rotationBridge?: RefObject<RotationChartBridge>;
   onClearChartTime: () => void;
 }) {
   const initialTime = initialReplayPosition(device.firstOffsetSeconds, duration);
-  const [elapsed, setElapsed] = useState(initialTime);
+  const activityStart = activityStartedAt === undefined ? null : Date.parse(activityStartedAt);
+  const [manualPosition, setElapsed] = useState(() => {
+    const selectedTime = rotationBridge?.current.timestamp;
+    return selectedTime != null && activityStart !== null
+      ? (selectedTime - activityStart) / 1000
+      : initialTime;
+  });
   const [playing, setPlaying] = useState(false);
-  const manualPosition = Math.min(elapsed, duration);
   const position = chartTime?.elapsedSeconds ?? manualPosition;
   const { client } = trpc.useUtils();
   const queryClient = useQueryClient();
@@ -155,6 +176,42 @@ function SensorReplay({
     return () => clearInterval(timer);
   }, [advancing, duration]);
 
+  const seek = useCallback(
+    (timestamp: number) => {
+      if (activityStart === null) return;
+      onClearChartTime();
+      setPlaying(false);
+      setElapsed((timestamp - activityStart) / 1000);
+    },
+    [activityStart, onClearChartTime],
+  );
+
+  useEffect(() => {
+    const bridge = rotationBridge?.current;
+    if (!bridge) return;
+    bridge.select = seek;
+    return () => {
+      if (bridge.select === seek) bridge.select = null;
+    };
+  }, [rotationBridge, seek]);
+
+  useEffect(() => {
+    const bridge = rotationBridge?.current;
+    if (!bridge || activityStart === null || !frames) return;
+    const timestamp = activityStart + manualPosition * 1000;
+    bridge.timestamp = timestamp;
+    bridge.listener?.(timestamp);
+  }, [rotationBridge, activityStart, manualPosition, frames]);
+
+  useEffect(() => {
+    const bridge = rotationBridge?.current;
+    if (!bridge || activityStart === null) return;
+    return () => {
+      bridge.timestamp = null;
+      bridge.listener?.(null);
+    };
+  }, [rotationBridge, activityStart]);
+
   if (!frames) {
     if (query.isFetching || query.isPaused) {
       return (
@@ -193,9 +250,12 @@ function SensorReplay({
 
   const pose = position >= 0 && position <= duration ? replayFrameAt(frames, position)?.pose : null;
   const elapsedLabel = formatDurationSeconds(manualPosition, { precision: "second" });
-  const chartTimeLabel = chartTime
-    ? formatTimeOnly(new Date(chartTime.timestamp), { seconds: true })
-    : null;
+  const outsideReplay = manualPosition < 0 || manualPosition > duration;
+  const clockTime =
+    chartTime?.timestamp ??
+    (outsideReplay && activityStart !== null ? activityStart + manualPosition * 1000 : null);
+  const chartTimeLabel =
+    clockTime === null ? null : formatTimeOnly(new Date(clockTime), { seconds: true });
   const sliderEnd = Math.ceil(duration * 10) / 10;
   const sliderPosition = position >= duration ? sliderEnd : Math.max(position, 0);
   return (
@@ -233,7 +293,7 @@ function SensorReplay({
         onChange={(event) => {
           onClearChartTime();
           setPlaying(false);
-          setElapsed(event.currentTarget.valueAsNumber);
+          setElapsed(Math.min(duration, event.currentTarget.valueAsNumber));
         }}
       />
       <div className="flex items-center justify-between gap-3">
@@ -267,9 +327,11 @@ export function ActivitySensorRotation({
   activityId,
   activityStartedAt,
   onRegisterChartTime,
+  rotationBridge,
 }: ChartTimeProps & { activityId: string }) {
   const [selectedKey, setSelectedKey] = useState<string>();
   const [chartTimestamp, setChartTimestamp] = useState<number | null>(null);
+  const clearChartTime = useCallback(() => setChartTimestamp(null), []);
   useEffect(() => {
     if (!onRegisterChartTime || activityStartedAt === undefined) return;
     onRegisterChartTime.current = setChartTimestamp;
@@ -357,7 +419,9 @@ export function ActivitySensorRotation({
                 duration={inventory.durationSeconds}
                 continuousReplay={inventory.continuousReplay === true}
                 chartTime={chartTime}
-                onClearChartTime={() => setChartTimestamp(null)}
+                activityStartedAt={activityStartedAt}
+                rotationBridge={rotationBridge}
+                onClearChartTime={clearChartTime}
               />
             )}
           </>

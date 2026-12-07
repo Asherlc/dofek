@@ -167,9 +167,13 @@ and refreshes the status while its raw upload is processing. Select a ready
 device and tap **Load rotation** to fetch its complete replay. The load can be
 cancelled or retried, and scrubbing and playback use the frames in memory once
 it finishes. Scrub a Performance chart to preview the rotation at its clock
-time, then release to return to replay. The player draws WHOOP straps as a
-band with a sensor pod and other devices in gray.
-See the [rotation panel](components/activity/ActivitySensorRotation.tsx).
+time. Tap the chart to pause rotation and keep the cursor at that time.
+**Play rotation** continues from the selected time before or during the
+recording. Orientation appears when playback reaches a frame with orientation
+data. At the end of the replay, **Play rotation** starts it again. The cursor
+also follows the rotation timeline slider.
+See the [rotation panel](components/activity/ActivitySensorRotation.tsx) and
+the [Performance charts](components/activity/ActivityDetailCharts.tsx).
 
 Activity details show downloaded photos in [ActivityImages](components/ActivityImages.tsx),
 with tappable thumbnails, captions, source labels, and a full-screen

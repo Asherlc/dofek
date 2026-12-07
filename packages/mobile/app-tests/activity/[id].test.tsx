@@ -64,6 +64,7 @@ import { RouteMap } from "../../components/RouteMap";
 import type { AuthUser } from "../../lib/auth";
 import type { useAuth } from "../../lib/auth-context";
 import { captureException } from "../../lib/telemetry";
+import { colors } from "../../theme";
 
 const testHelpers = vi.hoisted(
   () => import("../../components/activity/activity-detail-test-helpers"),
@@ -278,6 +279,31 @@ describe("ActivityDetailScreen", () => {
     expect(mocks.sensorRotationReplayQuery).toHaveBeenCalledTimes(2);
   });
 
+  it("a Performance tap selects an exact rotation time and leaves the chart cursor after release", async () => {
+    mocks.sensorRotationDevicesQuery.mockReturnValue(defaultObserver(rotationDevices));
+    mocks.sensorRotationReplayQuery.mockImplementation(
+      async ({ sourceId, offsetSeconds }: { sourceId: string; offsetSeconds: number }) =>
+        rotationReplay(sourceId, offsetSeconds),
+    );
+    mocks.routeQuery.mockReturnValue(defaultObserver({ status: "unavailable" }));
+    renderActivityDetail();
+    fireEvent.click(screen.getByRole("button", { name: "Load rotation" }));
+    const timeline = await screen.findByLabelText("Rotation timeline");
+    const start = Date.parse(baseCyclingActivity.startedAt);
+
+    openPerformance("Heart Rate");
+    expect(typeof chartScrub.onSelectTime).toBe("function");
+    act(() => chartScrub.onSelectTime?.(start + 20_000));
+    expect(timeline).toHaveProperty("value", "20");
+    expect(screen.getByRole("button", { name: "Play rotation" })).toBeTruthy();
+
+    act(() => chartScrub.onHoverTime?.(start + 25_000));
+    expect(timeline).toHaveProperty("value", "25");
+    act(() => chartScrub.onHoverTime?.(null));
+    expect(timeline).toHaveProperty("value", "20");
+    expect(document.querySelector(`line[stroke="${colors.accent}"]`)).not.toBeNull();
+  });
+
   it("opens chart performance separately from the workout overview and puts record actions near the header", () => {
     renderActivityDetail();
     expect(screen.queryByRole("button", { name: "View Heart Rate data" })).toBeNull();
@@ -293,6 +319,16 @@ describe("ActivityDetailScreen", () => {
     const recompute = screen.getByRole("button", { name: "Recompute activity" });
     fireEvent.click(screen.getByRole("button", { name: "Activity actions" }));
     expect(recompute.isConnected).toBe(true);
+  });
+
+  it("keeps an exact chart tap selected without a rotation recording", () => {
+    renderActivityDetail();
+    openPerformance("Heart Rate");
+    expect(screen.queryByRole("button", { name: "Load rotation" })).toBeNull();
+    act(() => chartScrub.onSelectTime?.(Date.parse(baseCyclingActivity.startedAt) + 30 * 60_000));
+    const cursor = document.querySelector(`line[stroke="${colors.accent}"]`);
+    expect(cursor?.getAttribute("x1")).toBe("184");
+    expect(cursor?.getAttribute("x2")).toBe("184");
   });
 
   it("places Sensor rotation after the Climbs overview section", () => {

@@ -13,7 +13,10 @@ import { ActivityExportDropdown } from "../components/ActivityExportDropdown.tsx
 import { ActivityMetricSourcePicker } from "../components/ActivityMetricSourcePicker.tsx";
 import { ActivityPerceivedExertion } from "../components/ActivityPerceivedExertion.tsx";
 import { ActivityRouteMap } from "../components/ActivityRouteMap.tsx";
-import { ActivitySensorRotation } from "../components/ActivitySensorRotation.tsx";
+import {
+  ActivitySensorRotation,
+  type RotationChartBridge,
+} from "../components/ActivitySensorRotation.tsx";
 import { CyclingProgressionEvidence } from "../components/CyclingProgressionEvidence.tsx";
 import { CyclingThresholdDetails } from "../components/CyclingThresholdDetails.tsx";
 import { GhostSessions } from "../components/GhostSessions.tsx";
@@ -44,7 +47,10 @@ const EMPTY_ROUTE_POINTS: ComponentProps<typeof ActivityRouteMap>["points"] = []
 
 export function ActivityDetailPage() {
   const { id } = useParams({ from: "/activity/$id" });
+  return <ActivityDetail key={id} id={id} />;
+}
 
+function ActivityDetail({ id }: { id: string }) {
   const units = useUnitConverter();
   const detail = trpc.activity.byId.useQuery({ id });
   const hardware = trpc.activity.hardware.useQuery({ id });
@@ -133,6 +139,12 @@ export function ActivityDetailPage() {
   const handleChartTime = useCallback((timestamp: number | null) => {
     rotationHoverRef.current?.(timestamp);
   }, []);
+  // The chart and player share a ref so playback ticks never re-render this page.
+  const rotationBridge = useRef<RotationChartBridge>({
+    timestamp: null,
+    listener: null,
+    select: null,
+  });
 
   if (detail.isLoading) {
     return (
@@ -328,6 +340,7 @@ export function ActivityDetailPage() {
               units={units}
               onHoverPosition={hasGps ? handleChartHover : undefined}
               onHoverTime={handleChartTime}
+              rotationBridge={rotationBridge}
             />
           ) : null}
           {hasPerformanceChart &&
@@ -364,6 +377,7 @@ export function ActivityDetailPage() {
         activityId={id}
         activityStartedAt={activity.startedAt}
         onRegisterChartTime={rotationHoverRef}
+        rotationBridge={rotationBridge}
       />
       {metricSources.error && <QueryStatePanel error={metricSources.error} height={72} />}
       {isClimbingActivity && heartRateContext.error && (
