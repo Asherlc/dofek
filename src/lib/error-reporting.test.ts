@@ -1,4 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const server = setupServer();
+const stripeCustomerEndpoint = "https://api.stripe.com/v1/customers/cus_fixture";
+const upstreamCounter = vi.hoisted(() => vi.fn());
+
+vi.mock("@opentelemetry/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@opentelemetry/api")>()),
+  metrics: { getMeter: () => ({ createCounter: () => ({ add: upstreamCounter }) }) },
+}));
+
+beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
+afterAll(() => server.close());
 
 const posthogMocks = vi.hoisted(() => ({
   captureException: vi.fn(),
@@ -26,6 +40,7 @@ describe("captureException dual reporting", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    server.resetHandlers();
   });
 
   it("reports to Sentry and PostHog in production", async () => {
@@ -56,6 +71,84 @@ describe("captureException dual reporting", () => {
 
     expect(sentryCaptureException).toHaveBeenCalledWith(error);
     expect(posthogMocks.captureException).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "keeps a Stripe 5xx response out of exception tracking (JSON=%s)",
+    async (json) => {
+      server.use(
+        http.get(stripeCustomerEndpoint, () =>
+          json
+            ? HttpResponse.json(
+                { error: { type: "api_error", message: "Upstream unavailable" } },
+                { status: 503 },
+              )
+            : HttpResponse.text("Upstream unavailable", { status: 503 }),
+        ),
+      );
+      const { createStripeClient } = await import("../billing/stripe-client.ts");
+      const { captureException } = await import("./error-reporting.ts");
+      const { captureException: sentryCaptureException } = await import("@sentry/node");
+      const stripe = createStripeClient("sk_test_fixture");
+      const error = await stripe.customers
+        .retrieve("cus_fixture", {}, { maxNetworkRetries: 0 })
+        .catch((failure: unknown) => failure);
+      const { default: Stripe } = await import("stripe");
+      expect(error).toBeInstanceOf(Stripe.errors.StripeAPIError);
+
+      expect(captureException(error)).toBeUndefined();
+      expect(sentryCaptureException).not.toHaveBeenCalled();
+      expect(captureException(Object.assign(new Error("Local failure"), { statusCode: 503 }))).toBe(
+        "sentry-event-id",
+      );
+      const localError = new Stripe.errors.StripeAPIError({
+        message: "Local failure",
+        statusCode: 503,
+      });
+      expect(captureException(localError)).toBe("sentry-event-id");
+      expect(upstreamCounter).toHaveBeenCalledExactlyOnceWith(1, {
+        service: "stripe",
+        operation: "request",
+        status_code: 503,
+      });
+    },
+  );
+
+  it("leaves a Stripe 503 that recovers on an SDK retry out of the terminal counter", async () => {
+    let requests = 0;
+    server.use(
+      http.get(stripeCustomerEndpoint, () => {
+        requests += 1;
+        return requests === 1
+          ? HttpResponse.text("Upstream unavailable", { status: 503 })
+          : HttpResponse.json({ object: "customer", id: "cus_fixture" });
+      }),
+    );
+    const { createStripeClient } = await import("../billing/stripe-client.ts");
+    await expect(
+      createStripeClient("sk_test_fixture").customers.retrieve(
+        "cus_fixture",
+        {},
+        { maxNetworkRetries: 1 },
+      ),
+    ).resolves.toMatchObject({ id: "cus_fixture" });
+    expect(requests).toBe(2);
+    expect(upstreamCounter).not.toHaveBeenCalled();
+  });
+
+  it("counts a typed provider 5xx received outside the instrumented adapter", async () => {
+    const { createRateLimitAwareFetch } = await import("@dofek/provider-http/rate-limit");
+    const { captureException } = await import("./error-reporting.ts");
+    const { isRecordedUpstreamHttpServerError } = await import("./upstream-http-metrics.ts");
+    const fetchFn = createRateLimitAwareFetch(
+      vi.fn().mockResolvedValue(new Response("Unavailable", { status: 525 })),
+      { providerId: "fixture-provider" },
+    );
+    const error = await fetchFn("https://api.example.com").catch((failure: unknown) => failure);
+
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(false);
+    expect(captureException(error)).toBeUndefined();
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
   });
 
   it("keeps direct, wrapped, and aggregate provider timeouts out of exception tracking", async () => {

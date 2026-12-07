@@ -1,7 +1,18 @@
 import type { OAuth2Tokens } from "arctic";
-import { Apple, decodeIdToken, Google, generateCodeVerifier, generateState } from "arctic";
+import {
+  Apple,
+  decodeIdToken,
+  Google,
+  generateCodeVerifier,
+  generateState,
+  UnexpectedResponseError,
+} from "arctic";
 import { createAppleClientSecret, decodePemToDer } from "dofek/auth/apple-client-secret";
 import { getApplePrivateKey, hasApplePrivateKey } from "dofek/auth/apple-private-key";
+import {
+  preserveUpstreamHttpFailure,
+  recordUpstreamHttpFailure,
+} from "dofek/lib/upstream-http-metrics";
 import { z } from "zod";
 
 const googleClaimsSchema = z.object({
@@ -55,6 +66,13 @@ function getEnvRequired(key: string): string {
   return value;
 }
 
+function rethrowTokenExchangeError(error: unknown, provider: IdentityProviderName): never {
+  if (error instanceof UnexpectedResponseError) {
+    recordUpstreamHttpFailure(error, provider, "exchange-token", error.status);
+  }
+  throw error;
+}
+
 function initGoogle(): IdentityProvider {
   const client = new Google(
     getEnvRequired("GOOGLE_CLIENT_ID"),
@@ -66,7 +84,9 @@ function initGoogle(): IdentityProvider {
       return client.createAuthorizationURL(state, codeVerifier, ["openid", "email", "profile"]);
     },
     async validateCallback(code, codeVerifier) {
-      const tokens = await client.validateAuthorizationCode(code, codeVerifier);
+      const tokens = await client
+        .validateAuthorizationCode(code, codeVerifier)
+        .catch((error: unknown) => rethrowTokenExchangeError(error, "google"));
       const claims = googleClaimsSchema.parse(decodeIdToken(tokens.idToken()));
       return {
         tokens,
@@ -109,7 +129,9 @@ function initApple(): IdentityProvider {
     },
     async validateCallback(code, _codeVerifier) {
       // Apple doesn't use PKCE
-      const tokens = await client.validateAuthorizationCode(code);
+      const tokens = await client
+        .validateAuthorizationCode(code)
+        .catch((error: unknown) => rethrowTokenExchangeError(error, "apple"));
       const claims = appleClaimsSchema.parse(decodeIdToken(tokens.idToken()));
       return {
         tokens,
@@ -226,8 +248,12 @@ export async function validateNativeAppleCallback(
   });
 
   if (!response.ok) {
+    recordUpstreamHttpFailure(response, "apple", "exchange-native-token", response.status);
     const text = await response.text();
-    throw new Error(`Apple token exchange failed (${response.status}): ${text}`);
+    throw preserveUpstreamHttpFailure(
+      response,
+      new Error(`Apple token exchange failed (${response.status}): ${text}`),
+    );
   }
 
   const data: unknown = await response.json();

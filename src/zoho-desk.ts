@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { recordUpstreamHttpFailure } from "./lib/upstream-http-metrics.ts";
 
 /**
  * Zoho data centers map to distinct OAuth (`accounts`) and Desk API domains.
@@ -135,6 +136,19 @@ export class ZohoDeskError extends Error {
   }
 }
 
+function zohoHttpFailure(
+  response: Response,
+  operation: string,
+  description: string,
+): ZohoDeskError {
+  return recordUpstreamHttpFailure(
+    new ZohoDeskError(`Zoho ${description} failed with status ${response.status}`, response.status),
+    "zoho-desk",
+    operation,
+    response.status,
+  );
+}
+
 export class ZohoDeskClient {
   #accessToken: string | null = null;
   #accessTokenExpiresAt = 0;
@@ -171,10 +185,7 @@ export class ZohoDeskClient {
       body: params.toString(),
     });
     if (!response.ok) {
-      throw new ZohoDeskError(
-        `Zoho token refresh failed with status ${response.status}`,
-        response.status,
-      );
+      throw zohoHttpFailure(response, "refresh-token", "token refresh");
     }
     const parsed = tokenResponseSchema.parse(await response.json());
     this.#accessToken = parsed.access_token;
@@ -201,10 +212,7 @@ export class ZohoDeskClient {
       }),
     });
     if (!response.ok) {
-      throw new ZohoDeskError(
-        `Zoho ticket creation failed with status ${response.status}`,
-        response.status,
-      );
+      throw zohoHttpFailure(response, "create-ticket", "ticket creation");
     }
     return createTicketResponseSchema.parse(await response.json());
   }
@@ -222,10 +230,7 @@ export class ZohoDeskClient {
         headers: this.#authorizedHeaders(await this.#getAccessToken()),
       });
       if (!response.ok) {
-        throw new ZohoDeskError(
-          `Zoho legacy ticket search failed with status ${response.status}`,
-          response.status,
-        );
+        throw zohoHttpFailure(response, "search-tickets", "legacy ticket search");
       }
       const result = ticketSearchResponseSchema.parse(await response.json());
       if (result.count > TICKET_SEARCH_MAX_RESULTS) {
@@ -258,10 +263,7 @@ export class ZohoDeskClient {
     );
     if (response.status === 404) return false;
     if (!response.ok) {
-      throw new ZohoDeskError(
-        `Zoho ticket lookup failed with status ${response.status}`,
-        response.status,
-      );
+      throw zohoHttpFailure(response, "lookup-ticket", "ticket lookup");
     }
     return true;
   }
@@ -277,10 +279,7 @@ export class ZohoDeskClient {
         headers: this.#authorizedHeaders(accessToken),
       });
       if (!response.ok) {
-        throw new ZohoDeskError(
-          `Zoho recycle-bin lookup failed with status ${response.status}`,
-          response.status,
-        );
+        throw zohoHttpFailure(response, "lookup-recycle-bin", "recycle-bin lookup");
       }
       const resources = recycleBinListResponseSchema.parse(await response.json()).data;
       if (resources.some((resource) => resource.id === ticketId)) return true;
@@ -299,10 +298,7 @@ export class ZohoDeskClient {
       body: JSON.stringify({ ids: [ticketId] }),
     });
     if (!response.ok) {
-      throw new ZohoDeskError(
-        `Zoho permanent ticket deletion failed with status ${response.status}`,
-        response.status,
-      );
+      throw zohoHttpFailure(response, "delete-ticket", "permanent ticket deletion");
     }
     const result = recycleBinDeleteResponseSchema
       .parse(await response.json())
@@ -328,10 +324,7 @@ export class ZohoDeskClient {
         body: JSON.stringify({ ticketIds: [parsedTicketId] }),
       });
       if (!response.ok) {
-        throw new ZohoDeskError(
-          `Zoho ticket move-to-trash failed with status ${response.status}`,
-          response.status,
-        );
+        throw zohoHttpFailure(response, "trash-ticket", "ticket move-to-trash");
       }
     } else if (!(await this.#ticketIsInRecycleBin(parsedTicketId, accessToken))) {
       return;

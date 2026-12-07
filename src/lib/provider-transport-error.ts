@@ -2,19 +2,23 @@ import {
   ProviderRequestTimeoutError,
   ProviderServiceUnavailableError,
 } from "@dofek/provider-http/rate-limit";
+import { preserveUpstreamHttpFailure } from "./upstream-http-metrics.ts";
 
 /** Keep token-validation failures actionable without exposing upstream response content. */
 export function redactProviderServiceUnavailableError(error: unknown, message: string): unknown {
   if (!(error instanceof ProviderServiceUnavailableError)) return error;
-  return new ProviderServiceUnavailableError({
-    providerId: error.providerId,
-    statusCode: error.statusCode,
-    message: `${message} (${error.statusCode}). Try again.`,
-    responseBody: "",
-    scope: error.scope,
-    userId: error.userId,
-    retryAfterSeconds: error.retryAfterSeconds,
-  });
+  return preserveUpstreamHttpFailure(
+    error,
+    new ProviderServiceUnavailableError({
+      providerId: error.providerId,
+      statusCode: error.statusCode,
+      message: `${message} (${error.statusCode}). Try again.`,
+      responseBody: "",
+      scope: error.scope,
+      userId: error.userId,
+      retryAfterSeconds: error.retryAfterSeconds,
+    }),
+  );
 }
 
 export function findProviderTransportError(

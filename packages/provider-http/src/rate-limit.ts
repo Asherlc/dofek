@@ -26,6 +26,7 @@ export interface FetchRateLimitHandlingOptions {
   ) => void | Promise<void>;
   createRateLimitError: (response: Response, responseBody: string) => Error;
   createServiceUnavailableError?: (response: Response, responseBody: string) => Error;
+  onServiceUnavailable?: (error: Error, response: Response) => void;
   additionalServiceUnavailableStatusCodes?: readonly number[];
 }
 
@@ -36,6 +37,7 @@ export interface RateLimitAwareFetchOptions {
   ) => Promise<RequestInit | undefined>;
   onResponse?: FetchRateLimitHandlingOptions["onResponse"];
   onRequestTimeout?: (error: ProviderRequestTimeoutError) => void;
+  onServiceUnavailable?: FetchRateLimitHandlingOptions["onServiceUnavailable"];
   providerId: string;
   scope?: ProviderRateLimitScope;
   userId?: string | null;
@@ -49,6 +51,13 @@ const rateLimitAwareFetches = new WeakMap<
   typeof globalThis.fetch,
   { fetchFn: typeof globalThis.fetch; options: RateLimitAwareFetchOptions }
 >();
+const serviceUnavailableResponses = new WeakMap<Error, number>();
+
+/** Returns the HTTP status observed when the transport created the error. */
+export function observedServiceUnavailableStatus(error: Error): number | undefined {
+  return serviceUnavailableResponses.get(error);
+}
+
 export const PROVIDER_HTTP_REQUEST_TIMEOUT_MS = 2 * 60 * 1000;
 
 function callerAbortSignal(
@@ -148,7 +157,10 @@ export async function fetchWithRateLimitHandling(
           unavailableResponse,
           unavailableResponseBody,
         ));
-    throw createServiceUnavailableError(response, responseBody);
+    const error = createServiceUnavailableError(response, responseBody);
+    serviceUnavailableResponses.set(error, response.status);
+    options.onServiceUnavailable?.(error, response);
+    throw error;
   }
   return response;
 }
@@ -232,6 +244,7 @@ export function createRateLimitAwareFetch(
         { ...preparedInit, signal },
         {
           onResponse: options.onResponse,
+          onServiceUnavailable: options.onServiceUnavailable,
           createRateLimitError:
             options.createRateLimitError ??
             ((response, responseBody) =>

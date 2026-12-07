@@ -4,6 +4,7 @@ import {
   ProviderServiceUnavailableError,
 } from "@dofek/provider-http/rate-limit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isRecordedUpstreamHttpServerError } from "../../lib/upstream-http-metrics.ts";
 import { ProviderAuthorizationFailedError } from "../auth-errors.ts";
 import {
   createTrailforksAuthSetup,
@@ -139,6 +140,7 @@ describe("Trailforks OAuth configuration", () => {
       message: "Trailforks is temporarily unavailable (503). Try again.",
       responseBody: "",
     });
+    expect(isRecordedUpstreamHttpServerError(caught)).toBe(true);
     expect(String(caught)).not.toContain(remoteBodyMarker);
     expect(caught instanceof Error ? caught.cause : undefined).toBeUndefined();
   });

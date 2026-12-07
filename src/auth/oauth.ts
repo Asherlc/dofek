@@ -1,4 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
+import {
+  preserveUpstreamHttpFailure,
+  recordUpstreamHttpFailure,
+} from "../lib/upstream-http-metrics.ts";
 
 const DEFAULT_REDIRECT_URI = "https://dofek.fit/callback";
 
@@ -160,6 +164,19 @@ function parseTokenResponse(data: Record<string, unknown>): TokenSet {
   };
 }
 
+async function oauthResponseError(
+  response: Response,
+  description: string,
+  operation: string,
+): Promise<Error> {
+  recordUpstreamHttpFailure(response, "oauth-provider", operation, response.status);
+  const text = await response.text();
+  return preserveUpstreamHttpFailure(
+    response,
+    new Error(`${description} (${response.status}): ${text}`),
+  );
+}
+
 export async function exchangeCodeForTokens(
   config: OAuthConfig,
   code: string,
@@ -194,8 +211,7 @@ export async function exchangeCodeForTokens(
   });
 
   if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`Token exchange failed (${response.status}): ${text}`);
+    throw await oauthResponseError(response, "Token exchange failed", "exchange-token");
   }
 
   const data = await response.json();
@@ -234,8 +250,7 @@ export async function refreshAccessToken(
   });
 
   if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`Token refresh failed (${response.status}): ${text}`);
+    throw await oauthResponseError(response, "Token refresh failed", "refresh-token");
   }
 
   const data = await response.json();
@@ -278,7 +293,6 @@ export async function revokeToken(
   });
 
   if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`Token revocation failed (${response.status}): ${text}`);
+    throw await oauthResponseError(response, "Token revocation failed", "revoke-token");
   }
 }

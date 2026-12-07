@@ -6,6 +6,7 @@ import {
 import { z } from "zod";
 import { exchangeCodeForTokens, getOAuthRedirectUri, type OAuthConfig } from "../../auth/oauth.ts";
 import { redactProviderServiceUnavailableError } from "../../lib/provider-transport-error.ts";
+import { recordUpstreamHttpFailure } from "../../lib/upstream-http-metrics.ts";
 import { ProviderAuthorizationFailedError } from "../auth-errors.ts";
 import type { ProviderAuthSetup } from "../types.ts";
 
@@ -121,7 +122,12 @@ function createTrailforksTokenExchangeFetch(
 
     if (response.status >= 500 && response.status <= 599) {
       discardResponseBody(response);
-      throw serviceUnavailable(response.status);
+      throw recordUpstreamHttpFailure(
+        serviceUnavailable(response.status),
+        "trailforks",
+        "exchange-token",
+        response.status,
+      );
     }
 
     if (response.status === 400 || response.status === 401) {

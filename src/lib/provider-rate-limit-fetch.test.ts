@@ -1,21 +1,30 @@
 import {
   createRateLimitAwareFetch,
   ProviderRequestTimeoutError,
+  ProviderServiceUnavailableError,
 } from "@dofek/provider-http/rate-limit";
 import { beforeEach, expect, it, vi } from "vitest";
 import { runWithTokenUser } from "../db/token-user-context.ts";
 import { runTransactionEffects } from "../db/transaction-effects.ts";
 import { reportProviderAuthDiagnostic } from "./provider-diagnostics.ts";
 import { createProviderRateLimitFetch } from "./provider-rate-limit-fetch.ts";
+import { redactProviderServiceUnavailableError } from "./provider-transport-error.ts";
+import { isRecordedUpstreamHttpServerError } from "./upstream-http-metrics.ts";
 
-const { addTimeout, warn } = vi.hoisted(() => ({ addTimeout: vi.fn(), warn: vi.fn() }));
+const { addTimeout, addUpstreamError, warn } = vi.hoisted(() => ({
+  addTimeout: vi.fn(),
+  addUpstreamError: vi.fn(),
+  warn: vi.fn(),
+}));
 vi.mock("@opentelemetry/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@opentelemetry/api")>()),
   metrics: {
     getMeter: () => ({
-      createCounter: (name: string) => ({
-        add: name === "provider.http.timeouts" ? addTimeout : vi.fn(),
-      }),
+      createCounter: (name: string) => {
+        if (name === "provider.http.timeouts") return { add: addTimeout };
+        if (name === "external.http.server_errors") return { add: addUpstreamError };
+        return { add: vi.fn() };
+      },
     }),
   },
 }));
@@ -65,9 +74,59 @@ it("instruments provider failures through the canonical HTTP wrapper", async () 
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('"event":"http_failed"'));
 });
 
+it.each([
+  [503, true],
+  [455, false],
+])(
+  "records a provider service-unavailable response according to its HTTP %i status",
+  async (status, metricOnly) => {
+    const fetchFn = createProviderRateLimitFetch(
+      "peloton",
+      vi.fn().mockResolvedValue(new Response("unavailable", { status })),
+      { additionalServiceUnavailableStatusCodes: [455] },
+    );
+    const error = await fetchFn("https://api.onepeloton.com/api/me").catch(
+      (failure: unknown) => failure,
+    );
+    expect(error).toBeInstanceOf(ProviderServiceUnavailableError);
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(metricOnly);
+    const redacted = redactProviderServiceUnavailableError(
+      error,
+      "Provider temporarily unavailable",
+    );
+    expect(redacted).not.toHaveProperty("cause");
+    expect(isRecordedUpstreamHttpServerError(redacted)).toBe(metricOnly);
+    if (metricOnly) {
+      expect(addUpstreamError).toHaveBeenCalledExactlyOnceWith(1, {
+        service: "peloton",
+        operation: "request",
+        status_code: 503,
+      });
+    } else {
+      expect(addUpstreamError).not.toHaveBeenCalled();
+    }
+  },
+);
+
 it("keeps the canonical wrapper idempotent so diagnostics and admission are not duplicated", () => {
   const fetchFn = createProviderRateLimitFetch("peloton", vi.fn());
   expect(createProviderRateLimitFetch("peloton", fetchFn)).toBe(fetchFn);
+});
+
+it("counts an upstream 503 even if the response body cannot be read", async () => {
+  const bodyFailure = new TypeError("response body truncated");
+  const body = new ReadableStream({ start: (controller) => controller.error(bodyFailure) });
+  const fetchFn = createProviderRateLimitFetch(
+    "peloton",
+    vi.fn().mockResolvedValue(new Response(body, { status: 503 })),
+  );
+  await expect(fetchFn("https://api.onepeloton.com/api/me")).rejects.toBe(bodyFailure);
+  expect(addUpstreamError).toHaveBeenCalledExactlyOnceWith(1, {
+    service: "peloton",
+    operation: "request",
+    status_code: 503,
+  });
+  expect(isRecordedUpstreamHttpServerError(bodyFailure)).toBe(false);
 });
 
 it("preserves package-level fetch wrapper idempotence", () => {

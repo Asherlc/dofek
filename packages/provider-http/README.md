@@ -94,6 +94,13 @@ coordination appropriate to their runtime.
 - `onRequestTimeout(error)` is an optional synchronous observer called once
   when the wrapper classifies a request as a `ProviderRequestTimeoutError`.
   The caller still receives the typed error and controls retry behavior.
+- `onServiceUnavailable(error, response)` is an optional synchronous observer
+  called with the error and the HTTP response immediately before the wrapper
+  throws the service-unavailable error.
+  [Response handling](src/rate-limit.ts).
+- `observedServiceUnavailableStatus(error)` returns the response status for
+  an error produced by the HTTP handling helper. Manually constructed errors
+  have no observed status. [Response status tracking](src/rate-limit.ts).
 
 The deadline uses Node's
 [`AbortSignal.timeout()` and `AbortSignal.any()`](https://nodejs.org/api/globals.html#class-abortsignal)

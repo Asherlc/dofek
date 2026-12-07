@@ -1,5 +1,6 @@
 import type { OAuth2Tokens } from "arctic";
 import { revokeAppleCredential } from "dofek/auth/apple-credential-revocation";
+import { recordUpstreamHttpFailure } from "dofek/lib/upstream-http-metrics";
 import { z } from "zod";
 import type { IdentityProviderName } from "./providers.ts";
 import { appleRevocationCredentialFromTokens } from "./providers.ts";
@@ -33,10 +34,19 @@ export async function revokeIdentityCredentials(
     body: new URLSearchParams({ token }).toString(),
   });
   if (response.ok) return;
-  const responseBody: unknown = await response.json();
-  const parsedError = googleRevocationErrorSchema.parse(responseBody);
-  if (response.status === 400 && parsedError.error === "invalid_token") {
-    return;
+  try {
+    const responseBody: unknown = await response.json();
+    const parsedError = googleRevocationErrorSchema.parse(responseBody);
+    if (response.status === 400 && parsedError.error === "invalid_token") {
+      return;
+    }
+    throw new Error(
+      `Google credential revocation failed (${response.status}): ${parsedError.error}`,
+    );
+  } catch (error: unknown) {
+    if (error instanceof Error) {
+      recordUpstreamHttpFailure(error, "google", "revoke-credential", response.status);
+    }
+    throw error;
   }
-  throw new Error(`Google credential revocation failed (${response.status}): ${parsedError.error}`);
 }

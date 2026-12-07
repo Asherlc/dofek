@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { recordUpstreamHttpFailure } from "../lib/upstream-http-metrics.ts";
 import { getZohoDeskClient, type ZohoDeskClient } from "../zoho-desk.ts";
 import type { AccountErasureRemoteSnapshot } from "./remote-snapshot.ts";
 import { withAccountErasureTracingSuppressed } from "./tracing.ts";
@@ -93,6 +94,20 @@ function posthogHeaders(config: AccountErasureProcessorConfig): Record<string, s
   };
 }
 
+function processorHttpError(
+  response: Response,
+  service: "brevo" | "posthog",
+  operation: string,
+  description: string,
+): Error {
+  return recordUpstreamHttpFailure(
+    new Error(`${description} failed with status ${response.status}`),
+    service,
+    operation,
+    response.status,
+  );
+}
+
 async function deleteBrevoTransactionalLogs(
   emails: readonly string[],
   config: AccountErasureProcessorConfig,
@@ -113,7 +128,12 @@ async function deleteBrevoTransactionalLogs(
       continue;
     }
     if (!response.ok) {
-      throw new Error(`Brevo transactional-log deletion failed with status ${response.status}`);
+      throw processorHttpError(
+        response,
+        "brevo",
+        "delete-transactional-logs",
+        "Brevo transactional-log deletion",
+      );
     }
     const result = brevoDeleteProcessSchema.parse(await response.json());
     processes.push({ email, processId: result.process_id });
@@ -133,8 +153,11 @@ async function verifyBrevoTransactionalLogs(
         { headers: { "api-key": config.brevoApiKey } },
       );
       if (!processResponse.ok) {
-        throw new Error(
-          `Brevo deletion-process lookup failed with status ${processResponse.status}`,
+        throw processorHttpError(
+          processResponse,
+          "brevo",
+          "lookup-deletion-process",
+          "Brevo deletion-process lookup",
         );
       }
       const status = brevoProcessSchema.parse(await processResponse.json()).status;
@@ -150,8 +173,11 @@ async function verifyBrevoTransactionalLogs(
       headers: { "api-key": config.brevoApiKey },
     });
     if (!logResponse.ok) {
-      throw new Error(
-        `Brevo transactional-log verification failed with status ${logResponse.status}`,
+      throw processorHttpError(
+        logResponse,
+        "brevo",
+        "verify-transactional-logs",
+        "Brevo transactional-log verification",
       );
     }
     const logs = brevoTransactionalEmailsSchema.parse(await logResponse.json());
@@ -195,7 +221,7 @@ async function listPosthogPersonUuids(
     headers: posthogHeaders(config),
   });
   if (!response.ok) {
-    throw new Error(`PostHog person lookup failed with status ${response.status}`);
+    throw processorHttpError(response, "posthog", "lookup-person", "PostHog person lookup");
   }
   const parsed = posthogPersonListSchema.parse(await response.json());
   if (parsed.next) {
@@ -224,7 +250,7 @@ async function queuePosthogDeletion(
     method: "POST",
   });
   if (response.status !== 202) {
-    throw new Error(`PostHog bulk deletion failed with status ${response.status}`);
+    throw processorHttpError(response, "posthog", "delete-person", "PostHog bulk deletion");
   }
   const parsed = posthogBulkDeleteSchema.parse(await response.json());
   if (parsed.deletion_errors.length > 0) {
@@ -250,7 +276,12 @@ async function loadPosthogDeletionStatus(
     headers: posthogHeaders(config),
   });
   if (!response.ok) {
-    throw new Error(`PostHog deletion-status lookup failed with status ${response.status}`);
+    throw processorHttpError(
+      response,
+      "posthog",
+      "lookup-deletion-status",
+      "PostHog deletion-status lookup",
+    );
   }
   const parsed = posthogDeletionStatusSchema.parse(await response.json());
   const statuses = parsed.results
@@ -282,6 +313,24 @@ function resolveDependencies(dependencies: AccountErasureProcessorDependencies):
   };
 }
 
+async function awaitProcessorRequests<const Requests extends readonly Promise<unknown>[]>(
+  requests: Requests,
+) {
+  try {
+    return await Promise.all(requests);
+  } catch (error: unknown) {
+    // A metrics-only failure must not hide a separate failure in another processor.
+    const results = await Promise.allSettled(requests);
+    const failures: unknown[] = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    if (failures.length > 1) {
+      throw new AggregateError(failures, "Multiple account-erasure processor requests failed");
+    }
+    throw error;
+  }
+}
+
 export async function eraseAccountProcessors(
   snapshot: AccountErasureRemoteSnapshot,
   rawConfig: AccountErasureProcessorConfig,
@@ -291,11 +340,12 @@ export async function eraseAccountProcessors(
   return withAccountErasureTracingSuppressed(async () => {
     const config = processorConfigSchema.parse(rawConfig);
     const dependencies = resolveDependencies(rawDependencies);
-    const [brevoProcesses, zohoTicketIds, discoveredPosthogPersonUuids] = await Promise.all([
-      deleteBrevoTransactionalLogs(snapshot.processorEmails, config, dependencies.fetchFn),
-      deleteZohoTickets(snapshot, [], dependencies.zohoDesk),
-      listPosthogPersonUuids(snapshot.posthogDistinctId, config, dependencies.fetchFn),
-    ]);
+    const [brevoProcesses, zohoTicketIds, discoveredPosthogPersonUuids] =
+      await awaitProcessorRequests([
+        deleteBrevoTransactionalLogs(snapshot.processorEmails, config, dependencies.fetchFn),
+        deleteZohoTickets(snapshot, [], dependencies.zohoDesk),
+        listPosthogPersonUuids(snapshot.posthogDistinctId, config, dependencies.fetchFn),
+      ]);
     const posthogPersonUuids = await persistPosthogPersonUuids(
       discoveredPosthogPersonUuids,
       progress,
@@ -323,11 +373,12 @@ export async function verifyAccountProcessors(
     const checkpoint = processorCheckpointSchema.parse(rawCheckpoint);
     const config = processorConfigSchema.parse(rawConfig);
     const dependencies = resolveDependencies(rawDependencies);
-    const [brevoLogsVerified, zohoTicketIds, currentPosthogPersonUuids] = await Promise.all([
-      verifyBrevoTransactionalLogs(checkpoint.brevoProcesses, config, dependencies.fetchFn),
-      deleteZohoTickets(snapshot, checkpoint.zohoTicketIds, dependencies.zohoDesk),
-      listPosthogPersonUuids(snapshot.posthogDistinctId, config, dependencies.fetchFn),
-    ]);
+    const [brevoLogsVerified, zohoTicketIds, currentPosthogPersonUuids] =
+      await awaitProcessorRequests([
+        verifyBrevoTransactionalLogs(checkpoint.brevoProcesses, config, dependencies.fetchFn),
+        deleteZohoTickets(snapshot, checkpoint.zohoTicketIds, dependencies.zohoDesk),
+        listPosthogPersonUuids(snapshot.posthogDistinctId, config, dependencies.fetchFn),
+      ]);
     const personUuids = await persistPosthogPersonUuids(
       [...checkpoint.posthogPersonUuids, ...currentPosthogPersonUuids],
       progress,
@@ -335,7 +386,7 @@ export async function verifyAccountProcessors(
     if (currentPosthogPersonUuids.length > 0) {
       await queuePosthogDeletion(snapshot.posthogDistinctId, config, dependencies.fetchFn);
     }
-    const statuses = await Promise.all(
+    const statuses = await awaitProcessorRequests(
       personUuids.map((personUuid) =>
         loadPosthogDeletionStatus(personUuid, config, dependencies.fetchFn),
       ),

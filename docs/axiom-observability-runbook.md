@@ -118,6 +118,7 @@ The collector forwards the following application counters to
 
 | Counter | Dimensions | Counts |
 | --- | --- | --- |
+| `external.http.server_errors` | `service`, `operation`, `status_code` | External HTTP operations with a confirmed 500–599 response. |
 | `sync.errors.total` | `provider`, `data_type`, `failure_kind`, `origin` | Recorded sync failure causes. Retries and multiple failed steps can each contribute. |
 | `sync.operations.total` | `provider`, `data_type`, `status` | Recorded success and error outcomes. Recorded provider deferrals count as errors. |
 | `sync.records.total` | `provider`, `data_type`, `status` | Records reported at finalization, including partial results with errors. Results that throw before reporting contribute no records. Continued runs report an accumulated total. |
@@ -125,6 +126,16 @@ The collector forwards the following application counters to
 | `provider.http.timeouts` | `provider` | Requests classified as provider timeouts. |
 | `provider.auth.events` | `provider`, `event` | Credential lifecycle events. Filter for `sign_in_failed` or `refresh_failed` to see failures. |
 | `whoop.alarm.network.failures` | `phase` | Confirmed WHOOP alarm transport failures. `phase` is `queue` or `worker`. |
+
+Record confirmed upstream 5xx responses at the integration boundary and pass
+the original failure to the caller. R2 and Stripe count a terminal wire
+response after SDK retries. Use stable labels and omit URLs, request
+bodies, and identifiers. The recorded failure stays out of exception tracking
+while the caller retains its normal failure and recovery behavior.
+Unclassified exceptions and mixed failures still report to error tracking.
+[Upstream metric recording](../src/lib/upstream-http-metrics.ts)
+· [R2 client](../src/r2-storage.ts)
+· [AWS SDK middleware lifecycle](https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/Package/-smithy-types/Interface/HandlerOptions).
 
 The app exporters send delta values. Use `sum` over the selected interval to
 count recorded increments. An empty panel means the query found no samples in
