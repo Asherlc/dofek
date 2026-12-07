@@ -822,6 +822,20 @@ describe("main", () => {
     expect(context?.uploadAttemptId).toBe(uploadAttemptId);
   });
 
+  it("omits a non-string upload attempt ID from the request context", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    createApp(createDatabaseFromEnv(), makeMockSensorStore());
+    const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
+
+    const context = await middlewareOptions?.createContext({
+      req: { headers: {} },
+      res: { locals: { uploadAttemptId: 42 } },
+    });
+
+    expect(context).toBeDefined();
+    expect(context?.uploadAttemptId).toBeUndefined();
+  });
+
   it("maps a missing authenticated profile to NOT_FOUND during context creation", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
