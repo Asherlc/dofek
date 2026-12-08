@@ -67,6 +67,10 @@ and preserves the structured source evidence consumed by MCP tools under the
 [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28).
 The [activity model](models/read_models/deduped_activities.sql) uses the
 group UUID as `activity_id` and the chosen member UUID as `primary_activity_id`.
+For a unique recording-app match that accounts for the group's full time span,
+the model uses the original member's type, recorded times, and local time
+context together. It records the inferred match in `origin_evidence` and
+retains the original source memberships and sensor representative.
 Representative selection orders deduped sensor presence, sample count, elevation
 presence, specific canonical type, provider-type refinement, provider priority,
 then member UUID. Samples count toward a member only when the winning sample's

@@ -404,6 +404,187 @@ describe("PostgreSQL provenance-only origin", () => {
     expect(preferredField.primary_activity_id).toBe(originalId);
   });
 
+  it("projects the inferred recording origin only when the pair explains group bounds", async () => {
+    const groupId = "00000000-0000-4000-8000-000000000700";
+    const importedId = "00000000-0000-4000-8000-000000000701";
+    const originalId = "00000000-0000-4000-8000-000000000702";
+    const copyId = "00000000-0000-4000-8000-000000000703";
+    const expandedGroupId = "00000000-0000-4000-8000-000000000800";
+    const expandedImportedId = "00000000-0000-4000-8000-000000000801";
+    const expandedOriginalId = "00000000-0000-4000-8000-000000000802";
+    const extraId = "00000000-0000-4000-8000-000000000803";
+    const epoch = (iso: string) => Math.floor(Date.parse(iso) / 1000);
+    const groupRowSchema = z.object({
+      canonical_type: z.string(),
+      modality: z.string().nullable(),
+      started_epoch: z.number(),
+      ended_epoch: z.number().nullable(),
+      timezone: z.string().nullable(),
+      start_utc_offset_minutes: z.number().nullable(),
+      end_utc_offset_minutes: z.number().nullable(),
+      local_time_source: z.string().nullable(),
+      canonical_id: z.string(),
+      member_activity_ids: z.array(z.string()),
+    });
+    const groupSelect = (targetGroupId: string) =>
+      sql`SELECT canonical_type::text AS canonical_type, modality::text AS modality,
+        EXTRACT(EPOCH FROM started_at)::double precision AS started_epoch,
+        EXTRACT(EPOCH FROM ended_at)::double precision AS ended_epoch,
+        timezone, start_utc_offset_minutes::integer AS start_utc_offset_minutes,
+        end_utc_offset_minutes::integer AS end_utc_offset_minutes,
+        local_time_source::text AS local_time_source, canonical_id::text AS canonical_id,
+        member_activity_ids::text[] AS member_activity_ids
+        FROM fitness.v_activity_group WHERE id=${targetGroupId}`;
+    await context.db.execute(sql`INSERT INTO fitness.provider(id,name) VALUES
+      ('synthetic-recorder','Synthetic Recorder'),('synthetic-importer','Synthetic Importer'),
+      ('synthetic-copy','Synthetic Copy'),('synthetic-extra','Synthetic Extra') ON CONFLICT(id) DO NOTHING`);
+    await context.db.execute(sql`INSERT INTO fitness.activity_group(id,user_id) VALUES
+      (${groupId},${TEST_USER_ID}),(${expandedGroupId},${TEST_USER_ID})`);
+    try {
+      await context.db.execute(sql`INSERT INTO fitness.activity(id,group_id,user_id,provider_id,external_id,canonical_type,provider_type,modality,started_at,ended_at,name,source_name,timezone,start_utc_offset_minutes,end_utc_offset_minutes,local_time_source,raw) VALUES
+        (${originalId},${groupId},${TEST_USER_ID},'synthetic-recorder','inferred-original','stretching','stretching','functional','2026-10-05T08:00:00Z','2026-10-05T08:06:00Z','Original Morning Stretch','Synthetic Recorder','America/New_York',-240,-240,'provider_timezone','{"sourceBundle":"com.synthetic.recorder","sourceName":"Synthetic Recorder"}'),
+        (${importedId},${groupId},${TEST_USER_ID},'synthetic-importer','inferred-imported','yoga','yoga','mixed','2026-10-05T08:01:10Z','2026-10-05T08:07:10Z','Synthetic Recorder - Morning Flow',null,'Europe/London',60,60,'device_timezone','{}'),
+        (${copyId},${groupId},${TEST_USER_ID},'synthetic-copy','inferred-copy','yoga','yoga','mixed','2026-10-05T08:01:10Z','2026-10-05T08:07:10Z','Unrelated Copy','Unrelated Importer','UTC',0,0,'home_zone_fallback','{}'),
+        (${expandedOriginalId},${expandedGroupId},${TEST_USER_ID},'synthetic-recorder','inferred-expanded-original','stretching','stretching','functional','2026-10-06T08:00:00Z','2026-10-06T08:06:00Z','Expanded Original Stretch','Synthetic Recorder','America/New_York',-240,-240,'provider_timezone','{"sourceBundle":"com.synthetic.recorder","sourceName":"Synthetic Recorder"}'),
+        (${expandedImportedId},${expandedGroupId},${TEST_USER_ID},'synthetic-importer','inferred-expanded-imported','yoga','yoga','mixed','2026-10-06T08:01:10Z','2026-10-06T08:07:10Z','Synthetic Recorder - Morning Flow',null,'Europe/London',60,60,'device_timezone','{}'),
+        (${extraId},${expandedGroupId},${TEST_USER_ID},'synthetic-extra','inferred-expanded-extra','cycling','cycling','road','2026-10-06T09:00:00Z','2026-10-06T09:30:00Z','Extra Session',null,'Australia/Sydney',660,660,'gps_timezone','{}')`);
+      expect(await executeWithSchema(context.db, groupRowSchema, groupSelect(groupId))).toEqual([
+        {
+          canonical_type: "stretching",
+          modality: "functional",
+          started_epoch: epoch("2026-10-05T08:00:00Z"),
+          ended_epoch: epoch("2026-10-05T08:06:00Z"),
+          timezone: "America/New_York",
+          start_utc_offset_minutes: -240,
+          end_utc_offset_minutes: -240,
+          local_time_source: "provider_timezone",
+          canonical_id: importedId,
+          member_activity_ids: [importedId, originalId, copyId],
+        },
+      ]);
+      const activityRows = await executeWithSchema(
+        context.db,
+        z.object({
+          canonical_type: z.string(),
+          modality: z.string().nullable(),
+          started_epoch: z.number(),
+          ended_epoch: z.number().nullable(),
+          timezone: z.string().nullable(),
+          start_utc_offset_minutes: z.number().nullable(),
+          end_utc_offset_minutes: z.number().nullable(),
+          local_time_source: z.string(),
+          primary_activity_id: z.string(),
+          primary_provider_id: z.string(),
+          primary_source_name: z.string(),
+          primary_canonical_type: z.string(),
+          name: z.string(),
+          representative_activity_id: z.string(),
+          origin_candidate_member_ids: z.array(z.string()),
+          origin_evidence: z.array(z.record(z.string(), z.string())),
+        }),
+        sql`SELECT canonical_type::text AS canonical_type, modality::text AS modality,
+          EXTRACT(EPOCH FROM started_at)::double precision AS started_epoch,
+          EXTRACT(EPOCH FROM ended_at)::double precision AS ended_epoch,
+          timezone, start_utc_offset_minutes::integer AS start_utc_offset_minutes,
+          end_utc_offset_minutes::integer AS end_utc_offset_minutes,
+          local_time_source::text AS local_time_source,
+          primary_activity_id::text AS primary_activity_id, primary_provider_id,
+          primary_source_name, primary_canonical_type, name,
+          representative_activity_id::text AS representative_activity_id,
+          origin_candidate_member_ids::text[] AS origin_candidate_member_ids, origin_evidence
+          FROM fitness.v_activity WHERE id=${groupId}`,
+      );
+      expect(activityRows).toEqual([
+        {
+          canonical_type: "stretching",
+          modality: "functional",
+          started_epoch: epoch("2026-10-05T08:00:00Z"),
+          ended_epoch: epoch("2026-10-05T08:06:00Z"),
+          timezone: "America/New_York",
+          start_utc_offset_minutes: -240,
+          end_utc_offset_minutes: -240,
+          local_time_source: "provider_timezone",
+          primary_activity_id: originalId,
+          primary_provider_id: "synthetic-recorder",
+          primary_source_name: "Synthetic Recorder",
+          primary_canonical_type: "stretching",
+          name: "Original Morning Stretch",
+          representative_activity_id: importedId,
+          origin_candidate_member_ids: [originalId],
+          origin_evidence: [
+            {
+              upstreamMemberActivityId: originalId,
+              downstreamMemberActivityId: importedId,
+              field: "recording_app_match",
+              value: "synthetic recorder",
+            },
+          ],
+        },
+      ]);
+      expect(
+        await executeWithSchema(context.db, groupRowSchema, groupSelect(expandedGroupId)),
+      ).toEqual([
+        {
+          canonical_type: "yoga",
+          modality: "mixed",
+          started_epoch: epoch("2026-10-06T08:00:00Z"),
+          ended_epoch: epoch("2026-10-06T09:30:00Z"),
+          timezone: "Australia/Sydney",
+          start_utc_offset_minutes: 660,
+          end_utc_offset_minutes: 660,
+          local_time_source: "gps_timezone",
+          canonical_id: expandedImportedId,
+          member_activity_ids: [expandedImportedId, expandedOriginalId, extraId],
+        },
+      ]);
+      const expandedActivity = await executeWithSchema(
+        context.db,
+        z.object({
+          primary_activity_id: z.string().nullable(),
+          primary_canonical_type: z.string().nullable(),
+          origin_evidence: z.array(z.record(z.string(), z.string())),
+        }),
+        sql`SELECT primary_activity_id::text AS primary_activity_id, primary_canonical_type,
+          origin_evidence FROM fitness.v_activity WHERE id=${expandedGroupId}`,
+      );
+      expect(expandedActivity).toEqual([
+        { primary_activity_id: null, primary_canonical_type: null, origin_evidence: [] },
+      ]);
+      const inferredSchema = z.object({
+        inferred_recording_activity_id: z.string().nullable(),
+        inferred_imported_activity_id: z.string().nullable(),
+        inferred_recording_app_match: z.string().nullable(),
+      });
+      const inferredSelect = (targetGroupId: string) =>
+        sql`SELECT inferred_recording_activity_id::text AS inferred_recording_activity_id,
+          inferred_imported_activity_id::text AS inferred_imported_activity_id,
+          inferred_recording_app_match FROM fitness.v_activity_group WHERE id=${targetGroupId}`;
+      expect(await executeWithSchema(context.db, inferredSchema, inferredSelect(groupId))).toEqual([
+        {
+          inferred_recording_activity_id: originalId,
+          inferred_imported_activity_id: importedId,
+          inferred_recording_app_match: "synthetic recorder",
+        },
+      ]);
+      expect(
+        await executeWithSchema(context.db, inferredSchema, inferredSelect(expandedGroupId)),
+      ).toEqual([
+        {
+          inferred_recording_activity_id: null,
+          inferred_imported_activity_id: null,
+          inferred_recording_app_match: null,
+        },
+      ]);
+    } finally {
+      await context.db.execute(
+        sql`DELETE FROM fitness.activity WHERE group_id IN (${groupId},${expandedGroupId})`,
+      );
+      await context.db.execute(
+        sql`DELETE FROM fitness.activity_group WHERE id IN (${groupId},${expandedGroupId})`,
+      );
+    }
+  });
+
   it("replaces HealthKit revisions and re-resolves source removal without crossing groups", async () => {
     const groupId = "00000000-0000-4000-8000-000000000400";
     const originalId = "00000000-0000-4000-8000-000000000401";

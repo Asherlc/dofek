@@ -57,6 +57,7 @@ export function buildActivitySourceTree(
   );
   const parents = new Map<string, Set<string>>();
   for (const edge of evidence) {
+    if (edge.field === "recording_app_match") continue;
     const upstream = displayedId(edge.upstreamMemberActivityId);
     const downstream = displayedId(edge.downstreamMemberActivityId);
     if (upstream === downstream) continue;

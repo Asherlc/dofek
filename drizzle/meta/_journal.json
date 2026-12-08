@@ -1401,6 +1401,20 @@
       "when": 1795281538231,
       "tag": "0199_boardsesh_activity_origin",
       "breakpoints": true
+    },
+    {
+      "idx": 200,
+      "version": "7",
+      "when": 1795281538232,
+      "tag": "0200_activity_recording_app_match",
+      "breakpoints": true
+    },
+    {
+      "idx": 201,
+      "version": "7",
+      "when": 1795281538233,
+      "tag": "0201_inferred_recording_origin",
+      "breakpoints": true
     }
   ]
 }

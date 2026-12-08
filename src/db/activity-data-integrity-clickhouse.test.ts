@@ -321,6 +321,7 @@ describe("snapshotDerivedRows", () => {
                   provider_id: "wahoo",
                   canonical_type: "cycling",
                   member_activity_ids: [activityA, activityC],
+                  origin_evidence: [],
                   refresh_version: "12",
                   is_deleted: 0,
                 },
@@ -380,6 +381,7 @@ describe("snapshotDerivedRows", () => {
                 provider_id: "wahoo",
                 canonical_type: "cycling",
                 member_activity_ids: [activityA],
+                origin_evidence: [],
                 refresh_version: "12",
                 is_deleted: 0,
               },
@@ -484,6 +486,7 @@ describe("incompatibleMemberCount", () => {
     provider_id: "wahoo",
     canonical_type: "cycling",
     member_activity_ids: [activityA, activityB, activityC],
+    origin_evidence: [],
     refresh_version: "12",
     is_deleted: 0,
   };
@@ -497,6 +500,104 @@ describe("incompatibleMemberCount", () => {
         ),
       ),
     ).toBe(1);
+  });
+
+  it.each([
+    { field: "recording_app_match", importedId: activityB, expected: 1 },
+    { field: "external_id", importedId: activityB, expected: 2 },
+    { field: "recording_app_match", importedId: activityC, expected: 2 },
+  ])(
+    "accepts only compatible member types under applicable recording-app evidence",
+    ({ field, importedId, expected }) => {
+      const snapshot = compatibilitySnapshot(
+        [
+          { ...sourceRowA, canonical_type: "stretching" },
+          { ...sourceRowB, canonical_type: "yoga" },
+          { ...sourceRow(activityC), canonical_type: "running" },
+        ],
+        [
+          {
+            ...dedupedRow,
+            canonical_type: "stretching",
+            origin_evidence: [
+              {
+                upstreamMemberActivityId: activityA,
+                downstreamMemberActivityId: importedId,
+                field,
+                value: "synthetic recorder",
+              },
+            ],
+          },
+        ],
+      );
+      expect(incompatibleMemberCount(snapshot)).toBe(expected);
+    },
+  );
+
+  it.each([
+    {
+      name: "counts an unrelated opposite-type member with a different interval",
+      copyProviderId: "synthetic-copy",
+      copyStartedAt: "2026-09-01T09:01:10.000Z",
+      copyEndedAt: "2026-09-01T09:07:10.000Z",
+      expected: 1,
+    },
+    {
+      name: "accepts a different-provider copy with the downstream interval exactly",
+      copyProviderId: "synthetic-copy",
+      copyStartedAt: "2026-09-01T08:01:10.000Z",
+      copyEndedAt: "2026-09-01T08:07:10.000Z",
+      expected: 0,
+    },
+    {
+      name: "counts a same-provider copy even when its interval matches the downstream",
+      copyProviderId: "synthetic-import",
+      copyStartedAt: "2026-09-01T08:01:10.000Z",
+      copyEndedAt: "2026-09-01T08:07:10.000Z",
+      expected: 1,
+    },
+  ])("$name", ({ copyProviderId, copyStartedAt, copyEndedAt, expected }) => {
+    const snapshot = compatibilitySnapshot(
+      [
+        {
+          ...sourceRowA,
+          provider_id: "synthetic-recorder",
+          canonical_type: "stretching",
+          started_at: new Date("2026-09-01T08:00:00.000Z"),
+          ended_at: new Date("2026-09-01T08:06:00.000Z"),
+        },
+        {
+          ...sourceRowB,
+          provider_id: "synthetic-import",
+          canonical_type: "yoga",
+          started_at: new Date("2026-09-01T08:01:10.000Z"),
+          ended_at: new Date("2026-09-01T08:07:10.000Z"),
+        },
+        {
+          ...sourceRow(activityC),
+          provider_id: copyProviderId,
+          canonical_type: "yoga",
+          started_at: new Date(copyStartedAt),
+          ended_at: new Date(copyEndedAt),
+        },
+      ],
+      [
+        {
+          ...dedupedRow,
+          provider_id: "synthetic-recorder",
+          canonical_type: "stretching",
+          origin_evidence: [
+            {
+              upstreamMemberActivityId: activityA,
+              downstreamMemberActivityId: activityB,
+              field: "recording_app_match",
+              value: "synthetic recorder",
+            },
+          ],
+        },
+      ],
+    );
+    expect(incompatibleMemberCount(snapshot)).toBe(expected);
   });
 
   it.each(["cardio", "other"])(
@@ -642,6 +743,7 @@ describe("assertActivityIntegrityRebuild", () => {
         provider_id: "wahoo",
         canonical_type: "cycling",
         member_activity_ids: [activityA, activityB],
+        origin_evidence: [],
         refresh_version: refreshedVersion,
         is_deleted: 0,
       },
