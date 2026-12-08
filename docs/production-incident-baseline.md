@@ -42043,3 +42043,24 @@ Local qualification and CI are separate from production throughput acceptance. T
   If runtime drifts again, compare measured shard work and refresh from a
   coherent five-shard artifact set as described in the
   [testing guide](testing.md#duration-balanced-integration-shards).
+
+## 2026-12-08 (UTC) — WHOOP motion hidden after a late activity import
+
+- **Impact and evidence.** The 15:30–16:50 UTC climbing activity showed no
+  Sensor rotation. The live sink recorded 37,353 WHOOP IMU receipts for
+  15:30:00–15:36:13.530 UTC. The last batch reached the broker at 16:53:56,
+  and the first matching activity row was created at 17:30:01 UTC. The
+  mobile connection journal reported a disconnect at 15:36:22 UTC.
+- **Cause and recovery.** The activity-scoping check ran before the matching
+  activity existed, so it kept the receipt and left the vectors in R2.
+  Verified 71 matching archive objects and replayed them through the
+  [activity IMU operator procedure](metric-stream-redpanda-r2-runbook.md#replay-archived-imu-for-an-activity).
+  Queued the normal analytics refresh and confirmed all 37,353 vectors in the
+  motion projection. The activity reader returned a ready WHOOP and playable
+  frames at the start and at 360 seconds. The live sink and archive consumer
+  had zero broker lag after the replay.
+- **Remaining risk and follow-up.** Motion ended near minute six of the
+  80-minute activity. Later samples were absent from the upload evidence.
+  The automatic recovery change uses the existing archive replay path for
+  future late activity imports. Receipts written before archive locations
+  were recorded still use the operator procedure.
