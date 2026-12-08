@@ -17,6 +17,7 @@ const userId = "00000000-0000-4000-8000-000000000001";
 const activityA = "00000000-0000-4000-8000-00000000000a";
 const activityB = "00000000-0000-4000-8000-00000000000b";
 const activityC = "00000000-0000-4000-8000-00000000000c";
+const activityD = "00000000-0000-4000-8000-00000000000d";
 
 const matchAB = {
   activity_id: activityA,
@@ -534,6 +535,50 @@ describe("incompatibleMemberCount", () => {
     },
   );
 
+  const stretchingRecorder = {
+    ...sourceRowA,
+    provider_id: "synthetic-recorder",
+    canonical_type: "stretching",
+    started_at: new Date("2026-09-01T08:00:00.000Z"),
+    ended_at: new Date("2026-09-01T08:06:00.000Z"),
+  };
+  const yogaImport = {
+    ...sourceRowB,
+    provider_id: "synthetic-import",
+    canonical_type: "yoga",
+    started_at: new Date("2026-09-01T08:01:10.000Z"),
+    ended_at: new Date("2026-09-01T08:07:10.000Z"),
+  };
+  const yogaCopy = { ...yogaImport, activity_id: activityC, provider_id: "synthetic-copy" };
+  const detachedStretching = { ...sourceRow(activityD), canonical_type: "stretching" };
+
+  function recordingAppSnapshot(
+    sources: DerivedSnapshot["sourceRows"],
+    options: {
+      dedupedType?: string;
+      memberIds?: string[];
+      upstreamId?: string;
+      downstreamId?: string;
+    } = {},
+  ): DerivedSnapshot {
+    return compatibilitySnapshot(sources, [
+      {
+        ...dedupedRow,
+        provider_id: "synthetic-recorder",
+        canonical_type: options.dedupedType ?? "stretching",
+        member_activity_ids: options.memberIds ?? [activityA, activityB],
+        origin_evidence: [
+          {
+            upstreamMemberActivityId: options.upstreamId ?? activityA,
+            downstreamMemberActivityId: options.downstreamId ?? activityB,
+            field: "recording_app_match",
+            value: "synthetic recorder",
+          },
+        ],
+      },
+    ]);
+  }
+
   it.each([
     {
       name: "counts an unrelated opposite-type member with a different interval",
@@ -556,47 +601,127 @@ describe("incompatibleMemberCount", () => {
       copyEndedAt: "2026-09-01T08:07:10.000Z",
       expected: 1,
     },
+    {
+      name: "counts a different-provider copy whose start differs from the downstream",
+      copyProviderId: "synthetic-copy",
+      copyStartedAt: "2026-09-01T08:02:10.000Z",
+      copyEndedAt: "2026-09-01T08:07:10.000Z",
+      expected: 1,
+    },
+    {
+      name: "counts a different-provider copy whose end differs from the downstream",
+      copyProviderId: "synthetic-copy",
+      copyStartedAt: "2026-09-01T08:01:10.000Z",
+      copyEndedAt: "2026-09-01T08:08:10.000Z",
+      expected: 1,
+    },
   ])("$name", ({ copyProviderId, copyStartedAt, copyEndedAt, expected }) => {
-    const snapshot = compatibilitySnapshot(
+    const snapshot = recordingAppSnapshot(
       [
+        stretchingRecorder,
+        yogaImport,
         {
-          ...sourceRowA,
-          provider_id: "synthetic-recorder",
-          canonical_type: "stretching",
-          started_at: new Date("2026-09-01T08:00:00.000Z"),
-          ended_at: new Date("2026-09-01T08:06:00.000Z"),
-        },
-        {
-          ...sourceRowB,
-          provider_id: "synthetic-import",
-          canonical_type: "yoga",
-          started_at: new Date("2026-09-01T08:01:10.000Z"),
-          ended_at: new Date("2026-09-01T08:07:10.000Z"),
-        },
-        {
-          ...sourceRow(activityC),
+          ...yogaCopy,
           provider_id: copyProviderId,
-          canonical_type: "yoga",
           started_at: new Date(copyStartedAt),
           ended_at: new Date(copyEndedAt),
         },
       ],
-      [
-        {
-          ...dedupedRow,
-          provider_id: "synthetic-recorder",
-          canonical_type: "stretching",
-          origin_evidence: [
-            {
-              upstreamMemberActivityId: activityA,
-              downstreamMemberActivityId: activityB,
-              field: "recording_app_match",
-              value: "synthetic recorder",
-            },
-          ],
-        },
-      ],
+      { memberIds: [activityA, activityB, activityC] },
     );
+    expect(incompatibleMemberCount(snapshot)).toBe(expected);
+  });
+
+  it.each([
+    {
+      name: "accepts the reciprocal yoga recording with a stretching import",
+      expected: 0,
+      snapshot: recordingAppSnapshot(
+        [
+          { ...stretchingRecorder, canonical_type: "yoga" },
+          { ...yogaImport, canonical_type: "stretching" },
+        ],
+        { dedupedType: "yoga" },
+      ),
+    },
+    {
+      name: "counts the import when the evidence upstream is not a group member",
+      expected: 1,
+      snapshot: recordingAppSnapshot([stretchingRecorder, yogaImport, detachedStretching], {
+        upstreamId: activityD,
+      }),
+    },
+    {
+      name: "counts the import when the evidence downstream is not a group member",
+      expected: 1,
+      snapshot: recordingAppSnapshot(
+        [stretchingRecorder, yogaImport, { ...yogaCopy, activity_id: activityD }],
+        {
+          downstreamId: activityD,
+        },
+      ),
+    },
+    {
+      name: "counts the import when the upstream source row is missing",
+      expected: 1,
+      snapshot: recordingAppSnapshot([yogaImport]),
+    },
+    {
+      name: "counts an unrelated import when the downstream source row is missing",
+      expected: 1,
+      snapshot: recordingAppSnapshot([stretchingRecorder, yogaCopy], {
+        memberIds: [activityA, activityB, activityC],
+      }),
+    },
+    {
+      name: "counts both records when the upstream type differs from the representative",
+      expected: 2,
+      snapshot: recordingAppSnapshot([
+        { ...stretchingRecorder, canonical_type: "yoga" },
+        yogaImport,
+      ]),
+    },
+    {
+      name: "counts the mismatched downstream and its exact-window copy when its type differs",
+      expected: 2,
+      snapshot: recordingAppSnapshot(
+        [stretchingRecorder, { ...yogaImport, canonical_type: "running" }, yogaCopy],
+        { memberIds: [activityA, activityB, activityC] },
+      ),
+    },
+    {
+      name: "counts an unrelated running member sharing the import window",
+      expected: 1,
+      snapshot: recordingAppSnapshot(
+        [stretchingRecorder, yogaImport, { ...yogaCopy, canonical_type: "running" }],
+        { memberIds: [activityA, activityB, activityC] },
+      ),
+    },
+    {
+      name: "counts a copy with no end when the import has an end",
+      expected: 1,
+      snapshot: recordingAppSnapshot(
+        [stretchingRecorder, yogaImport, { ...yogaCopy, ended_at: null }],
+        { memberIds: [activityA, activityB, activityC] },
+      ),
+    },
+    {
+      name: "counts a copy with an end when the import has no end",
+      expected: 1,
+      snapshot: recordingAppSnapshot(
+        [stretchingRecorder, { ...yogaImport, ended_at: null }, yogaCopy],
+        { memberIds: [activityA, activityB, activityC] },
+      ),
+    },
+    {
+      name: "counts a copy when neither record has an end",
+      expected: 1,
+      snapshot: recordingAppSnapshot(
+        [stretchingRecorder, { ...yogaImport, ended_at: null }, { ...yogaCopy, ended_at: null }],
+        { memberIds: [activityA, activityB, activityC] },
+      ),
+    },
+  ])("$name", ({ expected, snapshot }) => {
     expect(incompatibleMemberCount(snapshot)).toBe(expected);
   });
 

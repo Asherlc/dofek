@@ -414,47 +414,38 @@ export function incompatibleMemberCount(snapshot: DerivedSnapshot): number {
   ]);
   let count = 0;
   for (const deduped of snapshot.dedupedRows) {
-    const inferredCopyType = compatibleRecordingAppTypes.get(deduped.canonical_type);
-    const inferredDownstreams =
-      inferredCopyType === undefined
-        ? []
-        : deduped.origin_evidence.flatMap((evidence) => {
-            if (evidence.field !== "recording_app_match") return [];
-            if (!deduped.member_activity_ids.includes(evidence.upstreamMemberActivityId)) {
-              return [];
-            }
-            if (!deduped.member_activity_ids.includes(evidence.downstreamMemberActivityId)) {
-              return [];
-            }
-            const upstream = sourceById.get(evidence.upstreamMemberActivityId);
-            const downstream = sourceById.get(evidence.downstreamMemberActivityId);
-            if (!upstream || !downstream) return [];
-            if (upstream.canonical_type !== deduped.canonical_type) return [];
-            if (downstream.canonical_type !== inferredCopyType) return [];
-            return [downstream];
-          });
+    const importedCopyType = compatibleRecordingAppTypes.get(deduped.canonical_type);
+    const matchedImportRecords = deduped.origin_evidence.flatMap((evidence) => {
+      if (evidence.field !== "recording_app_match") return [];
+      if (!deduped.member_activity_ids.includes(evidence.upstreamMemberActivityId)) return [];
+      if (!deduped.member_activity_ids.includes(evidence.downstreamMemberActivityId)) return [];
+      const upstream = sourceById.get(evidence.upstreamMemberActivityId);
+      const downstream = sourceById.get(evidence.downstreamMemberActivityId);
+      if (!upstream || !downstream) return [];
+      if (upstream.canonical_type !== deduped.canonical_type) return [];
+      if (downstream.canonical_type !== importedCopyType) return [];
+      return [downstream];
+    });
     for (const memberActivityId of deduped.member_activity_ids) {
       const member = sourceById.get(memberActivityId);
       if (!member) continue;
       const genericMemberSupportsSpecificRepresentative =
         genericCanonicalTypes.has(member.canonical_type) &&
         !genericCanonicalTypes.has(deduped.canonical_type);
-      const memberMatchesInferredCopyType =
-        inferredCopyType !== undefined &&
-        member.canonical_type === inferredCopyType &&
-        inferredDownstreams.some(
-          (downstream) =>
-            member.activity_id === downstream.activity_id ||
-            (member.provider_id !== downstream.provider_id &&
-              member.started_at.getTime() === downstream.started_at.getTime() &&
+      const memberMatchesMatchedImport =
+        member.canonical_type === importedCopyType &&
+        matchedImportRecords.some(
+          (matchedImport) =>
+            member.activity_id === matchedImport.activity_id ||
+            (member.provider_id !== matchedImport.provider_id &&
+              member.started_at.getTime() === matchedImport.started_at.getTime() &&
               member.ended_at != null &&
-              downstream.ended_at != null &&
-              member.ended_at.getTime() === downstream.ended_at.getTime()),
+              member.ended_at.getTime() === matchedImport.ended_at?.getTime()),
         );
       if (
         (member.canonical_type !== deduped.canonical_type &&
           !genericMemberSupportsSpecificRepresentative &&
-          !memberMatchesInferredCopyType) ||
+          !memberMatchesMatchedImport) ||
         (deduped.canonical_type === "other" && member.provider_id !== deduped.provider_id)
       ) {
         count += 1;
