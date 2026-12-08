@@ -162,6 +162,10 @@ export function buildMotionSampleEvidenceTableSql(): string {
   );
   return `CREATE TABLE IF NOT EXISTS ${MOTION_SAMPLE_EVIDENCE_TABLE} (
 ${metricStreamColumnDefinitions},
+  kafka_topic Nullable(String),
+  kafka_partition Nullable(Int32),
+  kafka_offset Nullable(UInt64),
+  kafka_recorded_at Nullable(DateTime64(6, 'UTC')),
   PROJECTION ${METRIC_STREAM_PROVIDER_GENERATION_PROJECTION} (
     ${metricStreamProviderGenerationProjectionDefinition()}
   ),

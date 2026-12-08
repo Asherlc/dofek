@@ -320,6 +320,7 @@ describe("runMetricStreamEventConsumer", () => {
       topic: "metric-stream-v1",
       partition: 2,
       eventOffsets: ["12"],
+      eventTransports: [{ timestamp: null }],
       heartbeat,
     });
     expect(resolveOffset).toHaveBeenCalledWith("12");
@@ -426,6 +427,7 @@ describe("runMetricStreamEventConsumer", () => {
       topic: "metric-stream-v1",
       partition: 2,
       eventOffsets: ["20", "21"],
+      eventTransports: [{ timestamp: null }, { timestamp: null }],
       heartbeat,
     });
   });
@@ -687,6 +689,7 @@ describe("runMetricStreamEventConsumer", () => {
       topic: "metric-stream-v1",
       partition: 2,
       eventOffsets: ["15"],
+      eventTransports: [{ timestamp: null }],
       heartbeat,
     });
     expect(order).toEqual(["quarantine", "handle", "resolve:14", "resolve:15", "commit"]);

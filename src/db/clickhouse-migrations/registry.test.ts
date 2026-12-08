@@ -16,7 +16,7 @@ describe("clickHouseMigrations", () => {
     expect(migrations.at(0)?.id).toBe("0001_clickhouse_analytics_schema_cleanup");
     const migrationIds = migrations.map((migration) => migration.id);
     expect(new Set(migrationIds).size).toBe(migrationIds.length);
-    expect(migrationIds.slice(-21)).toEqual([
+    expect(migrationIds.slice(-22)).toEqual([
       "0112_remove_healthspan",
       "0113_activity_fit_recovery_error",
       "0114_normalized_power_projection",
@@ -38,6 +38,7 @@ describe("clickHouseMigrations", () => {
       "0133_motion_sample_evidence",
       "0134_sensor_coverage_source_day",
       "0135_sensor_motion_sample",
+      "0136_motion_sample_evidence_transport_coordinates",
     ]);
     expect(migrations.find((migration) => migration.id === "0120_ghost_track_index")).toMatchObject(
       {
@@ -136,6 +137,25 @@ describe("clickHouseMigrations", () => {
     );
     expect(summaryMigration?.statements[0]).toContain(
       "ADD COLUMN IF NOT EXISTS activity_source_refresh_version UInt64 DEFAULT 0",
+    );
+    const transportMigration = migrations.find(
+      (migration) => migration.id === "0136_motion_sample_evidence_transport_coordinates",
+    );
+    expect(transportMigration?.statements).toHaveLength(1);
+    expect(transportMigration?.statements[0]).toContain(
+      "ALTER TABLE ingest.motion_sample_evidence",
+    );
+    expect(transportMigration?.statements[0]).toContain(
+      "ADD COLUMN IF NOT EXISTS kafka_topic Nullable(String)",
+    );
+    expect(transportMigration?.statements[0]).toContain(
+      "ADD COLUMN IF NOT EXISTS kafka_partition Nullable(Int32)",
+    );
+    expect(transportMigration?.statements[0]).toContain(
+      "ADD COLUMN IF NOT EXISTS kafka_offset Nullable(UInt64)",
+    );
+    expect(transportMigration?.statements[0]).toContain(
+      "ADD COLUMN IF NOT EXISTS kafka_recorded_at Nullable(DateTime64(6, 'UTC'))",
     );
     expect(summaryMigration?.statements[1]).toBe(buildActivitySummaryViewSql());
     expect(summaryMigration?.statements[1]).toContain("summary.activity_source_refresh_version");

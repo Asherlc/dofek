@@ -64,6 +64,25 @@ export interface ClickHouseMetricStreamRow {
   ingested_at: string;
   is_deleted: 0 | 1;
   version: number | string;
+  kafka_topic?: string | null;
+  kafka_partition?: number | null;
+  kafka_offset?: string | null;
+  kafka_recorded_at?: string | null;
+}
+
+interface MotionTransportCoordinates {
+  topic: string;
+  partition: number;
+  offset: string;
+  timestamp: string | null;
+}
+
+function kafkaTimestampToIso(timestamp: string | null | undefined): string | null {
+  if (!timestamp) return null;
+  const milliseconds = Number(timestamp);
+  if (!Number.isFinite(milliseconds)) return null;
+  const date = new Date(milliseconds);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 const MAX_METRIC_STREAM_ROWS_PER_WRITE = 1_000;
@@ -111,7 +130,10 @@ export function mapMetricStreamEventToClickHouseRow(
   };
 }
 
-function mapMotionSampleEvidenceRow(event: MetricStreamRowEvent): ClickHouseMetricStreamRow {
+function mapMotionSampleEvidenceRow(
+  event: MetricStreamRowEvent,
+  transport?: MotionTransportCoordinates,
+): ClickHouseMetricStreamRow {
   const { metadata } = event;
   const reportedDeviceType =
     metadata && typeof metadata === "object" && !Array.isArray(metadata)
@@ -127,6 +149,10 @@ function mapMotionSampleEvidenceRow(event: MetricStreamRowEvent): ClickHouseMetr
       metadata: motionDeviceType ? { motionDeviceType } : null,
     }),
     point: "",
+    kafka_topic: transport?.topic ?? null,
+    kafka_partition: transport?.partition ?? null,
+    kafka_offset: transport?.offset ?? null,
+    kafka_recorded_at: kafkaTimestampToIso(transport?.timestamp),
   };
 }
 
@@ -772,6 +798,28 @@ export async function applyMetricStreamEventsToClickHouse(
 ): Promise<number> {
   let inserted = 0;
   let rowBuffer: MetricStreamRowEvent[] = [];
+  // Transport provenance is keyed by event identity so that fence/generation
+  // filtering and flush splitting cannot shift coordinates onto the wrong row:
+  // filters preserve object references, and coordinates were bound by batch index.
+  const transportByEvent = new Map<MetricStreamRowEvent, MotionTransportCoordinates>();
+  if (context) {
+    const { topic, partition, eventOffsets, eventTransports } = context;
+    events.forEach((event, eventIndex) => {
+      if (isMetricStreamDeletedEvent(event) || isMetricStreamBatchCompletedEvent(event)) {
+        return;
+      }
+      const offset = eventOffsets[eventIndex];
+      if (offset === undefined) {
+        return;
+      }
+      transportByEvent.set(event, {
+        topic,
+        partition,
+        offset,
+        timestamp: eventTransports?.[eventIndex]?.timestamp ?? null,
+      });
+    });
+  }
   const heartbeat = async (): Promise<void> => {
     if (context) {
       await context.heartbeat();
@@ -792,10 +840,10 @@ export async function applyMetricStreamEventsToClickHouse(
               (table === METRIC_STREAM_TABLE && scopedImu?.has(event)),
           );
           if (targetEvents.length === 0) continue;
-          const mapRow =
+          const mapRow = (event: MetricStreamRowEvent): ClickHouseMetricStreamRow =>
             table === METRIC_STREAM_TABLE
-              ? mapMetricStreamEventToClickHouseRow
-              : mapMotionSampleEvidenceRow;
+              ? mapMetricStreamEventToClickHouseRow(event)
+              : mapMotionSampleEvidenceRow(event, transportByEvent.get(event));
           const rows = targetEvents.map(mapRow);
           const rowsToInsert = archiveInserts
             ? targetEvents.filter((event) => archiveInserts.has(event)).map(mapRow)
