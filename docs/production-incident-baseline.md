@@ -41937,3 +41937,26 @@ Local qualification and CI are separate from production throughput acceptance. T
   server unit suite and affected mutation checks passed. [Earlier failed unit job](https://github.com/Asherlc/dofek/actions/runs/47890873120/job/146881384427).
 - **Follow-up.** Verify the required checks on the PR head as Actions processes
   the backlog. Merge verification remains pending until those checks finish.
+
+## 2026-12-08 (UTC) — Stale integration timings overloaded shard 5
+
+- **Impact and evidence.** The command
+  `pnpm exec vitest run --project integration --coverage --shard=5/5` passed
+  all 753 tests across 89 files in 729.82 seconds. GitHub reported that the
+  step timed out after 12 minutes, blocking PR #3631 before coverage upload.
+  Production was unaffected.
+  [Failed shard](https://github.com/Asherlc/dofek/actions/runs/47968902131/job/147150508073)
+  · [PR #3631](https://github.com/Asherlc/dofek/pull/3631).
+- **Cause and fix.** The older timing baseline left 77 of 440 current test files
+  unmeasured. On the same successful run's measurements, the old allocation
+  ranged from 423 to 637 seconds of test-file work per shard. The stock timing
+  merger regenerated the baseline from all five verified artifacts of one
+  [successful run](https://github.com/Asherlc/dofek/actions/runs/47962868627).
+  The refreshed baseline distributes approximately 543 measured seconds to each
+  shard under the existing five-shard, 12-minute configuration.
+- **Validation and follow-up.** The real sequencer assigned all 440 discovered
+  files exactly once with a measurement for each. The 40 timing and sequencing
+  unit tests passed. Confirm recovery on the refreshed commit's hosted CI run.
+  If runtime drifts again, compare measured shard work and refresh from a
+  coherent five-shard artifact set as described in the
+  [testing guide](testing.md#duration-balanced-integration-shards).
