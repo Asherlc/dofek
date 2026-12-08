@@ -24,11 +24,13 @@ FROM python:3.13.18-alpine3.24 AS fit-decoder-build
 ENV VCPKG_ROOT=/opt/vcpkg
 ENV VCPKG_FORCE_SYSTEM_BINARIES=1
 ARG VCPKG_COMMIT=9e593bb18ea69cc5095e012465dcd675a822ed0d
-RUN pip install --no-cache-dir --only-binary=:all: --require-hashes --requirement /dev/stdin <<'PYEOF'
-cmake==4.5.1 \
-    --hash=sha256:01854c444de79634a0d7fc98d70fb6a06a9d42bee316efb09623fe35f2b9fa83 \
-    --hash=sha256:fd34cff601237196e9354adec94db05db73cecb4a0edd6d0574b58361e3b75c5
-PYEOF
+RUN printf '%s %s %s\n' \
+      'cmake==4.5.1' \
+      '--hash=sha256:01854c444de79634a0d7fc98d70fb6a06a9d42bee316efb09623fe35f2b9fa83' \
+      '--hash=sha256:fd34cff601237196e9354adec94db05db73cecb4a0edd6d0574b58361e3b75c5' \
+      > /tmp/cmake-requirements.txt && \
+    pip install --no-cache-dir --only-binary=:all: --require-hashes --requirement /tmp/cmake-requirements.txt && \
+    rm /tmp/cmake-requirements.txt
 RUN apk add --no-cache \
       bash \
       build-base \

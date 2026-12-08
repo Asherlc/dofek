@@ -7,7 +7,9 @@
   worker image for this release**. The stack apply and receipt finalizer
   never ran. Later server releases stopped at the unresolved receipt.
   A read-only Swarm check found both web replicas and the worker running
-  the digest from the last successful receipt, `8337556951` (`abe18343`).
+  source `abe18343` at digest
+  `sha256:911cc8a7171281f4fcf8c8766e6dd55daabbe78cc62a0eef232618e1cf9d13f1`.
+  That source and digest match successful deployment receipt `8337556951`.
   [Original job](https://github.com/Asherlc/dofek/actions/runs/47893655168/job/146891880141)
   · [Blocked retry](https://github.com/Asherlc/dofek/actions/runs/47967266142/job/147158022619).
 - **Cause and correction.** The FIT decoder build requested
