@@ -23,6 +23,7 @@ function appStore({
   releaseType = "AFTER_APPROVAL",
   hasEnglishListing = true,
   confirm = true,
+  unattachedDraft = false,
   reviewItems = [{ type: "appStoreVersions", id: "new-version", named: true }],
 }: {
   versions?: (typeof live)[];
@@ -31,6 +32,7 @@ function appStore({
   releaseType?: string;
   hasEnglishListing?: boolean;
   confirm?: boolean;
+  unattachedDraft?: boolean;
   reviewItems?: { type: string; id: string; named: boolean }[];
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "dofek-app-store-"));
@@ -68,6 +70,10 @@ if (outputArgs.join(" ") !== "--output json") process.exit(2);
 appendFileSync(process.env.ASC_TEST_CALLS, JSON.stringify(args) + "\\n");
 const replies = JSON.parse(process.env.ASC_TEST_REPLIES);
 const command = args.slice(0, 2).join(" ");
+if (process.env.ASC_TEST_UNATTACHED_DRAFT === "true" && command === "release stage" && args.includes("--dry-run")) {
+  console.error("build.required.missing");
+  process.exit(1);
+}
 const dryRun = args.includes("--dry-run") ? replies[command + " --dry-run"] : undefined;
 console.log(JSON.stringify(dryRun ?? replies[command] ?? {}));
 `,
@@ -91,6 +97,7 @@ console.log(JSON.stringify(dryRun ?? replies[command] ?? {}));
           PATH: [directory, process.env.PATH].join(delimiter),
           ASC_TEST_CALLS: callsFile,
           ASC_TEST_REPLIES: JSON.stringify(replies),
+          ASC_TEST_UNATTACHED_DRAFT: String(unattachedDraft),
           GITHUB_OUTPUT: outputFile,
           GITHUB_STEP_SUMMARY: join(directory, "summary"),
         },
@@ -275,5 +282,26 @@ describe("App Store publisher CLI", () => {
     expect(run.calls.some((args) => args[0] === "review" && args.includes("--confirm"))).toBe(
       false,
     );
+  });
+
+  it("recovers a confirmed retry when the existing draft has no attached build", () => {
+    const run = appStore({
+      unattachedDraft: true,
+      versions: [
+        live,
+        {
+          id: "new-version",
+          attributes: {
+            ...live.attributes,
+            versionString: version,
+            appVersionState: "PREPARE_FOR_SUBMISSION",
+          },
+        },
+      ],
+    });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.output).toBe("outcome=submitted");
+    const stageCalls = run.calls.filter((args) => args.slice(0, 2).join(" ") === "release stage");
+    expect(stageCalls.map((args) => args.at(-1))).toEqual(["--confirm"]);
   });
 });

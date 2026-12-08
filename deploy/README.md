@@ -700,9 +700,11 @@ After recording a successful automatic upload, **Submit to App Review** checks
 for the exact processed Dofek iOS version and build in App Store Connect. It
 copies the live listing text, keeps any release notes on the selected draft,
 and supplies the required English update notes when missing. It validates the
-listing and products, then submits only the specified app version with the
-automatic release option. Other items staged in the App Review draft block
-automatic submission.
+listing and products, then checks that the App Review draft contains only the
+specified version immediately before confirming submission with the automatic
+release option. Other items found in the draft block automatic submission.
+The check and confirmation are separate requests. Finish manual draft edits
+before the submission job runs so those edits cannot race the publisher.
 [Apple's required metadata](https://developer.apple.com/help/app-store-connect/reference/app-information/required-localizable-and-editable-properties/)
 and [release options](https://developer.apple.com/help/app-store-connect/manage-your-apps-availability/select-an-app-store-version-release-option/).
 

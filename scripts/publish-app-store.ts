@@ -164,7 +164,9 @@ function publishAppStore(version: string, buildNumber: string, confirm: boolean)
     "--exclude-fields",
     "whatsNew",
   ];
-  asc([...stage, "--dry-run"]);
+  // A stage preview checks the draft as it exists. Confirmed retries attach
+  // the build during staging before checking readiness.
+  if (!confirm || !target) asc([...stage, "--dry-run"]);
   if (!confirm) return { outcome: "preview", message: `Validated the staging plan for ${label}.` };
 
   const versionId =

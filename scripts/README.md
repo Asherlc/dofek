@@ -251,8 +251,10 @@ for the upstream fixes, regression coverage, and scoped advisory exceptions.
   Apple may already have accepted the binary. Only a confirmed success or an
   operator's `INACTIVE` reconciliation clears that guard; mark an intent inactive
   only after verifying Apple has no upload or that the upload command never began.
-  Automatic main builds and explicitly requested manual builds use `--force`.
-  Other callers compare the uploaded and requested source trees. Git's
+  Automatic main builds set `force_archive` and skip the native change and
+  upload-history checks in the builder. Explicitly requested manual builds
+  pass `--force` to detection, which still reads upload history. Other callers
+  compare the uploaded and requested source trees. Git's
   [NUL-terminated diff output and disabled rename detection](https://git-scm.com/docs/git-diff)
   preserve unusual filenames and native deletions moved outside native paths.
   History reads newest-first pages of 100 deployments with each deployment's
