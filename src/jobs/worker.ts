@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readGhostRouteLabelsWorkerConfig } from "../analytics/ghost-route-label-config.ts";
+import { enqueueAnalyticsRefresh } from "../analytics-refresh-queue.ts";
 import { createClickHouseClientFromEnv } from "../db/clickhouse.ts";
 import { refreshBodyMeasurementReadModel } from "../db/clickhouse-read-model-refresh.ts";
 import { createDatabaseFromEnv } from "../db/index.ts";
@@ -17,6 +18,7 @@ import { createAccountErasureWorkLockPoolFromEnv } from "./account-erasure-work-
 import { createAccountErasureWorkPurgerFromEnv } from "./account-erasure-work-purger.ts";
 import { startActivityImageOutboxDispatcher } from "./activity-image-outbox.ts";
 import { createActivityImageReconciler } from "./activity-image-reconciliation.ts";
+import { startActivityImuReconciliationDispatcher } from "./activity-imu-reconciliation.ts";
 import { startDataExportOutboxDispatcher } from "./data-export-outbox.ts";
 import { startFileUploadOutboxDispatcher } from "./file-upload-outbox.ts";
 import { startFileUploadReconciler } from "./file-upload-reconciliation.ts";
@@ -27,6 +29,7 @@ import { providerPollingIntervalMinutes } from "./provider-queue-config.ts";
 import {
   getAccountErasureQueue,
   getActivityImageQueue,
+  getAnalyticsRefreshQueue,
   getDataExportQueue,
   getImportQueue,
   getProviderDataDeletionQueue,
@@ -128,6 +131,11 @@ const activityImageOutboxDispatcher = startActivityImageOutboxDispatcher(
   createActivityImageReconciler(db, accountErasureWorkLockPool),
   () => dispatchActivityImageBackfills(db, getActivityImageQueue()),
 );
+const activityImuReconciliationDispatcher = startActivityImuReconciliationDispatcher({
+  database: db,
+  clickhouse: getClickHouseClient(),
+  requestAnalyticsRefresh: () => enqueueAnalyticsRefresh(getAnalyticsRefreshQueue()),
+});
 
 const lifecycle = createWorkerLifecycle({
   allWorkers,
@@ -139,6 +147,7 @@ const lifecycle = createWorkerLifecycle({
   fileUploadOutboxDispatcher,
   fileUploadReconciler,
   activityImageOutboxDispatcher,
+  activityImuReconciliationDispatcher,
   garminImportProgressCoordinator,
   accountErasureRuntime,
   accountErasureWorkLockPool,

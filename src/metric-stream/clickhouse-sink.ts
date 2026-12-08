@@ -80,7 +80,7 @@ interface MotionTransportCoordinates {
 function kafkaTimestampToIso(timestamp: string | null | undefined): string | null {
   if (!timestamp) return null;
   const milliseconds = Number(timestamp);
-  if (!Number.isFinite(milliseconds)) return null;
+  if (!Number.isFinite(milliseconds) || milliseconds < 0) return null;
   const date = new Date(milliseconds);
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
@@ -533,15 +533,13 @@ interface MetricStreamDeleteCommand {
 // default 1,000-field limit, including the revision and client settings.
 const MAX_METRIC_STREAM_DELETE_SCOPES_PER_WRITE = 100;
 
-async function tombstoneRowsWithNewerDeleteScopes(
+async function readNewerDeleteScopeVersions(
   client: ClickHouseMetricStreamInsertClient,
-  table: MetricStreamTargetTable,
   incomingRows: readonly ClickHouseMetricStreamRow[],
-): Promise<void> {
+): Promise<Map<number, string>> {
+  if (incomingRows.length === 0) return new Map();
   if (!client.query)
     throw new Error("ClickHouse metric-stream ingestion requires a query-capable client");
-  // The row insert precedes this read, and scope persistence precedes the delete
-  // scan. Concurrent sinks therefore cannot both miss an overlapping write.
   const result = await client.query({
     query: `SELECT row.row_index AS row_index, toString(max(scope.operation_revision * 2)) AS version
       FROM (
@@ -582,7 +580,7 @@ async function tombstoneRowsWithNewerDeleteScopes(
     },
     format: "JSONEachRow",
   });
-  const guards = new Map(
+  return new Map(
     z
       .array(
         z.object({ row_index: z.number().int().nonnegative(), version: z.string().regex(/^\d+$/) }),
@@ -590,6 +588,16 @@ async function tombstoneRowsWithNewerDeleteScopes(
       .parse(await result.json())
       .map((row) => [row.row_index, row.version]),
   );
+}
+
+async function tombstoneRowsWithNewerDeleteScopes(
+  client: ClickHouseMetricStreamInsertClient,
+  table: MetricStreamTargetTable,
+  incomingRows: readonly ClickHouseMetricStreamRow[],
+): Promise<void> {
+  // Live inserts precede this read, and scope persistence precedes the delete
+  // scan. Concurrent sinks therefore cannot both miss an overlapping write.
+  const guards = await readNewerDeleteScopeVersions(client, incomingRows);
   const rows = incomingRows.flatMap((row, index) => {
     const version = guards.get(index);
     return version && BigInt(row.version) < BigInt(version)
@@ -805,7 +813,11 @@ export async function applyMetricStreamEventsToClickHouse(
   if (context) {
     const { topic, partition, eventOffsets, eventTransports } = context;
     events.forEach((event, eventIndex) => {
-      if (isMetricStreamDeletedEvent(event) || isMetricStreamBatchCompletedEvent(event)) {
+      if (
+        isMetricStreamDeletedEvent(event) ||
+        isMetricStreamBatchCompletedEvent(event) ||
+        event.channel !== "imu"
+      ) {
         return;
       }
       const offset = eventOffsets[eventIndex];
@@ -828,13 +840,16 @@ export async function applyMetricStreamEventsToClickHouse(
   const flushRows = async () => {
     if (rowBuffer.length > 0) {
       await keepMetricStreamHeartbeatAlive(context, async () => {
-        const accountActiveEvents = await filterEventsByAccountErasureFence(client, rowBuffer);
-        const scopedImu = await activityImu?.select(accountActiveEvents);
         const archiveInserts = activityImu?.archiveInserts;
+        const accountActiveEvents = await filterEventsByAccountErasureFence(client, rowBuffer);
+        const activeEvents = archiveInserts
+          ? await filterEventsByProviderGeneration(client, accountActiveEvents)
+          : accountActiveEvents;
+        const scopedImu = await activityImu?.select(activeEvents);
         for (const table of metricStreamTargetTables) {
           // Scoped archive imports restore replay vectors only.
           if (archiveInserts && table === MOTION_SAMPLE_EVIDENCE_TABLE) continue;
-          const targetEvents = accountActiveEvents.filter(
+          const targetEvents = activeEvents.filter(
             (event) =>
               metricStreamTableForChannel(event.channel) === table ||
               (table === METRIC_STREAM_TABLE && scopedImu?.has(event)),
@@ -845,9 +860,15 @@ export async function applyMetricStreamEventsToClickHouse(
               ? mapMetricStreamEventToClickHouseRow(event)
               : mapMotionSampleEvidenceRow(event, transportByEvent.get(event));
           const rows = targetEvents.map(mapRow);
-          const rowsToInsert = archiveInserts
+          let rowsToInsert = archiveInserts
             ? targetEvents.filter((event) => archiveInserts.has(event)).map(mapRow)
             : rows;
+          if (archiveInserts) {
+            // Check fences before publishing an archived vector. A terminal
+            // error after insertion may leave an equal-version serving row.
+            const deleted = await readNewerDeleteScopeVersions(client, rowsToInsert);
+            rowsToInsert = rowsToInsert.filter((_row, index) => !deleted.has(index));
+          }
           await insertMetricStreamRows(client, table, rowsToInsert);
           await tombstoneRowsWithNewerDeleteScopes(client, table, rows);
           const currentGenerationEvents = await filterEventsByProviderGeneration(
@@ -863,7 +884,11 @@ export async function applyMetricStreamEventsToClickHouse(
             ),
           ];
           await tombstoneMetricStreamIds(client, table, staleEventIds);
-          if (table === METRIC_STREAM_TABLE) inserted += currentGenerationEvents.length;
+          if (table === METRIC_STREAM_TABLE) {
+            inserted += archiveInserts
+              ? rowsToInsert.filter((row) => currentEventIds.has(row.id)).length
+              : currentGenerationEvents.length;
+          }
         }
         rowBuffer = [];
       });

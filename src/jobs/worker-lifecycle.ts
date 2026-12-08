@@ -23,6 +23,7 @@ export function createWorkerLifecycle({
   fileUploadOutboxDispatcher,
   fileUploadReconciler,
   activityImageOutboxDispatcher,
+  activityImuReconciliationDispatcher,
   garminImportProgressCoordinator,
   accountErasureRuntime,
   accountErasureWorkLockPool,
@@ -38,6 +39,7 @@ export function createWorkerLifecycle({
   fileUploadOutboxDispatcher: ReturnType<typeof startFileUploadOutboxDispatcher>;
   fileUploadReconciler: ReturnType<typeof startFileUploadReconciler>;
   activityImageOutboxDispatcher: { close(): Promise<void> };
+  activityImuReconciliationDispatcher: { close(): Promise<void> };
   garminImportProgressCoordinator: ReturnType<typeof createGarminImportProgressCoordinator>;
   accountErasureRuntime: Awaited<ReturnType<typeof createAccountErasureRuntime>>;
   accountErasureWorkLockPool: ReturnType<typeof createAccountErasureWorkLockPoolFromEnv>;
@@ -58,6 +60,7 @@ export function createWorkerLifecycle({
       fileUploadOutboxDispatcher.close(),
       fileUploadReconciler.close(),
       activityImageOutboxDispatcher.close(),
+      activityImuReconciliationDispatcher.close(),
     ]);
     await closeAnalyticsRefreshWaiters();
     await Promise.all(allWorkers.map((worker) => worker.close()));

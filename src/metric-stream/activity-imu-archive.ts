@@ -24,51 +24,57 @@ const storedVersionsSchema = z.array(
 export async function readActivityImuArchive(
   body: Readable,
   userId: string,
+  signal?: AbortSignal,
 ): Promise<{ samples: MetricStreamEventV2[]; deleteIds: string[] }> {
   const samples = new Map<string, MetricStreamEventV2>();
   const deleteIds: string[] = [];
   const decoder = new TextDecoder("utf-8", { fatal: true });
-  await pipeline(body, createGunzip(), async (source) => {
-    let scannedBytes = 0;
-    for await (const { payload, terminated } of readMetricStreamArchiveLines(
-      source,
-      maximumArchiveLineBytes,
-    )) {
-      scannedBytes += payload.length + Number(terminated);
-      if (scannedBytes > maximumArchiveObjectBytes) {
-        throw new Error("The expanded IMU archive object exceeds the 32 MiB limit");
-      }
-      const event = metricStreamRedpandaEventSchema.parse(JSON.parse(decoder.decode(payload)));
-      if (isMetricStreamDeletedEvent(event)) {
-        const { userId: deleteUserId, channel } = event.scope;
-        if ((!deleteUserId || deleteUserId === userId) && (!channel || channel === "imu")) {
-          if (!("operationRevision" in event)) {
-            throw new Error(
-              "Archived IMU deletes without write revisions require legacy reconciliation",
-            );
-          }
-          deleteIds.push(event.eventId);
+  await pipeline(
+    body,
+    createGunzip(),
+    async (source) => {
+      let scannedBytes = 0;
+      for await (const { payload, terminated } of readMetricStreamArchiveLines(
+        source,
+        maximumArchiveLineBytes,
+      )) {
+        scannedBytes += payload.length + Number(terminated);
+        if (scannedBytes > maximumArchiveObjectBytes) {
+          throw new Error("The expanded IMU archive object exceeds the 32 MiB limit");
         }
-        continue;
+        const event = metricStreamRedpandaEventSchema.parse(JSON.parse(decoder.decode(payload)));
+        if (isMetricStreamDeletedEvent(event)) {
+          const { userId: deleteUserId, channel } = event.scope;
+          if ((!deleteUserId || deleteUserId === userId) && (!channel || channel === "imu")) {
+            if (!("operationRevision" in event)) {
+              throw new Error(
+                "Archived IMU deletes without write revisions require legacy reconciliation",
+              );
+            }
+            deleteIds.push(event.eventId);
+          }
+          continue;
+        }
+        if (
+          isMetricStreamBatchCompletedEvent(event) ||
+          event.userId !== userId ||
+          event.channel !== "imu"
+        ) {
+          continue;
+        }
+        if (event.version === 1) {
+          throw new Error(
+            "Archived IMU without a write revision requires legacy deletion reconciliation",
+          );
+        }
+        const previous = samples.get(event.id);
+        if (!previous || BigInt(event.operationRevision) >= BigInt(previous.operationRevision)) {
+          samples.set(event.id, event);
+        }
       }
-      if (
-        isMetricStreamBatchCompletedEvent(event) ||
-        event.userId !== userId ||
-        event.channel !== "imu"
-      ) {
-        continue;
-      }
-      if (event.version === 1) {
-        throw new Error(
-          "Archived IMU without a write revision requires legacy deletion reconciliation",
-        );
-      }
-      const previous = samples.get(event.id);
-      if (!previous || BigInt(event.operationRevision) >= BigInt(previous.operationRevision)) {
-        samples.set(event.id, event);
-      }
-    }
-  });
+    },
+    { signal },
+  );
   return { samples: [...samples.values()], deleteIds };
 }
 

@@ -137,8 +137,22 @@ row events.
 The live ClickHouse sink retains combined IMU vectors when their recording
 timestamps fall inside a completed activity owned by the recording account.
 The R2 archive retains the continuous stream, including recordings uploaded
-before the matching activity existed. Historical samples remain in the archive
-until an operator imports the relevant objects.
+before the matching activity existed.
+
+When a completed activity is imported or its recording bounds change, the
+background worker checks for archived samples that overlap the activity and
+are missing from ClickHouse. The worker uses the receipt's Kafka timestamp,
+topic, partition, and offset to find the relevant archive object. It rechecks
+the activity and receipt before publishing through the existing deletion and
+ownership checks. The work remains pending while the archive catches up. After
+publication, the normal motion projection makes the samples playable in
+**Sensor rotation**. [Archive key mapping](../deploy/redpanda/metric-stream-r2-archive.connect.yml) ·
+[Reconciliation worker](../src/jobs/activity-imu-reconciliation.ts)
+
+Receipts captured before transport coordinates were stored still require the
+operator replay below. When automatic replay stalls, check pending rows in
+`fitness.activity_imu_reconciliation_outbox` and the worker's
+`activity-imu-reconciliation` logs.
 
 For a historical replay, confirm the account ID and canonical activity group ID
 in the application database. Identify the specific gzip JSONL objects for the

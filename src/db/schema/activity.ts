@@ -289,6 +289,27 @@ export const activityMotionDelivery = fitness.table(
   ],
 );
 
+// ============================================================
+// Activity IMU reconciliation outbox
+// ============================================================
+export const activityImuReconciliationOutbox = fitness.table(
+  "activity_imu_reconciliation_outbox",
+  {
+    activityId: uuid("activity_id")
+      .notNull()
+      .primaryKey()
+      .references(() => activity.id, { onDelete: "cascade" }),
+    revision: uuid("revision").notNull().defaultRandom(),
+    lastAttemptedAt: timestamp("last_attempted_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("activity_imu_reconciliation_outbox_last_attempted_at_idx").on(
+      table.lastAttemptedAt,
+      table.activityId,
+    ),
+  ],
+);
+
 export const effortEquivalenceGroup = fitness.table(
   "effort_equivalence_group",
   {
