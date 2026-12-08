@@ -73,11 +73,15 @@ interface StackScreenRegistration {
   options?: { title?: string; headerShown?: boolean };
 }
 
-const { mockPathname, mockRouterReplace, mockStackScreen } = vi.hoisted(() => ({
-  mockPathname: { value: "/" },
-  mockRouterReplace: vi.fn(),
-  mockStackScreen: vi.fn<(props: StackScreenRegistration) => void>(),
-}));
+const { mockPathname, mockRouterReplace, mockStackScreen, mockSegments } = vi.hoisted(() => {
+  const segments: { value: string[] } = { value: [] };
+  return {
+    mockPathname: { value: "/" },
+    mockRouterReplace: vi.fn(),
+    mockStackScreen: vi.fn<(props: StackScreenRegistration) => void>(),
+    mockSegments: segments,
+  };
+});
 const {
   mockFinishStartupPhase,
   mockMarkAppInteractive,
@@ -157,6 +161,7 @@ vi.mock("expo-router", async () => {
   return {
     Stack,
     usePathname: () => mockPathname.value,
+    useSegments: () => mockSegments.value,
     useRouter: () => ({ push: vi.fn(), replace: mockRouterReplace, back: vi.fn() }),
   };
 });
@@ -411,6 +416,7 @@ describe("RootLayout background cleanup", () => {
       retryBootstrap: mockRetryBootstrap,
     };
     mockPathname.value = "/settings";
+    mockSegments.value = [];
     mockLoadStatusCapability.mockResolvedValue(null);
     mockLoadPreparation.mockResolvedValue(null);
     rootAppStateCallback = null;
@@ -440,6 +446,30 @@ describe("RootLayout background cleanup", () => {
         flushUploads: (await import("../modules/whoop-ble")).flushUploads,
       }),
     );
+    rendered.unmount();
+  });
+
+  it("forwards Expo Router file-template segments to hang telemetry when authenticated", async () => {
+    mockSegments.value = ["activity", "[id]"];
+    const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
+    const rendered = render(<RootLayout />);
+
+    await waitFor(() =>
+      expect(recordHangTelemetryRoute).toHaveBeenCalledWith(["activity", "[id]"]),
+    );
+    rendered.unmount();
+  });
+
+  it("records the effective login route for signed-out sessions", async () => {
+    mockAuthState.value = { ...mockAuthState.value, user: null, sessionToken: null };
+    mockSegments.value = ["activity", "[id]"];
+    const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
+    const rendered = render(<RootLayout />);
+
+    await waitFor(() => expect(recordHangTelemetryRoute).toHaveBeenCalledWith(["login"]));
+    expect(recordHangTelemetryRoute).not.toHaveBeenCalledWith(["activity", "[id]"]);
     rendered.unmount();
   });
 

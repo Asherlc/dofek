@@ -671,6 +671,11 @@ vi.mock("./modules/background-refresh", () => ({
   addBackgroundRefreshListener: vi.fn(() => ({ remove: vi.fn() })),
 }));
 
+// ── App hang telemetry native module mock ──────────────────────────
+vi.mock("./modules/app-hang-telemetry", () => ({
+  recordHangTelemetryRoute: vi.fn(),
+}));
+
 // ── App Store billing native module mock ───────────────────────────
 vi.mock("./modules/app-store-billing", () => ({
   APP_STORE_PREMIUM_MONTHLY_PRODUCT_ID: "com.dofek.premium.monthly",

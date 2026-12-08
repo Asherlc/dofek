@@ -1,7 +1,7 @@
 import * as Sentry from "@sentry/react-native";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import * as Device from "expo-device";
-import { Stack, usePathname, useRouter } from "expo-router";
+import { Stack, usePathname, useRouter, useSegments } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -67,6 +67,7 @@ import { useCollectionNotifications } from "../lib/useCollectionNotifications";
 import { useWhoopBleSync } from "../lib/useWhoopBleSync";
 import { getVersionHeaders } from "../lib/version-headers";
 import { configureWhoopUploads } from "../lib/whoop-upload-session";
+import { recordHangTelemetryRoute } from "../modules/app-hang-telemetry";
 import { addBackgroundRefreshListener } from "../modules/background-refresh";
 import {
   confirmSamplesDrain as confirmHeartRateSamplesDrain,
@@ -185,11 +186,18 @@ function TelemetryRouteSync({
   isLoading: boolean;
 }) {
   const pathname = usePathname();
+  const segments = useSegments();
   const telemetryRoute = isLoading || isAuthenticated ? pathname : "/login";
 
   useEffect(() => {
     setTelemetryRoute(telemetryRoute);
   }, [telemetryRoute]);
+
+  // File-template segments only (never a concrete pathname); signed-out
+  // sessions record the effective login route, matching telemetryRoute.
+  useEffect(() => {
+    recordHangTelemetryRoute(isLoading || isAuthenticated ? segments : ["login"]);
+  }, [isLoading, isAuthenticated, segments]);
 
   return null;
 }
