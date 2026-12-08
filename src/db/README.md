@@ -131,6 +131,14 @@ closest available recording from provenance within a group. The
 identity separately from representative_activity_id, which retains the former
 field representative. Origin never falls back to field priority.
 
+An explicit recording-app label or title prefix can link a Yoga and Stretching
+pair across providers. Reconciliation requires equal recorded durations, more
+than 80% overlap, compatible protocol evidence, and a unique match on both
+sides. When the pair accounts for the group bounds, the view uses the recording
+app's type and time window and retains the source members. The
+`recording_app_match` marker records the inference for integrity checks.
+[Grouping query](./activity-group-reconciliation.ts) · [Attribution check](../../drizzle/_views/00_activity_recording_app_match.sql) · [Activity view](../../drizzle/_views/01_v_activity.sql)
+
 For groups containing only climbing logs, activity start and stop are the
 earliest and latest logged climb timestamps; a single log has zero duration.
 Groups containing a recorded workout retain the recorded bounds, including an

@@ -312,6 +312,82 @@ group_bounds AS (
   GROUP BY fg.group_id
 ),
 
+recording_app_candidates AS (
+  SELECT
+    matched.*,
+    COUNT(*) OVER (PARTITION BY matched.group_id) AS pair_count
+  FROM (
+    SELECT
+      fg.group_id,
+      a.id AS recording_activity_id,
+      b.id AS imported_activity_id,
+      a.canonical_type AS recording_canonical_type,
+      a.modality AS recording_modality,
+      a.started_at AS recording_started_at,
+      a.ended_at AS recording_ended_at,
+      b.started_at AS imported_started_at,
+      b.ended_at AS imported_ended_at,
+      a.timezone AS recording_timezone,
+      a.start_utc_offset_minutes AS recording_start_utc_offset_minutes,
+      a.end_utc_offset_minutes AS recording_end_utc_offset_minutes,
+      a.local_time_source AS recording_local_time_source,
+      fitness.activity_recording_app_match(
+        a.source_name, a.raw,
+        b.source_name, b.name, b.raw
+      ) AS recording_app_match
+    FROM final_groups AS fg
+    INNER JOIN ranked AS a ON fg.activity_id = a.id
+    INNER JOIN final_groups AS fg_imported
+      ON fg.group_id = fg_imported.group_id
+    INNER JOIN ranked AS b
+      ON
+        fg_imported.activity_id = b.id
+        AND a.id <> b.id
+        AND a.user_id = b.user_id
+        AND a.provider_id <> b.provider_id
+        AND a.provider_type <> 'climbing_log'
+        AND b.provider_type <> 'climbing_log'
+        AND (
+          (a.canonical_type = 'yoga' AND b.canonical_type = 'stretching')
+          OR (a.canonical_type = 'stretching' AND b.canonical_type = 'yoga')
+        )
+        AND a.ended_at IS NOT null
+        AND b.ended_at IS NOT null
+        AND EXTRACT(EPOCH FROM (a.ended_at - a.started_at)) > 0
+        AND EXTRACT(EPOCH FROM (a.ended_at - a.started_at))
+        = EXTRACT(EPOCH FROM (b.ended_at - b.started_at))
+        AND a.started_at < b.ended_at
+        AND a.ended_at > b.started_at
+        AND EXTRACT(EPOCH FROM (
+          LEAST(a.ended_at, b.ended_at) - GREATEST(a.started_at, b.started_at)
+        )) * 5
+        > EXTRACT(EPOCH FROM (a.ended_at - a.started_at)) * 4
+  ) AS matched
+  WHERE matched.recording_app_match IS NOT null
+),
+
+inferred_recording_origin AS (
+  SELECT
+    candidates.group_id,
+    candidates.recording_activity_id,
+    candidates.imported_activity_id,
+    candidates.recording_app_match,
+    candidates.recording_canonical_type,
+    candidates.recording_modality,
+    candidates.recording_started_at,
+    candidates.recording_ended_at,
+    candidates.recording_timezone,
+    candidates.recording_start_utc_offset_minutes,
+    candidates.recording_end_utc_offset_minutes,
+    candidates.recording_local_time_source
+  FROM recording_app_candidates AS candidates
+  INNER JOIN group_bounds AS bounds ON candidates.group_id = bounds.group_id
+  WHERE
+    candidates.pair_count = 1
+    AND LEAST(candidates.recording_started_at, candidates.imported_started_at) = bounds.started_at
+    AND GREATEST(candidates.recording_ended_at, candidates.imported_ended_at) = bounds.ended_at
+),
+
 absent_source_links AS (
   SELECT
     fg.group_id,
@@ -336,11 +412,23 @@ merged AS (
     b.canonical_id,
     b.provider_id,
     b.user_id,
-    b.canonical_type,
+    CASE
+      WHEN inferred.recording_activity_id IS NOT null THEN inferred.recording_canonical_type
+      ELSE b.canonical_type
+    END AS canonical_type,
     b.provider_type,
-    b.modality,
-    bounds.started_at,
-    bounds.ended_at,
+    CASE
+      WHEN inferred.recording_activity_id IS NOT null THEN inferred.recording_modality
+      ELSE b.modality
+    END AS modality,
+    CASE
+      WHEN inferred.recording_activity_id IS NOT null THEN inferred.recording_started_at
+      ELSE bounds.started_at
+    END AS started_at,
+    CASE
+      WHEN inferred.recording_activity_id IS NOT null THEN inferred.recording_ended_at
+      ELSE bounds.ended_at
+    END AS ended_at,
     b.source_name,
     effort.perceived_exertion,
     (
@@ -356,12 +444,30 @@ merged AS (
       ORDER BY r.notes_prio ASC, r.id ASC LIMIT 1
     ) AS notes,
     CASE
+      WHEN inferred.recording_activity_id IS NOT null
+        THEN
+          CASE
+            WHEN inferred.recording_local_time_source = 'unknown' THEN null
+            ELSE inferred.recording_timezone
+          END
       WHEN context.local_time_source = 'unknown' THEN null
       ELSE context.timezone
     END AS timezone,
-    context.start_utc_offset_minutes,
-    context.end_utc_offset_minutes,
-    context.local_time_source,
+    CASE
+      WHEN inferred.recording_activity_id IS NOT null
+        THEN inferred.recording_start_utc_offset_minutes
+      ELSE context.start_utc_offset_minutes
+    END AS start_utc_offset_minutes,
+    CASE
+      WHEN inferred.recording_activity_id IS NOT null
+        THEN inferred.recording_end_utc_offset_minutes
+      ELSE context.end_utc_offset_minutes
+    END AS end_utc_offset_minutes,
+    CASE
+      WHEN inferred.recording_activity_id IS NOT null
+        THEN inferred.recording_local_time_source
+      ELSE context.local_time_source
+    END AS local_time_source,
     (
       SELECT JSONB_OBJECT_AGG(sub.key, sub.value)
       FROM (
@@ -410,7 +516,10 @@ merged AS (
       FROM final_groups AS fg2
       WHERE fg2.group_id = b.group_id
     ) AS member_activity_ids,
-    absent_source_links.absent_source_external_ids
+    absent_source_links.absent_source_external_ids,
+    inferred.recording_activity_id AS inferred_recording_activity_id,
+    inferred.imported_activity_id AS inferred_imported_activity_id,
+    inferred.recording_app_match AS inferred_recording_app_match
   FROM best_per_group AS b
   INNER JOIN group_bounds AS bounds ON b.group_id = bounds.group_id
   INNER JOIN best_context_per_group AS context ON b.group_id = context.group_id
@@ -423,6 +532,7 @@ merged AS (
     ORDER BY r.effort_prio ASC, r.id ASC LIMIT 1
   ) AS effort ON true
   LEFT JOIN absent_source_links ON b.group_id = absent_source_links.group_id
+  LEFT JOIN inferred_recording_origin AS inferred ON b.group_id = inferred.group_id
 )
 
 -- Keep canonical dates and membership available without resolving recording origin.
@@ -435,7 +545,7 @@ SELECT
   m.id,
   m.provider_id,
   m.user_id,
-  origin.primary_activity_id,
+  COALESCE(m.inferred_recording_activity_id, origin.primary_activity_id) AS primary_activity_id,
   m.canonical_type,
   m.provider_type,
   m.modality,
@@ -443,8 +553,8 @@ SELECT
   m.ended_at,
   m.source_name,
   CASE
-    WHEN origin.primary_activity_id IS NULL THEN m.name
-    WHEN NULLIF(TRIM(primary_activity.name), '') IS NULL THEN NULL
+    WHEN COALESCE(m.inferred_recording_activity_id, origin.primary_activity_id) IS null THEN m.name
+    WHEN NULLIF(TRIM(primary_activity.name), '') IS null THEN null
     ELSE primary_activity.name
   END AS name,
   m.notes,
@@ -459,10 +569,30 @@ SELECT
   COALESCE(m.local_time_source, 'unknown') AS local_time_source,
   m.perceived_exertion,
   m.canonical_id AS representative_activity_id,
-  origin.primary_provider_id,
-  origin.primary_source_name,
-  origin.origin_candidate_member_ids,
-  origin.origin_evidence,
+  CASE
+    WHEN m.inferred_recording_activity_id IS NOT null THEN primary_activity.provider_id
+    ELSE origin.primary_provider_id
+  END AS primary_provider_id,
+  CASE
+    WHEN m.inferred_recording_activity_id IS NOT null THEN primary_activity.source_name
+    ELSE origin.primary_source_name
+  END AS primary_source_name,
+  CASE
+    WHEN m.inferred_recording_activity_id IS NOT null
+      THEN ARRAY[m.inferred_recording_activity_id]
+    ELSE origin.origin_candidate_member_ids
+  END AS origin_candidate_member_ids,
+  CASE
+    WHEN m.inferred_recording_activity_id IS NOT null
+      THEN
+        origin.origin_evidence || JSONB_BUILD_OBJECT(
+          'upstreamMemberActivityId', m.inferred_recording_activity_id::text,
+          'downstreamMemberActivityId', m.inferred_imported_activity_id::text,
+          'field', 'recording_app_match',
+          'value', m.inferred_recording_app_match
+        )
+    ELSE origin.origin_evidence
+  END AS origin_evidence,
   primary_activity.canonical_type::text AS primary_canonical_type
 FROM fitness.v_activity_group AS m
 -- Build provenance only after the requested canonical groups have been selected.
@@ -484,9 +614,11 @@ CROSS JOIN
     FROM fitness.activity AS r
     WHERE
       r.id = ANY(m.member_activity_ids) AND r.user_id = m.user_id
-      AND r.provider_absent_at IS NULL AND r.deleted_at IS NULL
+      AND r.provider_absent_at IS null AND r.deleted_at IS null
   ) AS origin_group
 CROSS JOIN LATERAL fitness.resolve_activity_origin(origin_group.members) AS origin
 LEFT JOIN fitness.activity AS primary_activity
-  ON origin.primary_activity_id = primary_activity.id AND m.user_id = primary_activity.user_id
+  ON
+    COALESCE(m.inferred_recording_activity_id, origin.primary_activity_id) = primary_activity.id
+    AND m.user_id = primary_activity.user_id
 ORDER BY m.started_at DESC;
