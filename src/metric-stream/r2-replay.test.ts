@@ -136,12 +136,14 @@ describe("parseMetricStreamArchiveObjectKey", () => {
 });
 
 function nativeKey({
+  date = "2026-11-05",
   epoch = "epoch/1",
+  hour = "03",
   topic = "persistent://public/default/sensor-partition-2",
   firstHex = "ff",
   lastHex = "00",
 } = {}): string {
-  return `metric-stream/v1/date=2026-11-05/hour=03/pulsar/epoch=${encodeURIComponent(epoch)}/topic=${encodeURIComponent(topic)}/first=${firstHex}/last=${lastHex}.jsonl.gz`;
+  return `metric-stream/v1/date=${date}/hour=${hour}/pulsar/epoch=${encodeURIComponent(epoch)}/topic=${encodeURIComponent(topic)}/first=${firstHex}/last=${lastHex}.jsonl.gz`;
 }
 
 describe("archive coordinate matching", () => {
@@ -187,7 +189,7 @@ describe("archive coordinate matching", () => {
 
   it("never matches Pulsar (native) archive keys from Kafka coordinates", () => {
     const key = parseMetricStreamArchiveObjectKey(
-      "metric-stream/v1/date=2026-06-06/hour=12/pulsar/epoch=epoch-1/topic=persistent%3A%2F%2Fpublic%2Fdefault%2Fsensor-partition-2/first=ff/last=00.jsonl.gz",
+      nativeKey({ date: "2026-06-06", epoch: "epoch-1", hour: "12" }),
     );
     expect(
       matchesMetricStreamArchiveKey(key, {

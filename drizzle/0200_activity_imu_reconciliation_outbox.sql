@@ -5,7 +5,7 @@ CREATE TABLE fitness.activity_imu_reconciliation_outbox (
 );
 --> statement-breakpoint
 CREATE INDEX activity_imu_reconciliation_outbox_last_attempted_at_idx
-  ON fitness.activity_imu_reconciliation_outbox (last_attempted_at, activity_id);
+ON fitness.activity_imu_reconciliation_outbox (last_attempted_at, activity_id);
 --> statement-breakpoint
 CREATE FUNCTION fitness.queue_activity_imu_reconciliation()
 RETURNS trigger
@@ -30,11 +30,13 @@ $$;
 --> statement-breakpoint
 CREATE TRIGGER queue_activity_imu_reconciliation_trigger
 AFTER INSERT OR UPDATE OF started_at, ended_at, user_id, group_id, deleted_at,
-  provider_absent_at, provider_type
+provider_absent_at, provider_type
 ON fitness.activity
 FOR EACH ROW
-WHEN (NEW.ended_at > NEW.started_at AND NEW.deleted_at IS NULL
-      AND NEW.provider_absent_at IS NULL AND NEW.provider_type <> 'climbing_log')
+WHEN (
+  new.ended_at > new.started_at AND new.deleted_at IS NULL
+  AND new.provider_absent_at IS NULL AND new.provider_type <> 'climbing_log'
+)
 EXECUTE FUNCTION fitness.queue_activity_imu_reconciliation();
 --> statement-breakpoint
 SELECT fitness.refresh_account_erasure_write_fences();
