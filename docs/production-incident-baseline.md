@@ -1,5 +1,33 @@
 # Production Incident Baseline
 
+## 2026-12-08 (UTC) — WHOOP cancellation fixture blocked iOS CI
+
+- **Impact and evidence.** The **Test WHOOP Expo bridge in Simulator** step
+  ran `xcodebuild test -quiet -project Pods/Pods.xcodeproj -scheme ExpoWhoopBle-Unit-BridgeTests`
+  and exited 65, failing both the Mobile Build Gate and CI Gate for PR #3630.
+  The uploaded result bundle recorded
+  `API violation - multiple calls made to -[XCTestExpectation fulfill]`
+  for “The stale snapshot canceled the legacy task,” called from
+  `WhoopTransportURLProtocol.stopLoading()`. An earlier main run recorded
+  the same failure.
+  [PR job](https://github.com/Asherlc/dofek/actions/runs/47951564841/job/147091193315) ·
+  [PR result bundle](https://github.com/Asherlc/dofek/actions/runs/47951564841/artifacts/16120732013) ·
+  [Earlier main run](https://github.com/Asherlc/dofek/actions/runs/47930019692).
+- **Cause and fix.** The shared test protocol routes stop callbacks to the
+  currently installed observer. The test could accept late callbacks from
+  earlier fixtures because it matched any background request. The result bundle
+  does not identify which request triggered the duplicate fulfillment. The
+  observer now requires the current fixture's unique request URL and its background
+  delivery marker. XCTest still checks for duplicate fulfillment, and the
+  test still requires the ordinary task with the same identifier to finish.
+  [Transport test](../packages/mobile/modules/whoop-ble/ios/BridgeTests/WhoopURLSessionTransportTests.swift).
+- **Validation and follow-up.** All 44 tests passed locally with
+  `pnpm --filter dofek-mobile test:ios:bridge`. Verify the native build and
+  required gates on the updated PR head.
+  For further simulator crashes, retrieve the uploaded result bundle and
+  inspect the first test failure before changing build or timeout settings.
+  [CI debugging guide](ci-debugging.md#reading-ios-build-errors).
+
 ## 2026-12-07 — Apple rejected upload to the closed iOS version train
 
 - **Impact.** The automatic release for `3d504777` published an OTA update,

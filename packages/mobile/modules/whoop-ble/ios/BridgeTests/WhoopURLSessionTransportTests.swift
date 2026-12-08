@@ -275,7 +275,7 @@ final class WhoopURLSessionTransportTests: XCTestCase {
             started.fulfill()
         })
         WhoopTransportURLProtocol.stopped = { source in
-            if source.isBackground { legacyStopped.fulfill() }
+            if source.isBackground && source.request.url == request.url { legacyStopped.fulfill() }
         }
         transport.onCompletion = { _, status, data, context, error in
             XCTAssertEqual(status, 200)
