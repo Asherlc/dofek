@@ -1,5 +1,37 @@
 # Production Incident Baseline
 
+## 2026-12-08 (UTC) — Alpine Edge package drift blocked server publication
+
+- **Impact and evidence.** The December 7 server release for `3d504777` recorded
+  pending deployment `8357443653`, then failed in **Publish the portable
+  worker image for this release**. The stack apply and receipt finalizer
+  never ran. Later server releases stopped at the unresolved receipt.
+  A read-only Swarm check found both web replicas and the worker running
+  source `abe18343` at digest
+  `sha256:911cc8a7171281f4fcf8c8766e6dd55daabbe78cc62a0eef232618e1cf9d13f1`.
+  That source and digest match successful deployment receipt `8337556951`.
+  [Original job](https://github.com/Asherlc/dofek/actions/runs/47893655168/job/146891880141)
+  · [Blocked retry](https://github.com/Asherlc/dofek/actions/runs/47967266142/job/147158022619).
+- **Cause and correction.** The FIT decoder build requested
+  `cmake=4.3.4-r0` from Alpine Edge. The first fatal output was
+  `ERROR: unable to select packages`. Edge offered `cmake-4.5.1-r0`,
+  which could not satisfy that pin. The decoder builder now installs
+  CMake 4.5.1 from binary wheels with SHA-256 hashes for both target
+  architectures. The pinned vcpkg tool manifest specifies CMake 4.4.0.
+  [Published wheels](https://pypi.org/project/cmake/4.5.1/)
+  · [Pinned vcpkg tool manifest](https://github.com/microsoft/vcpkg/blob/9e593bb18ea69cc5095e012465dcd675a822ed0d/scripts/vcpkg-tools.json).
+- **Local validation.** Both production image targets built and passed all
+  five FIT decoder tests on their deployment architectures. Both final images
+  decoded the fixture. The server image applied PostgreSQL and ClickHouse
+  migrations, returned healthy readiness checks, and served the web app.
+- **Recovery and prevention.** Verify the original failed candidate's
+  identity is absent from the live web and worker tasks before retiring
+  the pending receipt. Confirm both services and the successful receipt
+  for the next deployment. Building the exact portable worker target
+  in CI before reserving a production deployment would surface future
+  build failures before a receipt is created.
+  [Publication recovery](../deploy/README.md#publication-recovery).
+
 ## 2026-12-08 (UTC) — WHOOP cancellation fixture blocked iOS CI
 
 - **Impact and evidence.** The **Test WHOOP Expo bridge in Simulator** step
