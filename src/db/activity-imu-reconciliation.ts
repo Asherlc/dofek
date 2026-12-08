@@ -1,8 +1,19 @@
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import type { ActivityImuReplayCursor } from "./schema/activity.ts";
 import { type Database, executeWithSchema } from "./typed-sql.ts";
 
-const workSchema = z.object({ activityId: z.guid(), userId: z.guid(), revision: z.uuid() });
+const replayCursorSchema = z.object({
+  candidateAfter: z.object({ recordedAt: z.string(), id: z.uuid() }).nullable(),
+  archiveAfter: z.object({ prefix: z.string(), key: z.string().nullable() }).nullable(),
+});
+
+const workSchema = z.object({
+  activityId: z.guid(),
+  userId: z.guid(),
+  revision: z.uuid(),
+  replayCursor: replayCursorSchema.nullable(),
+});
 const activitySchema = z.object({
   activityId: z.guid(),
   userId: z.guid(),
@@ -13,12 +24,25 @@ const activitySchema = z.object({
 
 export type ActivityImuWork = z.infer<typeof workSchema>;
 export type ActivityImuWindow = z.infer<typeof activitySchema>;
+export type { ActivityImuReplayCursor };
+
+export function normalizeActivityImuReplayCursor(
+  cursor: ActivityImuReplayCursor | null | undefined,
+): ActivityImuReplayCursor | null {
+  if (!cursor?.candidateAfter && !cursor?.archiveAfter) return null;
+  return cursor;
+}
+
+function replayCursorSql(cursor: ActivityImuReplayCursor | null) {
+  return cursor ? sql`${JSON.stringify(cursor)}::jsonb` : sql`NULL`;
+}
 
 export function listPendingActivityImuReconciliations(database: Database, limit: number) {
   return executeWithSchema(
     database,
     workSchema,
-    sql`SELECT work.activity_id AS "activityId", activity.user_id AS "userId", work.revision
+    sql`SELECT work.activity_id AS "activityId", activity.user_id AS "userId", work.revision,
+          work.replay_cursor AS "replayCursor"
         FROM fitness.activity_imu_reconciliation_outbox AS work
         JOIN fitness.activity AS activity ON activity.id = work.activity_id
         ORDER BY work.last_attempted_at, work.activity_id
@@ -41,16 +65,39 @@ export async function markActivityImuReconciliationAttempted(
   return rows.length > 0;
 }
 
+export async function updateActivityImuReconciliationCursor(
+  database: Database,
+  work: ActivityImuWork,
+  cursor: ActivityImuReplayCursor | null,
+) {
+  const rows = await executeWithSchema(
+    database,
+    z.object({ activity_id: z.guid() }),
+    sql`UPDATE fitness.activity_imu_reconciliation_outbox
+        SET replay_cursor = ${replayCursorSql(normalizeActivityImuReplayCursor(cursor))}
+        WHERE activity_id = ${work.activityId}::uuid AND revision = ${work.revision}::uuid
+          AND replay_cursor IS NOT DISTINCT FROM ${replayCursorSql(normalizeActivityImuReplayCursor(work.replayCursor))}
+        RETURNING activity_id`,
+  );
+  return rows.length > 0;
+}
+
 export async function completeActivityImuReconciliation(
   database: Database,
   activityId: string,
   revision: string,
+  expectedCursor?: ActivityImuReplayCursor | null,
 ) {
   const rows = await executeWithSchema(
     database,
     z.object({ activity_id: z.guid() }),
     sql`DELETE FROM fitness.activity_imu_reconciliation_outbox
         WHERE activity_id = ${activityId}::uuid AND revision = ${revision}::uuid
+        ${
+          expectedCursor === undefined
+            ? sql.empty()
+            : sql`AND replay_cursor IS NOT DISTINCT FROM ${replayCursorSql(normalizeActivityImuReplayCursor(expectedCursor))}`
+        }
         RETURNING activity_id`,
   );
   return rows.length > 0;

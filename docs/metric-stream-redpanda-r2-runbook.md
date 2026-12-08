@@ -163,6 +163,12 @@ coordinates were stored always need that path. When automatic replay stalls,
 check pending rows in `fitness.activity_imu_reconciliation_outbox` and the
 worker's `activity-imu-reconciliation` logs.
 
+Each reconciliation sweep is bounded. The worker stores a replay cursor on the
+pending outbox row and resumes the archive scan after the last scanned object
+on the next sweep. Unreadable objects do not block later objects in the same
+sweep. The following sweep retries the unresolved objects from the beginning.
+An activity edit clears the cursor and advances the work revision.
+
 For a historical replay, confirm the account ID and canonical activity group ID
 in the application database. Identify the specific gzip JSONL objects for the
 upload interval. Live archive paths use broker timestamps, so their date can

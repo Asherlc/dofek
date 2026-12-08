@@ -42064,3 +42064,7 @@ Local qualification and CI are separate from production throughput acceptance. T
   The automatic recovery change uses the existing archive replay path for
   future late activity imports. Receipts written before archive locations
   were recorded still use the operator procedure.
+- **Follow-up verification.** A fresh production query at 22:24 UTC found
+  37,353 upload receipts and 37,353 playback rows with the same recording
+  bounds. A read-only scan of the 31,468 records then pending in the live
+  sink found no later motion for this account in the activity window.

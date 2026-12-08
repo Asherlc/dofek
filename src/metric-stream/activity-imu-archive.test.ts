@@ -171,8 +171,14 @@ it("waits for live deletion acknowledgement before permitting archive writes", a
     .fn()
     .mockResolvedValueOnce({ json: async () => [] })
     .mockResolvedValueOnce({ json: async () => [{ event_id: userId }] });
+  const controller = new AbortController();
   await expect(requireArchivedImuDeletesApplied({ query }, [userId])).rejects.toThrow(
     "Wait for the metric stream sink to apply archived IMU deletes before replay",
   );
-  await expect(requireArchivedImuDeletesApplied({ query }, [userId])).resolves.toBeUndefined();
+  await expect(
+    requireArchivedImuDeletesApplied({ query }, [userId], controller.signal),
+  ).resolves.toBeUndefined();
+  expect(query).toHaveBeenLastCalledWith(
+    expect.objectContaining({ abort_signal: controller.signal }),
+  );
 });

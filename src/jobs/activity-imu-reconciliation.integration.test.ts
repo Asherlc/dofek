@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { S3Client } from "@aws-sdk/client-s3";
 import { and, eq } from "drizzle-orm";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   completeActivityImuReconciliation,
   listPendingActivityImuReconciliations,
@@ -18,6 +20,7 @@ import { TEST_USER_ID } from "../db/schema/core.ts";
 import { providerDataDeletionOutbox, providerDataGeneration } from "../db/schema/events.ts";
 import { setupTestDatabase, type TestContext } from "../db/test-helpers.ts";
 import { ensureProvider } from "../db/tokens.ts";
+import { logger } from "../logger.ts";
 import { selectActivityImuEvents } from "../metric-stream/activity-imu-scope.ts";
 import {
   applyMetricStreamEventsToClickHouse,
@@ -146,7 +149,7 @@ async function insertActivity(end: Date | null = endedAt) {
   return row.id;
 }
 
-function sample(activityId?: string) {
+function sample(activityId?: string, at: string = recordedAt) {
   return createMetricStreamEvent(
     {
       ...(activityId ? { activityId } : {}),
@@ -155,11 +158,36 @@ function sample(activityId?: string) {
       externalId: randomUUID(),
       sourceType: "api",
       deviceId: "Ankle",
-      recordedAt,
+      recordedAt: at,
       channel: "imu",
       vector: [0, 0, 1, 0, 1, 0],
     },
     "1000000000000000",
+  );
+}
+
+// MSW invokes each handler twice per request in this harness, so collapse
+// consecutive duplicates before asserting on downloaded objects.
+function downloadLog(downloads: string[]): string[] {
+  return downloads.filter((key, index) => key !== downloads[index - 1]);
+}
+
+async function receiveReading(
+  reading: ReturnType<typeof sample>,
+  offset: string,
+  transportAt = "2026-10-11T03:07:00Z",
+) {
+  return applyMetricStreamEventsToClickHouse(
+    scopedClickHouse,
+    [reading],
+    {
+      topic,
+      partition: 4,
+      eventOffsets: [offset],
+      eventTransports: [{ timestamp: String(Date.parse(transportAt)) }],
+      heartbeat: async () => undefined,
+    },
+    { select: (events) => selectActivityImuEvents(context.db, events) },
   );
 }
 
@@ -173,17 +201,509 @@ it("preserves queued work revisions across no-op writes and a stale completion",
   expect((await listPendingActivityImuReconciliations(context.db, 20))[0]?.revision).toBe(
     initial.revision,
   );
-  await expect(
-    completeActivityImuReconciliation(context.db, activityId, initial.revision),
-  ).resolves.toBe(true);
+  const replayCursor = {
+    candidateAfter: { recordedAt: "2026-09-10 12:15:00.002000", id: randomUUID() },
+    archiveAfter: { prefix, key: archiveKey },
+  };
+  await context.db.$client.query(
+    "UPDATE fitness.activity_imu_reconciliation_outbox SET replay_cursor = $1::jsonb WHERE activity_id = $2",
+    [JSON.stringify(replayCursor), activityId],
+  );
+  await context.db.update(activity).set({ endedAt }).where(eq(activity.id, activityId));
+  const preserved = (await listPendingActivityImuReconciliations(context.db, 20))[0];
+  expect(preserved?.revision).toBe(initial.revision);
+  expect(preserved?.replayCursor).toEqual(replayCursor);
   await context.db
     .update(activity)
     .set({ endedAt: new Date("2026-09-10T14:00:00Z") })
     .where(eq(activity.id, activityId));
+  const revised = (await listPendingActivityImuReconciliations(context.db, 20))[0];
+  expect(revised?.revision).not.toBe(initial.revision);
+  expect(revised?.replayCursor).toBeNull();
   await expect(
     completeActivityImuReconciliation(context.db, activityId, initial.revision),
   ).resolves.toBe(false);
+  expect((await listPendingActivityImuReconciliations(context.db, 20))[0]?.revision).toBe(
+    revised?.revision,
+  );
 });
+
+it("resumes archive scan past 50 unreadable objects and retries them on the next cycle", async () => {
+  const early = sample(undefined, "2026-09-10T12:15:00.002Z");
+  const late = sample(undefined, "2026-09-10T12:16:00.002Z");
+  await receiveReading(early, "5000");
+  await receiveReading(late, "9000");
+  const activityId = await insertActivity();
+  const goodKey = `${prefix}9000-9000.jsonl.gz`;
+  const broadKeys = Array.from(
+    { length: 50 },
+    (_, index) => `${prefix}${1000 + index}-9000.jsonl.gz`,
+  );
+  const canonicalKeys = [...broadKeys, goodKey].sort();
+  const downloads: string[] = [];
+  let repaired = false;
+  mockServer.use(
+    http.get("http://motion-archive.test/archive", ({ request }) => {
+      const url = new URL(request.url);
+      const startAfter = url.searchParams.get("start-after") ?? url.searchParams.get("startAfter");
+      const keys = startAfter ? canonicalKeys.filter((key) => key > startAfter) : canonicalKeys;
+      return archiveListing(keys);
+    }),
+    http.get("http://motion-archive.test/archive/*", ({ request }) => {
+      const key = decodeURIComponent(new URL(request.url).pathname.slice("/archive/".length));
+      downloads.push(key);
+      if (broadKeys.includes(key) && !repaired) return new HttpResponse("Damaged gzip");
+      const reading = broadKeys.includes(key) ? early : late;
+      return new HttpResponse(new Uint8Array(gzipSync(JSON.stringify(reading))));
+    }),
+  );
+  const reconcile = () =>
+    dispatchActivityImuReconciliation({
+      database: context.db,
+      clickhouse: scopedClickHouse,
+      storage,
+      requestAnalyticsRefresh: async () => undefined,
+    });
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
+  expect(downloadLog(downloads)).toEqual(broadKeys);
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 1 });
+  expect(downloadLog(downloads)).toEqual([...broadKeys, goodKey]);
+  repaired = true;
+  await expect(reconcile()).resolves.toMatchObject({ completed: 1, publishedNewVectors: 1 });
+  await expect(listPendingActivityImuReconciliations(context.db, 20)).resolves.toEqual([]);
+  const result = await scopedClickHouse.query({
+    query: `SELECT id FROM ${METRIC_STREAM_TABLE} FINAL WHERE is_deleted = 0`,
+    format: "JSONEachRow",
+  });
+  expect(await result.json()).toEqual(expect.arrayContaining([{ id: early.id }, { id: late.id }]));
+  expect(activityId).toBeTruthy();
+}, 60_000);
+
+it("wraps an exhausted candidate page to the beginning when earlier work remains", async () => {
+  const early = sample(undefined, "2026-09-10T12:15:00.002Z");
+  const late = sample(undefined, "2026-09-10T12:16:00.002Z");
+  await receiveReading(early, "5000");
+  await receiveReading(late, "10000");
+  const activityId = await insertActivity();
+  const behavior = await scopedClickHouse.query({
+    query: `SELECT toString(recorded_at) AS recorded_at FROM ${MOTION_SAMPLE_EVIDENCE_TABLE} FINAL WHERE id = {id:UUID}`,
+    query_params: { id: late.id },
+    format: "JSONEachRow",
+  });
+  const evidenceRows = z.array(z.object({ recorded_at: z.string() })).parse(await behavior.json());
+  const cursor = {
+    candidateAfter: { recordedAt: evidenceRows[0]?.recorded_at, id: late.id },
+    archiveAfter: null,
+  };
+  await context.db.$client.query(
+    "UPDATE fitness.activity_imu_reconciliation_outbox SET replay_cursor = $1::jsonb WHERE activity_id = $2",
+    [JSON.stringify(cursor), activityId],
+  );
+  const damagedKey = `${prefix}5000-5000.jsonl.gz`;
+  const downloads: string[] = [];
+  let repaired = false;
+  mockServer.use(
+    http.get("http://motion-archive.test/archive", ({ request }) => {
+      const url = new URL(request.url);
+      const startAfter = url.searchParams.get("start-after") ?? url.searchParams.get("startAfter");
+      const keys = [damagedKey, archiveKey].filter((key) => !startAfter || key > startAfter);
+      return archiveListing(keys);
+    }),
+    http.get("http://motion-archive.test/archive/*", ({ request }) => {
+      const key = decodeURIComponent(new URL(request.url).pathname.slice("/archive/".length));
+      downloads.push(key);
+      if (key === damagedKey && !repaired) return new HttpResponse("Damaged gzip");
+      const reading = key === damagedKey ? early : late;
+      return new HttpResponse(new Uint8Array(gzipSync(JSON.stringify(reading))));
+    }),
+  );
+  const reconcile = () =>
+    dispatchActivityImuReconciliation({
+      database: context.db,
+      clickhouse: scopedClickHouse,
+      storage,
+      requestAnalyticsRefresh: async () => undefined,
+    });
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 1 });
+  expect(downloadLog(downloads)).toEqual([damagedKey, archiveKey]);
+  repaired = true;
+  await expect(reconcile()).resolves.toMatchObject({ completed: 1, publishedNewVectors: 1 });
+  await expect(listPendingActivityImuReconciliations(context.db, 20)).resolves.toEqual([]);
+}, 60_000);
+
+it("advances past a full first candidate page from a null cursor to a later good receipt", async () => {
+  await scopedClickHouse.command({
+    query: `INSERT INTO ${MOTION_SAMPLE_EVIDENCE_TABLE}
+      (id, activity_id, user_id, recorded_at, channel, provider_id, external_id, device_id,
+       source_type, scalar, vector, point, metadata, version, generation,
+       kafka_topic, kafka_partition, kafka_offset, kafka_recorded_at)
+      SELECT generateUUIDv4(), NULL, {userId:UUID},
+        toDateTime64('2026-09-10 12:15:00.002', 6, 'UTC'), 'imu', {providerId:String},
+        NULL, NULL, NULL, NULL, [], '', 'null', 1, 0,
+        {topic:String}, 4, 5000, toDateTime64('2026-10-11 03:07:00', 6, 'UTC')
+      FROM numbers(25000)`,
+    query_params: { userId: TEST_USER_ID, providerId, topic },
+  });
+  const late = sample(undefined, "2026-09-10T12:16:00.002Z");
+  await receiveReading(late, "9000");
+  const activityId = await insertActivity();
+  expect((await listPendingActivityImuReconciliations(context.db, 20))[0]?.replayCursor).toBeNull();
+  const damagedKey = `${prefix}5000-5000.jsonl.gz`;
+  const goodKey = `${prefix}9000-9000.jsonl.gz`;
+  const downloads: string[] = [];
+  mockServer.use(
+    http.get("http://motion-archive.test/archive", ({ request }) => {
+      const url = new URL(request.url);
+      const startAfter = url.searchParams.get("start-after") ?? url.searchParams.get("startAfter");
+      const keys = [damagedKey, goodKey].filter((key) => !startAfter || key > startAfter);
+      return archiveListing(keys);
+    }),
+    http.get("http://motion-archive.test/archive/*", ({ request }) => {
+      const key = decodeURIComponent(new URL(request.url).pathname.slice("/archive/".length));
+      downloads.push(key);
+      if (key === damagedKey) return new HttpResponse("Damaged gzip");
+      return new HttpResponse(new Uint8Array(gzipSync(JSON.stringify(late))));
+    }),
+  );
+  const reconcile = () =>
+    dispatchActivityImuReconciliation({
+      database: context.db,
+      clickhouse: scopedClickHouse,
+      storage,
+      requestAnalyticsRefresh: async () => undefined,
+    });
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
+  expect(downloadLog(downloads)).toEqual([damagedKey]);
+  const advanced = (await listPendingActivityImuReconciliations(context.db, 20))[0];
+  expect(advanced?.activityId).toBe(activityId);
+  expect(advanced?.replayCursor?.candidateAfter?.recordedAt).toBe("2026-09-10 12:15:00.002000");
+  expect(advanced?.replayCursor?.archiveAfter).toBeNull();
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 1 });
+  expect(downloadLog(downloads)).toEqual([damagedKey, goodKey]);
+  const result = await scopedClickHouse.query({
+    query: `SELECT id FROM ${METRIC_STREAM_TABLE} FINAL WHERE is_deleted = 0`,
+    format: "JSONEachRow",
+  });
+  expect(await result.json()).toEqual([{ id: late.id }]);
+}, 120_000);
+
+it("advances past a full first candidate page when its LIST fails to a later good receipt", async () => {
+  await scopedClickHouse.command({
+    query: `INSERT INTO ${MOTION_SAMPLE_EVIDENCE_TABLE}
+      (id, activity_id, user_id, recorded_at, channel, provider_id, external_id, device_id,
+       source_type, scalar, vector, point, metadata, version, generation,
+       kafka_topic, kafka_partition, kafka_offset, kafka_recorded_at)
+      SELECT generateUUIDv4(), NULL, {userId:UUID},
+        toDateTime64('2026-09-10 12:15:00.002', 6, 'UTC'), 'imu', {providerId:String},
+        NULL, NULL, NULL, NULL, [], '', 'null', 1, 0,
+        {topic:String}, 4, 5000, toDateTime64('2026-10-11 00:07:00', 6, 'UTC')
+      FROM numbers(25000)`,
+    query_params: { userId: TEST_USER_ID, providerId, topic },
+  });
+  const late = sample(undefined, "2026-09-10T12:16:00.002Z");
+  await receiveReading(late, "9000");
+  const activityId = await insertActivity();
+  expect((await listPendingActivityImuReconciliations(context.db, 20))[0]?.replayCursor).toBeNull();
+  const goodKey = `${prefix}9000-9000.jsonl.gz`;
+  const downloads: string[] = [];
+  mockServer.use(
+    http.get("http://motion-archive.test/archive", ({ request }) => {
+      const url = new URL(request.url);
+      if ((url.searchParams.get("prefix") ?? "").includes("hour=00")) {
+        return HttpResponse.xml(
+          "<Error><Code>InvalidRequest</Code><Message>listing unavailable</Message></Error>",
+          { status: 400 },
+        );
+      }
+      const startAfter = url.searchParams.get("start-after") ?? url.searchParams.get("startAfter");
+      const keys = [goodKey].filter((key) => !startAfter || key > startAfter);
+      return archiveListing(keys);
+    }),
+    http.get("http://motion-archive.test/archive/*", ({ request }) => {
+      const key = decodeURIComponent(new URL(request.url).pathname.slice("/archive/".length));
+      downloads.push(key);
+      return new HttpResponse(new Uint8Array(gzipSync(JSON.stringify(late))));
+    }),
+  );
+  const reconcile = () =>
+    dispatchActivityImuReconciliation({
+      database: context.db,
+      clickhouse: scopedClickHouse,
+      storage,
+      requestAnalyticsRefresh: async () => undefined,
+    });
+  // The failed LIST attempts the only prefix of the full first page, so the
+  // candidate cursor advances instead of retrying that page forever.
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
+  expect(downloadLog(downloads)).toEqual([]);
+  const advanced = (await listPendingActivityImuReconciliations(context.db, 20))[0];
+  expect(advanced?.activityId).toBe(activityId);
+  expect(advanced?.replayCursor?.candidateAfter?.recordedAt).toBe("2026-09-10 12:15:00.002000");
+  expect(advanced?.replayCursor?.archiveAfter).toBeNull();
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 1 });
+  expect(downloadLog(downloads)).toEqual([goodKey]);
+  const result = await scopedClickHouse.query({
+    query: `SELECT id FROM ${METRIC_STREAM_TABLE} FINAL WHERE is_deleted = 0`,
+    format: "JSONEachRow",
+  });
+  expect(await result.json()).toEqual([{ id: late.id }]);
+}, 120_000);
+
+it("resumes on the next prefix when a stalled LIST hits its request deadline", async () => {
+  const stalledReading = sample(undefined, "2026-09-10T12:15:00.002Z");
+  const late = sample(undefined, "2026-09-10T12:16:00.002Z");
+  await receiveReading(stalledReading, "5000", "2026-10-11T00:07:00Z");
+  await receiveReading(late, "9000", "2026-10-11T01:07:00Z");
+  const activityId = await insertActivity();
+  const hour01Prefix = `metric-stream/v1/date=2026-10-11/hour=01/${topic}-4-`;
+  const goodKey = `${hour01Prefix}9000-9000.jsonl.gz`;
+  let notifyStalled: () => void = () => undefined;
+  const stalled = new Promise<void>((resolve) => {
+    notifyStalled = resolve;
+  });
+  class StalledListStorage extends S3ActivityImuArchiveStorage {
+    override async listKeyPage(
+      listPrefix: string,
+      _startAfter: string | undefined,
+      signal?: AbortSignal,
+    ): Promise<{ keys: string[]; isTruncated: boolean }> {
+      if (listPrefix.includes("hour=00")) {
+        notifyStalled();
+        await new Promise<never>((_resolve, reject) => {
+          if (!signal) {
+            reject(new Error("Expected the per-request signal"));
+            return;
+          }
+          if (signal.aborted) {
+            reject(signal.reason);
+            return;
+          }
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      }
+      return { keys: [goodKey], isTruncated: false };
+    }
+
+    override async readObject(_key: string, _signal?: AbortSignal): Promise<Readable> {
+      return Readable.from([gzipSync(JSON.stringify(late))]);
+    }
+  }
+  const fakeStorage = new StalledListStorage(objectStorage, "archive");
+  const timeoutControllers: AbortController[] = [];
+  const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+    const controller = new AbortController();
+    timeoutControllers.push(controller);
+    return controller.signal;
+  });
+  const errorLog = vi.spyOn(logger, "error");
+  const reconcile = () =>
+    dispatchActivityImuReconciliation({
+      database: context.db,
+      clickhouse: scopedClickHouse,
+      storage: fakeStorage,
+      requestAnalyticsRefresh: async () => undefined,
+    });
+  try {
+    const firstPass = reconcile();
+    await stalled;
+    timeoutControllers.at(-1)?.abort();
+    await expect(firstPass).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
+    const timeoutLogs = errorLog.mock.calls.filter((call) =>
+      String(call[0]).includes("Archive pass timed out"),
+    );
+    expect(timeoutLogs).toHaveLength(1);
+  } finally {
+    timeoutSpy.mockRestore();
+    errorLog.mockRestore();
+  }
+  const pending = (await listPendingActivityImuReconciliations(context.db, 20))[0];
+  expect(pending?.activityId).toBe(activityId);
+  expect(pending?.replayCursor).toEqual({
+    candidateAfter: null,
+    archiveAfter: { prefix: hour01Prefix, key: null },
+  });
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 1 });
+  const result = await scopedClickHouse.query({
+    query: `SELECT id FROM ${METRIC_STREAM_TABLE} FINAL WHERE is_deleted = 0`,
+    format: "JSONEachRow",
+  });
+  expect(await result.json()).toEqual([{ id: late.id }]);
+}, 60_000);
+
+it("allows the first matching GET when listing consumed the pass budget", async () => {
+  const late = sample(undefined, "2026-09-10T12:16:00.002Z");
+  await receiveReading(late, "9000");
+  const activityId = await insertActivity();
+  const goodKey = `${prefix}9000-9000.jsonl.gz`;
+  const downloads: string[] = [];
+  const timeoutControllers: AbortController[] = [];
+  class LateListStorage extends S3ActivityImuArchiveStorage {
+    override async listKeyPage(
+      _listPrefix: string,
+      _startAfter: string | undefined,
+      signal?: AbortSignal,
+    ): Promise<{ keys: string[]; isTruncated: boolean }> {
+      // Listing consumed the pass budget: abort every timeout signal created
+      // so far except this LIST's own fresh per-request signal.
+      for (const controller of timeoutControllers) {
+        if (controller.signal !== signal) controller.abort();
+      }
+      return { keys: [goodKey], isTruncated: false };
+    }
+
+    override async readObject(key: string, _signal?: AbortSignal): Promise<Readable> {
+      downloads.push(key);
+      return Readable.from([gzipSync(JSON.stringify(late))]);
+    }
+  }
+  const fakeStorage = new LateListStorage(objectStorage, "archive");
+  const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+    const controller = new AbortController();
+    timeoutControllers.push(controller);
+    return controller.signal;
+  });
+  const reconcile = () =>
+    dispatchActivityImuReconciliation({
+      database: context.db,
+      clickhouse: scopedClickHouse,
+      storage: fakeStorage,
+      requestAnalyticsRefresh: async () => undefined,
+    });
+  try {
+    await expect(reconcile()).resolves.toMatchObject({ completed: 1, publishedNewVectors: 1 });
+  } finally {
+    timeoutSpy.mockRestore();
+  }
+  expect(downloads).toEqual([goodKey]);
+  expect(activityId).toBeTruthy();
+  const result = await scopedClickHouse.query({
+    query: `SELECT id FROM ${METRIC_STREAM_TABLE} FINAL WHERE is_deleted = 0`,
+    format: "JSONEachRow",
+  });
+  expect(await result.json()).toEqual([{ id: late.id }]);
+}, 60_000);
+
+it("preserves the last scanned key when a continuation LIST fails after progress and advances when it fails again immediately", async () => {
+  const late = sample(undefined, "2026-09-10T12:16:00.002Z");
+  await receiveReading(late, "9000");
+  const activityId = await insertActivity();
+  const firstKey = `${prefix}1000-1000.jsonl.gz`;
+  const lastKey = `${prefix}2000-2000.jsonl.gz`;
+  const goodKey = `${prefix}9000-9000.jsonl.gz`;
+  let phase = 1;
+  const startsAfter: (string | undefined)[] = [];
+  class ContinuationListStorage extends S3ActivityImuArchiveStorage {
+    override async listKeyPage(
+      _listPrefix: string,
+      startAfter: string | undefined,
+      _signal?: AbortSignal,
+    ): Promise<{ keys: string[]; isTruncated: boolean }> {
+      startsAfter.push(startAfter);
+      if (phase === 1) {
+        if (!startAfter) return { keys: [firstKey, lastKey], isTruncated: true };
+        throw new Error("continuation listing unavailable");
+      }
+      if (phase === 2) throw new Error("continuation listing unavailable");
+      return { keys: [goodKey], isTruncated: false };
+    }
+
+    override async readObject(_key: string, _signal?: AbortSignal): Promise<Readable> {
+      return Readable.from([gzipSync(JSON.stringify(late))]);
+    }
+  }
+  const fakeStorage = new ContinuationListStorage(objectStorage, "archive");
+  const reconcile = () =>
+    dispatchActivityImuReconciliation({
+      database: context.db,
+      clickhouse: scopedClickHouse,
+      storage: fakeStorage,
+      requestAnalyticsRefresh: async () => undefined,
+    });
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
+  expect(startsAfter).toEqual([undefined, lastKey]);
+  let pending = (await listPendingActivityImuReconciliations(context.db, 20))[0];
+  expect(pending?.activityId).toBe(activityId);
+  expect(pending?.replayCursor).toEqual({
+    candidateAfter: null,
+    archiveAfter: { prefix, key: lastKey },
+  });
+  phase = 2;
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
+  pending = (await listPendingActivityImuReconciliations(context.db, 20))[0];
+  expect(pending?.activityId).toBe(activityId);
+  expect(pending?.replayCursor).toBeNull();
+  phase = 3;
+  await expect(reconcile()).resolves.toMatchObject({ publishedNewVectors: 1 });
+  expect(startsAfter).toEqual([undefined, lastKey, lastKey, undefined]);
+}, 60_000);
+
+it("bounds listing to eight pages and resumes at the next prefix past empty and failed prefixes", async () => {
+  const activityId = await insertActivity();
+  const readings = Array.from({ length: 10 }, (_, hour) =>
+    sample(undefined, `2026-09-10T12:${String(15 + hour).padStart(2, "0")}:00.002Z`),
+  );
+  await scopedClickHouse.command({
+    query: `INSERT INTO ${MOTION_SAMPLE_EVIDENCE_TABLE}
+      (id, activity_id, user_id, recorded_at, channel, provider_id, external_id, device_id,
+       source_type, scalar, vector, point, metadata, version, generation,
+       kafka_topic, kafka_partition, kafka_offset, kafka_recorded_at) VALUES ${readings
+         .map(
+           (_reading, hour) =>
+             `({id${hour}:UUID}, NULL, {userId:UUID}, toDateTime64({recordedAt${hour}:String}, 6, 'UTC'), 'imu', {providerId:String}, NULL, NULL, NULL, NULL, [], '', 'null', 1, 0, {topic:String}, 4, ${5000 + hour * 1000}, toDateTime64('2026-10-11 ${String(hour).padStart(2, "0")}:07:00', 6, 'UTC'))`,
+         )
+         .join(", ")}`,
+    query_params: {
+      userId: TEST_USER_ID,
+      providerId,
+      topic,
+      ...Object.fromEntries(
+        readings.map((reading, hour) => [
+          `recordedAt${hour}`,
+          reading.recordedAt.replace("T", " ").slice(0, -1),
+        ]),
+      ),
+      ...Object.fromEntries(readings.map((reading, hour) => [`id${hour}`, reading.id])),
+    },
+  });
+  // The failed hour=00 LIST consumes one of the eight LIST requests, so the
+  // budget stops the first pass before hour=08 rather than hour=09.
+  const resumedPrefix = `metric-stream/v1/date=2026-10-11/hour=08/${topic}-4-`;
+  mockServer.use(
+    http.get("http://motion-archive.test/archive", ({ request }) => {
+      const listedPrefix = new URL(request.url).searchParams.get("prefix") ?? "";
+      if (listedPrefix.includes("hour=00")) {
+        return HttpResponse.xml(
+          "<Error><Code>InvalidRequest</Code><Message>listing unavailable</Message></Error>",
+          { status: 400 },
+        );
+      }
+      return archiveListing([]);
+    }),
+  );
+  const reconcile = () =>
+    dispatchActivityImuReconciliation({
+      database: context.db,
+      clickhouse: scopedClickHouse,
+      storage,
+      requestAnalyticsRefresh: async () => undefined,
+    });
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
+  let pending = (await listPendingActivityImuReconciliations(context.db, 20))[0];
+  expect(pending?.activityId).toBe(activityId);
+  expect(pending?.replayCursor).toEqual({
+    candidateAfter: null,
+    archiveAfter: { prefix: resumedPrefix, key: null },
+  });
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
+  pending = (await listPendingActivityImuReconciliations(context.db, 20))[0];
+  expect(pending?.replayCursor).toBeNull();
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
+  pending = (await listPendingActivityImuReconciliations(context.db, 20))[0];
+  expect(pending?.replayCursor).toEqual({
+    candidateAfter: null,
+    archiveAfter: { prefix: resumedPrefix, key: null },
+  });
+}, 60_000);
 
 function archiveListing(keys: string[]) {
   return HttpResponse.xml(

@@ -1,5 +1,5 @@
 import { Readable } from "node:stream";
-import { GetObjectCommand, paginateListObjectsV2, type S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, ListObjectsV2Command, type S3Client } from "@aws-sdk/client-s3";
 import { DatabaseError } from "pg";
 import { z } from "zod";
 import {
@@ -12,13 +12,16 @@ import {
   withAccountErasureUserWriteFence,
 } from "../db/account-erasure.ts";
 import {
+  type ActivityImuReplayCursor,
   type ActivityImuWindow,
   type ActivityImuWork,
   completeActivityImuReconciliation,
   fetchActivityImuWindow,
   listPendingActivityImuReconciliations,
   markActivityImuReconciliationAttempted,
+  normalizeActivityImuReplayCursor,
   readActivityImuProviderGenerations,
+  updateActivityImuReconciliationCursor,
 } from "../db/activity-imu-reconciliation.ts";
 import type { ClickHouseClient } from "../db/clickhouse.ts";
 import type { Database } from "../db/index.ts";
@@ -48,6 +51,8 @@ const candidateLimit = 25_000;
 const matchingObjectLimit = 50;
 const insertBatchSize = 1_000;
 const pollIntervalMs = 30_000;
+const archivePassTimeoutMs = 30_000;
+const archiveListPageLimit = 8;
 
 export class S3ActivityImuArchiveStorage {
   readonly #bucket: string;
@@ -58,16 +63,25 @@ export class S3ActivityImuArchiveStorage {
     this.#bucket = bucket;
   }
 
-  async *listKeys(prefix: string, signal?: AbortSignal): AsyncIterable<string> {
-    for await (const page of paginateListObjectsV2(
-      { client: this.#client, stopOnSameToken: true },
-      { Bucket: this.#bucket, Prefix: prefix },
+  async listKeyPage(
+    prefix: string,
+    startAfter: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<{ keys: string[]; isTruncated: boolean }> {
+    const page = await this.#client.send(
+      new ListObjectsV2Command({
+        Bucket: this.#bucket,
+        Prefix: prefix,
+        ...(startAfter ? { StartAfter: startAfter } : {}),
+      }),
       { abortSignal: signal },
-    )) {
-      for (const object of page.Contents ?? []) {
-        if (object.Key) yield object.Key;
-      }
-    }
+    );
+    return {
+      keys: (page.Contents ?? [])
+        .map((object) => object.Key)
+        .filter((key): key is string => Boolean(key)),
+      isTruncated: page.IsTruncated ?? false,
+    };
   }
 
   async readObject(key: string, signal?: AbortSignal): Promise<Readable> {
@@ -90,6 +104,7 @@ const candidateSchema = z.object({
   kafka_partition: z.number(),
   kafka_offset: z.string(),
   kafka_recorded_at: z.string(),
+  evidence_recorded_at: z.string(),
 });
 
 type Candidate = ReturnType<typeof toCandidate>;
@@ -98,6 +113,7 @@ function toCandidate(row: z.infer<typeof candidateSchema>) {
   const recordedAt = new Date(`${row.kafka_recorded_at.replace(" ", "T")}Z`);
   return {
     id: row.id,
+    evidenceRecordedAt: row.evidence_recorded_at,
     version: BigInt(row.version),
     generation: row.generation,
     coordinates: {
@@ -156,7 +172,11 @@ async function readMissingCandidates(
   client: AnalyticsQueryOwner["client"],
   window: ActivityImuWindow,
   limit: number,
+  candidateAfter: { recordedAt: string; id: string } | null = null,
 ): Promise<Candidate[]> {
+  const cursorCondition = candidateAfter
+    ? `AND (evidence.recorded_at, evidence.id) > (parseDateTime64BestEffort({cursorRecordedAt:String}, 6, 'UTC'), {cursorId:UUID})`
+    : "";
   const result = await client.query({
     query: `WITH
       parseDateTime64BestEffort({startedAt:String}, 6, 'UTC') AS start_time,
@@ -164,7 +184,8 @@ async function readMissingCandidates(
       SELECT evidence.id AS id, toString(evidence.version) AS version,
         toString(evidence.generation) AS generation, evidence.kafka_topic AS kafka_topic,
         evidence.kafka_partition AS kafka_partition, toString(evidence.kafka_offset) AS kafka_offset,
-        toString(evidence.kafka_recorded_at) AS kafka_recorded_at
+        toString(evidence.kafka_recorded_at) AS kafka_recorded_at,
+        toString(evidence.recorded_at) AS evidence_recorded_at
       FROM ${MOTION_SAMPLE_EVIDENCE_TABLE} AS evidence FINAL
       LEFT JOIN (
         SELECT provider_id, max(generation) AS generation
@@ -186,11 +207,18 @@ async function readMissingCandidates(
         AND evidence.kafka_offset IS NOT NULL AND evidence.kafka_recorded_at IS NOT NULL
         AND evidence.is_deleted = 0
         AND evidence.generation >= ifNull(current_generation.generation, 0)
+        ${cursorCondition}
         AND (served.id IS NULL OR served.latest_version < evidence.version)
       ORDER BY evidence.recorded_at, evidence.id
       LIMIT {limit:UInt32}
       SETTINGS join_use_nulls = 1`,
-    query_params: { ...window, limit },
+    query_params: {
+      ...window,
+      limit,
+      ...(candidateAfter
+        ? { cursorRecordedAt: candidateAfter.recordedAt, cursorId: candidateAfter.id }
+        : {}),
+    },
     format: "JSONEachRow",
   });
   return candidateSchema
@@ -199,11 +227,65 @@ async function readMissingCandidates(
     .map(toCandidate);
 }
 
+function passSignal(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(archivePassTimeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+// Each started LIST or GET gets a fresh hard timeout plus shutdown. The pass
+// signal above only gates starting the next request, so a healthy request
+// that began before the gate closed keeps its result.
+function requestSignal(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(archivePassTimeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+type ArchiveAfter = { prefix: string; key: string | null };
+
+// Offsets in a prefix group are sorted once. The only candidate that can fall
+// in a key's offset range is the lower bound of its first offset, which the
+// exact archive-key matcher then verifies.
+function matchesPrefixCandidate(
+  sortedByOffset: readonly Candidate[],
+  key: ReturnType<typeof parseMetricStreamArchiveObjectKey>,
+): boolean {
+  if ("transport" in key) return false;
+  let low = 0;
+  let high = sortedByOffset.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    const candidate = sortedByOffset[mid];
+    if (candidate && candidate.coordinates.offset < key.firstOffset) low = mid + 1;
+    else high = mid;
+  }
+  const candidate = sortedByOffset[low];
+  return (
+    candidate !== undefined &&
+    candidate.coordinates.offset <= key.lastOffset &&
+    matchesMetricStreamArchiveKey(key, candidate.coordinates)
+  );
+}
+
+interface ArchiveScan {
+  samples: Map<string, MetricStreamEventV2>;
+  // True when every prefix from the resume point was attempted, including
+  // prefixes whose LIST failed or stalled. False when the pass stopped before
+  // attempting the remaining prefixes (LIST page budget, matching-object cap,
+  // or the shared deadline interrupting a prefix other than the last one).
+  // Attempted-but-failed prefixes are retried by follow-up sweeps, so they do
+  // not block advancing past a full candidate page.
+  complete: boolean;
+  // Resume point for an incomplete scan. Null when traversal finished, which
+  // wraps to the first prefix so failed prefixes are retried on the next sweep.
+  lastScanned: ArchiveAfter | null;
+}
+
 async function readArchiveCandidates(
   { storage, clickhouse, signal }: ReconciliationOptions,
   userId: string,
   candidates: readonly Candidate[],
-) {
+  resume: ArchiveAfter | null,
+): Promise<ArchiveScan> {
   const byPrefix = new Map<string, Candidate[]>();
   const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
   for (const candidate of candidates) {
@@ -212,49 +294,182 @@ async function readArchiveCandidates(
     if (group) group.push(candidate);
     else byPrefix.set(prefix, [candidate]);
   }
+  for (const group of byPrefix.values()) {
+    group.sort((left, right) =>
+      left.coordinates.offset < right.coordinates.offset
+        ? -1
+        : left.coordinates.offset > right.coordinates.offset
+          ? 1
+          : 0,
+    );
+  }
 
   const samples = new Map<string, MetricStreamEventV2>();
+  // The pass budget gates starting new requests. Each started LIST/GET gets
+  // a fresh request deadline, so a request begun before the gate closes
+  // finishes with its result instead of being cancelled by earlier work.
+  const pass = passSignal(signal);
   let objectsRead = 0;
-  for (const [prefix, group] of byPrefix) {
-    try {
-      for await (const key of storage.listKeys(prefix, signal)) {
+  let pagesScanned = 0;
+  let complete = true;
+  let lastScanned: ArchiveAfter | null = resume;
+  let stopped = false;
+  let timeoutLogged = false;
+  const logPassTimeout = () => {
+    if (timeoutLogged) return;
+    timeoutLogged = true;
+    logger.error(
+      `[activity-imu-reconciliation] Archive pass timed out after ${archivePassTimeoutMs}ms; resuming from the saved cursor`,
+    );
+  };
+  // Stops the pass before the remaining prefixes are attempted. Without a
+  // resume point the current lastScanned (last processed key, or the prefix
+  // resume point) is preserved, so a GET timeout resumes after its key.
+  const stopPass = (resumePoint?: ArchiveAfter | null) => {
+    complete = false;
+    stopped = true;
+    if (resumePoint !== undefined) lastScanned = resumePoint;
+  };
+  const sortedPrefixes = [...byPrefix.keys()].sort();
+  const startIndex = resume ? sortedPrefixes.findIndex((prefix) => prefix >= resume.prefix) : 0;
+  if (startIndex === -1) return { samples, complete: true, lastScanned: null };
+
+  for (let index = startIndex; index < sortedPrefixes.length; index++) {
+    const prefix = sortedPrefixes[index];
+    if (!prefix) break;
+    const entryKey = resume?.prefix === prefix ? resume.key : null;
+    const nextPrefix = sortedPrefixes[index + 1];
+    const group = byPrefix.get(prefix) ?? [];
+    let startAfter = entryKey ?? undefined;
+    let progressKey = entryKey;
+    let prefixDone = false;
+    for (;;) {
+      if (pagesScanned >= archiveListPageLimit) {
+        stopPass({ prefix, key: progressKey });
+        break;
+      }
+      signal?.throwIfAborted();
+      if (pass.aborted) {
+        logPassTimeout();
+        stopPass({ prefix, key: progressKey });
+        break;
+      }
+      const listSignal = requestSignal(signal);
+      pagesScanned++;
+      let page: Awaited<ReturnType<S3ActivityImuArchiveStorage["listKeyPage"]>>;
+      try {
+        page = await storage.listKeyPage(prefix, startAfter, listSignal);
+      } catch (error: unknown) {
         signal?.throwIfAborted();
-        try {
-          const parsed = parseMetricStreamArchiveObjectKey(key);
-          if (
-            !group.some(({ coordinates }) => matchesMetricStreamArchiveKey(parsed, coordinates))
-          ) {
-            continue;
+        if (listSignal.aborted) {
+          logPassTimeout();
+          if (progressKey !== entryKey) {
+            stopPass({ prefix, key: progressKey });
+          } else if (nextPrefix) {
+            // Attempted but stalled: resume on the next prefix next pass
+            // instead of retrying this prefix at the head of every pass.
+            stopPass({ prefix: nextPrefix, key: null });
+          } else {
+            prefixDone = true;
           }
-          objectsRead++;
-          const contents = await readActivityImuArchive(
-            await storage.readObject(key, signal),
-            userId,
-            signal,
+          break;
+        }
+        captureException(error, { tags: { source: "activity-imu-archive-list" } });
+        logger.error(
+          `[activity-imu-reconciliation] Failed to list archive prefix ${prefix}: ${String(error)}`,
+        );
+        if (progressKey !== entryKey) {
+          // The prefix progressed this pass, so preserve the last scanned
+          // key and retry the continuation with a fresh budget next pass.
+          stopPass({ prefix, key: progressKey });
+        } else {
+          // No progress since the entry key: the prefix was attempted, so
+          // advance instead of blocking every later pass on it. A later
+          // full sweep revisits it.
+          prefixDone = true;
+        }
+        break;
+      }
+      if (page.keys.length === 0) {
+        prefixDone = true;
+        break;
+      }
+      for (const key of page.keys) {
+        signal?.throwIfAborted();
+        let matches = false;
+        try {
+          matches = matchesPrefixCandidate(group, parseMetricStreamArchiveObjectKey(key));
+        } catch (error: unknown) {
+          signal?.throwIfAborted();
+          progressKey = key;
+          lastScanned = { prefix, key };
+          captureException(error, { tags: { source: "activity-imu-archive-read" } });
+          logger.error(
+            `[activity-imu-reconciliation] Failed to read archive object ${key}: ${String(error)}`,
           );
-          await requireArchivedImuDeletesApplied(clickhouse, contents.deleteIds);
+          continue;
+        }
+        if (!matches) {
+          progressKey = key;
+          lastScanned = { prefix, key };
+          continue;
+        }
+        if (objectsRead > 0 && pass.aborted) {
+          logPassTimeout();
+          stopPass({ prefix, key: progressKey });
+          break;
+        }
+        // The first matching GET in a loaded page may proceed even when
+        // listing consumed the pass budget; later requests defer.
+        progressKey = key;
+        lastScanned = { prefix, key };
+        objectsRead++;
+        const getSignal = requestSignal(signal);
+        try {
+          const contents = await readActivityImuArchive(
+            await storage.readObject(key, getSignal),
+            userId,
+            getSignal,
+          );
+          await requireArchivedImuDeletesApplied(clickhouse, contents.deleteIds, getSignal);
           for (const sample of contents.samples) {
             if (matchesReceipt(byId.get(sample.id), sample)) samples.set(sample.id, sample);
           }
         } catch (error: unknown) {
           signal?.throwIfAborted();
+          if (getSignal.aborted) {
+            // lastScanned already points at this key, so the next pass
+            // resumes after the object whose read timed out.
+            logPassTimeout();
+            stopPass();
+            break;
+          }
           captureException(error, { tags: { source: "activity-imu-archive-read" } });
           logger.error(
             `[activity-imu-reconciliation] Failed to read archive object ${key}: ${String(error)}`,
           );
         }
-        if (objectsRead === matchingObjectLimit || samples.size === candidates.length)
-          return samples;
+        if (samples.size === candidates.length && candidates.length > 0) {
+          return { samples, complete: true, lastScanned };
+        }
+        if (objectsRead >= matchingObjectLimit) {
+          stopPass();
+          break;
+        }
       }
-    } catch (error: unknown) {
-      signal?.throwIfAborted();
-      captureException(error, { tags: { source: "activity-imu-archive-list" } });
-      logger.error(
-        `[activity-imu-reconciliation] Failed to list archive prefix ${prefix}: ${String(error)}`,
-      );
+      if (stopped) break;
+      if (!page.isTruncated) {
+        prefixDone = true;
+        break;
+      }
+      startAfter = progressKey ?? undefined;
+    }
+    if (stopped) break;
+    if (prefixDone) {
+      lastScanned = nextPrefix ? { prefix: nextPrefix, key: null } : null;
     }
   }
-  return samples;
+  return { samples, complete, lastScanned };
 }
 
 async function reconcileActivity(options: ReconciliationOptions, work: ActivityImuWork) {
@@ -272,19 +487,60 @@ async function reconcileActivity(options: ReconciliationOptions, work: ActivityI
     throw error;
   }
 
+  const originalCursor = normalizeActivityImuReplayCursor(work.replayCursor);
+  let effectiveCandidateAfter = originalCursor?.candidateAfter ?? null;
+  let effectiveArchiveAfter = originalCursor?.archiveAfter ?? null;
+
+  const persistCursor = async (
+    userId: string,
+    next: ActivityImuReplayCursor | null,
+  ): Promise<boolean> => {
+    if (JSON.stringify(normalizeActivityImuReplayCursor(next)) === JSON.stringify(originalCursor)) {
+      return true;
+    }
+    try {
+      return await withAccountErasureUserWriteFence(database, userId, (transaction) =>
+        updateActivityImuReconciliationCursor(transaction, work, next),
+      );
+    } catch (error: unknown) {
+      if (
+        error instanceof AccountErasureUserFencedError ||
+        (error instanceof Error &&
+          error.cause instanceof DatabaseError &&
+          error.cause.code === "55P03")
+      ) {
+        return false;
+      }
+      throw error;
+    }
+  };
+
   // The live sink uses the same owner for its activity lookup and receipt write.
   // A snapshot ordered after the sink sees its receipts. A sink ordered after
   // the snapshot sees the committed activity.
   const snapshot = await withReplayPublicationOwner(options, async ({ client }) => {
     const window = await fetchActivityImuWindow(database, work);
-    const candidates = window ? await readMissingCandidates(client, window, candidateLimit) : [];
-    return { window, candidates };
+    if (!window) return { window: null, candidates: [] satisfies Candidate[] };
+    const candidates = await readMissingCandidates(
+      client,
+      window,
+      candidateLimit,
+      effectiveCandidateAfter,
+    );
+    if (candidates.length > 0 || effectiveCandidateAfter === null) {
+      return { window, candidates };
+    }
+    effectiveCandidateAfter = null;
+    effectiveArchiveAfter = null;
+    const wrapped = await readMissingCandidates(client, window, candidateLimit, null);
+    return { window, candidates: wrapped };
   });
   if (!snapshot.window || snapshot.candidates.length === 0) {
     const completed = await completeActivityImuReconciliation(
       database,
       work.activityId,
       work.revision,
+      originalCursor,
     );
     return { ...unchanged, completed };
   }
@@ -293,8 +549,32 @@ async function reconcileActivity(options: ReconciliationOptions, work: ActivityI
   // publication owner throughout listing, downloading, and delete verification.
   const { userId } = snapshot.window;
   signal?.throwIfAborted();
-  const samples = await readArchiveCandidates(options, userId, snapshot.candidates);
-  if (samples.size === 0) return unchanged;
+  const scan = await readArchiveCandidates(
+    options,
+    userId,
+    snapshot.candidates,
+    effectiveArchiveAfter,
+  );
+  const nextCursor = (): ActivityImuReplayCursor | null => {
+    if (!scan.complete) {
+      return { candidateAfter: effectiveCandidateAfter, archiveAfter: scan.lastScanned };
+    }
+    if (snapshot.candidates.length >= candidateLimit) {
+      const last = snapshot.candidates[snapshot.candidates.length - 1];
+      if (last) {
+        return {
+          candidateAfter: { recordedAt: last.evidenceRecordedAt, id: last.id },
+          archiveAfter: null,
+        };
+      }
+    }
+    return null;
+  };
+  if (scan.samples.size === 0) {
+    signal?.throwIfAborted();
+    await persistCursor(userId, nextCursor());
+    return unchanged;
+  }
   signal?.throwIfAborted();
 
   const publication = await withReplayPublicationOwner(options, async ({ client }) => {
@@ -306,10 +586,15 @@ async function reconcileActivity(options: ReconciliationOptions, work: ActivityI
         const window = await fetchActivityImuWindow(transaction, work, true);
         if (!window) return { drained: false, publishedNewVectors: 0 };
         const generations = await readActivityImuProviderGenerations(transaction, userId);
-        const fresh = await readMissingCandidates(client, window, candidateLimit);
+        const fresh = await readMissingCandidates(
+          client,
+          window,
+          candidateLimit,
+          effectiveCandidateAfter,
+        );
         const pending: MetricStreamEventV2[] = [];
         for (const candidate of fresh) {
-          const sample = samples.get(candidate.id);
+          const sample = scan.samples.get(candidate.id);
           if (
             sample &&
             matchesReceipt(candidate, sample) &&
@@ -336,7 +621,7 @@ async function reconcileActivity(options: ReconciliationOptions, work: ActivityI
           );
         }
 
-        const remaining = await readMissingCandidates(client, window, 1);
+        const remaining = await readMissingCandidates(client, window, 1, null);
         return { drained: remaining.length === 0, publishedNewVectors };
       });
     } catch (error: unknown) {
@@ -354,11 +639,21 @@ async function reconcileActivity(options: ReconciliationOptions, work: ActivityI
     }
   });
 
+  if (signal?.aborted) {
+    return { completed: false, publishedNewVectors: publication.publishedNewVectors };
+  }
   // Keep the durable work available until the publication owner has released.
-  const completed =
-    publication.drained &&
-    (await completeActivityImuReconciliation(database, work.activityId, work.revision));
-  return { completed, publishedNewVectors: publication.publishedNewVectors };
+  if (publication.drained) {
+    const completed = await completeActivityImuReconciliation(
+      database,
+      work.activityId,
+      work.revision,
+      originalCursor,
+    );
+    return { completed, publishedNewVectors: publication.publishedNewVectors };
+  }
+  await persistCursor(userId, nextCursor());
+  return { completed: false, publishedNewVectors: publication.publishedNewVectors };
 }
 
 export async function dispatchActivityImuReconciliation(options: ReconciliationOptions) {

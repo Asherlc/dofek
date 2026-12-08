@@ -1,6 +1,7 @@
 CREATE TABLE fitness.activity_imu_reconciliation_outbox (
   activity_id uuid PRIMARY KEY REFERENCES fitness.activity (id) ON DELETE CASCADE,
   revision uuid NOT NULL DEFAULT gen_random_uuid(),
+  replay_cursor jsonb,
   last_attempted_at timestamptz NOT NULL DEFAULT now()
 );
 --> statement-breakpoint
@@ -23,7 +24,7 @@ BEGIN
 
   INSERT INTO fitness.activity_imu_reconciliation_outbox (activity_id)
   VALUES (NEW.id)
-  ON CONFLICT (activity_id) DO UPDATE SET revision = excluded.revision;
+  ON CONFLICT (activity_id) DO UPDATE SET revision = excluded.revision, replay_cursor = NULL;
   RETURN NEW;
 END;
 $$;

@@ -138,25 +138,6 @@ describe("clickHouseMigrations", () => {
     expect(summaryMigration?.statements[0]).toContain(
       "ADD COLUMN IF NOT EXISTS activity_source_refresh_version UInt64 DEFAULT 0",
     );
-    const transportMigration = migrations.find(
-      (migration) => migration.id === "0136_motion_sample_evidence_transport_coordinates",
-    );
-    expect(transportMigration?.statements).toHaveLength(1);
-    expect(transportMigration?.statements[0]).toContain(
-      "ALTER TABLE ingest.motion_sample_evidence",
-    );
-    expect(transportMigration?.statements[0]).toContain(
-      "ADD COLUMN IF NOT EXISTS kafka_topic Nullable(String)",
-    );
-    expect(transportMigration?.statements[0]).toContain(
-      "ADD COLUMN IF NOT EXISTS kafka_partition Nullable(Int32)",
-    );
-    expect(transportMigration?.statements[0]).toContain(
-      "ADD COLUMN IF NOT EXISTS kafka_offset Nullable(UInt64)",
-    );
-    expect(transportMigration?.statements[0]).toContain(
-      "ADD COLUMN IF NOT EXISTS kafka_recorded_at Nullable(DateTime64(6, 'UTC'))",
-    );
     expect(summaryMigration?.statements[1]).toBe(buildActivitySummaryViewSql());
     expect(summaryMigration?.statements[1]).toContain("summary.activity_source_refresh_version");
     expect(

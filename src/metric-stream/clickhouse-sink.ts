@@ -25,6 +25,11 @@ import {
   type MetricStreamRowEvent,
 } from "./events.ts";
 import type { MetricStreamConsumerBatchContext } from "./redpanda-consumer.ts";
+import {
+  bindMotionTransportCoordinates,
+  type MotionTransportCoordinates,
+  motionTransportRowFields,
+} from "./transport-coordinates.ts";
 
 export interface ClickHouseMetricStreamInsertClient {
   command?(options: {
@@ -68,21 +73,6 @@ export interface ClickHouseMetricStreamRow {
   kafka_partition?: number | null;
   kafka_offset?: string | null;
   kafka_recorded_at?: string | null;
-}
-
-interface MotionTransportCoordinates {
-  topic: string;
-  partition: number;
-  offset: string;
-  timestamp: string | null;
-}
-
-function kafkaTimestampToIso(timestamp: string | null | undefined): string | null {
-  if (!timestamp) return null;
-  const milliseconds = Number(timestamp);
-  if (!Number.isFinite(milliseconds) || milliseconds < 0) return null;
-  const date = new Date(milliseconds);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 const MAX_METRIC_STREAM_ROWS_PER_WRITE = 1_000;
@@ -149,10 +139,7 @@ function mapMotionSampleEvidenceRow(
       metadata: motionDeviceType ? { motionDeviceType } : null,
     }),
     point: "",
-    kafka_topic: transport?.topic ?? null,
-    kafka_partition: transport?.partition ?? null,
-    kafka_offset: transport?.offset ?? null,
-    kafka_recorded_at: kafkaTimestampToIso(transport?.timestamp),
+    ...motionTransportRowFields(transport),
   };
 }
 
@@ -227,6 +214,7 @@ function providerGenerationKey(userId: string, providerId: string): string {
 export async function getMetricStreamDeletionAcknowledgements(
   client: Pick<ClickHouseMetricStreamInsertClient, "query">,
   eventIds: readonly string[],
+  signal?: AbortSignal,
 ): Promise<Set<string>> {
   const acknowledgedIds = new Set<string>();
   if (!client.query) return acknowledgedIds;
@@ -243,6 +231,7 @@ export async function getMetricStreamDeletionAcknowledgements(
         event_ids: eventIds.slice(offset, offset + MAX_METRIC_STREAM_DELETE_SCOPES_PER_WRITE),
       },
       format: "JSONEachRow",
+      ...(signal ? { abort_signal: signal } : {}),
     });
     for (const { event_id: eventId } of deletionAcknowledgementRowsSchema.parse(
       await result.json(),
@@ -806,32 +795,9 @@ export async function applyMetricStreamEventsToClickHouse(
 ): Promise<number> {
   let inserted = 0;
   let rowBuffer: MetricStreamRowEvent[] = [];
-  // Transport provenance is keyed by event identity so that fence/generation
-  // filtering and flush splitting cannot shift coordinates onto the wrong row:
-  // filters preserve object references, and coordinates were bound by batch index.
-  const transportByEvent = new Map<MetricStreamRowEvent, MotionTransportCoordinates>();
-  if (context) {
-    const { topic, partition, eventOffsets, eventTransports } = context;
-    events.forEach((event, eventIndex) => {
-      if (
-        isMetricStreamDeletedEvent(event) ||
-        isMetricStreamBatchCompletedEvent(event) ||
-        event.channel !== "imu"
-      ) {
-        return;
-      }
-      const offset = eventOffsets[eventIndex];
-      if (offset === undefined) {
-        return;
-      }
-      transportByEvent.set(event, {
-        topic,
-        partition,
-        offset,
-        timestamp: eventTransports?.[eventIndex]?.timestamp ?? null,
-      });
-    });
-  }
+  // Keyed by event identity so fence/generation filtering and flush splitting
+  // cannot shift coordinates onto the wrong row (bound by batch index).
+  const transportByEvent = bindMotionTransportCoordinates(events, context);
   const heartbeat = async (): Promise<void> => {
     if (context) {
       await context.heartbeat();

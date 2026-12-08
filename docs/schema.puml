@@ -229,6 +229,7 @@ entity "activity_imu_reconciliation_outbox" {
   * activity_id : uuid <<PK>>
   --
   revision : uuid
+  replay_cursor : jsonb
   last_attempted_at : timestamp
 }
 

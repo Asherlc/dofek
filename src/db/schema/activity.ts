@@ -292,6 +292,11 @@ export const activityMotionDelivery = fitness.table(
 // ============================================================
 // Activity IMU reconciliation outbox
 // ============================================================
+export interface ActivityImuReplayCursor {
+  candidateAfter: { recordedAt: string; id: string } | null;
+  archiveAfter: { prefix: string; key: string | null } | null;
+}
+
 export const activityImuReconciliationOutbox = fitness.table(
   "activity_imu_reconciliation_outbox",
   {
@@ -300,6 +305,7 @@ export const activityImuReconciliationOutbox = fitness.table(
       .primaryKey()
       .references(() => activity.id, { onDelete: "cascade" }),
     revision: uuid("revision").notNull().defaultRandom(),
+    replayCursor: jsonb("replay_cursor").$type<ActivityImuReplayCursor>(),
     lastAttemptedAt: timestamp("last_attempted_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [

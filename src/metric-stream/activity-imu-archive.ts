@@ -81,8 +81,9 @@ export async function readActivityImuArchive(
 export async function requireArchivedImuDeletesApplied(
   client: Pick<ClickHouseMetricStreamInsertClient, "query">,
   deleteIds: readonly string[],
+  signal?: AbortSignal,
 ): Promise<void> {
-  const acknowledged = await getMetricStreamDeletionAcknowledgements(client, deleteIds);
+  const acknowledged = await getMetricStreamDeletionAcknowledgements(client, deleteIds, signal);
   if (deleteIds.some((id) => !acknowledged.has(id.toLowerCase()))) {
     throw new Error("Wait for the metric stream sink to apply archived IMU deletes before replay");
   }

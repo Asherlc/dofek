@@ -570,6 +570,7 @@ table fitness.activity_group_alias {
 table fitness.activity_imu_reconciliation_outbox {
   activity_id uuid [pk, not null]
   revision uuid [not null, default: `gen_random_uuid()`]
+  replay_cursor jsonb
   last_attempted_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
