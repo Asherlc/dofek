@@ -1187,9 +1187,23 @@ ClickHouse origin independently from field representatives.
 Pause activity analytics refresh using the existing deployment drain procedure before the serving-column migration. Resume it with the matching release so an older writer cannot insert the former column shape.
 
 Run the normal dependency-ordered incremental activity build after migrations.
-For an operator-approved historical repair, use the existing user/activity-scoped
-refresh inputs described in the [scope macro](../analytics/macros/activity_refresh_scope.sql)
-and record the exact user, activity IDs, and resource bounds before executing it.
+For an operator-approved historical repair, record the owner UUID, activity
+group UUID, and resource bounds. Set `user_id` to the owner UUID and
+`activity_ids_base64` to the group UUID encoded as canonical base64 of packed
+16-byte UUIDs. Generate the encoded value from the repository checkout with
+the [canonical encoder](../analytics/README.md#scoped-activity-input).
+
+After CDC mirrors the repaired observations, set both variables in the
+authorized dbt operator environment and run the command below. dbt refreshes
+the source records before recomputing the group's origin in
+`deduped_activities`. [dbt run](https://docs.getdbt.com/reference/commands/run)
+
+```bash
+dbt run --project-dir analytics --profiles-dir analytics --threads 1 \
+  --select activity_source_records deduped_activities \
+  --vars "{\"activity_refresh_user_id\":\"${user_id:?Set the owner UUID}\",\"activity_refresh_activity_ids_base64\":\"${activity_ids_base64:?Set the packed group UUID}\"}"
+```
+
 Never trigger a full historical refresh from a web request.
 
 Before refresh, existing ClickHouse rows retain their field representative but
@@ -1235,8 +1249,11 @@ contract, including Apple Health source-app logos.
 Migration [`0199_boardsesh_activity_origin`](../drizzle/0199_boardsesh_activity_origin.sql)
 installs the `fitness.resolve_activity_origin` resolver and `fitness.v_activity`
 view. Normal BoardSesh sync writes `raw.sourceSessionId` on tick observations.
-Backfill older ticks missing that field with the batch below. PostgreSQL
-documents the limited CTE pattern in [UPDATE](https://www.postgresql.org/docs/18/sql-update.html).
+Use the batch below to backfill older ticks. The batch trims the same
+characters as the BoardSesh importer. [ECMAScript trim](https://tc39.es/ecma262/multipage/text-processing.html#sec-string.prototype.trim)
+
+The batch fills missing IDs and repairs padded values that match the earlier
+space-only trim of the same tick. [PostgreSQL UPDATE](https://www.postgresql.org/docs/18/sql-update.html)
 
 Save the SQL block as `boardsesh_source_session_backfill.sql`. Set
 `activity_group_id` to the approved group UUID before running the batch.
@@ -1244,7 +1261,7 @@ Save the SQL block as `boardsesh_source_session_backfill.sql`. Set
 ```sql
 WITH pending AS (
   SELECT observation.id,
-    TRIM(entry.raw ->> 'sessionId') AS source_session_id
+    normalized.source_session_id
   FROM fitness.activity AS observation
   JOIN fitness.activity_group AS target_group
     ON target_group.id = observation.group_id
@@ -1254,6 +1271,12 @@ WITH pending AS (
    AND entry.provider_id = observation.provider_id
    AND entry.activity_id = observation.id
    AND entry.external_id = observation.external_id
+  CROSS JOIN LATERAL (
+    SELECT NULLIF(BTRIM(
+      entry.raw ->> 'sessionId',
+      U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF'
+    ), '') AS source_session_id
+  ) AS normalized
   WHERE target_group.id = :'group_id'::uuid
     AND observation.provider_id = 'boardsesh'
     AND observation.provider_type = 'climbing_log'
@@ -1262,8 +1285,14 @@ WITH pending AS (
     AND (observation.raw IS NULL OR JSONB_TYPEOF(observation.raw) = 'object')
     AND entry.provider_absent_at IS NULL
     AND JSONB_TYPEOF(entry.raw -> 'sessionId') = 'string'
-    AND NULLIF(TRIM(entry.raw ->> 'sessionId'), '') IS NOT NULL
-    AND observation.raw ->> 'sourceSessionId' IS NULL
+    AND normalized.source_session_id IS NOT NULL
+    AND (
+      observation.raw ->> 'sourceSessionId' IS NULL
+      OR (
+        observation.raw ->> 'sourceSessionId' = TRIM(entry.raw ->> 'sessionId')
+        AND observation.raw ->> 'sourceSessionId' <> normalized.source_session_id
+      )
+    )
   ORDER BY observation.id
   LIMIT 100
   FOR UPDATE OF observation
@@ -1281,6 +1310,5 @@ psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -v group_id="$activity_group_id" -f b
 
 Each run commits its batch and releases the row locks. Repeat with the same
 group UUID until psql reports `UPDATE 0`. If interrupted, restart with that UUID.
-Previously updated rows already carry the session ID. After CDC mirrors the
-updated observations, recompute the group and verify its origin using the
-scoped refresh checks in [Recording-origin rollout](#recording-origin-rollout).
+After CDC mirrors the updated observations, recompute the group and verify its
+origin using the scoped refresh in [Recording-origin rollout](#recording-origin-rollout).
