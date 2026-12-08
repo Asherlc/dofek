@@ -47,7 +47,7 @@ final class AppHangTimeline {
     private var currentRoute: String?
     private var routeChangedMilliseconds: Int?
     private var lastAccessibilityNotification: String?
-    private var lastAccessibilityNotificationMilliseconds: Int?
+    private var lastAccessibilityNotificationMs: Int?
 
     init(baseline: ContinuousClock.Instant) {
         self.baseline = baseline
@@ -92,7 +92,7 @@ final class AppHangTimeline {
     ) -> AppHangTimelineUpdate {
         let elapsed = elapsedMilliseconds(at: receipt)
         lastAccessibilityNotification = notification.rawValue
-        lastAccessibilityNotificationMilliseconds = elapsed
+        lastAccessibilityNotificationMs = elapsed
 
         return makeUpdate(event: notification.rawValue, elapsedMilliseconds: elapsed)
     }
@@ -139,8 +139,8 @@ final class AppHangTimeline {
         if let lastAccessibilityNotification {
             context["last_accessibility_notification"] = lastAccessibilityNotification
         }
-        if let lastAccessibilityNotificationMilliseconds {
-            context["last_accessibility_notification_ms"] = lastAccessibilityNotificationMilliseconds
+        if let lastAccessibilityNotificationMs {
+            context["last_accessibility_notification_ms"] = lastAccessibilityNotificationMs
         }
         return context
     }

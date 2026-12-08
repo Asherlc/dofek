@@ -1,5 +1,19 @@
 # Production Incident Baseline
 
+## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
+
+- **Impact and evidence.** The **Run SwiftLint** step for PR #3634 ran
+  `swiftlint lint --strict --reporter github-actions-logging` and exited 2.
+  Its first error was that `lastAccessibilityNotificationMilliseconds`
+  exceeded the 40-character identifier limit. The failure blocked mobile CI
+  for the PR. [Failed job](https://github.com/Asherlc/dofek/actions/runs/48134909040/job/147721431808).
+- **Cause and fix.** The pre-push checks omitted the separate SwiftLint
+  command. The field is now `lastAccessibilityNotificationMs` and the Sentry
+  payload retains the same key and value. [PR #3634](https://github.com/Asherlc/dofek/pull/3634).
+- **Validation and follow-up.** Strict SwiftLint passed locally across the
+  same 256 Swift files, and all seven timeline tests passed. Run strict
+  SwiftLint alongside the Swift tests before pushing native changes.
+
 ## 2026-12-08 (UTC) — Alpine Edge package drift blocked server publication
 
 - **Impact and evidence.** The December 7 server release for `3d504777` recorded
