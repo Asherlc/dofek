@@ -182,3 +182,34 @@ it("waits for live deletion acknowledgement before permitting archive writes", a
     expect.objectContaining({ abort_signal: controller.signal }),
   );
 });
+
+it("does not query deletion acknowledgements when the signal is already aborted", async () => {
+  const query = vi.fn(async () => ({ json: async () => [{ event_id: userId }] }));
+  const controller = new AbortController();
+  const reason = new Error("signal already aborted");
+  controller.abort(reason);
+
+  await expect(
+    requireArchivedImuDeletesApplied({ query }, [userId], controller.signal),
+  ).rejects.toBe(reason);
+  expect(query).not.toHaveBeenCalled();
+});
+
+it("skips the next acknowledgement chunk when the signal aborts between chunks", async () => {
+  const controller = new AbortController();
+  const reason = new Error("signal aborted between chunks");
+  const query = vi.fn(async () => {
+    controller.abort(reason);
+    return { json: async () => [] };
+  });
+  const deleteIds = Array.from(
+    { length: 101 },
+    (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+  );
+
+  await expect(
+    requireArchivedImuDeletesApplied({ query }, deleteIds, controller.signal),
+  ).rejects.toBe(reason);
+  expect(query).toHaveBeenCalledTimes(1);
+  expect(query).toHaveBeenCalledWith(expect.objectContaining({ abort_signal: controller.signal }));
+});

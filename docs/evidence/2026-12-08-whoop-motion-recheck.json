@@ -1,0 +1,53 @@
+{
+  "checkedAtUtc": "2026-12-08T22:24:00Z",
+  "recordingWindowUtc": {
+    "start": "2026-12-08T15:30:00Z",
+    "end": "2026-12-08T16:50:00Z"
+  },
+  "scope": "Activity owner and recording window, motion channels only",
+  "clickHouse": [
+    {
+      "layer": "uploaded receipt",
+      "provider_id": "apple_motion",
+      "channel": "imu",
+      "samples": 37353,
+      "first_utc": "2026-12-08 15:30:00.000000",
+      "last_utc": "2026-12-08 15:36:13.530000",
+      "after_playback_end": 0
+    },
+    {
+      "layer": "playback projection",
+      "provider_id": "apple_motion",
+      "channel": "imu",
+      "samples": 37353,
+      "first_utc": "2026-12-08 15:30:00.000000",
+      "last_utc": "2026-12-08 15:36:13.530000",
+      "after_playback_end": 0
+    }
+  ],
+  "pendingKafka": {
+    "scanned": 31468,
+    "matchingChannels": {},
+    "partition": 0,
+    "firstOffset": 271332395,
+    "endOffsetExclusive": 271363863,
+    "autoCommit": false
+  },
+  "bluetoothDisconnect": {
+    "occurredAt": "2026-12-08T15:36:22.776Z",
+    "errorDomain": "CBErrorDomain",
+    "errorCode": 6,
+    "errorDescription": "The connection has timed out unexpectedly.",
+    "reconnectIntent": "true"
+  },
+  "historyReconnect": {
+    "attempted": false,
+    "enabled": false,
+    "imuPackets": 0,
+    "queued": 0,
+    "status": "unresolved",
+    "supported": true,
+    "windowEnd": "2026-12-08T19:39:03.273Z",
+    "windowStart": "2026-12-08T19:37:03.273Z"
+  }
+}

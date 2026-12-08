@@ -168,8 +168,9 @@ pending outbox row and resumes the archive scan after the last scanned object
 on the next pass. Listing also retains the continuation token when a pass
 stops on an empty truncated page. Successive passes finish the current sweep
 before earlier unresolved receipts are retried. Unreadable objects do not
-block later objects in the same sweep. An activity edit clears the cursor and
-advances the work revision.
+block later objects in the same sweep. The trigger clears the cursor and queues
+a new revision when a change to tracked fields leaves the activity eligible for
+reconciliation. [Activity reconciliation trigger](../drizzle/0200_activity_imu_reconciliation_outbox.sql)
 
 For a historical replay, confirm the account ID and canonical activity group ID
 in the application database. Identify the specific gzip JSONL objects for the

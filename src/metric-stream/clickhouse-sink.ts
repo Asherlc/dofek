@@ -223,6 +223,7 @@ export async function getMetricStreamDeletionAcknowledgements(
     offset < eventIds.length;
     offset += MAX_METRIC_STREAM_DELETE_SCOPES_PER_WRITE
   ) {
+    signal?.throwIfAborted();
     const result = await client.query({
       query: `SELECT event_id
         FROM ${METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE}

@@ -42068,3 +42068,6 @@ Local qualification and CI are separate from production throughput acceptance. T
   37,353 upload receipts and 37,353 playback rows with the same recording
   bounds. A read-only scan of the 31,468 records then pending in the live
   sink found no later motion for this account in the activity window.
+  The reconnect journal records a Bluetooth timeout and a later history
+  window with zero managed history requests and zero historical IMU packets.
+  [Sanitized production results](evidence/2026-12-08-whoop-motion-recheck.json)

@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { S3Client } from "@aws-sdk/client-s3";
 import { and, eq } from "drizzle-orm";
@@ -167,9 +166,34 @@ function sample(activityId?: string, at: string = recordedAt) {
 }
 
 // MSW invokes each handler twice per request in this harness, so collapse
-// consecutive duplicates before asserting on downloaded objects.
+// consecutive duplicates before asserting on downloaded objects or requests.
 function downloadLog(downloads: string[]): string[] {
   return downloads.filter((key, index) => key !== downloads[index - 1]);
+}
+
+function listParams(request: Request) {
+  const url = new URL(request.url);
+  return {
+    prefix: url.searchParams.get("prefix") ?? "",
+    startAfter: url.searchParams.get("start-after") ?? url.searchParams.get("startAfter") ?? "",
+    continuationToken:
+      url.searchParams.get("continuation-token") ?? url.searchParams.get("continuationToken") ?? "",
+  };
+}
+
+function listingError() {
+  return HttpResponse.xml(
+    "<Error><Code>InvalidRequest</Code><Message>listing unavailable</Message></Error>",
+    { status: 400 },
+  );
+}
+
+function objectKey(request: Request) {
+  return decodeURIComponent(new URL(request.url).pathname.slice("/archive/".length));
+}
+
+function gzipped(reading: ReturnType<typeof sample>) {
+  return new HttpResponse(new Uint8Array(gzipSync(JSON.stringify(reading))));
 }
 
 async function receiveReading(
@@ -191,11 +215,11 @@ async function receiveReading(
   );
 }
 
-function dispatchReconciliation(archiveStorage = storage) {
+function dispatchReconciliation() {
   return dispatchActivityImuReconciliation({
     database: context.db,
     clickhouse: scopedClickHouse,
-    storage: archiveStorage,
+    storage,
     requestAnalyticsRefresh: async () => undefined,
   });
 }
@@ -446,42 +470,33 @@ it("resumes on the next prefix when a stalled LIST hits its request deadline", a
   const stalled = new Promise<void>((resolve) => {
     notifyStalled = resolve;
   });
-  class StalledListStorage extends S3ActivityImuArchiveStorage {
-    override async listKeyPage(
-      listPrefix: string,
-      options: { startAfter?: string; continuationToken?: string; signal?: AbortSignal } = {},
-    ): Promise<{ keys: string[]; isTruncated: boolean }> {
-      const signal = options.signal;
-      if (listPrefix.includes("hour=00")) {
-        notifyStalled();
-        await new Promise<never>((_resolve, reject) => {
-          if (!signal) {
-            reject(new Error("Expected the per-request signal"));
-            return;
-          }
-          if (signal.aborted) {
-            reject(signal.reason);
-            return;
-          }
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-        });
-      }
-      return { keys: [goodKey], isTruncated: false };
-    }
-
-    override async readObject(_key: string, _signal?: AbortSignal): Promise<Readable> {
-      return Readable.from([gzipSync(JSON.stringify(late))]);
-    }
-  }
-  const fakeStorage = new StalledListStorage(objectStorage, "archive");
+  const hour00Prefix = `metric-stream/v1/date=2026-10-11/hour=00/${topic}-4-`;
   const timeoutControllers: AbortController[] = [];
+  const listPrefixes: string[] = [];
+  mockServer.use(
+    http.get("http://motion-archive.test/archive", async ({ request }) => {
+      const { prefix: listedPrefix } = listParams(request);
+      listPrefixes.push(listedPrefix);
+      if (listedPrefix.includes("hour=00")) {
+        notifyStalled();
+        if (!timeoutControllers.at(-1)) {
+          throw new Error("Expected a per-request timeout signal");
+        }
+        // Never respond: the SDK aborts its socket when the mocked deadline
+        // fires, which rejects the LIST on the client side.
+        await new Promise<never>(() => undefined);
+      }
+      return archiveListing([goodKey]);
+    }),
+    http.get("http://motion-archive.test/archive/*", () => gzipped(late)),
+  );
   const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
     const controller = new AbortController();
     timeoutControllers.push(controller);
     return controller.signal;
   });
   const errorLog = vi.spyOn(logger, "error");
-  const reconcile = () => dispatchReconciliation(fakeStorage);
+  const reconcile = () => dispatchReconciliation();
   try {
     const firstPass = reconcile();
     await stalled;
@@ -502,6 +517,7 @@ it("resumes on the next prefix when a stalled LIST hits its request deadline", a
     archiveAfter: { prefix: hour01Prefix, key: null },
   });
   await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 1 });
+  expect(downloadLog(listPrefixes)).toEqual([hour00Prefix, hour01Prefix]);
   const result = await scopedClickHouse.query({
     query: `SELECT id FROM ${METRIC_STREAM_TABLE} FINAL WHERE is_deleted = 0`,
     format: "JSONEachRow",
@@ -515,38 +531,37 @@ it("allows the first matching GET when listing consumed the pass budget", async 
   const activityId = await insertActivity();
   const goodKey = `${prefix}9000-9000.jsonl.gz`;
   const downloads: string[] = [];
+  const listPrefixes: string[] = [];
   const timeoutControllers: AbortController[] = [];
-  class LateListStorage extends S3ActivityImuArchiveStorage {
-    override async listKeyPage(
-      _listPrefix: string,
-      options: { startAfter?: string; continuationToken?: string; signal?: AbortSignal } = {},
-    ): Promise<{ keys: string[]; isTruncated: boolean }> {
+  mockServer.use(
+    http.get("http://motion-archive.test/archive", ({ request }) => {
+      listPrefixes.push(listParams(request).prefix);
       // Listing consumed the pass budget: abort every timeout signal created
-      // so far except this LIST's own fresh per-request signal.
+      // so far except this LIST's own fresh per-request signal (the last one).
+      const ownSignal = timeoutControllers.at(-1)?.signal;
       for (const controller of timeoutControllers) {
-        if (controller.signal !== options.signal) controller.abort();
+        if (controller.signal !== ownSignal) controller.abort();
       }
-      return { keys: [goodKey], isTruncated: false };
-    }
-
-    override async readObject(key: string, _signal?: AbortSignal): Promise<Readable> {
-      downloads.push(key);
-      return Readable.from([gzipSync(JSON.stringify(late))]);
-    }
-  }
-  const fakeStorage = new LateListStorage(objectStorage, "archive");
+      return archiveListing([goodKey]);
+    }),
+    http.get("http://motion-archive.test/archive/*", ({ request }) => {
+      downloads.push(objectKey(request));
+      return gzipped(late);
+    }),
+  );
   const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
     const controller = new AbortController();
     timeoutControllers.push(controller);
     return controller.signal;
   });
-  const reconcile = () => dispatchReconciliation(fakeStorage);
+  const reconcile = () => dispatchReconciliation();
   try {
     await expect(reconcile()).resolves.toMatchObject({ completed: 1, publishedNewVectors: 1 });
   } finally {
     timeoutSpy.mockRestore();
   }
-  expect(downloads).toEqual([goodKey]);
+  expect(downloadLog(downloads)).toEqual([goodKey]);
+  expect(downloadLog(listPrefixes)).toEqual([prefix]);
   expect(activityId).toBeTruthy();
   const result = await scopedClickHouse.query({
     query: `SELECT id FROM ${METRIC_STREAM_TABLE} FINAL WHERE is_deleted = 0`,
@@ -563,30 +578,25 @@ it("preserves the last scanned key when a continuation LIST fails after progress
   const lastKey = `${prefix}2000-2000.jsonl.gz`;
   const goodKey = `${prefix}9000-9000.jsonl.gz`;
   let phase = 1;
-  const startsAfter: (string | undefined)[] = [];
-  class ContinuationListStorage extends S3ActivityImuArchiveStorage {
-    override async listKeyPage(
-      _listPrefix: string,
-      options: { startAfter?: string; continuationToken?: string; signal?: AbortSignal } = {},
-    ): Promise<{ keys: string[]; isTruncated: boolean }> {
-      const startAfter = options.startAfter;
-      startsAfter.push(startAfter);
+  const requests: string[] = [];
+  mockServer.use(
+    http.get("http://motion-archive.test/archive", ({ request }) => {
+      const params = listParams(request);
+      requests.push(`${params.startAfter}|${params.continuationToken}`);
       if (phase === 1) {
-        if (!startAfter) return { keys: [firstKey, lastKey], isTruncated: true };
-        throw new Error("continuation listing unavailable");
+        if (!params.startAfter) {
+          return archiveListing([firstKey, lastKey], { truncated: true });
+        }
+        return listingError();
       }
-      if (phase === 2) throw new Error("continuation listing unavailable");
-      return { keys: [goodKey], isTruncated: false };
-    }
-
-    override async readObject(_key: string, _signal?: AbortSignal): Promise<Readable> {
-      return Readable.from([gzipSync(JSON.stringify(late))]);
-    }
-  }
-  const fakeStorage = new ContinuationListStorage(objectStorage, "archive");
-  const reconcile = () => dispatchReconciliation(fakeStorage);
+      if (phase === 2) return listingError();
+      return archiveListing([goodKey]);
+    }),
+    http.get("http://motion-archive.test/archive/*", () => gzipped(late)),
+  );
+  const reconcile = () => dispatchReconciliation();
   await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
-  expect(startsAfter).toEqual([undefined, lastKey]);
+  expect(downloadLog(requests)).toEqual(["|", `${lastKey}|`]);
   let pending = (await listPendingActivityImuReconciliations(context.db, 20))[0];
   expect(pending?.activityId).toBe(activityId);
   expect(pending?.replayCursor).toEqual({
@@ -600,7 +610,7 @@ it("preserves the last scanned key when a continuation LIST fails after progress
   expect(pending?.replayCursor).toBeNull();
   phase = 3;
   await expect(reconcile()).resolves.toMatchObject({ publishedNewVectors: 1 });
-  expect(startsAfter).toEqual([undefined, lastKey, lastKey, undefined]);
+  expect(downloadLog(requests)).toEqual(["|", `${lastKey}|`, "|"]);
 }, 60_000);
 
 it("continues past empty truncated listings and retains the token at the pass budget", async () => {
@@ -665,31 +675,25 @@ it("resumes by last key without a token after a nonempty truncated page", async 
   const lastKey = `${prefix}2000-2000.jsonl.gz`;
   const goodKey = `${prefix}9000-9000.jsonl.gz`;
   let phase = 1;
-  const requests: { startAfter?: string; continuationToken?: string }[] = [];
-  class NonemptyTokenStorage extends S3ActivityImuArchiveStorage {
-    override async listKeyPage(
-      _listPrefix: string,
-      options: { startAfter?: string; continuationToken?: string; signal?: AbortSignal } = {},
-    ): Promise<{ keys: string[]; isTruncated: boolean; nextContinuationToken?: string }> {
-      requests.push({
-        startAfter: options.startAfter,
-        continuationToken: options.continuationToken,
-      });
+  const requests: string[] = [];
+  mockServer.use(
+    http.get("http://motion-archive.test/archive", ({ request }) => {
+      const params = listParams(request);
+      requests.push(`${params.startAfter}|${params.continuationToken}`);
       if (phase === 1) {
-        if (!options.startAfter && !options.continuationToken) {
-          return { keys: [firstKey, lastKey], isTruncated: true, nextContinuationToken: "token-1" };
+        if (!params.startAfter && !params.continuationToken) {
+          return archiveListing([firstKey, lastKey], {
+            truncated: true,
+            continuationToken: "token-1",
+          });
         }
-        throw new Error("continuation listing unavailable");
+        return listingError();
       }
-      return { keys: [goodKey], isTruncated: false };
-    }
-
-    override async readObject(_key: string, _signal?: AbortSignal): Promise<Readable> {
-      return Readable.from([gzipSync(JSON.stringify(late))]);
-    }
-  }
-  const fakeStorage = new NonemptyTokenStorage(objectStorage, "archive");
-  const reconcile = () => dispatchReconciliation(fakeStorage);
+      return archiveListing([goodKey]);
+    }),
+    http.get("http://motion-archive.test/archive/*", () => gzipped(late)),
+  );
+  const reconcile = () => dispatchReconciliation();
   await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
   const pending = (await listPendingActivityImuReconciliations(context.db, 20))[0];
   expect(pending?.activityId).toBe(activityId);
@@ -699,11 +703,7 @@ it("resumes by last key without a token after a nonempty truncated page", async 
   });
   phase = 2;
   await expect(reconcile()).resolves.toMatchObject({ completed: 1, publishedNewVectors: 1 });
-  expect(requests).toEqual([
-    { startAfter: undefined, continuationToken: undefined },
-    { startAfter: undefined, continuationToken: "token-1" },
-    { startAfter: lastKey, continuationToken: undefined },
-  ]);
+  expect(downloadLog(requests)).toEqual(["|", "|token-1", `${lastKey}|`]);
 }, 60_000);
 
 it("bounds listing to eight pages and resumes at the next prefix past empty and failed prefixes", async () => {
@@ -768,10 +768,16 @@ it("bounds listing to eight pages and resumes at the next prefix past empty and 
   });
 }, 60_000);
 
-function archiveListing(keys: string[]) {
+function archiveListing(
+  keys: string[],
+  options: { truncated?: boolean; continuationToken?: string } = {},
+) {
   return HttpResponse.xml(
-    "<ListBucketResult><IsTruncated>false</IsTruncated>" +
+    `<ListBucketResult><IsTruncated>${options.truncated ? "true" : "false"}</IsTruncated>` +
       keys.map((key) => `<Contents><Key>${key}</Key></Contents>`).join("") +
+      (options.continuationToken
+        ? `<NextContinuationToken>${options.continuationToken}</NextContinuationToken>`
+        : "") +
       "</ListBucketResult>",
   );
 }
