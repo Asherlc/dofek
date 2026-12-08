@@ -21,9 +21,11 @@ legacy backlog -> metric-stream-v1         -> legacy sink + legacy archive
                                              `-> Cloudflare R2 archive
 ```
 
-R2 is the long-term archive for metric-stream events, and ClickHouse is the
-analytics serving copy. A checked-in R2-to-ClickHouse replay command does not
-yet exist, so the archive is not currently an operator-ready recovery path.
+A checked-in general R2-to-ClickHouse replay command does not yet exist, so
+the archive is not an operator-ready general recovery path. The activity-only
+IMU replay in
+[Replay archived IMU for an activity](#replay-archived-imu-for-an-activity) is
+the bounded exception.
 Metric-stream samples are no longer written back into `fitness.metric_stream` from
 Redpanda. Historical Postgres rows were archived to R2 before the Postgres table
 was retired. Postgres remains canonical for users, providers, activities,
@@ -146,13 +148,20 @@ topic, partition, and offset to find the relevant archive object. It rechecks
 the activity and receipt before publishing through the existing deletion and
 ownership checks. The work remains pending while the archive catches up. After
 publication, the normal motion projection makes the samples playable in
-**Sensor rotation**. [Archive key mapping](../deploy/redpanda/metric-stream-r2-archive.connect.yml) ·
-[Reconciliation worker](../src/jobs/activity-imu-reconciliation.ts)
+**Sensor rotation**. Immediate enqueue is only an acceleration.
+[`enqueueAnalyticsRefresh`](../src/analytics-refresh-queue.ts) triggers an
+early refresh, and the periodic analytics refresh in
+[`runAnalyticsWorker`](../scripts/run-analytics-worker.ts) projects the
+already-published vectors even if that enqueue fails. See the
+[archive key mapping](../deploy/redpanda/metric-stream-r2-archive.connect.yml)
+and the [reconciliation worker](../src/jobs/activity-imu-reconciliation.ts).
 
-Receipts captured before transport coordinates were stored still require the
-operator replay below. When automatic replay stalls, check pending rows in
-`fitness.activity_imu_reconciliation_outbox` and the worker's
-`activity-imu-reconciliation` logs.
+The migration queues future inserts and relevant changes for automatic
+replay. Existing completed activities can use the historical replay below,
+even when their receipts carry a locator. Receipts captured before transport
+coordinates were stored always need that path. When automatic replay stalls,
+check pending rows in `fitness.activity_imu_reconciliation_outbox` and the
+worker's `activity-imu-reconciliation` logs.
 
 For a historical replay, confirm the account ID and canonical activity group ID
 in the application database. Identify the specific gzip JSONL objects for the
@@ -178,6 +187,22 @@ Confirm playback under **Sensor rotation** on the activity.
 The command accepts version 2 rows. Version 1 rows lack the write revision
 needed to compare them with later deletion records. Reconcile legacy deletions
 before restoring those objects.
+
+#### Abandoned IMU publication owner recovery
+
+Recover an abandoned publication owner through the verified operator procedure.
+Quiesce all publishers and confirm the old executor and its PostgreSQL session
+have stopped, all erasure requests have finished, and ClickHouse has no
+outstanding requests, mutations, distributed inserts, or asynchronous inserts.
+Use the operator-authorized advisory-locked update for the exact owner of
+`metric-stream-source` with intent `activity-imu-reconciliation`. Mark the row
+terminal and quiescent, set its backend PID to NULL, and preserve the pending
+work and timestamp reservation. [Erasure safety decisions](plans/2026-11-09-erasure-safety-decisions.md#recovery-cutover-and-key-changes) ·
+[Owner recovery notes](evidence/kafka-retention-20261112/owner-recovery-notes.md)
+
+Restart the worker and verify it retries the queued work and retires the intent.
+If deletion emptied the outbox, verify the same evidence while publishers are
+quiesced and retire the exact IMU intent in the recovery transaction.
 
 ## Prepared Pulsar key recognition
 
@@ -418,11 +443,13 @@ ClickHouse and R2 see the same delete/replacement sequence.
 Replay must always be bounded by time or explicit R2 prefix. Do not run an
 unbounded archive replay.
 
-R2 replay automation is not shipped yet. Until `scripts/replay-metric-stream-from-r2.ts`
-exists, do not claim R2 replay as an available incident mitigation path and do
-not substitute the retired Postgres catch-up script. If the required Redpanda
-offsets have expired, implement and validate the bounded replay command before
-attempting recovery.
+General R2 replay automation is not shipped yet. Until
+`scripts/replay-metric-stream-from-r2.ts` exists, do not claim general R2 replay
+as an incident mitigation path or substitute the retired Postgres catch-up
+script. The [activity-only IMU replay](#replay-archived-imu-for-an-activity) is
+the bounded exception for IMU recovery. If the required Redpanda offsets have
+expired, implement and validate the bounded general replay command before
+attempting general recovery.
 
 After a recent repair, local validation can run the repository analytics build:
 
@@ -449,9 +476,10 @@ Production writers are already Redpanda-first. Keep these invariants true:
 4. Recent Redpanda-sourced ClickHouse rows match the corresponding R2 archive
    rows over a bounded recent window when validating replay behavior.
 
-Bounded R2 replay automation remains an explicit recovery gap. Do not describe
-the archive as ready for operator replay until a checked-in replay command validates
-row counts and checksums against a temporary ClickHouse table.
+Bounded general R2 replay automation remains an explicit recovery gap. Do not
+describe the archive as ready for general operator replay until a checked-in
+general replay command validates row counts and checksums against a temporary
+ClickHouse table.
 
 All provider and mobile metric-stream writers should use `writeMetricStreamRows()`
 or the scoped replacement helpers.
@@ -472,8 +500,10 @@ If strain, activity load, or other metric-stream analytics go stale:
 3. If Redpanda and R2 are fresh but ClickHouse is stale, inspect the sink's
    consumer lag and first fatal log line. If the required offsets remain in
    Redpanda, fix the sink failure and let the same consumer group catch up.
-   If the offsets have expired, stop: bounded R2 replay automation is not
-   shipped, so an approved implementation is required before recovery.
+   If the offsets have expired, stop. Bounded general R2 replay automation is
+   not shipped, so recovery needs an approved implementation first. The
+   [activity-only IMU replay](#replay-archived-imu-for-an-activity) remains
+   limited to its bounded scope.
 4. If R2 is stale, treat it as a durability failure. Fix the archive service
    before relying on archive recovery or allowing the needed Redpanda offsets
    to expire.

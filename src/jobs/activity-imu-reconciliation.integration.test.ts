@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { S3Client } from "@aws-sdk/client-s3";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
@@ -15,6 +15,7 @@ import { createProviderDataDeletionRequest } from "../db/provider-data-deletion.
 import { readModelSql, renderDbtModelSql } from "../db/read-model-sql-test-helpers.ts";
 import { activity } from "../db/schema/activity.ts";
 import { TEST_USER_ID } from "../db/schema/core.ts";
+import { providerDataDeletionOutbox, providerDataGeneration } from "../db/schema/events.ts";
 import { setupTestDatabase, type TestContext } from "../db/test-helpers.ts";
 import { ensureProvider } from "../db/tokens.ts";
 import { selectActivityImuEvents } from "../metric-stream/activity-imu-scope.ts";
@@ -29,6 +30,8 @@ import {
   buildMetricStreamDeleteScopeTableSql,
   buildMotionSampleEvidenceTableSql,
   buildProviderDataGenerationTableSql,
+  METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE,
+  METRIC_STREAM_DELETE_SCOPE_TABLE,
   METRIC_STREAM_TABLE,
   MOTION_SAMPLE_EVIDENCE_TABLE,
   PROVIDER_DATA_GENERATION_TABLE,
@@ -99,8 +102,31 @@ afterAll(async () => {
 afterEach(async () => {
   mockServer.resetHandlers();
   await context.db.delete(activity).where(eq(activity.providerId, providerId));
+  await context.db
+    .delete(providerDataDeletionOutbox)
+    .where(
+      and(
+        eq(providerDataDeletionOutbox.providerId, providerId),
+        eq(providerDataDeletionOutbox.userId, TEST_USER_ID),
+      ),
+    );
+  await context.db
+    .delete(providerDataGeneration)
+    .where(
+      and(
+        eq(providerDataGeneration.providerId, providerId),
+        eq(providerDataGeneration.userId, TEST_USER_ID),
+      ),
+    );
   await scopedClickHouse.command({ query: `TRUNCATE TABLE ${METRIC_STREAM_TABLE}` });
   await scopedClickHouse.command({ query: `TRUNCATE TABLE ${MOTION_SAMPLE_EVIDENCE_TABLE}` });
+  await scopedClickHouse.command({
+    query: `TRUNCATE TABLE ${METRIC_STREAM_DELETE_SCOPE_TABLE}`,
+  });
+  await scopedClickHouse.command({
+    query: `TRUNCATE TABLE ${METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE}`,
+  });
+  await scopedClickHouse.command({ query: `TRUNCATE TABLE ${PROVIDER_DATA_GENERATION_TABLE}` });
 });
 
 async function insertActivity(end: Date | null = endedAt) {

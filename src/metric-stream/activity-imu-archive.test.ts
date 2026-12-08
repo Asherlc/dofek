@@ -97,6 +97,31 @@ it("rejects invalid UTF-8 inside an archive event", async () => {
   );
 });
 
+it("aborts a blocked archive read when the signal fires after reading begins", async () => {
+  const controller = new AbortController();
+  const event = createMetricStreamEvent(sample, revision);
+  const compressed = gzipSync(Buffer.from(`${JSON.stringify(event)}\n`));
+  let started = false;
+  let markStarted: () => void = () => {};
+  const readingStarted = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const body = new Readable({
+    read() {
+      if (started) return;
+      started = true;
+      this.push(compressed);
+      markStarted();
+    },
+  });
+
+  const reading = readActivityImuArchive(body, userId, controller.signal);
+  await readingStarted;
+  controller.abort();
+
+  await expect(reading).rejects.toMatchObject({ name: "AbortError" });
+});
+
 it("reconciles a previously inserted row without replacing it, and inserts missing revisions", async () => {
   const alreadyStored = createMetricStreamEvent(sample, revision);
   const withNewerStored = createMetricStreamEvent({ ...sample, externalId: "older" }, revision);
