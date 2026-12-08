@@ -1039,3 +1039,15 @@ selection, representative classification, and stable group IDs remain separate.
 The [legacy view projection](../src/db/clickhouse-activity-origin.ts) retains its
 existing field derivation and joins the same materialized origin result. Historical
 migration builders retain their inputs so fresh databases migrate in order.
+
+BoardSesh can establish the primary activity identity when an Apple Health
+workout from `com.boardsesh.app` carries a `BoardseshSessionId` matching a
+BoardSesh tick in the same activity group. The
+[origin selector](macros/activity_origin.sql) treats ticks with that session ID
+as one candidate. An exact match establishes the BoardSesh to Apple Health
+transfer and preserves any independently evidenced WHOOP to Peloton transfer.
+Migration [0199](../drizzle/0199_boardsesh_activity_origin.sql) installs only the
+resolver and view. Normal BoardSesh sync writes the recorded session reference,
+and older rows can be filled by the operator
+[BoardSesh session reference backfill](../docs/clickhouse-read-model-deploy-runbook.md#boardsesh-session-reference-backfill)
+before the scoped activity refresh resolves them.
