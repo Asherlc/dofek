@@ -1,24 +1,3 @@
--- Carry the recorded BoardSesh session reference on its existing mirrored tick activity.
-UPDATE fitness.activity AS observation
-SET
-  raw = COALESCE(observation.raw, '{}'::jsonb)
-  || JSONB_BUILD_OBJECT('sourceSessionId', TRIM(entry.raw ->> 'sessionId'))
-FROM fitness.climbing_log_entry AS entry
-WHERE
-  observation.provider_id = 'boardsesh'
-  AND observation.provider_type = 'climbing_log'
-  AND observation.deleted_at IS NULL
-  AND observation.provider_absent_at IS NULL
-  AND (observation.raw IS NULL OR JSONB_TYPEOF(observation.raw) = 'object')
-  AND entry.user_id = observation.user_id
-  AND entry.provider_id = observation.provider_id
-  AND entry.activity_id = observation.id
-  AND entry.external_id = observation.external_id
-  AND entry.provider_absent_at IS NULL
-  AND JSONB_TYPEOF(entry.raw -> 'sessionId') = 'string'
-  AND NULLIF(TRIM(entry.raw ->> 'sessionId'), '') IS NOT NULL
-  AND observation.raw ->> 'sourceSessionId' IS DISTINCT FROM TRIM(entry.raw ->> 'sessionId');
---> statement-breakpoint
 -- Recording provenance and initiating-app assumptions; no metric priorities.
 CREATE OR REPLACE FUNCTION fitness.resolve_activity_origin(input_members jsonb)
 RETURNS TABLE (

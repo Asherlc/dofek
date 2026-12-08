@@ -1229,3 +1229,58 @@ the matching release. Existing ClickHouse rows require recomputation before
 clients receive the updated origin; use the established scoped refresh procedure
 above when validating a specific activity. Both clients consume the shared origin
 contract, including Apple Health source-app logos.
+
+### BoardSesh session reference backfill
+
+Migration [`0199_boardsesh_activity_origin`](../drizzle/0199_boardsesh_activity_origin.sql)
+installs the `fitness.resolve_activity_origin` resolver and `fitness.v_activity`
+view. Normal BoardSesh sync writes `raw.sourceSessionId` on tick observations.
+Backfill older ticks missing that field with the batch below. PostgreSQL
+documents the limited CTE pattern in [UPDATE](https://www.postgresql.org/docs/18/sql-update.html).
+
+Save the SQL block as `boardsesh_source_session_backfill.sql`. Set
+`activity_group_id` to the approved group UUID before running the batch.
+
+```sql
+WITH pending AS (
+  SELECT observation.id,
+    TRIM(entry.raw ->> 'sessionId') AS source_session_id
+  FROM fitness.activity AS observation
+  JOIN fitness.activity_group AS target_group
+    ON target_group.id = observation.group_id
+   AND target_group.user_id = observation.user_id
+  JOIN fitness.climbing_log_entry AS entry
+    ON entry.user_id = observation.user_id
+   AND entry.provider_id = observation.provider_id
+   AND entry.activity_id = observation.id
+   AND entry.external_id = observation.external_id
+  WHERE target_group.id = :'group_id'::uuid
+    AND observation.provider_id = 'boardsesh'
+    AND observation.provider_type = 'climbing_log'
+    AND observation.deleted_at IS NULL
+    AND observation.provider_absent_at IS NULL
+    AND (observation.raw IS NULL OR JSONB_TYPEOF(observation.raw) = 'object')
+    AND entry.provider_absent_at IS NULL
+    AND JSONB_TYPEOF(entry.raw -> 'sessionId') = 'string'
+    AND NULLIF(TRIM(entry.raw ->> 'sessionId'), '') IS NOT NULL
+    AND observation.raw ->> 'sourceSessionId' IS NULL
+  ORDER BY observation.id
+  LIMIT 100
+  FOR UPDATE OF observation
+)
+UPDATE fitness.activity AS observation
+SET raw = COALESCE(observation.raw, '{}'::jsonb)
+       || JSONB_BUILD_OBJECT('sourceSessionId', pending.source_session_id)
+FROM pending
+WHERE observation.id = pending.id;
+```
+
+```bash
+psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -v group_id="$activity_group_id" -f boardsesh_source_session_backfill.sql
+```
+
+Each run commits its batch and releases the row locks. Repeat with the same
+group UUID until psql reports `UPDATE 0`. If interrupted, restart with that UUID.
+Previously updated rows already carry the session ID. After CDC mirrors the
+updated observations, recompute the group and verify its origin using the
+scoped refresh checks in [Recording-origin rollout](#recording-origin-rollout).
