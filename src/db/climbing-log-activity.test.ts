@@ -96,7 +96,7 @@ describe("persistClimbingLogActivityObservation", () => {
       });
 
       expect(result).toEqual({ activityId: "point-activity", observed: true });
-      expect(mocks.upsert.mock.calls[0]?.[1]).toMatchObject({ raw });
+      expect(mocks.upsert.mock.calls[0]?.[1]?.raw).toEqual(raw);
     },
   );
 

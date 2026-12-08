@@ -303,6 +303,9 @@ describe("BoardSeshProvider", () => {
   });
 
   it("maps only personal grades and source statuses while keeping mirrored climbs distinct", async () => {
+    // Build the tick schema with the current Stryker mutation active.
+    vi.resetModules();
+    const { BoardSeshProvider } = await import("./boardsesh.ts");
     databaseMocks.loadTokens.mockResolvedValue({
       accessToken: "access",
       refreshToken: "refresh",

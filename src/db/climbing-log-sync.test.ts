@@ -90,6 +90,9 @@ describe("climbing log batch presence", () => {
   });
 
   it("forwards a padded source session ID trimmed to the activity observation", async () => {
+    // Build the schema with the current Stryker mutation active.
+    vi.resetModules();
+    const { persistClimbingLogEntries } = await import("./climbing-log-sync.ts");
     const { db } = makeDatabase();
     mocks.observe.mockResolvedValue({ activityId: "point-a", observed: true });
 
@@ -114,6 +117,8 @@ describe("climbing log batch presence", () => {
   });
 
   it("rejects a whitespace-only source session ID before writing the batch", async () => {
+    vi.resetModules();
+    const { persistClimbingLogEntries } = await import("./climbing-log-sync.ts");
     const { db, write } = makeDatabase();
 
     await expect(

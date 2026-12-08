@@ -443,8 +443,8 @@ SELECT
   m.ended_at,
   m.source_name,
   CASE
-    WHEN origin.primary_activity_id IS null THEN m.name
-    WHEN NULLIF(TRIM(primary_activity.name), '') IS null THEN null
+    WHEN origin.primary_activity_id IS NULL THEN m.name
+    WHEN NULLIF(TRIM(primary_activity.name), '') IS NULL THEN NULL
     ELSE primary_activity.name
   END AS name,
   m.notes,
@@ -484,7 +484,7 @@ CROSS JOIN
     FROM fitness.activity AS r
     WHERE
       r.id = ANY(m.member_activity_ids) AND r.user_id = m.user_id
-      AND r.provider_absent_at IS null AND r.deleted_at IS null
+      AND r.provider_absent_at IS NULL AND r.deleted_at IS NULL
   ) AS origin_group
 CROSS JOIN LATERAL fitness.resolve_activity_origin(origin_group.members) AS origin
 LEFT JOIN fitness.activity AS primary_activity

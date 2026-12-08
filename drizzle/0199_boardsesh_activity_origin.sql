@@ -1,9 +1,11 @@
 -- Carry the recorded BoardSesh session reference on its existing mirrored tick activity.
 UPDATE fitness.activity AS observation
-SET raw = COALESCE(observation.raw, '{}'::jsonb)
+SET
+  raw = COALESCE(observation.raw, '{}'::jsonb)
   || JSONB_BUILD_OBJECT('sourceSessionId', TRIM(entry.raw ->> 'sessionId'))
 FROM fitness.climbing_log_entry AS entry
-WHERE observation.provider_id = 'boardsesh'
+WHERE
+  observation.provider_id = 'boardsesh'
   AND observation.provider_type = 'climbing_log'
   AND observation.deleted_at IS NULL
   AND observation.provider_absent_at IS NULL
@@ -192,8 +194,8 @@ SELECT
   m.ended_at,
   m.source_name,
   CASE
-    WHEN origin.primary_activity_id IS null THEN m.name
-    WHEN NULLIF(TRIM(primary_activity.name), '') IS null THEN null
+    WHEN origin.primary_activity_id IS NULL THEN m.name
+    WHEN NULLIF(TRIM(primary_activity.name), '') IS NULL THEN NULL
     ELSE primary_activity.name
   END AS name,
   m.notes,
@@ -233,7 +235,7 @@ CROSS JOIN
     FROM fitness.activity AS r
     WHERE
       r.id = ANY(m.member_activity_ids) AND r.user_id = m.user_id
-      AND r.provider_absent_at IS null AND r.deleted_at IS null
+      AND r.provider_absent_at IS NULL AND r.deleted_at IS NULL
   ) AS origin_group
 CROSS JOIN LATERAL fitness.resolve_activity_origin(origin_group.members) AS origin
 LEFT JOIN fitness.activity AS primary_activity
