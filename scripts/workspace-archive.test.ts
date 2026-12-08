@@ -331,13 +331,13 @@ describe("workspace archive", () => {
 
   it("reports an owned network and volume even after all containers are gone", async () => {
     mockArchiveInventory({
-      networks: [{ name: `${workspaceProject}_old_network`, project: workspaceProject }],
-      volumes: [{ name: `${workspaceProject}_old_data`, project: workspaceProject }],
+      networks: [{ name: "old-network", project: workspaceProject }],
+      volumes: [{ name: "old-data", project: workspaceProject }],
     });
 
     await expect(import("./workspace-archive.ts")).rejects.toThrow(
       new RegExp(
-        `network.*${workspaceProject}_old_network.*volume.*${workspaceProject}_old_data`,
+        `network ${workspaceProject}/old-network.*volume ${workspaceProject}/old-data`,
         "s",
       ),
     );
@@ -346,13 +346,14 @@ describe("workspace archive", () => {
   it("retains a discovered custom project's ownership and retry details after its containers are gone", async () => {
     const project = `${workspaceProject}-custom`;
     const configFile = `${workspaceDirectory}/custom's $(fixture).yml`;
+    const overlayFile = `${workspaceDirectory}/custom-overlay.yml`;
     mockArchiveInventory({
       beforeShutdown: [
         {
           name: `${project}-redis-1`,
           project,
           directory: workspaceDirectory,
-          configFiles: configFile,
+          configFiles: `${configFile},${overlayFile}`,
         },
       ],
       volumes: [{ name: `${project}_data`, project }],
@@ -364,15 +365,16 @@ describe("workspace archive", () => {
       .mock.calls.map(([message]) => message)
       .join("");
     expect(diagnostics).toContain(project);
-    expect(diagnostics).toContain("--project-suffix");
-    expect(diagnostics).toContain(`'${workspaceDirectory}/custom'\\''s $(fixture).yml'`);
+    expect(diagnostics).toContain(
+      `  '--project-suffix' 'custom' '-f' '${workspaceDirectory}/custom'\\''s $(fixture).yml' '-f' '${overlayFile}'\n`,
+    );
   });
 
   it("ignores network and volume labels belonging to a similarly named project", async () => {
     const project = `${workspaceProject}-neighbor`;
     mockArchiveInventory({
-      networks: [{ name: `${project}_default`, project }],
-      volumes: [{ name: `${project}_data`, project }],
+      networks: [{ name: `${workspaceProject}_default`, project }],
+      volumes: [{ name: `${workspaceProject}_data`, project }],
     });
 
     await expect(import("./workspace-archive.ts")).resolves.toBeDefined();

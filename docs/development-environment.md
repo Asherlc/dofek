@@ -84,15 +84,28 @@ and [Compose shutdown reference](https://docs.docker.com/reference/cli/docker/co
 Archiving discards those workspaces' local database data. Shared Docker images,
 build cache, and package stores remain available for other workspaces.
 
-Paseo can mark a workspace archived even when its hook fails. If Docker was
-unavailable, restore the engine and run the command printed by the hook from the
-retained worktree before retrying worktree removal. That command runs
-`mise exec -- pnpm tsx scripts/workspace-archive.ts` in the original directory.
-If a custom project's containers are already gone, confirm that its exact
-project still belongs to the archived workspace. Use its recorded
-`--project-suffix` and `-f` arguments with the Compose wrapper, followed by
-`--profile '*' down --remove-orphans --volumes`. Then verify that project's
-resources using the label checks below. [Paseo worktree teardown](https://paseo.sh/docs/worktrees#setup-and-teardown).
+Paseo can mark a workspace archived even when its hook fails. Restore Docker
+if needed, then run the hook's printed retry command from the retained
+worktree. [Paseo worktree teardown](https://paseo.sh/docs/worktrees#setup-and-teardown).
+
+If a recorded custom project has no containers left, confirm that it belongs
+to the retained worktree. Use the same Docker daemon and Compose interpolation
+settings. Run `pnpm compose --` with the recorded `--project-suffix` and `-f`
+arguments in their original order, followed by `--profile '*' config`.
+Inspect each existing non-external volume by its resolved `name` and confirm
+that its `com.docker.compose.project` label exactly matches the recorded
+project. Then replace `config` with `down --remove-orphans --volumes`.
+[Compose config](https://docs.docker.com/reference/cli/docker/compose/config/),
+[volume inspection](https://docs.docker.com/reference/cli/docker/volume/inspect/),
+and [Compose v5.3.1 volume removal](https://github.com/docker/compose/blob/v5.3.1/pkg/compose/down.go#L241-L254).
+
+Check the recorded project with the label commands below. If a network or
+volume remains, for example because the current files no longer declare it,
+inspect its exact Docker name and verify its project label. Use `docker network rm`
+or `docker volume rm` by name only for individually confirmed, unused,
+disposable resources owned by that project. The hook relies on containers to
+discover custom projects. Retry worktree removal once the hook succeeds and
+the recorded project's container, network, and volume inventories are empty.
 
 From a default Paseo worktree, `mise run doctor` compares Compose container
 working directories for the same repository with the active workspace list,
