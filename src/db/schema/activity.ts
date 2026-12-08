@@ -294,7 +294,7 @@ export const activityMotionDelivery = fitness.table(
 // ============================================================
 export interface ActivityImuReplayCursor {
   candidateAfter: { recordedAt: string; id: string } | null;
-  archiveAfter: { prefix: string; key: string | null } | null;
+  archiveAfter: { prefix: string; key: string | null; continuationToken?: string } | null;
 }
 
 export const activityImuReconciliationOutbox = fitness.table(

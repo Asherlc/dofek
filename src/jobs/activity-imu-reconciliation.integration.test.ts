@@ -191,6 +191,15 @@ async function receiveReading(
   );
 }
 
+function dispatchReconciliation(archiveStorage = storage) {
+  return dispatchActivityImuReconciliation({
+    database: context.db,
+    clickhouse: scopedClickHouse,
+    storage: archiveStorage,
+    requestAnalyticsRefresh: async () => undefined,
+  });
+}
+
 it("preserves queued work revisions across no-op writes and a stale completion", async () => {
   const activityId = await insertActivity(null);
   await expect(listPendingActivityImuReconciliations(context.db, 20)).resolves.toEqual([]);
@@ -257,13 +266,7 @@ it("resumes archive scan past 50 unreadable objects and retries them on the next
       return new HttpResponse(new Uint8Array(gzipSync(JSON.stringify(reading))));
     }),
   );
-  const reconcile = () =>
-    dispatchActivityImuReconciliation({
-      database: context.db,
-      clickhouse: scopedClickHouse,
-      storage,
-      requestAnalyticsRefresh: async () => undefined,
-    });
+  const reconcile = () => dispatchReconciliation();
   await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
   expect(downloadLog(downloads)).toEqual(broadKeys);
   await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 1 });
@@ -317,13 +320,7 @@ it("wraps an exhausted candidate page to the beginning when earlier work remains
       return new HttpResponse(new Uint8Array(gzipSync(JSON.stringify(reading))));
     }),
   );
-  const reconcile = () =>
-    dispatchActivityImuReconciliation({
-      database: context.db,
-      clickhouse: scopedClickHouse,
-      storage,
-      requestAnalyticsRefresh: async () => undefined,
-    });
+  const reconcile = () => dispatchReconciliation();
   await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 1 });
   expect(downloadLog(downloads)).toEqual([damagedKey, archiveKey]);
   repaired = true;
@@ -365,13 +362,7 @@ it("advances past a full first candidate page from a null cursor to a later good
       return new HttpResponse(new Uint8Array(gzipSync(JSON.stringify(late))));
     }),
   );
-  const reconcile = () =>
-    dispatchActivityImuReconciliation({
-      database: context.db,
-      clickhouse: scopedClickHouse,
-      storage,
-      requestAnalyticsRefresh: async () => undefined,
-    });
+  const reconcile = () => dispatchReconciliation();
   await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
   expect(downloadLog(downloads)).toEqual([damagedKey]);
   const advanced = (await listPendingActivityImuReconciliations(context.db, 20))[0];
@@ -425,13 +416,7 @@ it("advances past a full first candidate page when its LIST fails to a later goo
       return new HttpResponse(new Uint8Array(gzipSync(JSON.stringify(late))));
     }),
   );
-  const reconcile = () =>
-    dispatchActivityImuReconciliation({
-      database: context.db,
-      clickhouse: scopedClickHouse,
-      storage,
-      requestAnalyticsRefresh: async () => undefined,
-    });
+  const reconcile = () => dispatchReconciliation();
   // The failed LIST attempts the only prefix of the full first page, so the
   // candidate cursor advances instead of retrying that page forever.
   await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
@@ -464,9 +449,9 @@ it("resumes on the next prefix when a stalled LIST hits its request deadline", a
   class StalledListStorage extends S3ActivityImuArchiveStorage {
     override async listKeyPage(
       listPrefix: string,
-      _startAfter: string | undefined,
-      signal?: AbortSignal,
+      options: { startAfter?: string; continuationToken?: string; signal?: AbortSignal } = {},
     ): Promise<{ keys: string[]; isTruncated: boolean }> {
+      const signal = options.signal;
       if (listPrefix.includes("hour=00")) {
         notifyStalled();
         await new Promise<never>((_resolve, reject) => {
@@ -496,13 +481,7 @@ it("resumes on the next prefix when a stalled LIST hits its request deadline", a
     return controller.signal;
   });
   const errorLog = vi.spyOn(logger, "error");
-  const reconcile = () =>
-    dispatchActivityImuReconciliation({
-      database: context.db,
-      clickhouse: scopedClickHouse,
-      storage: fakeStorage,
-      requestAnalyticsRefresh: async () => undefined,
-    });
+  const reconcile = () => dispatchReconciliation(fakeStorage);
   try {
     const firstPass = reconcile();
     await stalled;
@@ -540,13 +519,12 @@ it("allows the first matching GET when listing consumed the pass budget", async 
   class LateListStorage extends S3ActivityImuArchiveStorage {
     override async listKeyPage(
       _listPrefix: string,
-      _startAfter: string | undefined,
-      signal?: AbortSignal,
+      options: { startAfter?: string; continuationToken?: string; signal?: AbortSignal } = {},
     ): Promise<{ keys: string[]; isTruncated: boolean }> {
       // Listing consumed the pass budget: abort every timeout signal created
       // so far except this LIST's own fresh per-request signal.
       for (const controller of timeoutControllers) {
-        if (controller.signal !== signal) controller.abort();
+        if (controller.signal !== options.signal) controller.abort();
       }
       return { keys: [goodKey], isTruncated: false };
     }
@@ -562,13 +540,7 @@ it("allows the first matching GET when listing consumed the pass budget", async 
     timeoutControllers.push(controller);
     return controller.signal;
   });
-  const reconcile = () =>
-    dispatchActivityImuReconciliation({
-      database: context.db,
-      clickhouse: scopedClickHouse,
-      storage: fakeStorage,
-      requestAnalyticsRefresh: async () => undefined,
-    });
+  const reconcile = () => dispatchReconciliation(fakeStorage);
   try {
     await expect(reconcile()).resolves.toMatchObject({ completed: 1, publishedNewVectors: 1 });
   } finally {
@@ -595,9 +567,9 @@ it("preserves the last scanned key when a continuation LIST fails after progress
   class ContinuationListStorage extends S3ActivityImuArchiveStorage {
     override async listKeyPage(
       _listPrefix: string,
-      startAfter: string | undefined,
-      _signal?: AbortSignal,
+      options: { startAfter?: string; continuationToken?: string; signal?: AbortSignal } = {},
     ): Promise<{ keys: string[]; isTruncated: boolean }> {
+      const startAfter = options.startAfter;
       startsAfter.push(startAfter);
       if (phase === 1) {
         if (!startAfter) return { keys: [firstKey, lastKey], isTruncated: true };
@@ -612,13 +584,7 @@ it("preserves the last scanned key when a continuation LIST fails after progress
     }
   }
   const fakeStorage = new ContinuationListStorage(objectStorage, "archive");
-  const reconcile = () =>
-    dispatchActivityImuReconciliation({
-      database: context.db,
-      clickhouse: scopedClickHouse,
-      storage: fakeStorage,
-      requestAnalyticsRefresh: async () => undefined,
-    });
+  const reconcile = () => dispatchReconciliation(fakeStorage);
   await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
   expect(startsAfter).toEqual([undefined, lastKey]);
   let pending = (await listPendingActivityImuReconciliations(context.db, 20))[0];
@@ -635,6 +601,109 @@ it("preserves the last scanned key when a continuation LIST fails after progress
   phase = 3;
   await expect(reconcile()).resolves.toMatchObject({ publishedNewVectors: 1 });
   expect(startsAfter).toEqual([undefined, lastKey, lastKey, undefined]);
+}, 60_000);
+
+it("continues past empty truncated listings and retains the token at the pass budget", async () => {
+  const late = sample(undefined, "2026-09-10T12:16:00.002Z");
+  await receiveReading(late, "9000");
+  const activityId = await insertActivity();
+  const goodKey = `${prefix}9000-9000.jsonl.gz`;
+  const listTokens: string[] = [];
+  const downloads: string[] = [];
+  mockServer.use(
+    http.get("http://motion-archive.test/archive", ({ request }) => {
+      const url = new URL(request.url);
+      const token =
+        url.searchParams.get("continuation-token") ?? url.searchParams.get("continuationToken");
+      listTokens.push(token ?? "");
+      if (token === "page-8") return archiveListing([goodKey]);
+      const nextToken = token ? `page-${Number(token.slice("page-".length)) + 1}` : "page-1";
+      return HttpResponse.xml(
+        "<ListBucketResult><IsTruncated>true</IsTruncated>" +
+          `<NextContinuationToken>${nextToken}</NextContinuationToken></ListBucketResult>`,
+      );
+    }),
+    http.get("http://motion-archive.test/archive/*", ({ request }) => {
+      const key = decodeURIComponent(new URL(request.url).pathname.slice("/archive/".length));
+      downloads.push(key);
+      return new HttpResponse(new Uint8Array(gzipSync(JSON.stringify(late))));
+    }),
+  );
+  const reconcile = () => dispatchReconciliation();
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
+  const pending = (await listPendingActivityImuReconciliations(context.db, 20))[0];
+  expect(pending?.activityId).toBe(activityId);
+  expect(pending?.replayCursor).toEqual({
+    candidateAfter: null,
+    archiveAfter: { prefix, key: null, continuationToken: "page-8" },
+  });
+  await expect(reconcile()).resolves.toMatchObject({ completed: 1, publishedNewVectors: 1 });
+  expect(downloadLog(downloads)).toEqual([goodKey]);
+  expect(downloadLog(listTokens)).toEqual([
+    "",
+    "page-1",
+    "page-2",
+    "page-3",
+    "page-4",
+    "page-5",
+    "page-6",
+    "page-7",
+    "page-8",
+  ]);
+  const result = await scopedClickHouse.query({
+    query: `SELECT id FROM ${METRIC_STREAM_TABLE} FINAL WHERE is_deleted = 0`,
+    format: "JSONEachRow",
+  });
+  expect(await result.json()).toEqual([{ id: late.id }]);
+}, 60_000);
+
+it("resumes by last key without a token after a nonempty truncated page", async () => {
+  const late = sample(undefined, "2026-09-10T12:16:00.002Z");
+  await receiveReading(late, "9000");
+  const activityId = await insertActivity();
+  const firstKey = `${prefix}1000-1000.jsonl.gz`;
+  const lastKey = `${prefix}2000-2000.jsonl.gz`;
+  const goodKey = `${prefix}9000-9000.jsonl.gz`;
+  let phase = 1;
+  const requests: { startAfter?: string; continuationToken?: string }[] = [];
+  class NonemptyTokenStorage extends S3ActivityImuArchiveStorage {
+    override async listKeyPage(
+      _listPrefix: string,
+      options: { startAfter?: string; continuationToken?: string; signal?: AbortSignal } = {},
+    ): Promise<{ keys: string[]; isTruncated: boolean; nextContinuationToken?: string }> {
+      requests.push({
+        startAfter: options.startAfter,
+        continuationToken: options.continuationToken,
+      });
+      if (phase === 1) {
+        if (!options.startAfter && !options.continuationToken) {
+          return { keys: [firstKey, lastKey], isTruncated: true, nextContinuationToken: "token-1" };
+        }
+        throw new Error("continuation listing unavailable");
+      }
+      return { keys: [goodKey], isTruncated: false };
+    }
+
+    override async readObject(_key: string, _signal?: AbortSignal): Promise<Readable> {
+      return Readable.from([gzipSync(JSON.stringify(late))]);
+    }
+  }
+  const fakeStorage = new NonemptyTokenStorage(objectStorage, "archive");
+  const reconcile = () => dispatchReconciliation(fakeStorage);
+  await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
+  const pending = (await listPendingActivityImuReconciliations(context.db, 20))[0];
+  expect(pending?.activityId).toBe(activityId);
+  expect(pending?.replayCursor).toEqual({
+    candidateAfter: null,
+    archiveAfter: { prefix, key: lastKey },
+  });
+  phase = 2;
+  await expect(reconcile()).resolves.toMatchObject({ completed: 1, publishedNewVectors: 1 });
+  expect(requests).toEqual([
+    { startAfter: undefined, continuationToken: undefined },
+    { startAfter: undefined, continuationToken: "token-1" },
+    { startAfter: lastKey, continuationToken: undefined },
+  ]);
 }, 60_000);
 
 it("bounds listing to eight pages and resumes at the next prefix past empty and failed prefixes", async () => {
@@ -680,13 +749,7 @@ it("bounds listing to eight pages and resumes at the next prefix past empty and 
       return archiveListing([]);
     }),
   );
-  const reconcile = () =>
-    dispatchActivityImuReconciliation({
-      database: context.db,
-      clickhouse: scopedClickHouse,
-      storage,
-      requestAnalyticsRefresh: async () => undefined,
-    });
+  const reconcile = () => dispatchReconciliation();
   await expect(reconcile()).resolves.toMatchObject({ completed: 0, publishedNewVectors: 0 });
   let pending = (await listPendingActivityImuReconciliations(context.db, 20))[0];
   expect(pending?.activityId).toBe(activityId);

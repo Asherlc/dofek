@@ -65,22 +65,26 @@ export class S3ActivityImuArchiveStorage {
 
   async listKeyPage(
     prefix: string,
-    startAfter: string | undefined,
-    signal?: AbortSignal,
-  ): Promise<{ keys: string[]; isTruncated: boolean }> {
+    options: { startAfter?: string; continuationToken?: string; signal?: AbortSignal } = {},
+  ): Promise<{ keys: string[]; isTruncated: boolean; nextContinuationToken?: string }> {
     const page = await this.#client.send(
       new ListObjectsV2Command({
         Bucket: this.#bucket,
         Prefix: prefix,
-        ...(startAfter ? { StartAfter: startAfter } : {}),
+        ...(options.continuationToken
+          ? { ContinuationToken: options.continuationToken }
+          : options.startAfter
+            ? { StartAfter: options.startAfter }
+            : {}),
       }),
-      { abortSignal: signal },
+      { abortSignal: options.signal },
     );
     return {
       keys: (page.Contents ?? [])
         .map((object) => object.Key)
         .filter((key): key is string => Boolean(key)),
       isTruncated: page.IsTruncated ?? false,
+      nextContinuationToken: page.NextContinuationToken,
     };
   }
 
@@ -240,7 +244,7 @@ function requestSignal(signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
-type ArchiveAfter = { prefix: string; key: string | null };
+type ArchiveAfter = { prefix: string; key: string | null; continuationToken?: string };
 
 // Offsets in a prefix group are sorted once. The only candidate that can fall
 // in a key's offset range is the lower bound of its first offset, which the
@@ -338,33 +342,52 @@ async function readArchiveCandidates(
     const prefix = sortedPrefixes[index];
     if (!prefix) break;
     const entryKey = resume?.prefix === prefix ? resume.key : null;
+    const entryToken = resume?.prefix === prefix ? resume.continuationToken : undefined;
     const nextPrefix = sortedPrefixes[index + 1];
     const group = byPrefix.get(prefix) ?? [];
     let startAfter = entryKey ?? undefined;
+    let continuationToken = entryToken;
+    const seenContinuationTokens = new Set(entryToken ? [entryToken] : []);
     let progressKey = entryKey;
     let prefixDone = false;
+    // A continuation token is used for every valid same-pass continuation,
+    // but persisted only when necessary: the entry token has not yet been
+    // consumed by a fetched page, or the last fetched page was empty and
+    // exposed no new key. After a nonempty page the last key is an exact
+    // StartAfter resume point, so a token that later expires or fails does
+    // not strand the cursor. Mid-page stops keep only the last key.
+    let persistContinuationToken = Boolean(entryToken);
+    const resumePoint = (): ArchiveAfter =>
+      persistContinuationToken && continuationToken
+        ? { prefix, key: progressKey, continuationToken }
+        : { prefix, key: progressKey };
     for (;;) {
       if (pagesScanned >= archiveListPageLimit) {
-        stopPass({ prefix, key: progressKey });
+        stopPass(resumePoint());
         break;
       }
       signal?.throwIfAborted();
       if (pass.aborted) {
         logPassTimeout();
-        stopPass({ prefix, key: progressKey });
+        stopPass(resumePoint());
         break;
       }
       const listSignal = requestSignal(signal);
       pagesScanned++;
+      const requestToken = continuationToken;
+      const progressed = () => progressKey !== entryKey || requestToken !== entryToken;
       let page: Awaited<ReturnType<S3ActivityImuArchiveStorage["listKeyPage"]>>;
       try {
-        page = await storage.listKeyPage(prefix, startAfter, listSignal);
+        page = await storage.listKeyPage(prefix, {
+          signal: listSignal,
+          ...(requestToken ? { continuationToken: requestToken } : { startAfter }),
+        });
       } catch (error: unknown) {
         signal?.throwIfAborted();
         if (listSignal.aborted) {
           logPassTimeout();
-          if (progressKey !== entryKey) {
-            stopPass({ prefix, key: progressKey });
+          if (progressed()) {
+            stopPass(resumePoint());
           } else if (nextPrefix) {
             // Attempted but stalled: resume on the next prefix next pass
             // instead of retrying this prefix at the head of every pass.
@@ -378,10 +401,11 @@ async function readArchiveCandidates(
         logger.error(
           `[activity-imu-reconciliation] Failed to list archive prefix ${prefix}: ${String(error)}`,
         );
-        if (progressKey !== entryKey) {
-          // The prefix progressed this pass, so preserve the last scanned
-          // key and retry the continuation with a fresh budget next pass.
-          stopPass({ prefix, key: progressKey });
+        if (progressed()) {
+          // The prefix progressed this pass by key or by continuation token,
+          // so preserve that resume point and retry it with a fresh budget
+          // on the next pass.
+          stopPass(resumePoint());
         } else {
           // No progress since the entry key: the prefix was attempted, so
           // advance instead of blocking every later pass on it. A later
@@ -390,9 +414,36 @@ async function readArchiveCandidates(
         }
         break;
       }
-      if (page.keys.length === 0) {
+      // A truncated page continues with its token on the following request.
+      // An empty truncated page still advances when the token is new. A
+      // missing or repeated token on an empty page ends this prefix for this
+      // sweep, so a later sweep revisits it instead of looping here. A
+      // non-empty page without a usable token falls back to StartAfter on
+      // progressKey at the bottom of the loop.
+      const nextToken =
+        page.isTruncated &&
+        page.nextContinuationToken &&
+        !seenContinuationTokens.has(page.nextContinuationToken)
+          ? page.nextContinuationToken
+          : undefined;
+      if (page.isTruncated && page.keys.length === 0 && !nextToken) {
+        const error = new Error(
+          "Empty truncated listing returned a missing or repeated continuation token",
+        );
+        captureException(error, { tags: { source: "activity-imu-archive-list" } });
+        logger.error(`[activity-imu-reconciliation] ${error.message} for archive prefix ${prefix}`);
         prefixDone = true;
         break;
+      }
+      if (nextToken) seenContinuationTokens.add(nextToken);
+      continuationToken = nextToken;
+      persistContinuationToken = page.keys.length === 0;
+      if (page.keys.length === 0) {
+        if (!page.isTruncated) {
+          prefixDone = true;
+          break;
+        }
+        continue;
       }
       for (const key of page.keys) {
         signal?.throwIfAborted();

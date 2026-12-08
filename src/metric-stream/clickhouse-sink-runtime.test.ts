@@ -3,28 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MetricStreamConsumerReadiness } from "./consumer-readiness.ts";
 import type { MetricStreamEventV1 } from "./events.ts";
 import type { RunMetricStreamEventConsumerOptions } from "./redpanda-consumer.ts";
+import { heartRateEvent } from "./test-helpers.ts";
 
 const captureException = vi.hoisted(() => vi.fn());
 
 vi.mock("../lib/error-reporting.ts", () => ({ captureException }));
-
-const heartRateEvent = {
-  version: 1,
-  id: "10000000-0000-4000-8000-000000000001",
-  recordedAt: "2026-06-06T19:00:00.000Z",
-  userId: "00000000-0000-4000-8000-000000000001",
-  providerId: "apple_health",
-  generation: 0,
-  externalId: "hk:heart-rate-1",
-  deviceId: "Apple Watch",
-  sourceType: "api",
-  channel: "heart_rate",
-  activityId: null,
-  scalar: 72,
-  vector: null,
-  point: null,
-  metadata: null,
-} satisfies MetricStreamEventV1;
 
 const imuEvent = {
   ...heartRateEvent,

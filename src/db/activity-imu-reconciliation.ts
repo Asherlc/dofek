@@ -5,7 +5,13 @@ import { type Database, executeWithSchema } from "./typed-sql.ts";
 
 const replayCursorSchema = z.object({
   candidateAfter: z.object({ recordedAt: z.string(), id: z.uuid() }).nullable(),
-  archiveAfter: z.object({ prefix: z.string(), key: z.string().nullable() }).nullable(),
+  archiveAfter: z
+    .object({
+      prefix: z.string(),
+      key: z.string().nullable(),
+      continuationToken: z.string().optional(),
+    })
+    .nullable(),
 });
 
 const workSchema = z.object({
