@@ -696,7 +696,7 @@ describe("applyMetricStreamEventsToClickHouse", () => {
     },
   );
 
-  it("does not query delete scopes for an empty archived insert set", async () => {
+  it("rechecks tombstones without probing an empty archive insert batch", async () => {
     const insert = vi.fn(async () => undefined);
     const deleteScopeParams: unknown[] = [];
     const query = vi.fn(
