@@ -3,8 +3,9 @@ import UIKit
 
 /// Records sparse native lifecycle timing for iOS hang diagnostics.
 ///
-/// The native Sentry SDK has already started at the top of the Swift
-/// AppDelegate (see the `with-whoop-cleanup-logging` plugin), before
+/// On physical devices, the native Sentry SDK has already started at the
+/// top of the Swift AppDelegate (see the `with-whoop-cleanup-logging`
+/// plugin; simulator builds compile that initialization out), before
 /// `super` runs, so breadcrumbs and the bounded scope context written
 /// here attach to the same SDK instance MetricKit events use. This
 /// observer is passive: Expo's subscriber manager ignores the

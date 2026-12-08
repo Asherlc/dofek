@@ -3,29 +3,31 @@ import { Platform } from "react-native";
 import { captureException } from "../../lib/telemetry";
 
 interface AppHangTelemetryNativeModule {
-  recordRoute(segments: readonly string[]): void;
+  recordRoute(routeTemplate: string): void;
 }
 
-let nativeModule: AppHangTelemetryNativeModule | null = null;
+// `undefined` means resolution has not been attempted, `null` means it
+// failed for this JS runtime, and a value means the module is resolved.
+let nativeModule: AppHangTelemetryNativeModule | null | undefined;
 
 /**
- * Forward Expo Router file segments to the native hang-timeline recorder.
- *
- * `segments` must come from `useSegments()` so only file templates reach
- * telemetry — route parameters are never expanded into a pathname. iOS
- * only; a no-op on other platforms. The native module is resolved lazily
- * inside the iOS guard so importing this file off iOS never touches the
- * native bridge. The native side suppresses duplicate consecutive routes
- * and keeps a bounded current-launch context on the shared Sentry scope.
+ * Forward a safe route template to the native hang-timeline recorder.
+ * Pass a file template from `useSegments()` (or `"/"` for root).
+ * Never pass a concrete pathname. iOS only. The native module resolves
+ * lazily after the iOS guard. A failed lookup is memoized per JS runtime
+ * and reported once. Invocation failures report on each attempt.
  */
-export function recordHangTelemetryRoute(segments: readonly string[]): void {
+export function recordHangTelemetryRoute(routeTemplate: string): void {
   if (Platform.OS !== "ios") {
     return;
   }
   try {
-    nativeModule ??= requireNativeModule<AppHangTelemetryNativeModule>("AppHangTelemetry");
-    nativeModule.recordRoute(segments);
+    if (nativeModule === undefined) {
+      nativeModule = null;
+      nativeModule = requireNativeModule<AppHangTelemetryNativeModule>("AppHangTelemetry");
+    }
+    nativeModule?.recordRoute(routeTemplate);
   } catch (error: unknown) {
-    captureException(error, { source: "app-hang-telemetry-route" });
+    captureException(error, { source: "app-hang-telemetry-route", route: routeTemplate });
   }
 }

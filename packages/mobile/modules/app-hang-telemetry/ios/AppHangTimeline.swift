@@ -33,11 +33,13 @@ enum AppHangAccessibilityNotification: String {
 /// this type carries no synchronization of its own. Every update carries
 /// the same per-process `launchId` and a monotonic `elapsed_ms` measured
 /// from timeline creation with `ContinuousClock`, which keeps counting
-/// across system sleep. The context snapshot is bounded to 9 keys: the
-/// launch ID, the four most recent lifecycle timestamps, the current
-/// file-template route and its change time, and the last accessibility
-/// notification type and time. The specific event is carried by the
-/// breadcrumb payload, not duplicated into the context.
+/// across system sleep. The context snapshot is bounded to 8 keys: the
+/// launch ID, the three most recent lifecycle timestamps after launch
+/// completion, the current file-template route and its change time, and
+/// the last accessibility notification type and time. Launch completion
+/// is measured from the app-delegate baseline and is therefore near
+/// zero, so it is carried only by its breadcrumb. The specific event is
+/// carried by the breadcrumb payload, not duplicated into the context.
 final class AppHangTimeline {
     let launchId: String
 
@@ -59,19 +61,23 @@ final class AppHangTimeline {
         at receipt: ContinuousClock.Instant
     ) -> AppHangTimelineUpdate {
         let elapsed = elapsedMilliseconds(at: receipt)
-        lifecycleMilliseconds[event.contextKey] = elapsed
+        // The launch-completion breadcrumb retains the event, but its
+        // near-zero offset from the app-delegate baseline adds no scope
+        // information, so it is omitted from the context.
+        if event != .didFinishLaunching {
+            lifecycleMilliseconds[event.contextKey] = elapsed
+        }
 
         return makeUpdate(event: event.rawValue, elapsedMilliseconds: elapsed)
     }
 
     /// Records an Expo Router file-template route. Returns `nil` for an
-    /// empty segment list or when the joined route is unchanged, so
-    /// duplicate route effects never emit duplicate breadcrumbs.
+    /// empty route or when the route is unchanged, so duplicate route
+    /// effects never emit duplicate breadcrumbs.
     func recordRoute(
-        segments: [String],
+        _ route: String,
         at receipt: ContinuousClock.Instant
     ) -> AppHangTimelineUpdate? {
-        let route = segments.joined(separator: "/")
         guard !route.isEmpty else { return nil }
         guard route != currentRoute else { return nil }
 

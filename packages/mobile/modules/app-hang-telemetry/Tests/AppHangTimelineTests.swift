@@ -30,7 +30,7 @@ final class AppHangTimelineTests: XCTestCase {
         XCTAssertEqual(active.breadcrumbData["event"] as? String, "did_become_active")
         XCTAssertEqual(active.breadcrumbData["elapsed_ms"] as? Int, 5_120)
         XCTAssertEqual(active.breadcrumbData["launch_id"] as? String, timeline.launchId)
-        XCTAssertEqual(active.context["did_finish_launching_ms"] as? Int, 120)
+        XCTAssertNil(active.context["did_finish_launching_ms"])
     }
 
     func testContextRetainsMostRecentLifecycleTimestamps() {
@@ -44,31 +44,35 @@ final class AppHangTimelineTests: XCTestCase {
         let resumed = timeline.recordLifecycle(.willEnterForeground, at: start + .seconds(20))
 
         XCTAssertEqual(backgrounded.context["did_enter_background_ms"] as? Int, 9_000)
-        XCTAssertEqual(resumed.context["did_finish_launching_ms"] as? Int, 100)
+        XCTAssertNil(resumed.context["did_finish_launching_ms"])
         XCTAssertEqual(resumed.context["will_enter_foreground_ms"] as? Int, 20_000)
         XCTAssertEqual(resumed.context["did_become_active_ms"] as? Int, 5_100)
         XCTAssertEqual(resumed.context["did_enter_background_ms"] as? Int, 9_000)
     }
 
-    func testRouteRecordingJoinsFileSegmentsAndSuppressesDuplicates() {
+    func testRouteRecordingSuppressesDuplicatesAndEmptyRoutes() {
         let start = ContinuousClock().now
         let timeline = AppHangTimeline(baseline: start)
         let firstRoute = start + .milliseconds(450)
 
-        let route = timeline.recordRoute(segments: ["activity", "[id]"], at: firstRoute)
+        let route = timeline.recordRoute("activity/[id]", at: firstRoute)
         XCTAssertEqual(route?.breadcrumbData["event"] as? String, "route_changed")
         XCTAssertEqual(route?.breadcrumbData["route"] as? String, "activity/[id]")
         XCTAssertEqual(route?.breadcrumbData["elapsed_ms"] as? Int, 450)
         XCTAssertEqual(route?.context["current_route"] as? String, "activity/[id]")
         XCTAssertEqual(route?.context["route_changed_ms"] as? Int, 450)
 
-        XCTAssertNil(timeline.recordRoute(segments: ["activity", "[id]"], at: firstRoute))
-        XCTAssertNil(timeline.recordRoute(segments: [], at: firstRoute))
+        XCTAssertNil(timeline.recordRoute("activity/[id]", at: firstRoute))
+        XCTAssertNil(timeline.recordRoute("", at: firstRoute))
 
-        let next = timeline.recordRoute(segments: ["(tabs)", "index"], at: start + .milliseconds(800))
+        let next = timeline.recordRoute("(tabs)/index", at: start + .milliseconds(800))
         XCTAssertEqual(next?.breadcrumbData["route"] as? String, "(tabs)/index")
         XCTAssertEqual(next?.context["current_route"] as? String, "(tabs)/index")
         XCTAssertEqual(next?.context["route_changed_ms"] as? Int, 800)
+
+        let root = timeline.recordRoute("/", at: start + .milliseconds(900))
+        XCTAssertEqual(root?.breadcrumbData["route"] as? String, "/")
+        XCTAssertEqual(root?.context["current_route"] as? String, "/")
     }
 
     func testAccessibilityNotificationRecordsTypeWithoutAnyStateValue() {
@@ -102,19 +106,20 @@ final class AppHangTimelineTests: XCTestCase {
         _ = timeline.recordLifecycle(.willEnterForeground, at: start)
         _ = timeline.recordLifecycle(.didBecomeActive, at: start)
         _ = timeline.recordLifecycle(.didEnterBackground, at: start)
-        _ = timeline.recordRoute(segments: ["activity", "[id]"], at: start)
+        _ = timeline.recordRoute("activity/[id]", at: start)
         var update = timeline.recordAccessibilityNotification(.switchControlStatusChanged, at: start)
         let keysAfterFirstCycle = Set(update.context.keys)
 
         for index in 0..<200 {
             let receipt = start + .seconds(index)
-            let segments = index.isMultiple(of: 2) ? ["settings"] : ["activity", "[id]"]
+            let route = index.isMultiple(of: 2) ? "settings" : "activity/[id]"
             _ = timeline.recordLifecycle(.willEnterForeground, at: receipt)
-            _ = timeline.recordRoute(segments: segments, at: receipt)
+            _ = timeline.recordRoute(route, at: receipt)
             update = timeline.recordAccessibilityNotification(.voiceOverStatusChanged, at: receipt)
         }
 
-        XCTAssertLessThanOrEqual(update.context.count, 9)
+        XCTAssertLessThanOrEqual(update.context.count, 8)
+        XCTAssertNil(update.context["did_finish_launching_ms"])
         XCTAssertEqual(Set(update.context.keys), keysAfterFirstCycle)
         XCTAssertEqual(update.context["last_accessibility_notification"] as? String, "voice_over_status_changed")
     }

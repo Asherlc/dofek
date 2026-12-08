@@ -7,40 +7,45 @@ slots with roughly 18 seconds of app logs, so launch/resume context cannot
 rely on breadcrumbs alone.
 
 The CocoaPods target supports iOS 16.4 and later, depends on
-`ExpoModulesCore` and `RNSentry`, and is autolinked from `./modules`. The
-module reuses the native Sentry scope initialized by the AppDelegate.
-[`with-whoop-cleanup-logging`](../../plugins/with-whoop-cleanup-logging.ts).
+`ExpoModulesCore` and `RNSentry`, and is autolinked from `./modules`. On
+physical devices, it reuses the native Sentry scope initialized by the
+AppDelegate [`with-whoop-cleanup-logging` plugin](../../plugins/with-whoop-cleanup-logging.ts)
+(native Sentry initialization is compiled out for simulators).
 
 ## What is recorded
 
 `AppHangTelemetryAppDelegateSubscriber` records
 `didFinishLaunchingWithOptions`, `willEnterForeground`,
-`didBecomeActive`, and `didEnterBackground`. The `AppHangTelemetry` Expo
-module forwards Expo Router `useSegments()` file templates from
-`recordHangTelemetryRoute(segments)` in [`index.ts`](./index.ts), wired at
-the root layout's `TelemetryRouteSync` (signed-out sessions record the
-effective `["login"]` route). Route parameters are never expanded: segments
-stay exactly as the file path declares them, for example `["activity", "[id]"]`.
+`didBecomeActive`, and `didEnterBackground`, and anchors the elapsed-time
+baseline by first touching the runtime in `didFinishLaunchingWithOptions`.
+The `AppHangTelemetry` Expo module forwards a safe file-template route
+string from `recordHangTelemetryRoute(routeTemplate)` in
+[`index.ts`](./index.ts), computed by the root layout's
+`TelemetryRouteSync`. Screen overrides win (`/login`, `/account-deletion`,
+`/bootstrap`). Otherwise Expo Router `useSegments()` are joined with `/`.
+Use `"/"` for the root. Route parameters are never expanded. Templates stay
+as the file path declares them, for example `"activity/[id]"`.
 
-Each update is written as an `app_hang` breadcrumb carrying a per-process
-random `launch_id`, the stable `event` name, monotonic `elapsed_ms` since
-native launch, and (for routes) the joined `route`. The receipt instant and
-the FIFO enqueue happen under one short lock, so queue order matches receipt
-order even across threads; all Sentry writes run outside the lock on a
-serial queue, and the scope context is published before the breadcrumb. The
-same update also retains a bounded context snapshot (at most 9 keys) on
-the shared Sentry scope under the key `app_hang_timeline`:
+Each update is written as an `app_hang` breadcrumb with a per-process
+random `launch_id`, the stable `event`, monotonic `elapsed_ms` since
+`didFinishLaunchingWithOptions`, and for routes the `route` template.
+Receipt and enqueue happen under one short lock so queue order matches
+receipt order. Sentry writes run outside the lock and the scope context
+is published first. The update also retains a bounded context snapshot
+(at most 8 keys) on the shared Sentry scope under `app_hang_timeline`:
 
 - `launch_id`
-- `did_finish_launching_ms`, `will_enter_foreground_ms`,
-  `did_become_active_ms`, `did_enter_background_ms` (most recent each)
+- `will_enter_foreground_ms`, `did_become_active_ms`,
+  `did_enter_background_ms` (most recent each. Launch completion appears
+  only in its breadcrumb because its near-zero offset adds no scope value)
 - `current_route`, `route_changed_ms`
 - `last_accessibility_notification`, `last_accessibility_notification_ms`
 
-Duplicate consecutive routes and empty segment lists emit nothing. Setting
-one context key at a time via `configureScope`/`setContext` means JavaScript
-initialization (`autoInitializeNativeSdk: false`) never resets this context,
-and MetricKit hang events captured from the same scope carry it.
+Duplicate consecutive routes and empty strings emit nothing. `"/"` is a
+valid root route. Setting one context key at a time via
+`configureScope`/`setContext` means JavaScript initialization
+(`autoInitializeNativeSdk: false`) never resets this context. MetricKit
+hang events from the same scope carry it too.
 
 ## Accessibility notifications
 
@@ -63,10 +68,10 @@ and may follow the start of the hang.
 
 ## Native build requirement
 
-This is native code: the app-delegate subscriber and module only take
-effect in a **new native build**. JavaScript from this module must not be
-published to an older native runtime via OTA; the existing fingerprint
-runtime policy derives compatibility from native changes.
+This is native code. The app-delegate subscriber and module take effect
+only in a **new native build**. Do not publish this JavaScript to an
+older native runtime via OTA. The fingerprint runtime policy derives
+compatibility from native changes.
 
 ## Development
 

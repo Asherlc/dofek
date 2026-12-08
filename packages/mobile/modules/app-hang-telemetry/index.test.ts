@@ -40,22 +40,22 @@ describe("recordHangTelemetryRoute", () => {
     Platform.OS = originalOS;
   });
 
-  it("forwards Expo Router file segments to the native bridge on iOS", () => {
-    recordHangTelemetryRoute(["(tabs)", "index"]);
+  it("forwards the route template string to the native bridge on iOS", () => {
+    recordHangTelemetryRoute("(tabs)/index");
 
-    expect(nativeModule.recordRoute).toHaveBeenCalledWith(["(tabs)", "index"]);
+    expect(nativeModule.recordRoute).toHaveBeenCalledWith("(tabs)/index");
   });
 
   it("forwards route templates without expanding route parameters", () => {
-    recordHangTelemetryRoute(["activity", "[id]"]);
+    recordHangTelemetryRoute("activity/[id]");
 
-    expect(nativeModule.recordRoute).toHaveBeenCalledWith(["activity", "[id]"]);
+    expect(nativeModule.recordRoute).toHaveBeenCalledWith("activity/[id]");
   });
 
   it("is a no-op off iOS", () => {
     Platform.OS = "android";
 
-    recordHangTelemetryRoute(["(tabs)", "index"]);
+    recordHangTelemetryRoute("(tabs)/index");
 
     expect(nativeModule.recordRoute).not.toHaveBeenCalled();
   });
@@ -66,9 +66,10 @@ describe("recordHangTelemetryRoute", () => {
       throw failure;
     });
 
-    expect(() => recordHangTelemetryRoute(["settings"])).not.toThrow();
+    expect(() => recordHangTelemetryRoute("settings")).not.toThrow();
     expect(captureException).toHaveBeenCalledWith(failure, {
       source: "app-hang-telemetry-route",
+      route: "settings",
     });
   });
 
@@ -82,8 +83,30 @@ describe("recordHangTelemetryRoute", () => {
     const fresh = await import("./index");
 
     expect(typeof fresh.recordHangTelemetryRoute).toBe("function");
-    expect(() => fresh.recordHangTelemetryRoute(["(tabs)", "index"])).not.toThrow();
+    expect(() => fresh.recordHangTelemetryRoute("(tabs)/index")).not.toThrow();
     expect(expoState.requireCalls).toBe(0);
+    expect(nativeModule.recordRoute).not.toHaveBeenCalled();
+  });
+
+  it("memoizes a missing native module for the fresh JS runtime", async () => {
+    vi.resetModules();
+    const { Platform: freshPlatform } = await import("react-native");
+    freshPlatform.OS = "ios";
+    expoState.throwOnRequire = true;
+    expoState.requireCalls = 0;
+
+    const freshTelemetry = await import("../../lib/telemetry");
+    const fresh = await import("./index");
+
+    fresh.recordHangTelemetryRoute("(tabs)/index");
+    fresh.recordHangTelemetryRoute("settings");
+
+    expect(expoState.requireCalls).toBe(1);
+    expect(freshTelemetry.captureException).toHaveBeenCalledTimes(1);
+    expect(freshTelemetry.captureException).toHaveBeenCalledWith(expect.any(Error), {
+      source: "app-hang-telemetry-route",
+      route: "(tabs)/index",
+    });
     expect(nativeModule.recordRoute).not.toHaveBeenCalled();
   });
 });

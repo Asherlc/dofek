@@ -60,9 +60,9 @@ enum AppHangTelemetryRuntime {
         }
     }
 
-    static func recordRoute(segments: [String]) {
+    static func recordRoute(_ route: String) {
         enqueue { receipt in
-            timeline.recordRoute(segments: segments, at: receipt)
+            timeline.recordRoute(route, at: receipt)
         }
     }
 
