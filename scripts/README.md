@@ -345,11 +345,12 @@ for the upstream fixes, regression coverage, and scoped advisory exceptions.
   - Usage: `pnpm compose -- ps` or `pnpm compose -- --profile metric-stream up -d`.
   - Docker documents [Compose project-name isolation](https://docs.docker.com/compose/how-tos/project-name/) and the [`--project-directory` option](https://docs.docker.com/reference/cli/docker/compose/).
 - `compose-env.ts`: Generates workspace-specific ports and connection URLs in `.env.local`; `--up` also starts Postgres, ClickHouse, and Redis through the pinned Compose identity.
-- `compose-container-inventory.ts`: Shared Docker Compose container inventory
-  used by archive verification and the environment doctor. Reads
-  `docker ps --all` rows filtered by `com.docker.compose.project`, including
-  working-directory and config-file labels.
-  [Compose project labels](https://github.com/docker/compose/blob/v5.3.1/pkg/api/labels.go).
+- `compose-container-inventory.ts`: Reads Compose project labels for containers,
+  networks, and volumes. The container inventory also reads working-directory
+  and config-file labels for archive verification and the environment doctor.
+  [Compose project labels](https://github.com/docker/compose/blob/v5.3.1/pkg/api/labels.go),
+  [network labels](https://docs.docker.com/reference/compose-file/networks/#labels),
+  and [volume labels](https://docs.docker.com/reference/compose-file/volumes/#labels).
 - `workspace-archive.ts`: Shared Paseo teardown and Conductor archive command.
   Runs the Compose wrapper with all profiles and `down --remove-orphans --volumes`
   for the workspace's default, E2E, and PeerDB integration projects, then any
@@ -357,6 +358,9 @@ for the upstream fixes, regression coverage, and scoped advisory exceptions.
   and PeerDB integration shutdowns include the PeerDB overlay so its declared
   volumes are removed too. Shared images and build cache remain available;
   see [Compose shutdown options](https://docs.docker.com/reference/cli/docker/compose/down/).
+  Verifies that each targeted project's containers, networks, and volumes are
+  gone. Failed teardown prints the exact worktree and a command to retry the
+  hook. See [workspace setup and archive](../docs/development-environment.md#workspace-setup-and-archive).
   - Usage: `mise exec -- pnpm tsx scripts/workspace-archive.ts` from the workspace being archived.
 - `run-tests.ts`: Starts the workspace Compose dependencies, validates `.env.local`, and runs the requested integration-inclusive Vitest tier with `TEST_DATABASE_URL` set.
 - `check-dns-records.sh`: Validates that every domain in `deploy/docker-compose.yml` has a matching record in `deploy/dns.tf`. Prevents 521 errors due to missing DNS records.

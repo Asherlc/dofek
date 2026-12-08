@@ -74,13 +74,25 @@ For those projects, it passes the recorded `com.docker.compose.project.config_fi
 labels and the project-name suffix to the Compose wrapper. Ambiguous ownership
 blocks teardown for any target, and conflicting file labels block teardown for
 discovered projects.
-Teardown also reports any owned containers that remain after shutdown. Paseo
-can still mark the workspace archived when teardown fails. See the
-[cleanup command](../scripts/workspace-archive.ts),
-[Compose labels](https://github.com/docker/compose/blob/v5.3.1/pkg/api/labels.go), and
-[Compose shutdown reference](https://docs.docker.com/reference/cli/docker/compose/down/).
+After shutdown, the hook checks for remaining containers, networks, and volumes.
+It checks exact Compose project labels for the three standard projects and the
+custom projects it identified before shutdown. A failed inventory or remaining
+resource makes teardown fail. See the [cleanup command](../scripts/workspace-archive.ts),
+[Compose network labels](https://docs.docker.com/reference/compose-file/networks/#labels),
+[Compose volume labels](https://docs.docker.com/reference/compose-file/volumes/#labels),
+and [Compose shutdown reference](https://docs.docker.com/reference/cli/docker/compose/down/).
 Archiving discards those workspaces' local database data. Shared Docker images,
 build cache, and package stores remain available for other workspaces.
+
+Paseo can mark a workspace archived even when its hook fails. If Docker was
+unavailable, restore the engine and run the command printed by the hook from the
+retained worktree before retrying worktree removal. That command runs
+`mise exec -- pnpm tsx scripts/workspace-archive.ts` in the original directory.
+If a custom project's containers are already gone, confirm that its exact
+project still belongs to the archived workspace. Use its recorded
+`--project-suffix` and `-f` arguments with the Compose wrapper, followed by
+`--profile '*' down --remove-orphans --volumes`. Then verify that project's
+resources using the label checks below. [Paseo worktree teardown](https://paseo.sh/docs/worktrees#setup-and-teardown).
 
 From a default Paseo worktree, `mise run doctor` compares Compose container
 working directories for the same repository with the active workspace list,

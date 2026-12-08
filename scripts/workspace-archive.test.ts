@@ -49,16 +49,32 @@ function spawnArguments(arguments_: unknown): string[] {
 function mockArchiveInventory(options: {
   afterShutdown?: InventoryRow[];
   beforeShutdown?: InventoryRow[];
+  dockerUnavailable?: boolean;
+  networks?: { name: string; project: string }[];
   shutdownStatus?: number;
+  volumes?: { name: string; project: string }[];
+  volumeInventoryFailed?: boolean;
 }) {
   let inventoryPass = 0;
   vi.mocked(spawnSync).mockImplementation((command, arguments_) => {
     const args = spawnArguments(arguments_);
     if (command === "docker" && isInventoryCall(args)) {
+      if (options.dockerUnavailable) {
+        return { ...successResult(), status: 1, stderr: "Cannot connect to the Docker daemon" };
+      }
       inventoryPass += 1;
       const rows =
         inventoryPass === 1 ? (options.beforeShutdown ?? []) : (options.afterShutdown ?? []);
       return successResult(inventoryLines(rows));
+    }
+    if (command === "docker" && args[0] === "network") {
+      return successResult(options.networks?.map((row) => JSON.stringify(row)).join("\n"));
+    }
+    if (command === "docker" && args[0] === "volume") {
+      if (options.volumeInventoryFailed) {
+        return { ...successResult(), status: 1, stderr: "Docker daemon disconnected" };
+      }
+      return successResult(options.volumes?.map((row) => JSON.stringify(row)).join("\n"));
     }
     if (command === "pnpm") {
       return {
@@ -74,6 +90,7 @@ beforeEach(() => {
   vi.resetModules();
   vi.mocked(spawnSync).mockReset();
   mockArchiveInventory({});
+  vi.spyOn(process.stderr, "write").mockReturnValue(true);
   vi.stubEnv("PWD", "/another/workspace");
 });
 
@@ -310,6 +327,76 @@ describe("workspace archive", () => {
     await expect(import("./workspace-archive.ts")).rejects.toThrow(
       new RegExp(`${workspaceProject}-custom.*${workspaceProject}-custom-redis-1`, "s"),
     );
+  });
+
+  it("reports an owned network and volume even after all containers are gone", async () => {
+    mockArchiveInventory({
+      networks: [{ name: `${workspaceProject}_old_network`, project: workspaceProject }],
+      volumes: [{ name: `${workspaceProject}_old_data`, project: workspaceProject }],
+    });
+
+    await expect(import("./workspace-archive.ts")).rejects.toThrow(
+      new RegExp(
+        `network.*${workspaceProject}_old_network.*volume.*${workspaceProject}_old_data`,
+        "s",
+      ),
+    );
+  });
+
+  it("retains a discovered custom project's ownership and retry details after its containers are gone", async () => {
+    const project = `${workspaceProject}-custom`;
+    const configFile = `${workspaceDirectory}/custom's $(fixture).yml`;
+    mockArchiveInventory({
+      beforeShutdown: [
+        {
+          name: `${project}-redis-1`,
+          project,
+          directory: workspaceDirectory,
+          configFiles: configFile,
+        },
+      ],
+      volumes: [{ name: `${project}_data`, project }],
+    });
+
+    await expect(import("./workspace-archive.ts")).rejects.toThrow(`${project}_data`);
+    const diagnostics = vi
+      .mocked(process.stderr.write)
+      .mock.calls.map(([message]) => message)
+      .join("");
+    expect(diagnostics).toContain(project);
+    expect(diagnostics).toContain("--project-suffix");
+    expect(diagnostics).toContain(`'${workspaceDirectory}/custom'\\''s $(fixture).yml'`);
+  });
+
+  it("ignores network and volume labels belonging to a similarly named project", async () => {
+    const project = `${workspaceProject}-neighbor`;
+    mockArchiveInventory({
+      networks: [{ name: `${project}_default`, project }],
+      volumes: [{ name: `${project}_data`, project }],
+    });
+
+    await expect(import("./workspace-archive.ts")).resolves.toBeDefined();
+  });
+
+  it("reports the direct retry in the physical worktree when Docker is unavailable", async () => {
+    mockArchiveInventory({ dockerUnavailable: true });
+
+    await expect(import("./workspace-archive.ts")).rejects.toThrow(
+      "Cannot connect to the Docker daemon",
+    );
+    expect(vi.mocked(spawnSync).mock.calls.some(([command]) => command === "pnpm")).toBe(false);
+    const diagnostics = vi
+      .mocked(process.stderr.write)
+      .mock.calls.map(([message]) => message)
+      .join("");
+    expect(diagnostics).toContain(`cd '${workspaceDirectory}'`);
+    expect(diagnostics).toContain("mise exec -- pnpm tsx scripts/workspace-archive.ts");
+  });
+
+  it("fails verification when Docker disconnects during the final inventory", async () => {
+    mockArchiveInventory({ volumeInventoryFailed: true });
+
+    await expect(import("./workspace-archive.ts")).rejects.toThrow("Docker daemon disconnected");
   });
 
   it("reports a failed shutdown instead of allowing archive to appear successful", async () => {
