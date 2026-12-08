@@ -88,4 +88,52 @@ describe("climbing log batch presence", () => {
       }),
     ).rejects.toBe(failure);
   });
+
+  it("forwards a padded source session ID trimmed to the activity observation", async () => {
+    const { db } = makeDatabase();
+    mocks.observe.mockResolvedValue({ activityId: "point-a", observed: true });
+
+    await persistClimbingLogEntries(db, {
+      userId,
+      providerId,
+      entries: [
+        {
+          externalId: "observed-a",
+          attempts: [],
+          activityObservation: {
+            recordedAt: "2026-11-10T01:48:51.544Z",
+            sourceSessionId: "  session-one  ",
+          },
+        },
+      ],
+    });
+
+    expect(mocks.observe.mock.calls[0]?.[1].source.activityObservation.sourceSessionId).toBe(
+      "session-one",
+    );
+  });
+
+  it("rejects a whitespace-only source session ID before writing the batch", async () => {
+    const { db, write } = makeDatabase();
+
+    await expect(
+      persistClimbingLogEntries(db, {
+        userId,
+        providerId,
+        entries: [
+          {
+            externalId: "observed-a",
+            attempts: [],
+            activityObservation: {
+              recordedAt: "2026-11-10T01:48:51.544Z",
+              sourceSessionId: "   ",
+            },
+          },
+        ],
+      }),
+    ).rejects.toThrow(/sourceSessionId/);
+
+    expect(mocks.observe).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
 });

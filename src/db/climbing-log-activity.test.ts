@@ -67,6 +67,39 @@ describe("persistClimbingLogActivityObservation", () => {
     expect(mocks.execute).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["gym only", { gymExternalId: "gym-one" }, { gymExternalId: "gym-one" }],
+    ["session only", { sourceSessionId: "session-one" }, { sourceSessionId: "session-one" }],
+    [
+      "both",
+      { gymExternalId: "gym-one", sourceSessionId: "session-one" },
+      { gymExternalId: "gym-one", sourceSessionId: "session-one" },
+    ],
+    ["neither", {}, null],
+  ] as const)(
+    "forwards only the available source identity as raw with %s",
+    async (_case, activityObservation, raw) => {
+      mocks.upsert.mockResolvedValue({ id: "point-activity" });
+
+      const result = await persistClimbingLogActivityObservation(makeDatabase(), {
+        userId,
+        providerId: "kilter",
+        source: {
+          externalId: source.externalId,
+          sourceName: source.sourceName,
+          activityObservation: {
+            recordedAt: source.activityObservation.recordedAt,
+            ...activityObservation,
+          },
+        },
+        activityId: null,
+      });
+
+      expect(result).toEqual({ activityId: "point-activity", observed: true });
+      expect(mocks.upsert.mock.calls[0]?.[1]).toMatchObject({ raw });
+    },
+  );
+
   it("retires the standalone point without observing it when the user attached another activity", async () => {
     mocks.knownRows.push({ id: "standalone-point" });
 

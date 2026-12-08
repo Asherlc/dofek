@@ -349,7 +349,7 @@ describe("BoardSeshProvider", () => {
       const rows =
         body.variables?.input?.boardType === "kilter"
           ? [
-              makeTick({ sessionId: "boardsesh-session-one" }),
+              makeTick({ sessionId: "  boardsesh-session-one  " }),
               makeTick({
                 uuid: "tick-send",
                 isMirror: true,
