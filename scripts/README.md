@@ -251,8 +251,10 @@ for the upstream fixes, regression coverage, and scoped advisory exceptions.
   Apple may already have accepted the binary. Only a confirmed success or an
   operator's `INACTIVE` reconciliation clears that guard; mark an intent inactive
   only after verifying Apple has no upload or that the upload command never began.
-  Explicit manual publication uses `--force`; automatic releases compare the uploaded and
-  requested source trees, including rollback differences. Git's
+  Automatic main builds set `force_archive` and skip the native change and
+  upload-history checks in the builder. Explicitly requested manual builds
+  pass `--force` to detection, which still reads upload history. Other callers
+  compare the uploaded and requested source trees. Git's
   [NUL-terminated diff output and disabled rename detection](https://git-scm.com/docs/git-diff)
   preserve unusual filenames and native deletions moved outside native paths.
   History reads newest-first pages of 100 deployments with each deployment's
@@ -281,6 +283,13 @@ for the upstream fixes, regression coverage, and scoped advisory exceptions.
   - Detection: `pnpm tsx scripts/testflight-deployment-cli.ts detect <owner/repo> <full-source-sha> [--force]`
   - Prepare, immediately before upload: `pnpm tsx scripts/testflight-deployment-cli.ts prepare <owner/repo> <full-source-sha> <build-number> <upload-attempt-run-url>`
   - Finalize the same intent, only after a successful upload: `pnpm tsx scripts/testflight-deployment-cli.ts record <owner/repo> <deployment-id> <full-source-sha> <build-number> <upload-attempt-run-url>`
+- `publish-app-store.ts`: Promotes an exact processed Dofek iOS build to App
+  Review after its upload is recorded. Uses the App Store Connect CLI to validate
+  and stage metadata and submit with automatic publication after approval.
+  Defers while another version is in review or awaiting distribution.
+  Run `pnpm tsx scripts/publish-app-store.ts <version> <build-number>` to preview
+  the staging plan. The production release workflow supplies `--confirm`.
+  See the [App Store submission runbook](../deploy/README.md#app-store-submission).
 - Production server and OTA publication workflows use target-scoped GitHub
   deployment records. Admission checks run under the publisher lock before
   Terraform or publication, inspect every page and latest status, verify live

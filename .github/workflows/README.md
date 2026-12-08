@@ -10,8 +10,9 @@ These are labels, not folders or hidden workflows.
 
 - **CI** (`ci.yml`): validation, build artifacts, and the existing required check
   names for pull requests and main pushes. It does not deploy production.
-- **Release / Production** (`deploy-web.yml`): automatic server, OTA, and
-  TestFlight publication after a completed main-push CI run, plus the single
+- **Release / Production** (`deploy-web.yml`): automatic server and OTA
+  publication after a completed main-push CI run, iOS App Store submission
+  after a successful main-push CI run, and the single
   manual production release entry point. Dispatch from `main`; select `web`
   (the default), `web-stack`, `ios`, `ota`, `infra`, or coordinated `all`.
   An optional `image_tag` selects the immutable image's source before manual
@@ -48,13 +49,17 @@ completion, downloads that exact run/attempt artifact, and checks the source
 against the upstream `head_sha`. It accepts only this repository's completed
 main-push CI runs. It does not check out or execute artifact contents.
 
-The native completion trigger waits for all CI jobs, including queued builds.
-Server, OTA and TestFlight publishers retain their own validation gates, so an
-unrelated failed lane does not block a target whose prerequisites passed. Server
-uses its immutable image digest; TestFlight downloads the signed archive by ID
-from its originating CI run. Missing or expired inputs fail before publication.
-Artifacts are retained for seven days; after expiry use a manual release to
-validate/build again. GitHub documents
+The completion trigger waits for all CI jobs, including queued builds. Server
+and OTA publishers retain their independent validation gates. The iOS release
+requires green main CI and downloads the signed archive by ID from its exact CI
+attempt. The iOS publisher uploads that archive to App Store Connect, records
+the upload, then submits the processed build for automatic publication after
+Apple approval. If Apple is reviewing another version, the next green main
+merge tries with its own build.
+[App Store release options](https://developer.apple.com/help/app-store-connect/manage-your-apps-availability/select-an-app-store-version-release-option/).
+Missing or expired inputs block publication. Artifacts are retained for seven
+days. After expiry, rebuild the signed archive from its originating CI run or
+use a manual TestFlight release. GitHub documents
 [cross-workflow artifact downloads](https://github.com/actions/download-artifact#download-artifacts-from-other-workflow-runs-or-repositories).
 
 Manual requests retain the checks and source/image resolution in reusable

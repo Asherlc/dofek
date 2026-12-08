@@ -45,11 +45,10 @@ jobs:
       server_ready: ${{ steps.select.outputs.server_ready }}
       ota_ready: ${{ steps.select.outputs.ota_ready }}
       ios_ready: ${{ steps.select.outputs.ios_ready }}
-      ios_should_deploy: ${{ steps.select.outputs.ios_should_deploy }}
-      ios_build_result: ${{ steps.select.outputs.ios_build_result }}
       image_ref: ${{ steps.select.outputs.image_ref }}
       ios_artifact_id: ${{ steps.select.outputs.ios_artifact_id }}
       ios_build_number: ${{ steps.select.outputs.ios_build_number }}
+      ios_marketing_version: ${{ steps.select.outputs.ios_marketing_version }}
     steps:
       - name: Download inputs from the exact originating CI attempt
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -89,15 +88,16 @@ jobs:
             (!selected('docker_ota') || succeeded('build-ota-publish'));
           const mobileReady = commonReady && mobileSelected && succeeded('check-mobile', 'build-mobile');
           const archive = needs['build-ios-release']?.outputs ?? {};
-          const iosReady = mobileReady && succeeded('build-ios-release') && archive.should_deploy === 'true' &&
+          const iosReady = run.conclusion === 'success' && succeeded('build-ios-release') && archive.should_deploy === 'true' &&
             archive.commit_sha === source && /^[1-9][0-9]*$/.test(archive.artifact_id ?? '') &&
-            /^[0-9]+$/.test(archive.build_number ?? '');
+            /^[1-9][0-9]*$/.test(archive.build_number ?? '') &&
+            /^[0-9]+\.[0-9]+\.[0-9]+$/.test(archive.marketing_version ?? '');
           const outputs = {
             source_sha: source, server_selected: serverSelected, mobile_selected: mobileSelected,
             server_ready: serverReady, ota_ready: mobileReady, ios_ready: iosReady,
-            ios_should_deploy: archive.should_deploy ?? '', ios_build_result: needs['build-ios-release']?.result ?? '',
             image_ref: serverReady ? image.image_ref : '',
             ios_artifact_id: iosReady ? archive.artifact_id : '', ios_build_number: iosReady ? archive.build_number : '',
+            ios_marketing_version: iosReady ? archive.marketing_version : '',
           };
           for (const [name, value] of Object.entries(outputs)) appendFileSync(process.env.GITHUB_OUTPUT, name + '=' + value + '\n');
           NODE
@@ -173,8 +173,10 @@ jobs:
       commit_sha: ${{ needs.automatic.outputs.source_sha }}
       archive_commit_sha: ${{ needs.automatic.outputs.source_sha }}
       build_number: ${{ needs.automatic.outputs.ios_build_number }}
+      marketing_version: ${{ needs.automatic.outputs.ios_marketing_version }}
       artifact_id: ${{ needs.automatic.outputs.ios_artifact_id }}
       ci_run_id: ${{ format('{0}', github.event.workflow_run.id) }}
+      submit_to_app_store: true
 
   release-summary:
     name: Automatic Release Summary
@@ -203,21 +205,23 @@ jobs:
             '- Tested source: [' + source + '](' + repository + '/commit/' + source + ')',
             '- Validation and builds: [CI attempt](' + ciRun + '/attempts/' + process.env.CI_RUN_ATTEMPT + ')',
             '- Publisher: [Release attempt](' + publisher + ')', '',
-            '| Target | Outcome | Deployment record |', '|---|---|---|'];
+            '| Target | Outcome | Details |', '|---|---|---|'];
           for (const [label, name, selected] of [
             ['Server', 'deploy-server', selection.server_selected],
             ['OTA', 'deploy-ota', selection.mobile_selected],
-            ['TestFlight', 'deploy-ios', selection.mobile_selected],
+            ['TestFlight', 'deploy-ios', 'true'],
           ]) {
             const job = results[name];
             const decision = job.outputs.publication_decision || job.outputs.decision;
             let outcome;
             if (results.automatic.result !== 'success') outcome = 'Blocked — release inputs are missing or invalid';
             else if (selected !== 'true') outcome = 'Not selected';
-            else if (name === 'deploy-ios' && selection.ios_build_result === 'success' && selection.ios_should_deploy === 'false') outcome = 'Unchanged — no new native archive required';
+            else if (name === 'deploy-ios' && job.outputs.upload_outcome === 'success') outcome =
+              job.outputs.receipt_outcome === 'success' ? 'Uploaded to TestFlight; receipt recorded' :
+                'Uploaded to TestFlight; receipt recording failed or did not complete';
+            else if (name === 'deploy-ios' && decision === 'unchanged') outcome = 'Unchanged — source already uploaded';
             else if (job.result === 'success') outcome = {
               publish: 'Published and verified', recover: 'Recovered and verified',
-              upload: 'Uploaded to TestFlight; Apple processing continues separately',
               unchanged: 'Unchanged — already published', superseded: 'Superseded — a newer source is live',
             }[decision] || 'Blocked — no verified publisher decision';
             else if (job.result === 'skipped') outcome = 'Blocked — required validation or build did not succeed';
@@ -226,7 +230,29 @@ jobs:
             const record = deployment ? '[Deployment #' + deployment + '](' + (process.env.GITHUB_API_URL || 'https://api.github.com') + '/repos/' + process.env.GITHUB_REPOSITORY + '/deployments/' + deployment + ')' : '—';
             lines.push('| ' + label + ' | ' + outcome + ' | ' + record + ' |');
           }
+          const ios = results['deploy-ios'];
+          const reviewJob = ios.outputs.app_review_job_url;
+          const reviewOutcomes = {
+            submitted: 'Submitted for App Review',
+            deferred: 'Deferred — an App Store version is already in review or awaiting release',
+            superseded: 'Superseded — a newer App Store version is live',
+            'already-submitted': 'Already submitted',
+            'already-released': 'Already released',
+          };
+          let reviewOutcome = reviewOutcomes[ios.outputs.app_review_outcome];
+          if (!reviewOutcome) {
+            if (ios.result === 'cancelled') reviewOutcome = 'Cancelled';
+            else if (reviewJob || (ios.result === 'failure' &&
+              (ios.outputs.receipt_outcome === 'success' || ios.outputs.decision === 'unchanged'))) {
+              reviewOutcome = 'Failed — inspect the App Review job before retrying the release';
+            }
+            else if (ios.outputs.decision === 'superseded') reviewOutcome = 'Superseded — a newer source is already uploaded';
+            else if (selection.ios_ready !== 'true') reviewOutcome = 'Blocked — requires successful main CI and the matching signed archive';
+            else reviewOutcome = 'Blocked — the TestFlight upload or receipt did not complete';
+          }
+          const reviewLink = reviewJob ? '[Submit to App Review](' + reviewJob + ')' : '—';
+          lines.push('| App Review | ' + reviewOutcome + ' | ' + reviewLink + ' |');
           if (selection.image_ref) lines.push('', 'Server image: `' + selection.image_ref + '`');
-          if (selection.ios_artifact_id) lines.push('', 'Signed archive: [artifact ' + selection.ios_artifact_id + '](' + ciRun + '/artifacts/' + selection.ios_artifact_id + '), build ' + selection.ios_build_number);
+          if (selection.ios_artifact_id) lines.push('', 'Signed archive: [artifact ' + selection.ios_artifact_id + '](' + ciRun + '/artifacts/' + selection.ios_artifact_id + '), version ' + selection.ios_marketing_version + ', build ' + selection.ios_build_number);
           appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
           NODE

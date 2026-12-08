@@ -1,5 +1,56 @@
 # Production Incident Baseline
 
+## 2026-12-08 (UTC) — WHOOP cancellation fixture blocked iOS CI
+
+- **Impact and evidence.** The **Test WHOOP Expo bridge in Simulator** step
+  ran `xcodebuild test -quiet -project Pods/Pods.xcodeproj -scheme ExpoWhoopBle-Unit-BridgeTests`
+  and exited 65, failing both the Mobile Build Gate and CI Gate for PR #3630.
+  The uploaded result bundle recorded
+  `API violation - multiple calls made to -[XCTestExpectation fulfill]`
+  for “The stale snapshot canceled the legacy task,” called from
+  `WhoopTransportURLProtocol.stopLoading()`. An earlier main run recorded
+  the same failure.
+  [PR job](https://github.com/Asherlc/dofek/actions/runs/47951564841/job/147091193315) ·
+  [PR result bundle](https://github.com/Asherlc/dofek/actions/runs/47951564841/artifacts/16120732013) ·
+  [Earlier main run](https://github.com/Asherlc/dofek/actions/runs/47930019692).
+- **Cause and fix.** The shared test protocol routes stop callbacks to the
+  currently installed observer. The test could accept late callbacks from
+  earlier fixtures because it matched any background request. The result bundle
+  does not identify which request triggered the duplicate fulfillment. The
+  observer now requires the current fixture's unique request URL and its background
+  delivery marker. XCTest still checks for duplicate fulfillment, and the
+  test still requires the ordinary task with the same identifier to finish.
+  [Transport test](../packages/mobile/modules/whoop-ble/ios/BridgeTests/WhoopURLSessionTransportTests.swift).
+- **Validation and follow-up.** All 44 tests passed locally with
+  `pnpm --filter dofek-mobile test:ios:bridge`. Verify the native build and
+  required gates on the updated PR head.
+  For further simulator crashes, retrieve the uploaded result bundle and
+  inspect the first test failure before changing build or timeout settings.
+  [CI debugging guide](ci-debugging.md#reading-ios-build-errors).
+
+## 2026-12-07 — Apple rejected upload to the closed iOS version train
+
+- **Impact.** The automatic release for `3d504777` published an OTA update,
+  but Apple rejected signed iOS build `1796667269`. Dofek `1.01` remained
+  available on the App Store. The pending TestFlight upload receipt blocked
+  later iOS uploads until reconciliation.
+  [Production release](https://github.com/Asherlc/dofek/actions/runs/47893655168) ·
+  [Upload job](https://github.com/Asherlc/dofek/actions/runs/47893655168/job/146890441241).
+- **Cause and evidence.** The **Export IPA & Upload to TestFlight** step ran
+  `xcodebuild -exportArchive` with the archive's fixed marketing version
+  `1.0.0`. Apple required a higher version and reported that the `1.0.0`
+  prerelease train was closed. A later exact version-and-build query returned
+  no build in App Store Connect.
+- **Fix and follow-up.** Marked the rejected upload's original receipt
+  (`8357892229`) inactive at 22:56 UTC after confirming that App Store Connect
+  had no matching build. Main releases use `1.2.<first-parent commit count>`
+  and submit the exact processed build for automatic publication after
+  approval. Verify the first green main release's signed archive, upload
+  receipt, and App Review submission. A rejected version or a conflicting draft
+  blocks later versions until an operator resolves it in App Store Connect.
+  [Deployment runbook](../deploy/README.md#app-store-submission) ·
+  [Apple's new-version requirements](https://developer.apple.com/help/app-store-connect/update-your-app/create-a-new-version).
+
 ## 2026-12-07 — WHOOP uploads recovered after iOS connection loss
 
 - **Symptoms and impact.** Sentry grouped 176 lifetime `NSURLErrorDomain -1005`

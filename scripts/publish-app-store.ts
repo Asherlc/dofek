@@ -1,0 +1,268 @@
+import { execFileSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
+import { z } from "zod";
+
+const app = ["--app", "6760842046"];
+const ios = ["--platform", "IOS"];
+const appStoreVersion = z.object({
+  id: z.string().min(1),
+  attributes: z.object({
+    versionString: z.string().regex(/^\d+(\.\d+){1,2}$/),
+    appVersionState: z.string().nullish(),
+    appStoreState: z.string().nullish(),
+    releaseType: z.string().nullish(),
+    copyright: z.string().nullish(),
+  }),
+});
+const buildList = z.object({
+  data: z.array(
+    z.object({
+      id: z.string().min(1),
+      attributes: z.object({ version: z.string(), processingState: z.string() }),
+    }),
+  ),
+});
+const localizations = z.object({
+  data: z.array(
+    z.object({
+      id: z.string().min(1),
+      attributes: z.object({ locale: z.string(), whatsNew: z.string().nullish() }),
+    }),
+  ),
+});
+
+const liveStates = new Set(["READY_FOR_DISTRIBUTION", "READY_FOR_SALE"]);
+const historicalStates = new Set([
+  ...liveStates,
+  "REPLACED_WITH_NEW_VERSION",
+  "REMOVED_FROM_SALE",
+  "DEVELOPER_REMOVED_FROM_SALE",
+]);
+const inFlightStates = new Set([
+  "WAITING_FOR_REVIEW",
+  "IN_REVIEW",
+  "ACCEPTED",
+  "PENDING_DEVELOPER_RELEASE",
+  "PENDING_APPLE_RELEASE",
+  "PROCESSING_FOR_APP_STORE",
+  "PROCESSING_FOR_DISTRIBUTION",
+  "WAITING_FOR_EXPORT_COMPLIANCE",
+  "PREORDER_READY_FOR_SALE",
+]);
+const editableStates = new Set([
+  "PREPARE_FOR_SUBMISSION",
+  "READY_FOR_REVIEW",
+  "DEVELOPER_REJECTED",
+  "REJECTED",
+  "METADATA_REJECTED",
+  "INVALID_BINARY",
+]);
+
+function compareVersions(first: string, second: string): number {
+  const firstParts = first.split(".").map(Number);
+  const secondParts = second.split(".").map(Number);
+  for (const index of [0, 1, 2]) {
+    const difference = (firstParts[index] ?? 0) - (secondParts[index] ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return 0;
+}
+
+function asc(args: string[]): unknown {
+  return JSON.parse(
+    execFileSync("asc", [...args, "--output", "json"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+    }),
+  );
+}
+
+function publishAppStore(version: string, buildNumber: string, confirm: boolean) {
+  z.string()
+    .regex(/^\d+\.\d+\.\d+$/)
+    .parse(version);
+  z.string()
+    .regex(/^[1-9]\d*$/)
+    .parse(buildNumber);
+  const { data } = z
+    .object({ data: z.array(appStoreVersion) })
+    .parse(asc(["versions", "list", ...app, ...ios, "--paginate"]));
+  const versions = data.map(({ id, attributes }) => ({
+    id,
+    version: attributes.versionString,
+    state: attributes.appVersionState ?? attributes.appStoreState ?? "UNKNOWN",
+    copyright: attributes.copyright,
+  }));
+  const label = `iOS ${version} (build ${buildNumber})`;
+  const target = versions.find((item) => item.version === version);
+  if (target && historicalStates.has(target.state)) {
+    return {
+      outcome: "already-released",
+      message: `${label} already has a historical App Store version.`,
+    };
+  }
+  const live = versions
+    .filter((item) => liveStates.has(item.state))
+    .sort((first, second) => compareVersions(second.version, first.version))[0];
+  if (!live) throw new Error("Dofek has no live iOS App Store version to copy.");
+  if (compareVersions(version, live.version) <= 0) {
+    return {
+      outcome: "superseded",
+      message: `${label} is superseded by App Store version ${live.version}.`,
+    };
+  }
+  const inFlight = versions.find((item) => inFlightStates.has(item.state));
+  if (inFlight) {
+    if (inFlight.version === version) {
+      return {
+        outcome: "already-submitted",
+        message: `App Store version ${version} is already ${inFlight.state}.`,
+      };
+    }
+    return {
+      outcome: "deferred",
+      message: `${label} stays uploaded while version ${inFlight.version} is ${inFlight.state}. The next successful main merge will try its own build.`,
+    };
+  }
+  const incompatible = versions.find(
+    (item) =>
+      !historicalStates.has(item.state) && (item !== target || !editableStates.has(item.state)),
+  );
+  if (incompatible) {
+    throw new Error(
+      `Resolve App Store version ${incompatible.version} (${incompatible.state}) before submitting ${label}.`,
+    );
+  }
+
+  const buildSelector = [...app, ...ios, "--version", version, "--build-number", buildNumber];
+  asc(["builds", "wait", ...buildSelector, "--fail-on-invalid"]);
+  const builds = buildList.parse(
+    asc(["builds", "list", ...buildSelector, "--processing-state", "VALID", "--paginate"]),
+  ).data;
+  const [build] = builds;
+  if (
+    builds.length !== 1 ||
+    !build ||
+    build.attributes.version !== buildNumber ||
+    build.attributes.processingState !== "VALID"
+  ) {
+    throw new Error(`Expected one exact processed build for ${label} in App Store Connect.`);
+  }
+  asc(["validate", "iap", ...app, "--strict"]);
+  asc(["validate", "subscriptions", ...app, "--strict"]);
+  const stage = [
+    "release",
+    "stage",
+    ...app,
+    ...ios,
+    "--version",
+    version,
+    "--build-id",
+    build.id,
+    "--copy-metadata-from",
+    live.version,
+    "--exclude-fields",
+    "whatsNew",
+  ];
+  // A stage preview checks the draft as it exists. Confirmed retries attach
+  // the build during staging before checking readiness.
+  if (!confirm || !target) asc([...stage, "--dry-run"]);
+  if (!confirm) return { outcome: "preview", message: `Validated the staging plan for ${label}.` };
+
+  const versionId =
+    target?.id ??
+    z
+      .object({
+        id: z.string().min(1),
+        versionString: z.literal(version),
+        platform: z.literal("IOS"),
+      })
+      .parse(
+        asc([
+          "versions",
+          "create",
+          ...app,
+          ...ios,
+          "--version",
+          version,
+          "--release-type",
+          "AFTER_APPROVAL",
+          ...(live.copyright ? ["--copyright", live.copyright] : []),
+        ]),
+      ).id;
+  const english = localizations
+    .parse(asc(["localizations", "list", "--version", versionId, "--paginate"]))
+    .data.find((item) => item.attributes.locale === "en-US");
+  const releaseNotes = ["--whats-new", "Maintenance update."];
+  if (!english) {
+    asc(["localizations", "create", "--version", versionId, "--locale", "en-US", ...releaseNotes]);
+  } else if (!english.attributes.whatsNew?.trim()) {
+    asc(["localizations", "update", "--id", english.id, ...releaseNotes]);
+  }
+  asc([...stage, "--confirm"]);
+  const selectedVersion = ["--version-id", versionId];
+  asc(["versions", "update", ...selectedVersion, "--release-type", "AFTER_APPROVAL"]);
+  const staged = z
+    .object({ data: appStoreVersion })
+    .parse(asc(["versions", "view", ...selectedVersion])).data;
+  if (
+    staged.id !== versionId ||
+    staged.attributes.versionString !== version ||
+    staged.attributes.releaseType !== "AFTER_APPROVAL"
+  ) {
+    throw new Error(
+      `App Store version ${version} did not verify with automatic release after approval.`,
+    );
+  }
+  const review = ["review", "submit", ...app, ...selectedVersion, "--build-id", build.id];
+  const preview = z
+    .object({
+      dryRun: z.literal(true),
+      versionId: z.literal(versionId),
+      buildId: z.literal(build.id),
+      platform: z.literal("IOS"),
+      alreadySubmitted: z.boolean().optional(),
+      reviewItems: z
+        .array(z.object({ type: z.string(), id: z.string(), named: z.boolean() }))
+        .optional(),
+    })
+    .parse(asc([...review, "--dry-run"]));
+  if (preview.alreadySubmitted) {
+    return {
+      outcome: "already-submitted",
+      message: `${label} is already submitted to App Review.`,
+    };
+  }
+  const item = preview.reviewItems?.[0];
+  if (
+    preview.reviewItems?.length !== 1 ||
+    item?.type !== "appStoreVersions" ||
+    item.id !== versionId ||
+    !item.named
+  ) {
+    throw new Error(
+      `Review preview contains missing or unrelated App Review items for ${label}. Inspect the draft in App Store Connect.`,
+    );
+  }
+  const submission = z
+    .object({ submissionId: z.string().min(1) })
+    .parse(asc([...review, "--confirm"]));
+  return {
+    outcome: "submitted",
+    message: `Submitted ${label} for App Review (submission ${submission.submissionId}). Apple will publish it after approval.`,
+  };
+}
+
+if (import.meta.main) {
+  const [version, buildNumber, flag, ...extra] = process.argv.slice(2);
+  if (!version || !buildNumber || (flag && flag !== "--confirm") || extra.length > 0) {
+    throw new Error(
+      "Usage: pnpm tsx scripts/publish-app-store.ts VERSION BUILD_NUMBER [--confirm]",
+    );
+  }
+  const { outcome, message } = publishAppStore(version, buildNumber, flag === "--confirm");
+  console.log(message);
+  if (process.env.GITHUB_STEP_SUMMARY)
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${message}\n`);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `outcome=${outcome}\n`);
+}

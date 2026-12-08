@@ -15,6 +15,10 @@ on:
         description: "Signed archive build number"
         required: true
         type: string
+      marketing_version:
+        description: "Signed archive marketing version"
+        required: true
+        type: string
       artifact_id:
         description: "Signed archive artifact ID from the originating build run"
         required: true
@@ -23,6 +27,10 @@ on:
         description: "CI run ID to include in deploy summary (optional)"
         required: false
         type: string
+      submit_to_app_store:
+        description: "Submit the exact uploaded build for App Review"
+        type: boolean
+        default: false
     outputs:
       decision:
         description: "TestFlight publication decision"
@@ -39,6 +47,18 @@ on:
       upload_run_url:
         description: "Exact TestFlight publisher attempt URL"
         value: ${{ jobs.deploy.outputs.upload_run_url }}
+      upload_outcome:
+        description: "Outcome of the TestFlight upload command"
+        value: ${{ jobs.deploy.outputs.upload_outcome }}
+      receipt_outcome:
+        description: "Outcome of recording the TestFlight upload"
+        value: ${{ jobs.record-upload.outputs.outcome }}
+      app_review_outcome:
+        description: "App Review publisher outcome"
+        value: ${{ jobs.submit-app-review.outputs.outcome }}
+      app_review_job_url:
+        description: "Exact App Review publisher job URL"
+        value: ${{ jobs.submit-app-review.outputs.job_url }}
 permissions:
   contents: read
   actions: read
@@ -63,7 +83,7 @@ jobs:
     outputs:
       commit_sha: ${{ inputs.archive_commit_sha }}
       build_number: ${{ inputs.build_number }}
-      upload_succeeded: ${{ steps.upload.outcome == 'success' }}
+      upload_outcome: ${{ steps.upload.outcome }}
       decision: ${{ steps.intent.outputs.decision }}
       deployment_id: ${{ steps.intent.outputs.deployment_id }}
       upload_run_url: ${{ steps.intent.outputs.upload_run_url }}
@@ -104,6 +124,22 @@ jobs:
           path: ${{ runner.temp }}
       - name: Unpack signed archive
         run: tar -xf "$RUNNER_TEMP/testflight-signed-archive.tar" -C "$RUNNER_TEMP"
+      - name: Verify signed bundle versions
+        env:
+          MARKETING_VERSION: ${{ inputs.marketing_version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          if [[ ! "$MARKETING_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Expected a three-component marketing version and a positive integer build number"
+            exit 1
+          fi
+          PLIST="$RUNNER_TEMP/Dofek.xcarchive/Products/Applications/Dofek.app/Info.plist"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST")
+          if [[ "$VERSION" != "$MARKETING_VERSION" || "$BUILD" != "$BUILD_NUMBER" ]]; then
+            echo "::error::Signed iOS app does not match version $MARKETING_VERSION and build $BUILD_NUMBER"
+            exit 1
+          fi
       - name: Setup code signing
         run: |
           KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
@@ -127,6 +163,7 @@ jobs:
           path: .release-tools
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            packages/mobile/build/ExportOptions.plist
             scripts/testflight-deployment.ts
             scripts/testflight-deployment-cli.ts
       - name: Prepare upload intent
@@ -159,7 +196,7 @@ jobs:
         run: |
           xcodebuild -exportArchive \
             -archivePath "$RUNNER_TEMP/Dofek.xcarchive" \
-            -exportOptionsPlist packages/mobile/build/ExportOptions.plist \
+            -exportOptionsPlist .release-tools/packages/mobile/build/ExportOptions.plist \
             -exportPath "$RUNNER_TEMP/export" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$HOME/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8" \
@@ -169,6 +206,7 @@ jobs:
         if: always()
         continue-on-error: true
         env:
+          MARKETING_VERSION: ${{ inputs.marketing_version }}
           BUILD_NUMBER: ${{ inputs.build_number }}
           COMMIT_SHA: ${{ inputs.archive_commit_sha }}
           CI_RUN_ID: ${{ inputs.ci_run_id }}
@@ -194,12 +232,12 @@ jobs:
             OUTCOME="Upload intent preparation failed or did not complete ($INTENT_OUTCOME); no verified upload decision is available"
           fi
           {
-            echo "## iOS publisher result"
+            echo "## TestFlight upload result"
             echo ""
             echo "| | |"
             echo "|---|---|"
             echo "| **Outcome** | $OUTCOME |"
-            echo "| **Build** | $BUILD_NUMBER |"
+            echo "| **Version and build** | $MARKETING_VERSION ($BUILD_NUMBER) |"
             echo "| **Commit** | [\`${COMMIT_SHA}\`](${REPO_URL}/commit/${COMMIT_SHA}) |"
             echo "| **Signed archive** | [Artifact ${ARTIFACT_ID}](${REPO_URL}/actions/runs/${CI_RUN_ID:-$GITHUB_RUN_ID}/artifacts/${ARTIFACT_ID}) |"
             if [ -n "$DEPLOYMENT_ID" ]; then
@@ -220,11 +258,13 @@ jobs:
   record-upload:
     name: Record successful TestFlight upload
     needs: [deploy]
-    if: always() && needs.deploy.outputs.upload_succeeded == 'true'
+    if: always() && needs.deploy.outputs.upload_outcome == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       deployments: write
+    outputs:
+      outcome: ${{ steps.record.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -266,3 +306,57 @@ jobs:
             echo "- Publisher attempt: [Open exact upload attempt]($UPLOAD_RUN_URL)"
             echo "- Deployment record: [API deployment #$DEPLOYMENT_ID]($api_url/repos/$GITHUB_REPOSITORY/deployments/$DEPLOYMENT_ID) · [Environment history]($repo_url/deployments/activity_log?environments_filter=testflight)"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  submit-app-review:
+    name: Submit to App Review
+    needs: [deploy, record-upload]
+    if: >-
+      !cancelled() && inputs.submit_to_app_store && needs.deploy.result == 'success' &&
+      ((needs.deploy.outputs.decision == 'upload' && needs['record-upload'].result == 'success') ||
+       (needs.deploy.outputs.decision == 'unchanged' && needs['record-upload'].result == 'skipped'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      outcome: ${{ steps.publish.outputs.outcome }}
+      job_url: ${{ format('{0}/{1}/actions/runs/{2}/job/{3}', github.server_url, github.repository, github.run_id, job.check_run_id) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Install verified App Store Connect CLI
+        run: |
+          mkdir -p "$RUNNER_TEMP/asc-bin"
+          curl -fsSL https://github.com/rorkai/App-Store-Connect-CLI/releases/download/7.15.0/asc_7.15.0_linux_amd64 \
+            --output "$RUNNER_TEMP/asc-bin/asc"
+          echo "fcb8b8d0735adc825881e3be349b15b1d06b779c34442b66c5724f27f25534f4  $RUNNER_TEMP/asc-bin/asc" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/asc-bin/asc"
+          echo "$RUNNER_TEMP/asc-bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/load-infisical-secrets
+        with:
+          keys: |
+            APP_STORE_CONNECT_KEY_ID
+            APP_STORE_CONNECT_ISSUER_ID
+            APP_STORE_CONNECT_KEY_BASE64
+      - name: Submit exact build for App Review
+        id: publish
+        env:
+          MARKETING_VERSION: ${{ inputs.marketing_version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          ASC_BYPASS_KEYCHAIN: "1"
+          DO_NOT_TRACK: "1"
+        run: |
+          set -euo pipefail
+          export ASC_KEY_ID="$APP_STORE_CONNECT_KEY_ID"
+          export ASC_ISSUER_ID="$APP_STORE_CONNECT_ISSUER_ID"
+          export ASC_PRIVATE_KEY_B64="$APP_STORE_CONNECT_KEY_BASE64"
+          echo "## App Review" >> "$GITHUB_STEP_SUMMARY"
+          pnpm tsx scripts/publish-app-store.ts "$MARKETING_VERSION" "$BUILD_NUMBER" --confirm
+      - name: Report App Review failure
+        if: failure()
+        run: |
+          echo "::error::App Review publisher failed. Inspect this job before retrying the release."
+          echo "App Review failed. Inspect the logs, then use **Re-run all jobs** for this Release attempt to recheck the TestFlight source before retrying App Review." >> "$GITHUB_STEP_SUMMARY"

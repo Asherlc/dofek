@@ -254,10 +254,8 @@ jobs:
 
   build-ios-release:
     name: Build Matching iOS
-    needs: [resolve-commit, detect-changes]
-    if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.detect-changes.outputs.mobile == 'true'
+    needs: resolve-commit
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       actions: read
       contents: read
@@ -267,6 +265,7 @@ jobs:
     with:
       commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
       dispatching_run_id: ${{ github.run_id }}
+      force_archive: true
   # ── Aggregate PR gate ──────────────────────────────────────────────────
 
   ci-gate:
