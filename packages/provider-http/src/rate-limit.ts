@@ -26,6 +26,11 @@ export interface FetchRateLimitHandlingOptions {
   ) => void | Promise<void>;
   createRateLimitError: (response: Response, responseBody: string) => Error;
   createServiceUnavailableError?: (response: Response, responseBody: string) => Error;
+  onServiceUnavailable?: (
+    error: Error,
+    response: Response,
+    bodyReadFailed?: true,
+  ) => void | Promise<void>;
   additionalServiceUnavailableStatusCodes?: readonly number[];
 }
 
@@ -36,6 +41,8 @@ export interface RateLimitAwareFetchOptions {
   ) => Promise<RequestInit | undefined>;
   onResponse?: FetchRateLimitHandlingOptions["onResponse"];
   onRequestTimeout?: (error: ProviderRequestTimeoutError) => void;
+  onServiceUnavailable?: FetchRateLimitHandlingOptions["onServiceUnavailable"];
+  onAdaptiveSuccessError?: (error: unknown) => void;
   providerId: string;
   scope?: ProviderRateLimitScope;
   userId?: string | null;
@@ -49,6 +56,13 @@ const rateLimitAwareFetches = new WeakMap<
   typeof globalThis.fetch,
   { fetchFn: typeof globalThis.fetch; options: RateLimitAwareFetchOptions }
 >();
+const serviceUnavailableResponses = new WeakMap<Error, number>();
+
+/** Returns the HTTP status observed when the transport created the error. */
+export function observedServiceUnavailableStatus(error: Error): number | undefined {
+  return serviceUnavailableResponses.get(error);
+}
+
 export const PROVIDER_HTTP_REQUEST_TIMEOUT_MS = 2 * 60 * 1000;
 
 function callerAbortSignal(
@@ -121,6 +135,31 @@ export function isServiceUnavailableStatus(
   return (statusCode >= 500 && statusCode <= 599) || additionalStatusCodes.includes(statusCode);
 }
 
+async function notifyServiceUnavailable(
+  observer: FetchRateLimitHandlingOptions["onServiceUnavailable"],
+  signal: AbortSignal | null | undefined,
+  error: Error,
+  response: Response,
+  bodyReadFailed?: true,
+): Promise<void> {
+  const observation = bodyReadFailed
+    ? observer?.(error, response, bodyReadFailed)
+    : observer?.(error, response);
+  if (!signal || !observation) return await observation;
+
+  let onAbort = () => {};
+  const cancellation = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(signal.reason);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    await Promise.race([cancellation, observation]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 export async function fetchWithRateLimitHandling(
   fetchFn: typeof globalThis.fetch,
   input: RequestInfo | URL,
@@ -137,7 +176,21 @@ export async function fetchWithRateLimitHandling(
   if (
     isServiceUnavailableStatus(response.status, options.additionalServiceUnavailableStatusCodes)
   ) {
-    const responseBody = await response.text();
+    let responseBody: string;
+    try {
+      responseBody = await response.text();
+    } catch (error: unknown) {
+      await notifyServiceUnavailable(
+        options.onServiceUnavailable,
+        callerAbortSignal(input, init),
+        error instanceof Error
+          ? error
+          : new Error("Upstream response body read failed", { cause: error }),
+        response,
+        true,
+      );
+      throw error;
+    }
     const createServiceUnavailableError =
       options.createServiceUnavailableError ??
       ((unavailableResponse, unavailableResponseBody) =>
@@ -148,7 +201,15 @@ export async function fetchWithRateLimitHandling(
           unavailableResponse,
           unavailableResponseBody,
         ));
-    throw createServiceUnavailableError(response, responseBody);
+    const error = createServiceUnavailableError(response, responseBody);
+    serviceUnavailableResponses.set(error, response.status);
+    await notifyServiceUnavailable(
+      options.onServiceUnavailable,
+      callerAbortSignal(input, init),
+      error,
+      response,
+    );
+    throw error;
   }
   return response;
 }
@@ -232,6 +293,7 @@ export function createRateLimitAwareFetch(
         { ...preparedInit, signal },
         {
           onResponse: options.onResponse,
+          onServiceUnavailable: options.onServiceUnavailable,
           createRateLimitError:
             options.createRateLimitError ??
             ((response, responseBody) =>
@@ -257,12 +319,17 @@ export function createRateLimitAwareFetch(
       );
 
       if (options.adaptiveStore && response.ok) {
-        await options.adaptiveStore.recordSuccess(
-          options.providerId,
-          scope,
-          userId,
-          response.headers,
-        );
+        try {
+          await options.adaptiveStore.recordSuccess(
+            options.providerId,
+            scope,
+            userId,
+            response.headers,
+          );
+        } catch (error: unknown) {
+          if (!options.onAdaptiveSuccessError) throw error;
+          options.onAdaptiveSuccessError(error);
+        }
       }
 
       return response;

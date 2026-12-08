@@ -1,3 +1,6 @@
+import { once } from "node:events";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { admissionDelayMs, createInitialAdaptiveState } from "./adaptive-rate-limit.ts";
 import {
@@ -5,6 +8,7 @@ import {
   fetchWithRateLimitHandling,
   isProviderConnectFailure,
   isServiceUnavailableStatus,
+  observedServiceUnavailableStatus,
   PROVIDER_HTTP_REQUEST_TIMEOUT_MS,
   ProviderRateLimitError,
   ProviderRequestTimeoutError,
@@ -41,6 +45,68 @@ it.each([200, 400, 429, 499, 600])("does not classify HTTP %s as a server error"
   expect(isServiceUnavailableStatus(status)).toBe(false);
 });
 
+it("honors caller cancellation while the service-unavailable observer is pending", async () => {
+  const controller = new AbortController();
+  const started = new AbortController();
+  const release = new AbortController();
+  const fetchFn = createRateLimitAwareFetch(async () => new Response(null, { status: 503 }), {
+    providerId: "example",
+    onServiceUnavailable: async () => {
+      started.abort();
+      await once(release.signal, "abort");
+    },
+  });
+  const ready = once(started.signal, "abort");
+  const rejection = fetchFn("https://example.com/data", { signal: controller.signal }).catch(
+    (error: unknown) => error,
+  );
+  try {
+    await ready;
+    const reason = new DOMException("Caller canceled", "AbortError");
+    controller.abort(reason);
+    await expect(
+      Promise.race([rejection, new Promise((resolve) => setImmediate(resolve))]),
+    ).resolves.toBe(reason);
+  } finally {
+    release.abort();
+    await rejection;
+  }
+});
+
+it("honors cancellation triggered inside the observer", async () => {
+  const controller = new AbortController();
+  const reason = new DOMException("Canceled by the caller", "AbortError");
+  const fetchFn = createRateLimitAwareFetch(async () => new Response(null, { status: 503 }), {
+    providerId: "example",
+    onServiceUnavailable: async () => {
+      controller.abort(reason);
+    },
+  });
+
+  await expect(fetchFn("https://example.com/data", { signal: controller.signal })).rejects.toBe(
+    reason,
+  );
+});
+
+it("removes the cancellation listener after an async observer settles normally", async () => {
+  const signal = new AbortController().signal;
+  const addListener = vi.spyOn(signal, "addEventListener");
+  const removeListener = vi.spyOn(signal, "removeEventListener");
+  await expect(
+    fetchWithRateLimitHandling(
+      async () => new Response(null, { status: 503 }),
+      "https://example.com/data",
+      { signal },
+      {
+        createRateLimitError: () => new Error("Rate limited"),
+        onServiceUnavailable: async () => {},
+      },
+    ),
+  ).rejects.toBeInstanceOf(ProviderServiceUnavailableError);
+  expect(addListener).toHaveBeenCalledOnce();
+  expect(removeListener).toHaveBeenCalledExactlyOnceWith("abort", addListener.mock.calls[0][1]);
+});
+
 it("observes HTTP responses before classification without consuming their body", async () => {
   const onResponse = vi.fn();
   const response = new Response("limited", { status: 429 });
@@ -59,6 +125,47 @@ it("observes HTTP responses before classification without consuming their body",
   );
 });
 
+it("retains the observed status only for errors from a provider HTTP response", async () => {
+  const endpoint = "https://api.example.com/data";
+  const server = setupServer(
+    http.get(endpoint, () => HttpResponse.text("unavailable", { status: 503 })),
+  );
+  const onResponse = vi.fn();
+  const onServiceUnavailable = vi.fn();
+  server.listen({ onUnhandledFrame: "error" });
+  const fetchFn = createRateLimitAwareFetch(globalThis.fetch, {
+    providerId: "example",
+    onResponse,
+    onServiceUnavailable,
+  });
+
+  try {
+    const error = await fetchFn(endpoint).catch((failure: unknown) => failure);
+
+    expect(error).toBeInstanceOf(ProviderServiceUnavailableError);
+    if (!(error instanceof ProviderServiceUnavailableError))
+      throw new Error("Expected provider error");
+    expect(observedServiceUnavailableStatus(error)).toBe(503);
+    expect(onResponse).toHaveBeenCalledOnce();
+    expect(onServiceUnavailable).toHaveBeenCalledExactlyOnceWith(
+      error,
+      onResponse.mock.calls[0][0],
+    );
+  } finally {
+    server.close();
+  }
+  expect(
+    observedServiceUnavailableStatus(
+      new ProviderServiceUnavailableError({
+        message: "local failure",
+        providerId: "example",
+        statusCode: 503,
+        responseBody: "",
+      }),
+    ),
+  ).toBeUndefined();
+});
+
 it("awaits an asynchronous response observer before returning the readable response", async () => {
   let observationCompleted = false;
   const original = Response.json({ error: "invalid_token" }, { status: 401 });
@@ -73,6 +180,57 @@ it("awaits an asynchronous response observer before returning the readable respo
   expect(observationCompleted).toBe(true);
   expect(await result.json()).toEqual({ error: "invalid_token" });
 });
+
+it("awaits the service-unavailable observer before delivering the HTTP failure", async () => {
+  const endpoint = "https://api.example.com/data";
+  const server = setupServer(
+    http.get(endpoint, () => HttpResponse.text("unavailable", { status: 503 })),
+  );
+  const releaseObserver = new AbortController();
+  const started = new AbortController();
+  const rejection = vi.fn();
+  server.listen({ onUnhandledFrame: "error" });
+  try {
+    const fetchFn = createRateLimitAwareFetch(globalThis.fetch, {
+      providerId: "example",
+      onServiceUnavailable: async () => {
+        started.abort();
+        await once(releaseObserver.signal, "abort");
+      },
+    });
+    const observerStarted = once(started.signal, "abort");
+    const result = fetchFn(endpoint).catch(rejection);
+    await observerStarted;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(rejection).not.toHaveBeenCalled();
+    releaseObserver.abort();
+    await result;
+    expect(rejection).toHaveBeenCalledWith(expect.any(ProviderServiceUnavailableError));
+  } finally {
+    releaseObserver.abort();
+    server.close();
+  }
+});
+
+it.each([new TypeError("response body truncated"), "stream closed unexpectedly"])(
+  "delivers response status to the observer when the body rejects with %s",
+  async (bodyFailure) => {
+    const body = new ReadableStream({ start: (controller) => controller.error(bodyFailure) });
+    const response = new Response(body, { status: 503 });
+    const onServiceUnavailable = vi.fn();
+    const fetchFn = createRateLimitAwareFetch(async () => response, {
+      providerId: "example",
+      onServiceUnavailable,
+    });
+
+    await expect(fetchFn("https://api.example.com/data")).rejects.toBe(bodyFailure);
+    expect(onServiceUnavailable).toHaveBeenCalledExactlyOnceWith(
+      bodyFailure instanceof Error ? bodyFailure : expect.objectContaining({ cause: bodyFailure }),
+      response,
+      true,
+    );
+  },
+);
 
 function createMockAdaptiveStore(): AdaptiveRateLimitStore & {
   awaitAdmission: CallableVitestMock;
@@ -768,6 +926,27 @@ describe("fetchWithRateLimitHandling", () => {
 
     expect(result.status).toBe(404);
     expect(adaptiveStore.recordSuccess).not.toHaveBeenCalled();
+  });
+
+  it("preserves a successful response when the caller handles adaptive accounting failure", async () => {
+    const adaptiveStore = createMockAdaptiveStore();
+    const failure = new Error("Adaptive store unavailable");
+    adaptiveStore.recordSuccess.mockRejectedValue(failure);
+    const onAdaptiveSuccessError = vi.fn();
+    const fetchFn = createRateLimitAwareFetch(async () => Response.json({ ok: true }), {
+      providerId: "example",
+      adaptiveStore,
+      onAdaptiveSuccessError,
+    });
+    const response = await fetchFn("https://example.com/data");
+    await expect(response.json()).resolves.toEqual({ ok: true });
+    expect(onAdaptiveSuccessError).toHaveBeenCalledExactlyOnceWith(failure);
+
+    const defaultFetch = createRateLimitAwareFetch(async () => Response.json({ ok: true }), {
+      providerId: "example",
+      adaptiveStore,
+    });
+    await expect(defaultFetch("https://example.com/data")).rejects.toBe(failure);
   });
 
   it("records adaptive rate limits when a provider rate-limit error is thrown", async () => {

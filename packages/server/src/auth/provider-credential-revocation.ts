@@ -40,13 +40,14 @@ export async function revokeProviderCredentials(
   }
 
   const errors: string[] = [];
+  const oauthConfig = { ...input.oauthConfig, providerId: input.providerId };
   for (const [tokenType, token] of [
     ["access", input.tokens.accessToken],
     ["refresh", input.tokens.refreshToken],
   ] as const) {
     if (!token) continue;
     try {
-      await revokeToken(input.oauthConfig, token);
+      await revokeToken(oauthConfig, token);
     } catch (error: unknown) {
       const message = `${tokenType} token revocation failed: ${
         error instanceof Error ? error.message : String(error)

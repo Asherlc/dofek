@@ -1,6 +1,10 @@
 import { HttpResponse, http } from "msw";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import {
+  isMetricsOnlyUpstreamHttpFailure,
+  isRecordedUpstreamHttpServerError,
+} from "../lib/upstream-http-metrics.ts";
 import { createIntegrationMswFixture } from "../test/early-msw-lifecycle.ts";
 import { failOnUnhandledExternalRequest } from "../test/msw.ts";
 import { ZohoDeskClient } from "../zoho-desk.ts";
@@ -76,6 +80,56 @@ describe("account-erasure processors (integration)", () => {
 
   afterAll(() => {
     server.deactivate();
+  });
+
+  it.each(["brevo", "posthog"])("records a confirmed HTTP 503 from %s", async (service) => {
+    const received = new Set<string>();
+    server.use(
+      http.delete("https://api.brevo.com/v3/smtp/log/:email", () => {
+        received.add("brevo");
+        return new HttpResponse(null, { status: service === "brevo" ? 503 : 404 });
+      }),
+      http.get("https://us.posthog.test/api/projects/12345/persons/", () => {
+        received.add("posthog");
+        return HttpResponse.json({ results: [] }, { status: service === "posthog" ? 503 : 200 });
+      }),
+    );
+    const error = await eraseAccountProcessors(
+      { ...snapshot, processorEmails: ["person@example.test"] },
+      config,
+      processorProgress(),
+      { zohoDesk: { deleteTicket: async () => {}, listTicketIdsByDofekUserId: async () => [] } },
+    ).catch((failure: unknown) => failure);
+    await vi.waitFor(() => expect(received).toEqual(new Set(["brevo", "posthog"])));
+    expect(error).toBeInstanceOf(Error);
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
+  });
+
+  it("retains an independent processor failure alongside a confirmed upstream 503", async () => {
+    server.use(
+      http.delete(
+        "https://api.brevo.com/v3/smtp/log/:email",
+        () => new HttpResponse(null, { status: 503 }),
+      ),
+      http.get("https://us.posthog.test/api/projects/12345/persons/", () =>
+        HttpResponse.json({ results: [] }),
+      ),
+    );
+    const localFailure = new Error("Invalid Zoho processor state");
+    const error = await eraseAccountProcessors(
+      { ...snapshot, processorEmails: ["person@example.test"] },
+      config,
+      processorProgress(),
+      {
+        zohoDesk: {
+          deleteTicket: async () => {},
+          listTicketIdsByDofekUserId: () => Promise.reject(localFailure),
+        },
+      },
+    ).catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(AggregateError);
+    expect(error).toMatchObject({ errors: expect.arrayContaining([localFailure]) });
+    expect(isMetricsOnlyUpstreamHttpFailure(error)).toBe(false);
   });
 
   it("deletes Brevo logs plus recorded and legacy Zoho tickets before queuing PostHog", async () => {

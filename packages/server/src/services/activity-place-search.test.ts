@@ -1,3 +1,4 @@
+import { isRecordedUpstreamHttpServerError } from "dofek/lib/upstream-http-metrics";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
@@ -66,6 +67,15 @@ it("surfaces provider HTTP failures without including the key or response body",
   await expect(searchActivityPlaces("Oakland", "test-key")).rejects.toThrow(
     /^Geoapify place search failed with HTTP 429\.$/,
   );
+});
+
+it("records confirmed upstream server errors as metrics", async () => {
+  server.use(http.get(endpoint, () => new HttpResponse("unavailable", { status: 503 })));
+  const error = await searchActivityPlaces("Oakland", "test-key").catch(
+    (failure: unknown) => failure,
+  );
+  expect(error).toMatchObject({ message: "Geoapify place search failed with HTTP 503." });
+  expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
 });
 
 it("rejects redirects to a different place lookup origin", async () => {

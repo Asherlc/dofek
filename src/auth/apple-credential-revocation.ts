@@ -1,3 +1,4 @@
+import { recordUpstreamHttpFailure } from "../lib/upstream-http-metrics.ts";
 import { createAppleClientSecret, decodePemToDer } from "./apple-client-secret.ts";
 import { getApplePrivateKey } from "./apple-private-key.ts";
 
@@ -40,5 +41,10 @@ export async function revokeAppleCredential(
     body: body.toString(),
   });
   if (response.ok) return;
-  throw new Error(`Apple credential revocation failed (${response.status})`);
+  throw recordUpstreamHttpFailure(
+    new Error(`Apple credential revocation failed (${response.status})`),
+    "apple",
+    "revoke-credential",
+    response.status,
+  );
 }

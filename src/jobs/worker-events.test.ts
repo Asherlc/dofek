@@ -336,7 +336,7 @@ describe("worker events", () => {
     },
   );
 
-  it("reports unrelated provider service-unavailable errors on a non-sync worker", async () => {
+  it("reports locally constructed provider service-unavailable errors on a non-sync worker", async () => {
     const Sentry = await import("@sentry/node");
     const { logger } = await import("../logger.ts");
     const error = new ProviderServiceUnavailableError({

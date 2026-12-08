@@ -1,5 +1,6 @@
 import { captureException } from "dofek/lib/error-reporting";
 import { POSTHOG_API_KEY, POSTHOG_HOST } from "dofek/lib/posthog-config";
+import { recordUpstreamHttpFailure } from "dofek/lib/upstream-http-metrics";
 import { z } from "zod";
 import { supportTicketDuration, supportTicketOperationsTotal } from "./metrics.ts";
 
@@ -141,8 +142,13 @@ function createHttpError(operation: string, response: Response): PostHogConversa
       captureException(error);
     });
   }
-  return new PostHogConversationsError(
-    `PostHog ${operation} request failed with status ${response.status}`,
+  return recordUpstreamHttpFailure(
+    new PostHogConversationsError(
+      `PostHog ${operation} request failed with status ${response.status}`,
+      response.status,
+    ),
+    "posthog",
+    operation,
     response.status,
   );
 }

@@ -1,12 +1,16 @@
 import {
+  createRateLimitAwareFetch,
   ProviderRateLimitError,
   ProviderRequestTimeoutError,
   ProviderServiceUnavailableError,
 } from "@dofek/provider-http/rate-limit";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SyncDatabase } from "../db/index.ts";
 import { getProviderIngestContext } from "../db/provider-ingest-context.ts";
 import { ProviderStreamAbortedError } from "../lib/provider-error-reporting.ts";
+import { isRecordedUpstreamHttpServerError } from "../lib/upstream-http-metrics.ts";
 import { ProviderAccessDeniedError, RefreshTokenRevokedError } from "../providers/auth-errors.ts";
 import type { SyncResult, WebhookEvent } from "../providers/types.ts";
 
@@ -52,6 +56,39 @@ describe("sync-provider-execution", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("records a terminal provider response before a later sync write fails", async () => {
+    const endpoint = "https://api.prod.whoop.com/developer/v2/activity/workout";
+    const server = setupServer(
+      http.get(endpoint, () => HttpResponse.text("Unavailable", { status: 503 })),
+    );
+    server.listen({ onUnhandledFrame: "error" });
+    try {
+      const fetchFn = createRateLimitAwareFetch(globalThis.fetch, { providerId: "whoop" });
+      const upstream = await fetchFn(endpoint).catch((error: unknown) => error);
+      expect(isRecordedUpstreamHttpServerError(upstream)).toBe(false);
+      const provider = createMockProvider({
+        id: "whoop",
+        name: "WHOOP",
+        sync: vi.fn().mockResolvedValue({
+          provider: "whoop",
+          recordsSynced: 1,
+          errors: [{ message: "upstream unavailable", cause: upstream }],
+          duration: 1,
+        }),
+      });
+      mockGetEnabledSyncProviders.mockReturnValue([provider]);
+      const storageFailure = new Error("Sync cache write failed");
+      mockInvalidateAllUserQueries.mockRejectedValueOnce(storageFailure);
+
+      await runSyncJob(createMockJob({ providerId: "whoop" }), mockDb);
+
+      expect(isRecordedUpstreamHttpServerError(upstream)).toBe(true);
+      expect(mockCaptureException).toHaveBeenCalledWith(storageFailure, expect.any(Object));
+    } finally {
+      server.close();
+    }
   });
 
   it("runs a targeted activity webhook through canonical processing", async () => {

@@ -187,6 +187,7 @@ The collector forwards the following application counters to
 
 | Counter | Dimensions | Counts |
 | --- | --- | --- |
+| `external.http.server_errors` | `service`, `operation`, `status_code` | External HTTP operations with a confirmed 500–599 response. |
 | `sync.errors.total` | `provider`, `data_type`, `failure_kind`, `origin` | Recorded sync failure causes. Retries and multiple failed steps can each contribute. |
 | `sync.operations.total` | `provider`, `data_type`, `status` | Recorded success and error outcomes. Recorded provider deferrals count as errors. |
 | `sync.records.total` | `provider`, `data_type`, `status` | Records reported at finalization, including partial results with errors. Results that throw before reporting contribute no records. Continued runs report an accumulated total. |
@@ -194,6 +195,20 @@ The collector forwards the following application counters to
 | `provider.http.timeouts` | `provider` | Requests classified as provider timeouts. |
 | `provider.auth.events` | `provider`, `event` | Credential lifecycle events. Filter for `sign_in_failed` or `refresh_failed` to see failures. |
 | `whoop.alarm.network.failures` | `phase` | Confirmed WHOOP alarm transport failures. `phase` is `queue` or `worker`. |
+
+Count confirmed 5xx responses when an external HTTP operation fails. The
+shared provider fetch wrapper treats each request as an operation and records
+its terminal response. R2 and Stripe record after SDK retries. WHOOP defers
+recording until its retrying client returns a failure. Recovered attempts within
+those operations are excluded. A later job retry starts a new operation. Use
+stable labels and omit URLs, request bodies, and identifiers. An integration
+may replace an error to remove sensitive content while retaining its recorded
+failure provenance. Confirmed
+upstream failures stay out of exception tracking. Unclassified exceptions and
+mixed failures still report to error tracking.
+[Upstream metric recording](../src/lib/upstream-http-metrics.ts)
+· [R2 client](../src/r2-storage.ts)
+· [AWS SDK middleware lifecycle](https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/Package/-smithy-types/Interface/HandlerOptions).
 
 The app exporters send delta values. Use `sum` over the selected interval to
 count recorded increments. An empty panel means the query found no samples in

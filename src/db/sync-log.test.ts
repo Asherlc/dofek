@@ -1,13 +1,17 @@
 import {
+  createRateLimitAwareFetch,
   ProviderRequestTimeoutError,
   ProviderServiceUnavailableError,
 } from "@dofek/provider-http/rate-limit";
 import { PgDialect } from "drizzle-orm/pg-core";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ProviderStreamAbortedError,
   providerSyncFailureKind,
 } from "../lib/provider-error-reporting.ts";
+import { isRecordedUpstreamHttpServerError } from "../lib/upstream-http-metrics.ts";
 import { AccessTokenExpiredError, ProviderAccessDeniedError } from "../providers/auth-errors.ts";
 import { createMockDatabase } from "../providers/test-helpers.ts";
 import { AccountErasureUserFencedError } from "./account-erasure.ts";
@@ -669,6 +673,35 @@ describe("withSyncLog", () => {
         authFailureReason: undefined,
       }),
     );
+  });
+
+  it("records a terminal upstream response before a failed sync-log insert", async () => {
+    vi.useRealTimers();
+    const endpoint = "https://api.prod.whoop.com/developer/v2/activity/workout";
+    const server = setupServer(http.get(endpoint, () => new HttpResponse(null, { status: 503 })));
+    server.listen({ onUnhandledFrame: "error" });
+    try {
+      const fetchFn = createRateLimitAwareFetch(globalThis.fetch, { providerId: "whoop" });
+      const upstream = await fetchFn(endpoint).catch((error: unknown) => error);
+      expect(isRecordedUpstreamHttpServerError(upstream)).toBe(false);
+
+      const insertFailure = new Error("Sync log insert failed");
+      db.spies.values.mockRejectedValueOnce(insertFailure);
+      await expect(
+        withSyncLog(
+          db.db,
+          "whoop",
+          "developer_workouts",
+          async () => {
+            throw upstream;
+          },
+          "user-123",
+        ),
+      ).rejects.toBe(insertFailure);
+      expect(isRecordedUpstreamHttpServerError(upstream)).toBe(true);
+    } finally {
+      server.close();
+    }
   });
 
   it("logs partial record counts on partial sync failure", async () => {

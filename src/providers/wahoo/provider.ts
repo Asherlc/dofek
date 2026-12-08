@@ -39,6 +39,7 @@ export function wahooOAuthConfig(host?: string): OAuthConfig | null {
   const clientSecret = process.env.WAHOO_CLIENT_SECRET;
   if (!clientId || !clientSecret) return null;
   return {
+    providerId: "wahoo",
     clientId,
     clientSecret,
     authorizeUrl: `${WAHOO_API_BASE}/oauth/authorize`,

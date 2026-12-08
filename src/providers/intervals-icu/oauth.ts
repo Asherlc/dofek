@@ -9,6 +9,7 @@ import type { OAuthConfig, TokenSet } from "../../auth/oauth.ts";
 import { getOAuthRedirectUri } from "../../auth/oauth.ts";
 import type { SyncDatabase } from "../../db/index.ts";
 import { bindProviderSourceAccount } from "../../db/provider-data-deletion.ts";
+import { recordUpstreamHttpFailure } from "../../lib/upstream-http-metrics.ts";
 import {
   ProviderAuthorizationAccountMismatchError,
   ProviderPartialGrantError,
@@ -49,6 +50,14 @@ async function oauthRequest(
     operation === "revoke" ? "Intervals.icu disconnect" : "Intervals.icu token exchange";
   const rateLimitFetch = createRateLimitAwareFetch(fetchFn, {
     providerId: INTERVALS_ICU_PROVIDER_ID,
+    onServiceUnavailable: (error, response, bodyReadFailed) => {
+      recordUpstreamHttpFailure(
+        bodyReadFailed ? response : error,
+        INTERVALS_ICU_PROVIDER_ID,
+        operation,
+        response.status,
+      );
+    },
     scope: "provider",
     createRateLimitError: (response, responseBody) =>
       new ProviderRateLimitError({
@@ -130,6 +139,7 @@ export function createIntervalsIcuAuthSetup(options?: { host?: string }): Provid
   if (!clientId || !clientSecret) return revocation;
 
   const oauthConfig: OAuthConfig = {
+    providerId: INTERVALS_ICU_PROVIDER_ID,
     clientId,
     clientSecret,
     authorizeUrl: INTERVALS_ICU_AUTHORIZE_URL,

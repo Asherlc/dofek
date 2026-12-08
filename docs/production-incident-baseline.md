@@ -1,5 +1,35 @@
 # Production Incident Baseline
 
+## 2026-12-08 (UTC) — Alpine Edge package drift blocked server publication
+
+- **Impact and evidence.** The December 7 server release for `3d504777` recorded
+  pending deployment `8357443653`, then failed in **Publish the portable
+  worker image for this release**. The stack apply and receipt finalizer
+  never ran. Later server releases stopped at the unresolved receipt.
+  A read-only Swarm check found both web replicas and the worker running
+  the digest from the last successful receipt, `8337556951` (`abe18343`).
+  [Original job](https://github.com/Asherlc/dofek/actions/runs/47893655168/job/146891880141)
+  · [Blocked retry](https://github.com/Asherlc/dofek/actions/runs/47967266142/job/147158022619).
+- **Cause and correction.** The FIT decoder build requested
+  `cmake=4.3.4-r0` from Alpine Edge. The first fatal output was
+  `ERROR: unable to select packages`. Edge offered `cmake-4.5.1-r0`,
+  which could not satisfy that pin. The decoder builder now installs
+  CMake 4.5.1 from binary wheels with SHA-256 hashes for both target
+  architectures. The pinned vcpkg tool manifest specifies CMake 4.4.0.
+  [Published wheels](https://pypi.org/project/cmake/4.5.1/)
+  · [Pinned vcpkg tool manifest](https://github.com/microsoft/vcpkg/blob/9e593bb18ea69cc5095e012465dcd675a822ed0d/scripts/vcpkg-tools.json).
+- **Local validation.** Both production image targets built and passed all
+  five FIT decoder tests on their deployment architectures. Both final images
+  decoded the fixture. The server image applied PostgreSQL and ClickHouse
+  migrations, returned healthy readiness checks, and served the web app.
+- **Recovery and prevention.** Verify the original failed candidate's
+  identity is absent from the live web and worker tasks before retiring
+  the pending receipt. Confirm both services and the successful receipt
+  for the next deployment. Building the exact portable worker target
+  in CI before reserving a production deployment would surface future
+  build failures before a receipt is created.
+  [Publication recovery](../deploy/README.md#publication-recovery).
+
 ## 2026-12-08 (UTC) — WHOOP cancellation fixture blocked iOS CI
 
 - **Impact and evidence.** The **Test WHOOP Expo bridge in Simulator** step
@@ -41947,3 +41977,44 @@ Local qualification and CI are separate from production throughput acceptance. T
   Check the original callback's telemetry for a Google revocation response
   before attributing any renewed consent prompt to this incident.
   [Google token revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke).
+
+## 2026-12-07 (UTC) — R2 listing interrupted import cleanup
+
+- **Impact and evidence.** At 17:22:25 UTC, the production worker skipped
+  orphan-object cleanup for one scheduled pass. Sentry recorded three HTTP 500
+  responses to `ListObjectsV2` on `dofek-imports` with prefix `imports/`,
+  followed by one handled `InternalError`. Axiom and Swarm logs corroborated
+  the same failure. The list runs after the upload-record repair loop and before
+  orphan deletions. No failed user upload was identified from this event.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7887254830/events/6a3c96c6cb474274935ad0b623dcbe7d/)
+  · [Deployed reconciler](https://github.com/Asherlc/dofek/blob/abe18343d37b0694b06447051414ee1ce2b6475f/src/jobs/file-upload-reconciliation.ts#L93-L111).
+- **Cause and recovery.** R2 returned server errors on all three attempts.
+  Cloudflare's public history did not identify a matching R2 incident, so the
+  provider-side cause remains unknown. At 17:25:50 UTC, a read-only
+  `ListObjectsV2` from the same worker container returned HTTP 200 on the first
+  attempt for the same bucket and prefix. Listing recovered without operator
+  intervention. The next cleanup pass runs on the existing 15-minute schedule.
+  Its completion was unverified.
+  [Cloudflare status history](https://www.cloudflarestatus.com/history)
+  · [Upload recovery runbook](file-upload-architecture.md#recovery-and-cleanup).
+- **Follow-up.** If the failure recurs, capture the R2 response request ID and
+  repeat the same read-only bucket and prefix listing from the worker. Sentry's
+  HTTP breadcrumbs identified the operation and retry count, while the generic
+  exception did not include provider request identifiers.
+
+## 2026-12-07 (UTC) — GitHub Actions disruption delayed PR #3629 verification
+
+- **Impact and evidence.** GitHub reported Actions queueing and execution delays
+  at 19:32 UTC. At 19:50 UTC the CI workflow for the updated PR head had yet to
+  appear in `gh run list`, delaying merge verification. No production user
+  impact was identified from the delay. [GitHub incident](https://www.githubstatus.com/incidents/53t083fsgv4t)
+  · [PR #3629](https://github.com/Asherlc/dofek/pull/3629).
+- **Cause and validation.** GitHub applied mitigations and reported a remaining
+  backlog. GitHub had not published the underlying cause at the time of the
+  check. The earlier failed PR run had separately exposed an account-erasure
+  test fixture that returned HTTP 500 to both Brevo and PostHog while expecting
+  a single failure. The updated fixture isolates the failing vendor, and focused
+  network fixtures cover the missing upstream 5xx branches. The full local
+  server unit suite and affected mutation checks passed. [Earlier failed unit job](https://github.com/Asherlc/dofek/actions/runs/47890873120/job/146881384427).
+- **Follow-up.** Verify the required checks on the PR head as Actions processes
+  the backlog. Merge verification remains pending until those checks finish.

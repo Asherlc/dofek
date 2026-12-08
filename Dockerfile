@@ -20,15 +20,18 @@ RUN apk add --no-cache build-base && \
     certifi==2026.10.19
 
 # ── Native FIT decoder: CMake + vcpkg ────────────────────────────────
-FROM alpine:3.24 AS fit-decoder-build
+FROM python:3.13.18-alpine3.24 AS fit-decoder-build
 ENV VCPKG_ROOT=/opt/vcpkg
 ENV VCPKG_FORCE_SYSTEM_BINARIES=1
 ARG VCPKG_COMMIT=9e593bb18ea69cc5095e012465dcd675a822ed0d
+RUN pip install --no-cache-dir --only-binary=:all: --require-hashes --requirement /dev/stdin <<'PYEOF'
+cmake==4.5.1 \
+    --hash=sha256:01854c444de79634a0d7fc98d70fb6a06a9d42bee316efb09623fe35f2b9fa83 \
+    --hash=sha256:fd34cff601237196e9354adec94db05db73cecb4a0edd6d0574b58361e3b75c5
+PYEOF
 RUN apk add --no-cache \
       bash \
       build-base \
-      --repository https://dl-cdn.alpinelinux.org/alpine/edge/main \
-      cmake=4.3.4-r0 \
       curl \
       git \
       linux-headers \
@@ -40,6 +43,7 @@ RUN apk add --no-cache \
     git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT" && \
     git -C "$VCPKG_ROOT" checkout "$VCPKG_COMMIT" && \
     "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
 WORKDIR /src/native/fit-decoder
 COPY native/fit-decoder ./
 COPY src/fit/fixtures/test.fit /src/src/fit/fixtures/test.fit
