@@ -19,6 +19,7 @@ export async function persistClimbingLogActivityObservation(
       activityObservation?: {
         recordedAt: string;
         gymExternalId?: string | null;
+        sourceSessionId?: string;
       };
     };
     activityId: string | null;
@@ -43,8 +44,9 @@ export async function persistClimbingLogActivityObservation(
         WHERE id = ${known.id}::uuid`);
     return { activityId, observed: false };
   }
+  const { recordedAt, gymExternalId, sourceSessionId } = source.activityObservation;
   const facts = {
-    startedAt: new Date(source.activityObservation.recordedAt),
+    startedAt: new Date(recordedAt),
     endedAt: null,
     activityType: {
       canonicalType: "climbing",
@@ -52,9 +54,13 @@ export async function persistClimbingLogActivityObservation(
       modality: null,
     } as const,
     sourceName: source.sourceName ?? null,
-    raw: source.activityObservation.gymExternalId
-      ? { gymExternalId: source.activityObservation.gymExternalId }
-      : null,
+    raw:
+      gymExternalId || sourceSessionId
+        ? {
+            ...(gymExternalId ? { gymExternalId } : {}),
+            ...(sourceSessionId ? { sourceSessionId } : {}),
+          }
+        : null,
   };
   const row = await upsertProviderActivity(
     db,

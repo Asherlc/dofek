@@ -12,6 +12,8 @@ origin_labels AS (
         lowerUTF8(trim(BOTH ' ' FROM JSONExtractString(coalesce(raw, '{}'), 'device_name'))) AS raw_device_label,
         lowerUTF8(trim(BOTH ' ' FROM JSONExtractString(coalesce(raw, '{}'), 'platform'))) AS platform_label,
         lowerUTF8(trim(BOTH ' ' FROM JSONExtractString(coalesce(raw, '{}'), 'deviceType'))) AS device_type_label,
+        nullIf(trim(BOTH ' ' FROM JSONExtractString(coalesce(raw, '{}'), 'sourceSessionId')), '') AS source_session_id,
+        nullIf(trim(BOTH ' ' FROM JSONExtractString(coalesce(raw, '{}'), 'metadata', 'BoardseshSessionId')), '') AS exported_boardsesh_session_id,
         if(provider_id = 'peloton'
             AND lowerUTF8(trim(BOTH ' ' FROM JSONExtractString(coalesce(raw, '{}'), 'platform'))) = 'whoop'
             AND lowerUTF8(trim(BOTH ' ' FROM JSONExtractString(coalesce(raw, '{}'), 'deviceType'))) = 'whoop'
@@ -37,7 +39,12 @@ origin_hints AS (
             provider_id = 'strava' AND source_label = 'peloton bike', 'peloton',
             ''
         ) AS label_provider,
-        if(provider_id = 'apple_health' AND source_bundle = 'com.strava.strava', 'strava', '') AS bundle_provider,
+        multiIf(
+            provider_id = 'apple_health' AND source_bundle = 'com.strava.strava', 'strava',
+            provider_id = 'apple_health' AND source_bundle = 'com.boardsesh.app'
+                AND exported_boardsesh_session_id IS NOT NULL, 'boardsesh',
+            ''
+        ) AS bundle_provider,
         multiIf(
             provider_id = 'strava' AND match(raw_device_label, '^garmin edge( |$)'), 'garmin',
             provider_id = 'strava' AND match(raw_device_label, '^wahoo elemnt( |$)'), 'wahoo',
@@ -73,6 +80,7 @@ origin_matches AS (
         AND upstream.provider_id = downstream.upstream_provider
         AND upstream.activity_id != downstream.activity_id
     WHERE NOT downstream.conflicting
+        AND downstream.upstream_provider != 'boardsesh'
         AND (downstream.copy_provider IS NULL
             OR lowerUTF8(replaceAll(upstream.external_id, '-', '')) = lowerUTF8(replaceAll(downstream.external_id, '-', '')))
         AND (downstream.provider_id != 'strava'
@@ -81,12 +89,36 @@ origin_matches AS (
     GROUP BY downstream.user_id, downstream.group_id, downstream.activity_id
     HAVING count() = 1
 ),
+boardsesh_sessions AS (
+    SELECT
+        user_id, group_id, source_session_id,
+        argMin(activity_id, toString(activity_id)) AS upstream_id
+    FROM origin_members
+    WHERE provider_id = 'boardsesh' AND source_session_id IS NOT NULL
+    GROUP BY user_id, group_id, source_session_id
+),
+boardsesh_matches AS (
+    SELECT
+        downstream.user_id AS user_id, downstream.group_id AS group_id,
+        session.upstream_id AS upstream_id, downstream.activity_id AS downstream_id,
+        'raw.metadata.BoardseshSessionId' AS evidence_field,
+        assumeNotNull(session.source_session_id) AS evidence_value
+    FROM origin_members AS downstream
+    INNER JOIN boardsesh_sessions AS session
+        ON session.user_id = downstream.user_id AND session.group_id = downstream.group_id
+        AND session.source_session_id = downstream.exported_boardsesh_session_id
+    WHERE downstream.upstream_provider = 'boardsesh' AND NOT downstream.conflicting
+),
 origin_group_edges AS (
     SELECT
         user_id,
         group_id,
         arraySort(groupArray(tuple(upstream_id, downstream_id, evidence_field, evidence_value))) AS edges
-    FROM origin_matches
+    FROM (
+        SELECT user_id, group_id, upstream_id, downstream_id, evidence_field, evidence_value FROM origin_matches
+        UNION ALL
+        SELECT user_id, group_id, upstream_id, downstream_id, evidence_field, evidence_value FROM boardsesh_matches
+    )
     GROUP BY user_id, group_id
 ),
 origin_graphs AS (
@@ -131,14 +163,18 @@ origin_decisions AS (
         group_id,
         any(member_ids) AS group_member_ids,
         any(edges) AS group_edges,
-        any(arrayConcat(if(length(strong_export_ids) > 0, strong_export_ids, strong_health_ids), hang_ten_ids, apple_watch_ids, native_peloton_ids, kaya_ids)) AS initiating_origins,
+        any(arrayConcat(
+            if(length(strong_export_ids) > 0, strong_export_ids, strong_health_ids),
+            hang_ten_ids, apple_watch_ids, native_peloton_ids, kaya_ids,
+            arrayDistinct(arrayMap(edge -> edge.1, arrayFilter(edge -> edge.3 = 'raw.metadata.BoardseshSessionId', edges)))
+        )) AS initiating_origins,
         max(conflicting) OR max(has(reached, member_id)) AS invalid,
         arraySort(groupArrayIf(member_id, length(arrayDistinct(arrayConcat([member_id], reached))) = length(member_ids))) AS roots
     FROM origin_reachability
     GROUP BY user_id, group_id
 ),
 origin_selections AS (
-    -- Kaya, Strong, Hang Ten, Apple Watch, and native Peloton bikes initiate by policy; copy edges remain evidence-only.
+    -- A matched BoardSesh session supplies one initiator alongside existing recording-app candidates.
     SELECT
         *,
         multiIf(

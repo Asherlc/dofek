@@ -476,7 +476,9 @@ CROSS JOIN
           'sourceBundle', r.raw -> 'sourceBundle',
           'device_name', r.raw -> 'device_name',
           'platform', r.raw -> 'platform',
-          'deviceType', r.raw -> 'deviceType'
+          'deviceType', r.raw -> 'deviceType',
+          'sourceSessionId', r.raw -> 'sourceSessionId',
+          'metadata', JSONB_BUILD_OBJECT('BoardseshSessionId', r.raw #> '{metadata,BoardseshSessionId}')
         )
       ) ORDER BY r.id) AS members
     FROM fitness.activity AS r

@@ -111,6 +111,7 @@ const sourceAttemptCountSchema = z
 const sourceActivityObservationSchema = z.strictObject({
   recordedAt: z.iso.datetime({ offset: true }),
   gymExternalId: z.string().trim().min(1).nullable().optional(),
+  sourceSessionId: z.string().trim().min(1).optional(),
 });
 const sourceLogSchema = climbingLogEntrySchema
   .pick({
