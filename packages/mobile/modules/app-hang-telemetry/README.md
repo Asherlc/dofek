@@ -21,9 +21,11 @@ baseline by first touching the runtime in `didFinishLaunchingWithOptions`.
 The `AppHangTelemetry` Expo module forwards a safe file-template route
 string from `recordHangTelemetryRoute(routeTemplate)` in
 [`index.ts`](./index.ts), computed by the root layout's
-`TelemetryRouteSync`. Screen overrides win (`/login`, `/account-deletion`,
-`/bootstrap`). Otherwise Expo Router `useSegments()` are joined with `/`.
-Use `"/"` for the root. Route parameters are never expanded. Templates stay
+`TelemetryRouteSync`. The native route values emitted for login, deletion
+status, and recovery loading are `login`, `account-deletion`, and
+`bootstrap`, with no leading slash. Otherwise ordinary template routes join
+Expo Router `useSegments()` with `/`, and the root emits `"/"`. Route
+parameters are never expanded. Templates stay
 as the file path declares them, for example `"activity/[id]"`.
 
 Each update is written as an `app_hang` breadcrumb with a per-process
