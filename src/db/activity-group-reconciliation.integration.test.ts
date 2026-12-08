@@ -44,6 +44,44 @@ describe("transactional activity group reconciliation", () => {
       VALUES (${id}, ${groupId}, ${userId}, ${provider}, ${id}, ${canonicalType}, ${canonicalType}, ${start}, ${end}, ${created})`);
     return { id, groupId };
   }
+  async function sourcedActivity(options: {
+    provider?: string;
+    start?: string;
+    end?: string | null;
+    created?: string;
+    canonicalType?: "yoga" | "stretching";
+    sourceName?: string | null;
+    name?: string | null;
+    raw?: Record<string, unknown>;
+  }) {
+    const id = randomUUID();
+    const groupId = randomUUID();
+    const canonicalType = options.canonicalType ?? "yoga";
+    await context.db.execute(sql`INSERT INTO fitness.activity
+      (id, group_id, user_id, provider_id, external_id, canonical_type, provider_type, started_at, ended_at, created_at, source_name, name, raw)
+      VALUES (${id}, ${groupId}, ${userId}, ${options.provider ?? "group-test-a"}, ${id}, ${canonicalType}, ${canonicalType}, ${options.start ?? "2026-09-01T08:00:00Z"}, ${options.end === undefined ? "2026-09-01T08:06:00Z" : options.end}, ${options.created ?? "2026-09-01T10:00:00Z"}, ${options.sourceName ?? null}, ${options.name ?? null}, ${JSON.stringify(options.raw ?? {})}::jsonb)`);
+    return { id, groupId };
+  }
+  const recordingRaw = (protocolType?: string) => ({
+    sourceBundle: "com.synthetic.alpha",
+    ...(protocolType ? { metadata: { protocolType } } : {}),
+  });
+  const malformedRecordingRaw = {
+    sourceBundle: "com.synthetic.alpha",
+    sourceName: 42,
+    protocolType: "prewod",
+    metadata: { protocolType: 42 },
+  };
+  const malformedImportedRaw = {
+    sourceName: 42,
+    protocolType: "activation",
+    metadata: { protocolType: 42 },
+  };
+  const expectSeparate = async (first: { id: string }, second: { id: string }) => {
+    expect((await membership(first.id))[0]?.group_id).not.toBe(
+      (await membership(second.id))[0]?.group_id,
+    );
+  };
   const reconcile = () =>
     context.db.transaction((transaction) => reconcileActivityGroups(transaction, userId));
   const membership = (id: string) =>
@@ -561,7 +599,6 @@ describe("transactional activity group reconciliation", () => {
     await reconcile();
     expect(await membership(second.id)).toEqual([{ group_id: first.groupId }]);
   });
-
   it("holds the per-user lock until transaction completion and leaves other users independent", async () => {
     await activity();
     const lock = (id: string) =>
@@ -576,7 +613,6 @@ describe("transactional activity group reconciliation", () => {
     });
     expect(await lock(userId)).toEqual([{ acquired: true }]);
   });
-
   it("retains inactive members with the original group during a split", async () => {
     const first = await activity();
     const second = await activity("group-test-b", undefined, undefined, "2026-09-02T10:00:00Z");
@@ -592,7 +628,6 @@ describe("transactional activity group reconciliation", () => {
     expect(await membership(second.id)).toEqual([{ group_id: first.groupId }]);
     expect((await membership(third.id))[0]?.group_id).not.toBe(first.groupId);
   });
-
   it("rolls membership and aliases back with the enclosing canonical transaction", async () => {
     const first = await activity();
     const second = await activity("group-test-b", undefined, undefined, "2026-09-02T10:00:00Z");
@@ -605,5 +640,346 @@ describe("transactional activity group reconciliation", () => {
     expect(await membership(first.id)).toEqual([{ group_id: first.groupId }]);
     expect(await membership(second.id)).toEqual([{ group_id: second.groupId }]);
     expect(await aliases()).toEqual([]);
+  });
+  it.each([
+    { title: "Synthetic Alpha - Warm-up", protocol: "prewod" },
+    { title: "Synthetic Alpha - Session", protocol: undefined },
+    { title: "Synthetic Alpha - Daily Mobility", protocol: "daily" },
+    { title: "Synthetic Alpha - Bouldering Activation", protocol: "prewod" },
+    { title: "Synthetic Alpha\t-\tBouldering Activation", protocol: "prewod" },
+    { title: "Synthetic Alpha - Deactivation", protocol: "postwod" },
+    { title: "Synthetic Alpha - Warm-up", recordingRaw: malformedRecordingRaw },
+    { title: "Synthetic Alpha - Session", protocol: "prewod", importedRaw: malformedImportedRaw },
+  ])("merges 360s yoga/stretching copies shifted 70s with $title", async (testCase) => {
+    const { title } = testCase;
+    const protocol = "protocol" in testCase ? testCase.protocol : undefined;
+    const recordingRawOverride = "recordingRaw" in testCase ? testCase.recordingRaw : undefined;
+    const importedRaw = "importedRaw" in testCase ? testCase.importedRaw : undefined;
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      created: "2026-09-01T09:00:00Z",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRawOverride ?? recordingRaw(protocol),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      name: title,
+      raw: importedRaw,
+    });
+    await reconcile();
+    expect(await membership(imported.id)).toEqual([{ group_id: recording.groupId }]);
+    expect(await membership(recording.id)).toEqual([{ group_id: recording.groupId }]);
+  });
+  it("merges swapped types when explicit labels and structured protocols agree after normalization", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "stretching",
+      created: "2026-09-01T09:00:00Z",
+      sourceName: "Synthetic Alpha",
+      raw: { sourceBundle: "com.synthetic.alpha", protocolType: "activation" },
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "yoga",
+      sourceName: "  synthetic   ALPHA ",
+      raw: { metadata: { protocolType: "warm-up" } },
+    });
+    await reconcile();
+    expect(await membership(imported.id)).toEqual([{ group_id: recording.groupId }]);
+  });
+  it("keeps a sport-qualified title protocol that conflicts with the structured protocol separate", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("daily"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Bouldering Activation",
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it("normalizes leading and trailing tabs in recording labels", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      created: "2026-09-01T09:00:00Z",
+      sourceName: "\tSynthetic Alpha\t",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      sourceName: "synthetic alpha",
+      raw: { metadata: { protocolType: "activation" } },
+    });
+    await reconcile();
+    expect(await membership(imported.id)).toEqual([{ group_id: recording.groupId }]);
+  });
+  it("keeps a different recording brand separate", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      sourceName: "Synthetic Beta",
+      name: "Synthetic Beta - Warm-up",
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it("keeps conflicting structured protocols separate", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      sourceName: "Synthetic Alpha",
+      raw: { metadata: { protocolType: "postwod" } },
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it("keeps a title protocol that conflicts with the structured protocol separate", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("daily"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Recovery / Cool-down",
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it.each([
+    { label: "exactly 80% overlap", start: "2026-09-01T08:01:12Z", end: "2026-09-01T08:07:12Z" },
+    { label: "below 80% overlap", start: "2026-09-01T08:01:20Z", end: "2026-09-01T08:07:20Z" },
+    { label: "unequal durations", start: "2026-09-01T08:00:00Z", end: "2026-09-01T08:08:00Z" },
+  ])("keeps $label separate despite matching attribution", async ({ start, end }) => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start,
+      end,
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it("keeps a recording with a missing end separate", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      end: null,
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it("does not use synthesized one-hour ends as recorded durations", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      end: null,
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:10:00Z",
+      end: null,
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it.each(["My Synthetic Alpha Session - Warm-up", "Synthetic Alpha - "])(
+    "keeps an incomplete app title claim separate: %s",
+    async (name) => {
+      const recording = await sourcedActivity({
+        canonicalType: "yoga",
+        sourceName: "Synthetic Alpha",
+        raw: recordingRaw("prewod"),
+      });
+      const imported = await sourcedActivity({
+        provider: "group-test-b",
+        start: "2026-09-01T08:01:10Z",
+        end: "2026-09-01T08:07:10Z",
+        canonicalType: "stretching",
+        name,
+        raw: { metadata: { protocolType: "activation" } },
+      });
+      await reconcile();
+      await expectSeparate(recording, imported);
+    },
+  );
+
+  it("keeps contradictory imported explicit labels separate", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      sourceName: "Synthetic Alpha",
+      name: "Synthetic Alpha - Warm-up",
+      raw: { sourceName: "Synthetic Beta" },
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it("keeps an import carrying its own writer bundle separate", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("activation"),
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it("does not merge one recording matching two imports", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const firstImport = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:00Z",
+      end: "2026-09-01T08:07:00Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    const secondImport = await sourcedActivity({
+      provider: "strava",
+      start: "2026-09-01T07:59:00Z",
+      end: "2026-09-01T08:05:00Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    await reconcile();
+    await expectSeparate(recording, firstImport);
+    await expectSeparate(recording, secondImport);
+    await expectSeparate(firstImport, secondImport);
+  });
+  it("keeps grouped same-type recordings separate from an import matching both", async () => {
+    const firstRecording = await sourcedActivity({
+      canonicalType: "yoga",
+      created: "2026-09-01T09:00:00Z",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const secondRecording = await sourcedActivity({
+      start: "2026-09-01T08:00:20Z",
+      end: "2026-09-01T08:06:20Z",
+      created: "2026-09-01T09:01:00Z",
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:00Z",
+      end: "2026-09-01T08:07:00Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    await reconcile();
+    expect(await membership(secondRecording.id)).toEqual([{ group_id: firstRecording.groupId }]);
+    await expectSeparate(firstRecording, imported);
+  });
+  it("ignores deleted and other-user matches when deciding uniqueness and eligibility", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      created: "2026-09-01T09:00:00Z",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const deletedDuplicate = await sourcedActivity({
+      start: "2026-09-01T08:01:00Z",
+      end: "2026-09-01T08:07:00Z",
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    await context.db.execute(
+      sql`UPDATE fitness.activity SET deleted_at = now() WHERE id = ${deletedDuplicate.id}`,
+    );
+    const owner = userId;
+    userId = randomUUID();
+    await context.db.execute(
+      sql`INSERT INTO fitness.user_profile (id, name) VALUES (${userId}, 'Other owner')`,
+    );
+    const otherRecording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const otherImport = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    userId = owner;
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    await reconcile();
+    expect(await membership(imported.id)).toEqual([{ group_id: recording.groupId }]);
+    await expectSeparate(otherRecording, otherImport);
   });
 });

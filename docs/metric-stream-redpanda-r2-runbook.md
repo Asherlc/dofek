@@ -170,7 +170,7 @@ stops on an empty truncated page. Successive passes finish the current sweep
 before earlier unresolved receipts are retried. Unreadable objects do not
 block later objects in the same sweep. The trigger clears the cursor and queues
 a new revision when a change to tracked fields leaves the activity eligible for
-reconciliation. [Activity reconciliation trigger](../drizzle/0200_activity_imu_reconciliation_outbox.sql)
+reconciliation. [Activity reconciliation trigger](../drizzle/0202_activity_imu_reconciliation_outbox.sql)
 
 For a historical replay, confirm the account ID and canonical activity group ID
 in the application database. Identify the specific gzip JSONL objects for the

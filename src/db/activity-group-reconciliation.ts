@@ -44,7 +44,13 @@ export async function reconcileActivityGroups(
         first_value(a.id) OVER (PARTITION BY g.id ORDER BY a.created_at, a.id) AS manual_merge_anchor_id,
         first_value(a.id) OVER (PARTITION BY g.id ORDER BY a.created_at, a.id) AS anchor_activity_id,
         a.provider_id, a.external_id, a.canonical_type, a.provider_type, a.started_at,
-        a.ended_at AS recorded_ended_at,
+        a.ended_at AS recorded_ended_at, a.source_name, a.name,
+        jsonb_strip_nulls(jsonb_build_object(
+          'sourceBundle', a.raw -> 'sourceBundle',
+          'sourceName', a.raw -> 'sourceName',
+          'protocolType', a.raw -> 'protocolType',
+          'metadata', jsonb_strip_nulls(jsonb_build_object('protocolType', a.raw #> '{metadata,protocolType}'))
+        )) AS raw,
         copy.provider_id AS upstream_provider_id, copy.external_id AS upstream_external_id,
         CASE WHEN a.provider_type <> 'climbing_log'
           THEN COALESCE(a.ended_at, a.started_at + interval '1 hour') END AS ended_at
@@ -52,6 +58,29 @@ export async function reconcileActivityGroups(
       JOIN fitness.activity a ON a.group_id = g.id AND a.user_id = g.user_id
       LEFT JOIN LATERAL fitness.activity_copy_identity(a.provider_id, a.external_id, a.raw) AS copy ON true
       WHERE g.user_id = ${userId}::uuid AND a.deleted_at IS NULL AND a.provider_absent_at IS NULL
+    ), recording_app_candidates AS (
+      SELECT
+        a.id AS recording_id,
+        b.id AS imported_id,
+        COUNT(*) OVER (PARTITION BY a.id) AS recording_count,
+        COUNT(*) OVER (PARTITION BY b.id) AS imported_count
+      FROM active a
+      JOIN active b ON a.id <> b.id
+        AND a.provider_id <> b.provider_id
+        AND a.provider_type <> 'climbing_log' AND b.provider_type <> 'climbing_log'
+        AND ((a.canonical_type = 'yoga' AND b.canonical_type = 'stretching')
+          OR (a.canonical_type = 'stretching' AND b.canonical_type = 'yoga'))
+        AND a.recorded_ended_at IS NOT NULL AND b.recorded_ended_at IS NOT NULL
+        AND EXTRACT(EPOCH FROM (a.recorded_ended_at - a.started_at)) > 0
+        AND EXTRACT(EPOCH FROM (a.recorded_ended_at - a.started_at))
+            = EXTRACT(EPOCH FROM (b.recorded_ended_at - b.started_at))
+        AND a.started_at < b.ended_at AND a.ended_at > b.started_at
+        AND EXTRACT(EPOCH FROM (LEAST(a.ended_at, b.ended_at) - GREATEST(a.started_at, b.started_at))) * 5
+            > EXTRACT(EPOCH FROM (a.recorded_ended_at - a.started_at)) * 4
+        AND fitness.activity_recording_app_match(
+              a.source_name, a.raw,
+              b.source_name, b.name, b.raw
+            ) IS NOT NULL
     ), pair_metrics AS (
       SELECT a.id AS activity_id, b.id AS overlapping_activity_id,
         a.provider_id AS provider_a, b.provider_id AS provider_b,
@@ -88,6 +117,10 @@ export async function reconcileActivityGroups(
         AND recorded.recorded_ended_at IS NOT NULL
         AND observation.recorded_at BETWEEN recorded.started_at AND recorded.recorded_ended_at
       WHERE observation.user_id = ${userId}::uuid
+      UNION
+      SELECT recording_id, imported_id
+      FROM recording_app_candidates
+      WHERE recording_count = 1 AND imported_count = 1
     ), overlap_edges AS (
       SELECT activity_id, array_agg(overlapping_activity_id) AS overlapping_activity_ids
       FROM matching_pairs

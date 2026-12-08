@@ -33,6 +33,17 @@ function edge(
   };
 }
 describe("buildActivitySourceTree", () => {
+  it("shows an inferred match as another source without drawing a transfer", () => {
+    const tree = buildActivitySourceTree(
+      origin,
+      [link("a", "wahoo"), link("copy")],
+      [{ ...edge("a", "copy"), field: "recording_app_match", value: "synthetic recorder" }],
+    );
+
+    expect(tree.primary).toMatchObject({ id: "a", children: [] });
+    expect(tree.otherSources.map((node) => node.id)).toEqual(["copy"]);
+  });
+
   it("collapses observations per source session while preserving primary placement and evidence endpoints", () => {
     const sessions = [
       {

@@ -42071,3 +42071,30 @@ Local qualification and CI are separate from production throughput acceptance. T
   The reconnect journal records a Bluetooth timeout and a later history
   window with zero managed history requests and zero historical IMU packets.
   [Sanitized production results](evidence/2026-12-08-whoop-motion-recheck.json)
+
+## 2026-12-08 (UTC) — Activity deduplication exceeded the scoped SQL limit
+
+- **Impact and evidence.** The integration command
+  `pnpm exec vitest run --project integration --coverage --shard=3/5` failed
+  during the 10,000-activity incremental refresh for PR #3636. The first
+  fatal error was ClickHouse code 62, `Max query size exceeded`. The
+  `deduped_activities` insert was 263,542 bytes against a 262,144-byte
+  limit. Production was unaffected.
+  [Integration job](https://github.com/Asherlc/dofek/actions/runs/48170306957/job/147847413738)
+  · [PR #3636](https://github.com/Asherlc/dofek/pull/3636).
+- **Cause.** The recording-app match repeated SQL expressions in a model
+  that already carries a 213,336-byte encoded activity scope. The same
+  revision's integrity tests scored 68.49% against the 75% mutation floor,
+  and spell check rejected an identifier and protocol fixture terms.
+  [Mutation job](https://github.com/Asherlc/dofek/actions/runs/48170306957/job/147847712838)
+  · [Spell check job](https://github.com/Asherlc/dofek/actions/runs/48170306957/job/147846239813).
+- **Correction.** Reuse normalized source labels, title parsing, duration,
+  and pair bounds in the ClickHouse model. Add integrity cases for invalid
+  origin evidence and mismatched copy intervals. Register the protocol
+  vocabulary used by the fixtures.
+- **Validation and follow-up.** The local 10,000-activity incremental
+  insert succeeded at 260,243 bytes, leaving 1,901 bytes below the parser
+  limit. The affected mutation shard killed all 60 mutants and spell check
+  passed. Verify the same checks on the updated PR head. If this limit is
+  reached again, use the full statement sizes from the scoped refresh
+  test, including dbt's incremental insert and introspection wrappers.
