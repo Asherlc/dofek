@@ -2,11 +2,17 @@ import Foundation
 
 /// Converts captured protocol fields to the existing ingestion API's raw sample contract.
 enum WhoopBleSampleSerializer {
+    /// Recorded time of one decoded IMU sample: frame clock plus the sample's
+    /// fractional position within its frame.
+    static func recordedTime(_ sample: WhoopImuSample) -> TimeInterval {
+        let interval = sample.samplesInFrame > 0 ? 1.0 / Double(sample.samplesInFrame) : 0.01
+        return timestamp(sample.timestampSeconds, sample.subSeconds) + Double(sample.sampleIndex) * interval
+    }
+
     static func imu(_ samples: [WhoopImuSample]) -> [[String: Any]] {
         let formatter = timestampFormatter()
         return samples.map { sample in
-            let interval = sample.samplesInFrame > 0 ? 1.0 / Double(sample.samplesInFrame) : 0.01
-            let time = timestamp(sample.timestampSeconds, sample.subSeconds) + Double(sample.sampleIndex) * interval
+            let time = recordedTime(sample)
             return [
                 "timestamp": formatter.string(from: Date(timeIntervalSince1970: time)),
                 "x": Double(sample.accelerometerX), "y": Double(sample.accelerometerY),

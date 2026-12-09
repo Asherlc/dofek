@@ -202,13 +202,28 @@ export const WhoopHistoryReconnectSummarySchema = z.object({
   managedHistoryEnabled: z.boolean(),
   historyRequestAttempted: z.boolean(),
   replayTerminalStatus: z.enum(["completed", "failed", "unresolved"]),
-  observationEndReason: z.enum(["deadline", "disconnect", "replacement", "captureFailure"]),
+  observationEndReason: z.enum([
+    "deadline",
+    "disconnect",
+    "replacement",
+    "captureFailure",
+    "wireCompletion",
+  ]),
   biometricReplayFrameCount: DiagnosticCountSchema,
   historicalImuPacketCount: DiagnosticCountSchema,
   historicalImuDecodedSampleCount: DiagnosticCountSchema,
   historicalImuQueuedSampleCount: DiagnosticCountSchema,
   historicalImuQueuedOldestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
   historicalImuQueuedNewestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
+  // Fields added with observed-transfer telemetry; older retained journals lack them.
+  observationSource: z.enum(["reconnectWindow", "observedTransfer"]).optional(),
+  historyStartMarkerCount: DiagnosticCountSchema.optional(),
+  historyEndMarkerCount: DiagnosticCountSchema.optional(),
+  historyCompleteMarkerCount: DiagnosticCountSchema.optional(),
+  biometricRecordedOldestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
+  biometricRecordedNewestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
+  historicalImuRecordedOldestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
+  historicalImuRecordedNewestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
 });
 
 export type WhoopHistoryReconnectSummary = z.infer<typeof WhoopHistoryReconnectSummarySchema>;

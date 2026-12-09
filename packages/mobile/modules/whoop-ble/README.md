@@ -406,9 +406,15 @@ reconnect adds one `history_reconnect_summary` event with an optional nested
 metadata summary: the bounded two-minute window, history capability and
 preference on that link, whether the existing request was sent, the replay's
 terminal status, and separate validated R18, `0x34`, decoded, and queued counts
-with exact source-time bounds. It never carries sample values or tokens; zero
-history still produces a summary, and an unresolved replay is not proof of no
-retained motion. See the [protocol runbook](https://github.com/Asherlc/dofek/blob/main/docs/whoop-ble-protocol.md#reconnect-history-telemetry)
+with exact source-time bounds. Historical activity outside that window opens
+an observation of up to 120 seconds. The summary counts validated history
+markers and reports separate R18 and `0x34` recorded-time bounds after the
+device erasure cutoff. R18 bounds also require an eligible receipt time. An
+active window counts all parsed `0x34` frames, including frames that yield zero
+samples. A `0x34` frame needs a full stream header to open a window. A
+reconnect window still produces a summary when it observes zero history. An
+unresolved replay leaves retained motion coverage inconclusive. See the
+[protocol runbook](https://github.com/Asherlc/dofek/blob/main/docs/whoop-ble-protocol.md#reconnect-history-telemetry)
 for the flattened Axiom fields and query. The history contains no sensor
 samples, reads do not consume events, and account erasure clears it.
 The [app diagnostics reporter](../../lib/whoop-ble-diagnostics.ts) sends each

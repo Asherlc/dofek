@@ -166,6 +166,9 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
                 frame, historicalRecordRetained: batch.retainedR18Frames.contains(index), send: sendHistoryCommand
             )
         }
+        // Persistence and this notification's whole frame loop have run, so a
+        // wire-completed observed transfer counts same-notification appends.
+        historyObserver.closeOnWireCompletionIfObserved()
         startManagedHistoryIfEnabled()
     }
 
@@ -177,8 +180,11 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         var batch = WhoopNotificationSamples()
         for (index, frame) in frames.enumerated() {
             let isBiometricR18 = WhoopBleSensorRecord.hasCapturedR18Layout(frame)
-            if let record = WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: deviceInfo, receivedAt: receivedAt) {
-                batch.records.append(record)
+            let sensorRecord = WhoopBleSensorRecord.serialize(
+                frame: frame, deviceInfo: deviceInfo, receivedAt: receivedAt
+            )
+            if let sensorRecord {
+                batch.records.append(sensorRecord)
                 if isBiometricR18 { batch.retainedR18Frames.insert(index) }
             }
             packetTypeCounts[frame.packetType, default: 0] += 1
@@ -198,14 +204,29 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
 
             let imuStart = batch.imu.count
             batch.imu.append(contentsOf: samples)
+            // Observe before selecting historical indices: a late valid frame can
+            // open an observed-transfer window, and its decoded IMU must then be
+            // durably queued and counted like reconnect-window traffic.
+            historyObserver.recordObservedFrame(
+                frame,
+                isBiometricR18: isBiometricR18,
+                // The serialized record's existing source time; the observer
+                // gates bounds on positive source seconds.
+                r18SourceTime: isBiometricR18 ? sensorRecord?.sourceTime : nil,
+                historicalImuSamples: samples,
+                context: WhoopBleHistoryObservationContext(
+                    managedHistorySupported: lastKnownHistorySupported,
+                    managedHistoryEnabled: managedHistoryPeripheralId != nil,
+                    receivedAt: receivedAt,
+                    status: { [weak self] in
+                        guard let self else { return (false, .unresolved) }
+                        return (self.historyOffload.didRequestHistory, self.historyOffload.terminalStatus)
+                    }
+                )
+            )
             if historyObserver.isActive, frame.packetType == WhoopBleConstants.packetTypeHistoricalIMU, !samples.isEmpty {
                 batch.historicalImuIndices.insert(integersIn: imuStart..<(imuStart + samples.count))
             }
-            historyObserver.recordFrame(
-                packetType: frame.packetType,
-                isBiometricR18: isBiometricR18,
-                historicalImuSampleCount: samples.count
-            )
             if let realtimeData = WhoopBleFrameParser.extractRealtimeData(from: frame) {
                 batch.realtime.append(realtimeData)
             }
