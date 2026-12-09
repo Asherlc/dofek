@@ -42154,6 +42154,13 @@ Local qualification and CI are separate from production throughput acceptance. T
   saving before disconnect is needed to establish whether the same offload
   can recover raw motion. The trace establishes transfer behavior and leaves
   raw flash contents unresolved.
+- **Raw-saving test setup.** The Mac probe discovered the WHOOP MG after
+  iPhone Bluetooth was turned off. The strap rejected the Mac's notification
+  subscription for insufficient encryption and its `GET_HELLO` write for
+  insufficient authentication. On the bonded iPhone, LightBlue listed the
+  strap but could not connect while iOS held the link. The trace confirmed
+  zero `0x69` writes. Dofek was relaunched and resumed IMU uploads. Testing
+  strap-side saving still requires issuing the command over the bonded link.
 - **Remaining risk and follow-up.** Installed iOS build `1.2.3314 (1796702831)`
   records history for up to two minutes after reconnect. The
   [expanded observer](https://github.com/Asherlc/dofek/pull/3654) landed after
