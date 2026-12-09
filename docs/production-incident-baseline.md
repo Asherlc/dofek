@@ -1,5 +1,29 @@
 # Production Incident Baseline
 
+## 2026-12-09 (UTC) — Redis timeout stopped the Fly sync runner
+
+- **Impact.** Fly's Kilter and Tension sync capacity went offline at 10:20 UTC.
+  Oracle's web, Redis, and worker services retained their running tasks, and
+  Axiom recorded web and worker activity after the exit. No affected user or
+  failed sync was identified in the evidence reviewed.
+  [Oracle handoff and Fly capacity](../deploy/fly-runner/README.md#production-setup).
+- **Evidence.** Fly readiness failed at 10:20:13 UTC. Sentry recorded an
+  uncaught `ioredis` `Command timed out` error at 10:20:15 UTC on Machine
+  `8dd959be564728`, release `18a97a31a`. The Oracle gateway logged two Fly
+  Redis connections closing about six seconds before the exception. Fly
+  reported `exit_code=0`, `oom_killed=false`, and `requested_stop=false` at
+  10:20:16 UTC.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7890469777/events/568010bd3b894817b8d8da339adc5e5e/).
+- **Cause and recovery.** The Machine's `on-failure` policy leaves it stopped
+  after exit code 0. The command that timed out, the reason it timed out, and
+  why the main process returned exit code 0 remain unresolved. The Machine
+  was still stopped at the last check. Recovery and prevention have yet to
+  be verified. After an authorized start, check readiness and a completed
+  Fly-attributed sync. For prevention, verify the entry point's exit status
+  under a Redis timeout before changing the restart behavior.
+  [Fly restart policy](https://docs.fly.io/machines/guides-examples/machine-restart-policy)
+  · [Sync attribution query](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs).
+
 ## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
 
 - **Impact and evidence.** The **Run SwiftLint** step for PR #3634 ran
