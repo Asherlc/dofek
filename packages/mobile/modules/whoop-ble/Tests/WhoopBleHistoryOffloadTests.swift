@@ -159,6 +159,26 @@ final class WhoopBleHistoryOffloadTests: XCTestCase {
         }
     }
 
+    func testAcknowledgesDistinctR18AndR21LayoutsAtTheSameRecordIndex() throws {
+        let chunk = try capture(347...408)
+        let records = chunk.filter { $0.frame.packetType == 0x2F }
+        let first = try XCTUnwrap(records.first)
+        let second = try XCTUnwrap(records.last)
+        var payload = Data(count: 1236)
+        payload.replaceSubrange(0..<13, with: first.frame.payload.prefix(13))
+        payload[1] = 21
+        let r21 = WhoopFrame(packetType: 0x2F, recordType: 21, dataTimestamp: first.frame.dataTimestamp,
+                             subSeconds: first.frame.subSeconds, payload: payload, rawData: first.frame.rawData)
+        let entries = chunk.map { entry in
+            entry.number == second.number ? CaptureEntry(number: entry.number, handle: entry.handle, frame: r21) : entry
+        }
+        var offload = WhoopBleHistoryOffload()
+        let commands = Commands()
+        offload.start(send: commands.send)
+        replay(entries, into: &offload, commands: commands)
+        XCTAssertEqual(commands.bodies.map { $0[1] }, [0x22, 0x16, 0x17])
+    }
+
     func testCancellationPreventsLateEndAndDuplicateEndCannotRetrim() throws {
         let beforeEnd = try capture(347...407)
         let end = try capture(408...408)

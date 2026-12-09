@@ -13,6 +13,12 @@ struct WhoopBleSensorRecord {
             && frame.recordType == 18 && frame.payload[2] == 0x80
     }
 
+    static func hasCapturedHistoricalClock(_ frame: WhoopFrame) -> Bool {
+        frame.hasFormatOneHeader && (hasCapturedR18Layout(frame) || frame.isHistoricalR21
+            || (frame.packetType == WhoopBleConstants.packetTypeHistoricalData && frame.recordType == 26
+                && frame.rawData.count == 88 && frame.payload[2] == 0x80))
+    }
+
     private static func isImuPacket(_ frame: WhoopFrame) -> Bool {
         frame.rawData.count >= 13 && frame.hasFormatOneHeader
             && (frame.packetType == WhoopBleConstants.packetTypeRealtimeIMU
@@ -34,7 +40,7 @@ struct WhoopBleSensorRecord {
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         // The parsed payload includes the checksum. Both clock fields must precede it.
         let hasImuClock = isImu && frame.payload.count >= 17 && frame.dataTimestamp > 0
-        let sourceTime = hasCapturedR18Layout(frame) || hasImuClock
+        let sourceTime = hasCapturedHistoricalClock(frame) || hasImuClock
             ? TimeInterval(frame.dataTimestamp) + TimeInterval(frame.subSeconds) / 32_768
             : nil
         return Self(payload: [

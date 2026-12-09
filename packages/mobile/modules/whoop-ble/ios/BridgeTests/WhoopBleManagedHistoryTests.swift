@@ -14,7 +14,71 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
 
     func testHistoricalR21StagesSamplesForPassiveAndManagedTransfers() throws {
         for managed in [false, true] {
-            try exerciseHistory(managed: managed, storageAvailable: true, historicalLayout: 21)
+            try exerciseHistory(managed: managed, storageAvailable: true, historicalLayouts: [18, 21, 26])
+        }
+    }
+
+    func testFullHistoryRecordingReappliesOnlyAnExplicitStrapPreference() throws {
+        let (context, module) = try makeModule()
+        defer { withExtendedLifetime(context) {} }
+        let uploader = try module.uploader
+        try uploader.configure(userId: UUID().uuidString, serverURL: "https://example.com", token: "test", headers: [:])
+        defer { XCTAssertNoThrow(try uploader.disable()) }
+        let peripheral = HistoryTestPeripheral()
+        let otherPeripheral = HistoryTestPeripheral()
+        let manager = module.connectionManager
+        try manager.syncOnBleQueue {
+            defer { module.watchdog.stop() }
+            module.captureSuspended = false
+            let command = CBMutableCharacteristic(type: CBUUID(string: "FD4B"), properties: .write,
+                                                  value: nil, permissions: .writeable)
+            let response = CBMutableCharacteristic(type: CBUUID(string: "FD4C"), properties: .notify,
+                                                   value: nil, permissions: .readable)
+            func ready(_ strap: HistoryTestPeripheral) {
+                manager.setConnectedPeripheral(strap)
+                manager.setDiscoveredCharacteristics(cmdCharacteristic: command,
+                                                     cmdResponseCharacteristic: response, dataCharacteristic: nil)
+                manager.setState(.ready)
+                module.publishReadyConnection(peripheralId: strap.identifier.uuidString, peripheralName: nil,
+                                              wasStreaming: false, supportsFullHistory: true)
+            }
+            func disconnect(_ strap: HistoryTestPeripheral) {
+                manager.setConnectedPeripheral(nil)
+                manager.setState(.idle)
+                module.connectionManagerDidDisconnect(manager, peripheralId: strap.identifier.uuidString, error: nil)
+            }
+
+            ready(peripheral)
+            XCTAssertTrue(peripheral.writes.allSatisfy { $0[10] != 0x69 })
+            try module.setFullHistoryRecordingEnabled(peripheralId: peripheral.identifier.uuidString, enabled: true)
+            let enable = try XCTUnwrap(peripheral.writes.last)
+            XCTAssertEqual(Array(enable[10..<16]), [0x69, 1, 1, 0, 0, 0])
+            XCTAssertEqual(module.fullHistoryRecording.status, .waiting)
+            module.connectionManager(manager, didReceiveCommandResponse: Self.recordingReply(to: enable, result: 1))
+            XCTAssertEqual(module.fullHistoryRecording.status, .accepted)
+            XCTAssertFalse(try uploader.isManagedHistoryEnabled(for: peripheral.identifier))
+
+            disconnect(peripheral)
+            ready(otherPeripheral)
+            XCTAssertTrue(otherPeripheral.writes.allSatisfy { $0[10] != 0x69 })
+            disconnect(otherPeripheral)
+            ready(peripheral)
+            XCTAssertEqual(peripheral.writes.filter { $0[10] == 0x69 }.count, 2)
+            XCTAssertEqual(module.fullHistoryRecording.status, .waiting)
+            disconnect(peripheral)
+            try module.setFullHistoryRecordingEnabled(peripheralId: peripheral.identifier.uuidString, enabled: false)
+            XCTAssertEqual(peripheral.writes.filter { $0[10] == 0x69 }.count, 2)
+            XCTAssertEqual(try uploader.fullHistoryPreference(for: peripheral.identifier), .disablePending)
+
+            ready(peripheral)
+            let disable = try XCTUnwrap(peripheral.writes.last)
+            XCTAssertEqual(Array(disable[10..<16]), [0x69, 1, 0, 0, 0, 0])
+            module.connectionManager(manager, didReceiveCommandResponse: Self.recordingReply(to: disable, result: 1))
+            XCTAssertEqual(module.fullHistoryRecording.status, .accepted)
+            XCTAssertNil(try uploader.fullHistoryPreference(for: peripheral.identifier))
+            disconnect(peripheral)
+            ready(peripheral)
+            XCTAssertEqual(peripheral.writes.filter { $0[10] == 0x69 }.count, 3)
         }
     }
 
@@ -265,7 +329,7 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
 
     private func exerciseHistory(
         managed: Bool, storageAvailable: Bool, otherSyncDuringRestoration: Bool = false,
-        historicalLayout: UInt8 = 18
+        historicalLayouts: [UInt8] = [18]
     ) throws {
         let (context, module) = try makeModule()
         defer { withExtendedLifetime(context) {} }
@@ -276,10 +340,10 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
         let command = CBMutableCharacteristic(type: CBUUID(string: "FD4B"), properties: .write,
                                               value: nil, permissions: .writeable)
         if managed { try uploader.setManagedHistoryEnabled(true, for: peripheral.identifier) }
-        let expectedImu = historicalLayout == 21 ? 100 : 0
+        let expectedImu = historicalLayouts.contains(21) ? 100 : 0
         peripheral.onWrite = { data in
             if data[10] == 0x17 {
-                XCTAssertEqual(try? uploader.sampleCount(stream: .sensorRecords), 1)
+                XCTAssertEqual(try? uploader.sampleCount(stream: .sensorRecords), historicalLayouts.count)
                 XCTAssertEqual(try? uploader.sampleCount(stream: .imu), expectedImu)
             }
         }
@@ -313,24 +377,39 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
             }
 
             if !storageAvailable { try uploader.disable() }
-            var record = Data([0x2F, historicalLayout, 0x80]) + Data(count: historicalLayout == 21 ? 1229 : 109)
-            if historicalLayout == 21 {
-                record[16] = 100
-                record[622] = 100
+            let seconds = UInt32(Date().timeIntervalSince1970)
+            let records = try historicalLayouts.reduce(into: Data()) { data, layout in
+                data += try Self.historicalRecord(layout: layout, seconds: seconds)
             }
-            var seconds = UInt32(Date().timeIntervalSince1970).littleEndian
-            withUnsafeBytes(of: &seconds) { record.replaceSubrange(7..<11, with: $0) }
             var end = Data([0x31, 0, 2]) + Data(count: 21)
-            end[9] = 1 // One complete historical record in this notification.
+            end[9] = UInt8(historicalLayouts.count)
             end[13] = 4 // A normal, nonempty trim cursor.
             let nextData = otherSyncDuringRestoration ? start.dropFirst(splitIndex) : start
-            module.connectionManager(manager, didReceiveData: nextData + Self.frame(record) + Self.frame(end))
+            module.connectionManager(manager, didReceiveData: nextData + records + Self.frame(end))
 
             let historyCommands = peripheral.writes.map { $0[10] }.filter { [0x16, 0x17, 0x22].contains($0) }
             XCTAssertEqual(historyCommands, expectedToRequest ? (storageAvailable ? [0x22, 0x16, 0x17] : [0x22, 0x16]) : [])
-            XCTAssertEqual(try uploader.sampleCount(stream: .sensorRecords), storageAvailable ? 1 : 0)
+            XCTAssertEqual(try uploader.sampleCount(stream: .sensorRecords), storageAvailable ? historicalLayouts.count : 0)
             XCTAssertEqual(try uploader.sampleCount(stream: .imu), storageAvailable ? expectedImu : 0)
         }
+    }
+
+    private static func historicalRecord(layout: UInt8, seconds: UInt32) throws -> Data {
+        let bodyLength = try XCTUnwrap([18: 112, 21: 1232, 26: 76][Int(layout)])
+        var body = Data([0x2F, layout, 0x80]) + Data(count: bodyLength - 3)
+        // In the capture R18 and R21 share an index and R26 may carry an earlier one.
+        body[3] = layout == 26 ? 1 : 2
+        var recordedAt = seconds.littleEndian
+        withUnsafeBytes(of: &recordedAt) { body.replaceSubrange(7..<11, with: $0) }
+        if layout == 21 {
+            body[16] = 100
+            body[622] = 100
+        }
+        return frame(body)
+    }
+
+    private static func recordingReply(to request: Data, result: UInt8) -> Data {
+        frame(Data([0x24, 0x36, 0x69, request[9], result, request[12], 0, 0]))
     }
 
     private static func frame(_ payload: Data) -> Data {

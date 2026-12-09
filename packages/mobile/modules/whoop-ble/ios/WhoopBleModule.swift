@@ -29,6 +29,8 @@ public class WhoopBleModule: Module {
     internal var lastKnownDeviceId: String?
     internal var lastKnownDeviceName: String?
     internal var lastKnownHistorySupported = false
+    internal var lastKnownFullHistorySupported = false
+    internal var fullHistoryRecording = WhoopBleFullHistoryRecording()
     internal var managedHistoryPeripheralId: UUID?
     internal var historyOffload = WhoopBleHistoryOffload()
     internal lazy var historyObserver = Self.makeHistoryObserver(for: self, queue: connectionManager.bleQueue)
@@ -125,6 +127,7 @@ public class WhoopBleModule: Module {
                         command: WhoopBleConstants.commandStopRawData
                     )
                     self.connectionManager.writeToStrap(commandData)
+                    self.applyFullHistoryRecording()
                 }
 
                 self.emitDeviceState()
@@ -156,6 +159,10 @@ public class WhoopBleModule: Module {
 
         AsyncFunction("setManagedHistoryEnabled") { (peripheralId: String, enabled: Bool) in
             try self.setManagedHistoryEnabled(peripheralId: peripheralId, enabled: enabled)
+        }.runOnQueue(self.moduleQueue)
+
+        AsyncFunction("setFullHistoryRecordingEnabled") { (peripheralId: String, enabled: Bool) in
+            try self.setFullHistoryRecordingEnabled(peripheralId: peripheralId, enabled: enabled)
         }.runOnQueue(self.moduleQueue)
 
         AsyncFunction("getDataPathStats") { () -> [String: Any] in
@@ -252,6 +259,7 @@ public class WhoopBleModule: Module {
                 )
                 if bindingChanged { self.dropRetainedHistorySummaries() }
                 self.connectionManager.syncOnBleQueue {
+                    if bindingChanged { self.fullHistoryRecording = WhoopBleFullHistoryRecording() }
                     self.captureFailure = nil
                     self.captureSuspended = false
                 }
@@ -289,6 +297,7 @@ public class WhoopBleModule: Module {
                     guard let self else { return }
                     self.historyObserver.finish(reason: .disconnect)
                     self.stopManagedHistory()
+                    self.fullHistoryRecording = WhoopBleFullHistoryRecording()
                 },
                 completion: { [weak self] in
                     self?.emitDeviceState()
@@ -335,6 +344,8 @@ public class WhoopBleModule: Module {
                     self.lastKnownDeviceId = nil
                     self.lastKnownDeviceName = nil
                     self.lastKnownHistorySupported = false
+                    self.lastKnownFullHistorySupported = false
+                    self.fullHistoryRecording = WhoopBleFullHistoryRecording()
                     self.connectionManager.disconnect { [weak self] in
                         self?.connectionManager.connectionDiagnostics.clear()
                         self?.emitDeviceState()
@@ -422,6 +433,13 @@ public class WhoopBleModule: Module {
                let identifier = UUID(uuidString: peripheralId) {
                 summary["managedHistoryEnabled"] = try uploader.isManagedHistoryEnabled(for: identifier)
             }
+            if lastKnownFullHistorySupported, let peripheralId, peripheralId == lastKnownDeviceId,
+               let identifier = UUID(uuidString: peripheralId) {
+                let preference = try uploader.fullHistoryPreference(for: identifier)
+                summary["fullHistoryRecordingEnabled"] = preference == .enabled
+                summary["fullHistoryRecordingStatus"] = fullHistoryRecording.status(for: preference).rawValue
+                summary["fullHistoryRecordingError"] = fullHistoryRecording.error
+            }
             return summary
         }
     }
@@ -452,6 +470,7 @@ public class WhoopBleModule: Module {
             guard captureFailure == nil else { return }
             captureFailure = error.localizedDescription
             stopManagedHistory()
+            fullHistoryRecording = WhoopBleFullHistoryRecording()
             historyObserver.finish(reason: .captureFailure)
             SentrySDK.capture(error: error)
             watchdog.stop()

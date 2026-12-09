@@ -22,6 +22,10 @@ export const WhoopDeviceSummarySchema = z.object({
     })
     .default({ percentage: null, isCharging: null }),
   managedHistoryEnabled: z.boolean().optional(),
+  /** Present on current native builds; older payloads omit the fields below. */
+  fullHistoryRecordingEnabled: z.boolean().optional(),
+  fullHistoryRecordingStatus: z.enum(["off", "queued", "waiting", "accepted", "failed"]).optional(),
+  fullHistoryRecordingError: z.string().optional(),
   /** Present on current native builds; older payloads omit the field. */
   unsupportedDevice: z.boolean().optional(),
 });
@@ -135,6 +139,28 @@ export async function setManagedHistoryEnabled(
   enabled: boolean,
 ): Promise<void> {
   await WhoopBleModule.setManagedHistoryEnabled(peripheralId, enabled);
+}
+
+/** Command-confirmation state for full-resolution motion history recording. */
+export type FullHistoryRecordingStatus = WhoopDeviceSummary["fullHistoryRecordingStatus"];
+
+/**
+ * Save whether full-resolution motion history recording is enabled for the
+ * identified WHOOP peripheral.
+ *
+ * Resolves when the preference is saved. Whether the connected strap confirmed
+ * the recording command is reported separately through
+ * `fullHistoryRecordingStatus` and `fullHistoryRecordingError` on the device
+ * summary. Older native builds omit the setting from the summary.
+ *
+ * @param peripheralId — UUID string from `findWhoop()`.
+ * @param enabled — true to opt in to full-resolution motion history recording.
+ */
+export async function setFullHistoryRecordingEnabled(
+  peripheralId: string,
+  enabled: boolean,
+): Promise<void> {
+  await WhoopBleModule.setFullHistoryRecordingEnabled(peripheralId, enabled);
 }
 
 const DiagnosticCountSchema = z.number().int().nonnegative();

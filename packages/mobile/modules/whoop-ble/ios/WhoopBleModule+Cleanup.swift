@@ -10,6 +10,7 @@ extension WhoopBleModule {
         connectionManager.syncOnBleQueue {
             captureSuspended = true
             stopManagedHistory()
+            fullHistoryRecording = WhoopBleFullHistoryRecording()
             historyObserver.reset()
             dropRetainedHistorySummaries()
             watchdog.stop()

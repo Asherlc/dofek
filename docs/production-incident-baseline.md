@@ -42201,8 +42201,12 @@ Local qualification and CI are separate from production throughput acceptance. T
   across WHOOP and Dofek process restarts. Offloads completed at
   17:17:33.326 and 17:21:10.593 UTC. The capture contained 575 CRC-valid
   historical six-axis IMU frames of type `0x2F` and layout 21, with zero
-  `0x34` frames. It contained 303 unique R21 frame timestamps after the
-  enable reply, spanning 17:16:04.319 to 17:21:06.319 UTC. Some frames
+  `0x34` frames. All 33 captured replay chunks reported the number of wire
+  frames. The capture included 550 adjacent R18 and R21 pairs at the same
+  record index and timestamp. Forty R26 frames interleaved at earlier
+  indices while indices within each layout advanced. There were 303 unique
+  R21 frame timestamps after the enable reply, spanning 17:16:04.319 to
+  17:21:06.319 UTC. Some frames
   also predated the write. The capture establishes raw IMU replay on MG
   firmware `50.44.1.0`. Acquisition during a disconnected interval remains
   unresolved. Developer launch attempts to send disable timed out. At

@@ -4,6 +4,7 @@ const nativeModule = vi.hoisted(() => ({
   configureUpload: vi.fn(),
   flushUploads: vi.fn(),
   disableUploads: vi.fn(),
+  setFullHistoryRecordingEnabled: vi.fn(),
   purgeAccountState: vi.fn(),
   addListener: vi.fn(),
   getDataPathStats: vi.fn(),
@@ -12,13 +13,19 @@ const nativeModule = vi.hoisted(() => ({
 vi.unmock("../whoop-ble");
 vi.mock("./src/WhoopBleModule", () => ({ default: nativeModule }));
 
-import { addDeviceStateListener, getDataPathStats, getDeviceSummary } from "./index";
+import {
+  addDeviceStateListener,
+  getDataPathStats,
+  getDeviceSummary,
+  setFullHistoryRecordingEnabled,
+} from "./index";
 
 beforeEach(() => {
   nativeModule.configureUpload.mockReset().mockResolvedValue(undefined);
   nativeModule.flushUploads.mockReset().mockResolvedValue(undefined);
   nativeModule.disableUploads.mockReset().mockResolvedValue(undefined);
   nativeModule.purgeAccountState.mockReset().mockResolvedValue(true);
+  nativeModule.setFullHistoryRecordingEnabled.mockReset().mockResolvedValue(undefined);
   nativeModule.addListener.mockReset();
   nativeModule.getDataPathStats.mockReset();
   nativeModule.getDeviceSummary.mockReset();
@@ -526,6 +533,62 @@ describe("native unsupported-device summary", () => {
       battery: { percentage: null, isCharging: null },
       unsupportedDevice: true,
     });
+  });
+});
+
+describe("native full-resolution motion history recording", () => {
+  const fullSummary = {
+    ...legacyDeviceSummary,
+    fullHistoryRecordingEnabled: true,
+    fullHistoryRecordingStatus: "accepted" as const,
+    fullHistoryRecordingError: "Strap did not confirm motion history recording",
+  };
+
+  it("preserves preference, confirmation status, and error in the snapshot and state event", async () => {
+    nativeModule.getDeviceSummary.mockResolvedValue(fullSummary);
+    const { listener, emit } = subscribeToDeviceStateEvents();
+    const expected = {
+      ...fullSummary,
+      battery: { percentage: null, isCharging: null },
+    };
+
+    await expect(getDeviceSummary()).resolves.toEqual(expected);
+    emit(fullSummary);
+    expect(listener).toHaveBeenCalledWith(expected);
+  });
+
+  it("preserves a queued confirmation status", async () => {
+    const queued = { ...fullSummary, fullHistoryRecordingStatus: "queued" as const };
+    nativeModule.getDeviceSummary.mockResolvedValue(queued);
+
+    await expect(getDeviceSummary()).resolves.toEqual({
+      ...queued,
+      battery: { percentage: null, isCharging: null },
+    });
+  });
+
+  it("omits the fields on older native payloads", async () => {
+    nativeModule.getDeviceSummary.mockResolvedValue(legacyDeviceSummary);
+
+    const summary = await getDeviceSummary();
+    expect(summary.fullHistoryRecordingEnabled).toBeUndefined();
+    expect(summary.fullHistoryRecordingStatus).toBeUndefined();
+    expect(summary.fullHistoryRecordingError).toBeUndefined();
+  });
+
+  it("rejects an unknown native confirmation status", async () => {
+    nativeModule.getDeviceSummary.mockResolvedValue({
+      ...legacyDeviceSummary,
+      fullHistoryRecordingStatus: "pending",
+    });
+
+    await expect(getDeviceSummary()).rejects.toThrow(/fullHistoryRecordingStatus/);
+  });
+
+  it("saves the preference through the native setter", async () => {
+    await setFullHistoryRecordingEnabled("whoop-native", true);
+
+    expect(nativeModule.setFullHistoryRecordingEnabled).toHaveBeenCalledWith("whoop-native", true);
   });
 });
 

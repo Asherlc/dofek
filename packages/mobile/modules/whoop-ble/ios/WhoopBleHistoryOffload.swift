@@ -18,7 +18,7 @@ struct WhoopBleHistoryOffload {
         case range(UInt8)
         case request(UInt8)
         case betweenChunks
-        case chunk(frameCount: UInt32, lastRecordIndex: UInt32?)
+        case chunk(frameCount: UInt32, lastIndexByLayout: [UInt8: UInt32])
         case acknowledging(UInt8, token: Data)
         case stopped
     }
@@ -107,24 +107,26 @@ struct WhoopBleHistoryOffload {
             receiveMetadata(frame, send: send)
         case WhoopBleConstants.packetTypeHistoricalData:
             guard frame.hasFormatOneHeader, historicalRecordRetained,
-                  frame.payload.count >= 11, case .chunk(let count, let previousIndex) = phase else {
+                  frame.payload.count >= 11, case .chunk(let count, var lastIndexByLayout) = phase else {
                 fail()
                 return
             }
             let index = frame.payload.readUInt32LE(at: 3)
-            if let previousIndex {
+            // MG replay interleaves R18, R21, and R26. Each layout advances independently.
+            if let previousIndex = lastIndexByLayout[frame.recordType] {
                 let advance = index &- previousIndex
                 guard advance > 0, advance <= UInt32.max / 2 else { fail(); return }
             }
-            phase = .chunk(frameCount: count + 1, lastRecordIndex: index)
+            lastIndexByLayout[frame.recordType] = index
+            phase = .chunk(frameCount: count + 1, lastIndexByLayout: lastIndexByLayout)
         case WhoopBleConstants.packetTypeHistoricalIMU:
             // A passive 0x34 arrival vetoes managed history; it is not a protocol failure.
             stop()
         case WhoopBleConstants.packetTypeEvent, WhoopBleConstants.packetTypeConsole:
             // These are also included in the captured HISTORY_END packet count.
-            if case .chunk(let count, let previousIndex) = phase {
+            if case .chunk(let count, let lastIndexByLayout) = phase {
                 guard frame.hasFormatOneHeader else { fail(); return }
-                phase = .chunk(frameCount: count + 1, lastRecordIndex: previousIndex)
+                phase = .chunk(frameCount: count + 1, lastIndexByLayout: lastIndexByLayout)
             }
         default:
             break
@@ -141,7 +143,7 @@ struct WhoopBleHistoryOffload {
         case .start:
             sawHistoryStart = true
             guard case .betweenChunks = phase else { fail(); return }
-            phase = .chunk(frameCount: 0, lastRecordIndex: nil)
+            phase = .chunk(frameCount: 0, lastIndexByLayout: [:])
         case .end:
             acknowledgeEnd(frame.payload, send: send)
         case .complete:

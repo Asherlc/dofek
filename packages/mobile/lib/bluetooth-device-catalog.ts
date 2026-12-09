@@ -31,6 +31,9 @@ export type BluetoothDevice =
       peripheralId: string | null;
       connectionState: string;
       managedHistoryEnabled?: boolean;
+      fullHistoryRecordingEnabled?: boolean;
+      fullHistoryRecordingStatus?: WhoopDeviceSummary["fullHistoryRecordingStatus"];
+      fullHistoryRecordingError?: string;
       /** Present only when native reports an unsupported WHOOP strap. */
       unsupportedDevice?: true;
       diagnostics: WhoopDiagnostics;
@@ -62,6 +65,15 @@ function toWhoopDevice(summary: WhoopDeviceSummary): BluetoothDevice {
     battery: summary.battery,
     ...(summary.managedHistoryEnabled !== undefined
       ? { managedHistoryEnabled: summary.managedHistoryEnabled }
+      : {}),
+    ...(summary.fullHistoryRecordingEnabled !== undefined
+      ? { fullHistoryRecordingEnabled: summary.fullHistoryRecordingEnabled }
+      : {}),
+    ...(summary.fullHistoryRecordingStatus !== undefined
+      ? { fullHistoryRecordingStatus: summary.fullHistoryRecordingStatus }
+      : {}),
+    ...(summary.fullHistoryRecordingError !== undefined
+      ? { fullHistoryRecordingError: summary.fullHistoryRecordingError }
       : {}),
     ...(summary.unsupportedDevice === true ? { unsupportedDevice: true as const } : {}),
     diagnostics: {

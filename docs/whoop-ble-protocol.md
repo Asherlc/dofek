@@ -302,6 +302,25 @@ after reconnect.
 [Retained iOS ATT capture](../packages/mobile/modules/whoop-ble/Tests/fixtures/imu-activation-capture.tsv#L344-L355)
 [WHOOP 5/MG collection controls](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_CONFIGURATION.md#collection-storage-and-live-transport)
 
+### Full-resolution motion history recording
+
+The iOS device settings offer **Record full-resolution motion history** for
+WHOOP 5.0 and MG straps on the `fd4b0001` service. The experimental setting is
+off by default and stored locally per strap and account. Enabling it sends
+format-1 command `0x69` with body `01 01 00 00 00` on the current connection
+and after reconnect. Disabling it sends body `01 00 00 00 00`, or queues that
+write for the next connection. The app waits for a successful strap response
+with the matching command and sequence before showing confirmation.
+Signing out or clearing app data removes the saved preference. If the strap
+was enabled, the firmware state after that cleanup is unknown.
+
+The recording switch controls session saving on the strap. The separate
+managed-history switch controls whether Dofek requests and acknowledges a
+transfer. The raw replay capture establishes that MG firmware `50.44.1.0`
+can return R21 motion records. Recording through a physical Bluetooth outage
+with the switch enabled still needs verification.
+[WHOOP MG enable, replay, and disable capture](production-incident-baseline.md#2026-12-09-utc--whoop-reconnect-replay-omitted-historical-imu)
+
 ### Historical offload checkpoint
 
 The March 29, 2026 WHOOP iOS PacketLogger capture shows the app reading the
@@ -315,6 +334,13 @@ header, `HISTORY_END` carries an eight-byte token at frame offsets 21–28
 a command response and advances to the next chunk. See the [retained ATT
 fixture](../packages/mobile/modules/whoop-ble/Tests/fixtures/imu-activation-capture.tsv#L347-L620)
 and the [independent WHOOP 5.0 offload experiments](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/BLE_REVERSE_ENGINEERING.md#whoop-50-historical-offload).
+
+The later MG capture includes mixed R18, R21, and R26 chunks. R18 and R21 can
+share a record index. R26 can follow either with an earlier index. Dofek
+checks ordering within each layout and counts every retained frame against
+the chunk total before acknowledging it. R26 remains an opaque sensor record
+with its source clock used for erasure.
+[Mixed WHOOP MG replay capture](production-incident-baseline.md#2026-12-09-utc--whoop-reconnect-replay-omitted-historical-imu)
 
 Reassembling captured ATT values by characteristic and checking the WHOOP
 payload CRC32 yielded five acknowledged chunks containing 71 `0x2F` R18
@@ -1101,8 +1127,8 @@ exercise all 71 captured records and distinguish source time from reception time
 
 The native [serializer](../packages/mobile/modules/whoop-ble/ios/WhoopBleSensorRecord.swift)
 preserves complete CRC-valid full type-40 realtime and type-43/type-47 sensor
-records. It also retains live `0x33`, historical `0x34`, and R21 `0x2B/21` IMU
-packets, even when their payload produces zero decoded samples.
+records. It also retains live `0x33` and `0x2B/21` and historical `0x34` and
+`0x2F/21` IMU packets, even when their payload produces zero decoded samples.
 Full realtime records retain their opaque optical region instead of discarding
 it at the ingestion boundary. Each record has a stable capture identity and observed
 device-information strings. Records enter the existing SQLite outbox as
