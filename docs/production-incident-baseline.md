@@ -1,5 +1,33 @@
 # Production Incident Baseline
 
+## 2026-12-09 (UTC) — WHOOP disk-write warnings recur after direct chunk uploads
+
+- **Impact and evidence.** DOFEK-MOBILE-2Z reached five occurrences for one
+  user. Two December 7 warnings came from build `1796603883`. At 17:40 UTC on
+  December 9, build `1796702831` reported 4.29 GB of writes in a handled
+  MetricKit diagnostic. No crash occurred in that event. Both builds contain
+  the direct chunk upload change. The December 7 stacks show WAL commits
+  during reservation and acknowledgment. The December 9 stack shows the
+  acknowledgment commit again. Later logs in the same trace show successful
+  upload acknowledgments. Delivery for the batch in the diagnostic stack
+  remains unverified.
+  [December 7 reservation](https://east-bay-software.sentry.io/issues/7857169057/events/7bd0c796e4694fe9bcb3fe93e5f11055/)
+  · [December 7 acknowledgment](https://east-bay-software.sentry.io/issues/7857169057/events/479ad32a3cb84c7eb3bc9465134c8628/)
+  · [December 9 diagnostic](https://east-bay-software.sentry.io/issues/7857169057/events/92179c093e434b11988bb3f8b8332f1f/)
+  · [Trace](https://east-bay-software.sentry.io/explore/traces/trace/84e5fc15811d4326acc37c47d9883a11)
+  · [Write reduction](https://github.com/Asherlc/dofek/pull/3602).
+- **Attribution and follow-up.** The latest queue summary for build
+  `1796702831` covers December 7 at 08:00 UTC through December 8 at 08:00 UTC.
+  It reports 19.38 MB of logical writes across 88 acknowledgment intervals
+  and 44.03 MB summed across all four measured queue stages. The summary
+  predates the December 9 warning. The Sentry diagnostic gives the app's
+  write total and a stack, leaving the cause of the excess write volume
+  unresolved. Compare subsequent reports by build and measurement window.
+  Profile sustained capture and upload on an iPhone with Instruments File
+  Activity to attribute writes by path and verify server acceptance by batch.
+  [Queue telemetry](https://east-bay-software.sentry.io/explore/logs/?project=4511073386627073&logsQuery=WHOOP+queue+write+summary&statsPeriod=7d)
+  · [Apple disk-write profiling](https://developer.apple.com/documentation/xcode/reducing-disk-writes).
+
 ## 2026-12-09 (UTC) — Redis timeout stopped the Fly sync runner
 
 - **Impact.** Fly's Kilter and Tension sync capacity went offline at 10:20 UTC.
