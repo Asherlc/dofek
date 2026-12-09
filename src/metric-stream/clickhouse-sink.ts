@@ -25,6 +25,11 @@ import {
   type MetricStreamRowEvent,
 } from "./events.ts";
 import type { MetricStreamConsumerBatchContext } from "./redpanda-consumer.ts";
+import {
+  bindMotionTransportCoordinates,
+  type MotionTransportCoordinates,
+  motionTransportRowFields,
+} from "./transport-coordinates.ts";
 
 export interface ClickHouseMetricStreamInsertClient {
   command?(options: {
@@ -64,6 +69,10 @@ export interface ClickHouseMetricStreamRow {
   ingested_at: string;
   is_deleted: 0 | 1;
   version: number | string;
+  kafka_topic?: string | null;
+  kafka_partition?: number | null;
+  kafka_offset?: string | null;
+  kafka_recorded_at?: string | null;
 }
 
 const MAX_METRIC_STREAM_ROWS_PER_WRITE = 1_000;
@@ -111,7 +120,10 @@ export function mapMetricStreamEventToClickHouseRow(
   };
 }
 
-function mapMotionSampleEvidenceRow(event: MetricStreamRowEvent): ClickHouseMetricStreamRow {
+function mapMotionSampleEvidenceRow(
+  event: MetricStreamRowEvent,
+  transport?: MotionTransportCoordinates,
+): ClickHouseMetricStreamRow {
   const { metadata } = event;
   const reportedDeviceType =
     metadata && typeof metadata === "object" && !Array.isArray(metadata)
@@ -127,6 +139,7 @@ function mapMotionSampleEvidenceRow(event: MetricStreamRowEvent): ClickHouseMetr
       metadata: motionDeviceType ? { motionDeviceType } : null,
     }),
     point: "",
+    ...motionTransportRowFields(transport),
   };
 }
 
@@ -201,6 +214,7 @@ function providerGenerationKey(userId: string, providerId: string): string {
 export async function getMetricStreamDeletionAcknowledgements(
   client: Pick<ClickHouseMetricStreamInsertClient, "query">,
   eventIds: readonly string[],
+  signal?: AbortSignal,
 ): Promise<Set<string>> {
   const acknowledgedIds = new Set<string>();
   if (!client.query) return acknowledgedIds;
@@ -209,6 +223,7 @@ export async function getMetricStreamDeletionAcknowledgements(
     offset < eventIds.length;
     offset += MAX_METRIC_STREAM_DELETE_SCOPES_PER_WRITE
   ) {
+    signal?.throwIfAborted();
     const result = await client.query({
       query: `SELECT event_id
         FROM ${METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE}
@@ -217,6 +232,7 @@ export async function getMetricStreamDeletionAcknowledgements(
         event_ids: eventIds.slice(offset, offset + MAX_METRIC_STREAM_DELETE_SCOPES_PER_WRITE),
       },
       format: "JSONEachRow",
+      ...(signal ? { abort_signal: signal } : {}),
     });
     for (const { event_id: eventId } of deletionAcknowledgementRowsSchema.parse(
       await result.json(),
@@ -507,15 +523,13 @@ interface MetricStreamDeleteCommand {
 // default 1,000-field limit, including the revision and client settings.
 const MAX_METRIC_STREAM_DELETE_SCOPES_PER_WRITE = 100;
 
-async function tombstoneRowsWithNewerDeleteScopes(
+async function readNewerDeleteScopeVersions(
   client: ClickHouseMetricStreamInsertClient,
-  table: MetricStreamTargetTable,
   incomingRows: readonly ClickHouseMetricStreamRow[],
-): Promise<void> {
+): Promise<Map<number, string>> {
+  if (incomingRows.length === 0) return new Map();
   if (!client.query)
     throw new Error("ClickHouse metric-stream ingestion requires a query-capable client");
-  // The row insert precedes this read, and scope persistence precedes the delete
-  // scan. Concurrent sinks therefore cannot both miss an overlapping write.
   const result = await client.query({
     query: `SELECT row.row_index AS row_index, toString(max(scope.operation_revision * 2)) AS version
       FROM (
@@ -556,7 +570,7 @@ async function tombstoneRowsWithNewerDeleteScopes(
     },
     format: "JSONEachRow",
   });
-  const guards = new Map(
+  return new Map(
     z
       .array(
         z.object({ row_index: z.number().int().nonnegative(), version: z.string().regex(/^\d+$/) }),
@@ -564,6 +578,16 @@ async function tombstoneRowsWithNewerDeleteScopes(
       .parse(await result.json())
       .map((row) => [row.row_index, row.version]),
   );
+}
+
+async function tombstoneRowsWithNewerDeleteScopes(
+  client: ClickHouseMetricStreamInsertClient,
+  table: MetricStreamTargetTable,
+  incomingRows: readonly ClickHouseMetricStreamRow[],
+): Promise<void> {
+  // Live inserts precede this read, and scope persistence precedes the delete
+  // scan. Concurrent sinks therefore cannot both miss an overlapping write.
+  const guards = await readNewerDeleteScopeVersions(client, incomingRows);
   const rows = incomingRows.flatMap((row, index) => {
     const version = guards.get(index);
     return version && BigInt(row.version) < BigInt(version)
@@ -772,6 +796,9 @@ export async function applyMetricStreamEventsToClickHouse(
 ): Promise<number> {
   let inserted = 0;
   let rowBuffer: MetricStreamRowEvent[] = [];
+  // Keyed by event identity so fence/generation filtering and flush splitting
+  // cannot shift coordinates onto the wrong row (bound by batch index).
+  const transportByEvent = bindMotionTransportCoordinates(events, context);
   const heartbeat = async (): Promise<void> => {
     if (context) {
       await context.heartbeat();
@@ -780,26 +807,35 @@ export async function applyMetricStreamEventsToClickHouse(
   const flushRows = async () => {
     if (rowBuffer.length > 0) {
       await keepMetricStreamHeartbeatAlive(context, async () => {
-        const accountActiveEvents = await filterEventsByAccountErasureFence(client, rowBuffer);
-        const scopedImu = await activityImu?.select(accountActiveEvents);
         const archiveInserts = activityImu?.archiveInserts;
+        const accountActiveEvents = await filterEventsByAccountErasureFence(client, rowBuffer);
+        const activeEvents = archiveInserts
+          ? await filterEventsByProviderGeneration(client, accountActiveEvents)
+          : accountActiveEvents;
+        const scopedImu = await activityImu?.select(activeEvents);
         for (const table of metricStreamTargetTables) {
           // Scoped archive imports restore replay vectors only.
           if (archiveInserts && table === MOTION_SAMPLE_EVIDENCE_TABLE) continue;
-          const targetEvents = accountActiveEvents.filter(
+          const targetEvents = activeEvents.filter(
             (event) =>
               metricStreamTableForChannel(event.channel) === table ||
               (table === METRIC_STREAM_TABLE && scopedImu?.has(event)),
           );
           if (targetEvents.length === 0) continue;
-          const mapRow =
+          const mapRow = (event: MetricStreamRowEvent): ClickHouseMetricStreamRow =>
             table === METRIC_STREAM_TABLE
-              ? mapMetricStreamEventToClickHouseRow
-              : mapMotionSampleEvidenceRow;
+              ? mapMetricStreamEventToClickHouseRow(event)
+              : mapMotionSampleEvidenceRow(event, transportByEvent.get(event));
           const rows = targetEvents.map(mapRow);
-          const rowsToInsert = archiveInserts
+          let rowsToInsert = archiveInserts
             ? targetEvents.filter((event) => archiveInserts.has(event)).map(mapRow)
             : rows;
+          if (archiveInserts) {
+            // Check fences before publishing an archived vector. A terminal
+            // error after insertion may leave an equal-version serving row.
+            const deleted = await readNewerDeleteScopeVersions(client, rowsToInsert);
+            rowsToInsert = rowsToInsert.filter((_row, index) => !deleted.has(index));
+          }
           await insertMetricStreamRows(client, table, rowsToInsert);
           await tombstoneRowsWithNewerDeleteScopes(client, table, rows);
           const currentGenerationEvents = await filterEventsByProviderGeneration(
@@ -815,7 +851,11 @@ export async function applyMetricStreamEventsToClickHouse(
             ),
           ];
           await tombstoneMetricStreamIds(client, table, staleEventIds);
-          if (table === METRIC_STREAM_TABLE) inserted += currentGenerationEvents.length;
+          if (table === METRIC_STREAM_TABLE) {
+            inserted += archiveInserts
+              ? rowsToInsert.filter((row) => currentEventIds.has(row.id)).length
+              : currentGenerationEvents.length;
+          }
         }
         rowBuffer = [];
       });

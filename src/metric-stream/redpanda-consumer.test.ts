@@ -320,6 +320,7 @@ describe("runMetricStreamEventConsumer", () => {
       topic: "metric-stream-v1",
       partition: 2,
       eventOffsets: ["12"],
+      eventTransports: [{ timestamp: null }],
       heartbeat,
     });
     expect(resolveOffset).toHaveBeenCalledWith("12");
@@ -426,6 +427,7 @@ describe("runMetricStreamEventConsumer", () => {
       topic: "metric-stream-v1",
       partition: 2,
       eventOffsets: ["20", "21"],
+      eventTransports: [{ timestamp: null }, { timestamp: null }],
       heartbeat,
     });
   });
@@ -656,8 +658,18 @@ describe("runMetricStreamEventConsumer", () => {
             topic: "metric-stream-v1",
             partition: 2,
             messages: [
-              { offset: "14", value: Buffer.from("{not-json") },
-              { offset: "15", value: Buffer.from(JSON.stringify(event)) },
+              {
+                offset: "12",
+                timestamp: "1780747200000",
+                value: Buffer.from(JSON.stringify(event)),
+              },
+              { offset: "13", timestamp: "1780747201000", value: null },
+              { offset: "14", timestamp: "1780747202000", value: Buffer.from("{not-json") },
+              {
+                offset: "15",
+                timestamp: "1780747203000",
+                value: Buffer.from(JSON.stringify(event)),
+              },
             ],
           },
           commitOffsetsIfNecessary: vi.fn(async () => {
@@ -683,13 +695,22 @@ describe("runMetricStreamEventConsumer", () => {
       payload: Buffer.from("{not-json"),
       topic: "metric-stream-v1",
     });
-    expect(handleEvents).toHaveBeenCalledWith([event], {
+    expect(handleEvents).toHaveBeenCalledWith([event, event], {
       topic: "metric-stream-v1",
       partition: 2,
-      eventOffsets: ["15"],
+      eventOffsets: ["12", "15"],
+      eventTransports: [{ timestamp: "1780747200000" }, { timestamp: "1780747203000" }],
       heartbeat,
     });
-    expect(order).toEqual(["quarantine", "handle", "resolve:14", "resolve:15", "commit"]);
+    expect(order).toEqual([
+      "quarantine",
+      "handle",
+      "resolve:12",
+      "resolve:13",
+      "resolve:14",
+      "resolve:15",
+      "commit",
+    ]);
   });
 });
 

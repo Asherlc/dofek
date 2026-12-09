@@ -225,6 +225,14 @@ entity "activity_group_alias" {
   created_at : timestamp
 }
 
+entity "activity_imu_reconciliation_outbox" {
+  * activity_id : uuid <<PK>>
+  --
+  revision : uuid
+  replay_cursor : jsonb
+  last_attempted_at : timestamp
+}
+
 entity "activity_interval" {
   * id : uuid <<PK>>
   --
@@ -1394,6 +1402,7 @@ activity ||--o{ activity_device_observation
 user_profile ||--o{ activity_group
 user_profile ||--o{ activity_group_alias
 activity_group ||--o{ activity_group_alias
+activity ||--o| activity_imu_reconciliation_outbox
 activity ||--o{ activity_interval
 provider ||--o{ activity_interval
 activity ||--o{ activity_interval

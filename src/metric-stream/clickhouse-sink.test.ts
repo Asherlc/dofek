@@ -27,6 +27,7 @@ import {
   expectDeletionAcknowledgementQuery,
   expectMetricStreamInsert,
   firstCommandQuery,
+  heartRateEvent,
   insertedValues,
   makeActiveGenerationQuery,
   makeEmptyGenerationQuery,
@@ -40,24 +41,6 @@ const captureException = vi.hoisted(() => vi.fn());
 vi.mock("../lib/error-reporting.ts", () => ({
   captureException,
 }));
-
-const heartRateEvent = {
-  version: 1,
-  id: "10000000-0000-4000-8000-000000000001",
-  recordedAt: "2026-06-06T19:00:00.000Z",
-  userId: "00000000-0000-4000-8000-000000000001",
-  providerId: "apple_health",
-  generation: 0,
-  externalId: "hk:heart-rate-1",
-  deviceId: "Apple Watch",
-  sourceType: "api",
-  channel: "heart_rate",
-  activityId: null,
-  scalar: 72,
-  vector: null,
-  point: null,
-  metadata: null,
-} satisfies MetricStreamEventV1;
 
 const operationRevision = "1000000000000000";
 
@@ -256,71 +239,6 @@ describe("applyMetricStreamEventsToClickHouse", () => {
     expect(insert).toHaveBeenCalledOnce();
   });
 
-  it("keeps motion evidence narrow and separate from heart-rate rows", async () => {
-    const insert = vi.fn(async () => undefined);
-    const motionEvent = {
-      ...heartRateEvent,
-      id: "10000000-0000-4000-8000-000000000002",
-      channel: "imu",
-      scalar: 42,
-      vector: [1, 2, 3, 4, 5, 6],
-      point: '{"type":"Point","coordinates":[-122.4,37.8]}',
-      metadata: { motionDeviceType: "whoop", privateAttribute: "omit" },
-    } satisfies MetricStreamEventV1;
-
-    const applied = await applyMetricStreamEventsToClickHouse(
-      { insert, query: makeEmptyGenerationQuery() },
-      [heartRateEvent, motionEvent],
-    );
-
-    expect(applied).toBe(1);
-    expect(insert).toHaveBeenCalledTimes(2);
-
-    expectMetricStreamInsert(insert, [
-      expect.objectContaining({ id: heartRateEvent.id, channel: "heart_rate", scalar: 72 }),
-    ]);
-
-    expect(insert).toHaveBeenCalledWith({
-      table: MOTION_SAMPLE_EVIDENCE_TABLE,
-      values: [
-        expect.objectContaining({
-          id: motionEvent.id,
-          channel: "imu",
-          scalar: null,
-          vector: [],
-          point: "",
-          metadata: '{"motionDeviceType":"whoop"}',
-        }),
-      ],
-      format: "JSONEachRow",
-      clickhouse_settings: { date_time_input_format: "best_effort" },
-    });
-  });
-
-  it("omits full WHOOP wire packets while keeping sensor records and decoded motion evidence", async () => {
-    const insert = vi.fn(async () => undefined);
-    const sensorRecord = { ...heartRateEvent, providerId: "whoop_ble", channel: "sensor_record" };
-    const source = { ...heartRateEvent, providerId: "whoop_ble", scalar: null };
-    const packet = { ...source, id: "10000000-0000-4000-8000-000000000002", channel: "imu_packet" };
-    const sample = { ...source, id: "10000000-0000-4000-8000-000000000003", channel: "imu" };
-
-    await expect(
-      applyMetricStreamEventsToClickHouse({ insert, query: makeEmptyGenerationQuery() }, [
-        packet,
-        sensorRecord,
-        sample,
-      ]),
-    ).resolves.toBe(1);
-    expectMetricStreamInsert(insert, [expect.objectContaining({ channel: "sensor_record" })]);
-    expect(insert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        table: MOTION_SAMPLE_EVIDENCE_TABLE,
-        values: [expect.objectContaining({ id: sample.id, channel: "imu" })],
-      }),
-    );
-    expect(insert).toHaveBeenCalledTimes(2);
-  });
-
   it("does not schedule heartbeats when Kafka context is absent", async () => {
     vi.useFakeTimers();
     let resolveInsert: (() => void) | undefined;
@@ -363,37 +281,6 @@ describe("applyMetricStreamEventsToClickHouse", () => {
         expect.objectContaining({ query: expect.stringContaining(`INSERT INTO ${table} (`) }),
       );
     }
-  });
-
-  it("rechecks deletion scopes for already inserted archive rows without inserting them again", async () => {
-    const insert = vi.fn(async () => undefined);
-    const query = makeEmptyGenerationQuery();
-    const previous = {
-      ...heartRateEvent,
-      id: "10000000-0000-4000-8000-000000000002",
-      channel: "imu",
-      externalId: "archived-previous",
-    } satisfies MetricStreamEventV1;
-    const next = {
-      ...previous,
-      id: "10000000-0000-4000-8000-000000000006",
-      externalId: "archived-next",
-    };
-
-    await applyMetricStreamEventsToClickHouse({ insert, query }, [previous, next], undefined, {
-      select: async () => new Set([previous, next]),
-      archiveInserts: new Set([next]),
-    });
-
-    expect(insert).toHaveBeenCalledOnce();
-    expectMetricStreamInsert(insert, [expect.objectContaining({ id: next.id })]);
-    expect(query).toHaveBeenCalledWith(
-      expect.objectContaining({
-        query_params: expect.objectContaining({
-          external_ids: ["archived-previous", "archived-next"],
-        }),
-      }),
-    );
   });
 
   it("flushes rows at the maximum write size before processing the next event", async () => {

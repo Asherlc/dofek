@@ -567,6 +567,17 @@ table fitness.activity_group_alias {
   }
 }
 
+table fitness.activity_imu_reconciliation_outbox {
+  activity_id uuid [pk, not null]
+  revision uuid [not null, default: `gen_random_uuid()`]
+  replay_cursor jsonb
+  last_attempted_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (last_attempted_at, activity_id) [name: 'activity_imu_reconciliation_outbox_last_attempted_at_idx']
+  }
+}
+
 table fitness.activity_interval {
   id uuid [pk, not null, default: `gen_random_uuid()`]
   activity_id uuid [not null]
@@ -2206,6 +2217,8 @@ ref activity_group_user_id_user_profile_id_fk: fitness.activity_group.user_id > 
 ref activity_group_alias_user_id_user_profile_id_fk: fitness.activity_group_alias.user_id > fitness.user_profile.id [delete: no action, update: no action]
 
 ref activity_group_alias_user_group_fk: fitness.activity_group_alias.(user_id, group_id) > fitness.activity_group.(user_id, id) [delete: no action, update: no action]
+
+ref activity_imu_reconciliation_outbox_activity_id_activity_id_fk: fitness.activity_imu_reconciliation_outbox.activity_id > fitness.activity.id [delete: cascade, update: no action]
 
 ref activity_interval_activity_id_activity_id_fk: fitness.activity_interval.activity_id > fitness.activity.id [delete: cascade, update: no action]
 

@@ -97,6 +97,31 @@ it("rejects invalid UTF-8 inside an archive event", async () => {
   );
 });
 
+it("aborts a blocked archive read when the signal fires after reading begins", async () => {
+  const controller = new AbortController();
+  const event = createMetricStreamEvent(sample, revision);
+  const compressed = gzipSync(Buffer.from(`${JSON.stringify(event)}\n`));
+  let started = false;
+  let markStarted: () => void = () => {};
+  const readingStarted = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const body = new Readable({
+    read() {
+      if (started) return;
+      started = true;
+      this.push(compressed);
+      markStarted();
+    },
+  });
+
+  const reading = readActivityImuArchive(body, userId, controller.signal);
+  await readingStarted;
+  controller.abort();
+
+  await expect(reading).rejects.toMatchObject({ name: "AbortError" });
+});
+
 it("reconciles a previously inserted row without replacing it, and inserts missing revisions", async () => {
   const alreadyStored = createMetricStreamEvent(sample, revision);
   const withNewerStored = createMetricStreamEvent({ ...sample, externalId: "older" }, revision);
@@ -146,8 +171,45 @@ it("waits for live deletion acknowledgement before permitting archive writes", a
     .fn()
     .mockResolvedValueOnce({ json: async () => [] })
     .mockResolvedValueOnce({ json: async () => [{ event_id: userId }] });
+  const controller = new AbortController();
   await expect(requireArchivedImuDeletesApplied({ query }, [userId])).rejects.toThrow(
     "Wait for the metric stream sink to apply archived IMU deletes before replay",
   );
-  await expect(requireArchivedImuDeletesApplied({ query }, [userId])).resolves.toBeUndefined();
+  await expect(
+    requireArchivedImuDeletesApplied({ query }, [userId], controller.signal),
+  ).resolves.toBeUndefined();
+  expect(query).toHaveBeenLastCalledWith(
+    expect.objectContaining({ abort_signal: controller.signal }),
+  );
+});
+
+it("does not query deletion acknowledgements when the signal is already aborted", async () => {
+  const query = vi.fn(async () => ({ json: async () => [{ event_id: userId }] }));
+  const controller = new AbortController();
+  const reason = new Error("signal already aborted");
+  controller.abort(reason);
+
+  await expect(
+    requireArchivedImuDeletesApplied({ query }, [userId], controller.signal),
+  ).rejects.toBe(reason);
+  expect(query).not.toHaveBeenCalled();
+});
+
+it("skips the next acknowledgement chunk when the signal aborts between chunks", async () => {
+  const controller = new AbortController();
+  const reason = new Error("signal aborted between chunks");
+  const query = vi.fn(async () => {
+    controller.abort(reason);
+    return { json: async () => [] };
+  });
+  const deleteIds = Array.from(
+    { length: 101 },
+    (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+  );
+
+  await expect(
+    requireArchivedImuDeletesApplied({ query }, deleteIds, controller.signal),
+  ).rejects.toBe(reason);
+  expect(query).toHaveBeenCalledTimes(1);
+  expect(query).toHaveBeenCalledWith(expect.objectContaining({ abort_signal: controller.signal }));
 });

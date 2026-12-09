@@ -306,6 +306,41 @@ it("wires historical media dispatch into the image outbox startup callback", asy
     vi.mocked(getActivityImageQueue).mock.results.at(-1)?.value,
   );
 });
+
+it("wires IMU reconciliation with an analytics refresh callback", async () => {
+  hoisted.scheduledSyncState.error = null;
+  mockReconcileGarminProgress.mockResolvedValue(undefined);
+  vi.resetModules();
+  await import("./worker.ts");
+  const { startActivityImuReconciliationDispatcher } = await import(
+    "./activity-imu-reconciliation.ts"
+  );
+  const { ANALYTICS_REFRESH_QUEUE, getAnalyticsRefreshQueue } = await import("./queues.ts");
+  const call = vi.mocked(startActivityImuReconciliationDispatcher).mock.calls.at(-1);
+  if (!call) throw Error("IMU reconciliation dispatcher was not started");
+  expect(call[0]).toEqual({
+    database: mockDatabase,
+    clickhouse: mockClickHouseClient,
+    requestAnalyticsRefresh: expect.any(Function),
+  });
+
+  vi.mocked(getAnalyticsRefreshQueue).mockClear();
+  await call[0].requestAnalyticsRefresh();
+  const queue = vi.mocked(getAnalyticsRefreshQueue).mock.results.at(-1)?.value;
+  if (!queue || typeof queue !== "object" || !("add" in queue)) {
+    throw Error("Analytics refresh queue was not requested");
+  }
+  expect(vi.mocked(getAnalyticsRefreshQueue)).toHaveBeenCalledOnce();
+  expect(queue.add).toHaveBeenCalledExactlyOnceWith(
+    ANALYTICS_REFRESH_QUEUE,
+    { type: "analytics-refresh" },
+    {
+      deduplication: { id: ANALYTICS_REFRESH_QUEUE },
+      removeOnComplete: { age: 604_800, count: 1_000 },
+      removeOnFail: { age: 604_800, count: 1_000 },
+    },
+  );
+});
 vi.mock("./process-activity-image-backfill-job.ts", async (original) => ({
   ...(await original<typeof import("./process-activity-image-backfill-job.ts")>()),
   dispatchActivityImageBackfills: vi.fn(async () => undefined),
