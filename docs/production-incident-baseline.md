@@ -42178,6 +42178,22 @@ Local qualification and CI are separate from production throughput acceptance. T
   temporary app, signing profile, and bundle registration were removed.
   iPhone Bluetooth was restored and Dofek was relaunched.
   [WHOOP iOS history request timing](whoop-ble-protocol.md#whoop-ios-history-request-timing)
+- **Capture reanalysis.** `GET_HELLO` reported MG firmware `50.44.1.0`.
+  The two temporary probe `0x69` writes were the only commands without
+  four-byte alignment. The firmware sent no reply to either 17-byte frame.
+  All 121 aligned commands received a matched reply. Format 1 framing
+  pads the five-byte command body to eight bytes before CRC and length
+  calculation, yielding a 20-byte frame. The probe left session-saving
+  activation unverified. The official iOS app wrote
+  `enable_r22_packets=2` before and after the gap, and the strap
+  returned success on all 20 feature writes on each side. The capture
+  contained zero `0x2F`/R21 and zero `0x34` frames. NOOP captured
+  `0x2F`/R21 on firmware `50.40.1.0`. Its `50.42.1.0` configuration
+  reference interprets a stored 2 as off for the master flag. Raw IMU
+  retention during the gap remains unresolved.
+  [Format 1 framing](https://github.com/ryanbr/noop/blob/main/docs/PROTOCOL_TRANSPORT.md#format-1-framing)
+  · [NOOP hardware capture](https://github.com/ryanbr/noop/pull/455)
+  · [Feature flag inventory](https://github.com/ryanbr/noop/blob/main/docs/PROTOCOL_CONFIGURATION.md#feature-flag-inventory).
 - **Remaining risk and follow-up.** Installed iOS build `1.2.3314 (1796702831)`
   records history for up to two minutes after reconnect. The
   [expanded observer](https://github.com/Asherlc/dofek/pull/3654) landed after
