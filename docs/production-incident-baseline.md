@@ -42112,3 +42112,26 @@ Local qualification and CI are separate from production throughput acceptance. T
   passed. Verify the same checks on the updated PR head. If this limit is
   reached again, use the full statement sizes from the scoped refresh
   test, including dbt's incremental insert and introspection wrappers.
+
+## 2026-12-09 (UTC) — WHOOP reconnect replay omitted historical IMU
+
+- **Impact and evidence.** Live WHOOP IMU parsing stopped at 15:28:07 and
+  resumed at 15:37:05 after an automatic reconnect. The phone's native journal
+  recorded a completed passive replay in the 15:37:05–15:39:05 window with
+  615 R18 biometric frames, zero `0x34` historical IMU packets, and zero
+  historical IMU samples queued. Axiom confirmed the reconnect and resumed
+  IMU parsing. Seven earlier completed replay windows for the same strap in
+  48 hours of Axiom data also carried R18 frames and zero historical IMU
+  packets, including 386 R18 frames in the window ending at 15:28:13.
+- **Cause and mitigation.** Subsequent automatic attempts timed out during
+  service discovery or encryption before the 15:37 reconnect. Dofek-managed
+  history was disabled, so Dofek sent no history request during the replay. The
+  investigation used read-only device and Axiom access. Why the passive replay
+  omitted raw motion remains unresolved.
+- **Remaining risk and follow-up.** Installed iOS build `1.2.3314 (1796702831)`
+  records history for up to two minutes after reconnect. The
+  [expanded observer](https://github.com/Asherlc/dofek/pull/3654) landed after
+  this build and can report historical frames arriving outside that window.
+  Compare the historical IMU source-time bounds with the outage on a physical
+  reconnect using that build and record whether Dofek initiated the request.
+  [WHOOP history telemetry](whoop-ble-protocol.md#reconnect-history-telemetry)
