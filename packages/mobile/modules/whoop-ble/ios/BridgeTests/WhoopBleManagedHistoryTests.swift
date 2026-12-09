@@ -180,10 +180,15 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
 
             func summaries() throws -> [[String: Any]] {
                 let events = manager.connectionDiagnostics.payload["events"] as? [[String: Any]] ?? []
-                return try events.filter { $0["event"] as? String == "history_reconnect_summary" }
-                    .map { try XCTUnwrap($0["historySummary"] as? [String: Any]) }
+                return try events.filter {
+                    $0["event"] as? String == "history_reconnect_summary"
+                        && $0["peripheralId"] as? String == peripheral.identifier.uuidString
+                }
+                .map { try XCTUnwrap($0["historySummary"] as? [String: Any]) }
             }
-            let replaced = try XCTUnwrap(try summaries().first)
+            let summariesAfterReady = try summaries()
+            XCTAssertEqual(summariesAfterReady.count, 1)
+            let replaced = try XCTUnwrap(summariesAfterReady.first)
             XCTAssertEqual(replaced["observationSource"] as? String, "observedTransfer")
             XCTAssertEqual(replaced["observationEndReason"] as? String, "replacement")
             XCTAssertEqual(replaced["biometricReplayFrameCount"] as? Int, 1)
@@ -191,7 +196,9 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
             XCTAssertEqual(replaced["historicalImuQueuedSampleCount"] as? Int, 1)
 
             module.historyObserver.finish(reason: .deadline)
-            let reconnect = try XCTUnwrap(try summaries().last)
+            let summariesAfterReconnect = try summaries()
+            XCTAssertEqual(summariesAfterReconnect.count, 2)
+            let reconnect = try XCTUnwrap(summariesAfterReconnect.last)
             XCTAssertEqual(reconnect["observationSource"] as? String, "reconnectWindow")
             XCTAssertEqual(reconnect["biometricReplayFrameCount"] as? Int, 0)
             XCTAssertEqual(reconnect["historicalImuPacketCount"] as? Int, 0)
