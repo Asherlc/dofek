@@ -13,25 +13,6 @@ enum WhoopBleReplayTerminalStatus: String {
 struct WhoopBleHistoryOffload {
     typealias Send = (UInt8, Data) -> UInt8?
 
-    /// A metadata frame that passes the same length checks `receiveMetadata`
-    /// applies before acting on it. Classification only; it sends nothing.
-    enum MetadataMarker {
-        case start
-        case end
-        case complete
-    }
-
-    static func validatedMetadataMarker(for frame: WhoopFrame) -> MetadataMarker? {
-        guard frame.packetType == WhoopBleConstants.packetTypeMetadata,
-              frame.hasFormatOneHeader, frame.payload.count >= 7 else { return nil }
-        switch frame.payload[2] {
-        case 1: return frame.payload.count == 44 ? .start : nil
-        case 2: return frame.payload.count == 28 ? .end : nil
-        case 3: return .complete
-        default: return nil
-        }
-    }
-
     private enum Phase {
         case idle
         case range(UInt8)
@@ -155,7 +136,7 @@ struct WhoopBleHistoryOffload {
         // observed and managed handling cannot drift. Frames the marker
         // rejects (short payload, wrong start/end length, unknown kind) fail
         // here exactly as the previous inline guards did.
-        guard let marker = Self.validatedMetadataMarker(for: frame) else { fail(); return }
+        guard let marker = frame.metadataMarker else { fail(); return }
         switch marker {
         case .start:
             sawHistoryStart = true

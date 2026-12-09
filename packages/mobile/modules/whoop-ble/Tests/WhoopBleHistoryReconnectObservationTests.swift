@@ -376,6 +376,7 @@ final class WhoopBleHistoryReconnectObservationTests: XCTestCase {
             context: WhoopBleHistoryObservationContext(
                 managedHistorySupported: true,
                 managedHistoryEnabled: false,
+                receivedAt: Date(timeIntervalSince1970: 1_900_000_000),
                 status: { (false, .unresolved) }
             )
         )

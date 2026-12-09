@@ -217,6 +217,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
                 context: WhoopBleHistoryObservationContext(
                     managedHistorySupported: lastKnownHistorySupported,
                     managedHistoryEnabled: managedHistoryPeripheralId != nil,
+                    receivedAt: receivedAt,
                     status: { [weak self] in
                         guard let self else { return (false, .unresolved) }
                         return (self.historyOffload.didRequestHistory, self.historyOffload.terminalStatus)

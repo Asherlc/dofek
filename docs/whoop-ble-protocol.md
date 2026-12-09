@@ -381,10 +381,10 @@ Axiom stores the following fields in `attributes.custom` on the
 | `historyReconnectObservationSource` | `reconnectWindow` begins at restored readiness. `observedTransfer` begins on historical activity outside that window. Older journals omit this field. |
 | `historyReconnectStartMarkerCount`, `historyReconnectEndMarkerCount`, `historyReconnectCompleteMarkerCount` | Counts of validated history start, end, and completion markers seen in the window. |
 | `historyReconnectBiometricFrameCount` | Validated captured R18 `0x2F` frames. |
-| `historyReconnectHistoricalImuPacketCount` | Historical IMU `0x34` packets (a correctly framed packet counts even when it decodes to zero samples). |
+| `historyReconnectHistoricalImuPacketCount` | Parsed historical IMU `0x34` packets counted by type while a window is active, including frames that decode to zero samples. A `0x34` frame needs a full stream header to open an `observedTransfer` window. |
 | `historyReconnectDecodedSampleCount` | IMU samples decoded from those `0x34` packets, distinct from live `0x33` samples. |
 | `historyReconnectQueuedSampleCount`, `historyReconnectQueuedOldestTimestamp`, `historyReconnectQueuedNewestTimestamp` | `0x34` samples accepted by the durable inbox after erasure filtering, with source-time bounds when any were queued. Confirm upload, broker publication, and R2 arrival separately. |
-| `historyReconnectBiometricRecordedOldestTimestamp`, `historyReconnectBiometricRecordedNewestTimestamp` | Device-clock bounds of captured R18 frames with a valid recorded time after the device erasure cutoff. |
+| `historyReconnectBiometricRecordedOldestTimestamp`, `historyReconnectBiometricRecordedNewestTimestamp` | Device-clock bounds of captured R18 frames with a valid recorded time after the device erasure cutoff and a receipt time also after it, matching durable staging's `min(receipt, source)` erasure. |
 | `historyReconnectHistoricalImuRecordedOldestTimestamp`, `historyReconnectHistoricalImuRecordedNewestTimestamp` | Device-clock bounds of decoded `0x34` samples with a valid recorded time after the device erasure cutoff. Each timestamp includes the sample's fractional position within its frame. |
 
 Set `ACCOUNT_ID` to the authorized account under investigation before running
@@ -424,11 +424,11 @@ raw motion. The queued bounds show which motion reached the durable inbox.
 Identifying a request sent by the WHOOP app requires a Bluetooth trace.
 
 A completed replay with zero `0x34` packets means the phone observed a wire
-completion and parsed zero valid historical IMU frames during the window.
-Review frame parser errors before drawing conclusions about delivery. An
-unresolved replay leaves coverage inconclusive. A new native build is required
-to collect the summary. After the first physical reconnect on that build,
-compare the `oldest` and `newest` source times with the outage.
+completion and parsed zero historical IMU frames during the window. Check
+frame parser errors before drawing conclusions about delivery. An unresolved
+replay leaves retained motion coverage inconclusive. A new native build is
+required to collect the summary. After the first physical reconnect on that
+build, compare the `oldest` and `newest` source times with the outage.
 
 ## Authentication / Bonding
 

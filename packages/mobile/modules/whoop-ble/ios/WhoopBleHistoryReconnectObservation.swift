@@ -80,6 +80,7 @@ struct WhoopBleHistoryReconnectSummary: Equatable {
 struct WhoopBleHistoryObservationContext {
     let managedHistorySupported: Bool
     let managedHistoryEnabled: Bool
+    let receivedAt: Date
     let status: WhoopBleHistoryReconnectObserver.StatusProvider
 }
 
@@ -223,9 +224,11 @@ final class WhoopBleHistoryReconnectObserver {
         historicalImuSamples: [WhoopImuSample],
         context: WhoopBleHistoryObservationContext
     ) {
-        let marker = WhoopBleHistoryOffload.validatedMetadataMarker(for: frame)
+        let marker = frame.metadataMarker
         let isHistoricalImu = frame.packetType == WhoopBleConstants.packetTypeHistoricalIMU
         if !active {
+            // Full stream framing only gates opening a window; once active,
+            // any parser-accepted `0x34` counts by packet type.
             guard marker != nil || isBiometricR18
                 || WhoopBleFrameParser.hasHistoricalImuFraming(frame) else { return }
             open(source: .observedTransfer, managedHistorySupported: context.managedHistorySupported,
@@ -249,8 +252,11 @@ final class WhoopBleHistoryReconnectObserver {
             biometricFrames += 1
             // Bounds come from the device clock only: the caller passes the
             // serialized R18 source time, gated here on positive source
-            // seconds so receipt time is never substituted.
-            if frame.dataTimestamp > 0 {
+            // seconds so receipt time is never substituted. Durable staging
+            // erases on min(receipt, source), so a receipt at or before the
+            // cutoff forms no bound either; the frame count still stands.
+            let receiptTime = context.receivedAt.timeIntervalSince1970
+            if frame.dataTimestamp > 0, clearsErasureCutoff(receiptTime) {
                 recordBound(r18SourceTime, intoOldest: &biometricOldest, intoNewest: &biometricNewest)
             }
         }
@@ -294,28 +300,33 @@ final class WhoopBleHistoryReconnectObserver {
         erasureCutoffSeconds = nil
     }
 
+    /// Whether `time` clears the device erasure cutoff: strictly after it,
+    /// and — within 1 ms after it — still after it when reparsed from the
+    /// emitted millisecond string, since durable staging reparses that
+    /// string (`.123291` against a `.123` cutoff emits `.123` and is erased).
+    /// Numeric rounding only approximates the formatter (`100000000.0005`
+    /// predicts `.001` but emits `.000`), so the near-boundary case uses the
+    /// exact shared-formatter roundtrip; later times clear the cutoff under
+    /// either reading and keep capture numeric without formatting per frame.
+    /// With no cutoff, every time clears it.
+    private func clearsErasureCutoff(_ time: TimeInterval) -> Bool {
+        guard let erasureCutoffSeconds else { return true }
+        guard time > erasureCutoffSeconds else { return false }
+        if time - erasureCutoffSeconds <= 0.001 {
+            return Self.reparsedEmission(of: time) > erasureCutoffSeconds
+        }
+        return true
+    }
+
     private func recordBound(
         _ time: TimeInterval?,
         intoOldest oldest: inout TimeInterval?,
         intoNewest newest: inout TimeInterval?
     ) {
         guard let time, time > 0, time.isFinite else { return }
-        // Erased recorded times (at or before the device erasure cutoff) stay
-        // out of the extrema; packet/sample counts are kept independently.
-        // The emitted millisecond timestamp must also clear the cutoff, since
-        // durable staging reparses the formatted string: .123291 against a
-        // .123 cutoff emits .123 and is erased durably even though the raw
-        // source time is after it. Numeric rounding only approximates the
-        // formatter (100000000.0005 predicts .001 but emits .000), so within
-        // 1 ms after the cutoff gate on the exact shared-formatter roundtrip;
-        // later samples clear the cutoff under either reading and keep the
-        // capture path numeric without formatting per frame.
-        if let erasureCutoffSeconds {
-            guard time > erasureCutoffSeconds else { return }
-            if time - erasureCutoffSeconds <= 0.001 {
-                guard Self.reparsedEmission(of: time) > erasureCutoffSeconds else { return }
-            }
-        }
+        // Erased recorded times stay out of the extrema; packet/sample counts
+        // are kept independently.
+        guard clearsErasureCutoff(time) else { return }
         oldest = oldest.map { Swift.min($0, time) } ?? time
         newest = newest.map { Swift.max($0, time) } ?? time
     }

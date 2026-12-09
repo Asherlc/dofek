@@ -175,6 +175,8 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
             module.publishReadyConnection(peripheralId: peripheral.identifier.uuidString, peripheralName: nil,
                                           wasStreaming: true, supportsManagedHistory: false)
             XCTAssertTrue(module.historyObserver.isActive)
+            XCTAssertEqual(try uploader.sampleCount(stream: .sensorRecords), 2)
+            XCTAssertEqual(try uploader.sampleCount(stream: .imu), 1)
 
             func summaries() throws -> [[String: Any]] {
                 let events = manager.connectionDiagnostics.payload["events"] as? [[String: Any]] ?? []

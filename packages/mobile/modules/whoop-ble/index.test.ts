@@ -241,7 +241,7 @@ describe("WhoopBle native bridge", () => {
       biometricRecordedOldestTimestamp: "2026-12-01T00:00:05.000Z",
       biometricRecordedNewestTimestamp: "2026-12-01T00:00:05.000Z",
       historicalImuRecordedOldestTimestamp: "2026-12-01T00:00:06.000Z",
-      historicalImuRecordedNewestTimestamp: null,
+      historicalImuRecordedNewestTimestamp: "2026-12-01T00:00:06.000Z",
     };
     nativeModule.getDataPathStats.mockResolvedValue({
       ...stats,

@@ -88,7 +88,8 @@ final class WhoopBleHistoryObservedTransferTests: XCTestCase {
 
     private func recordObserved(
         _ observer: WhoopBleHistoryReconnectObserver, _ frame: WhoopFrame,
-        samples: [WhoopImuSample] = [], r18SourceTime: TimeInterval? = nil
+        samples: [WhoopImuSample] = [], r18SourceTime: TimeInterval? = nil,
+        receivedAt: Date = Date(timeIntervalSince1970: 1_900_000_000)
     ) {
         observer.recordObservedFrame(
             frame,
@@ -98,6 +99,7 @@ final class WhoopBleHistoryObservedTransferTests: XCTestCase {
             context: WhoopBleHistoryObservationContext(
                 managedHistorySupported: true,
                 managedHistoryEnabled: false,
+                receivedAt: receivedAt,
                 status: { (false, .unresolved) }
             )
         )
@@ -119,17 +121,12 @@ final class WhoopBleHistoryObservedTransferTests: XCTestCase {
             imuSample(timestamp: 1_796_083_200, subSeconds: 16_384, index: 0, in: 2),
             imuSample(timestamp: 1_796_083_200, subSeconds: 16_384, index: 1, in: 2),
         ]
-        recordObserved(
-            observer, historicalImuFrame(timestamp: 1_796_083_200, subSeconds: 16_384), samples: firstSamples
-        )
+        recordObserved(observer, historicalImuFrame(timestamp: 1_796_083_200, subSeconds: 16_384), samples: firstSamples)
         XCTAssertTrue(observer.isActive)
 
         recordObserved(observer, metadataFrame(marker: 1, payloadCount: 44))
         recordObserved(observer, r18Frame(timestamp: 1_796_083_210), r18SourceTime: 1_796_083_210)
-        recordObserved(
-            observer, historicalImuFrame(timestamp: 1_796_083_300),
-            samples: [imuSample(timestamp: 1_796_083_300)]
-        )
+        recordObserved(observer, historicalImuFrame(timestamp: 1_796_083_300), samples: [imuSample(timestamp: 1_796_083_300)])
         recordObserved(observer, metadataFrame(marker: 2, payloadCount: 28))
         observer.recordAppend(WhoopBleHistoricalAppendResult(
             queuedSampleCount: 2,
@@ -409,6 +406,8 @@ final class WhoopBleHistoryObservedTransferTests: XCTestCase {
             recordObserved(observer, r18Frame(timestamp: timestamp), r18SourceTime: TimeInterval(timestamp))
         }
         recordObserved(observer, r18Frame(timestamp: 1_796_083_230), r18SourceTime: 1_796_083_230)
+        recordObserved(observer, r18Frame(timestamp: 1_796_083_240), r18SourceTime: 1_796_083_240,
+                       receivedAt: Date(timeIntervalSince1970: 1_796_083_200))
         observer.finish(reason: .deadline)
 
         let summary = try XCTUnwrap(box.values.first)
@@ -416,7 +415,7 @@ final class WhoopBleHistoryObservedTransferTests: XCTestCase {
         XCTAssertEqual(summary.historicalImuDecodedSampleCount, 3)
         XCTAssertEqual(summary.historicalImuRecordedOldestTimestamp, "2026-12-01T00:00:10.000Z")
         XCTAssertEqual(summary.historicalImuRecordedNewestTimestamp, "2026-12-01T00:00:10.000Z")
-        XCTAssertEqual(summary.biometricReplayFrameCount, 4)
+        XCTAssertEqual(summary.biometricReplayFrameCount, 5)
         XCTAssertEqual(summary.biometricRecordedOldestTimestamp, "2026-12-01T00:00:10.000Z")
         XCTAssertEqual(summary.biometricRecordedNewestTimestamp, "2026-12-01T00:00:30.000Z")
     }
