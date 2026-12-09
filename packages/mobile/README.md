@@ -806,6 +806,12 @@ MetricKit diagnostics and exit counters.
 [Apple memory diagnostics](https://developer.apple.com/documentation/metrickit/memoryexceptiondiagnostic)
 · [Sentry memory exception support](https://github.com/getsentry/sentry-cocoa/pull/9465).
 
+For same-process MetricKit reports, the native app records lifecycle changes,
+screen templates, and accessibility notifications as `app_hang` breadcrumbs.
+The bounded `app_hang_timeline` context keeps the latest timestamps after the
+breadcrumb buffer rolls over. The module takes effect with a new native build.
+[Hang telemetry fields and interpretation](./modules/app-hang-telemetry/README.md).
+
 Release startup tracing samples the `Mobile Startup` lifecycle and Sentry's
 native `App Start` span. The lifecycle attributes time to the Expo
 Updates launch, JavaScript bootstrap, authentication restore, splash dismissal,

@@ -73,11 +73,15 @@ interface StackScreenRegistration {
   options?: { title?: string; headerShown?: boolean };
 }
 
-const { mockPathname, mockRouterReplace, mockStackScreen } = vi.hoisted(() => ({
-  mockPathname: { value: "/" },
-  mockRouterReplace: vi.fn(),
-  mockStackScreen: vi.fn<(props: StackScreenRegistration) => void>(),
-}));
+const { mockPathname, mockRouterReplace, mockStackScreen, mockSegments } = vi.hoisted(() => {
+  const segments: { value: string[] } = { value: [] };
+  return {
+    mockPathname: { value: "/" },
+    mockRouterReplace: vi.fn(),
+    mockStackScreen: vi.fn<(props: StackScreenRegistration) => void>(),
+    mockSegments: segments,
+  };
+});
 const {
   mockFinishStartupPhase,
   mockMarkAppInteractive,
@@ -157,6 +161,7 @@ vi.mock("expo-router", async () => {
   return {
     Stack,
     usePathname: () => mockPathname.value,
+    useSegments: () => mockSegments.value,
     useRouter: () => ({ push: vi.fn(), replace: mockRouterReplace, back: vi.fn() }),
   };
 });
@@ -411,6 +416,7 @@ describe("RootLayout background cleanup", () => {
       retryBootstrap: mockRetryBootstrap,
     };
     mockPathname.value = "/settings";
+    mockSegments.value = [];
     mockLoadStatusCapability.mockResolvedValue(null);
     mockLoadPreparation.mockResolvedValue(null);
     rootAppStateCallback = null;
@@ -440,6 +446,34 @@ describe("RootLayout background cleanup", () => {
         flushUploads: (await import("../modules/whoop-ble")).flushUploads,
       }),
     );
+    rendered.unmount();
+  });
+
+  it("forwards the Expo Router file-template route to hang telemetry when authenticated", async () => {
+    mockSegments.value = ["activity", "[id]"];
+    const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
+    const rendered = render(<RootLayout />);
+
+    await waitFor(() => expect(recordHangTelemetryRoute).toHaveBeenCalledWith("activity/[id]"));
+
+    const callCount = vi.mocked(recordHangTelemetryRoute).mock.calls.length;
+    mockSegments.value = ["activity", "[id]"];
+    rendered.rerender(<RootLayout />);
+
+    expect(vi.mocked(recordHangTelemetryRoute).mock.calls.length).toBe(callCount);
+    rendered.unmount();
+  });
+
+  it("records the effective login route for signed-out sessions", async () => {
+    mockAuthState.value = { ...mockAuthState.value, user: null, sessionToken: null };
+    mockSegments.value = ["activity", "[id]"];
+    const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
+    const rendered = render(<RootLayout />);
+
+    await waitFor(() => expect(recordHangTelemetryRoute).toHaveBeenCalledWith("login"));
+    expect(recordHangTelemetryRoute).not.toHaveBeenCalledWith("activity/[id]");
     rendered.unmount();
   });
 
@@ -668,6 +702,7 @@ describe("RootLayout background cleanup", () => {
       isLoading: true,
     };
     const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
     const rendered = render(<RootLayout />);
 
     expect(disableCollectionNotifications).not.toHaveBeenCalled();
@@ -680,6 +715,8 @@ describe("RootLayout background cleanup", () => {
       isLoading: false,
     };
     rendered.rerender(<RootLayout />);
+    await waitFor(() => expect(recordHangTelemetryRoute).toHaveBeenCalledWith("bootstrap"));
+    expect(mockSetTelemetryRoute).toHaveBeenCalledWith("/bootstrap");
     expect(disableCollectionNotifications).not.toHaveBeenCalled();
     expect(enableCollectionNotifications).not.toHaveBeenCalled();
 
@@ -730,13 +767,18 @@ describe("RootLayout background cleanup", () => {
       logout: mockLogout,
       retryBootstrap: mockRetryBootstrap,
     };
+    mockSegments.value = ["settings"];
     const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
 
     const rendered = render(<RootLayout />);
 
     await waitFor(() => {
       expect(rendered.getByText("Database unavailable")).toBeTruthy();
+      expect(recordHangTelemetryRoute).toHaveBeenCalledWith("login");
+      expect(mockSetTelemetryRoute).toHaveBeenCalledWith("/login");
     });
+    expect(recordHangTelemetryRoute).not.toHaveBeenCalledWith("settings");
   });
 
   it("lets users sign out from bootstrap failure", async () => {
@@ -790,12 +832,18 @@ describe("RootLayout background cleanup", () => {
       requestId: "11111111-1111-4111-8111-111111111111",
       statusToken: "s".repeat(43),
     });
+    mockPathname.value = "/";
+    mockSegments.value = ["settings"];
     const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
 
     const rendered = render(<RootLayout />);
 
     expect(await rendered.findByText("Account deletion status")).toBeTruthy();
     expect(rendered.queryByText("Sign in")).toBeNull();
+    await waitFor(() => expect(recordHangTelemetryRoute).toHaveBeenCalledWith("account-deletion"));
+    expect(recordHangTelemetryRoute).not.toHaveBeenCalledWith("settings");
+    expect(mockSetTelemetryRoute).toHaveBeenCalledWith("/account-deletion");
   });
 
   it("allows direct unauthenticated access to the public deletion-status route", async () => {
@@ -809,11 +857,23 @@ describe("RootLayout background cleanup", () => {
       retryBootstrap: mockRetryBootstrap,
     };
     mockPathname.value = "/account-deletion";
+    mockSegments.value = ["settings"];
     const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
 
     const rendered = render(<RootLayout />);
 
     expect(await rendered.findByText("Account deletion status")).toBeTruthy();
+    await waitFor(() => expect(recordHangTelemetryRoute).toHaveBeenCalledWith("account-deletion"));
+    expect(recordHangTelemetryRoute).not.toHaveBeenCalledWith("settings");
+    expect(mockSetTelemetryRoute).toHaveBeenCalledWith("/account-deletion");
+
+    mockPathname.value = "/login";
+    rendered.rerender(<RootLayout />);
+    await waitFor(() => {
+      expect(vi.mocked(recordHangTelemetryRoute).mock.calls.at(-1)).toEqual(["login"]);
+      expect(mockSetTelemetryRoute.mock.calls.at(-1)).toEqual(["/login"]);
+    });
   });
 
   it("does not expose sign-in while accepted deletion cleanup is still running", async () => {
@@ -827,11 +887,16 @@ describe("RootLayout background cleanup", () => {
       logout: mockLogout,
       retryBootstrap: mockRetryBootstrap,
     };
+    mockSegments.value = ["settings"];
     const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
 
     const rendered = render(<RootLayout />);
 
     expect(await rendered.findByText("Finishing account deletion cleanup…")).toBeTruthy();
+    await waitFor(() => expect(recordHangTelemetryRoute).toHaveBeenCalledWith("account-deletion"));
+    expect(recordHangTelemetryRoute).not.toHaveBeenCalledWith("settings");
+    expect(mockSetTelemetryRoute).toHaveBeenCalledWith("/account-deletion");
     expect(rendered.queryByText("Sign in")).toBeNull();
     expect(mockInitBackgroundHealthKitSync).not.toHaveBeenCalled();
     expect(mockInitBackgroundAccelerometerSync).not.toHaveBeenCalled();

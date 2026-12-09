@@ -1,7 +1,7 @@
 import * as Sentry from "@sentry/react-native";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import * as Device from "expo-device";
-import { Stack, usePathname, useRouter } from "expo-router";
+import { Stack, usePathname, useRouter, useSegments } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -67,6 +67,7 @@ import { useCollectionNotifications } from "../lib/useCollectionNotifications";
 import { useWhoopBleSync } from "../lib/useWhoopBleSync";
 import { getVersionHeaders } from "../lib/version-headers";
 import { configureWhoopUploads } from "../lib/whoop-upload-session";
+import { recordHangTelemetryRoute } from "../modules/app-hang-telemetry";
 import { addBackgroundRefreshListener } from "../modules/background-refresh";
 import {
   confirmSamplesDrain as confirmHeartRateSamplesDrain,
@@ -178,18 +179,24 @@ function BleHeartRateSyncManager({
 }
 
 function TelemetryRouteSync({
-  isAuthenticated,
-  isLoading,
+  screenOverride,
 }: {
-  isAuthenticated: boolean;
-  isLoading: boolean;
+  screenOverride?: "/login" | "/account-deletion" | "/bootstrap";
 }) {
   const pathname = usePathname();
-  const telemetryRoute = isLoading || isAuthenticated ? pathname : "/login";
+  const segments = useSegments();
+  const telemetryRoute = screenOverride ?? pathname;
+  // File-template segments only (never a concrete pathname); overrides
+  // record the effective screen, matching telemetryRoute.
+  const routeTemplate = screenOverride ? screenOverride.slice(1) : segments.join("/") || "/";
 
   useEffect(() => {
     setTelemetryRoute(telemetryRoute);
   }, [telemetryRoute]);
+
+  useEffect(() => {
+    recordHangTelemetryRoute(routeTemplate);
+  }, [routeTemplate]);
 
   return null;
 }
@@ -554,7 +561,7 @@ function AuthGate() {
   if (isLoading) {
     return (
       <>
-        <TelemetryRouteSync isAuthenticated={Boolean(user)} isLoading />
+        <TelemetryRouteSync />
         <View style={styles.loading}>
           <ActivityIndicator color={colors.accent} size="large" />
         </View>
@@ -564,17 +571,20 @@ function AuthGate() {
 
   if (accountErasureCleanupInProgress) {
     return (
-      <View style={styles.loading}>
-        <ActivityIndicator color={colors.accent} size="large" />
-        <Text style={styles.authErrorMessage}>Finishing account deletion cleanup…</Text>
-      </View>
+      <>
+        <TelemetryRouteSync screenOverride="/account-deletion" />
+        <View style={styles.loading}>
+          <ActivityIndicator color={colors.accent} size="large" />
+          <Text style={styles.authErrorMessage}>Finishing account deletion cleanup…</Text>
+        </View>
+      </>
     );
   }
 
   if (bootstrapError) {
     return (
       <>
-        <TelemetryRouteSync isAuthenticated={Boolean(user)} isLoading={false} />
+        <TelemetryRouteSync screenOverride={user ? undefined : "/login"} />
         <View style={styles.authError}>
           <Text style={styles.authErrorTitle}>Could not verify your session</Text>
           <Text style={styles.authErrorMessage}>{bootstrapError}</Text>
@@ -605,9 +615,12 @@ function AuthGate() {
 
   if (!deletionRecoveryReady) {
     return (
-      <View style={styles.loading}>
-        <ActivityIndicator color={colors.accent} size="large" />
-      </View>
+      <>
+        <TelemetryRouteSync screenOverride="/bootstrap" />
+        <View style={styles.loading}>
+          <ActivityIndicator color={colors.accent} size="large" />
+        </View>
+      </>
     );
   }
 
@@ -623,6 +636,7 @@ function AuthGate() {
     return (
       <trpc.Provider client={trpcClient} queryClient={queryClient}>
         <QueryClientProvider client={queryClient}>
+          <TelemetryRouteSync screenOverride="/account-deletion" />
           <AccountDeletionStatusScreen
             onForget={showLogin}
             onLocalCleanupComplete={() => {
@@ -640,7 +654,7 @@ function AuthGate() {
   if (!user) {
     return (
       <>
-        <TelemetryRouteSync isAuthenticated={false} isLoading={false} />
+        <TelemetryRouteSync screenOverride="/login" />
         <LoginScreen />
       </>
     );
@@ -649,7 +663,7 @@ function AuthGate() {
   // Step 3: Authenticated — show the app
   return (
     <trpc.Provider client={trpcClient} queryClient={queryClient}>
-      <TelemetryRouteSync isAuthenticated isLoading={false} />
+      <TelemetryRouteSync />
       <HealthKitManualSyncProvider controller={manualSyncController}>
         <MobileQueryPersistenceProvider
           key={scopedCache.owner}
