@@ -42159,8 +42159,25 @@ Local qualification and CI are separate from production throughput acceptance. T
   subscription for insufficient encryption and its `GET_HELLO` write for
   insufficient authentication. On the bonded iPhone, LightBlue listed the
   strap but could not connect while iOS held the link. The trace confirmed
-  zero `0x69` writes. Dofek was relaunched and resumed IMU uploads. Testing
-  strap-side saving still requires issuing the command over the bonded link.
+  zero `0x69` writes. Dofek was relaunched and resumed IMU uploads.
+- **Bonded iPhone session-saving test.** A locally built, separately
+  provisioned temporary iPhone helper attached to the paired WHOOP MG over
+  the existing bond and sent session-saving enable `0x69 [01, 01]` at
+  16:31:37 UTC. The capture showed an ATT write response. Toggling iPhone
+  Bluetooth in Control Center produced a
+  confirmed HCI disconnect at 16:32:14.690 UTC and reconnect at
+  16:33:29.492 UTC (74.802 seconds). About nine seconds after reconnect,
+  the stock WHOOP app sent `GET_DATA_RANGE` and `SEND_HISTORICAL_DATA`,
+  acknowledged four chunks, and reached `HISTORY_COMPLETE` at
+  16:33:51.935 UTC. The transfer returned 91 R18 frames, 75 stamped in the
+  gap, with zero historical IMU packets (`0x34`) and zero R21 IMU frames
+  dated in the gap. Live R21 resumed at 16:33:30 UTC. Disable
+  `0x69 [01, 00]` at 16:34:04 UTC also received an ATT write response.
+  The capture showed no matching firmware reply to either write.
+  Session-saving state and offline IMU retention remain unknown. The
+  temporary app, signing profile, and bundle registration were removed.
+  iPhone Bluetooth was restored and Dofek was relaunched.
+  [WHOOP iOS history request timing](whoop-ble-protocol.md#whoop-ios-history-request-timing)
 - **Remaining risk and follow-up.** Installed iOS build `1.2.3314 (1796702831)`
   records history for up to two minutes after reconnect. The
   [expanded observer](https://github.com/Asherlc/dofek/pull/3654) landed after
