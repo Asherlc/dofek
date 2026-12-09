@@ -272,6 +272,30 @@ The WHOOP app performs this sequence on connection:
 9. App sends `HISTORICAL_DATA_RESULT (0x17)` ACKs for each chunk
 10. Concurrent: strap streams `REALTIME_DATA (0x28)` with HR + orientation quaternion at ~1 Hz
 
+### WHOOP iOS history request timing
+
+Static inspection of `com.whoop.iphone` 5.81.0 (build 797255, Mach-O UUID
+`0C16DFB3-623E-3F12-AA0C-97D14DE9C12D`) found several ways to start a pull.
+The initialized Bluetooth path calls the history manager at `0x1000dd61c`.
+On the foreground timer path, the app schedules an `NSTimer` for 300 seconds
+at `0x100385cb0`. Its `startSyncWhileActive` callback reaches the same pull
+entry, and the app cancels the timer when it enters the background. The fetch
+path at `0x100476768` skips a fetch within 900 seconds of history completion. A
+separate last-sync validation at `0x10037fac4` uses a 1,200-second threshold.
+The manager can decline a new request when disconnected or when a pull is
+already running.
+
+The iOS ATT capture shows `GET_DATA_RANGE (0x22)` followed by
+`SEND_HISTORICAL_DATA (0x16)` and `HISTORY_START`. The IPA decodes a raw oldest
+page and timestamp in the range response. Its command table names
+`ToggleHistoricalIMUData`, whose use during standard sync remains unverified.
+The captured pulls contain zero `0x69` writes. On the independently inspected
+WHOOP 5/MG firmware, `0x69` controls session saving and `0x6A` controls live
+delivery. Raw IMU must be retained on the strap during the outage to be replayed
+after reconnect.
+[Retained iOS ATT capture](../packages/mobile/modules/whoop-ble/Tests/fixtures/imu-activation-capture.tsv#L344-L355)
+[WHOOP 5/MG collection controls](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_CONFIGURATION.md#collection-storage-and-live-transport)
+
 ### Historical offload checkpoint
 
 The March 29, 2026 WHOOP iOS PacketLogger capture shows the app reading the

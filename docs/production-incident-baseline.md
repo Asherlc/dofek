@@ -42134,6 +42134,13 @@ Local qualification and CI are separate from production throughput acceptance. T
   packets and zero raw IMU packets timestamped inside the gap. Axiom confirmed
   decoded IMU uploads continued through 15:44:10, with the earliest sample in
   the follow-up batches timestamped 15:39:03.
+- **App binary and later evidence.** The installed WHOOP build matched the
+  inspected IPA, 5.81.0 (797255). Its foreground timer can request history
+  after five minutes, later than the first follow-up read. The next bounded
+  Kafka read found 368 more R21 packets timestamped 15:43:42–15:49:49, all
+  after the gap, and zero `0x34` packets. The active iPhone session had no
+  ATT write trace, so the timer firing and raw flash contents remain unknown.
+  [WHOOP iOS history request timing](whoop-ble-protocol.md#whoop-ios-history-request-timing)
 - **Remaining risk and follow-up.** Installed iOS build `1.2.3314 (1796702831)`
   records history for up to two minutes after reconnect. The
   [expanded observer](https://github.com/Asherlc/dofek/pull/3654) landed after
