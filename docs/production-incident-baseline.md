@@ -42217,6 +42217,9 @@ Local qualification and CI are separate from production throughput acceptance. T
   records history for up to two minutes after reconnect. The
   [expanded observer](https://github.com/Asherlc/dofek/pull/3654) landed after
   this build and can report historical frames arriving outside that window.
-  Compare the historical IMU source-time bounds with the outage on a physical
-  reconnect using that build and record whether Dofek initiated the request.
+  Repeat the physical reconnect with an iOS build that decodes historical
+  R21 and confirms recording on the strap before disconnect. Compare the
+  source timestamps of individual historical IMU samples with the measured
+  Bluetooth outage. Count samples inside that interval and record whether
+  Dofek initiated the request.
   [WHOOP history telemetry](whoop-ble-protocol.md#reconnect-history-telemetry)
