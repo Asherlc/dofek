@@ -42141,6 +42141,19 @@ Local qualification and CI are separate from production throughput acceptance. T
   after the gap, and zero `0x34` packets. The active iPhone session had no
   ATT write trace, so the timer firing and raw flash contents remain unknown.
   [WHOOP iOS history request timing](whoop-ble-protocol.md#whoop-ios-history-request-timing)
+- **Wi-Fi HCI trace with Bluetooth toggled on the iPhone.** Apple Bluetooth
+  logging captured the strap link down from 15:59:48 to 16:01:06. After
+  `GET_HELLO` at 16:01:07, the client sent `GET_DATA_RANGE` and
+  `SEND_HISTORICAL_DATA` at 16:01:10 and 16:01:11. The strap finished five
+  acknowledged chunks with 240 R18 frames, 78 timestamped inside the outage.
+  A second pull started at 16:03:33 and returned 144 newer R18 frames. The
+  second range response advanced both the read and trim pages from 84,999 to
+  85,015. Both pulls reached `HISTORY_COMPLETE`. Through 16:06:29, the trace
+  contained zero `0x34` packets and zero `0x69` writes. R21 motion resumed at
+  16:01:07 and contained zero frames from the outage. A test of strap-side raw
+  saving before disconnect is needed to establish whether the same offload
+  can recover raw motion. The trace establishes transfer behavior and leaves
+  raw flash contents unresolved.
 - **Remaining risk and follow-up.** Installed iOS build `1.2.3314 (1796702831)`
   records history for up to two minutes after reconnect. The
   [expanded observer](https://github.com/Asherlc/dofek/pull/3654) landed after

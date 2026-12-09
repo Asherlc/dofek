@@ -288,8 +288,9 @@ already running.
 The iOS ATT capture shows `GET_DATA_RANGE (0x22)` followed by
 `SEND_HISTORICAL_DATA (0x16)` and `HISTORY_START`. The IPA decodes a raw oldest
 page and timestamp in the range response. Its command table names
-`ToggleHistoricalIMUData`, whose use during standard sync remains unverified.
-The captured pulls contain zero `0x69` writes. On the independently inspected
+`ToggleHistoricalIMUData`. Its legacy raw recording selector uses the separate
+`TurnOffOnRawDataCollectionRecording` command case. The captured pulls contain
+zero `0x69` writes. On the independently inspected
 WHOOP 5/MG firmware, `0x69` controls session saving and `0x6A` controls live
 delivery. Raw IMU must be retained on the strap during the outage to be replayed
 after reconnect.
