@@ -1,6 +1,6 @@
 # WHOOP BLE Protocol
 
-<!-- cspell:words todatetime -->
+<!-- cspell:words todatetime toint tobool -->
 
 Reverse-engineered BLE protocol for WHOOP fitness straps (Gen 4 Harvard, Maverick/Goose, Puffin generations). Findings from APK decompilation (v5.439.0), PacketLogger captures, and live device probing (March 2026).
 
@@ -341,6 +341,19 @@ Notifications that start within the window include their durable append result.
 Disabling uploads and changing the account or server remove retained reconnect
 summaries. A whole-account purge clears the full connection journal.
 
+Outside a reconnect window, a validated history marker, a captured R18 frame,
+or a correctly framed historical IMU packet (`0x34`) opens an
+`observedTransfer` window for up to two minutes. A correctly framed `0x34`
+counts toward packet totals even if it yields zero decoded samples.
+`wireCompletion` closes an observed window when a confirmed history start
+precedes `HISTORY_COMPLETE` in that window and the full notification has been
+processed and persisted. Restored readiness closes any active observed
+window before opening the reconnect window.
+
+The request flag and terminal status report the offload state for the link as
+of the end of the window. Use the marker counts and end reason to interpret
+completion of an individual observed window.
+
 JavaScript replays each journal entry once by its stable `eventId` on the next
 diagnostics snapshot after the window closes, such as a foreground resume or
 background refresh. It flattens the optional nested
@@ -362,13 +375,17 @@ Axiom stores the following fields in `attributes.custom` on the
 | --- | --- |
 | `historyReconnectWindowStartedAt`, `historyReconnectWindowEndedAt`, `historyReconnectDurationMs` | Native window bounds; duration never exceeds 120,000 ms. |
 | `historyReconnectManagedHistorySupported`, `historyReconnectManagedHistoryEnabled` | Link capability and resolved preference on this connection; neither implies a request. |
-| `historyReconnectRequestAttempted` | True only when the offload actually sent `SEND_HISTORICAL_DATA (0x16)`. The preliminary `GET_DATA_RANGE (0x22)` query alone does not count as a history request. |
-| `historyReconnectReplayTerminalStatus` | `completed` requires a verified wire `HISTORY_COMPLETE` or the known empty all-FF terminal. An ordinary `HISTORY_END` closes a chunk. `failed` includes failures during the preliminary range query. Use `historyReconnectRequestAttempted` to tell whether the app sent the history request. `unresolved` means no terminal outcome was observed. |
-| `historyReconnectEndReason` | `deadline`, `disconnect`, `replacement`, or `captureFailure`; independent of the replay status. |
+| `historyReconnectRequestAttempted` | Dofek sent `SEND_HISTORICAL_DATA (0x16)` on the link. The preliminary query uses `GET_DATA_RANGE (0x22)`. |
+| `historyReconnectReplayTerminalStatus` | `completed` requires a verified wire `HISTORY_COMPLETE` or the known empty all-FF terminal. An ordinary `HISTORY_END` closes a chunk. `failed` includes failures during the preliminary range query. `unresolved` means the link has yet to reach a terminal outcome. |
+| `historyReconnectEndReason` | `deadline`, `disconnect`, `replacement`, `captureFailure`, or `wireCompletion`. A new link or a reconnect window can replace the current observation. |
+| `historyReconnectObservationSource` | `reconnectWindow` begins at restored readiness. `observedTransfer` begins on historical activity outside that window. Older journals omit this field. |
+| `historyReconnectStartMarkerCount`, `historyReconnectEndMarkerCount`, `historyReconnectCompleteMarkerCount` | Counts of validated history start, end, and completion markers seen in the window. |
 | `historyReconnectBiometricFrameCount` | Validated captured R18 `0x2F` frames. |
-| `historyReconnectHistoricalImuPacketCount` | Validated historical IMU `0x34` packets. |
+| `historyReconnectHistoricalImuPacketCount` | Parsed historical IMU `0x34` packets counted by type while a window is active, including frames that decode to zero samples. A `0x34` frame needs a full stream header to open an `observedTransfer` window. |
 | `historyReconnectDecodedSampleCount` | IMU samples decoded from those `0x34` packets, distinct from live `0x33` samples. |
 | `historyReconnectQueuedSampleCount`, `historyReconnectQueuedOldestTimestamp`, `historyReconnectQueuedNewestTimestamp` | `0x34` samples accepted by the durable inbox after erasure filtering, with source-time bounds when any were queued. Confirm upload, broker publication, and R2 arrival separately. |
+| `historyReconnectBiometricRecordedOldestTimestamp`, `historyReconnectBiometricRecordedNewestTimestamp` | Device-clock bounds of captured R18 frames with a valid recorded time after the device erasure cutoff and a receipt time also after it, matching durable staging's `min(receipt, source)` erasure. |
+| `historyReconnectHistoricalImuRecordedOldestTimestamp`, `historyReconnectHistoricalImuRecordedNewestTimestamp` | Device-clock bounds of decoded `0x34` samples with a valid recorded time after the device erasure cutoff. Each timestamp includes the sample's fractional position within its frame. |
 
 Set `ACCOUNT_ID` to the authorized account under investigation before running
 the query. The event ID deduplicates journal replay across JavaScript lifetimes.
@@ -385,19 +402,33 @@ the query. The event ID deduplicates journal replay across JavaScript lifetimes.
 | project emittedAt = _time, occurredAt = todatetime(d['nativeOccurredAt']),
     windowStart = todatetime(d['historyReconnectWindowStartedAt']), windowEnd = todatetime(d['historyReconnectWindowEndedAt']),
     reason = tostring(d['historyReconnectEndReason']), status = tostring(d['historyReconnectReplayTerminalStatus']),
-    attempted = tobool(d['historyReconnectRequestAttempted']), r18 = toint(d['historyReconnectBiometricFrameCount']),
+    attempted = tobool(d['historyReconnectRequestAttempted']), observation = tostring(d['historyReconnectObservationSource']),
+    startMarkers = toint(d['historyReconnectStartMarkerCount']), endMarkers = toint(d['historyReconnectEndMarkerCount']),
+    completeMarkers = toint(d['historyReconnectCompleteMarkerCount']),
+    r18 = toint(d['historyReconnectBiometricFrameCount']),
     imuPackets = toint(d['historyReconnectHistoricalImuPacketCount']),
     decoded = toint(d['historyReconnectDecodedSampleCount']), queued = toint(d['historyReconnectQueuedSampleCount']),
-    oldest = todatetime(d['historyReconnectQueuedOldestTimestamp']), newest = todatetime(d['historyReconnectQueuedNewestTimestamp'])
+    oldest = todatetime(d['historyReconnectQueuedOldestTimestamp']), newest = todatetime(d['historyReconnectQueuedNewestTimestamp']),
+    r18RecordedOldest = todatetime(d['historyReconnectBiometricRecordedOldestTimestamp']),
+    r18RecordedNewest = todatetime(d['historyReconnectBiometricRecordedNewestTimestamp']),
+    imuRecordedOldest = todatetime(d['historyReconnectHistoricalImuRecordedOldestTimestamp']),
+    imuRecordedNewest = todatetime(d['historyReconnectHistoricalImuRecordedNewestTimestamp'])
 | sort by occurredAt desc
 ```
 
+For an `observedTransfer` window, use the marker counts and end reason to
+interpret the wire activity. Compare `r18RecordedOldest` and
+`r18RecordedNewest` with the missing interval to check standard biometric
+history. Use `imuRecordedOldest` and `imuRecordedNewest` to check decoded
+raw motion. The queued bounds show which motion reached the durable inbox.
+Identifying a request sent by the WHOOP app requires a Bluetooth trace.
+
 A completed replay with zero `0x34` packets means the phone observed a wire
-completion and parsed zero valid historical IMU frames during the window.
-Review frame parser errors before drawing conclusions about delivery. An
-unresolved replay leaves coverage inconclusive. A new native build is required
-to collect the summary. After the first physical reconnect on that build,
-compare the `oldest` and `newest` source times with the outage.
+completion and parsed zero historical IMU frames during the window. Check
+frame parser errors before drawing conclusions about delivery. An unresolved
+replay leaves retained motion coverage inconclusive. A new native build is
+required to collect the summary. After the first physical reconnect on that
+build, compare the `oldest` and `newest` source times with the outage.
 
 ## Authentication / Bonding
 

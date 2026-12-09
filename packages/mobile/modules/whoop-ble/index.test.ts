@@ -217,6 +217,45 @@ describe("WhoopBle native bridge", () => {
     expect(reportInvalidHistorySummary).not.toHaveBeenCalled();
   });
 
+  it("accepts an observed-transfer summary closed by wire completion", async () => {
+    const stats = makeDataPathStats();
+    const historySummary = {
+      windowStartedAt: "2026-12-01T00:00:00.000Z",
+      windowEndedAt: "2026-12-01T00:00:05.000Z",
+      durationMs: 5000,
+      managedHistorySupported: true,
+      managedHistoryEnabled: false,
+      historyRequestAttempted: false,
+      replayTerminalStatus: "completed",
+      observationEndReason: "wireCompletion",
+      biometricReplayFrameCount: 1,
+      historicalImuPacketCount: 1,
+      historicalImuDecodedSampleCount: 1,
+      historicalImuQueuedSampleCount: 1,
+      historicalImuQueuedOldestTimestamp: "2026-12-01T00:00:06.000Z",
+      historicalImuQueuedNewestTimestamp: "2026-12-01T00:00:06.000Z",
+      observationSource: "observedTransfer",
+      historyStartMarkerCount: 1,
+      historyEndMarkerCount: 0,
+      historyCompleteMarkerCount: 1,
+      biometricRecordedOldestTimestamp: "2026-12-01T00:00:05.000Z",
+      biometricRecordedNewestTimestamp: "2026-12-01T00:00:05.000Z",
+      historicalImuRecordedOldestTimestamp: "2026-12-01T00:00:06.000Z",
+      historicalImuRecordedNewestTimestamp: "2026-12-01T00:00:06.000Z",
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      connectionDiagnostics: {
+        ...stats.connectionDiagnostics,
+        events: [{ ...stats.connectionDiagnostics.events[0], historySummary }],
+      },
+    });
+
+    await expect(getDataPathStats()).resolves.toMatchObject({
+      connectionDiagnostics: { events: [{ historySummary }] },
+    });
+  });
+
   it("accepts older native events without a history summary", async () => {
     const stats = makeDataPathStats();
     nativeModule.getDataPathStats.mockResolvedValue(stats);

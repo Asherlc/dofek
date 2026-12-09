@@ -228,6 +228,17 @@ final class WhoopBleFrameParser {
         )
     }
 
+    /// Whether a parsed frame carries the `0x34` IMU stream framing the decoder
+    /// reads: format-1 header and at least the 28-byte stream header before the
+    /// CRC32 trailer. A frame passing this can still decode to zero samples
+    /// (zero counts or truncated sample bytes); anything short of it is not a
+    /// well-formed historical IMU packet.
+    static func hasHistoricalImuFraming(_ frame: WhoopFrame) -> Bool {
+        frame.packetType == WhoopBleConstants.packetTypeHistoricalIMU
+            && frame.hasFormatOneHeader
+            && frame.payload.count >= 32
+    }
+
     /// Extract IMU samples from a parsed WHOOP frame.
     /// Raw int16 sensor values are normalized to standard physical units:
     /// - Accelerometer: g (1g = Earth gravity)

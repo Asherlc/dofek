@@ -146,6 +146,18 @@ final class WhoopBleConnectionManagerTests: XCTestCase {
 
         wait(for: [disconnected], timeout: 1)
     }
+    func testDisconnectRunsBeforeTeardownHookBeforeCleanupInSameOperation() {
+        let manager = WhoopBleConnectionManager()
+        manager.setState(.streaming)
+        let settled = expectation(description: "disconnect settled")
+        var stateAtTeardown: ConnectionState?
+        manager.disconnect(beforeTeardown: { stateAtTeardown = manager.state }, completion: {
+            XCTAssertEqual(stateAtTeardown, .streaming)
+            XCTAssertEqual(manager.state, .idle)
+            settled.fulfill()
+        })
+        wait(for: [settled], timeout: 1)
+    }
 
     func testRestoredStreamingEmitsFinalStreamingSnapshotAfterReconnect() {
         let manager = WhoopBleConnectionManager()

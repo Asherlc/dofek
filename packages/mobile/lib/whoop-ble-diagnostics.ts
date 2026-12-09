@@ -115,6 +115,19 @@ export class WhoopBleDiagnostics {
                 nativeEvent.historySummary.historicalImuQueuedOldestTimestamp,
               historyReconnectQueuedNewestTimestamp:
                 nativeEvent.historySummary.historicalImuQueuedNewestTimestamp,
+              historyReconnectObservationSource: nativeEvent.historySummary.observationSource,
+              historyReconnectStartMarkerCount: nativeEvent.historySummary.historyStartMarkerCount,
+              historyReconnectEndMarkerCount: nativeEvent.historySummary.historyEndMarkerCount,
+              historyReconnectCompleteMarkerCount:
+                nativeEvent.historySummary.historyCompleteMarkerCount,
+              historyReconnectBiometricRecordedOldestTimestamp:
+                nativeEvent.historySummary.biometricRecordedOldestTimestamp,
+              historyReconnectBiometricRecordedNewestTimestamp:
+                nativeEvent.historySummary.biometricRecordedNewestTimestamp,
+              historyReconnectHistoricalImuRecordedOldestTimestamp:
+                nativeEvent.historySummary.historicalImuRecordedOldestTimestamp,
+              historyReconnectHistoricalImuRecordedNewestTimestamp:
+                nativeEvent.historySummary.historicalImuRecordedNewestTimestamp,
             }
           : {}),
         connectionAccountProvenance: "unknown",

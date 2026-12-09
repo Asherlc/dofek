@@ -1,5 +1,35 @@
 # Production Incident Baseline
 
+## 2026-12-09 (UTC) — HCP Terraform suspended during the Fly recovery release
+
+- **Impact.** The automated production release for `a8d46b7` stopped before
+  its server stack rollout. The manually restored Fly runner remained ready
+  on release `18a97a31a`. Automatic crash recovery from the merged patch
+  remained pending deployment.
+  [Production workflow](https://github.com/Asherlc/dofek/actions/runs/48369908119).
+- **Cause and evidence.** At 18:09 UTC, the **Terraform Apply** step was
+  initializing HCP Terraform when discovery at
+  `app.terraform.io/.well-known/terraform.json` timed out after four attempts.
+  A separate unauthenticated request to the discovery URL also timed out.
+  HashiCorp reported it had suspended HCP Terraform services to contain an
+  incident involving unauthorized access. GitHub skipped the server stack
+  deploy and receipt finalizer.
+  [Failed Terraform job](https://github.com/Asherlc/dofek/actions/runs/48369908119/job/148540326843)
+  · [HashiCorp incident](https://status.hashicorp.com/incidents/01M9DS6RZCX399J3JDHHHVJ65W).
+- **Recovery.** Fly readiness passed after the failed release. Both web
+  replicas and the worker still matched the last successful server receipt
+  `8399768002`. The failed run's pending receipt `8418414863` was marked
+  inactive after confirming its stack job was skipped and the live tasks
+  retained the prior image.
+  The operator approved the documented `web-stack` release for `a8d46b7`.
+  No infrastructure definitions changed between the live and selected
+  revisions. The release started Fly on `a8d46b7` at 19:43 UTC. The private
+  readiness check passed, Fly renewed its Redis sync slot, and GitHub marked
+  server receipt `8419924078` successful at 19:45 UTC. A completed production
+  provider sync was unconfirmed during rollout verification.
+  [Stack-only release](https://github.com/Asherlc/dofek/actions/runs/48378622779)
+  · [Production release targets](../deploy/README.md#checking-the-latest-production-deployment).
+
 ## 2026-12-09 (UTC) — Redis timeout stopped the Fly sync runner
 
 - **Impact.** Fly's Kilter and Tension sync capacity went offline at 10:20 UTC.

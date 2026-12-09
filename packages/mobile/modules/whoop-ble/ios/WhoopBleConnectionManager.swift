@@ -300,7 +300,15 @@ final class WhoopBleConnectionManager {
     // MARK: - Disconnect
 
     func disconnect(completion: (() -> Void)? = nil) {
+        disconnect(beforeTeardown: nil, completion: completion)
+    }
+
+    func disconnect(beforeTeardown: (() -> Void)?, completion: (() -> Void)?) {
         bleQueue.async {
+            // Runs inside the teardown operation itself, before peripheral
+            // attribution is cleared, so no queued notification can slip
+            // between pre-teardown state and connection cleanup.
+            beforeTeardown?()
             self.recordConnectionEvent("disconnect_requested", reason: "intentional_disconnect")
             self.autoReconnect = false
             self.wasStreaming = false
