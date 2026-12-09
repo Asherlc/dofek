@@ -328,7 +328,8 @@ final class WhoopBleFrameParser {
     static func extractRealtimeData(from frame: WhoopFrame) -> WhoopRealtimeDataSample? {
     // swiftlint:enable function_body_length
         // Handle 0x2F HISTORICAL_DATA record type 18 (116-byte payload)
-        // HR at byte 14, R-R at bytes 16-17, quaternion at bytes 33-48
+        // HR at byte 14, R-R at bytes 16-17. The server decodes dynamic acceleration
+        // and gravity at payload offsets 33/37/41/45 from the retained frame.
         if frame.packetType == WhoopBleConstants.packetTypeHistoricalData
             && frame.recordType == 18
             && frame.payload.count >= 50 {
@@ -336,11 +337,6 @@ final class WhoopBleFrameParser {
             let heartRate = payload[payload.startIndex + 14]
             let intervalCount = payload[payload.startIndex + 15]
             let rrIntervalMs = intervalCount != 0 ? payload.readUInt16LE(at: payload.startIndex + 16) : 0
-
-            let quaternionW = payload.readFloat32LE(at: payload.startIndex + 33)
-            let quaternionX = payload.readFloat32LE(at: payload.startIndex + 37)
-            let quaternionY = payload.readFloat32LE(at: payload.startIndex + 41)
-            let quaternionZ = payload.readFloat32LE(at: payload.startIndex + 45)
 
             var opticalBytes = Data(count: WhoopBleConstants.realtimeDataOpticalByteCount)
             // Preserve bytes 14-31 (HR + R-R + surrounding data) for analysis
@@ -355,10 +351,10 @@ final class WhoopBleFrameParser {
                 subSeconds: frame.subSeconds,
                 heartRate: heartRate,
                 rrIntervalMs: rrIntervalMs,
-                quaternionW: quaternionW,
-                quaternionX: quaternionX,
-                quaternionY: quaternionY,
-                quaternionZ: quaternionZ,
+                quaternionW: 0,
+                quaternionX: 0,
+                quaternionY: 0,
+                quaternionZ: 0,
                 opticalBytes: opticalBytes
             )
         }

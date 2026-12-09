@@ -536,11 +536,13 @@ Historical data replayed during sync. Contains the same sensor data as the compa
 | 28 | 1 | Session marker | |
 | **29** | **1** | **Smoothed HR (bpm)** | Tracks ~2-3 bpm below byte 14 |
 | 30-32 | 3 | Padding | |
-| **33-36** | **4** | **Quaternion W (float32 LE)** | Confirmed unit quaternion (magnitude ~1.00) |
-| **37-40** | **4** | **Quaternion X (float32 LE)** | |
-| **41-44** | **4** | **Quaternion Y (float32 LE)** | |
-| **45-48** | **4** | **Quaternion Z (float32 LE)** | |
+| **33-36** | **4** | **Dynamic acceleration (float32 LE)** | Gravity-removed acceleration in g |
+| **37-40** | **4** | **Gravity X (float32 LE)** | Gravity vector in g |
+| **41-44** | **4** | **Gravity Y (float32 LE)** | |
+| **45-48** | **4** | **Gravity Z (float32 LE)** | |
 | 49-115 | 67 | Config/metadata | Partially decoded |
+
+[Capture-backed R18 field reference](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_SENSORS.md#r18-biometric-summary)
 
 For captured R18 and R21 records, combine the timestamp as
 `unix_seconds + fractional_ticks / 32768`, before adding any IMU sample offset.
@@ -605,7 +607,7 @@ All commands are sent automatically when the iOS app connects to the strap and a
 | R-R Interval (ms) | 0x28 compact, bytes 10-11 | 1 Hz | **Stored** in metric stream `rr_interval_ms` channel |
 | Accelerometer (3-axis) | 0x2B R21 | ~100 Hz | **Stored** in `inertial_measurement_unit_sample` |
 | Gyroscope (3-axis) | 0x2B R21 | ~100 Hz | **Stored** in `inertial_measurement_unit_sample` |
-| Orientation quaternion | 0x2F R18, bytes 33-48 | During sync | **Stored** in metric stream `orientation` channel when present |
+| Dynamic acceleration and gravity vector | 0x2F R18, bytes 33-48 | ~1 Hz | **Decoded** from the retained packet in the sensor snapshot |
 | Historical R-R | 0x2F R18, bytes 16-17 | During sync | **Stored** in metric stream `rr_interval_ms` channel alongside reported heart rate |
 
 Activity charts prefer reported BPM at the same provider priority and timestamp.

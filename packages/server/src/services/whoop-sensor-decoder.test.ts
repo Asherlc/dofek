@@ -57,6 +57,10 @@ describe("decodeWhoopSensorRecord", () => {
       { label: "Activity code", value: 0, unit: "raw" },
       { label: "Cardiac flags", value: 140, unit: "raw" },
       { label: "Band state", value: 0, unit: "raw" },
+      { label: "Dynamic acceleration", value: 0.019599318504333496, unit: "g" },
+      { label: "Gravity X", value: -0.7276855707168579, unit: "g" },
+      { label: "Gravity Y", value: 0.6082568168640137, unit: "g" },
+      { label: "Gravity Z", value: 0.33064940571784973, unit: "g" },
     ]);
   });
 
@@ -219,5 +223,35 @@ describe("decodeWhoopSensorRecord", () => {
           reading.skinTemperatureC <= 32.22,
       ),
     ).toBe(true);
+  });
+
+  it.each([
+    [Number.NaN, undefined],
+    [Number.POSITIVE_INFINITY, undefined],
+    [-1, undefined],
+    [9, undefined],
+    [0, 0],
+    [8, 8],
+  ])("validates dynamic acceleration %s in retained R18 frames", (value, expected) => {
+    const frameHex = constructedFrame(124, (frame) => {
+      frame.writeFloatLE(value, 41);
+    });
+    const result = decodeWhoopSensorRecord({ ...record, frameHex });
+    expect(result.rawFrameHex).toBe(frameHex);
+    expect(result.fields.find((field) => field.label === "Dynamic acceleration")?.value).toBe(
+      expected,
+    );
+  });
+
+  it("omits non-finite gravity components independently and retains zero", () => {
+    const frameHex = constructedFrame(124, (frame) => {
+      frame.writeFloatLE(Number.NaN, 45);
+      frame.writeFloatLE(0, 49);
+    });
+    const result = decodeWhoopSensorRecord({ ...record, frameHex });
+    expect(result.fields.filter((field) => field.label.startsWith("Gravity"))).toEqual([
+      { label: "Gravity Y", value: 0, unit: "g" },
+      { label: "Gravity Z", value: 0.33064940571784973, unit: "g" },
+    ]);
   });
 });
