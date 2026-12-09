@@ -5,7 +5,16 @@ extension WhoopBleModule {
     static func makeHistoryObserver(
         for module: WhoopBleModule, queue: DispatchQueue
     ) -> WhoopBleHistoryReconnectObserver {
-        WhoopBleHistoryReconnectObserver(queue: queue) { [weak module] in module?.recordHistoryReconnectSummary($0) }
+        // The purge stores the monotonic erasure cutoff in UserDefaults (and
+        // mirrors it into SQLite); the observer reads it once per window.
+        WhoopBleHistoryReconnectObserver(
+            queue: queue,
+            deviceErasureCutoff: {
+                (UserDefaults.standard.object(forKey: deviceErasureCutoffKey) as? Date)?
+                    .timeIntervalSince1970
+            },
+            publish: { [weak module] in module?.recordHistoryReconnectSummary($0) }
+        )
     }
 
     func setManagedHistoryEnabled(peripheralId: String, enabled: Bool) throws {

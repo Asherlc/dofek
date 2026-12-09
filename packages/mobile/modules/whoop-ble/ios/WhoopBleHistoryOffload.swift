@@ -13,6 +13,25 @@ enum WhoopBleReplayTerminalStatus: String {
 struct WhoopBleHistoryOffload {
     typealias Send = (UInt8, Data) -> UInt8?
 
+    /// A metadata frame that passes the same length checks `receiveMetadata`
+    /// applies before acting on it. Classification only; it sends nothing.
+    enum MetadataMarker {
+        case start
+        case end
+        case complete
+    }
+
+    static func validatedMetadataMarker(for frame: WhoopFrame) -> MetadataMarker? {
+        guard frame.packetType == WhoopBleConstants.packetTypeMetadata,
+              frame.hasFormatOneHeader, frame.payload.count >= 7 else { return nil }
+        switch frame.payload[2] {
+        case 1: return frame.payload.count == 44 ? .start : nil
+        case 2: return frame.payload.count == 28 ? .end : nil
+        case 3: return .complete
+        default: return nil
+        }
+    }
+
     private enum Phase {
         case idle
         case range(UInt8)
@@ -104,7 +123,7 @@ struct WhoopBleHistoryOffload {
         switch frame.packetType {
         case WhoopBleConstants.packetTypeMetadata:
             guard frame.hasFormatOneHeader else { fail(); return }
-            receiveMetadata(frame.payload, send: send)
+            receiveMetadata(frame, send: send)
         case WhoopBleConstants.packetTypeHistoricalData:
             guard frame.hasFormatOneHeader, historicalRecordRetained,
                   frame.payload.count >= 11, case .chunk(let count, let previousIndex) = phase else {
@@ -131,22 +150,23 @@ struct WhoopBleHistoryOffload {
         }
     }
 
-    private mutating func receiveMetadata(_ payload: Data, send: Send) {
-        guard payload.count >= 7 else { fail(); return }
-        switch payload[2] {
-        case 1:
-            guard payload.count == 44 else { fail(); return }
+    private mutating func receiveMetadata(_ frame: WhoopFrame, send: Send) {
+        // The same validated marker the history observer classifies with, so
+        // observed and managed handling cannot drift. Frames the marker
+        // rejects (short payload, wrong start/end length, unknown kind) fail
+        // here exactly as the previous inline guards did.
+        guard let marker = Self.validatedMetadataMarker(for: frame) else { fail(); return }
+        switch marker {
+        case .start:
             sawHistoryStart = true
             guard case .betweenChunks = phase else { fail(); return }
             phase = .chunk(frameCount: 0, lastRecordIndex: nil)
-        case 2:
-            acknowledgeEnd(payload, send: send)
-        case 3:
+        case .end:
+            acknowledgeEnd(frame.payload, send: send)
+        case .complete:
             // HISTORY_COMPLETE is a wire-level end signal, not a capture guarantee.
             if sawHistoryStart, terminalStatus == .unresolved { terminalStatus = .completed }
             stop()
-        default:
-            fail()
         }
     }
 

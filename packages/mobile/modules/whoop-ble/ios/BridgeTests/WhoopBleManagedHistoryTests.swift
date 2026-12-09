@@ -68,6 +68,134 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
         }
     }
 
+    /// A transfer arriving after the reconnect window (wasStreaming false, so no
+    /// window was opened) still opens a bounded observed-transfer summary, and
+    /// wire completion closes it only after the whole notification persisted.
+    func testLateObservedTransferClosesOnWireCompletionInNativeJournal() throws {
+        let (context, module) = try makeModule()
+        defer { withExtendedLifetime(context) {} }
+        let uploader = try module.uploader
+        try uploader.configure(userId: UUID().uuidString, serverURL: "https://example.com", token: "test", headers: [:])
+        defer { XCTAssertNoThrow(try uploader.disable()) }
+        let peripheral = HistoryTestPeripheral()
+        let command = CBMutableCharacteristic(type: CBUUID(string: "FD4B"), properties: .write,
+                                              value: nil, permissions: .writeable)
+        let manager = module.connectionManager
+        try manager.syncOnBleQueue {
+            defer { module.watchdog.stop() }
+            module.captureSuspended = false
+            manager.setConnectedPeripheral(peripheral)
+            manager.setDiscoveredCharacteristics(cmdCharacteristic: command, cmdResponseCharacteristic: nil,
+                                                  dataCharacteristic: nil)
+            manager.setState(.subscribing)
+            manager.setState(.ready)
+            module.publishReadyConnection(peripheralId: peripheral.identifier.uuidString, peripheralName: nil,
+                                           wasStreaming: false, supportsManagedHistory: false)
+            XCTAssertFalse(module.historyObserver.isActive)
+
+            var record = Data([0x2F, 18, 0x80]) + Data(count: 109)
+            var seconds = UInt32(Date().timeIntervalSince1970).littleEndian
+            withUnsafeBytes(of: &seconds) { record.replaceSubrange(7..<11, with: $0) }
+            var historicalImu = Data([0x34, 0]) + Data(count: 22)
+            withUnsafeBytes(of: &seconds) { historicalImu.replaceSubrange(7..<11, with: $0) }
+            historicalImu.append(contentsOf: [1, 0, 1, 0])
+            historicalImu += Data(count: 12)
+            let start = Data([0x31, 0, 1]) + Data(count: 37)
+            let complete = Data([0x31, 0, 3]) + Data(count: 4)
+            // The frame after HISTORY_COMPLETE is in the same notification and
+            // must count toward the wire-completed summary.
+            module.connectionManager(
+                manager,
+                didReceiveData: Self.frame(start) + Self.frame(record) + Self.frame(historicalImu)
+                    + Self.frame(complete) + Self.frame(record)
+            )
+
+            XCTAssertFalse(module.historyObserver.isActive)
+            // Both R18 frames plus the raw 0x34 frame serialize as sensor records.
+            XCTAssertEqual(try uploader.sampleCount(stream: .sensorRecords), 3)
+            XCTAssertEqual(try uploader.sampleCount(stream: .imu), 1)
+            let events = manager.connectionDiagnostics.payload["events"] as? [[String: Any]]
+            let event = try XCTUnwrap(events?.last { $0["event"] as? String == "history_reconnect_summary" })
+            let summary = try XCTUnwrap(event["historySummary"] as? [String: Any])
+            XCTAssertEqual(event["reason"] as? String, "wireCompletion")
+            XCTAssertEqual(summary["observationSource"] as? String, "observedTransfer")
+            XCTAssertEqual(summary["observationEndReason"] as? String, "wireCompletion")
+            XCTAssertEqual(summary["historyStartMarkerCount"] as? Int, 1)
+            XCTAssertEqual(summary["historyEndMarkerCount"] as? Int, 0)
+            XCTAssertEqual(summary["historyCompleteMarkerCount"] as? Int, 1)
+            XCTAssertEqual(summary["biometricReplayFrameCount"] as? Int, 2)
+            XCTAssertEqual(summary["historicalImuDecodedSampleCount"] as? Int, 1)
+            XCTAssertEqual(summary["historicalImuQueuedSampleCount"] as? Int, 1)
+            XCTAssertNotNil(summary["biometricRecordedOldestTimestamp"] as? String)
+            XCTAssertNotNil(summary["historicalImuRecordedOldestTimestamp"] as? String)
+            XCTAssertEqual(peripheral.writes.filter { $0[10] == 0x22 || $0[10] == 0x16 || $0[10] == 0x17 }.count, 0)
+        }
+    }
+
+    /// History arriving before restored readiness opens an observed transfer;
+    /// the later reconnect `begin()` must journal it with `.replacement`
+    /// instead of discarding the already-committed samples.
+    func testPreReadyHistoryIsReplacementFinishedWhenReconnectWindowBegins() throws {
+        let (context, module) = try makeModule()
+        defer { withExtendedLifetime(context) {} }
+        let uploader = try module.uploader
+        try uploader.configure(userId: UUID().uuidString, serverURL: "https://example.com", token: "test", headers: [:])
+        defer { XCTAssertNoThrow(try uploader.disable()) }
+        let peripheral = HistoryTestPeripheral()
+        let command = CBMutableCharacteristic(type: CBUUID(string: "FD4B"), properties: .write,
+                                              value: nil, permissions: .writeable)
+        let manager = module.connectionManager
+        try manager.syncOnBleQueue {
+            defer { module.watchdog.stop() }
+            module.captureSuspended = false
+            manager.setConnectedPeripheral(peripheral)
+            manager.setDiscoveredCharacteristics(cmdCharacteristic: command, cmdResponseCharacteristic: nil,
+                                                  dataCharacteristic: nil)
+            manager.setState(.subscribing)
+            // Samples arrive while still subscribing, before restored
+            // readiness: no reconnect window is open yet.
+            XCTAssertFalse(module.historyObserver.isActive)
+
+            var record = Data([0x2F, 18, 0x80]) + Data(count: 109)
+            var seconds = UInt32(Date().timeIntervalSince1970).littleEndian
+            withUnsafeBytes(of: &seconds) { record.replaceSubrange(7..<11, with: $0) }
+            var historicalImu = Data([0x34, 0]) + Data(count: 22)
+            withUnsafeBytes(of: &seconds) { historicalImu.replaceSubrange(7..<11, with: $0) }
+            historicalImu.append(contentsOf: [1, 0, 1, 0])
+            historicalImu += Data(count: 12)
+            module.connectionManager(manager, didReceiveData: Self.frame(record) + Self.frame(historicalImu))
+
+            XCTAssertTrue(module.historyObserver.isActive)
+            XCTAssertEqual(try uploader.sampleCount(stream: .sensorRecords), 2)
+            XCTAssertEqual(try uploader.sampleCount(stream: .imu), 1)
+
+            manager.setState(.ready)
+            // Restored readiness arrives: opening the reconnect window
+            // journals the observed transfer as replaced, committed data intact.
+            module.publishReadyConnection(peripheralId: peripheral.identifier.uuidString, peripheralName: nil,
+                                          wasStreaming: true, supportsManagedHistory: false)
+            XCTAssertTrue(module.historyObserver.isActive)
+
+            func summaries() throws -> [[String: Any]] {
+                let events = manager.connectionDiagnostics.payload["events"] as? [[String: Any]] ?? []
+                return try events.filter { $0["event"] as? String == "history_reconnect_summary" }
+                    .map { try XCTUnwrap($0["historySummary"] as? [String: Any]) }
+            }
+            let replaced = try XCTUnwrap(try summaries().first)
+            XCTAssertEqual(replaced["observationSource"] as? String, "observedTransfer")
+            XCTAssertEqual(replaced["observationEndReason"] as? String, "replacement")
+            XCTAssertEqual(replaced["biometricReplayFrameCount"] as? Int, 1)
+            XCTAssertEqual(replaced["historicalImuDecodedSampleCount"] as? Int, 1)
+            XCTAssertEqual(replaced["historicalImuQueuedSampleCount"] as? Int, 1)
+
+            module.historyObserver.finish(reason: .deadline)
+            let reconnect = try XCTUnwrap(try summaries().last)
+            XCTAssertEqual(reconnect["observationSource"] as? String, "reconnectWindow")
+            XCTAssertEqual(reconnect["biometricReplayFrameCount"] as? Int, 0)
+            XCTAssertEqual(reconnect["historicalImuPacketCount"] as? Int, 0)
+        }
+    }
+
     func testExplicitDisconnectFinishesReconnectObservation() async throws {
         let (context, module) = try makeModule()
         let manager = module.connectionManager

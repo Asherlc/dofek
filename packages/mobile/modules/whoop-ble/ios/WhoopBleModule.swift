@@ -281,13 +281,19 @@ public class WhoopBleModule: Module {
         // MARK: - Disconnect
 
         Function("disconnect") { [self] in
-            self.connectionManager.bleQueue.async {
-                self.historyObserver.finish(reason: .disconnect)
-                self.stopManagedHistory()
-                self.connectionManager.disconnect { [weak self] in
+            // Observer finish and managed-history stop run inside the
+            // manager's teardown operation, so an already-queued
+            // notification cannot reopen an observed transfer in between.
+            self.connectionManager.disconnect(
+                beforeTeardown: { [weak self] in
+                    guard let self else { return }
+                    self.historyObserver.finish(reason: .disconnect)
+                    self.stopManagedHistory()
+                },
+                completion: { [weak self] in
                     self?.emitDeviceState()
                 }
-            }
+            )
         }
 
         AsyncFunction("purgeAccountState") { [self] (cutoffString: String, promise: Promise) in
