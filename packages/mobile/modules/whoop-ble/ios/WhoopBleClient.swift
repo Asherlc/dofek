@@ -445,7 +445,7 @@ extension WhoopBleClient: WhoopBleConnectionManagerDelegate {
         for frame in frameParser.feed(data) {
             if isImuStreaming {
                 let samples = WhoopBleFrameParser.extractImuSamples(from: frame)
-                if !samples.isEmpty, frame.packetType != WhoopBleConstants.packetTypeHistoricalIMU {
+                if !samples.isEmpty, !frame.isHistoricalImuPacket {
                     watchdog.recordImuReceived()
                 }
                 for sample in samples {

@@ -12,6 +12,12 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
         try exerciseHistory(managed: true, storageAvailable: true)
     }
 
+    func testHistoricalR21StagesSamplesForPassiveAndManagedTransfers() throws {
+        for managed in [false, true] {
+            try exerciseHistory(managed: managed, storageAvailable: true, historicalLayout: 21)
+        }
+    }
+
     func testFailedNotificationCommitDoesNotAcknowledgeHistory() throws {
         try exerciseHistory(managed: true, storageAvailable: false)
     }
@@ -258,7 +264,8 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
     }
 
     private func exerciseHistory(
-        managed: Bool, storageAvailable: Bool, otherSyncDuringRestoration: Bool = false
+        managed: Bool, storageAvailable: Bool, otherSyncDuringRestoration: Bool = false,
+        historicalLayout: UInt8 = 18
     ) throws {
         let (context, module) = try makeModule()
         defer { withExtendedLifetime(context) {} }
@@ -269,8 +276,12 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
         let command = CBMutableCharacteristic(type: CBUUID(string: "FD4B"), properties: .write,
                                               value: nil, permissions: .writeable)
         if managed { try uploader.setManagedHistoryEnabled(true, for: peripheral.identifier) }
+        let expectedImu = historicalLayout == 21 ? 100 : 0
         peripheral.onWrite = { data in
-            if data[10] == 0x17 { XCTAssertEqual(try? uploader.sampleCount(stream: .sensorRecords), 1) }
+            if data[10] == 0x17 {
+                XCTAssertEqual(try? uploader.sampleCount(stream: .sensorRecords), 1)
+                XCTAssertEqual(try? uploader.sampleCount(stream: .imu), expectedImu)
+            }
         }
 
         let manager = module.connectionManager
@@ -302,7 +313,11 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
             }
 
             if !storageAvailable { try uploader.disable() }
-            var record = Data([0x2F, 18, 0x80]) + Data(count: 109)
+            var record = Data([0x2F, historicalLayout, 0x80]) + Data(count: historicalLayout == 21 ? 1229 : 109)
+            if historicalLayout == 21 {
+                record[16] = 100
+                record[622] = 100
+            }
             var seconds = UInt32(Date().timeIntervalSince1970).littleEndian
             withUnsafeBytes(of: &seconds) { record.replaceSubrange(7..<11, with: $0) }
             var end = Data([0x31, 0, 2]) + Data(count: 21)
@@ -314,6 +329,7 @@ final class WhoopBleManagedHistoryTests: XCTestCase {
             let historyCommands = peripheral.writes.map { $0[10] }.filter { [0x16, 0x17, 0x22].contains($0) }
             XCTAssertEqual(historyCommands, expectedToRequest ? (storageAvailable ? [0x22, 0x16, 0x17] : [0x22, 0x16]) : [])
             XCTAssertEqual(try uploader.sampleCount(stream: .sensorRecords), storageAvailable ? 1 : 0)
+            XCTAssertEqual(try uploader.sampleCount(stream: .imu), storageAvailable ? expectedImu : 0)
         }
     }
 

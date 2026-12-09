@@ -11,7 +11,8 @@ export function isWhoopImuPacket(frameHex: string): boolean {
   return (
     packetType === "33" ||
     packetType === "34" ||
-    (frameHex.length >= 28 && frameHex.slice(16, 20) === "2b15")
+    (frameHex.length >= 28 && frameHex.slice(16, 20) === "2b15") ||
+    (frameHex.length === 1244 * 2 && frameHex.slice(16, 22) === "2f1580")
   );
 }
 

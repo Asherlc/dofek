@@ -84,6 +84,29 @@ final class WhoopBleFrameParserTests: XCTestCase {
 
     // MARK: - IMU sample extraction
 
+    func testHistoricalR21PreservesSamplesAndTheirSourceTime() throws {
+        var payload = Data(count: 1232)
+        payload[0] = 0x2F
+        payload[1] = 21
+        payload[2] = 0x80
+        payload[7] = 1
+        writeInt16LE(&payload, offset: 11, value: 8192)
+        writeInt16LE(&payload, offset: 16, value: 100)
+        writeInt16LE(&payload, offset: 20, value: 4096)
+        writeInt16LE(&payload, offset: 622, value: 100)
+        let bytes = buildMaverickFrame(payload: payload)
+        let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(bytes))
+        let samples = WhoopBleFrameParser.extractImuSamples(from: frame)
+
+        XCTAssertEqual(samples.count, 100)
+        let first = try XCTUnwrap(samples.first)
+        XCTAssertEqual(first.accelerometerX, 1)
+        XCTAssertEqual(WhoopBleSampleSerializer.recordedTime(first), 1.25)
+        let record = try XCTUnwrap(WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: [:]))
+        XCTAssertEqual(record.sourceTime, 1.25)
+        XCTAssertEqual(record.payload["frameHex"] as? String, bytes.map { String(format: "%02x", $0) }.joined())
+    }
+
     func testExtractImuSamplesFromRealtimeIMU() throws {
         var payload = Data(count: 28 + 2 * 12)
         payload[0] = WhoopBleConstants.packetTypeRealtimeIMU

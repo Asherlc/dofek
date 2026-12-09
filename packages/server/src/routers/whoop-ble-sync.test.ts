@@ -122,6 +122,9 @@ describe("whoopBleSyncRouter", () => {
       expect(start).toBeGreaterThanOrEqual(0);
       const r21 = capturedFrames.slice(start, start + 6).join("");
       expect(r21).toHaveLength(1_244 * 2);
+      const historicalR21 = Buffer.from(r21, "hex");
+      historicalR21[8] = 0x2f;
+      historicalR21.writeUInt32LE(crc32(historicalR21.subarray(8, -4)), historicalR21.length - 4);
       // Complete CRC-valid type-only envelopes exercise retention when no samples can be decoded.
       const streamImu = [0x33, 0x34].map((packetType) => {
         const bytes = Buffer.from("aa0105000001e4dd0000000000", "hex");
@@ -129,15 +132,17 @@ describe("whoopBleSyncRouter", () => {
         bytes.writeUInt32LE(crc32(bytes.subarray(8, -4)), 9);
         return bytes.toString("hex");
       });
-      const imuRecords = [r21, ...streamImu].map((frameHex, index) => ({
-        ...sample,
-        captureId: `1087b7ac-fc32-4c29-8b31-72e366dc974${index}`,
-        frameHex,
-      }));
+      const imuRecords = [r21, historicalR21.toString("hex"), ...streamImu].map(
+        (frameHex, index) => ({
+          ...sample,
+          captureId: `1087b7ac-fc32-4c29-8b31-72e366dc974${index}`,
+          frameHex,
+        }),
+      );
       const caller = whoopBleSyncRouter.createCaller(ctx);
       const input = { deviceId: "strap-a", samples: [...imuRecords, sample] };
-      await expect(caller.pushSensorRecords(input)).resolves.toEqual({ inserted: 4 });
-      await expect(caller.pushSensorRecords(input)).resolves.toEqual({ inserted: 4 });
+      await expect(caller.pushSensorRecords(input)).resolves.toEqual({ inserted: 5 });
+      await expect(caller.pushSensorRecords(input)).resolves.toEqual({ inserted: 5 });
       const expectedRows = [
         ...imuRecords.map((metadata) =>
           expect.objectContaining({

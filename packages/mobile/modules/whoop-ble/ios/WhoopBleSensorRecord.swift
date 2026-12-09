@@ -16,7 +16,7 @@ struct WhoopBleSensorRecord {
     private static func isImuPacket(_ frame: WhoopFrame) -> Bool {
         frame.rawData.count >= 13 && frame.hasFormatOneHeader
             && (frame.packetType == WhoopBleConstants.packetTypeRealtimeIMU
-                || frame.packetType == WhoopBleConstants.packetTypeHistoricalIMU
+                || frame.isHistoricalImuPacket
                 || (frame.packetType == WhoopBleConstants.packetTypeRealtimeRawData && frame.recordType == 21))
     }
 

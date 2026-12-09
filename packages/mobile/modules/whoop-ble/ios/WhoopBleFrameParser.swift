@@ -228,15 +228,11 @@ final class WhoopBleFrameParser {
         )
     }
 
-    /// Whether a parsed frame carries the `0x34` IMU stream framing the decoder
-    /// reads: format-1 header and at least the 28-byte stream header before the
-    /// CRC32 trailer. A frame passing this can still decode to zero samples
-    /// (zero counts or truncated sample bytes); anything short of it is not a
-    /// well-formed historical IMU packet.
+    /// Recognizes the historical R21 layout or the format-one IMU stream header.
+    /// Either can be retained even when the sample decoder returns zero samples.
     static func hasHistoricalImuFraming(_ frame: WhoopFrame) -> Bool {
-        frame.packetType == WhoopBleConstants.packetTypeHistoricalIMU
-            && frame.hasFormatOneHeader
-            && frame.payload.count >= 32
+        frame.isHistoricalR21 || (frame.packetType == WhoopBleConstants.packetTypeHistoricalIMU
+            && frame.hasFormatOneHeader && frame.payload.count >= 32)
     }
 
     /// Extract IMU samples from a parsed WHOOP frame.
@@ -246,7 +242,7 @@ final class WhoopBleFrameParser {
     ///
     /// Handles two formats:
     /// 1. IMU stream (types 0x33/0x34): interleaved 12-byte samples at offset 28
-    /// 2. R21 Maverick (type 0x2B, record 21): separate channel arrays at fixed offsets
+    /// 2. R21 Maverick (live 0x2B or historical 0x2F): separate channel arrays
     static func extractImuSamples(from frame: WhoopFrame) -> [WhoopImuSample] {
         let payload = frame.payload
         let payloadBodyCount = payload.count - 4 // Exclude the validated CRC32 trailer from sample bounds.
@@ -284,10 +280,10 @@ final class WhoopBleFrameParser {
             return samples
         }
 
-        // R21 Maverick raw packet (type 0x2B, record type 21)
+        // Live and historical R21 use the same channel offsets.
         // Need at least 1032 + 200 = 1232 bytes for the gyroscope Z array.
-        if frame.packetType == WhoopBleConstants.packetTypeRealtimeRawData &&
-           frame.recordType == 21 &&
+        if (frame.isHistoricalR21 || (frame.packetType == WhoopBleConstants.packetTypeRealtimeRawData
+            && frame.recordType == 21)) &&
            payloadBodyCount >= 1232 {
 
             let countA = min(Int(payload.readUInt16LE(at: 16)), 100)

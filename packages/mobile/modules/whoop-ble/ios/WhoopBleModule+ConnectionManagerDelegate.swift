@@ -8,7 +8,7 @@ private struct WhoopNotificationSamples {
     var receivedLiveImu = false
     var realtime: [WhoopRealtimeDataSample] = []
     var records: [WhoopBleSensorRecord] = []
-    var retainedR18Frames = IndexSet()
+    var retainedHistoricalFrames = IndexSet()
     var historicalImuIndices = IndexSet()
 }
 
@@ -149,7 +149,9 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         if let name = manager.connectedPeripheral?.name, !name.isEmpty { deviceInfo["name"] = String(name.prefix(200)) }
         let batch = collectNotificationSamples(frames, deviceInfo: deviceInfo, receivedAt: receivedAt)
         if batch.receivedLiveImu { watchdog.recordImuReceived() }
-        captureDiagnostics.recordParsed(imuCount: batch.imu.count, realtimeSamples: batch.realtime)
+        captureDiagnostics.recordParsed(
+            imuCount: batch.imu.count - batch.historicalImuIndices.count, realtimeSamples: batch.realtime
+        )
 
         do {
             try persistSamples(
@@ -163,7 +165,8 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
 
         for (index, frame) in frames.enumerated() {
             historyOffload.receiveCommittedFrame(
-                frame, historicalRecordRetained: batch.retainedR18Frames.contains(index), send: sendHistoryCommand
+                frame, historicalRecordRetained: batch.retainedHistoricalFrames.contains(index),
+                send: sendHistoryCommand
             )
         }
         // Persistence and this notification's whole frame loop have run, so a
@@ -185,7 +188,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
             )
             if let sensorRecord {
                 batch.records.append(sensorRecord)
-                if isBiometricR18 { batch.retainedR18Frames.insert(index) }
+                if isBiometricR18 || frame.isHistoricalR21 { batch.retainedHistoricalFrames.insert(index) }
             }
             packetTypeCounts[frame.packetType, default: 0] += 1
             if packetTypeCounts[frame.packetType] == 1 {
@@ -198,7 +201,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
             }
 
             let samples = WhoopBleFrameParser.extractImuSamples(from: frame)
-            if !samples.isEmpty, frame.packetType != WhoopBleConstants.packetTypeHistoricalIMU {
+            if !samples.isEmpty, !frame.isHistoricalImuPacket {
                 batch.receivedLiveImu = true
             }
 
@@ -224,7 +227,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
                     }
                 )
             )
-            if historyObserver.isActive, frame.packetType == WhoopBleConstants.packetTypeHistoricalIMU, !samples.isEmpty {
+            if frame.isHistoricalImuPacket, !samples.isEmpty {
                 batch.historicalImuIndices.insert(integersIn: imuStart..<(imuStart + samples.count))
             }
             if let realtimeData = WhoopBleFrameParser.extractRealtimeData(from: frame) {
@@ -243,7 +246,13 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
             return
         }
         totalSamplesExtracted += UInt64(imu.count)
-        publishOrientation(imu)
+        if historicalImuIndices.isEmpty {
+            publishOrientation(imu)
+        } else if historicalImuIndices.count < imu.count {
+            publishOrientation(imu.enumerated().compactMap { index, sample in
+                historicalImuIndices.contains(index) ? nil : sample
+            })
+        }
         let historicalResult = try uploader.append(deviceId: deviceId, samplesByStream: [
             .realtime: WhoopBleSampleSerializer.realtime(realtime),
             .imu: WhoopBleSampleSerializer.imu(imu),

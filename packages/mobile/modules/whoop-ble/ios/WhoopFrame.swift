@@ -13,6 +13,15 @@ struct WhoopFrame {
         rawData.count >= WhoopBleConstants.maverickHeaderSize && rawData[rawData.startIndex + 1] == 1
     }
 
+    var isHistoricalR21: Bool {
+        packetType == WhoopBleConstants.packetTypeHistoricalData && recordType == 21
+            && hasFormatOneHeader && payload.count == 1236 && payload[2] == 0x80
+    }
+
+    var isHistoricalImuPacket: Bool {
+        packetType == WhoopBleConstants.packetTypeHistoricalIMU || isHistoricalR21
+    }
+
     /// A metadata frame that passes the same length checks the history
     /// offload applies before acting on it. Classification only; it sends
     /// nothing and reads no replay state.
