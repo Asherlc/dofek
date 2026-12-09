@@ -4,10 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   init: vi.fn<(options: NodeOptions) => void>(),
   initProductionPostHog: vi.fn(),
+  onUncaughtExceptionIntegration: vi.fn<
+    (options: { exitEvenIfOtherHandlersAreRegistered: boolean }) => {
+      name: string;
+      options: { exitEvenIfOtherHandlersAreRegistered: boolean };
+    }
+  >((options) => ({ name: "OnUncaughtException", options })),
 }));
 
 vi.mock("@sentry/node", () => ({
   init: mocks.init,
+  onUncaughtExceptionIntegration: mocks.onUncaughtExceptionIntegration,
 }));
 
 vi.mock("./posthog.ts", () => ({
@@ -104,6 +111,34 @@ describe("initProductionSentry", () => {
       );
     },
   );
+
+  it("registers the pinned uncaught-exception integration with fatal exit when the caller opts in", async () => {
+    vi.stubEnv("DEPLOY_ENVIRONMENT", "production");
+    const initProductionSentry = await loadInitProductionSentry();
+
+    initProductionSentry("https://key@sentry.example/456", { exitOnUncaughtException: true });
+
+    expect(mocks.onUncaughtExceptionIntegration).toHaveBeenCalledWith({
+      exitEvenIfOtherHandlersAreRegistered: true,
+    });
+    expect(mocks.init).toHaveBeenCalledWith(
+      expect.objectContaining({
+        integrations: [
+          { name: "OnUncaughtException", options: { exitEvenIfOtherHandlersAreRegistered: true } },
+        ],
+      }),
+    );
+  });
+
+  it("leaves the SDK's default uncaught-exception behavior in place when the caller does not opt in", async () => {
+    vi.stubEnv("DEPLOY_ENVIRONMENT", "production");
+    const initProductionSentry = await loadInitProductionSentry();
+
+    initProductionSentry("https://key@sentry.example/456");
+
+    expect(mocks.onUncaughtExceptionIntegration).not.toHaveBeenCalled();
+    expect(mocks.init.mock.calls[0]?.[0].integrations).toBeUndefined();
+  });
 
   it("drops an expected account-erasure fence before its database cause reaches Sentry", async () => {
     vi.stubEnv("DEPLOY_ENVIRONMENT", "production");

@@ -30,10 +30,18 @@
   covers server command execution and does not measure tunnel latency. The
   exact command and reason for the timeout remain unresolved. Record the
   failed Redis operation before shutdown cleanup on a recurrence. The Machine
-  was still stopped at the last check. After startup, check readiness and a
-  completed Fly-attributed sync.
+  was started at 15:42 UTC. Its private readiness check passed, and the
+  portable sync slot was renewing in Oracle Redis. Verify a completed
+  Fly-attributed sync after rollout.
   [Redis slow log](https://redis.io/docs/latest/commands/slowlog/)
   · [Sync attribution query](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs).
+- **Prevention and validation.** The portable worker explicitly configures
+  Sentry to exit on a fatal exception with PostHog autocapture active. In the
+  production Linux image with the patch mounted, a simulated ioredis timeout
+  reached a local Sentry receiver and exited `1`. An isolated container with
+  the same `on-failure` policy restarted once, reported readiness HTTP 200, and
+  completed a fixture Kilter job against real Redis.
+  [Portable worker startup](../src/jobs/portable-sync-worker.ts).
 
 ## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
 

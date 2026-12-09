@@ -35,7 +35,9 @@ if (allowed.length === 0) throw new Error("SYNC_WORKER_PROVIDERS is required");
 if (!process.env.REDIS_URL) throw new Error("REDIS_URL is required");
 
 const sdk = startInstrumentation(process.env, { shutdownOnSignal: false, exportPostHog: false });
-initProductionSentry(process.env.SENTRY_DSN || process.env.SENTRY_DSN_unencrypted);
+initProductionSentry(process.env.SENTRY_DSN || process.env.SENTRY_DSN_unencrypted, {
+  exitOnUncaughtException: true,
+});
 const db = createDatabaseFromEnv();
 const workLockPool = createAccountErasureWorkLockPoolFromEnv();
 const shutdown = new AbortController();

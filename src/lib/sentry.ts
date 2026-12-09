@@ -74,7 +74,10 @@ function redactSentryEvent<T extends Sentry.Event>(event: T): T {
   return event;
 }
 
-export function initProductionSentry(dsn: string | undefined): void {
+export function initProductionSentry(
+  dsn: string | undefined,
+  options: { exitOnUncaughtException?: boolean } = {},
+): void {
   if (initialized || !dsn || !isProductionDeployment(process.env.DEPLOY_ENVIRONMENT)) {
     return;
   }
@@ -94,6 +97,9 @@ export function initProductionSentry(dsn: string | undefined): void {
     release: process.env.SENTRY_RELEASE,
     enableOpenTelemetrySetup: false,
     dataCollection: sentryDataCollection,
+    integrations: options.exitOnUncaughtException
+      ? [Sentry.onUncaughtExceptionIntegration({ exitEvenIfOtherHandlersAreRegistered: true })]
+      : undefined,
   });
   initialized = true;
 }
