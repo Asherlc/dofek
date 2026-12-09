@@ -19,6 +19,8 @@ final class WhoopBleFullHistoryRecordingTests: XCTestCase {
     func testRequestMatchesTheCapturedCommandWithItsAssignedSequence() throws {
         var recording = WhoopBleFullHistoryRecording()
         let request = recording.start(enabled: true)
+        // WHOOP MG capture at 17:16:03 UTC on December 9, 2026.
+        // See the format-one probe entry in docs/production-incident-baseline.md.
         let captured = Data([
             0xAA, 1, 0x0C, 0, 0, 1, 0xE7, 0x41, 0x23, 2, 0x69, 1, 1, 0, 0, 0, 0xB2, 0xBB, 0x63, 0x2F,
         ])
@@ -58,6 +60,7 @@ final class WhoopBleFullHistoryRecordingTests: XCTestCase {
     }
 
     private func reply(sequence: UInt8, result: UInt8) throws -> WhoopFrame {
+        // The success reply from the same capture.
         var raw = Data([
             0xAA, 1, 0x0C, 0, 1, 0, 0x27, 0x11, 0x24, 0x36, 0x69, 2, 1, 1, 0, 0, 0x0D, 0x23, 0xE8, 0x3F,
         ])

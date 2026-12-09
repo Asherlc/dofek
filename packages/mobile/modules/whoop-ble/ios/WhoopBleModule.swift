@@ -403,47 +403,6 @@ public class WhoopBleModule: Module {
         return false
     }
 
-    private func deviceSummaryPayload() throws -> [String: Any] {
-        try connectionManager.syncOnBleQueue {
-            let connectedPeripheral = connectionManager.connectedPeripheral
-            let rejected = connectionManager.rejectedUnsupportedPeripheral
-            let peripheralId: String?
-            let peripheralName: String?
-            if let rejected {
-                peripheralId = rejected.id.uuidString
-                peripheralName = rejected.name
-            } else {
-                peripheralId = connectedPeripheral?.identifier.uuidString ?? lastKnownDeviceId
-                peripheralName = connectedPeripheral?.name ?? lastKnownDeviceName
-            }
-            let battery = connectionManager.batteryStatus
-            var summary: [String: Any] = [
-                "id": (peripheralId as Any?) ?? NSNull(),
-                "name": (peripheralName as Any?) ?? NSNull(),
-                "connectionState": connectionManager.state.rawValue,
-                "imuBufferedSamples": try uploader.sampleCount(stream: .imu),
-                "realtimeBufferedSamples": try uploader.sampleCount(stream: .realtime),
-                "battery": [
-                    "percentage": (battery.percentage as Any?) ?? NSNull(),
-                    "isCharging": (battery.isCharging as Any?) ?? NSNull(),
-                ],
-                "unsupportedDevice": connectionManager.unsupportedDevice,
-            ]
-            if lastKnownHistorySupported, let peripheralId, peripheralId == lastKnownDeviceId,
-               let identifier = UUID(uuidString: peripheralId) {
-                summary["managedHistoryEnabled"] = try uploader.isManagedHistoryEnabled(for: identifier)
-            }
-            if lastKnownFullHistorySupported, let peripheralId, peripheralId == lastKnownDeviceId,
-               let identifier = UUID(uuidString: peripheralId) {
-                let preference = try uploader.fullHistoryPreference(for: identifier)
-                summary["fullHistoryRecordingEnabled"] = preference == .enabled
-                summary["fullHistoryRecordingStatus"] = fullHistoryRecording.status(for: preference).rawValue
-                summary["fullHistoryRecordingError"] = fullHistoryRecording.error
-            }
-            return summary
-        }
-    }
-
     internal func emitDeviceState() {
         do {
             let payload = try deviceSummaryPayload()

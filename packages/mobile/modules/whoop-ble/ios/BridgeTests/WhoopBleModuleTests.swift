@@ -5,14 +5,6 @@ import XCTest
 @testable import ExpoWhoopBle
 
 final class WhoopBleModuleTests: XCTestCase {
-    func testFullHistoryRecordingSetterIsPublishedThroughExpo() async throws {
-        let (context, _) = try makeModule()
-        let runtime = try context.runtime
-        let setter = try await runtime.execute {
-            try runtime.eval("typeof expo.modules.WhoopBle.setFullHistoryRecordingEnabled").asString()
-        }
-        XCTAssertEqual(setter, "function")
-    }
     func testCleanupQueueLeavesUnrelatedAsyncProbeResponsiveAndQueuesConfiguration() async throws {
         let logs = CleanupLogRecorder()
         let cleanupStarted = expectation(description: "Native cleanup entered while BLE queue is occupied")

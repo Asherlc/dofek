@@ -540,7 +540,7 @@ describe("native full-resolution motion history recording", () => {
   const fullSummary = {
     ...legacyDeviceSummary,
     fullHistoryRecordingEnabled: true,
-    fullHistoryRecordingStatus: "accepted" as const,
+    fullHistoryRecordingStatus: "failed" as const,
     fullHistoryRecordingError: "Strap did not confirm motion history recording",
   };
 

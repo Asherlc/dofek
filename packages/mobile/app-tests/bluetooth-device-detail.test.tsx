@@ -493,7 +493,42 @@ describe("BluetoothDeviceDetailScreen", () => {
     ).toBeTruthy();
     expect(mocks.whoopSetFullHistoryRecordingEnabled).toHaveBeenCalledWith("whoop-native", true);
     expect(mocks.whoopSetManagedHistoryEnabled).not.toHaveBeenCalled();
-    expect(screen.getByText("Confirmed by strap")).toBeTruthy();
+    expect(screen.getByText("Recording enabled by strap")).toBeTruthy();
+  });
+
+  it("toggles full-resolution motion history off and shows the confirmed-disabled caption", async () => {
+    const strap = {
+      ...whoop,
+      peripheralId: "whoop-native",
+      fullHistoryRecordingEnabled: true,
+      fullHistoryRecordingStatus: "waiting" as const,
+    };
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices.mockResolvedValueOnce([strap]).mockResolvedValue([
+      {
+        ...strap,
+        fullHistoryRecordingEnabled: false,
+        fullHistoryRecordingStatus: "accepted" as const,
+      },
+    ]);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    const toggle = await screen.findByRole("switch", {
+      name: "Record full-resolution motion history",
+      checked: true,
+    });
+
+    fireEvent.click(toggle);
+
+    expect(
+      await screen.findByRole("switch", {
+        name: "Record full-resolution motion history",
+        checked: false,
+      }),
+    ).toBeTruthy();
+    expect(mocks.whoopSetFullHistoryRecordingEnabled).toHaveBeenCalledWith("whoop-native", false);
+    expect(screen.getByText("Recording disabled by strap")).toBeTruthy();
   });
 
   it("shows a queued full-resolution recording as applying on reconnect", async () => {

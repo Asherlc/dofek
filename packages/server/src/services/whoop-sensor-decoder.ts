@@ -79,6 +79,8 @@ export function decodeWhoopSensorRecord(input: WhoopSensorRecord): WhoopSensorRe
       { label: "Cardiac flags", value: frame.readUInt8(36), unit: "raw" },
       { label: "Band state", value: frame.readUInt8(81), unit: "raw" },
     ];
+    // The R18 reference applies a 0–8 g plausibility range to dynamic acceleration.
+    // https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_SENSORS.md#r18-biometric-summary
     const dynamicAcceleration = frame.readFloatLE(41);
     if (dynamicAcceleration >= 0 && dynamicAcceleration <= 8) {
       result.fields.push({ label: "Dynamic acceleration", value: dynamicAcceleration, unit: "g" });

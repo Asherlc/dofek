@@ -272,7 +272,9 @@ export default function BluetoothDeviceDetailScreen() {
       : device.kind === "whoop" && device.fullHistoryRecordingStatus === "waiting"
         ? "Waiting for strap confirmation"
         : device.kind === "whoop" && device.fullHistoryRecordingStatus === "accepted"
-          ? "Confirmed by strap"
+          ? device.fullHistoryRecordingEnabled
+            ? "Recording enabled by strap"
+            : "Recording disabled by strap"
           : device.kind === "whoop" && device.fullHistoryRecordingStatus === "failed"
             ? "Not confirmed by strap"
             : null;
