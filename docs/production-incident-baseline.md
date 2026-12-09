@@ -14,14 +14,25 @@
   reported `exit_code=0`, `oom_killed=false`, and `requested_stop=false` at
   10:20:16 UTC.
   [Sentry event](https://east-bay-software.sentry.io/issues/7890469777/events/568010bd3b894817b8d8da339adc5e5e/).
-- **Cause and recovery.** The Machine's `on-failure` policy leaves it stopped
-  after exit code 0. The command that timed out, the reason it timed out, and
-  why the main process returned exit code 0 remain unresolved. The Machine
-  was still stopped at the last check. Recovery and prevention have yet to
-  be verified. After an authorized start, check readiness and a completed
-  Fly-attributed sync. For prevention, verify the entry point's exit status
-  under a Redis timeout before changing the restart behavior.
-  [Fly restart policy](https://docs.fly.io/machines/guides-examples/machine-restart-policy)
+- **Why Fly stayed stopped.** Production initializes both Sentry and PostHog
+  exception autocapture. Each SDK defers the fatal exit when it sees the
+  other's uncaught-exception handler. A local reproduction with the pinned
+  SDKs and an ioredis command timeout captured the exception in Sentry and
+  exited `0` with both handlers enabled. Sentry alone, or Sentry configured to
+  own the fatal exit with both enabled, captured the exception and exited `1`.
+  Fly's `on-failure` policy restarts after nonzero exits.
+  [Application setup](../src/lib/sentry.ts#L77)
+  · [Sentry handler](https://github.com/getsentry/sentry-javascript/blob/11.12.0/packages/node/src/integrations/onuncaughtexception.ts)
+  · [PostHog handler](https://github.com/PostHog/posthog-js/blob/posthog-node%405.56.2/packages/node/src/extensions/error-tracking/autocapture.ts)
+  · [Fly restart policy](https://docs.fly.io/machines/guides-examples/machine-restart-policy).
+- **Timeout and recovery.** Redis kept running. Its retained slow log, with a
+  10 ms execution threshold, had no entries from 10:15 to 10:25 UTC. The log
+  covers server command execution and does not measure tunnel latency. The
+  exact command and reason for the timeout remain unresolved. Record the
+  failed Redis operation before shutdown cleanup on a recurrence. The Machine
+  was still stopped at the last check. After startup, check readiness and a
+  completed Fly-attributed sync.
+  [Redis slow log](https://redis.io/docs/latest/commands/slowlog/)
   · [Sync attribution query](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs).
 
 ## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
