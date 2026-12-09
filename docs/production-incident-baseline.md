@@ -42205,8 +42205,10 @@ Local qualification and CI are separate from production throughput acceptance. T
   enable reply, spanning 17:16:04.319 to 17:21:06.319 UTC. Some frames
   also predated the write. The capture establishes raw IMU replay on MG
   firmware `50.44.1.0`. Acquisition during a disconnected interval remains
-  unresolved. Developer launch attempts timed out before a disable could
-  be sent. Disable remains unverified.
+  unresolved. Developer launch attempts to send disable timed out. At
+  17:29 UTC, the helper displayed a firmware `0x24` response with result
+  1 (`SUCCESS`) after the user tapped disable. The helper and its
+  temporary signing registration were removed.
 - **Remaining risk and follow-up.** Installed iOS build `1.2.3314 (1796702831)`
   records history for up to two minutes after reconnect. The
   [expanded observer](https://github.com/Asherlc/dofek/pull/3654) landed after
