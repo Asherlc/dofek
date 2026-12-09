@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   shutdownInstrumentation: vi.fn(async () => undefined),
   prepare: vi.fn(async () => undefined),
   run: vi.fn<(input: RunPortableSyncQueuesInput) => Promise<void>>(),
+  initProductionSentry: vi.fn(),
 }));
 
 vi.mock("node:http", () => ({
@@ -36,7 +37,7 @@ vi.mock("../db/index.ts", () => ({
 vi.mock("../instrumentation.ts", () => ({
   startInstrumentation: vi.fn(() => ({ shutdown: mocks.shutdownInstrumentation })),
 }));
-vi.mock("../lib/sentry.ts", () => ({ initProductionSentry: vi.fn() }));
+vi.mock("../lib/sentry.ts", () => ({ initProductionSentry: mocks.initProductionSentry }));
 vi.mock("../logger.ts", () => ({ logger: { info: vi.fn() } }));
 vi.mock("../providers/index.ts", () => ({
   getEnabledSyncProviders: vi.fn(() => [{ id: "kilter" }, { id: "tension" }, { id: "strava" }]),
@@ -101,6 +102,23 @@ describe("portable sync worker startup", () => {
     expect(mocks.closeDatabase).toHaveBeenCalledOnce();
     expect(mocks.shutdownInstrumentation).toHaveBeenCalledOnce();
     expect(mocks.closeQueues).toHaveBeenCalledBefore(mocks.shutdownInstrumentation);
+  });
+
+  it("opts the portable worker into Sentry's fatal exit while keeping graceful signal shutdown", async () => {
+    vi.stubEnv("SYNC_WORKER_PROVIDERS", "kilter");
+    vi.stubEnv("SENTRY_DSN", "https://key@sentry.example/456");
+
+    await import("./portable-sync-worker.ts");
+
+    expect(mocks.initProductionSentry).toHaveBeenCalledWith("https://key@sentry.example/456", {
+      exitOnUncaughtException: true,
+    });
+    for (const signal of terminationSignals) {
+      const added = process.listeners(signal).filter((listener) => {
+        return !previousListeners.get(signal)?.has(listener);
+      });
+      expect(added).toHaveLength(1);
+    }
   });
 
   it.each([

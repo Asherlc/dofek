@@ -1,5 +1,54 @@
 # Production Incident Baseline
 
+## 2026-12-09 (UTC) — Redis timeout stopped the Fly sync runner
+
+- **Impact.** Fly's Kilter and Tension sync capacity went offline at 10:20 UTC.
+  Oracle's web, Redis, and worker services retained their running tasks, and
+  Axiom recorded web and worker activity after the exit. No affected user or
+  failed sync was identified in the evidence reviewed.
+  [Oracle handoff and Fly capacity](../deploy/fly-runner/README.md#production-setup).
+- **Evidence.** Fly readiness failed at 10:20:13 UTC. Sentry recorded an
+  uncaught `ioredis` `Command timed out` error at 10:20:15 UTC on Machine
+  `8dd959be564728`, release `18a97a31a`. The Oracle gateway logged two Fly
+  Redis connections closing about six seconds before the exception. Fly
+  reported `exit_code=0`, `oom_killed=false`, and `requested_stop=false` at
+  10:20:16 UTC.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7890469777/events/568010bd3b894817b8d8da339adc5e5e/).
+- **Why Fly stayed stopped.** Production initializes both Sentry and PostHog
+  exception autocapture. Each SDK defers the fatal exit when it sees the
+  other's uncaught-exception handler. A local reproduction with the pinned
+  SDKs and an ioredis command timeout captured the exception in Sentry and
+  exited `0` with both handlers enabled. Sentry alone, or Sentry configured to
+  own the fatal exit with both enabled, captured the exception and exited `1`.
+  Fly's `on-failure` policy restarts after nonzero exits.
+  [Application setup](../src/lib/sentry.ts#L77)
+  · [Sentry handler](https://github.com/getsentry/sentry-javascript/blob/11.12.0/packages/node/src/integrations/onuncaughtexception.ts)
+  · [PostHog handler](https://github.com/PostHog/posthog-js/blob/posthog-node%405.56.2/packages/node/src/extensions/error-tracking/autocapture.ts)
+  · [Fly restart policy](https://docs.fly.io/machines/guides-examples/machine-restart-policy).
+- **Timeout and recovery.** Redis kept running. Its retained slow log, with a
+  10 ms execution threshold, had no entries from 10:15 to 10:25 UTC. The log
+  covers server command execution and does not measure tunnel latency. The
+  exact command and reason for the timeout remain unresolved. Record the
+  failed Redis operation before shutdown cleanup on a recurrence. The Machine
+  was started at 15:42 UTC. Its private readiness check passed, and the
+  portable sync slot was renewing in Oracle Redis. After rollout, trigger one
+  provider sync and record its time. Match the Axiom attempt to the `success`
+  entry in Dofek sync history for that provider and time window. Verify the
+  attempt's `worker_instance` matches the Fly Machine ID. If multiple attempts
+  match, record attribution as unconfirmed. The Axiom `returned` outcome can
+  coexist with a sync failure recorded by Dofek.
+  [Sync history status](../packages/providers-meta/src/sync-log-presentation.ts)
+  · [Redis slow log](https://redis.io/docs/latest/commands/slowlog/)
+  · [Sync attribution query](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs).
+- **Prevention and validation.** The portable worker explicitly configures
+  Sentry to exit on a fatal exception with PostHog autocapture active. In the
+  production Linux image with the patch mounted, a simulated ioredis timeout
+  reached a local Sentry receiver and exited `1`. An isolated container with
+  the same `on-failure` policy restarted once, reported readiness HTTP 200, and
+  completed a fixture Kilter job against real Redis. PostHog delivery on that
+  fatal path is best effort because Sentry flushes its own client before exit.
+  [Portable worker startup](../src/jobs/portable-sync-worker.ts).
+
 ## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
 
 - **Impact and evidence.** The **Run SwiftLint** step for PR #3634 ran
