@@ -42194,6 +42194,19 @@ Local qualification and CI are separate from production throughput acceptance. T
   [Format 1 framing](https://github.com/ryanbr/noop/blob/main/docs/PROTOCOL_TRANSPORT.md#format-1-framing)
   · [NOOP hardware capture](https://github.com/ryanbr/noop/pull/455)
   · [Feature flag inventory](https://github.com/ryanbr/noop/blob/main/docs/PROTOCOL_CONFIGURATION.md#feature-flag-inventory).
+- **Padded `0x69` enable retest.** On December 9 at 17:16:03.534 UTC, the
+  temporary helper sent a padded 20-byte revision-1 `0x69` enable on the
+  existing iPhone bond. The firmware returned result 1 (`SUCCESS`) at
+  17:16:03.564 UTC, 30 ms later. iOS retained the same HCI connection
+  across WHOOP and Dofek process restarts. Offloads completed at
+  17:17:33.326 and 17:21:10.593 UTC. The capture contained 575 CRC-valid
+  historical six-axis IMU frames of type `0x2F` and layout 21, with zero
+  `0x34` frames. It contained 303 unique R21 frame timestamps after the
+  enable reply, spanning 17:16:04.319 to 17:21:06.319 UTC. Some frames
+  also predated the write. The capture establishes raw IMU replay on MG
+  firmware `50.44.1.0`. Acquisition during a disconnected interval remains
+  unresolved. Developer launch attempts timed out before a disable could
+  be sent. Disable remains unverified.
 - **Remaining risk and follow-up.** Installed iOS build `1.2.3314 (1796702831)`
   records history for up to two minutes after reconnect. The
   [expanded observer](https://github.com/Asherlc/dofek/pull/3654) landed after
