@@ -42128,6 +42128,12 @@ Local qualification and CI are separate from production throughput acceptance. T
   history was disabled, so Dofek sent no history request during the replay. The
   investigation used read-only device and Axiom access. Why the passive replay
   omitted raw motion remains unresolved.
+- **Follow-up with the WHOOP app open.** A bounded Kafka read starting at
+  15:39:05 returned 286 raw IMU packets for the strap, all R21 (`0x2B/21`),
+  with strap timestamps from 15:38:56 to 15:43:41. The read found zero `0x34`
+  packets and zero raw IMU packets timestamped inside the gap. Axiom confirmed
+  decoded IMU uploads continued through 15:44:10, with the earliest sample in
+  the follow-up batches timestamped 15:39:03.
 - **Remaining risk and follow-up.** Installed iOS build `1.2.3314 (1796702831)`
   records history for up to two minutes after reconnect. The
   [expanded observer](https://github.com/Asherlc/dofek/pull/3654) landed after
