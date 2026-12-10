@@ -16,17 +16,58 @@
   · [December 9 diagnostic](https://east-bay-software.sentry.io/issues/7857169057/events/92179c093e434b11988bb3f8b8332f1f/)
   · [Trace](https://east-bay-software.sentry.io/explore/traces/trace/84e5fc15811d4326acc37c47d9883a11)
   · [Write reduction](https://github.com/Asherlc/dofek/pull/3602).
-- **Attribution and follow-up.** The latest queue summary for build
+- **Daily signpost evidence.** The latest queue summary for build
   `1796702831` covers December 7 at 08:00 UTC through December 8 at 08:00 UTC.
   It reports 19.38 MB of logical writes across 88 acknowledgment intervals
   and 44.03 MB summed across all four measured queue stages. The summary
-  predates the December 9 warning. The Sentry diagnostic gives the app's
-  write total and a stack, leaving the cause of the excess write volume
-  unresolved. Compare subsequent reports by build and measurement window.
-  Profile sustained capture and upload on an iPhone with Instruments File
-  Activity to attribute writes by path and verify server acceptance by batch.
-  [Queue telemetry](https://east-bay-software.sentry.io/explore/logs/?project=4511073386627073&logsQuery=WHOOP+queue+write+summary&statsPeriod=7d)
-  · [Apple disk-write profiling](https://developer.apple.com/documentation/xcode/reducing-disk-writes).
+  predates the December 9 warning.
+  [Queue telemetry](https://east-bay-software.sentry.io/explore/logs/?project=4511073386627073&logsQuery=WHOOP+queue+write+summary&statsPeriod=7d).
+- **Production write volume and delivery.** Axiom capture snapshots from
+  December 8 at 19:36 UTC through December 9 at 15:37 UTC recorded 30,033
+  new reservations and 3,241,103 WAL pages with zero cache spills in one
+  uploader lifetime. At 1 KiB per page plus the 24-byte frame header, that
+  accounts for about 3.40 GB of logical WAL frame writes from reservations
+  alone. The session ends about two hours before the Sentry event, and the
+  diagnostic's per-path physical write share remains unknown. Redpanda
+  accepted 30,031 distinct batches from the same queue generation during
+  that interval, plus 250 from 17:35 to 17:45 UTC around the warning.
+  [Reservation counters](https://github.com/Asherlc/dofek/pull/3368)
+  · [Axiom and publication queries](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility)
+  · [SQLite WAL frame format](https://sqlite.org/fileformat.html#wal_file_format).
+- **Reproduced write amplification.** The release still inserts a complete
+  uncompressed JSON request body into the `batches` table on reservation and
+  deletes it on acknowledgment. Reuse the existing capture-to-acknowledgment
+  replay at `8912146f2` with 600 notifications and `secure_delete = ON` on the
+  store connection. All 61,200 samples were acknowledged in 160 uploads.
+  In a temporary experiment, persisting an empty value for that column
+  while still generating and writing the same transport body cut reservation
+  WAL pages from 18,924 to 6,968 and acknowledgment pages from 19,026 to
+  7,095. Total WAL writes dropped from 50.12 MB to 25.08 MB. With the body
+  retained and secure deletion off in a separate replay, acknowledgment
+  pages fell to 2,593, confirming the additional cost of zeroing freed pages
+  in the fixture. These runs isolate write costs. The empty body cannot
+  support restored uploads, and the affected iOS connection's secure-delete
+  mode was not sampled.
+  [Stored body and acknowledgment](https://github.com/Asherlc/dofek/blob/8912146f24e339290e994e79d92a7a6f5a23e0b8/packages/mobile/modules/whoop-ble/ios/WhoopBleSampleStore.swift#L235)
+  · [Replay fixture](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BInboxWriteTests.swift)
+  · [SQLite secure deletion](https://sqlite.org/pragma.html#pragma_secure_delete).
+- **Device and prior work.** The November 28 investigation already measured
+  the 5.76 GiB queue file and attempted a File Activity trace. A read-only
+  copy of the current phone's WAL on build `1796830132` adds the missing
+  occupancy measurement. Its latest committed database header records
+  6,034,703 free pages out of 6,034,769 total. The retained file size reflects
+  free pages available for reuse. The new trace attempts yielded no capture,
+  and App Store Connect returned no diagnostic resource for either affected
+  build. PR #3309 addressed secure deletion on sign-out, #3472 tuned
+  checkpoints, #3602 removed per-sample expansion, and #3460 compressed the
+  transport body. The current main branch still persists the uncompressed
+  body in SQLite. Validate any change to that storage against durable retry,
+  upgrade and rollback, and erasure on a debuggable iPhone build.
+  [Previous device investigation](#2026-11-23--whoop-upload-queue-checkpoints-caused-excessive-ios-disk-writes)
+  · [Sign-out purge](https://github.com/Asherlc/dofek/pull/3309)
+  · [Checkpoint change](https://github.com/Asherlc/dofek/pull/3472)
+  · [Transport compression](https://github.com/Asherlc/dofek/pull/3460)
+  · [SQLite free page list](https://sqlite.org/fileformat.html#free_page_list).
 
 ## 2026-12-09 (UTC) — Redis timeout stopped the Fly sync runner
 
