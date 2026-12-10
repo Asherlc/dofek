@@ -61,17 +61,17 @@ to turn that URL into PostgreSQL table-engine arguments.
 2. In the next numbered migration registered in
    [`registry.ts`](../src/db/clickhouse-migrations/registry.ts), first read
    `comment` from [`system.tables`](https://clickhouse.com/docs/reference/system-tables/tables)
-   for the live table name. Give the staged replacement
-   (`postgres_fitness.activity_group_type_next`, same Atomic database, same
-   columns `id`, `user_id`, `canonical_type`, `modality`, PostgreSQL engine
-   pointing at `fitness.v_activity_group` with the new connection details) one
-   migration-specific nonsecret table `COMMENT` as its marker. If the live
-   table already carries that marker, skip the exchange: a retry after the
-   exchange committed but before the migration journal recorded it must not
-   swap the names back.
-3. Otherwise validate the staged table before swapping — its columns match
-   the live source table and a bounded read returns the expected
-   owner-scoped rows — then exchange the names atomically:
+   for the live name before creating, dropping, or validating the staged
+   table. If the live table carries this migration's nonsecret marker,
+   return immediately. The prior attempt already completed the exchange and
+   the staged name now holds the retained old definition.
+3. Create the replacement as `postgres_fitness.activity_group_type_next` in
+   the same Atomic database. Keep the four source columns and point the
+   PostgreSQL engine at `fitness.v_activity_group` through the new connection.
+   Set its table `COMMENT` to the migration's marker. Verify that its shape
+   matches the live source and that a bounded read returns the expected
+   owner-scoped rows. A failed precheck leaves the live table in place. After
+   verification, exchange the table names atomically.
 
    ```sql
    EXCHANGE TABLES postgres_fitness.activity_group_type
@@ -89,9 +89,11 @@ to turn that URL into PostgreSQL table-engine arguments.
    `fitness.v_activity_group` for the same owner and group ID.
 5. After the scoped build succeeds, remove the retired definition with a
    committed cleanup migration. Retire the old login after its other
-   consumers have moved. If validation fails before cleanup, restore the old
-   runtime `DATABASE_URL` and deploy a new compensating migration to exchange
-   the live table with the retained old definition. Repeat the scoped build.
+   consumers have moved. If the scoped analytics verification fails after
+   the exchange and before cleanup, restore the old runtime `DATABASE_URL`
+   and deploy a compensating migration. Use its own marker and the same
+   retry guard to exchange the live table with the retained old definition.
+   Repeat the scoped build.
 
 ## Required Shape
 
