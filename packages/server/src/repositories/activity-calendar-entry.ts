@@ -8,6 +8,7 @@ import {
   type RecordLocalTimeContext,
 } from "@dofek/format/record-local-time";
 import type { ProviderAbsentSource } from "@dofek/providers/providers";
+import { activityClassificationSchema } from "@dofek/training/activity-classification";
 import type { ClimbingMapLocation } from "@dofek/training/climbing-map";
 import { getProvider } from "dofek/providers/registry";
 import { z } from "zod";
@@ -42,6 +43,7 @@ export interface CalendarActivityEntry {
   id: string;
   name: string | null;
   activityType: string;
+  /** Recording origin type for source provenance. */
   primaryActivityType: string | null;
   modality: string | null;
   startedAt: string;
@@ -81,6 +83,7 @@ export const activityRowSchema = z.object({
   id: z.string(),
   name: z.string().nullable(),
   canonical_type: z.string(),
+  /** Recording origin type for source provenance. */
   primary_canonical_type: z.string().nullable(),
   modality: z.string().nullable(),
   started_at: timestampStringSchema,
@@ -105,6 +108,13 @@ export const activityRowSchema = z.object({
     .default([]),
   source_external_ids: z.array(z.record(z.string(), z.string().nullable())).optional().default([]),
 });
+
+export const groupedActivityCalendarRowSchema = activityRowSchema.extend({
+  canonical_type: activityClassificationSchema.shape.canonicalType,
+  modality: activityClassificationSchema.shape.modality,
+});
+
+export type GroupedActivityCalendarRow = z.infer<typeof groupedActivityCalendarRowSchema>;
 
 function authoritativeLocalTimeContext(
   row: Pick<
@@ -158,7 +168,7 @@ interface CalendarEntryContext {
 }
 
 export function createActiveCalendarEntry(
-  row: z.infer<typeof activityRowSchema>,
+  row: GroupedActivityCalendarRow,
   context: CalendarEntryContext & { sourceLocations?: ClimbingMapLocation[] },
 ): CalendarActivityEntry {
   const sourceLocations = context.sourceLocations;
@@ -197,6 +207,10 @@ export function createActiveCalendarEntry(
         getProvider,
         row.origin_evidence,
         context.climbingLogSessions,
+        {
+          activityType: row.canonical_type,
+          primaryActivityType: row.primary_canonical_type,
+        },
       ),
       sourceLocation ??
         (context.mapReadiness != null && context.mapReadiness !== "unavailable"
@@ -225,6 +239,11 @@ export function createProviderAbsentCalendarEntry(
         ).toSourceLinks(getProvider),
         getProvider,
         row.origin_evidence,
+        [],
+        {
+          activityType: row.canonical_type,
+          primaryActivityType: row.primary_canonical_type,
+        },
       ),
       context.mapReadiness === "processing" ? { kind: "processing" } : null,
     ),

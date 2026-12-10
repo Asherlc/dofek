@@ -29,6 +29,18 @@ active_field_priority AS (
     WHERE _peerdb_is_deleted = 0
 ),
 
+group_classification AS (
+    SELECT
+        id,
+        user_id,
+        canonical_type,
+        modality
+    FROM {{ source('activity_catalog', 'activity_group_type') }}
+    {% if activity_refresh_scoped %}
+    WHERE user_id = toUUID('{{ var("activity_refresh_user_id") }}')
+    {% endif %}
+),
+
 ranked AS (
     SELECT
         source_records.activity_id AS activity_id,
@@ -38,7 +50,6 @@ ranked AS (
         source_records.external_id AS external_id,
         source_records.canonical_type AS canonical_type,
         source_records.provider_type AS provider_type,
-        source_records.modality AS modality,
         source_records.started_at AS started_at,
         source_records.ended_at AS ended_at,
         source_records.source_name AS source_name,
@@ -318,7 +329,6 @@ best AS (
             ranked.user_id AS user_id,
             ranked.canonical_type AS canonical_type,
             ranked.provider_type AS provider_type,
-            ranked.modality AS modality,
             ranked.started_at AS started_at,
             ranked.ended_at AS ended_at,
             ranked.source_name AS source_name,
@@ -392,7 +402,6 @@ merged AS (
         best.canonical_id AS id,
         any(best.provider_id) AS provider_id,
         any(best.user_id) AS user_id,
-        any(best.canonical_type) AS canonical_type,
         coalesce(
             nullIf(argMinIf(
                 lowerUTF8(trim(BOTH ' ' FROM ranked.provider_type)),
@@ -415,7 +424,6 @@ merged AS (
             lowerUTF8(trim(BOTH ' ' FROM any(best.provider_type))),
             ''
         ) AS provider_type,
-        any(best.modality) AS modality,
         coalesce(
             minOrNullIf(ranked.started_at, ranked.activity_id IS NOT null AND coalesce(ranked.provider_type, '') != 'climbing_log'),
             minIf(ranked.started_at, ranked.activity_id IS NOT null)
@@ -514,9 +522,9 @@ current_deduped_activities AS (
         resolved_primary_activity_id AS primary_activity_id,
         merged.provider_id AS provider_id,
         merged.user_id AS user_id,
-        if(has_inferred_origin, primary_member.canonical_type, merged.canonical_type) AS canonical_type,
+        group_classification.canonical_type AS canonical_type,
         merged.provider_type AS provider_type,
-        if(has_inferred_origin, primary_member.modality, merged.modality) AS modality,
+        group_classification.modality AS modality,
         if(has_inferred_origin, primary_member.started_at, merged.started_at) AS started_at,
         if(has_inferred_origin, primary_member.ended_at, merged.ended_at) AS ended_at,
         merged.source_name AS source_name,
@@ -573,6 +581,9 @@ current_deduped_activities AS (
             activity_origins.origin_evidence
         ) AS origin_evidence
     FROM merged
+    INNER JOIN group_classification
+        ON group_classification.user_id = merged.user_id
+        AND group_classification.id = merged.group_id
     INNER JOIN activity_origins ON activity_origins.group_id = merged.group_id AND activity_origins.user_id = merged.user_id
     LEFT JOIN inferred_recording_origin
         ON inferred_recording_origin.group_id = merged.group_id

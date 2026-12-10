@@ -291,9 +291,9 @@ describe("ActivitiesScreen", () => {
     expect(searchRefetch).toHaveBeenCalledOnce();
   });
 
-  it("uses the primary climbing source for the icon over a cardio representative", () => {
+  it("uses the group type for the icon while preserving the stored title", () => {
     activityMocks.mockQuery = activityListQuery([
-      activity({ name: "Kaya climbing", activityType: "cardio", primaryActivityType: "climbing" }),
+      activity({ name: "Kaya climbing", activityType: "climbing", primaryActivityType: "cardio" }),
     ]);
     render(<ActivitiesScreen />);
     expect(screen.getByLabelText("Climbing activity")).toBeDefined();
@@ -301,17 +301,17 @@ describe("ActivitiesScreen", () => {
     expect(screen.getByRole("button", { name: /^Open Kaya climbing,.*Climbing/ })).toBeDefined();
   });
 
-  it("uses the primary activity type for unnamed activity titles and accessible actions", () => {
+  it("uses the group type for unnamed activity titles and accessible actions", () => {
     activityMocks.mockQuery = activityListQuery([
       activity({ name: null, activityType: "walking", primaryActivityType: "running" }),
     ]);
 
     render(<ActivitiesScreen />);
 
-    expect(screen.getByText("Running")).toBeDefined();
-    expect(screen.getByRole("button", { name: /^Open Running,/ })).toBeDefined();
+    expect(screen.getByText("Walking")).toBeDefined();
+    expect(screen.getByRole("button", { name: /^Open Walking,/ })).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
-    expect(screen.getByRole("button", { name: /^Select Running,/ })).toBeDefined();
+    expect(screen.getByRole("button", { name: /^Select Walking,/ })).toBeDefined();
   });
 
   it("labels an unknown duration as unavailable in the text and the accessible name", () => {

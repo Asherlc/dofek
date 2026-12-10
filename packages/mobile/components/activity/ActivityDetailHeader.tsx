@@ -49,8 +49,7 @@ export function ActivityDetailHeader({
     viewerTimezone,
   );
 
-  const name =
-    activity.name ?? formatActivityTypeLabel(activity.primaryActivityType ?? activity.activityType);
+  const name = activity.name ?? formatActivityTypeLabel(activity.activityType);
   const typeLabel = formatActivityTypeLabel(activity.activityType);
 
   const identityHeader = largeText ? (

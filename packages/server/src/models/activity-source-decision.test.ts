@@ -96,6 +96,46 @@ describe("provenance-based source attribution", () => {
         .primarySourceLabel,
     ).toBe("Garmin Connect");
   });
+  it("forwards the recording type context to the resolved original source node", () => {
+    const sourceLinks: SourceLink[] = [
+      {
+        providerId: "garmin",
+        externalId: "original",
+        memberActivityId: origin.memberActivityId,
+        subsource: null,
+        label: "Garmin",
+        url: "https://connect.garmin.com/modern/activity/original",
+      },
+      {
+        providerId: "strava",
+        externalId: "copy",
+        memberActivityId: "00000000-0000-4000-8000-000000000002",
+        subsource: null,
+        label: "Strava",
+        url: "https://www.strava.com/activities/copy",
+      },
+    ];
+    const result = buildActivityListSource(
+      origin,
+      sourceLinks,
+      undefined,
+      [
+        {
+          upstreamMemberActivityId: origin.memberActivityId,
+          downstreamMemberActivityId: "00000000-0000-4000-8000-000000000002",
+          field: "garminActivityId",
+          value: "original",
+        },
+      ],
+      [],
+      { activityType: "walking", primaryActivityType: "running" },
+    );
+    expect(result.tree.primary).toMatchObject({
+      id: origin.memberActivityId,
+      details: [{ label: "Recording type", value: "Running" }],
+    });
+    expect(result.tree.primary?.children[0]?.details).toBeUndefined();
+  });
   it("uses supplied origin evidence to nest matched copies beneath their recording source", () => {
     const sourceLinks: SourceLink[] = [
       {

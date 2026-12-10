@@ -11,7 +11,11 @@ const checkpointSchema = z.object({
   activityId: z.uuid(),
 });
 
-const stateSchema = z.object({ checkpoint: checkpointSchema.optional(), ready: z.boolean() });
+const stateSchema = z.object({
+  checkpoint: checkpointSchema.optional(),
+  ready: z.boolean(),
+  publicationRevision: z.number().int().positive().optional(),
+});
 const stateDocumentSchema = z.discriminatedUnion("found", [
   z.object({ found: z.literal(false) }),
   z.object({ found: z.literal(true), _source: z.object({ state: stateSchema }) }),

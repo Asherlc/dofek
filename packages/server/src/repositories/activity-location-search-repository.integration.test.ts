@@ -84,6 +84,7 @@ describe("activity location matching", () => {
         user_id: userId,
         name,
         canonical_type: type,
+        primary_canonical_type: id === nearbyRun ? "cycling" : null,
         provider_type: type === "climbing" ? "climbing_log" : type,
         provider_id: providerId,
         started_at: startedAt,
@@ -164,6 +165,12 @@ describe("activity location matching", () => {
       limit: 5,
     });
     expect(running.map(({ id }) => id)).toEqual([nearbyRun]);
+    const cycling = await repository.findCandidates({
+      location: nearby,
+      activityType: "cycling",
+      limit: 5,
+    });
+    expect(cycling.map(({ id }) => id)).toEqual([nearbyRide]);
   });
 
   function caller() {

@@ -217,8 +217,7 @@ function ActivityDetail({ id }: { id: string }) {
           </Link>
           <span>/</span>
           <span className="text-foreground">
-            {activity.name ??
-              formatActivityTypeLabel(activity.primaryActivityType ?? activity.activityType)}
+            {activity.name ?? formatActivityTypeLabel(activity.activityType)}
           </span>
         </div>
         <div className="flex items-center gap-2">

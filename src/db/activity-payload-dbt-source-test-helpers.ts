@@ -1,3 +1,9 @@
+export function createActivityGroupTypeSql(database: string): string {
+  return `CREATE TABLE ${database}.activity_group_type (
+    id UUID, user_id UUID, canonical_type String, modality Nullable(String)
+  ) ENGINE = Memory`;
+}
+
 export function createActivitySourceRecordsSql(database: string): string {
   return `CREATE TABLE ${database}.activity_source_records (
     activity_id UUID,

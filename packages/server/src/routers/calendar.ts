@@ -118,12 +118,12 @@ export const calendarRouter = router({
         });
       }
     },
-    { keyVersion: "calendar-calendarData-v2", outputSchema: z.array(calendarDaySchema) },
+    { keyVersion: "calendar-calendarData-v3", outputSchema: z.array(calendarDaySchema) },
   ),
 
   weekList: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
-    keyVersion: "activity-calendar-list-v14",
+    keyVersion: "activity-calendar-list-v15",
   })
     .input(activityListInputSchema)
     .output(z.array(calendarDayActivitiesSchema))
@@ -147,7 +147,7 @@ export const calendarRouter = router({
 
   weekListV2: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
-    keyVersion: "activity-calendar-page-v6",
+    keyVersion: "activity-calendar-page-v7",
     scopeByAccessWindow: true,
   })
     .input(
@@ -287,7 +287,7 @@ export const calendarRouter = router({
 
   activityOverview: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
-    keyVersion: "activity-calendar-primary-type-v4",
+    keyVersion: "activity-calendar-overview-v5",
     scopeByAccessWindow: true,
   })
     .input(activityListInputSchema)

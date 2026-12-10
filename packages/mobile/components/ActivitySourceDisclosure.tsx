@@ -76,6 +76,11 @@ function SourceNode({ node }: { node: ActivitySourceTreeNode }) {
         </View>
       </SourceLink>
       {node.description ? <Text style={styles.description}>{node.description}</Text> : null}
+      {node.details?.map((detail) => (
+        <Text key={`${detail.label}:${detail.value}`} style={styles.description}>
+          <Text>{detail.label}</Text>: <Text>{detail.value}</Text>
+        </Text>
+      ))}
       <SourceBranches nodes={node.children} />
     </View>
   );

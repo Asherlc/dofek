@@ -9,7 +9,10 @@ import {
   createActivityLocationMemberChangeSql,
   createActivityLocationMemberChangeViewSql,
 } from "./activity-payload-dbt-microbatch-test-helpers.ts";
-import { createSensorScalarSampleSql } from "./activity-payload-dbt-source-test-helpers.ts";
+import {
+  createActivityGroupTypeSql,
+  createSensorScalarSampleSql,
+} from "./activity-payload-dbt-source-test-helpers.ts";
 import {
   buildPostgresFitnessProviderFieldPriorityRawTableStatement,
   buildPostgresFitnessRawTableStatements,
@@ -35,6 +38,11 @@ export async function seedProductionDbtFixture(
   const statements = [
     `DROP DATABASE IF EXISTS ${database} SYNC`,
     `CREATE DATABASE ${database}`,
+    createActivityGroupTypeSql(database),
+    `INSERT INTO ${database}.activity_group_type VALUES
+      ('${wahooActivityId}', '${TEST_USER_ID}', 'other', NULL),
+      ('${pelotonActivityId}', '${TEST_USER_ID}', 'cycling', 'indoor'),
+      ('${unrelatedActivityId}', '${TEST_USER_ID}', 'cycling', NULL)`,
     buildPostgresFitnessProviderFieldPriorityRawTableStatement().replaceAll(
       "postgres_fitness.",
       `${database}.`,

@@ -226,7 +226,6 @@ describe("ActivityDetailPage", () => {
       renderWithUnits(<ActivityDetailPage />);
       expect(screen.getByRole("heading", { level: 1, name: title })).toBeDefined();
       expect(screen.getAllByText(title)).toHaveLength(occurrences);
-      if (activityType === "walking") expect(screen.getByText("Walking")).toBeDefined();
     },
   );
 

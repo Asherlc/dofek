@@ -7,6 +7,7 @@ import type {
 } from "@dofek/providers/activity-source-tree";
 import { deviceDisplayName } from "@dofek/providers/device-names";
 import { providerLabel } from "@dofek/providers/providers";
+import { formatActivityTypeLabel } from "@dofek/training/training";
 import type { ClimbingLogActivitySession } from "../contracts/climbing-log-contracts.ts";
 import type { SourceLink } from "./activity-source-attribution.ts";
 
@@ -31,12 +32,18 @@ export function projectActivitySourceLinks(
   return [...projected.values()];
 }
 
+export interface ActivityRecordingTypeContext {
+  activityType: string;
+  primaryActivityType: string | null;
+}
+
 /** Held-copy ancestry comes only from explicit member-to-member origin evidence. */
 export function buildActivitySourceTree(
   origin: ActivityOrigin,
   sourceLinks: SourceLink[],
   evidence: ActivityOriginEvidence[],
   sessions: readonly ClimbingLogActivitySession[] = [],
+  recordingType?: ActivityRecordingTypeContext,
 ): ActivitySourceTree {
   const sessionByMember = new Map(
     sessions.flatMap((session) => session.memberActivityIds.map((id) => [id, session.id] as const)),
@@ -105,6 +112,12 @@ export function buildActivitySourceTree(
       (origin.status === "resolved" && id === primaryId ? origin.sourceName : null);
     const parentId = parentById.get(id);
     const parent = parentId ? sources.get(parentId) : undefined;
+    const recordingTypeLabel =
+      id === primaryId &&
+      recordingType?.primaryActivityType &&
+      recordingType.primaryActivityType !== recordingType.activityType
+        ? formatActivityTypeLabel(recordingType.primaryActivityType)
+        : null;
     const node: ActivitySourceTreeNode = {
       id,
       providerId: source.providerId,
@@ -114,6 +127,9 @@ export function buildActivitySourceTree(
           ? deviceDisplayName(sourceName)
           : providerLabel(source.providerId),
       description: removal,
+      ...(recordingTypeLabel
+        ? { details: [{ label: "Recording type", value: recordingTypeLabel }] }
+        : {}),
       url: source.providerAbsentAt ? null : source.url,
       children: [...sources]
         .filter(([child]) => parentById.get(child) === id)

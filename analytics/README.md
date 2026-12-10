@@ -67,9 +67,16 @@ and preserves the structured source evidence consumed by MCP tools under the
 [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28).
 The [activity model](models/read_models/deduped_activities.sql) uses the
 group UUID as `activity_id` and the chosen member UUID as `primary_activity_id`.
+It takes the group's `canonical_type` and `modality` from the
+`activity_catalog.activity_group_type` source using the owner and group UUID.
+[Migration 0137](../src/db/clickhouse-migrations/0137_activity_group_type.ts)
+exposes those columns from `fitness.v_activity_group` through the
+[ClickHouse PostgreSQL engine](https://clickhouse.com/docs/reference/engines/table-engines/integrations/postgresql).
+Scoped refreshes filter the source by owner. The legacy `analytics.v_activity`
+view reads the classification from the latest live materialized group.
 For a unique recording-app match that accounts for the group's full time span,
-the model uses the original member's type, recorded times, and local time
-context together. It records the inferred match in `origin_evidence` and
+the model uses the original member's recorded times and local time context.
+It records the inferred match in `origin_evidence` and
 retains the original source memberships and sensor representative.
 Representative selection orders deduped sensor presence, sample count, elevation
 presence, specific canonical type, provider-type refinement, provider priority,
@@ -79,8 +86,8 @@ within the inclusive normalized window; overlapping same-provider members do not
 share payload credit. The group's served sample union accepts unlinked ambient
 samples and samples linked to any current member, never only the representative.
 The [activity model](models/read_models/deduped_activities.sql) takes a resolved
-recording origin's nullable title and exposes its `primary_canonical_type` for
-the client title fallback. This leaves the representative's classification intact.
+recording origin's nullable title and exposes its `primary_canonical_type` as
+recording provenance.
 When origin is unresolved, it selects a nonblank display name by field priority.
 It selects each non-null note by the provider's field priority when present,
 then by the existing generic source priority and source activity ID. Canonical
@@ -1036,10 +1043,10 @@ evidence remains separate. Incomplete or contradictory metadata and competing
 initiating recordings remain unresolved, as exercised by the
 [shared real-engine fixtures](../src/test-fixtures/activity-origin.json).
 
-The [activity model](models/read_models/deduped_activities.sql) retains the former
-field representative as representative_activity_id. Changing origin changes the
-selected title and primary type fallback, while sensor selection, location
-selection, representative classification, and stable group IDs remain separate.
+The [activity model](models/read_models/deduped_activities.sql) retains its
+sensor-bearing representative as `representative_activity_id`. The recording
+origin supplies the title. The published group type and modality come from
+the Postgres classification source.
 The [legacy view projection](../src/db/clickhouse-activity-origin.ts) retains its
 existing field derivation and joins the same materialized origin result. Historical
 migration builders retain their inputs so fresh databases migrate in order.

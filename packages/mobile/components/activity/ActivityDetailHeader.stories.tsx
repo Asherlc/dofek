@@ -242,7 +242,7 @@ export const WalkingCollapsed: Story = {
     hardware: walkingActivitySourceHardware,
   },
 };
-export const PrimarySourceWithoutTitle: Story = {
+export const GroupTypeWithoutTitle: Story = {
   args: {
     activity: {
       ...detailHeaderActivity,
@@ -255,8 +255,9 @@ export const PrimarySourceWithoutTitle: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement.ownerDocument.body);
-    await expect(canvas.getByText("Running")).toBeVisible();
-    await expect(canvas.getByText("Walking")).toBeVisible();
+    await expect(canvas.getAllByText("Walking")[0]).toBeVisible();
+    await expect(canvas.getByLabelText("Walking activity")).toBeVisible();
+    await expect(canvas.queryByText("Running")).toBeNull();
   },
 };
 export const WalkingExpanded: Story = {

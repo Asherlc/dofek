@@ -141,6 +141,7 @@ describe("Activities list source tree hydration", () => {
   const groupId = randomUUID();
   const climbingGroupId = randomUUID();
   const climbingMemberId = randomUUID();
+  const pelotonMemberId = randomUUID();
   const ids = Array.from({ length: 5 }, () => randomUUID());
   const absentId = randomUUID();
   const staleGroupId = randomUUID();
@@ -151,6 +152,7 @@ describe("Activities list source tree hydration", () => {
       await ensureProvider(context.db, provider, provider, undefined, userId);
     }
     await ensureProvider(context.db, "kaya", "Kaya", undefined, userId);
+    await ensureProvider(context.db, "peloton", "Peloton", undefined, userId);
     await context.db.insert(activity).values({
       id: climbingMemberId,
       groupId: climbingGroupId,
@@ -159,6 +161,17 @@ describe("Activities list source tree hydration", () => {
       externalId: "primary-type-climbing",
       canonicalType: "climbing",
       providerType: "rock_climbing",
+      startedAt: new Date("2026-10-02T14:00:00Z"),
+      endedAt: new Date("2026-10-02T14:30:00Z"),
+    });
+    await context.db.insert(activity).values({
+      id: pelotonMemberId,
+      groupId: climbingGroupId,
+      userId,
+      providerId: "peloton",
+      externalId: "primary-type-cardio",
+      canonicalType: "cardio",
+      providerType: "cardio",
       startedAt: new Date("2026-10-02T14:00:00Z"),
       endedAt: new Date("2026-10-02T14:30:00Z"),
     });
@@ -252,10 +265,10 @@ describe("Activities list source tree hydration", () => {
         (activity_id, user_id, provider_id, canonical_type, primary_canonical_type,
          provider_type, name, started_at, ended_at, local_time_source,
          primary_activity_id, primary_provider_id, member_activity_ids, source_external_ids, refreshed_at)
-        VALUES ('${climbingGroupId}','${userId}','peloton','cardio','climbing',
+        VALUES ('${climbingGroupId}','${userId}','peloton','climbing','cardio',
           'cardio','Kaya climbing','2026-10-02 14:00:00','2026-10-02 14:30:00','unknown',
-          '${climbingMemberId}','kaya',['${climbingMemberId}'],
-          [map('providerId','kaya','externalId','primary-type-climbing','memberActivityId','${climbingMemberId}')],
+          '${pelotonMemberId}','peloton',['${climbingMemberId}','${pelotonMemberId}'],
+          [map('providerId','kaya','externalId','primary-type-climbing','memberActivityId','${climbingMemberId}'), map('providerId','peloton','externalId','primary-type-cardio','memberActivityId','${pelotonMemberId}')],
           '2026-10-02 14:35:00')`,
     });
     await client.command({
@@ -341,14 +354,22 @@ describe("Activities list source tree hydration", () => {
       plannedWindow: { startDate: "2026-09-01", endDate: "2026-09-07" },
     });
   });
-  it("filters cards and overview by primary type with representative fallback", async () => {
+  it("filters cards and overview by group type while preserving origin provenance", async () => {
     const input = { weeks: 1, endDate: "2026-10-02", activityType: "climbing" };
     const days = await repository.getWeekList(input);
     expect(days.flatMap((day) => day.activities)).toEqual([
       expect.objectContaining({
         id: climbingGroupId,
-        activityType: "cardio",
-        primaryActivityType: "climbing",
+        activityType: "climbing",
+        primaryActivityType: "cardio",
+        source: expect.objectContaining({
+          tree: expect.objectContaining({
+            primary: expect.objectContaining({
+              id: pelotonMemberId,
+              details: [{ label: "Recording type", value: "Cardio" }],
+            }),
+          }),
+        }),
       }),
     ]);
     expect(await overviewRepository.getActivityOverview(input)).toMatchObject({

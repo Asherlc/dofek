@@ -42,7 +42,6 @@ export function formatActivityAccessibilityLabel(
   action: "Open" | "Select" | "Deselect",
   activity: {
     activityType: string;
-    primaryActivityType: string | null;
     modality: string | null;
     durationMin: number | null;
     localTimeContext: RecordLocalTimeContext;
@@ -57,9 +56,7 @@ export function formatActivityAccessibilityLabel(
   },
   units: UnitConverter,
 ): string {
-  const activityTypeLabel = formatActivityTypeLabel(
-    activity.primaryActivityType ?? activity.activityType,
-  );
+  const activityTypeLabel = formatActivityTypeLabel(activity.activityType);
   const labelParts = [
     activity.name ?? activityTypeLabel,
     displayRecordLocalTime(activity.startedAt, activity.localTimeContext),

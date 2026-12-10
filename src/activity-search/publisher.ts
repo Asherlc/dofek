@@ -11,6 +11,8 @@ import {
 
 const batchSize = 500;
 const batchesPerPublication = 20;
+// Revision 2 publishes the canonical activity type for existing titles.
+const publicationRevision = 2;
 const lastActivityId = "ffffffff-ffff-ffff-ffff-ffffffffffff";
 const sourceSchema = z.object({
   version: z.string().regex(/^\d+$/),
@@ -44,7 +46,7 @@ export async function listChangedActivityTitles(
   const response = await client.query({
     query: `SELECT toString(refresh_version) AS version, user_id AS userId,
         activity_id AS activityId, name AS title,
-        coalesce(primary_canonical_type, canonical_type) AS activityType,
+        canonical_type AS activityType,
         formatDateTime(started_at, '%FT%T.%fZ', 'UTC') AS startedAt,
         toBool(is_deleted = 0 AND (ended_at IS NOT NULL OR coalesce(provider_type = 'climbing_log', false))) AS searchable
       FROM analytics.deduped_activities FINAL
@@ -66,16 +68,25 @@ function toChange(source: ActivitySearchSource): ActivitySearchChange {
 
 export async function publishActivitySearchChanges(publisher: Publisher): Promise<void> {
   await publisher.assertActive();
-  let state = await publisher.index.loadState();
+  const loadedState = await publisher.index.loadState();
+  const requiresReplay = (loadedState.publicationRevision ?? 0) < publicationRevision;
+  // A replay starts over without the loaded checkpoint so the old boundary cannot
+  // affect fencing, but keeps the loaded readiness so existing title search works.
+  let state: ActivitySearchState = requiresReplay ? { ready: loadedState.ready } : loadedState;
   let after = state.checkpoint;
   for (let batchNumber = 0; batchNumber < batchesPerPublication; batchNumber++) {
     await publisher.assertActive();
     const batch = await publisher.loadBatch(after);
     const last = batch.at(-1);
     if (!last) {
-      if (!state.ready || after !== state.checkpoint) {
+      if (
+        !state.ready ||
+        after !== state.checkpoint ||
+        state.publicationRevision !== publicationRevision
+      ) {
         await publisher.index.saveState({
           ready: true,
+          publicationRevision,
           checkpoint: after && {
             version: after.version,
             userId: lastActivityId,
@@ -117,6 +128,7 @@ export async function publishActivitySearchChanges(publisher: Publisher): Promis
         activityId: finished ? lastActivityId : (safeBoundary?.activityId ?? firstActivityId),
       },
       ready: finished || state.ready,
+      publicationRevision,
     };
     await publisher.index.saveState(state);
     if (finished) return;

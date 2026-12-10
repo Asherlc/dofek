@@ -34,6 +34,7 @@ export const calendarActivityEntrySchema = z.object({
   id: z.string(),
   name: z.string().nullable(),
   activityType: z.string(),
+  /** Recording origin type for source provenance. */
   primaryActivityType: z.string().nullable(),
   modality: z.string().nullable(),
   startedAt: timestampStringSchema,

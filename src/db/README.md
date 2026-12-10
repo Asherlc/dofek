@@ -49,9 +49,13 @@ resolves matching source priorities before provider defaults.
 
 Priority remains below sensor richness and activity-type specificity in the
 [representative ordering](../../analytics/models/read_models/deduped_activities.sql),
-so denser recordings remain the analytics representative. The resolved recording
-origin supplies the title and `primary_canonical_type` for its display fallback.
-Explicit field priorities select notes and titles of unresolved-origin groups.
+so denser recordings remain the analytics representative. The
+[Postgres activity group view](../../drizzle/_views/01_v_activity.sql) resolves the
+group type and modality. The analytics model consumes that result through
+[the activity group type source](../../docs/clickhouse-activity-dedup-runbook.md).
+The resolved recording origin supplies the title and its type remains available
+as provenance. Explicit field priorities select notes and titles of
+unresolved-origin groups.
 
 ## Migrations
 

@@ -30,6 +30,7 @@ export interface ActivityCardData {
   id: string;
   name: string | null;
   activityType: string;
+  /** Recording origin type for source provenance. */
   primaryActivityType: string | null;
   modality: string | null;
   startedAt: string;
@@ -87,9 +88,7 @@ export function ActivityCardContent({
   const partialAbsenceSummary = formatProviderPartialAbsenceSummary(
     activity.partialAbsentSources ?? [],
   );
-  const activityLabel = formatActivityTypeLabel(
-    activity.primaryActivityType ?? activity.activityType,
-  );
+  const activityLabel = formatActivityTypeLabel(activity.activityType);
   const localStartTime = formatRecordLocalTime(
     activity.startedAt,
     activity.localTimeContext,
@@ -120,10 +119,7 @@ export function ActivityCardContent({
                 className="relative z-20 h-4 w-4 cursor-pointer accent-accent"
               />
             ) : null}
-            <ActivityTypeIcon
-              activityType={activity.primaryActivityType ?? activity.activityType}
-              variant="plain"
-            />
+            <ActivityTypeIcon activityType={activity.activityType} variant="plain" />
             <div className="min-w-0 flex-1">
               <h4 className="truncate text-base font-semibold">
                 {headingAction ?? activity.name ?? activityLabel}

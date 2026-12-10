@@ -22,6 +22,7 @@ import {
   activityDetailRowSchema,
   activityIdResolutionSchema,
   activitySensorWindowRowSchema,
+  groupedActivityDetailRowSchema,
 } from "./activity-repository-schemas.ts";
 import type { StreamPoint } from "./activity-sensor-repository.ts";
 import { ActivitySensorRepository } from "./activity-sensor-repository.ts";
@@ -297,7 +298,7 @@ export class ActivityRepository extends BaseRepository {
 
   async #findActiveByGroupId(groupId: string): Promise<ActivityRow | null> {
     const rows = await this.query(
-      activityDetailRowSchema,
+      groupedActivityDetailRowSchema,
       sql`SELECT
             a.id,
             (${postgresActivityCalendarDate(sql`a`, this.timezone)})::text AS displayed_date,

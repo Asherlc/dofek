@@ -807,7 +807,7 @@ describe("CyclingAnalyticsRepository", () => {
   });
 
   it.each([
-    { primaryType: "running", expectedTitle: "Running" },
+    { primaryType: "running", expectedTitle: "Cycling" },
     { primaryType: null, expectedTitle: "Cycling" },
   ])(
     "filters, paginates, and orders activity analytics with primary type $primaryType",
