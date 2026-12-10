@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createClient } from "@clickhouse/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { createActivityGroupTypeSql } from "./activity-payload-dbt-source-test-helpers.ts";
 import { CLICKHOUSE_DEFAULT_SETTINGS } from "./clickhouse.ts";
 import { buildActivitySensorSummaryRowsTableSql } from "./clickhouse-activity-sensor-summary-test-helpers.ts";
 import { buildActivityStepCadenceRowsTableSql } from "./clickhouse-activity-step-cadence.ts";
@@ -55,10 +56,22 @@ describe("dbt merged activity field priorities", () => {
       .replace(/\{\{ ref\('([^']+)'\) \}\}/g, `${database}.$1`)
       .replaceAll("{{ source('postgres_fitness', 'activity') }}", `${database}.activity`)
       .replaceAll(
+        "{{ source('activity_catalog', 'activity_group_type') }}",
+        `${database}.activity_group_type`,
+      )
+      .replaceAll(
         "{{ source('postgres_fitness', 'provider_field_priority') }}",
         `${database}.provider_field_priority`,
       )
       .concat("\nSETTINGS join_use_nulls = 1, enable_materialized_cte = 1, max_threads = 1");
+
+  const insertGroupType = async (id: string, canonicalType: string): Promise<void> => {
+    await client.insert({
+      table: `${database}.activity_group_type`,
+      format: "JSONEachRow",
+      values: [{ id, user_id: userId, canonical_type: canonicalType, modality: null }],
+    });
+  };
 
   const insertSources = async (sources: SourceFixture[]): Promise<void> => {
     await client.insert({
@@ -135,6 +148,8 @@ describe("dbt merged activity field priorities", () => {
     await client.command({ query: `CREATE DATABASE ${database}` });
     await runIsolated(buildPostgresFitnessActivityRawTableStatement());
     await runIsolated(buildPostgresFitnessProviderFieldPriorityRawTableStatement());
+    await runIsolated(createActivityGroupTypeSql(database));
+    await insertGroupType(groupId, "climbing");
     await client.command({
       query: `CREATE TABLE ${database}.activity_source_records (
       activity_id UUID, group_id Nullable(UUID), provider_id Nullable(String),
@@ -303,6 +318,7 @@ describe("dbt merged activity field priorities", () => {
     "selects $expected for $providerId / $sourceName / $canonicalType / $name",
     async ({ providerId, sourceName, canonicalType, name, expected }) => {
       const id = randomUUID();
+      await insertGroupType(id, canonicalType);
       await insertSources([
         {
           id: randomUUID(),
@@ -382,6 +398,7 @@ describe("dbt merged activity field priorities", () => {
     "uses $expectedName for a blank $providerId title ($name)",
     async ({ providerId, name, expectedName }) => {
       const id = randomUUID();
+      await insertGroupType(id, "climbing");
       await insertSources([
         {
           id: randomUUID(),
@@ -416,6 +433,7 @@ describe("dbt merged activity field priorities", () => {
 
   it("skips an empty device name when choosing among named providers", async () => {
     const id = randomUUID();
+    await insertGroupType(id, "hiking");
     await insertSources([
       {
         id: randomUUID(),
@@ -459,6 +477,7 @@ describe("dbt merged activity field priorities", () => {
 
   it("returns null when every source name is blank", async () => {
     const id = randomUUID();
+    await insertGroupType(id, "hiking");
     await insertSources(
       ["", "   ", null].map((name) => ({
         id: randomUUID(),
@@ -476,6 +495,7 @@ describe("dbt merged activity field priorities", () => {
 
   it("selects notes independently through an arbitrary provider's 64-bit priority", async () => {
     const id = randomUUID();
+    await insertGroupType(id, "climbing");
     const noteProvider = `note-${randomUUID()}`;
     await client.insert({
       table: `${database}.provider_field_priority`,
@@ -525,6 +545,7 @@ describe("dbt merged activity field priorities", () => {
 
   it("falls back to generic device priority without a field rule", async () => {
     const id = randomUUID();
+    await insertGroupType(id, "cycling");
     await insertSources([
       {
         id: randomUUID(),
@@ -561,6 +582,7 @@ describe("dbt merged activity field priorities", () => {
 
   it("lets the name rule beat generic device priority for that field only", async () => {
     const id = randomUUID();
+    await insertGroupType(id, "climbing");
     await insertSources([
       {
         id: randomUUID(),
@@ -597,6 +619,7 @@ describe("dbt merged activity field priorities", () => {
 
   it("breaks equal field-priority ties by source activity ID", async () => {
     const id = randomUUID();
+    await insertGroupType(id, "walking");
     const firstId = randomUUID();
     const secondId = randomUUID();
     const lowerId = firstId < secondId ? firstId : secondId;
@@ -647,6 +670,7 @@ describe("dbt merged activity field priorities", () => {
 
   it("keeps an unrelated group's generic name and canonical type", async () => {
     const id = randomUUID();
+    await insertGroupType(id, "cycling");
     await insertSources([
       {
         id: randomUUID(),
@@ -680,6 +704,7 @@ describe("dbt merged activity field priorities", () => {
 
   it("ignores a tombstoned rule and restores generic priority", async () => {
     const id = randomUUID();
+    await insertGroupType(id, "climbing");
     const provider = `deleted-${randomUUID()}`;
     await client.insert({
       table: `${database}.provider_field_priority`,
@@ -742,6 +767,7 @@ describe("dbt merged activity field priorities", () => {
 
   it("refreshes the merged row and summary when a field priority changes", async () => {
     const id = randomUUID();
+    await insertGroupType(id, "climbing");
     const provider = `field-priority-${id}`;
     await client.insert({
       table: `${database}.provider_field_priority`,
@@ -811,6 +837,7 @@ describe("dbt merged activity field priorities", () => {
 
   it("clears a previously materialized title when the primary source title becomes null", async () => {
     const id = randomUUID();
+    await insertGroupType(id, "running");
     const source = {
       id: randomUUID(),
       groupId: id,
@@ -912,6 +939,7 @@ describe("dbt merged activity field priorities", () => {
 
   it("retains the last title on a tombstone when current activity metadata is absent", async () => {
     const id = randomUUID();
+    await insertGroupType(id, "running");
     await insertSources([
       {
         id: randomUUID(),

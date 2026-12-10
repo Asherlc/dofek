@@ -352,8 +352,7 @@ export const PrimarySourceWithoutTitle: HeaderStory = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement.ownerDocument.body);
-    await expect(canvas.getByRole("heading", { name: "Running" })).toBeVisible();
-    await expect(canvas.getByText("Walking")).toBeVisible();
+    await expect(canvas.getByRole("heading", { name: "Walking" })).toBeVisible();
   },
 };
 

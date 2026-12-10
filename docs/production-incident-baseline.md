@@ -42356,3 +42356,26 @@ Local qualification and CI are separate from production throughput acceptance. T
   Bluetooth outage. Count samples inside that interval and record whether
   Dofek initiated the request.
   [WHOOP history telemetry](whoop-ble-protocol.md#reconnect-history-telemetry)
+
+## 2026-12-10 Activity history used the sensor representative's sport
+
+- **Impact and evidence.** A December 9 climbing session displayed a Cardio icon
+  and matched the Cardio filter in activity history. A read-only comparison for
+  that group returned `climbing` from `fitness.v_activity_group` and `cardio`
+  from `analytics.deduped_activities FINAL`. All four source records had reached
+  ClickHouse. The Peloton copy had 415 eligible sensor samples, and the WHOOP
+  and Apple Health copies supplied the more specific climbing type.
+- **Root cause.** The history model took the activity type from its
+  sensor-bearing representative, while detail used the Postgres group type.
+  The web card mapped the history type to the Cardio icon.
+- **Fix and validation.** The analytics model now copies the Postgres group
+  type and modality, and the application uses that classification for sport
+  display and filtering. The database regression failed with `cardio` before the
+  change. It passed for both unscoped and scoped refresh after the change, with the
+  Cardio member still supplying sensor data. A real bridge test also verified
+  type changes, removal and restoration. The workspace migration and full dbt
+  build passed.
+- **Follow-up.** Verify the production card and detail after deployment and the
+  next successful analytics refresh. For a future mismatch, compare the group
+  row in both databases before inspecting the rendered title or icon.
+  [Activity deduplication runbook](clickhouse-activity-dedup-runbook.md)

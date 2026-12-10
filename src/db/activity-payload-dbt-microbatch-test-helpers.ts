@@ -4,6 +4,7 @@ import { createClient } from "@clickhouse/client";
 import { expect } from "vitest";
 import { z } from "zod";
 import {
+  createActivityGroupTypeSql,
   createActivitySourceRecordsSql,
   createProducerDedupedSensorSql,
   createSensorScalarSampleSql,
@@ -204,6 +205,11 @@ export async function seedProductionLifecycleSliceFixture(
   await runStatements(client, [
     `DROP DATABASE IF EXISTS ${database} SYNC`,
     `CREATE DATABASE ${database}`,
+    createActivityGroupTypeSql(database),
+    `INSERT INTO ${database}.activity_group_type VALUES
+      ('${productionSliceGroupId}', '${userId}', 'cycling', NULL),
+      ('${productionRestoreGroupId}', '${userId}', 'cycling', NULL),
+      ('${productionProvenanceGroupId}', '${userId}', 'cycling', NULL)`,
     buildPostgresFitnessProviderFieldPriorityRawTableStatement().replaceAll(
       "postgres_fitness.",
       `${database}.`,

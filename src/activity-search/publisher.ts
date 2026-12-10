@@ -44,7 +44,7 @@ export async function listChangedActivityTitles(
   const response = await client.query({
     query: `SELECT toString(refresh_version) AS version, user_id AS userId,
         activity_id AS activityId, name AS title,
-        coalesce(primary_canonical_type, canonical_type) AS activityType,
+        canonical_type AS activityType,
         formatDateTime(started_at, '%FT%T.%fZ', 'UTC') AS startedAt,
         toBool(is_deleted = 0 AND (ended_at IS NOT NULL OR coalesce(provider_type = 'climbing_log', false))) AS searchable
       FROM analytics.deduped_activities FINAL

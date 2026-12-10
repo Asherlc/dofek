@@ -4,12 +4,13 @@ import {
   activityRowSchema,
   createActiveCalendarEntry,
   createProviderAbsentCalendarEntry,
+  groupedActivityCalendarRowSchema,
 } from "./activity-calendar-entry.ts";
 import { makeActivityRow } from "./activity-calendar-test-helpers.ts";
 
 describe("activity calendar entries", () => {
   it("retains unknown duration through SQL row parsing and calendar output", () => {
-    const row = activityRowSchema.parse({
+    const row = groupedActivityCalendarRowSchema.parse({
       ...makeActivityRow(),
       duration_min: null,
       ended_at: null,
@@ -22,7 +23,7 @@ describe("activity calendar entries", () => {
   });
 
   it("keeps the primary source type separate from the representative classification", () => {
-    const row = activityRowSchema.parse(
+    const row = groupedActivityCalendarRowSchema.parse(
       makeActivityRow({
         canonical_type: "walking",
         primary_canonical_type: "running",
@@ -46,7 +47,7 @@ describe("activity calendar entries", () => {
     ["unavailable", null, null],
     [undefined, null, null],
   ] as const)("projects active and absent map readiness %s", (mapReadiness, active, absent) => {
-    const row = activityRowSchema.parse(makeActivityRow());
+    const row = groupedActivityCalendarRowSchema.parse(makeActivityRow());
     const context = {
       mapReadiness,
     };
@@ -85,7 +86,9 @@ describe("activity calendar entries", () => {
       }),
     ];
 
-    const entries = rows.map((row) => createActiveCalendarEntry(activityRowSchema.parse(row), {}));
+    const entries = rows.map((row) =>
+      createActiveCalendarEntry(groupedActivityCalendarRowSchema.parse(row), {}),
+    );
     const contextById = new Map(entries.map((entry) => [entry.id, entry.localTimeContext]));
     expect(contextById.get("offset-context")).toEqual({
       timezone: null,
@@ -119,7 +122,9 @@ describe("activity calendar entries", () => {
       }),
     ];
 
-    const entries = rows.map((row) => createActiveCalendarEntry(activityRowSchema.parse(row), {}));
+    const entries = rows.map((row) =>
+      createActiveCalendarEntry(groupedActivityCalendarRowSchema.parse(row), {}),
+    );
     expect(entries[0]).toEqual(
       expect.objectContaining({
         distanceMeters: 5000,
@@ -165,7 +170,7 @@ describe("activity calendar entries", () => {
       },
     ];
     const entries = rows.map((row) =>
-      createActiveCalendarEntry(activityRowSchema.parse(row), {
+      createActiveCalendarEntry(groupedActivityCalendarRowSchema.parse(row), {
         routePreview: routeMapPreview(routeRows),
       }),
     );
@@ -182,7 +187,8 @@ describe("activity calendar entries", () => {
     const rows = [
       makeActivityRow({
         id: "indoor-zero",
-        canonical_type: "indoor_cycling",
+        canonical_type: "cycling",
+        modality: "indoor",
         total_distance: 0,
         elevation_gain_m: 0,
         centroid_lat: null,
@@ -198,7 +204,9 @@ describe("activity calendar entries", () => {
       }),
     ];
 
-    const entries = rows.map((row) => createActiveCalendarEntry(activityRowSchema.parse(row), {}));
+    const entries = rows.map((row) =>
+      createActiveCalendarEntry(groupedActivityCalendarRowSchema.parse(row), {}),
+    );
     const activities = entries;
     expect(activities.find((activity) => activity.id === "indoor-zero")).toEqual(
       expect.objectContaining({
@@ -240,7 +248,9 @@ describe("activity calendar entries", () => {
       }),
     ];
 
-    const entries = rows.map((row) => createActiveCalendarEntry(activityRowSchema.parse(row), {}));
+    const entries = rows.map((row) =>
+      createActiveCalendarEntry(groupedActivityCalendarRowSchema.parse(row), {}),
+    );
     const activities = entries;
     expect(activities.find((activity) => activity.id === "missing-route-measurements")).toEqual(
       expect.objectContaining({
@@ -281,7 +291,9 @@ describe("activity calendar entries", () => {
       }),
     ];
 
-    const entries = rows.map((row) => createActiveCalendarEntry(activityRowSchema.parse(row), {}));
+    const entries = rows.map((row) =>
+      createActiveCalendarEntry(groupedActivityCalendarRowSchema.parse(row), {}),
+    );
     expect(entries[0]?.partialAbsentSources).toEqual([
       {
         providerId: "strava",

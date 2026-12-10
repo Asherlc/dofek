@@ -37,6 +37,13 @@ describe("deduped_activities recording-app read model", () => {
     const activeClient = requireClient(client);
     await seedSpecificActivityTypeFixture(activeClient, targetSchema, "cycling", "cycling");
     await activeClient.command({
+      query: `TRUNCATE TABLE ${targetSchema}.activity_group_type`,
+    });
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.activity_group_type VALUES
+        ('${groupId}', '${testUserId}', 'yoga', 'mind_body')`,
+    });
+    await activeClient.command({
       query: `TRUNCATE TABLE ${targetSchema}.activity_source_records`,
     });
     await activeClient.command({ query: `TRUNCATE TABLE ${targetSchema}.deduped_sensor` });
@@ -178,9 +185,9 @@ describe("deduped_activities recording-app read model", () => {
       primary_activity_id: recordingId,
       representative_activity_id: importedId,
       provider_id: "synthetic-import",
-      canonical_type: "stretching",
+      canonical_type: "yoga",
       provider_type: "yoga",
-      modality: "mobility",
+      modality: "mind_body",
       started_at: "2026-07-05 08:00:00.000000",
       ended_at: "2026-07-05 08:06:00.000000",
       name: "Morning Stretch",
@@ -329,9 +336,9 @@ describe("deduped_activities recording-app read model", () => {
       primary_activity_id: recordingId,
       representative_activity_id: importedId,
       provider_id: "synthetic-import",
-      canonical_type: "stretching",
+      canonical_type: "yoga",
       provider_type: "yoga",
-      modality: "mobility",
+      modality: "mind_body",
       started_at: "2026-07-05 08:00:00.000000",
       ended_at: "2026-07-05 08:06:00.000000",
       name: "Morning Stretch",

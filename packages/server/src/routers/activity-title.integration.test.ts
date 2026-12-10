@@ -7,6 +7,7 @@ import { setupTestDatabase, type TestContext } from "../../../../src/db/test-hel
 import { createSession } from "../auth/session.ts";
 import { createApp } from "../index.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
+import { ActivityLocationSearchRepository } from "../repositories/activity-location-search-repository.ts";
 import {
   createClickHouseTestActivitySensorReaderStore,
   getClickHouseTestClient,
@@ -50,6 +51,7 @@ describe("Activity primary-source titles", () => {
   let server: ReturnType<import("express").Express["listen"]>;
   let baseUrl: string;
   let sessionCookie: string;
+  let locationRepository: ActivityLocationSearchRepository;
 
   beforeAll(async () => {
     context = await setupTestDatabase();
@@ -89,6 +91,13 @@ describe("Activity primary-source titles", () => {
     );
     const nameByGroup = new Map(projectedTitles.map((row) => [row.group_id, row.name]));
     const sensorStore = await createClickHouseTestActivitySensorReaderStore(context);
+    locationRepository = new ActivityLocationSearchRepository(
+      context.db,
+      TEST_USER_ID,
+      "UTC",
+      sensorStore,
+      { kind: "full", paid: true, reason: "paid_grant" },
+    );
     await getClickHouseTestClient(context).insert({
       table: "analytics.deduped_activities",
       format: "JSONEachRow",
@@ -135,6 +144,30 @@ describe("Activity primary-source titles", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
     await context?.cleanup();
+  });
+
+  it("filters PostgreSQL named locations by group type despite a different recording origin", async () => {
+    const { groupId, primaryId } = caseIds(0);
+    const areaId = "00000000-0000-4000-8003-000000000001";
+    await context.db.execute(sql`INSERT INTO fitness.area (id, user_id, provider_id, name)
+      VALUES (${areaId}, ${TEST_USER_ID}, 'apple_health', 'Origin conflict test area')`);
+    await context.db.execute(sql`INSERT INTO fitness.climbing_log_entry
+      (user_id, provider_id, activity_id, area_id, discipline)
+      VALUES (${TEST_USER_ID}, 'apple_health', ${primaryId}, ${areaId}, 'rock_climbing')`);
+    const projection = await executeWithSchema(
+      context.db,
+      z.object({ canonical_type: z.string(), primary_canonical_type: z.string() }),
+      sql`SELECT canonical_type, primary_canonical_type FROM fitness.v_activity
+          WHERE user_id = ${TEST_USER_ID}::uuid AND id = ${groupId}::uuid`,
+    );
+    expect(projection).toEqual([{ canonical_type: "walking", primary_canonical_type: "running" }]);
+    const location = { kind: "name", name: "Origin conflict test area" } as const;
+    await expect(
+      locationRepository.findCandidates({ location, activityType: "walking", limit: 5 }),
+    ).resolves.toEqual([expect.objectContaining({ id: groupId })]);
+    await expect(
+      locationRepository.findCandidates({ location, activityType: "running", limit: 5 }),
+    ).resolves.toEqual([]);
   });
 
   it.each(titleCases.map((testCase, index) => ({ ...testCase, ...caseIds(index), index })))(

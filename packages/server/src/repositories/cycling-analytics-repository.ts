@@ -539,9 +539,7 @@ export class CyclingAnalyticsRepository {
           {
             activityId: row.id,
             date: row.date,
-            activityName:
-              row.activity_name ??
-              formatActivityTypeLabel(row.primary_canonical_type ?? row.canonical_type),
+            activityName: row.activity_name ?? formatActivityTypeLabel(row.canonical_type),
             normalizedPower: row.normalized_power,
             averagePower: row.average_power,
           },
@@ -559,9 +557,7 @@ export class CyclingAnalyticsRepository {
         new VerticalAscentModel({
           activityId: row.id,
           date: row.date,
-          activityName:
-            row.activity_name ??
-            formatActivityTypeLabel(row.primary_canonical_type ?? row.canonical_type),
+          activityName: row.activity_name ?? formatActivityTypeLabel(row.canonical_type),
           activityType: row.canonical_type,
           modality: row.modality ?? null,
           elevationGainMeters: row.elevation_gain_meters ?? 0,
@@ -583,9 +579,7 @@ export class CyclingAnalyticsRepository {
       .map((row) => ({
         date: row.date,
         activityType: row.canonical_type,
-        name:
-          row.activity_name ??
-          formatActivityTypeLabel(row.primary_canonical_type ?? row.canonical_type),
+        name: row.activity_name ?? formatActivityTypeLabel(row.canonical_type),
         avgPowerZ2: row.avg_power_z2 ?? 0,
         avgHrZ2: row.avg_hr_z2 ?? 0,
         efficiencyFactor: row.efficiency_factor ?? 0,

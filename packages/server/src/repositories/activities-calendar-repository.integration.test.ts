@@ -300,7 +300,7 @@ describe("Activities list source tree hydration", () => {
       climbingGroupId,
       groupId,
     ]);
-    const filtered = await repository.getPage({ ...input, activityType: "climbing", page: 0 });
+    const filtered = await repository.getPage({ ...input, activityType: "cardio", page: 0 });
     expect(filtered.totalCount).toBe(1);
     expect(filtered.days[0]?.activities[0]?.id).toBe(climbingGroupId);
     expect(await repository.getPage({ ...input, activityType: "running", page: 5 })).toEqual({
@@ -341,8 +341,8 @@ describe("Activities list source tree hydration", () => {
       plannedWindow: { startDate: "2026-09-01", endDate: "2026-09-07" },
     });
   });
-  it("filters cards and overview by primary type with representative fallback", async () => {
-    const input = { weeks: 1, endDate: "2026-10-02", activityType: "climbing" };
+  it("filters cards and overview by group type while preserving origin provenance", async () => {
+    const input = { weeks: 1, endDate: "2026-10-02", activityType: "cardio" };
     const days = await repository.getWeekList(input);
     expect(days.flatMap((day) => day.activities)).toEqual([
       expect.objectContaining({
@@ -354,16 +354,16 @@ describe("Activities list source tree hydration", () => {
     expect(await overviewRepository.getActivityOverview(input)).toMatchObject({
       activityCount: 1,
       totalMinutes: 30,
-      activityTypes: ["climbing", "cycling"],
+      activityTypes: ["cardio", "cycling"],
     });
     expect(
       (await repository.getWeekList({ ...input, activityType: "cycling" }))
         .flatMap((day) => day.activities)
         .map((entry) => entry.id),
     ).toEqual([groupId]);
-    expect(await repository.getWeekList({ ...input, activityType: "cardio" })).toEqual([]);
+    expect(await repository.getWeekList({ ...input, activityType: "climbing" })).toEqual([]);
     expect(
-      await overviewRepository.getActivityOverview({ ...input, activityType: "cardio" }),
+      await overviewRepository.getActivityOverview({ ...input, activityType: "climbing" }),
     ).toMatchObject({ activityCount: 0 });
   });
   it("hydrates stored evidence branches, duplicate provider records, and disconnected sources", async () => {

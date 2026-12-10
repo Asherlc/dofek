@@ -59,9 +59,7 @@ export class ActivityLocationSearchRepository extends BaseRepository {
     after: LocationCursor | undefined,
     limit: number,
   ) {
-    const sport = activityType
-      ? sql`AND coalesce(grouped.primary_canonical_type, grouped.canonical_type::text) = ${activityType}`
-      : sql``;
+    const sport = activityType ? sql`AND grouped.canonical_type::text = ${activityType}` : sql``;
     const cursor = after
       ? sql`AND (grouped.started_at, grouped.id) < (${after.startedAt}::timestamptz, ${after.id}::uuid)`
       : sql``;
@@ -123,9 +121,7 @@ export class ActivityLocationSearchRepository extends BaseRepository {
     const access = history
       ? `AND ${activityDate} >= {startDate:Date} AND ${activityDate} < {endDateExclusive:Date}`
       : "";
-    const sport = activityType
-      ? "AND coalesce(activity.primary_canonical_type, activity.canonical_type) = {activityType:String}"
-      : "";
+    const sport = activityType ? "AND activity.canonical_type = {activityType:String}" : "";
     const cursor = after
       ? "AND (activity.started_at, activity.activity_id) < (parseDateTime64BestEffort({cursorStartedAt:String}, 6, 'UTC'), {cursorId:UUID})"
       : "";

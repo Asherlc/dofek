@@ -138,6 +138,11 @@ describe("packed activity refresh scope on ClickHouse and dbt", () => {
     // The shared repair fixture seeds this empty target for runs selecting fewer models.
     // This suite selects its model and consumers through ref(), so dbt must create it.
     await client.command({ query: `DROP TABLE ${database}.activity_location_summary_rows SYNC` });
+    await client.command({
+      query: `INSERT INTO ${database}.activity_group_type VALUES
+        ('${newMember}', '${TEST_USER_ID}', 'running', NULL),
+        ('${foreignMember}', '${foreignUser}', 'running', NULL)`,
+    });
     await client.insert({
       table: `${database}.activity`,
       format: "JSONEachRow",

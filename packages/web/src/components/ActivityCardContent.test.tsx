@@ -59,7 +59,7 @@ function activity(overrides: Partial<ActivityCardData> = {}): ActivityCardData {
 afterEach(cleanup);
 
 describe("ActivityCardContent", () => {
-  it("uses the primary climbing source for the icon over a cardio representative", () => {
+  it("uses the group type for the icon and preserves the stored title", () => {
     render(
       <ActivityCardContent
         activity={activity({
@@ -72,13 +72,14 @@ describe("ActivityCardContent", () => {
         selected={false}
       />,
     );
-    expect(screen.getByRole("img", { name: "Climbing activity" })).toHaveAttribute(
+    expect(screen.getByRole("img", { name: "Cardio activity" })).toHaveAttribute(
       "data-activity-type",
-      "climbing",
+      "cardio",
     );
+    expect(screen.getByRole("heading", { name: "Kaya climbing" })).toBeDefined();
   });
 
-  it("uses the primary activity type for an unnamed activity title and selection label", () => {
+  it("uses the group type for an unnamed activity title and selection label", () => {
     render(
       <ActivityCardContent
         activity={activity({ activityType: "walking", primaryActivityType: "running" })}
@@ -88,8 +89,8 @@ describe("ActivityCardContent", () => {
       />,
     );
 
-    expect(screen.getByRole("heading", { name: "Running" })).toBeDefined();
-    expect(screen.getByRole("checkbox", { name: "Select Running" })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Walking" })).toBeDefined();
+    expect(screen.getByRole("checkbox", { name: "Select Walking" })).toBeDefined();
   });
 
   it("shows an unknown duration without claiming zero minutes", () => {

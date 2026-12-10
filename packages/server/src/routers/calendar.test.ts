@@ -443,21 +443,21 @@ describe("calendarRouter", () => {
   it("versions the activity state cache contract", () => {
     expect(cachedQueryOptions).toHaveBeenCalledWith({
       maxAge: 600_000,
-      keyVersion: "activity-calendar-list-v14",
+      keyVersion: "activity-calendar-list-v15",
     });
     expect(cachedQueryOptions).toHaveBeenCalledWith({
       maxAge: 600_000,
-      keyVersion: "activity-calendar-page-v6",
+      keyVersion: "activity-calendar-page-v7",
       scopeByAccessWindow: true,
     });
     expect(cachedQueryOptions).toHaveBeenCalledWith({
       maxAge: 600_000,
-      keyVersion: "activity-calendar-primary-type-v4",
+      keyVersion: "activity-calendar-overview-v5",
       scopeByAccessWindow: true,
     });
     expect(cachedQueryOptions).toHaveBeenCalledWith({
       maxAge: 3_600_000,
-      keyVersion: "calendar-calendarData-v2",
+      keyVersion: "calendar-calendarData-v3",
     });
     expect(cachedQueryOptions).toHaveBeenCalledTimes(4);
   });

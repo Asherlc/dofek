@@ -48,6 +48,13 @@ export function runningRevisionFixture(userId: string) {
   const initialActivityRows = activityRows(false);
   const foreignActivity = initialActivityRows[0];
   if (!foreignActivity) throw new Error("Running revision fixture requires an initial activity");
+  const foreignGroup = randomUUID();
+  const groupType = (id: string, ownerId: string) => ({
+    id,
+    user_id: ownerId,
+    canonical_type: "running",
+    modality: null,
+  });
   const stepRows = (next: boolean) =>
     records.map((record) => ({
       id: record.rawId,
@@ -74,11 +81,16 @@ export function runningRevisionFixture(userId: string) {
       {
         ...foreignActivity,
         id: randomUUID(),
-        group_id: randomUUID(),
+        group_id: foreignGroup,
         user_id: foreignUserId,
       },
     ],
     revisedActivityRows: activityRows(true),
+    initialGroupTypes: [
+      ...records.map((record) => groupType(record.group, userId)),
+      groupType(foreignGroup, foreignUserId),
+    ],
+    revisedGroupTypes: records.map((record) => groupType(record.nextGroup, userId)),
     initialStepRows: stepRows(false),
     revisedStepRows: stepRows(true),
   };

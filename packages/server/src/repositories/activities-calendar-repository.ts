@@ -8,10 +8,12 @@ import { dateWindowStartString } from "../lib/date-window.ts";
 import { mergeDayGroups } from "./activity-calendar-day-groups.ts";
 import {
   type ActivityListPage,
-  activityRowSchema,
+  type activityRowSchema,
   type CalendarActivityEntry,
   type CalendarDayActivities,
   createActiveCalendarEntry,
+  type GroupedActivityCalendarRow,
+  groupedActivityCalendarRowSchema,
   type WeekListInput,
 } from "./activity-calendar-entry.ts";
 import { clickHouseActivityCalendarDate } from "./activity-local-date.ts";
@@ -136,7 +138,7 @@ export class ActivitiesCalendarRepository extends BaseRepository {
 
   async #getActiveRows(input: WeekListInput | { activityIds: string[]; activityType?: string }) {
     const activityTypeFilter = input.activityType
-      ? "AND coalesce(activity.primary_canonical_type, activity.canonical_type) = {activityType:String}"
+      ? "AND activity.canonical_type = {activityType:String}"
       : "";
     const explicitStartDate = !("activityIds" in input) ? input.startDate : undefined;
     const queryParams = {
@@ -159,7 +161,7 @@ export class ActivitiesCalendarRepository extends BaseRepository {
           : `AND ${activityDate} >= toDate({windowStart:String})`;
 
     const activityRows = await this.#sensorStore.query(
-      activityRowSchema,
+      groupedActivityCalendarRowSchema,
       `SELECT
             toString(activity.activity_id) AS id,
             activity.name AS name,
@@ -218,7 +220,7 @@ export class ActivitiesCalendarRepository extends BaseRepository {
   }
 
   async #getActiveDayGroups(
-    filteredActivityRows: z.infer<typeof activityRowSchema>[],
+    filteredActivityRows: GroupedActivityCalendarRow[],
   ): Promise<CalendarDayActivities[]> {
     const locationActivityIds = filteredActivityRows
       .filter((row) => row.centroid_lat != null && row.centroid_lng != null)
@@ -285,13 +287,10 @@ export class ActivitiesCalendarRepository extends BaseRepository {
 }
 
 function filterActivityRowsByType(
-  activityRows: z.infer<typeof activityRowSchema>[],
+  activityRows: GroupedActivityCalendarRow[],
   activityType: string | undefined,
 ) {
   return activityType
-    ? activityRows.filter(
-        (activityRow) =>
-          (activityRow.primary_canonical_type ?? activityRow.canonical_type) === activityType,
-      )
+    ? activityRows.filter((activityRow) => activityRow.canonical_type === activityType)
     : activityRows;
 }

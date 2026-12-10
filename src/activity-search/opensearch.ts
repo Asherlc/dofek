@@ -59,7 +59,8 @@ const segmentStatsSchema = shardResultSchema.extend({
   _all: z.object({ primaries: z.object({ docs: z.object({ deleted: z.number().int() }) }) }),
 });
 const requestTimeoutMs = 30_000;
-const stateId = "activity-search-state";
+// Version 2 triggers bounded replay to publish the canonical type for existing titles.
+const stateId = "activity-search-state-v2";
 export const firstActivityId = "00000000-0000-0000-0000-000000000000";
 
 interface ActivitySearchRequest {

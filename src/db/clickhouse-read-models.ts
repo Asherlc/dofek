@@ -432,13 +432,17 @@ FROM merged`;
 }
 
 /** Current view; historical migration builders below retain their original inputs. */
-export function buildActivityOriginReadModelRefreshStatements(primaryTitles = false): string[] {
+export function buildActivityOriginReadModelRefreshStatements(
+  primaryTitles = false,
+  materializedClassification = false,
+): string[] {
   return [
     "DROP VIEW IF EXISTS analytics.v_activity_members",
     "DROP VIEW IF EXISTS analytics.v_activity",
     buildActivityOriginViewSql(
       buildActivityReadModelSql().slice(standardViewHeader("analytics.v_activity").length),
       primaryTitles,
+      materializedClassification,
     ),
     buildActivityMembersReadModelSql(),
   ];

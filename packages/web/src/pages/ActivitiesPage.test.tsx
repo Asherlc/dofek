@@ -423,7 +423,7 @@ describe("ActivitiesPage", () => {
     expect(completed.getAttribute("aria-selected")).toBe("true");
   });
 
-  it("uses the primary activity type for unnamed activity links and selection labels", () => {
+  it("uses the group type for unnamed activity links and selection labels", () => {
     mockQuery = {
       data: [
         {
@@ -444,9 +444,9 @@ describe("ActivitiesPage", () => {
 
     render(<ActivitiesPage />);
 
-    expect(screen.getByRole("link", { name: "Running" })).toBeDefined();
+    expect(screen.getByRole("link", { name: "Walking" })).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
-    expect(screen.getByRole("checkbox", { name: "Select Running" })).toBeDefined();
+    expect(screen.getByRole("checkbox", { name: "Select Walking" })).toBeDefined();
   });
 
   it("renders planned rows in Upcoming without changing completed totals", () => {

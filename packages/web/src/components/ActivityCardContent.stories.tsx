@@ -213,7 +213,7 @@ export const PrimarySourceWithoutTitle: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    await expect(within(canvasElement).getByRole("heading", { name: "Running" })).toBeVisible();
+    await expect(within(canvasElement).getByRole("heading", { name: "Walking" })).toBeVisible();
   },
 };
 

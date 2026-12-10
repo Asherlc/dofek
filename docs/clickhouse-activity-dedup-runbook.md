@@ -8,12 +8,31 @@ including overlapping duplicates from multiple providers or devices.
 Activity titles follow the recording origin resolved by the
 [origin selector](../analytics/macros/activity_origin.sql), separately from the
 analytics representative. Preserve a missing primary title as null and expose
-`primary_canonical_type` so web and mobile can display the primary activity type
-without borrowing another member's title or changing analytics classification.
-Unresolved groups retain their existing field-priority title selection. The
+`primary_canonical_type` as recording provenance. Unresolved groups retain their
+existing field-priority title selection. The
 [Postgres view](../drizzle/_views/01_v_activity.sql) and
 [ClickHouse model](../analytics/models/read_models/deduped_activities.sql) apply
 the same rule.
+
+The group type and modality come from `fitness.v_activity_group`. The analytics
+build reads those values through the `activity_catalog.activity_group_type`
+source and publishes them in `analytics.deduped_activities`. Detail, history,
+sport filters, and analytics use the resolved group type. Sensor selection uses
+the group's source samples. See the [ClickHouse source migration](../src/db/clickhouse-migrations/0137_activity_group_type.ts)
+and [PostgreSQL table engine](https://clickhouse.com/docs/reference/engines/table-engines/integrations/postgresql).
+
+When an activity card and detail page disagree on the sport, compare
+`canonical_type` and `modality` by owner and group ID in `fitness.v_activity_group`
+and `analytics.deduped_activities FINAL`. For a lagging projection, check the last
+successful analytics build and its source connection. The source table definition
+holds its Postgres connection settings. Update that definition during a
+Postgres endpoint or credential rotation and verify a scoped analytics build.
+
+Activity title search indexes the same group type. The revised publication
+checkpoint replays existing titles through the usual bounded analytics build.
+Search uses its existing indexing status until that replay finishes.
+See the [publisher](../src/activity-search/publisher.ts) and
+[Activities search setup](../deploy/README.md#activities-search).
 
 ## Required Shape
 

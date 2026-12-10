@@ -104,6 +104,7 @@ const activityItemSchema = z.object({
   started_at: z.string(),
   ended_at: z.string().nullable(),
   canonical_type: z.string(),
+  /** Recording origin type for source provenance. */
   primary_canonical_type: z.string().nullable(),
   name: z.string().nullable(),
   provider_id: z.string(),
@@ -279,6 +280,6 @@ export const cyclingRouter = router({
     async ({ ctx, input, range }) =>
       activitiesOutputSchema.parse(await requireRepository(ctx).getActivities(range, input)),
     activitiesOutputSchema,
-    { keyVersion: "cycling-activity-manual-ftp-ascent-v5" },
+    { keyVersion: "cycling-activity-manual-ftp-ascent-v6" },
   ),
 });

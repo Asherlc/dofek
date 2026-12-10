@@ -78,11 +78,7 @@ function createStoryData(
   };
   const hangboarding =
     originProvider === "apple_health" && originSourceName === "Hang Ten Training";
-  const primaryActivityType = climbingActivity
-    ? "climbing"
-    : hangboarding
-      ? "hangboard"
-      : "road_cycling";
+  const groupActivityType = climbingActivity ? "climbing" : hangboarding ? "hangboard" : "cycling";
   const hasRoute = !climbingActivity && !hangboarding;
 
   const sourceTree: ActivitySourceTree = branchingSources
@@ -135,7 +131,7 @@ function createStoryData(
         {
           id: "story-outdoor",
           name: hangboarding ? "Hangboard repeats" : "Morning Ride",
-          activityType: hangboarding ? "hangboard" : "road_cycling",
+          activityType: hangboarding ? "hangboard" : "cycling",
           modality: hangboarding ? null : "road",
           startedAt: `${today}T07:30:00Z`,
           endedAt: `${today}T09:00:00Z`,
@@ -296,7 +292,7 @@ function createStoryData(
     totalElevationState: hasRoute
       ? { status: "available" }
       : { status: "missing", reason: "Elevation not recorded" },
-    activityTypes: [primaryActivityType, "strength"],
+    activityTypes: [groupActivityType, "strength"],
   };
 
   const calendarData = [
@@ -312,7 +308,7 @@ function createStoryData(
       date: today,
       activityCount: 1,
       totalMinutes: climbingActivity ? 120 : 90,
-      activityTypes: [primaryActivityType],
+      activityTypes: [groupActivityType],
       trainingTimeBand: "high" as const,
       trainingTimeMeaning: "High recorded training volume",
     },

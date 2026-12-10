@@ -66,7 +66,11 @@ describe("ActivitySearchIndex", () => {
         });
         return HttpResponse.json({ hits: { hits: [] } });
       }),
-      http.post(`${indexPath}/_mget`, () => HttpResponse.json({ docs: [{ found: false }] })),
+      http.post(`${indexPath}/_mget`, async ({ request }) => {
+        const body = await request.json();
+        expect(body).toEqual({ ids: ["activity-search-state-v2"] });
+        return HttpResponse.json({ docs: [{ found: false }] });
+      }),
     );
     await expect(index().search({ userId, title: "golden", limit: 20 })).resolves.toEqual([]);
     await expect(index().loadState()).resolves.toEqual({ ready: false });
@@ -191,11 +195,11 @@ describe("ActivitySearchIndex", () => {
             .trim()
             .split("\n")
             .map((line) => JSON.parse(line)),
-        ).toEqual([{ index: { _id: "activity-search-state" } }, { state }]);
+        ).toEqual([{ index: { _id: "activity-search-state-v2" } }, { state }]);
         return HttpResponse.json({ items: [{ index: { status: 200 } }] });
       }),
       http.post(`${indexPath}/_mget`, async ({ request }) => {
-        expect(await request.json()).toEqual({ ids: ["activity-search-state"] });
+        expect(await request.json()).toEqual({ ids: ["activity-search-state-v2"] });
         return HttpResponse.json({ docs: [{ found: true, _source: { state } }] });
       }),
     );

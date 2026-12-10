@@ -575,7 +575,7 @@ describe("ActivitiesCalendarRepository", () => {
     const result = await repository.getWeekList({
       weeks: 1,
       endDate: "2026-03-20",
-      activityType: "running",
+      activityType: "cardio",
     });
 
     expect(result).toEqual([
@@ -593,10 +593,8 @@ describe("ActivitiesCalendarRepository", () => {
     expect(sensorStore.query).toHaveBeenNthCalledWith(
       1,
       expect.anything(),
-      expect.stringContaining(
-        "coalesce(activity.primary_canonical_type, activity.canonical_type) = {activityType:String}",
-      ),
-      expect.objectContaining({ activityType: "running" }),
+      expect.stringContaining("activity.canonical_type = {activityType:String}"),
+      expect.objectContaining({ activityType: "cardio" }),
     );
     const sqlObject = database.execute.mock.calls[0]?.[0];
     const compiledQuery = dialect.sqlToQuery(sqlObject);
@@ -729,9 +727,7 @@ describe("ActivitiesCalendarRepository", () => {
     );
     const query = vi.mocked(sensorStore.query).mock.calls[0]?.[1];
     expect(query).not.toContain("windowStart");
-    expect(query).toContain(
-      "coalesce(activity.primary_canonical_type, activity.canonical_type) = {activityType:String}",
-    );
+    expect(query).toContain("activity.canonical_type = {activityType:String}");
   });
 
   it("returns an empty search candidate set without querying a backing store", async () => {

@@ -47,6 +47,7 @@ export interface ActivityDetail {
   displayedDate: string;
   resolvedFrom?: string;
   activityType: string;
+  /** Recording origin type for source provenance. */
   primaryActivityType: string | null;
   rawType: string | null;
   modality: string | null;

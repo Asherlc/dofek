@@ -50,3 +50,7 @@ sources:
       - name: sleep_session
       - name: user_profile
       - name: user_profile_current
+  - name: activity_catalog
+    schema: "{{ env_var('DBT_POSTGRES_FITNESS_SOURCE_SCHEMA', 'postgres_fitness') }}"
+    tables:
+      - name: activity_group_type

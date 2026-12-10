@@ -10,7 +10,10 @@ import {
   createActivityLocationMemberChangeViewSql,
   runDbtBatch,
 } from "./activity-payload-dbt-microbatch-test-helpers.ts";
-import { createSensorScalarSampleSql } from "./activity-payload-dbt-source-test-helpers.ts";
+import {
+  createActivityGroupTypeSql,
+  createSensorScalarSampleSql,
+} from "./activity-payload-dbt-source-test-helpers.ts";
 import { buildActivitySensorSummaryRowsTableSql } from "./clickhouse-activity-sensor-summary-test-helpers.ts";
 import { buildActivityStepCadenceRowsTableSql } from "./clickhouse-activity-step-cadence.ts";
 import { buildActivitySummaryRowsTableSql } from "./clickhouse-activity-summary.ts";
@@ -99,10 +102,9 @@ describe("stable activity group payload union", () => {
       const rows = z.array(summarySchema).parse(await result.json<unknown>());
       expect(rows).toHaveLength(1);
       const summary = summarySchema.parse(rows[0]);
-      const expectedCanonicalType = representativeId === pelotonId ? "cardio" : "cycling";
       expect(summary).toMatchObject({
         activity_id: groupId,
-        canonical_type: expectedCanonicalType,
+        canonical_type: "cycling",
         provider_type: "commuting",
         avg_hr: 110,
         elevation_gain_m: 10,
@@ -124,14 +126,13 @@ describe("stable activity group payload union", () => {
         { representative_activity_id: representativeId },
       ]);
 
-      const payloadSummary = { ...summary, canonical_type: "representative-owned" };
       populatedFieldSets.push(
-        Object.entries(payloadSummary)
+        Object.entries(summary)
           .filter(([, value]) => value !== null)
           .map(([field]) => field)
           .sort(),
       );
-      payloadSnapshots.push(JSON.stringify(payloadSummary));
+      payloadSnapshots.push(JSON.stringify(summary));
     }
 
     expect(new Set(populatedFieldSets.map((fields) => fields.join(",")))).toHaveLength(1);
@@ -338,6 +339,10 @@ describe("stable activity group payload union", () => {
       const newMember = "00000000-0000-0000-0000-000000000702";
       const oldGroup = "00000000-0000-0000-0000-000000000704";
       const newGroup = "00000000-0000-0000-0000-000000000705";
+      await activeClient.command({
+        query: `INSERT INTO ${database}.activity_group_type VALUES
+          ('${oldGroup}', '${userId}', 'climbing', NULL), ('${newGroup}', '${userId}', 'climbing', NULL)`,
+      });
       const raw = (version: number) =>
         JSON.stringify({
           metadata: {
@@ -448,6 +453,10 @@ describe("stable activity group payload union", () => {
       const directMember = "00000000-0000-0000-0000-000000000703";
       const oldGroup = "00000000-0000-0000-0000-000000000704";
       const newGroup = "00000000-0000-0000-0000-000000000705";
+      await activeClient.command({
+        query: `INSERT INTO ${database}.activity_group_type VALUES
+          ('${oldGroup}', '${userId}', 'climbing', NULL), ('${newGroup}', '${userId}', 'climbing', NULL)`,
+      });
       const syncIdentifier = "whoop://workout/revised-climb";
       const raw = (version: number) =>
         JSON.stringify({
@@ -587,6 +596,8 @@ async function seedFixture(
   await runStatements(client, [
     `DROP DATABASE IF EXISTS ${database} SYNC`,
     `CREATE DATABASE ${database}`,
+    createActivityGroupTypeSql(database),
+    `INSERT INTO ${database}.activity_group_type VALUES ('${groupId}', '${userId}', 'cycling', NULL)`,
     createSourceActivitySql(database),
     createProviderPrioritySql(database),
     createDevicePrioritySql(database),
@@ -683,6 +694,10 @@ function renderModel(
     .replaceAll("{{ this }}", `${database}.${file.replace(".sql", "")}`)
     .replace(/\{\{ ref\('([^']+)'\) \}\}/g, `${database}.$1`)
     .replaceAll("{{ source('postgres_fitness', 'activity') }}", `${database}.source_activity`)
+    .replaceAll(
+      "{{ source('activity_catalog', 'activity_group_type') }}",
+      `${database}.activity_group_type`,
+    )
     .replaceAll(
       "{{ source('postgres_fitness', 'provider_priority') }}",
       `${database}.provider_priority`,

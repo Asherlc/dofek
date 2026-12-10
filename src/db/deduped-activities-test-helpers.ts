@@ -6,6 +6,7 @@ import type { createClient } from "@clickhouse/client";
 import { expect } from "vitest";
 import { z } from "zod";
 import { runDbtBatch } from "./activity-payload-dbt-microbatch-test-helpers.ts";
+import { createActivityGroupTypeSql } from "./activity-payload-dbt-source-test-helpers.ts";
 import { readDbtStatementTarget } from "./activity-refresh-scope-dbt-test-helpers.ts";
 import { buildPostgresFitnessProviderFieldPriorityRawTableStatement } from "./clickhouse-raw-tables.ts";
 import { readModelSql, renderDbtModelSql } from "./read-model-sql-test-helpers.ts";
@@ -69,6 +70,10 @@ export function renderDedupedActivitiesSelectSql(
       `${targetSchema}.activity_duplicate_groups`,
     )
     .replace(/{{ this }}/g, `${targetSchema}.deduped_activities`)
+    .replace(
+      /{{ source\('activity_catalog', 'activity_group_type'\) }}/g,
+      `${targetSchema}.activity_group_type`,
+    )
     .replace(/{{ source\('postgres_fitness', 'activity'\) }}/g, `${targetSchema}.source_activity`)
     .replace(
       /{{ source\('postgres_fitness', 'provider_field_priority'\) }}/g,
@@ -100,17 +105,21 @@ export async function seedSpecificActivityTypeFixture(
   targetSchema: string,
   linkedProviderType = "commuting",
   pelotonActivityType = "cardio",
+  groupActivityType = "cycling",
 ): Promise<void> {
-  await seedTablesAndMembership(client, targetSchema, [
-    `DROP DATABASE IF EXISTS ${targetSchema} SYNC`,
-    `CREATE DATABASE ${targetSchema}`,
-    createActivitySourceRecordsTableSql(targetSchema),
-    createActivityDuplicateGroupsTableSql(targetSchema),
-    createSourceActivityTableSql(targetSchema),
-    createMetricStreamTableSql(targetSchema),
-    createDedupedActivitiesTableSql(targetSchema),
-    insertActivitySourceRecordSql(targetSchema, pelotonActivityType),
-    `INSERT INTO ${targetSchema}.activity_source_records VALUES (
+  await seedTablesAndMembership(
+    client,
+    targetSchema,
+    [
+      `DROP DATABASE IF EXISTS ${targetSchema} SYNC`,
+      `CREATE DATABASE ${targetSchema}`,
+      createActivitySourceRecordsTableSql(targetSchema),
+      createActivityDuplicateGroupsTableSql(targetSchema),
+      createSourceActivityTableSql(targetSchema),
+      createMetricStreamTableSql(targetSchema),
+      createDedupedActivitiesTableSql(targetSchema),
+      insertActivitySourceRecordSql(targetSchema, pelotonActivityType),
+      `INSERT INTO ${targetSchema}.activity_source_records VALUES (
   '${linkedActivityId}',
   'whoop',
   '${testUserId}',
@@ -134,16 +143,18 @@ export async function seedSpecificActivityTypeFixture(
   0,
   toDateTime64('2026-07-05 17:02:00', 9, 'UTC')
 )`,
-    insertActivityDuplicateGroupSql(targetSchema),
-    `INSERT INTO ${targetSchema}.activity_duplicate_groups VALUES (
+      insertActivityDuplicateGroupSql(targetSchema),
+      `INSERT INTO ${targetSchema}.activity_duplicate_groups VALUES (
   '${linkedActivityId}',
   '${groupId}',
   1,
   0,
   toDateTime64('2026-07-05 17:02:00', 9, 'UTC')
 )`,
-    `INSERT INTO ${targetSchema}.metric_stream VALUES ('${testUserId}', '${linkedActivityId}', 0)`,
-  ]);
+      `INSERT INTO ${targetSchema}.metric_stream VALUES ('${testUserId}', '${linkedActivityId}', 0)`,
+    ],
+    groupActivityType,
+  );
 }
 
 export async function seedSensorBearingRepresentativeFixture(
@@ -310,15 +321,18 @@ export async function seedNamedTimezoneContextFixture(
   client: ClickHouseClient,
   targetSchema: string,
 ): Promise<void> {
-  await seedTablesAndMembership(client, targetSchema, [
-    `DROP DATABASE IF EXISTS ${targetSchema} SYNC`,
-    `CREATE DATABASE ${targetSchema}`,
-    createActivitySourceRecordsTableSql(targetSchema),
-    createActivityDuplicateGroupsTableSql(targetSchema),
-    createSourceActivityTableSql(targetSchema),
-    createMetricStreamTableSql(targetSchema),
-    createDedupedActivitiesTableSql(targetSchema),
-    `INSERT INTO ${targetSchema}.activity_source_records VALUES (
+  await seedTablesAndMembership(
+    client,
+    targetSchema,
+    [
+      `DROP DATABASE IF EXISTS ${targetSchema} SYNC`,
+      `CREATE DATABASE ${targetSchema}`,
+      createActivitySourceRecordsTableSql(targetSchema),
+      createActivityDuplicateGroupsTableSql(targetSchema),
+      createSourceActivityTableSql(targetSchema),
+      createMetricStreamTableSql(targetSchema),
+      createDedupedActivitiesTableSql(targetSchema),
+      `INSERT INTO ${targetSchema}.activity_source_records VALUES (
   '${activityId}',
   'peloton',
   '${testUserId}',
@@ -342,7 +356,7 @@ export async function seedNamedTimezoneContextFixture(
   0,
   toDateTime64('2026-09-01 16:01:00', 9, 'UTC')
 )`,
-    `INSERT INTO ${targetSchema}.activity_source_records VALUES (
+      `INSERT INTO ${targetSchema}.activity_source_records VALUES (
   '${linkedActivityId}',
   'strong-csv',
   '${testUserId}',
@@ -366,25 +380,36 @@ export async function seedNamedTimezoneContextFixture(
   0,
   toDateTime64('2026-09-01 16:01:00', 9, 'UTC')
 )`,
-    insertActivityDuplicateGroupSql(targetSchema),
-    `INSERT INTO ${targetSchema}.activity_duplicate_groups VALUES (
+      insertActivityDuplicateGroupSql(targetSchema),
+      `INSERT INTO ${targetSchema}.activity_duplicate_groups VALUES (
   '${linkedActivityId}',
   '${groupId}',
   1,
   0,
   toDateTime64('2026-09-01 16:01:00', 9, 'UTC')
 )`,
-  ]);
+    ],
+    "strength",
+  );
 }
 
 async function seedTablesAndMembership(
   client: ClickHouseClient,
   database: string,
   statements: string[],
+  groupActivityType = "cycling",
 ): Promise<void> {
   for (const statement of statements) {
     await client.command({ query: statement });
   }
+  await client.command({ query: createActivityGroupTypeSql(database) });
+  await client.insert({
+    table: `${database}.activity_group_type`,
+    format: "JSONEachRow",
+    values: [
+      { id: groupId, user_id: testUserId, canonical_type: groupActivityType, modality: null },
+    ],
+  });
   await client.command({
     query: buildPostgresFitnessProviderFieldPriorityRawTableStatement().replaceAll(
       "postgres_fitness.",
