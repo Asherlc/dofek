@@ -434,7 +434,7 @@ FROM merged`;
 /** Current view; historical migration builders below retain their original inputs. */
 export function buildActivityOriginReadModelRefreshStatements(
   primaryTitles = false,
-  materializedClassification = false,
+  materializedClassification?: boolean,
 ): string[] {
   return [
     "DROP VIEW IF EXISTS analytics.v_activity_members",

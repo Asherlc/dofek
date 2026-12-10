@@ -3,7 +3,7 @@ import { standardViewHeader } from "./clickhouse-sql-helpers.ts";
 export function buildActivityOriginViewSql(
   legacyFields: string,
   primaryTitles = false,
-  materializedClassification = false,
+  materializedClassification?: boolean,
 ): string {
   const header = standardViewHeader("analytics.v_activity");
   const matchingMembers =

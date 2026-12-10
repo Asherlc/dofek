@@ -42379,3 +42379,14 @@ Local qualification and CI are separate from production throughput acceptance. T
   next successful analytics refresh. For a future mismatch, compare the group
   row in both databases before inspecting the rendered title or icon.
   [Activity deduplication runbook](clickhouse-activity-dedup-runbook.md)
+
+### PR validation follow-up
+
+The shared changed-lines coverage step reported 0% for the classification
+schema. The server mutation shard scored 50% after flipping a redundant default
+argument in the historical view builder. A colocated schema test brought local
+changed-lines coverage to 100%. Making the builder argument optional preserved
+the SQL for both historical and current migrations and brought the focused
+mutation score to 100%. Both real migration tests passed.
+[Shared coverage job](https://github.com/Asherlc/dofek/actions/runs/48616442742/job/149403344663)
+· [Mutation job](https://github.com/Asherlc/dofek/actions/runs/48616442742/job/149404541368)
