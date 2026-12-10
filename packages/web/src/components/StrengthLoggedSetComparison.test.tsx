@@ -1,16 +1,45 @@
 /** @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import { StrengthLoggedSetComparison } from "./StrengthLoggedSetComparison.tsx";
-import { loggedSetFixture } from "./strength-logged-set-fixture.ts";
+import { estimatedStrengthFixture, loggedSetFixture } from "./strength-logged-set-fixture.ts";
 import {
   flatBenchmarkRow,
   repImprovementRow,
   repImprovementWithoutBadge,
 } from "./training-progression-fixture.ts";
 
+vi.mock("./DofekChart.tsx", () => ({ DofekChart: () => null }));
+
 afterEach(cleanup);
+
+it("shows the full strength trend only for the selected exercise and equipment", () => {
+  render(
+    <StrengthLoggedSetComparison
+      data={loggedSetFixture}
+      strengthHistory={{
+        data: [
+          {
+            exerciseName: "bench press",
+            equipment: "barbell",
+            estimatedStrength: estimatedStrengthFixture,
+            exerciseOrder: null,
+          },
+        ],
+      }}
+    />,
+  );
+  expect(screen.getByRole("status")).toHaveTextContent("102.0 kg estimated · 85.0 kg × 6 reps");
+  fireEvent.click(screen.getByText("Recorded sessions (4)"));
+  fireEvent.change(screen.getByRole("combobox", { name: "Rep count" }), { target: { value: "8" } });
+  expect(screen.getByRole("status")).toHaveTextContent("102.0 kg estimated · 85.0 kg × 6 reps");
+  fireEvent.change(screen.getByRole("combobox", { name: "Exercise and equipment" }), {
+    target: { value: "dumbbell" },
+  });
+  expect(screen.queryByText(/102.0 kg estimated/)).toBeNull();
+  expect(screen.getByText(/A strength trend needs three workouts/)).toBeTruthy();
+});
 it("renders exact rep evidence and missing sessions", () => {
   render(<StrengthLoggedSetComparison data={loggedSetFixture} />);
   expect(screen.getByText("12")).toBeTruthy();
@@ -144,4 +173,17 @@ it("keeps the comparison usable when no progression rows match", () => {
   render(<StrengthLoggedSetComparison data={loggedSetFixture} progressionRows={[]} />);
   expect(screen.queryByRole("region", { name: "Training progression status" })).toBeNull();
   expect(screen.getByText("12")).toBeTruthy();
+});
+
+it("defaults Recorded sessions closed and expands on summary activation", () => {
+  render(<StrengthLoggedSetComparison data={loggedSetFixture} />);
+  const summary = screen.getByText("Recorded sessions (4)");
+  const details = summary.closest("details");
+  expect(details?.hasAttribute("open")).toBe(false);
+  expect(details?.contains(screen.getByRole("combobox", { name: "Rep count" }))).toBe(true);
+  expect(details?.contains(screen.getByText("Heaviest set of 6 reps", { selector: "p" }))).toBe(
+    true,
+  );
+  fireEvent.click(summary);
+  expect(details?.hasAttribute("open")).toBe(true);
 });

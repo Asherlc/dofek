@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { strengthExerciseIdentityKey } from "@dofek/training/training";
+import { loggedStrengthExerciseIdentity } from "@dofek/training/training";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { LoggedSetComparison, LoggedSetExercise } from "../contracts/logged-set-comparison.ts";
@@ -56,29 +56,12 @@ const cursorSchema = z
 type Row = z.infer<typeof rowSchema>;
 
 function loggedExerciseIdentity(row: Row) {
-  const name = row.exercise_name.trim().replace(/\s+/g, " ");
-  const equipment = row.equipment?.trim().replace(/\s+/g, " ") || null;
-  const normalizedEquipment = equipment?.toLowerCase() ?? null;
-  const delimiter = " - ";
-  const suffixStart = name.lastIndexOf(delimiter);
-  const baseName =
-    suffixStart >= 0 &&
-    name.slice(suffixStart + delimiter.length).toLowerCase() === normalizedEquipment
-      ? name.slice(0, suffixStart)
-      : name;
-  const exerciseName =
-    normalizedEquipment === "dumbbell" && baseName.toLowerCase() === "bench fly"
-      ? "Chest Fly"
-      : baseName;
   return {
-    key: strengthExerciseIdentityKey({
-      exerciseName: exerciseName.toLowerCase(),
-      equipment: normalizedEquipment,
+    ...loggedStrengthExerciseIdentity({
+      exerciseName: row.exercise_name,
+      equipment: row.equipment,
     }),
     exerciseId: row.exercise_id,
-    exerciseName,
-    equipment: normalizedEquipment === "dumbbell" ? "Dumbbell" : equipment,
-    plainName: exerciseName === name,
   };
 }
 

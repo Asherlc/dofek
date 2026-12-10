@@ -265,6 +265,31 @@ describe("StrengthRepository activity scope", () => {
       .filter((result) => result.exerciseName === exerciseName);
     expect(overload.map(({ equipment }) => equipment)).toEqual(["BARBELL", "DUMBBELL"]);
     expect(overload.map(({ observations }) => observations.length)).toEqual([3, 3]);
+
+    await testContext.db.execute(sql`
+      WITH future_activity AS (
+        INSERT INTO fitness.activity (
+          provider_id, user_id, external_id, canonical_type, provider_type,
+          started_at, ended_at, name, source_name
+        ) VALUES (
+          'strong-csv', ${TEST_USER_ID}, 'future-back-squat', 'strength', 'strength_training',
+          CURRENT_TIMESTAMP + INTERVAL '1 day',
+          CURRENT_TIMESTAMP + INTERVAL '1 day 1 hour',
+          ${exerciseName}, 'Strength Scope Test'
+        ) RETURNING id
+      )
+      INSERT INTO fitness.strength_set (
+        activity_id, exercise_id, exercise_index, set_index, set_type, weight_kg, reps, raw
+      )
+      SELECT id, ${barbellId}, 0, 0, 'working', 100, 5,
+        '{"setTag":"Failure","weight":100,"reps":5,"exerciseName":"Back Squat (Barbell)","weightUnit":"kg","reportedWeightUnit":"kg"}'::jsonb
+      FROM future_activity
+    `);
+
+    const afterFuture = (await repository.getEstimatedOneRepMax(90))
+      .map((result) => result.toDetail())
+      .filter((result) => result.exerciseName === exerciseName);
+    expect(afterFuture).toEqual(estimatedMaxes);
   });
 
   it("unions member sets without double-counting exact mirrors for every resolved identity", async () => {

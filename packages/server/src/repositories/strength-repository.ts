@@ -521,6 +521,7 @@ export class StrengthRepository extends BaseRepository {
         WHERE a.user_id = ${this.userId}
           AND a.canonical_type = 'strength'
           ${rangeFilter}
+          AND a.started_at <= CURRENT_TIMESTAMP
           ${this.timestampAccessPredicate(sql`a.started_at`)}
           AND EXISTS (
             SELECT 1

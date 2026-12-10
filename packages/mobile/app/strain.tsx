@@ -513,6 +513,14 @@ export function TrainingAnalysis({
             error={loggedSetsQuery.error}
             units={units}
             progressionRows={strengthProgressionQuery.data}
+            strengthHistory={{
+              data:
+                loggedSetsQuery.isPlaceholderData || strengthHistoryQuery.isPlaceholderData
+                  ? undefined
+                  : strengthHistoryQuery.data,
+              loading: loggedSetsQuery.isPlaceholderData || strengthHistoryQuery.isFetching,
+              error: strengthHistoryQuery.error,
+            }}
           />
           {strengthVolumeQuery.error ? (
             <QueryStatePanel variant="error" message={strengthVolumeQuery.error.message} />

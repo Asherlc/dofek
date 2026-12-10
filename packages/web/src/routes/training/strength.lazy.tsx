@@ -53,6 +53,14 @@ function StrengthTab() {
         loading={loggedSets.isLoading}
         error={loggedSets.error}
         progressionRows={progression.data}
+        strengthHistory={{
+          data:
+            loggedSets.isPlaceholderData || exerciseHistory.isPlaceholderData
+              ? undefined
+              : exerciseHistory.data,
+          loading: loggedSets.isPlaceholderData || exerciseHistory.isFetching,
+          error: exerciseHistory.error,
+        }}
       />
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Section title="Strength Volume">
