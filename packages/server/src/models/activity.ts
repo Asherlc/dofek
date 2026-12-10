@@ -334,6 +334,10 @@ export class Activity {
         sourceLinks,
         this.#row.origin_evidence,
         climbingLogSessions,
+        {
+          activityType: this.activityType,
+          primaryActivityType: this.#row.primary_canonical_type,
+        },
       ),
       sourceDecision: buildActivitySourceDecision(
         origin,

@@ -207,6 +207,10 @@ export function createActiveCalendarEntry(
         getProvider,
         row.origin_evidence,
         context.climbingLogSessions,
+        {
+          activityType: row.canonical_type,
+          primaryActivityType: row.primary_canonical_type,
+        },
       ),
       sourceLocation ??
         (context.mapReadiness != null && context.mapReadiness !== "unavailable"
@@ -235,6 +239,11 @@ export function createProviderAbsentCalendarEntry(
         ).toSourceLinks(getProvider),
         getProvider,
         row.origin_evidence,
+        [],
+        {
+          activityType: row.canonical_type,
+          primaryActivityType: row.primary_canonical_type,
+        },
       ),
       context.mapReadiness === "processing" ? { kind: "processing" } : null,
     ),

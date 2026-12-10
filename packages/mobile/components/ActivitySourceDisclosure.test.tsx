@@ -278,6 +278,27 @@ describe("ActivitySourceDisclosure", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("renders the recording type detail only when lineage is expanded", () => {
+    const primary = branchingActivitySourceTree.primary;
+    if (!primary) throw new Error("Missing primary fixture");
+    render(
+      <ActivitySourceDisclosure
+        tree={{
+          ...branchingActivitySourceTree,
+          primary: {
+            ...primary,
+            details: [{ label: "Recording type", value: "Running" }],
+          },
+        }}
+      />,
+    );
+    expect(screen.queryByText("Recording type")).toBeNull();
+    expect(screen.queryByText("Running")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Lineage: Hang Ten" }));
+    expect(screen.getByText("Recording type")).toBeDefined();
+    expect(screen.getByText("Running")).toBeDefined();
+  });
+
   it("shows disconnected source components when the primary is unresolved", () => {
     render(
       <ActivitySourceDisclosure

@@ -362,6 +362,14 @@ describe("Activities list source tree hydration", () => {
         id: climbingGroupId,
         activityType: "climbing",
         primaryActivityType: "cardio",
+        source: expect.objectContaining({
+          tree: expect.objectContaining({
+            primary: expect.objectContaining({
+              id: pelotonMemberId,
+              details: [{ label: "Recording type", value: "Cardio" }],
+            }),
+          }),
+        }),
       }),
     ]);
     expect(await overviewRepository.getActivityOverview(input)).toMatchObject({

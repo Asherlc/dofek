@@ -23,14 +23,28 @@ describe("activity calendar entries", () => {
   });
 
   it("keeps the primary source type separate from the representative classification", () => {
+    const memberActivityId = "00000000-0000-4000-8000-000000000001";
     const row = groupedActivityCalendarRowSchema.parse(
       makeActivityRow({
         canonical_type: "walking",
         primary_canonical_type: "running",
+        primary_activity_id: memberActivityId,
+        primary_provider_id: "wahoo",
         name: null,
+        source_external_ids: [
+          {
+            providerId: "wahoo",
+            externalId: "wahoo-activity-1",
+            memberActivityId,
+          },
+        ],
       }),
     );
     const entry = createActiveCalendarEntry(row, {});
+    const absentEntry = createProviderAbsentCalendarEntry(
+      { ...row, provider_absent_at: "2026-03-05T14:30:00.000Z" },
+      {},
+    );
 
     expect(entry).toMatchObject({
       name: null,
@@ -38,6 +52,18 @@ describe("activity calendar entries", () => {
       primaryActivityType: "running",
       tss: null,
       stats: [],
+    });
+    expect(entry.source.tree.primary).toMatchObject({
+      id: memberActivityId,
+      details: [{ label: "Recording type", value: "Running" }],
+    });
+    expect(absentEntry).toMatchObject({
+      activityType: "walking",
+      primaryActivityType: "running",
+    });
+    expect(absentEntry.source.tree.primary).toMatchObject({
+      id: memberActivityId,
+      details: [{ label: "Recording type", value: "Running" }],
     });
   });
 

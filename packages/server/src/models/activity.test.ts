@@ -312,6 +312,31 @@ describe("Activity", () => {
     });
   });
 
+  it("adds the differing recording type to the resolved original source node in the detail tree", () => {
+    const recording = "00000000-0000-4000-8000-000000000001";
+    const detail = new Activity(
+      {
+        ...fullRow,
+        canonical_type: "walking",
+        primary_canonical_type: "running",
+        primary_activity_id: recording,
+        primary_provider_id: "wahoo",
+        source_external_ids: [
+          { memberActivityId: recording, providerId: "wahoo", externalId: "42" },
+        ],
+      },
+      mockLookup,
+    ).toDetail();
+    expect(detail).toMatchObject({
+      activityType: "walking",
+      primaryActivityType: "running",
+    });
+    expect(detail.sourceTree.primary).toMatchObject({
+      id: recording,
+      details: [{ label: "Recording type", value: "Running" }],
+    });
+  });
+
   it("serializes the server-resolved displayed calendar date", () => {
     const row: ActivityRow = { ...fullRow, displayed_date: "2026-03-01" };
 
