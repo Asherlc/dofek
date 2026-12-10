@@ -42356,3 +42356,46 @@ Local qualification and CI are separate from production throughput acceptance. T
   Bluetooth outage. Count samples inside that interval and record whether
   Dofek initiated the request.
   [WHOOP history telemetry](whoop-ble-protocol.md#reconnect-history-telemetry)
+
+## 2026-12-10 (UTC) — Climbing map hydration delays uncached Activities loads
+
+- **Symptoms and impact.** The user reported slow Activities loads. On
+  December 10, the signed-in web list was the slowest procedure in two
+  HTTP 200 batches that took 14,314 ms and 11,026 ms. Across the trailing
+  seven days, 19 of 41 logged batches containing the list exceeded five
+  seconds. The batch p95 was 16,201 ms. These batches can contain other
+  procedures and include authenticated and unauthenticated requests.
+  The selected filters and the time at which cards appeared are unknown.
+- **Evidence.** The first slow-list line in the two sampled requests was
+  at 06:09:51.591 UTC in Axiom `dofek-logs`, trace
+  `8261c31bb52c74d027c73c119efee1c7`. It reported
+  `procedure=calendar.weekListV2`, `db_duration_ms=14270`,
+  `total_duration_ms=14283`, and `cache_hit=false`. The second line at
+  14:32:42.522 UTC recorded 10,997 ms in the resolver and 11,014 ms
+  total on a cache miss, trace `1362d2934ba645371247038c553f5b1a`.
+  The matching HTTP spans were absent from `dofek-traces`. Read-only
+  database logs around each request recorded initial ClickHouse list
+  reads of 413 ms and 314 ms, followed by PostgreSQL climbing-log
+  hydration statements of 9,874 ms and 7,320 ms. These statements match
+  the climbing map location query by SQL shape and order. The overview
+  calls also took 11,353 ms and 8,149 ms.
+- **Root cause.** On a cache miss, the list waits for PostgreSQL to
+  load full climbing-log entries for cards missing GPS centroids.
+  That load includes pitches, grades, and attempts before the list
+  can return the source map locations. The earlier cycling FTP fix
+  left this separate cost on the list's critical path.
+  [List enrichment](../packages/server/src/repositories/activities-calendar-repository.ts#L220)
+  · [Climbing log hydration](../packages/server/src/repositories/climbing-activity-log-entry-repository.ts#L364).
+- **Status and follow-up.** Diagnosis only. Proposed fix is to read the
+  fields needed for map locations and preserve visibility, date access,
+  provider fallback, and duplicates as handled today. Compare the map
+  locations against the current output with real PostgreSQL tests and
+  measure uncached Activities requests before and after. The overview
+  contributes to batch latency and needs separate measurement after the
+  list query is improved.
+- **Retrospective.** HTTP logs found the slow requests even when their
+  traces were missing. PostgreSQL slow-statement logs and ClickHouse
+  query history then isolated the list's expensive stage. The Paseo tab
+  redirected to sign-in, so browser paint timings remain unverified.
+  Add the database-log fallback and trace correlation limits to the
+  loading runbook for future investigations.
