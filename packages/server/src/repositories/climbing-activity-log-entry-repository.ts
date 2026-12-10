@@ -432,7 +432,38 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
       members.map((id) => sql`${id}::uuid`),
       sql`, `,
     )})`;
-    // The group lookup has already checked ownership, visibility, and date access.
+    // The detail lookup rechecks the current group date for limited accounts.
+    const candidates =
+      this.accessWindow.kind === "full" ? await this.#loadMapPinCandidates(memberPredicate) : null;
+    const groups = rows.map((row) => ({
+      ...row,
+      candidates: logsForMembers(candidates ?? [], row.memberActivityIds),
+    }));
+    // Location inference can use peers from other groups in the request.
+    const details =
+      candidates === null || groups.some((group) => mapPinsNeedDetails(group.candidates))
+        ? await this.#load(memberPredicate, "active", true, { membersAlreadySelected: true })
+        : null;
+    const grouped = new Map<string, ClimbingMapLocation[]>();
+    for (const group of groups) {
+      const selected = details
+        ? consolidate(logsForMembers(details, group.memberActivityIds))
+        : group.candidates;
+      const points = new Map<string, ClimbingMapLocation>();
+      for (const log of selected) {
+        const location = log.mapLocation;
+        if (location)
+          points.set(
+            JSON.stringify([location.providerId, location.scope, location.objectId]),
+            location,
+          );
+      }
+      if (points.size) grouped.set(group.activityId, [...points.values()]);
+    }
+    return grouped;
+  }
+
+  async #loadMapPinCandidates(memberPredicate: SQL): Promise<MapPinCandidate[]> {
     const mapRows = await this.query(
       mapPinRowSchema,
       sql`SELECT entry.activity_id AS "activityId", entry.provider_id AS "providerId",
@@ -454,35 +485,10 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
         AND attached.deleted_at IS NULL AND attached.provider_absent_at IS NULL
       ORDER BY entry.climbed_on DESC NULLS LAST, entry.id`,
     );
-    const candidates = mapRows.map((row) => ({
+    return mapRows.map((row) => ({
       ...row,
       mapLocation: mapLocation(row.climb, row.areaPath, row.logAreaId),
     }));
-    const groups = rows.map((row) => ({
-      ...row,
-      candidates: logsForMembers(candidates, row.memberActivityIds),
-    }));
-    // Location inference can use peers from other groups in the request.
-    const details = groups.some((group) => mapPinsNeedDetails(group.candidates))
-      ? await this.#load(memberPredicate, "active", true, { membersAlreadySelected: true })
-      : null;
-    const grouped = new Map<string, ClimbingMapLocation[]>();
-    for (const group of groups) {
-      const selected = details
-        ? consolidate(logsForMembers(details, group.memberActivityIds))
-        : group.candidates;
-      const points = new Map<string, ClimbingMapLocation>();
-      for (const log of selected) {
-        const location = log.mapLocation;
-        if (location)
-          points.set(
-            JSON.stringify([location.providerId, location.scope, location.objectId]),
-            location,
-          );
-      }
-      if (points.size) grouped.set(group.activityId, [...points.values()]);
-    }
-    return grouped;
   }
   async getProviderLogEntry(
     providerId: string,

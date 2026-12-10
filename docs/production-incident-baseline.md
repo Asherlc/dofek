@@ -42385,7 +42385,7 @@ Local qualification and CI are separate from production throughput acceptance. T
   can return the source map locations. The earlier cycling FTP fix
   left this separate cost on the list's critical path.
   [List enrichment](../packages/server/src/repositories/activities-calendar-repository.ts#L220)
-  · [Climbing log hydration](../packages/server/src/repositories/climbing-activity-log-entry-repository.ts#L364).
+  · [Climbing log hydration before the fix](https://github.com/Asherlc/dofek/blob/8129037c4b3c47e59943e92daf766c3aaf819f18/packages/server/src/repositories/climbing-activity-log-entry-repository.ts#L364).
 - **Retrospective.** HTTP logs found the slow requests even when their
   traces were missing. PostgreSQL slow-statement logs and ClickHouse
   query history then isolated the list's expensive stage. The Paseo tab
@@ -42393,12 +42393,16 @@ Local qualification and CI are separate from production throughput acceptance. T
   Add the database-log fallback and trace correlation limits to the
   loading runbook for future investigations.
 
-- **Implementation.** The Activities map lookup uses the existing
-  user- and date-scoped activity members to read source pin data without
-  loading attempt and pitch detail. It runs the existing full resolver
-  when provider consolidation or indoor session context can affect the
-  pins. For full-access map requests, that resolver skips the repeated
-  activity-group join. The overview still runs its own query.
+- **Implementation.** The full-access Activities map lookup uses the
+  selected activity members to read source pin data without loading
+  attempt and pitch detail. It runs the existing full resolver when
+  provider consolidation or indoor session context can affect the
+  pins. That resolver skips the repeated activity-group join for
+  full-access map requests. Limited-access requests use the scoped
+  resolver, which checks the group's current date at the pin read.
+  A PostgreSQL test moves the group outside the allowed dates between
+  reads and verifies its pins are excluded. The overview still runs
+  its own query.
 - **Verification.** The PostgreSQL regression reproduced attempt-table
   access in the old query plan and verified that a native-pin lookup
   skips it after the change. Seven paired reads per scenario on an
@@ -42410,3 +42414,10 @@ Local qualification and CI are separate from production throughput acceptance. T
   These times cover the map lookup only. Compare uncached list and
   overview timings after deployment to measure the remaining batch
   latency.
+- **PR validation.** The initial `Check Server / Stryker (0)` run
+  blocked the merge with a final mutation score of 40.85% against the
+  75% threshold. The stock changed-line command reproduced the score
+  locally. Added unit cases that exercise provider overlap, indoor
+  session location, Kaya ascent pairing, and access-window handling.
+  The corrected changed-line run passed at 84.15%.
+  [Initial mutation job](https://github.com/Asherlc/dofek/actions/runs/48603787950/job/149358812246).

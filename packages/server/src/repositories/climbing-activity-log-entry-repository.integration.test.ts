@@ -1198,17 +1198,18 @@ describe("ClimbingActivityLogEntryRepository PostgreSQL projection", () => {
       climb: { ...route, coordinates: { latitude: 12, longitude: 0 } },
       attempts: [{ scope: "climb", ropeMethod: "lead" }],
     });
+    const accessWindow = {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-10-02",
+      endDateExclusive: "2026-10-03",
+    } as const;
     const limited = new ClimbingActivityLogEntryRepository(
       context.db,
       userId,
       "America/Los_Angeles",
-      {
-        kind: "limited",
-        paid: false,
-        reason: "free_recent_week",
-        startDate: "2026-10-02",
-        endDateExclusive: "2026-10-03",
-      },
+      accessWindow,
     );
     expect(
       (await limited.getActivityLogEntries(outing.groupId)).map((row) => row.toDetail().id),
@@ -1229,5 +1230,25 @@ describe("ClimbingActivityLogEntryRepository PostgreSQL projection", () => {
       },
     );
     expect(await outside.getActivityMapLocations([outing.groupId])).toEqual(new Map());
+    let movedOutsideWindow = false;
+    const concurrentUpdate = new ClimbingActivityLogEntryRepository(
+      {
+        execute: async (query) => {
+          const result = await context.db.execute(query);
+          if (!movedOutsideWindow) {
+            await context.db
+              .update(activity)
+              .set({ startedAt: new Date("2026-10-01T00:30:00Z") })
+              .where(eq(activity.id, outing.id));
+            movedOutsideWindow = true;
+          }
+          return result;
+        },
+      },
+      userId,
+      "America/Los_Angeles",
+      accessWindow,
+    );
+    expect(await concurrentUpdate.getActivityMapLocations([outing.groupId])).toEqual(new Map());
   });
 });
