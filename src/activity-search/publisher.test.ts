@@ -99,6 +99,7 @@ it("replays a failed batch, checkpoints both keys tied on a version, and emits m
   expect(writes).toEqual([changes, changes]);
   expect(state).toEqual({
     ready: true,
+    publicationRevision: 2,
     checkpoint: {
       version,
       userId: "ffffffff-ffff-ffff-ffff-ffffffffffff",
@@ -138,59 +139,94 @@ it("advances past an erased user without publishing stale data from that account
   expect(JSON.stringify(state)).not.toContain(activityId);
 });
 
-it("marks an empty backfill ready once without publishing or inventing a checkpoint", async () => {
-  const loadState = vi
-    .fn<() => Promise<ActivitySearchState>>()
-    .mockResolvedValueOnce({ ready: false })
-    .mockResolvedValueOnce({ ready: true });
-  const saveState = vi.fn(async (_state: ActivitySearchState) => {});
-  const applyChanges = vi.fn(async () => {});
-  const publisher = {
-    assertActive: async () => {},
-    loadBatch: async () => [],
-    withWriteFence: async (_userId: string, write: () => Promise<void>) => write(),
-    index: { loadState, saveState, applyChanges },
-  };
-  await publishActivitySearchChanges(publisher);
-  await publishActivitySearchChanges(publisher);
-  expect(saveState.mock.calls).toEqual([[{ ready: true, checkpoint: undefined }]]);
-  expect(applyChanges).not.toHaveBeenCalled();
-});
+it.each([
+  { label: "cold", initial: { ready: false } },
+  { label: "old ready", initial: { ready: true, checkpoint } },
+  { label: "current unready", initial: { ready: false, publicationRevision: 2 } },
+])(
+  "marks an empty $label index ready once without publishing or inventing a checkpoint",
+  async ({ initial }) => {
+    let state: ActivitySearchState = initial;
+    const saves: ActivitySearchState[] = [];
+    const loads: Array<ActivitySearchState["checkpoint"]> = [];
+    const applyChanges = vi.fn(async () => {});
+    const publisher = {
+      assertActive: async () => {},
+      loadBatch: async (after: ActivitySearchState["checkpoint"]) => {
+        loads.push(after);
+        return [];
+      },
+      withWriteFence: async (_userId: string, write: () => Promise<void>) => write(),
+      index: {
+        loadState: async () => state,
+        saveState: async (next: ActivitySearchState) => {
+          saves.push(next);
+          state = next;
+        },
+        applyChanges,
+      },
+    };
+    await publishActivitySearchChanges(publisher);
+    await publishActivitySearchChanges(publisher);
+    expect(loads).toEqual([undefined, undefined]);
+    expect(saves).toEqual([{ ready: true, checkpoint: undefined, publicationRevision: 2 }]);
+    expect(applyChanges).not.toHaveBeenCalled();
+  },
+);
 
-it("only persists the safe boundary of a full batch and continues after its fenced tail", async () => {
-  const renamedRows = Array.from({ length: 499 }, (_, index) => ({
-    ...renamed,
-    activityId: `a0000000-0000-4000-8000-${String(index + 10).padStart(12, "0")}`,
-  }));
-  const lastPublished = renamedRows.at(-1);
-  if (!lastPublished) throw new Error("Missing test batch");
-  const loadBatch = vi
-    .fn()
-    .mockResolvedValueOnce([...renamedRows, blocked])
-    .mockResolvedValueOnce([]);
-  const saveState = vi.fn(async (_state: ActivitySearchState) => {});
-  const applyChanges = vi.fn(async (_changes: ActivitySearchChange[]) => {});
-  await publishActivitySearchChanges({
-    assertActive: async () => {},
-    loadBatch,
-    withWriteFence: async (accountId, write) => {
-      if (accountId === otherUserId) throw new AccountErasureUserFencedError(new Error("fenced"));
-      await write();
-    },
-    index: { loadState: async () => ({ ready: false }), saveState, applyChanges },
-  });
+it.each([false, true])(
+  "only persists the safe boundary of a full batch and continues after its fenced tail",
+  async (ready) => {
+    const renamedRows = Array.from({ length: 499 }, (_, index) => ({
+      ...renamed,
+      activityId: `a0000000-0000-4000-8000-${String(index + 10).padStart(12, "0")}`,
+    }));
+    const lastPublished = renamedRows.at(-1);
+    if (!lastPublished) throw new Error("Missing test batch");
+    const loadBatch = vi
+      .fn()
+      .mockResolvedValueOnce([...renamedRows, blocked])
+      .mockResolvedValueOnce([]);
+    const saveState = vi.fn(async (_state: ActivitySearchState) => {});
+    const applyChanges = vi.fn(async (_changes: ActivitySearchChange[]) => {});
+    await publishActivitySearchChanges({
+      assertActive: async () => {},
+      loadBatch,
+      withWriteFence: async (accountId, write) => {
+        if (accountId === otherUserId) throw new AccountErasureUserFencedError(new Error("fenced"));
+        await write();
+      },
+      index: {
+        loadState: async () => ({ ready, publicationRevision: 2 }),
+        saveState,
+        applyChanges,
+      },
+    });
 
-  expect(loadBatch.mock.calls).toEqual([
-    [undefined],
-    [{ version, userId: otherUserId, activityId }],
-  ]);
-  expect(saveState.mock.calls).toEqual([
-    [{ ready: false, checkpoint: { version, userId, activityId: lastPublished.activityId } }],
-    [{ ready: true, checkpoint: { version, userId: upperBoundary, activityId: upperBoundary } }],
-  ]);
-  expect(applyChanges).toHaveBeenCalledTimes(1);
-  expect(applyChanges.mock.calls[0]?.[0]).toHaveLength(499);
-});
+    expect(loadBatch.mock.calls).toEqual([
+      [undefined],
+      [{ version, userId: otherUserId, activityId }],
+    ]);
+    expect(saveState.mock.calls).toEqual([
+      [
+        {
+          ready,
+          publicationRevision: 2,
+          checkpoint: { version, userId, activityId: lastPublished.activityId },
+        },
+      ],
+      [
+        {
+          ready: true,
+          publicationRevision: 2,
+          checkpoint: { version, userId: upperBoundary, activityId: upperBoundary },
+        },
+      ],
+    ]);
+    expect(applyChanges).toHaveBeenCalledTimes(1);
+    expect(applyChanges.mock.calls[0]?.[0]).toHaveLength(499);
+  },
+);
 
 it("bounds a publication and never checkpoints a fenced account in an unfinished version", async () => {
   const fullBatch = Array.from({ length: 500 }, (_, index) => ({
@@ -199,22 +235,37 @@ it("bounds a publication and never checkpoints a fenced account in an unfinished
   }));
   const loadBatch = vi.fn<() => Promise<ActivitySearchSource[]>>().mockResolvedValue([]);
   for (let batch = 0; batch < 20; batch++) loadBatch.mockResolvedValueOnce(fullBatch);
-  const saveState = vi.fn(async (_state: ActivitySearchState) => {});
+  let state: ActivitySearchState = { ready: true, checkpoint };
+  const saveState = vi.fn(async (next: ActivitySearchState) => {
+    state = next;
+  });
   const applyChanges = vi.fn(async () => {});
-  await publishActivitySearchChanges({
+  const publisher = {
     assertActive: async () => {},
     loadBatch,
     withWriteFence: async () => {
       throw new AccountErasureUserFencedError(new Error("fenced"));
     },
-    index: { loadState: async () => ({ ready: true }), saveState, applyChanges },
-  });
+    index: { loadState: async () => state, saveState, applyChanges },
+  };
+  await publishActivitySearchChanges(publisher);
 
+  expect(loadBatch.mock.calls[0]).toEqual([undefined]);
   expect(loadBatch).toHaveBeenCalledTimes(20);
   expect(saveState).toHaveBeenCalledTimes(20);
+  expect(
+    saveState.mock.calls.every(([saved]) => saved.ready && saved.publicationRevision === 2),
+  ).toBe(true);
   expect(saveState).toHaveBeenLastCalledWith({
     ready: true,
+    publicationRevision: 2,
     checkpoint: { version, userId: lowerBoundary, activityId: lowerBoundary },
   });
   expect(applyChanges).not.toHaveBeenCalled();
+
+  await publishActivitySearchChanges(publisher);
+  expect(loadBatch).toHaveBeenCalledTimes(21);
+  expect(loadBatch.mock.calls.at(-1)).toEqual([
+    { version, userId: lowerBoundary, activityId: lowerBoundary },
+  ]);
 });

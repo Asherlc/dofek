@@ -11,7 +11,11 @@ const checkpointSchema = z.object({
   activityId: z.uuid(),
 });
 
-const stateSchema = z.object({ checkpoint: checkpointSchema.optional(), ready: z.boolean() });
+const stateSchema = z.object({
+  checkpoint: checkpointSchema.optional(),
+  ready: z.boolean(),
+  publicationRevision: z.number().int().positive().optional(),
+});
 const stateDocumentSchema = z.discriminatedUnion("found", [
   z.object({ found: z.literal(false) }),
   z.object({ found: z.literal(true), _source: z.object({ state: stateSchema }) }),
@@ -59,8 +63,7 @@ const segmentStatsSchema = shardResultSchema.extend({
   _all: z.object({ primaries: z.object({ docs: z.object({ deleted: z.number().int() }) }) }),
 });
 const requestTimeoutMs = 30_000;
-// Version 2 triggers bounded replay to publish the canonical type for existing titles.
-const stateId = "activity-search-state-v2";
+const stateId = "activity-search-state";
 export const firstActivityId = "00000000-0000-0000-0000-000000000000";
 
 interface ActivitySearchRequest {

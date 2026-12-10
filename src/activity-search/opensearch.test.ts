@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { ActivitySearchIndex } from "./opensearch.ts";
+import { ActivitySearchIndex, firstActivityId } from "./opensearch.ts";
 
 const endpoint = "https://search.example.test";
 const indexPath = `${endpoint}/dofek-activity-search-v1`;
@@ -68,7 +68,7 @@ describe("ActivitySearchIndex", () => {
       }),
       http.post(`${indexPath}/_mget`, async ({ request }) => {
         const body = await request.json();
-        expect(body).toEqual({ ids: ["activity-search-state-v2"] });
+        expect(body).toEqual({ ids: ["activity-search-state"] });
         return HttpResponse.json({ docs: [{ found: false }] });
       }),
     );
@@ -186,8 +186,8 @@ describe("ActivitySearchIndex", () => {
     ).resolves.toBeUndefined();
   });
 
-  it("round trips the checkpoint and retains all digits of the ClickHouse version", async () => {
-    const state = { checkpoint, ready: true };
+  it("round trips the checkpoint, readiness, and publication revision", async () => {
+    const state = { checkpoint, ready: true, publicationRevision: 2 };
     server.use(
       http.post(`${indexPath}/_bulk`, async ({ request }) => {
         expect(
@@ -195,11 +195,11 @@ describe("ActivitySearchIndex", () => {
             .trim()
             .split("\n")
             .map((line) => JSON.parse(line)),
-        ).toEqual([{ index: { _id: "activity-search-state-v2" } }, { state }]);
+        ).toEqual([{ index: { _id: "activity-search-state" } }, { state }]);
         return HttpResponse.json({ items: [{ index: { status: 200 } }] });
       }),
       http.post(`${indexPath}/_mget`, async ({ request }) => {
-        expect(await request.json()).toEqual({ ids: ["activity-search-state-v2"] });
+        expect(await request.json()).toEqual({ ids: ["activity-search-state"] });
         return HttpResponse.json({ docs: [{ found: true, _source: { state } }] });
       }),
     );
@@ -271,39 +271,66 @@ describe("ActivitySearchIndex", () => {
     },
   );
 
-  it("removes the erased account from the backfill checkpoint before purging segments", async () => {
-    let checkpointReplaced = false;
-    server.use(
-      http.post(`${indexPath}/_delete_by_query`, () =>
-        HttpResponse.json({ timed_out: false, version_conflicts: 0, failures: [] }),
-      ),
-      http.post(`${indexPath}/_search`, () =>
-        HttpResponse.json({ hits: { total: { value: 0, relation: "eq" } } }),
-      ),
-      http.post(`${indexPath}/_mget`, () =>
-        HttpResponse.json({
-          docs: [{ found: true, _source: { state: { checkpoint, ready: true } } }],
+  it.each([
+    { label: "untagged", publicationRevision: undefined },
+    { label: "tagged", publicationRevision: 2 },
+  ])(
+    "removes the erased account from the backfill checkpoint before purging segments ($label state)",
+    async ({ publicationRevision }) => {
+      const revision = publicationRevision ? { publicationRevision } : {};
+      let checkpointReplaced = false;
+      server.use(
+        http.post(`${indexPath}/_delete_by_query`, () =>
+          HttpResponse.json({ timed_out: false, version_conflicts: 0, failures: [] }),
+        ),
+        http.post(`${indexPath}/_search`, () =>
+          HttpResponse.json({ hits: { total: { value: 0, relation: "eq" } } }),
+        ),
+        http.post(`${indexPath}/_mget`, async ({ request }) => {
+          expect(await request.json()).toEqual({ ids: ["activity-search-state"] });
+          return HttpResponse.json({
+            docs: [{ found: true, _source: { state: { checkpoint, ready: true, ...revision } } }],
+          });
         }),
-      ),
-      http.post(`${indexPath}/_bulk`, async ({ request }) => {
-        const body = await request.text();
-        expect(body).not.toContain(userId);
-        expect(body).not.toContain(activityId);
-        expect(body).toContain(checkpoint.version);
-        checkpointReplaced = true;
-        return HttpResponse.json({ items: [{ index: { status: 200 } }] });
-      }),
-      http.post(`${indexPath}/_forcemerge`, () => {
-        expect(checkpointReplaced).toBe(true);
-        return HttpResponse.json({ _shards: { failed: 0 } });
-      }),
-      http.get(`${indexPath}/_stats/docs`, () =>
-        HttpResponse.json({
-          _shards: { failed: 0 },
-          _all: { primaries: { docs: { deleted: 0 } } },
+        http.post(`${indexPath}/_bulk`, async ({ request }) => {
+          const body = await request.text();
+          expect(body).not.toContain(userId);
+          expect(body).not.toContain(activityId);
+          expect(body).toContain(checkpoint.version);
+          expect(
+            body
+              .trim()
+              .split("\n")
+              .map((line) => JSON.parse(line)),
+          ).toEqual([
+            { index: { _id: "activity-search-state" } },
+            {
+              state: {
+                checkpoint: {
+                  version: checkpoint.version,
+                  userId: firstActivityId,
+                  activityId: firstActivityId,
+                },
+                ready: true,
+                ...revision,
+              },
+            },
+          ]);
+          checkpointReplaced = true;
+          return HttpResponse.json({ items: [{ index: { status: 200 } }] });
         }),
-      ),
-    );
-    await expect(index().eraseAccount(userId, runMutation)).resolves.toBeUndefined();
-  });
+        http.post(`${indexPath}/_forcemerge`, () => {
+          expect(checkpointReplaced).toBe(true);
+          return HttpResponse.json({ _shards: { failed: 0 } });
+        }),
+        http.get(`${indexPath}/_stats/docs`, () =>
+          HttpResponse.json({
+            _shards: { failed: 0 },
+            _all: { primaries: { docs: { deleted: 0 } } },
+          }),
+        ),
+      );
+      await expect(index().eraseAccount(userId, runMutation)).resolves.toBeUndefined();
+    },
+  );
 });
