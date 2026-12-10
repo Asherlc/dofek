@@ -68,6 +68,21 @@
   · [Checkpoint change](https://github.com/Asherlc/dofek/pull/3472)
   · [Transport compression](https://github.com/Asherlc/dofek/pull/3460)
   · [SQLite free page list](https://sqlite.org/fileformat.html#free_page_list).
+- **Implemented write reduction.** New reservations keep the batch identity
+  and references to the saved readings. The uploader rebuilds JSON when it
+  sends a pending reservation. Existing reservations with a stored body keep
+  using those bytes through acknowledgment. In matched macOS replays with
+  SQLite secure deletion enabled, accounted writes fell from 10.69 MB to
+  5.57 MB across 12,240 confirmed readings and 33 uploads. The longer replay
+  confirmed 61,200 readings in 160 uploads on each revision. WAL writes fell
+  from 50.12 MB to 25.08 MB, and total accounted writes fell from 53.39 MB to
+  28.24 MB. The total includes WAL bytes, estimated bytes for distinct pages
+  in the final checkpoint, and temporary upload file bytes. The real SQLite
+  tests exercise retry after reopen for both queue formats and preserve a
+  pre-upgrade pending body's exact bytes. Production validation still needs
+  a rebuilt iPhone app and a comparable period of capture and delivery.
+  [Reservation implementation](../packages/mobile/modules/whoop-ble/ios/WhoopBleSampleStore.swift)
+  · [Replay fixture](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BInboxWriteTests.swift).
 
 ## 2026-12-09 (UTC) — Redis timeout stopped the Fly sync runner
 

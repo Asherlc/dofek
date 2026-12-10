@@ -59,8 +59,8 @@ extension WhoopBleSampleStoreTests {
         XCTAssertEqual(stats["erasureDiscardedCount"] as? Int, 1)
         XCTAssertEqual(stats["oldestTimestamp"] as? String, "2026-10-28T00:00:03.000Z")
         XCTAssertEqual(stats["newestTimestamp"] as? String, "2026-10-28T00:00:03.000Z")
-        let batch = try XCTUnwrap(reopened.reserve(stream: .realtime))
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: batch.body) as? [String: Any])
+        let (_, bodyData) = try XCTUnwrap(reopened.reserve(stream: .realtime))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
         let payloads = try XCTUnwrap(body["samples"] as? [[String: Any]])
         XCTAssertEqual(payloads.count, 1)
         XCTAssertEqual(payloads.first?["timestamp"] as? String, "2026-10-28T00:00:03.000Z")
@@ -72,7 +72,7 @@ extension WhoopBleSampleStoreTests {
         let probe = try SQLiteWorkProbe.opening { try XCTUnwrap(store) }.1
         try store!.configure(owner)
         try seedPersistedSamples(2, stream: .realtime, second: 1, probe: probe)
-        let batch = try XCTUnwrap(store!.reserve(stream: .realtime))
+        let (batch, bodyData) = try XCTUnwrap(store!.reserve(stream: .realtime))
         try store!.append(deviceId: "a", samplesByStream: [.realtime: samples([3])])
         try probe.executeFixture("""
             BEGIN IMMEDIATE;
@@ -99,9 +99,9 @@ extension WhoopBleSampleStoreTests {
             SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'
                 AND name = 'incoming_samples_clear_on_generation'
             """), 1)
-        let recovered = try XCTUnwrap(reopened.reserve(stream: .realtime))
+        let (recovered, recoveredBody) = try XCTUnwrap(reopened.reserve(stream: .realtime))
         XCTAssertEqual(recovered.id, batch.id)
-        XCTAssertEqual(recovered.body, batch.body)
+        XCTAssertEqual(recoveredBody, bodyData)
         XCTAssertEqual(try reopenedProbe.integer("""
             SELECT COUNT(*) FROM sqlite_schema WHERE type = 'view' AND name = 'incoming_samples'
             """), 1)
@@ -119,7 +119,7 @@ extension WhoopBleSampleStoreTests {
         XCTAssertEqual(try reopened.queuedCount(stream: .imu), 1)
         try reopenedProbe.executeFixture("UPDATE incoming_samples SET stream = 'realtime' WHERE id = 2")
         XCTAssertTrue(try reopened.acknowledge(id: batch.id, generation: batch.generation))
-        XCTAssertEqual(try XCTUnwrap(reopened.reserve(stream: .realtime)).sampleCount, 1)
+        XCTAssertEqual(try XCTUnwrap(reopened.reserve(stream: .realtime)).batch.sampleCount, 1)
         try reopenedProbe.executeFixture("INSERT OR REPLACE INTO metadata VALUES ('generation', 'rotated')")
         XCTAssertEqual(try reopenedProbe.integer("SELECT COUNT(*) FROM sample_chunks"), 0)
     }
@@ -129,13 +129,13 @@ extension WhoopBleSampleStoreTests {
         let (store, probe) = try SQLiteWorkProbe.opening { try WhoopBleSampleStore(directory: directory()) }
         try store.configure(owner)
         try store.append(deviceId: "a", samplesByStream: [.realtime: samples([1])])
-        let batch = try XCTUnwrap(store.reserve(stream: .realtime))
+        let (batch, bodyData) = try XCTUnwrap(store.reserve(stream: .realtime))
         try store.append(deviceId: "a", samplesByStream: [.realtime: samples([2]), .imu: samples([2])])
         try probe.executeFixture("UPDATE incoming_samples SET payload = X'00010203'")
 
-        let retry = try XCTUnwrap(store.reserve(stream: .realtime))
+        let (retry, retryBody) = try XCTUnwrap(store.reserve(stream: .realtime))
         XCTAssertEqual(retry.id, batch.id)
-        XCTAssertEqual(retry.body, batch.body)
+        XCTAssertEqual(retryBody, bodyData)
         XCTAssertNil(try store.reserve(stream: .imu, limit: 0))
     }
 

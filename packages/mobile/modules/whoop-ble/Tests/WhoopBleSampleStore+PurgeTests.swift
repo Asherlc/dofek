@@ -52,7 +52,7 @@ extension WhoopBleSampleStoreTests {
         let cutoff = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-28T00:00:02Z"))
         try store.advanceErasureCutoff(to: cutoff)
         try seedPersistedSamples(1_000, stream: .realtime, second: 3, probe: probe)
-        let old = try XCTUnwrap(store.reserve(stream: .realtime))
+        let (old, _) = try XCTUnwrap(store.reserve(stream: .realtime))
         try probe.executeFixture("PRAGMA secure_delete = ON; PRAGMA wal_checkpoint(TRUNCATE)")
         try probe.withDeniedVacuum {
             XCTAssertThrowsError(try store.purge())
