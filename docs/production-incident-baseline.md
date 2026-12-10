@@ -42357,6 +42357,71 @@ Local qualification and CI are separate from production throughput acceptance. T
   Dofek initiated the request.
   [WHOOP history telemetry](whoop-ble-protocol.md#reconnect-history-telemetry)
 
+## 2026-12-10 (UTC) — Climbing map hydration delays uncached Activities loads
+
+- **Symptoms and impact.** The user reported slow Activities loads. On
+  December 10, the signed-in web list was the slowest procedure in two
+  HTTP 200 batches that took 14,314 ms and 11,026 ms. Across the trailing
+  seven days, 19 of 41 logged batches containing the list exceeded five
+  seconds. The batch p95 was 16,201 ms. These batches can contain other
+  procedures and include authenticated and unauthenticated requests.
+  The selected filters and the time at which cards appeared are unknown.
+- **Evidence.** The first slow-list line in the two sampled requests was
+  at 06:09:51.591 UTC in Axiom `dofek-logs`, trace
+  `8261c31bb52c74d027c73c119efee1c7`. It reported
+  `procedure=calendar.weekListV2`, `db_duration_ms=14270`,
+  `total_duration_ms=14283`, and `cache_hit=false`. The second line at
+  14:32:42.522 UTC recorded 10,997 ms in the resolver and 11,014 ms
+  total on a cache miss, trace `1362d2934ba645371247038c553f5b1a`.
+  The matching HTTP spans were absent from `dofek-traces`. Read-only
+  database logs around each request recorded initial ClickHouse list
+  reads of 413 ms and 314 ms, followed by PostgreSQL climbing-log
+  hydration statements of 9,874 ms and 7,320 ms. These statements match
+  the climbing map location query by SQL shape and order. The overview
+  calls also took 11,353 ms and 8,149 ms.
+- **Root cause.** On a cache miss, the list waits for PostgreSQL to
+  load full climbing-log entries for cards missing GPS centroids.
+  That load includes pitches, grades, and attempts before the list
+  can return the source map locations. The earlier cycling FTP fix
+  left this separate cost on the list's critical path.
+  [List enrichment](../packages/server/src/repositories/activities-calendar-repository.ts#L220)
+  · [Climbing log hydration before the fix](https://github.com/Asherlc/dofek/blob/8129037c4b3c47e59943e92daf766c3aaf819f18/packages/server/src/repositories/climbing-activity-log-entry-repository.ts#L364).
+- **Retrospective.** HTTP logs found the slow requests even when their
+  traces were missing. PostgreSQL slow-statement logs and ClickHouse
+  query history then isolated the list's expensive stage. The Paseo tab
+  redirected to sign-in, so browser paint timings remain unverified.
+  Add the database-log fallback and trace correlation limits to the
+  loading runbook for future investigations.
+
+- **Implementation.** The full-access Activities map lookup uses the
+  selected activity members to read source pin data without loading
+  attempt and pitch detail. It runs the existing full resolver when
+  provider consolidation or indoor session context can affect the
+  pins. That resolver skips the repeated activity-group join for
+  full-access map requests. Limited-access requests use the scoped
+  resolver, which checks the group's current date at the pin read.
+  A PostgreSQL test moves the group outside the allowed dates between
+  reads and verifies its pins are excluded. The overview still runs
+  its own query.
+- **Verification.** The PostgreSQL regression reproduced attempt-table
+  access in the old query plan and verified that a native-pin lookup
+  skips it after the change. Seven paired reads per scenario on an
+  isolated PostgreSQL fixture with 20 cards, at least 120 climbing logs,
+  and 1,000 other activities returned identical pins. The full-access
+  median fell from 210 ms to 22 ms for native pins and from 205 ms to
+  54 ms with overlapping providers. Lint, workspace typechecks,
+  28,048 unit and mobile tests, and 55 focused database tests passed.
+  These times cover the map lookup only. Compare uncached list and
+  overview timings after deployment to measure the remaining batch
+  latency.
+- **PR validation.** The initial `Check Server / Stryker (0)` run
+  blocked the merge with a final mutation score of 40.85% against the
+  75% threshold. The stock changed-line command reproduced the score
+  locally. Added unit cases that exercise provider overlap, indoor
+  session location, Kaya ascent pairing, and access-window handling.
+  The corrected changed-line run passed at 84.15%.
+  [Initial mutation job](https://github.com/Asherlc/dofek/actions/runs/48603787950/job/149358812246).
+
 ## 2026-12-10 Activity history used the sensor representative's sport
 
 - **Impact and evidence.** A December 9 climbing session displayed a Cardio icon
