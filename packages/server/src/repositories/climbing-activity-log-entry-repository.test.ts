@@ -12,6 +12,7 @@ import {
   climbingGradeSortFixtures,
   climbingLogDatabaseFixture,
   climbingLogEntryFixture,
+  climbingMapPinDatabaseFixture,
   climbingKayaHistoryFixture as kayaHistory,
   climbingNamedLogEntryFixture as named,
 } from "./climbing-test-helpers.ts";
@@ -629,7 +630,7 @@ describe("ClimbingActivityLogEntryRepository", () => {
         { activityId: "group-two", memberActivityIds: [unknownActivityId] },
       ])
       .mockResolvedValueOnce(
-        [sourceLog, sourceLog, areaLog, unknownLog].map(climbingLogDatabaseFixture),
+        [sourceLog, sourceLog, areaLog, unknownLog].map(climbingMapPinDatabaseFixture),
       );
     const repo = new ClimbingActivityLogEntryRepository({ execute }, "user", "UTC");
     const result = await repo.getActivityMapLocations(["group-one", "group-two"]);

@@ -42386,16 +42386,27 @@ Local qualification and CI are separate from production throughput acceptance. T
   left this separate cost on the list's critical path.
   [List enrichment](../packages/server/src/repositories/activities-calendar-repository.ts#L220)
   · [Climbing log hydration](../packages/server/src/repositories/climbing-activity-log-entry-repository.ts#L364).
-- **Status and follow-up.** Diagnosis only. Proposed fix is to read the
-  fields needed for map locations and preserve visibility, date access,
-  provider fallback, and duplicates as handled today. Compare the map
-  locations against the current output with real PostgreSQL tests and
-  measure uncached Activities requests before and after. The overview
-  contributes to batch latency and needs separate measurement after the
-  list query is improved.
 - **Retrospective.** HTTP logs found the slow requests even when their
   traces were missing. PostgreSQL slow-statement logs and ClickHouse
   query history then isolated the list's expensive stage. The Paseo tab
   redirected to sign-in, so browser paint timings remain unverified.
   Add the database-log fallback and trace correlation limits to the
   loading runbook for future investigations.
+
+- **Implementation.** The Activities map lookup uses the existing
+  user- and date-scoped activity members to read source pin data without
+  loading attempt and pitch detail. It runs the existing full resolver
+  when provider consolidation or indoor session context can affect the
+  pins. For full-access map requests, that resolver skips the repeated
+  activity-group join. The overview still runs its own query.
+- **Verification.** The PostgreSQL regression reproduced attempt-table
+  access in the old query plan and verified that a native-pin lookup
+  skips it after the change. Seven paired reads per scenario on an
+  isolated PostgreSQL fixture with 20 cards, at least 120 climbing logs,
+  and 1,000 other activities returned identical pins. The full-access
+  median fell from 210 ms to 22 ms for native pins and from 205 ms to
+  54 ms with overlapping providers. Lint, workspace typechecks,
+  28,048 unit and mobile tests, and 55 focused database tests passed.
+  These times cover the map lookup only. Compare uncached list and
+  overview timings after deployment to measure the remaining batch
+  latency.

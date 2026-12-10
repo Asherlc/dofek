@@ -56,6 +56,21 @@ const databaseRowSchema = z.object({
       .pipe(climbingAttemptSchema),
   ),
 });
+
+const mapPinRowSchema = z.object({
+  activityId: z.guid(),
+  providerId: z.string(),
+  externalId: z.string().nullable(),
+  sourceSession: z.json(),
+  climb: climbingLogClimbDetailSchema
+    .pick({ coordinates: true, id: true, name: true, providerId: true, setting: true })
+    .nullable(),
+  areaPath: z.array(areaSchema),
+  logAreaId: z.guid().nullable(),
+});
+type MapPinCandidate = z.infer<typeof mapPinRowSchema> & {
+  mapLocation: ClimbingMapLocation | null;
+};
 function climbingDetailRaw(
   log: Pick<ClimbingLogEntryDetail, "providerId" | "externalId" | "raw">,
 ): ClimbingLogEntryDetail["raw"] {
@@ -72,7 +87,7 @@ function climbingDetailRaw(
 }
 
 function mapLocation(
-  climb: ClimbingLogEntryDetail["climb"],
+  climb: z.infer<typeof mapPinRowSchema>["climb"],
   areaPath: z.infer<typeof areaSchema>[],
   logAreaId: string | null,
 ): ClimbingLogEntryDetail["mapLocation"] {
@@ -133,9 +148,12 @@ function resultLabels(
     labels.push("Pinkpoint");
   return labels;
 }
+function normalizeClimbIdentity(value: string): string {
+  return value.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+}
 function identity(log: ClimbingLogEntryDetail): string | null {
   if (!log.climb?.name || !log.climb.areaPath.length || !log.displayGrade) return null;
-  const normalized = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+  const normalized = normalizeClimbIdentity;
   const targets = [
     ...new Set(
       log.attempts.map((attempt) =>
@@ -298,6 +316,37 @@ function consolidate(logs: HydratedLogEntry[]): HydratedLogEntry[] {
   }
   return output;
 }
+
+function mapPinsNeedDetails(logs: readonly MapPinCandidate[]): boolean {
+  const providersByClimbName = new Map<string, string>();
+  for (const log of logs) {
+    // The existing resolver can combine Kaya attempts or inherit an indoor session's location.
+    if (
+      (log.providerId === "kaya" && log.externalId?.startsWith("kaya:ascent:")) ||
+      (log.mapLocation === null &&
+        log.climb?.setting === "indoor" &&
+        !log.areaPath.length &&
+        climbingSourceSession({ raw: log.sourceSession }))
+    ) {
+      return true;
+    }
+    if (!log.climb?.name) continue;
+    const name = normalizeClimbIdentity(log.climb.name);
+    const provider = providersByClimbName.get(name);
+    if (provider !== undefined && provider !== log.providerId) return true;
+    providersByClimbName.set(name, log.providerId);
+  }
+  return false;
+}
+
+function logsForMembers<T extends { activityId: string | null }>(
+  logs: readonly T[],
+  memberActivityIds: readonly string[],
+): T[] {
+  const memberIds = new Set(memberActivityIds);
+  return logs.filter((log) => log.activityId !== null && memberIds.has(log.activityId));
+}
+
 export class ClimbingActivityLogEntry {
   readonly #detail: ClimbingLogEntryDetail;
   constructor(detail: ClimbingLogEntryDetail) {
@@ -379,18 +428,49 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
     );
     const members = [...new Set(rows.flatMap((row) => row.memberActivityIds))];
     if (!members.length) return new Map();
-    const logs = await this.#load(
-      sql`entry.activity_id IN (${sql.join(
-        members.map((id) => sql`${id}::uuid`),
-        sql`, `,
-      )})`,
+    const memberPredicate = sql`entry.activity_id IN (${sql.join(
+      members.map((id) => sql`${id}::uuid`),
+      sql`, `,
+    )})`;
+    // The group lookup has already checked ownership, visibility, and date access.
+    const mapRows = await this.query(
+      mapPinRowSchema,
+      sql`SELECT entry.activity_id AS "activityId", entry.provider_id AS "providerId",
+        entry.external_id AS "externalId",
+        jsonb_build_object('sessionId', entry.raw->'sessionId', 'session_id', entry.raw->'session_id') AS "sourceSession",
+        CASE WHEN catalogue.id IS NOT NULL THEN jsonb_build_object(
+          'id', catalogue.id, 'name', catalogue.name, 'providerId', catalogue.provider_id,
+          'setting', entry.setting,
+          'coordinates', CASE WHEN catalogue.coordinates IS NOT NULL THEN
+            jsonb_build_object('latitude', catalogue.coordinates[1], 'longitude', catalogue.coordinates[0])
+          END
+        ) END AS climb,
+        entry.area_path AS "areaPath", entry.log_area_id AS "logAreaId"
+      FROM fitness.v_climbing_log_entry AS entry
+      JOIN fitness.activity AS attached ON attached.id = entry.activity_id AND attached.user_id = entry.user_id
+      LEFT JOIN fitness.climb AS catalogue ON catalogue.id = entry.climb_id
+      WHERE entry.user_id = ${this.userId}::uuid AND ${memberPredicate}
+        AND entry.provider_absent_at IS NULL
+        AND attached.deleted_at IS NULL AND attached.provider_absent_at IS NULL
+      ORDER BY entry.climbed_on DESC NULLS LAST, entry.id`,
     );
+    const candidates = mapRows.map((row) => ({
+      ...row,
+      mapLocation: mapLocation(row.climb, row.areaPath, row.logAreaId),
+    }));
+    const groups = rows.map((row) => ({
+      ...row,
+      candidates: logsForMembers(candidates, row.memberActivityIds),
+    }));
+    // Location inference can use peers from other groups in the request.
+    const details = groups.some((group) => mapPinsNeedDetails(group.candidates))
+      ? await this.#load(memberPredicate, "active", true, { membersAlreadySelected: true })
+      : null;
     const grouped = new Map<string, ClimbingMapLocation[]>();
-    for (const row of rows) {
-      const memberIds = new Set(row.memberActivityIds);
-      const selected = consolidate(
-        logs.filter((log) => log.activityId !== null && memberIds.has(log.activityId)),
-      );
+    for (const group of groups) {
+      const selected = details
+        ? consolidate(logsForMembers(details, group.memberActivityIds))
+        : group.candidates;
       const points = new Map<string, ClimbingMapLocation>();
       for (const log of selected) {
         const location = log.mapLocation;
@@ -400,7 +480,7 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
             location,
           );
       }
-      if (points.size) grouped.set(row.activityId, [...points.values()]);
+      if (points.size) grouped.set(group.activityId, [...points.values()]);
     }
     return grouped;
   }
@@ -457,12 +537,18 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
     predicate: SQL,
     visibility: "active" | "retained" = "active",
     resolveLocations = true,
+    options?: { membersAlreadySelected: true },
   ): Promise<HydratedLogEntry[]> {
     const eligibility =
       visibility === "retained"
         ? sql``
         : sql`AND entry.provider_absent_at IS NULL
       AND (entry.activity_id IS NULL OR (attached.deleted_at IS NULL AND attached.provider_absent_at IS NULL AND attached.id IS NOT NULL))`;
+    const joinActivityGroup =
+      options?.membersAlreadySelected && this.accessWindow.kind === "full"
+        ? sql``
+        : sql`LEFT JOIN fitness.v_activity_group AS grouped
+            ON grouped.user_id=entry.user_id AND attached.id=ANY(grouped.member_activity_ids)`;
     const rows = await this.query(
       databaseRowSchema,
       sql`
@@ -497,7 +583,7 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
       FROM fitness.v_climbing_log_entry AS entry
       LEFT JOIN fitness.climb AS catalogue ON catalogue.id=entry.climb_id
       LEFT JOIN fitness.activity AS attached ON attached.id=entry.activity_id AND attached.user_id=entry.user_id
-      LEFT JOIN fitness.v_activity_group AS grouped ON grouped.user_id=entry.user_id AND attached.id=ANY(grouped.member_activity_ids)
+      ${joinActivityGroup}
       WHERE entry.user_id=${this.userId}::uuid AND ${predicate} ${eligibility}
         ${this.dateAccessPredicate(sql`CASE WHEN entry.activity_id IS NULL THEN entry.climbed_on ELSE ${postgresActivityCalendarDate(sql`grouped`, this.timezone)} END`)}
       ORDER BY entry.climbed_on DESC NULLS LAST,entry.id

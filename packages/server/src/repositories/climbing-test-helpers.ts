@@ -75,6 +75,25 @@ export function climbingLogDatabaseFixture(detail: ClimbingLogEntryDetail) {
   };
 }
 
+export function climbingMapPinDatabaseFixture(detail: ClimbingLogEntryDetail) {
+  const climb = detail.climb;
+  return {
+    activityId: detail.activityId,
+    providerId: detail.providerId,
+    externalId: detail.externalId,
+    sourceSession: detail.raw,
+    climb: climb && {
+      coordinates: climb.coordinates,
+      id: climb.id,
+      name: climb.name,
+      providerId: climb.providerId,
+      setting: climb.setting,
+    },
+    areaPath: detail.areaPath ?? climb?.areaPath ?? [],
+    logAreaId: detail.areaPath?.at(-1)?.id ?? null,
+  };
+}
+
 export function climbingClimbFixture(
   providerId = "openbeta",
 ): NonNullable<ClimbingLogEntryDetail["climb"]> {

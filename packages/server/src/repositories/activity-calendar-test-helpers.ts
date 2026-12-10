@@ -4,7 +4,10 @@ import { expect, vi } from "vitest";
 import type { ClimbingLogEntryDetail } from "../contracts/climbing-log-contracts.ts";
 import type { CalendarActivityEntry } from "./activity-calendar-entry.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
-import { climbingLogDatabaseFixture } from "./climbing-test-helpers.ts";
+import {
+  climbingLogDatabaseFixture,
+  climbingMapPinDatabaseFixture,
+} from "./climbing-test-helpers.ts";
 
 const dialect = new PgDialect();
 
@@ -24,13 +27,16 @@ export function makeDatabase(
     if (query.includes("WITH requested AS")) return [];
     if (query.includes("fitness.v_climbing_log_activity")) return [];
     if (query.includes("FROM fitness.user_settings")) return [];
-    if (query.includes('AS "activityId"'))
+    if (query.includes('AS "memberActivityIds"'))
       return sourceEntries.map((entry) => ({
         activityId: entry.activityId,
         memberActivityIds: [entry.activityId],
       }));
-    if (query.includes("FROM fitness.v_climbing_log_entry AS entry"))
-      return sourceEntries.map(climbingLogDatabaseFixture);
+    if (query.includes("FROM fitness.v_climbing_log_entry AS entry")) {
+      return query.includes('AS "sourceSession"')
+        ? sourceEntries.map(climbingMapPinDatabaseFixture)
+        : sourceEntries.map(climbingLogDatabaseFixture);
+    }
     return null;
   }
   if (isQueuedRowSets(rowsOrRowSets)) {
