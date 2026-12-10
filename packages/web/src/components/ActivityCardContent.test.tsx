@@ -64,17 +64,17 @@ describe("ActivityCardContent", () => {
       <ActivityCardContent
         activity={activity({
           name: "Kaya climbing",
-          activityType: "cardio",
-          primaryActivityType: "climbing",
+          activityType: "climbing",
+          primaryActivityType: "cardio",
         })}
         units={units}
         selectMode={false}
         selected={false}
       />,
     );
-    expect(screen.getByRole("img", { name: "Cardio activity" })).toHaveAttribute(
+    expect(screen.getByRole("img", { name: "Climbing activity" })).toHaveAttribute(
       "data-activity-type",
-      "cardio",
+      "climbing",
     );
     expect(screen.getByRole("heading", { name: "Kaya climbing" })).toBeDefined();
   });

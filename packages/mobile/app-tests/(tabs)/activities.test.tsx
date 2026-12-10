@@ -293,12 +293,12 @@ describe("ActivitiesScreen", () => {
 
   it("uses the group type for the icon while preserving the stored title", () => {
     activityMocks.mockQuery = activityListQuery([
-      activity({ name: "Kaya climbing", activityType: "cardio", primaryActivityType: "climbing" }),
+      activity({ name: "Kaya climbing", activityType: "climbing", primaryActivityType: "cardio" }),
     ]);
     render(<ActivitiesScreen />);
-    expect(screen.getByLabelText("Cardio activity")).toBeDefined();
-    expect(screen.getByText("Cardio")).toBeDefined();
-    expect(screen.getByRole("button", { name: /^Open Kaya climbing,.*Cardio/ })).toBeDefined();
+    expect(screen.getByLabelText("Climbing activity")).toBeDefined();
+    expect(screen.getByText("Climbing")).toBeDefined();
+    expect(screen.getByRole("button", { name: /^Open Kaya climbing,.*Climbing/ })).toBeDefined();
   });
 
   it("uses the group type for unnamed activity titles and accessible actions", () => {

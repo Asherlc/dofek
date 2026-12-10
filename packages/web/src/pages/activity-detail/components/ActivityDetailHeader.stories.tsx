@@ -338,7 +338,7 @@ export const WalkingSourcesExpanded: HeaderStory = {
   },
 };
 
-export const PrimarySourceWithoutTitle: HeaderStory = {
+export const GroupTypeWithoutTitle: HeaderStory = {
   ...WalkingSourcesCollapsed,
   args: {
     ...WalkingSourcesCollapsed.args,
@@ -353,6 +353,7 @@ export const PrimarySourceWithoutTitle: HeaderStory = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement.ownerDocument.body);
     await expect(canvas.getByRole("heading", { name: "Walking" })).toBeVisible();
+    await expect(canvas.getAllByText("Walking")).toHaveLength(2);
   },
 };
 

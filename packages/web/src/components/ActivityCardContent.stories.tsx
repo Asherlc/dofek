@@ -203,7 +203,7 @@ export const MappedActivity: Story = {
   ],
 };
 
-export const PrimarySourceWithoutTitle: Story = {
+export const GroupTypeWithoutTitle: Story = {
   ...NonMapActivity,
   args: {
     activity: {
