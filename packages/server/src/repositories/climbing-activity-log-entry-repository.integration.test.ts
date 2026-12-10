@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { eq, inArray, sql } from "drizzle-orm";
+import { eq, inArray, type SQL, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   persistClimbingLogEntries,
   type SourceClimbingLogEntry,
 } from "../../../../src/db/climbing-log-sync.ts";
+import { executeWithSchema } from "../../../../src/db/execute-with-schema.ts";
 import { activity } from "../../../../src/db/schema/activity.ts";
 import { area, climb, climbingLogEntry } from "../../../../src/db/schema/climbing.ts";
 import { TEST_USER_ID as userId } from "../../../../src/db/schema/core.ts";
@@ -571,9 +573,27 @@ describe("ClimbingActivityLogEntryRepository PostgreSQL projection", () => {
     );
     expect(detail).toHaveLength(1);
     expect(detail[0]?.mapLocation?.providerId).toBe("mountain-project");
-    expect((await repo().getActivityMapLocations([first.groupId])).get(first.groupId)).toEqual(
-      detail.map((entry) => entry.mapLocation),
-    );
+    const [native] = await context.db
+      .insert(activity)
+      .values({
+        userId,
+        providerId: "openbeta",
+        externalId: "native-in-mixed-batch",
+        canonicalType: "climbing",
+        providerType: "climbing",
+        startedAt: new Date("2026-10-03T10:00:00Z"),
+      })
+      .returning();
+    if (!native?.groupId) throw new Error("Expected native activity group");
+    const nativeLog = await write({
+      externalId: "native-log-in-mixed-batch",
+      activityId: native.id,
+      climb: { ...route, externalId: "native-route", coordinates: { latitude: 0, longitude: 10 } },
+      attempts: [],
+    });
+    const locations = await repo().getActivityMapLocations([first.groupId, native.groupId]);
+    expect(locations.get(first.groupId)).toEqual(detail.map((entry) => entry.mapLocation));
+    expect(locations.get(native.groupId)).toEqual([nativeLog.mapLocation]);
   });
   it("batches native source points across canonical activity members without crossing ownership", async () => {
     const [first] = await context.db
@@ -678,6 +698,132 @@ describe("ClimbingActivityLogEntryRepository PostgreSQL projection", () => {
       .set({ deletedAt: new Date() })
       .where(eq(activity.id, second.id));
     expect(await repo().getActivityMapLocations([first.groupId])).toEqual(new Map());
+  });
+  it("keeps the native gym pin inferred from an indoor log in another activity", async () => {
+    const [unlocated, located] = await context.db
+      .insert(activity)
+      .values(
+        ["unlocated", "located"].map((label) => ({
+          userId,
+          providerId: "openbeta",
+          externalId: `indoor-map-${label}`,
+          canonicalType: "climbing" as const,
+          providerType: "climbing",
+          startedAt: new Date("2026-10-02T12:00:00Z"),
+        })),
+      )
+      .returning();
+    if (!unlocated?.groupId || !located?.groupId) throw new Error("Expected activity groups");
+    const raw = { session_id: "indoor-map-session" };
+    await write({
+      externalId: "unlocated-indoor-map-log",
+      activityId: unlocated.id,
+      climb: { ...route, externalId: "unlocated-indoor-route", setting: "indoor" },
+      raw,
+      attempts: [],
+    });
+    const gym = await write({
+      externalId: "located-indoor-map-log",
+      activityId: located.id,
+      climb: { ...route, externalId: "located-indoor-route", setting: "indoor" },
+      areas: [
+        { externalId: "map-gym", name: "Map Gym", coordinates: { latitude: 10, longitude: 20 } },
+      ],
+      raw,
+      attempts: [],
+    });
+    expect(gym.mapLocation?.scope).toBe("area");
+    const locations = await repo().getActivityMapLocations([unlocated.groupId]);
+    expect(locations.get(unlocated.groupId)).toEqual([gym.mapLocation]);
+  });
+  it("reads map-only fields for unambiguous native pins without hydrating attempt detail", async () => {
+    const [first] = await context.db
+      .insert(activity)
+      .values({
+        userId,
+        providerId: "openbeta",
+        externalId: "fast-map-first",
+        canonicalType: "climbing",
+        providerType: "climbing",
+        startedAt: new Date("2026-10-02T12:00:00Z"),
+      })
+      .returning();
+    if (!first?.groupId) throw new Error("Expected canonical activity group");
+    const [second] = await context.db
+      .insert(activity)
+      .values({
+        userId,
+        providerId: "openbeta",
+        externalId: "fast-map-second",
+        groupId: first.groupId,
+        canonicalType: "climbing",
+        providerType: "climbing",
+        startedAt: new Date("2026-10-02T12:00:00Z"),
+      })
+      .returning();
+    if (!second) throw new Error("Expected second activity member");
+    const firstLog = await write({
+      externalId: "fast-map-log-one",
+      activityId: first.id,
+      climbedOn: "2026-10-02",
+      climb: {
+        ...route,
+        externalId: "fast-map-route-one",
+        name: "Fast Pin One",
+        coordinates: { latitude: 10, longitude: 20 },
+      },
+      attempts: [{ scope: "climb", ropeMethod: "lead", sourceResult: "Send" }],
+    });
+    const secondLog = await write({
+      externalId: "fast-map-log-two",
+      activityId: second.id,
+      climbedOn: "2026-10-02",
+      climb: {
+        ...route,
+        externalId: "fast-map-route-two",
+        name: "Fast Pin Two",
+        coordinates: { latitude: 30, longitude: 40 },
+      },
+      attempts: [{ scope: "climb", ropeMethod: "lead", sourceResult: "Send" }],
+    });
+    const statements: SQL[] = [];
+    const captured = new ClimbingActivityLogEntryRepository(
+      {
+        execute: (query) => {
+          if (typeof query !== "string") statements.push(query.getSQL());
+          return context.db.execute(query);
+        },
+      },
+      userId,
+      "UTC",
+    );
+    const locations = await captured.getActivityMapLocations([first.groupId]);
+    expect(locations.get(first.groupId)).toEqual(
+      expect.arrayContaining([firstLog.mapLocation, secondLog.mapLocation]),
+    );
+    expect(locations.get(first.groupId)).toHaveLength(2);
+    expect(statements.length).toBeGreaterThan(0);
+    const scannedRelations: string[] = [];
+    for (const statement of statements) {
+      const [row] = await executeWithSchema(
+        context.db,
+        z.object({ "QUERY PLAN": z.array(z.object({ Plan: z.json() })).length(1) }),
+        sql`EXPLAIN (ANALYZE, FORMAT JSON) ${statement}`,
+      );
+      const plan = row?.["QUERY PLAN"][0]?.Plan;
+      if (!plan) throw new Error("Expected an executed PostgreSQL plan");
+      const nodes = [plan];
+      for (const node of nodes) {
+        if (typeof node !== "object" || node === null || Array.isArray(node)) continue;
+        const relation = node["Relation Name"];
+        if (typeof relation === "string" && Number(node["Actual Loops"]) > 0) {
+          scannedRelations.push(relation);
+        }
+        if (Array.isArray(node.Plans)) nodes.push(...node.Plans);
+      }
+    }
+    expect(scannedRelations).toContain("climbing_log_entry");
+    expect(scannedRelations).not.toContain("climbing_attempt");
   });
   it("projects native Climb points before the nearest native Area point", async () => {
     const first = await write({
@@ -1052,17 +1198,18 @@ describe("ClimbingActivityLogEntryRepository PostgreSQL projection", () => {
       climb: { ...route, coordinates: { latitude: 12, longitude: 0 } },
       attempts: [{ scope: "climb", ropeMethod: "lead" }],
     });
+    const accessWindow = {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-10-02",
+      endDateExclusive: "2026-10-03",
+    } as const;
     const limited = new ClimbingActivityLogEntryRepository(
       context.db,
       userId,
       "America/Los_Angeles",
-      {
-        kind: "limited",
-        paid: false,
-        reason: "free_recent_week",
-        startDate: "2026-10-02",
-        endDateExclusive: "2026-10-03",
-      },
+      accessWindow,
     );
     expect(
       (await limited.getActivityLogEntries(outing.groupId)).map((row) => row.toDetail().id),
@@ -1083,5 +1230,25 @@ describe("ClimbingActivityLogEntryRepository PostgreSQL projection", () => {
       },
     );
     expect(await outside.getActivityMapLocations([outing.groupId])).toEqual(new Map());
+    let movedOutsideWindow = false;
+    const concurrentUpdate = new ClimbingActivityLogEntryRepository(
+      {
+        execute: async (query) => {
+          const result = await context.db.execute(query);
+          if (!movedOutsideWindow) {
+            await context.db
+              .update(activity)
+              .set({ startedAt: new Date("2026-10-01T00:30:00Z") })
+              .where(eq(activity.id, outing.id));
+            movedOutsideWindow = true;
+          }
+          return result;
+        },
+      },
+      userId,
+      "America/Los_Angeles",
+      accessWindow,
+    );
+    expect(await concurrentUpdate.getActivityMapLocations([outing.groupId])).toEqual(new Map());
   });
 });

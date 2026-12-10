@@ -7,11 +7,12 @@ import {
   climbingActivitySessionFixtures,
   climbingAttemptFixture,
   climbingBoardSeshGradeSortFixtures,
-  climbingClimbFixture,
   climbingConsolidationCases,
   climbingGradeSortFixtures,
   climbingLogDatabaseFixture,
   climbingLogEntryFixture,
+  climbingMapPinDatabaseFixture,
+  climbingMapTestCases,
   climbingKayaHistoryFixture as kayaHistory,
   climbingNamedLogEntryFixture as named,
 } from "./climbing-test-helpers.ts";
@@ -602,56 +603,26 @@ describe("ClimbingActivityLogEntryRepository", () => {
     const [result] = await repo.getLogEntries([log.id]);
     expect(result?.toDetail()).toMatchObject({ freeSend });
   });
-  it("returns unique native map owners for each requested canonical activity", async () => {
-    const climb = climbingClimbFixture("openbeta");
-    const source = {
-      ...climb,
-      coordinates: { latitude: 0, longitude: 0 },
-    };
-    const areaOnly = {
-      ...source,
-      id: "20000000-0000-4000-8000-000000000044",
-      coordinates: null,
-      areaPath: source.areaPath.map((area) => ({
-        ...area,
-        coordinates: { latitude: 12, longitude: 0 },
-      })),
-    };
-    const activityId = "30000000-0000-4000-8000-000000000001";
-    const unknownActivityId = "30000000-0000-4000-8000-000000000002";
-    const sourceLog = climbingLogEntryFixture({ activityId, climb: source });
-    const areaLog = climbingLogEntryFixture({ activityId, climb: areaOnly });
-    const unknownLog = climbingLogEntryFixture({ activityId: unknownActivityId, climb: null });
-    const execute = vi
-      .fn()
-      .mockResolvedValueOnce([
-        { activityId: "group-one", memberActivityIds: [activityId] },
-        { activityId: "group-two", memberActivityIds: [unknownActivityId] },
-      ])
-      .mockResolvedValueOnce(
-        [sourceLog, sourceLog, areaLog, unknownLog].map(climbingLogDatabaseFixture),
+  it.each(climbingMapTestCases())("$name", async (c) => {
+    const execute = vi.fn().mockResolvedValueOnce(c.groups);
+    if (c.mapLogs) execute.mockResolvedValueOnce(c.mapLogs.map(climbingMapPinDatabaseFixture));
+    for (const logs of c.detailLogs)
+      execute.mockResolvedValueOnce(logs.map(climbingLogDatabaseFixture));
+    const repo = new ClimbingActivityLogEntryRepository({ execute }, "user", "UTC", c.access);
+    const result = await repo.getActivityMapLocations(c.groups.map((g) => g.activityId));
+    expect(execute).toHaveBeenCalledTimes(c.expectedCallCount);
+    if (c.expectedSize !== undefined) expect(result.size).toBe(c.expectedSize);
+    for (const [groupId, pins] of Object.entries(c.expectedPins ?? {}))
+      expect(result.get(groupId)).toEqual(pins.map((pin) => expect.objectContaining(pin)));
+    if (c.checkEmpty) expect(await repo.getActivityMapLocations([])).toEqual(new Map());
+    if (c.detailsSqlContains)
+      expect(new PgDialect().sqlToQuery(execute.mock.lastCall?.[0]).sql).toContain(
+        c.detailsSqlContains,
       );
-    const repo = new ClimbingActivityLogEntryRepository({ execute }, "user", "UTC");
-    const result = await repo.getActivityMapLocations(["group-one", "group-two"]);
-    expect(result.size).toBe(1);
-    expect(result.get("group-one")).toEqual([
-      {
-        coordinates: source.coordinates,
-        scope: "climb",
-        objectId: source.id,
-        providerId: "openbeta",
-        name: source.name,
-      },
-      {
-        coordinates: { latitude: 12, longitude: 0 },
-        scope: "area",
-        objectId: source.areaPath[0]?.id,
-        providerId: "openbeta",
-        name: source.areaPath[0]?.name,
-      },
-    ]);
-    expect(await repo.getActivityMapLocations([])).toEqual(new Map());
-    expect(execute).toHaveBeenCalledTimes(2);
+    if (c.detailsSqlNotContains)
+      expect(new PgDialect().sqlToQuery(execute.mock.lastCall?.[0]).sql).not.toContain(
+        c.detailsSqlNotContains,
+      );
   });
   it("uses native Climb GPS before Area GPS, including zero coordinates", async () => {
     const log = named("openbeta");
