@@ -202,7 +202,7 @@ extension WhoopBleBackgroundUploaderTests {
             try Data("erased sample".utf8).write(to: file)
             orphan = file
         }
-        let batch = try XCTUnwrap(store.pendingBatches().first)
+        let (batch, bodyData) = try XCTUnwrap(store.reserve(stream: .realtime))
         let identity = batch.generation + "." + batch.id
         try uploader.configure(userId: "alice", serverURL: "https://example.com", token: "new", headers: [:])
         try settle(uploader)
@@ -214,7 +214,7 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(transport.requests.count, 2)
         guard transport.requests.count == 2 else { return }
         XCTAssertEqual(transport.requests[1].2, identity)
-        XCTAssertEqual(try Data(contentsOf: transport.requests[1].1), batch.body)
+        XCTAssertEqual(try Data(contentsOf: transport.requests[1].1), bodyData)
     }
 
     func testConnectionLossRetainsReservationAndUsesExistingRetryBackoff() throws {
@@ -244,7 +244,7 @@ extension WhoopBleBackgroundUploaderTests {
 
     func testConfigurationRefreshesRestoredReservationWithCurrentCredentials() throws {
         let (uploader, store, transport) = try restoredSetup(samples: rows)
-        let batch = try XCTUnwrap(store.pendingBatches().first)
+        let (batch, bodyData) = try XCTUnwrap(store.reserve(stream: .realtime))
         let identity = batch.generation + "." + batch.id
         try uploader.configure(userId: "alice", serverURL: "https://example.com", token: "current", headers: [:])
         try settle(uploader)
@@ -252,7 +252,7 @@ extension WhoopBleBackgroundUploaderTests {
         guard let request = transport.requests.first else { return }
         XCTAssertEqual(request.2, identity)
         XCTAssertEqual(request.0.value(forHTTPHeaderField: "Authorization"), "Bearer current")
-        XCTAssertEqual(try Data(contentsOf: request.1), batch.body)
+        XCTAssertEqual(try Data(contentsOf: request.1), bodyData)
         XCTAssertEqual(try store.pendingBatches().map(\.id), [batch.id])
         XCTAssertEqual(try uploader.sampleCount(stream: .realtime), rows.count)
     }
@@ -324,7 +324,7 @@ extension WhoopBleBackgroundUploaderTests {
 
     func testRestoredUnauthorizedTaskWaitsForConfigurationThenBlocksCurrentRejection() throws {
         let (uploader, store, transport) = try restoredSetup(samples: rows)
-        let batch = try XCTUnwrap(store.pendingBatches().first)
+        let (batch, _) = try XCTUnwrap(store.reserve(stream: .realtime))
         let identity = batch.generation + "." + batch.id
         try settle(uploader)
         transport.tasks = []
@@ -371,7 +371,7 @@ extension WhoopBleBackgroundUploaderTests {
         let activeIdentity = try XCTUnwrap(transport.requests.first?.2)
         try uploader.append(deviceId: "a", samplesByStream: [.imu: rows])
         try settle(uploader)
-        let reserved = try XCTUnwrap(store.reserve(stream: .imu))
+        let (reserved, _) = try XCTUnwrap(store.reserve(stream: .imu))
         let reservedIdentity = reserved.generation + "." + reserved.id
         try obstructRemoval(at: body)
         let cutoff = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-28T00:00:01Z"))
@@ -397,7 +397,7 @@ extension WhoopBleBackgroundUploaderTests {
         try uploader.append(deviceId: "a", samplesByStream: [.imu: rows])
         try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
         try settle(uploader)
-        let batch = try XCTUnwrap(store.reserve(stream: .imu))
+        let (batch, _) = try XCTUnwrap(store.reserve(stream: .imu))
         // A directory at the exact output path makes atomic file replacement fail.
         try uploader.flush(); try settle(uploader)
         let imuRequest = try XCTUnwrap(transport.requests.first { $0.0.url?.path.contains("inertial") == true })

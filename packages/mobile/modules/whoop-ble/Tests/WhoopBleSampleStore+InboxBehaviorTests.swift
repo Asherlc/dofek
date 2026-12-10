@@ -17,8 +17,8 @@ extension WhoopBleSampleStoreTests {
         XCTAssertEqual(stats["newestTimestamp"] as? String, "2026-10-28T00:00:03.000Z")
         XCTAssertEqual(try reopened.queuedCount(stream: .realtime), 2)
 
-        let batch = try XCTUnwrap(reopened.reserve(stream: .realtime))
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: batch.body) as? [String: Any])
+        let (_, bodyData) = try XCTUnwrap(reopened.reserve(stream: .realtime))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
         let payloads = try XCTUnwrap(body["samples"] as? [[String: Any]])
         XCTAssertEqual(payloads.count, 2)
         XCTAssertEqual(payloads.first?["timestamp"] as? String, "2026-10-28T00:00:01.000Z")
@@ -39,8 +39,8 @@ extension WhoopBleSampleStoreTests {
         XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM samples"), 0)
         XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM incoming_samples"), 1)
 
-        let batch = try XCTUnwrap(store.reserve(stream: .realtime))
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: batch.body) as? [String: Any])
+        let (_, bodyData) = try XCTUnwrap(store.reserve(stream: .realtime))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
         let payloads = try XCTUnwrap(body["samples"] as? [[String: Any]])
         XCTAssertEqual(payloads.count, 1)
         XCTAssertEqual(payloads.first?["timestamp"] as? String, "2026-10-28T00:00:04.000Z")
@@ -80,12 +80,12 @@ extension WhoopBleSampleStoreTests {
         XCTAssertEqual(try store.queuedCount(stream: .realtime, limit: Int.max), 2)
 
         try probe.executeFixture("DROP TRIGGER reject_index")
-        let batch = try XCTUnwrap(store.reserve(stream: .realtime, limit: 1))
+        let (batch, _) = try XCTUnwrap(store.reserve(stream: .realtime, limit: 1))
         XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM samples"), 2)
         XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM incoming_samples"), 0)
         XCTAssertEqual(batch.sampleCount, 1)
         XCTAssertTrue(try store.acknowledge(id: batch.id, generation: batch.generation))
-        XCTAssertEqual(try XCTUnwrap(store.reserve(stream: .realtime)).sampleCount, 1)
+        XCTAssertEqual(try XCTUnwrap(store.reserve(stream: .realtime)).batch.sampleCount, 1)
     }
 
     func testReserveUsesLegacyIndexedRowsBeforeChunks() throws {
@@ -95,15 +95,15 @@ extension WhoopBleSampleStoreTests {
         XCTAssertEqual(try probe.integer("SELECT COUNT(*) FROM incoming_samples"), 0)
 
         try store.append(deviceId: "a", samplesByStream: [.realtime: samples([1, 2])])
-        let existing = try XCTUnwrap(store.reserve(stream: .realtime, limit: 1))
-        let existingBody = try XCTUnwrap(JSONSerialization.jsonObject(with: existing.body) as? [String: Any])
+        let (existing, existingBodyData) = try XCTUnwrap(store.reserve(stream: .realtime, limit: 1))
+        let existingBody = try XCTUnwrap(JSONSerialization.jsonObject(with: existingBodyData) as? [String: Any])
         let existingPayloads = try XCTUnwrap(existingBody["samples"] as? [[String: Any]])
         XCTAssertEqual(existingPayloads.count, 1)
         XCTAssertEqual(existingPayloads.first?["timestamp"] as? String, "2026-10-28T00:00:09.000Z")
         XCTAssertTrue(try store.acknowledge(id: existing.id, generation: existing.generation))
 
-        let next = try XCTUnwrap(store.reserve(stream: .realtime, limit: 1))
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: next.body) as? [String: Any])
+        let (_, bodyData) = try XCTUnwrap(store.reserve(stream: .realtime, limit: 1))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
         let payloads = try XCTUnwrap(body["samples"] as? [[String: Any]])
         XCTAssertEqual(payloads.first?["timestamp"] as? String, "2026-10-28T00:00:01.000Z")
         // Reservations do not retire rows; queued counts remain lifecycle counters.
@@ -131,8 +131,8 @@ extension WhoopBleSampleStoreTests {
         XCTAssertEqual(stats["newestTimestamp"] as? String, "2026-10-28T00:00:06.000Z")
         XCTAssertEqual(try store.queuedCount(stream: .realtime, limit: Int.max), 3)
 
-        let batch = try XCTUnwrap(store.reserve(stream: .realtime, limit: 3))
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: batch.body) as? [String: Any])
+        let (_, bodyData) = try XCTUnwrap(store.reserve(stream: .realtime, limit: 3))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
         let payloads = try XCTUnwrap(body["samples"] as? [[String: Any]])
         XCTAssertEqual(payloads.map { $0["timestamp"] as? String }, [
             "2026-10-28T00:00:04.000Z", "2026-10-28T00:00:05.000Z", "2026-10-28T00:00:06.000Z",

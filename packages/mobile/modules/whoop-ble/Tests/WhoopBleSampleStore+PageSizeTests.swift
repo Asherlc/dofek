@@ -45,14 +45,14 @@ extension WhoopBleSampleStoreTests {
     func testPageUpgradePreservesPendingBatchesAndErasureState() throws {
         let url = try directory()
         let batch = try seedPageUpgradeFixture(directory: url)
-        try assertUpgradedQueue(directory: url, originalBatch: batch)
+        try assertUpgradedQueue(directory: url, original: batch)
     }
 
     func testPageUpgradeResumesFromRollbackJournalOnEitherSideOfRebuild() throws {
         for pageSize in [4096, 1024] {
             let url = try directory()
             let batch = try seedPageUpgradeFixture(directory: url, pageSize: pageSize, journalMode: "DELETE")
-            try assertUpgradedQueue(directory: url, originalBatch: batch)
+            try assertUpgradedQueue(directory: url, original: batch)
         }
     }
 
@@ -62,14 +62,14 @@ extension WhoopBleSampleStoreTests {
         try SQLiteWorkProbe.withReadSnapshot(directory: url) {
             XCTAssertThrowsError(try WhoopBleSampleStore(directory: url))
         }
-        try assertUpgradedQueue(directory: url, originalBatch: batch)
+        try assertUpgradedQueue(directory: url, original: batch)
     }
 
     private func seedPageUpgradeFixture(
         directory: URL,
         pageSize: Int = 4096,
         journalMode: String = "WAL"
-    ) throws -> WhoopStoredBatch {
+    ) throws -> WhoopReservation {
         var store: WhoopBleSampleStore? = try WhoopBleSampleStore(directory: directory)
         let probe = try SQLiteWorkProbe.opening { try XCTUnwrap(store) }.1
         try setFixturePageSize(pageSize, probe: probe, journalMode: journalMode)
@@ -93,29 +93,29 @@ extension WhoopBleSampleStoreTests {
         return batch
     }
 
-    private func captureFixtureSamples(in store: WhoopBleSampleStore) throws -> WhoopStoredBatch {
+    private func captureFixtureSamples(in store: WhoopBleSampleStore) throws -> WhoopReservation {
         try store.append(deviceId: "watch", samplesByStream: [.realtime: samples([1, 3, 4])])
         return try XCTUnwrap(store.reserve(stream: .realtime, limit: 1))
     }
 
-    private func assertUpgradedQueue(directory: URL, originalBatch: WhoopStoredBatch) throws {
+    private func assertUpgradedQueue(directory: URL, original: WhoopReservation) throws {
         let (store, probe) = try SQLiteWorkProbe.opening { try WhoopBleSampleStore(directory: directory) }
         XCTAssertEqual(try probe.integer("PRAGMA page_size"), 1024)
         XCTAssertEqual(try store.rows("PRAGMA journal_mode").first?["journal_mode"] as? String, "wal")
         XCTAssertEqual(try probe.integer("PRAGMA synchronous"), 2)
         XCTAssertEqual(try store.binding, owner)
-        XCTAssertEqual(try store.generation, originalBatch.generation)
-        let recovered = try XCTUnwrap(store.reserve(stream: .realtime))
-        XCTAssertEqual(recovered.id, originalBatch.id)
-        XCTAssertEqual(recovered.body, originalBatch.body)
+        XCTAssertEqual(try store.generation, original.batch.generation)
+        let (recovered, recoveredBody) = try XCTUnwrap(store.reserve(stream: .realtime))
+        XCTAssertEqual(recovered.id, original.batch.id)
+        XCTAssertEqual(recoveredBody, original.body)
         XCTAssertTrue(try store.acknowledge(id: recovered.id, generation: recovered.generation))
         XCTAssertEqual(try store.queuedCount(stream: .realtime), 1)
         try store.append(deviceId: "watch", samplesByStream: [.realtime: samples([2])])
         XCTAssertEqual(try store.queuedCount(stream: .realtime), 1)
         XCTAssertEqual(try store.statistics(stream: .realtime)["receivedCount"] as? Int, 4)
         XCTAssertEqual(try store.statistics(stream: .realtime)["erasureDiscardedCount"] as? Int, 2)
-        let remaining = try XCTUnwrap(store.reserve(stream: .realtime))
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: remaining.body) as? [String: Any])
+        let (_, remainingBody) = try XCTUnwrap(store.reserve(stream: .realtime))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: remainingBody) as? [String: Any])
         let samples = try XCTUnwrap(body["samples"] as? [[String: Any]])
         XCTAssertEqual(samples.count, 1)
         XCTAssertEqual(samples.first?["timestamp"] as? String, "2026-10-28T00:00:04.000Z")

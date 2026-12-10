@@ -232,18 +232,21 @@ request limits. A batch can have room left when the next chunk would exceed a
 limit. If the head chunk alone is too large, the store expands it to indexed
 rows so it can upload in parts. Capture order is preserved within each device
 and stream. Indexed rows and split chunks can change how devices interleave.
-Reservation stores the immutable request body and tags its source chunks in a
-single transaction.
-Acknowledgment retires those chunks and advances the confirmed count atomically.
-Diagnostics include both reserved and unreserved samples and their time bounds.
+A new reservation tags its source rows and stores a zero-length BLOB in
+`batches.body` in the same transaction. It returns the generated JSON for the
+initial send. On retry, the store validates the references and rebuilds the body
+from those same rows in capture order. Invalid references leave the reservation
+pending. Acknowledgment retires the reserved rows and advances the confirmed
+count atomically. Diagnostics include reserved and unreserved samples and their
+time bounds.
+[Reservation source](https://github.com/Asherlc/dofek/blob/main/packages/mobile/modules/whoop-ble/ios/WhoopBleSampleStore.swift)
+· [SQLite zero-length BLOBs](https://www.sqlite.org/lang_corefunc.html#zeroblob).
 
-After upgrade, the previous binary can still retry or acknowledge a saved
-reservation. It sees unreserved chunks through a writable SQLite view and
-can expand them into indexed rows, which may need temporary storage for a
-large offline backlog. An overlapping cutoff invalidates a chunk reservation
-and releases its chunks in capture order. On startup the previous binary applies
-the persisted cutoff before scheduling uploads.
-[SQLite schema changes](https://www.sqlite.org/lang_altertable.html) ·
+A forward upgrade keeps existing reservations and retries their stored JSON
+byte for byte. On downgrade, an older build retries a reservation created by
+this build with an empty request body. Finish pending uploads before
+downgrading. An overlapping cutoff invalidates a chunk reservation and
+releases its chunks in capture order.
 [SQLite triggers](https://www.sqlite.org/lang_createtrigger.html).
 
 The queue uses 1 KiB SQLite pages to reduce bytes written per notification.

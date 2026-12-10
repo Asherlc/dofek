@@ -101,9 +101,9 @@ extension WhoopBleSampleStoreTests {
         var bodyBytes = 0
 
         func deliver(_ stream: WhoopUploadStream) throws {
-            let batch = try XCTUnwrap(store.reserve(stream: stream))
+            let (batch, bodyData) = try XCTUnwrap(store.reserve(stream: stream))
             let (file, _) = try WhoopUploadBody.write(
-                batch.body, to: queueDirectory.appendingPathComponent(batch.id),
+                bodyData, to: queueDirectory.appendingPathComponent(batch.id),
                 gzipSupported: true, writeIntervalBegin: nil, reportCompressionError: { XCTFail($0.localizedDescription) }
             )
             bodyBytes += try XCTUnwrap(file.resourceValues(forKeys: [.fileSizeKey]).fileSize)
@@ -130,6 +130,7 @@ extension WhoopBleSampleStoreTests {
         }
 
         XCTAssertEqual(acknowledged, notifications * 102)
+        XCTAssertEqual(bodies, 33)
         let wal = try Data(contentsOf: queueDirectory.appendingPathComponent("samples.sqlite-wal"))
         let frameSize = pageSize + 24
         XCTAssertEqual((wal.count - 32) % frameSize, 0)

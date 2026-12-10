@@ -21,15 +21,21 @@ struct WhoopUploadBinding: Codable, Equatable {
     let serverURL: String
 }
 
+/// Metadata for one durable reservation. The request body is a disposable
+/// projection, not stored state: a new batch keeps a zero-length BLOB in the
+/// batches table and the body is rebuilt from tagged source rows on retry.
 struct WhoopStoredBatch {
     let id: String
     let generation: String
     let binding: WhoopUploadBinding
     let stream: WhoopUploadStream
     let deviceId: String
-    let body: Data
     let sampleCount: Int
 }
+
+/// A reservation and the exact body to send for it. Returning both from one
+/// transaction avoids a second encoding pass for a freshly generated batch.
+typealias WhoopReservation = (batch: WhoopStoredBatch, body: Data)
 
 struct WhoopSQLiteWriteMeasurement: Equatable {
     let walPagesWritten: Int
@@ -184,7 +190,7 @@ final class WhoopBleSampleStore {
         stream: WhoopUploadStream,
         limit: Int = 500,
         reportWrites: ((WhoopSQLiteWriteMeasurement?) -> Void)? = nil
-    ) throws -> WhoopStoredBatch? {
+    ) throws -> WhoopReservation? {
         var reserved = false
         let measurementCallback: ((WhoopSQLiteWriteMeasurement?) -> Void)?
         if let reportWrites {
@@ -195,23 +201,25 @@ final class WhoopBleSampleStore {
             measurementCallback = nil
         }
         return try transaction(reportWrites: measurementCallback) {
-            if let existing = try readBatches().first(where: { $0.stream == stream }) { return existing }
+            if let existing = try readBatches().first(where: { $0.stream == stream }) {
+                return (existing, try resolveBody(for: existing))
+            }
             guard limit > 0, let binding = try readBinding() else { return nil }
             let limit = min(limit, stream.batchLimit)
-            let batch: WhoopStoredBatch?
+            let reservation: WhoopReservation?
             if let head = try rows("SELECT device FROM samples WHERE stream = ? ORDER BY id LIMIT 1", [stream.rawValue]).first {
-                batch = try reserveIndexed(stream: stream, device: field("device", in: head), limit: limit, binding: binding)
+                reservation = try reserveIndexed(stream: stream, device: field("device", in: head), limit: limit, binding: binding)
             } else {
-                batch = try reserveChunks(stream: stream, limit: limit, binding: binding)
+                reservation = try reserveChunks(stream: stream, limit: limit, binding: binding)
             }
-            reserved = batch != nil
-            return batch
+            reserved = reservation != nil
+            return reservation
         }
     }
 
     func reserveIndexed(
         stream: WhoopUploadStream, device: String, limit: Int, binding: WhoopUploadBinding
-    ) throws -> WhoopStoredBatch {
+    ) throws -> WhoopReservation {
         let candidates = try rows(
             "SELECT id, payload FROM samples WHERE stream = ? AND device = ? ORDER BY id LIMIT ?",
             [stream.rawValue, device, limit]
@@ -227,16 +235,17 @@ final class WhoopBleSampleStore {
             payloadBytes += payload.count
         }
         guard !ids.isEmpty else { throw StoreError("WHOOP sensor record exceeds the upload body limit") }
-        let batch = try saveBatch(stream: stream, device: device, payloads: payloads, binding: binding)
-        for id in ids { try execute("UPDATE samples SET batch = ? WHERE id = ?", [batch.id, id]) }
-        return batch
+        let reservation = try saveBatch(stream: stream, device: device, payloads: payloads, binding: binding)
+        for id in ids { try execute("UPDATE samples SET batch = ? WHERE id = ?", [reservation.batch.id, id]) }
+        return reservation
     }
 
-    func saveBatch(
-        stream: WhoopUploadStream, device: String, payloads: [Data], binding: WhoopUploadBinding
-    ) throws -> WhoopStoredBatch {
-        let id = UUID().uuidString
-        let generation = try currentGeneration()
+    /// The single canonical encoder for the request body. Both a fresh
+    /// reservation and a reference-only retry use it, so the wire format never
+    /// diverges between them.
+    func encodeRequestBody(
+        stream: WhoopUploadStream, device: String, payloads: [Data], id: String, generation: String
+    ) throws -> Data {
         var input: [String: Any] = [
             "deviceId": device, "samples": try payloads.map { try JSONSerialization.jsonObject(with: $0) },
             "telemetry": ["batchId": id, "bufferInstanceId": generation],
@@ -244,10 +253,29 @@ final class WhoopBleSampleStore {
         if stream == .imu { input["deviceType"] = "whoop" }
         let body = try JSONSerialization.data(withJSONObject: input, options: [.sortedKeys])
         guard body.count <= stream.bodyLimit else { throw StoreError("WHOOP upload body exceeds its size limit") }
-        try execute("INSERT INTO batches VALUES (?, ?, ?, ?, ?, ?)", [id, generation, stream.rawValue, device, body, payloads.count])
-        return WhoopStoredBatch(
-            id: id, generation: generation, binding: binding, stream: stream,
-            deviceId: device, body: body, sampleCount: payloads.count
+        return body
+    }
+
+    func saveBatch(
+        stream: WhoopUploadStream, device: String, payloads: [Data], binding: WhoopUploadBinding
+    ) throws -> WhoopReservation {
+        let id = UUID().uuidString
+        let generation = try currentGeneration()
+        let body = try encodeRequestBody(
+            stream: stream, device: device, payloads: payloads, id: id, generation: generation
+        )
+        // zeroblob(0) writes a zero-length BLOB in the existing NOT NULL column;
+        // no schema change is needed and legacy nonempty JSON remains readable.
+        try execute("""
+            INSERT INTO batches (id, generation, stream, device, body, count)
+            VALUES (?, ?, ?, ?, zeroblob(0), ?)
+            """, [id, generation, stream.rawValue, device, payloads.count])
+        return (
+            WhoopStoredBatch(
+                id: id, generation: generation, binding: binding, stream: stream,
+                deviceId: device, sampleCount: payloads.count
+            ),
+            body
         )
     }
 
@@ -298,15 +326,17 @@ final class WhoopBleSampleStore {
         guard let generation = try metadata("generation") else { throw StoreError("WHOOP queue generation is missing") }
         return generation
     }
+    /// Metadata only: pending, completion, and acknowledgment paths never read
+    /// stored bodies. A body is materialized only when an upload is to be sent.
     private func readBatches() throws -> [WhoopStoredBatch] {
         guard let binding = try readBinding() else { return [] }
-        return try rows("SELECT * FROM batches ORDER BY stream").map { row in
+        return try rows("SELECT id, generation, stream, device, count FROM batches ORDER BY stream").map { row in
             let streamName: String = try field("stream", in: row)
             guard let stream = WhoopUploadStream(rawValue: streamName) else { throw StoreError("Invalid WHOOP queue stream") }
             return try WhoopStoredBatch(
                 id: field("id", in: row), generation: field("generation", in: row),
                 binding: binding, stream: stream, deviceId: field("device", in: row),
-                body: field("body", in: row), sampleCount: field("count", in: row)
+                sampleCount: field("count", in: row)
             )
         }
     }

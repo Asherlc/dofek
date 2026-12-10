@@ -55,7 +55,7 @@ extension WhoopBleBackgroundUploaderTests {
         let store = try WhoopBleSampleStore(directory: directory)
         try store.configure(WhoopUploadBinding(userId: "alice", serverURL: "https://example.com"))
         try store.append(deviceId: "a", samplesByStream: [.realtime: samples])
-        let batch = try XCTUnwrap(store.reserve(stream: .realtime))
+        let (batch, _) = try XCTUnwrap(store.reserve(stream: .realtime))
         let transport = TestWhoopUploadTransport()
         transport.tasks = [batch.generation + "." + batch.id]
         let uploader = try WhoopBleBackgroundUploader(

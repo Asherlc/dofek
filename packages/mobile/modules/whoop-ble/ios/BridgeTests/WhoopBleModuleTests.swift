@@ -416,18 +416,18 @@ extension SQLiteCutoffFailureFixture {
         XCTAssertEqual(statistics["receivedCount"] as? Int, 3)
         XCTAssertEqual(statistics["erasureDiscardedCount"] as? Int, 2)
         XCTAssertEqual(statistics["count"] as? Int, 1)
-        let batch = try XCTUnwrap(try XCTUnwrap(store).reserve(stream: .realtime))
-        XCTAssertEqual(try realtimeBatchTimestamps(batch), [formatter.string(from: dates[2])])
+        let (_, body) = try XCTUnwrap(try XCTUnwrap(store).reserve(stream: .realtime))
+        XCTAssertEqual(try realtimeBatchTimestamps(body), [formatter.string(from: dates[2])])
         store = nil
 
         let reopened = try WhoopBleSampleStore(directory: databaseDirectory)
         XCTAssertEqual(try reopened.queuedCount(stream: .realtime), 1)
-        let recovered = try XCTUnwrap(try reopened.reserve(stream: .realtime))
-        XCTAssertEqual(try realtimeBatchTimestamps(recovered), [formatter.string(from: dates[2])])
+        let (_, recoveredBody) = try XCTUnwrap(try reopened.reserve(stream: .realtime))
+        XCTAssertEqual(try realtimeBatchTimestamps(recoveredBody), [formatter.string(from: dates[2])])
     }
 
-    private func realtimeBatchTimestamps(_ batch: WhoopStoredBatch) throws -> [String] {
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: batch.body) as? [String: Any])
+    private func realtimeBatchTimestamps(_ bodyData: Data) throws -> [String] {
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
         let samples = try XCTUnwrap(body["samples"] as? [[String: Any]])
         return try samples.map { try XCTUnwrap($0["timestamp"] as? String) }
     }

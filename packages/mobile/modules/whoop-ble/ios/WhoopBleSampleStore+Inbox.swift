@@ -133,7 +133,7 @@ extension WhoopBleSampleStore {
 
     func reserveChunks(
         stream: WhoopUploadStream, limit: Int, binding: WhoopUploadBinding
-    ) throws -> WhoopStoredBatch? {
+    ) throws -> WhoopReservation? {
         let head = try rows("""
             SELECT device FROM sample_chunks WHERE stream = ? AND batch IS NULL ORDER BY id LIMIT 1
             """, [stream.rawValue])
@@ -145,10 +145,73 @@ extension WhoopBleSampleStore {
             return try reserveIndexed(stream: stream, device: device, limit: limit, binding: binding)
         }
 
-        let batch = try saveBatch(stream: stream, device: device, payloads: selection.payloads, binding: binding)
-        for id in selection.ids { try execute("UPDATE sample_chunks SET batch = ? WHERE id = ?", [batch.id, id]) }
-        try execute("UPDATE stats SET received = received + ? WHERE stream = ?", [batch.sampleCount, stream.rawValue])
-        return batch
+        let reservation = try saveBatch(stream: stream, device: device, payloads: selection.payloads, binding: binding)
+        for id in selection.ids { try execute("UPDATE sample_chunks SET batch = ? WHERE id = ?", [reservation.batch.id, id]) }
+        try execute("UPDATE stats SET received = received + ? WHERE stream = ?", [reservation.batch.sampleCount, stream.rawValue])
+        return reservation
+    }
+
+    /// Rebuild the body of a pending reservation inside its existing
+    /// transaction, so the store lock covers the reference and count checks.
+    /// A legacy nonempty body is returned verbatim; a reference-only body uses
+    /// exactly one of the ordered indexed or chunk paths and never includes
+    /// samples that arrived after the reservation.
+    func resolveBody(for batch: WhoopStoredBatch) throws -> Data {
+        guard let row = try rows("SELECT body FROM batches WHERE id = ? AND generation = ?", [batch.id, batch.generation]).first else {
+            throw StoreError("WHOOP reservation is missing")
+        }
+        let stored: Data = try field("body", in: row)
+        if !stored.isEmpty { return stored }
+
+        // Validate the stored count before reading or allocating for sources.
+        guard (1...batch.stream.batchLimit).contains(batch.sampleCount) else {
+            throw StoreError("WHOOP reservation has an invalid count")
+        }
+        let bound = batch.sampleCount + 1
+        let chunkRows = try rows("""
+            SELECT id, stream, device, count, oldest, newest, payload FROM sample_chunks
+            WHERE batch = ? ORDER BY id LIMIT ?
+            """, [batch.id, bound])
+        let sampleRows = try rows("""
+            SELECT stream, device, payload FROM samples WHERE batch = ? ORDER BY id LIMIT ?
+            """, [batch.id, bound])
+        guard !chunkRows.isEmpty || !sampleRows.isEmpty else {
+            throw StoreError("WHOOP reservation has no source rows")
+        }
+        guard chunkRows.isEmpty || sampleRows.isEmpty else {
+            throw StoreError("WHOOP reservation sources are ambiguous")
+        }
+        guard chunkRows.count <= batch.sampleCount, sampleRows.count <= batch.sampleCount else {
+            throw StoreError("WHOOP reservation source count does not match its body")
+        }
+        let payloads: [Data]
+        if chunkRows.isEmpty {
+            payloads = try sampleRows.map { row in
+                guard (try field("stream", in: row) as String) == batch.stream.rawValue,
+                      (try field("device", in: row) as String) == batch.deviceId else {
+                    throw StoreError("WHOOP reservation source identity does not match")
+                }
+                return try field("payload", in: row)
+            }
+        } else {
+            var collected: [Data] = []
+            collected.reserveCapacity(batch.sampleCount)
+            for chunk in chunkRows {
+                guard (try field("stream", in: chunk) as String) == batch.stream.rawValue,
+                      (try field("device", in: chunk) as String) == batch.deviceId else {
+                    throw StoreError("WHOOP reservation source identity does not match")
+                }
+                collected.append(contentsOf: try chunkEntries(chunk).map(\.payload))
+            }
+            payloads = collected
+        }
+        guard payloads.count == batch.sampleCount else {
+            throw StoreError("WHOOP reservation source count does not match its body")
+        }
+        return try encodeRequestBody(
+            stream: batch.stream, device: batch.deviceId, payloads: payloads,
+            id: batch.id, generation: batch.generation
+        )
     }
 
     private func selectChunks(

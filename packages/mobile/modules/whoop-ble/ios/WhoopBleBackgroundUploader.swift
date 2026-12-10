@@ -291,9 +291,10 @@ final class WhoopBleBackgroundUploader: NSObject {
                 let count = try store.queuedCount(stream: stream, limit: stream.batchLimit)
                 let since = lastSubmission[stream] ?? firstArrival[stream] ?? now()
                 guard count >= stream.batchLimit || partial || now().timeIntervalSince(since) >= 30 else { continue }
-                guard let batch = try measureWhoopQueueWrite(.reserveBatch, begin: writeIntervalBegin, {
+                guard let reservation = try measureWhoopQueueWrite(.reserveBatch, begin: writeIntervalBegin, {
                     try store.reserve(stream: stream, reportWrites: recordReservationWrites)
                 }) else { continue }
+                let batch = reservation.batch
                 let identity = identity(batch)
                 guard !active.contains(identity) || refreshActive else { continue }
                 let route = stream.route
@@ -306,7 +307,7 @@ final class WhoopBleBackgroundUploader: NSObject {
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
                 let (file, isGzip) = try WhoopUploadBody.write(
-                    batch.body, to: directory.appendingPathComponent(identity), gzipSupported: gzipSupport[stream] == true,
+                    reservation.body, to: directory.appendingPathComponent(identity), gzipSupported: gzipSupport[stream] == true,
                     writeIntervalBegin: writeIntervalBegin, reportCompressionError: { record($0) }
                 )
                 if isGzip { request.setValue("gzip", forHTTPHeaderField: "Content-Encoding") }
