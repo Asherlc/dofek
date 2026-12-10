@@ -1,11 +1,13 @@
 import { formatDateMedium, formatDateShort } from "@dofek/format/format";
 import { formatMeasurementText, type UnitConverter } from "@dofek/format/units";
+import { TRAINING_TERMINOLOGY } from "@dofek/training/terminology";
 import type { StrengthExerciseHistoryRow } from "dofek-server/types";
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Line, Polyline, Text as SvgText } from "react-native-svg";
 import { colors } from "../theme";
 import { AccessibleChart } from "./AccessibleChart";
+import { TrainingMethodDetails } from "./TrainingMethodDetails";
 
 type StrengthEstimate = NonNullable<StrengthExerciseHistoryRow["estimatedStrength"]>;
 const title = "Estimated single-rep strength";
@@ -137,6 +139,12 @@ export function StrengthEstimateTrend({
           ) : null}
         </View>
       </AccessibleChart>
+      <TrainingMethodDetails
+        title={title}
+        technicalName={TRAINING_TERMINOLOGY.estimatedOneRepMax.technicalName}
+        lines={[TRAINING_TERMINOLOGY.estimatedOneRepMax.details]}
+        sourceActionId="estimated-strength-method"
+      />
     </View>
   );
 }

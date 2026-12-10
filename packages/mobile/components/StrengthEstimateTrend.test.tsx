@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { UnitConverter } from "@dofek/format/units";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { Alert } from "react-native";
+import { afterEach, expect, it, vi } from "vitest";
 import { StrengthEstimateTrend } from "./StrengthEstimateTrend";
 import { estimatedStrengthFixture } from "./strength-logged-set-fixture";
 
@@ -63,4 +64,30 @@ it("distinguishes two workouts with the same date, load and reps in chart data",
   fireEvent.click(screen.getByRole("button", { name: /Nov 3, 2026 · Workout 1:/ }));
   expect(screen.getByText(/Workout 1 · 96.0 kg estimated/)).toBeTruthy();
   expect(screen.getByRole("button", { name: /Nov 3, 2026 · Workout 2:/ })).toBeTruthy();
+});
+
+it("shows the estimated strength method and eligibility after activation", () => {
+  const alertSpy = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+  render(
+    <StrengthEstimateTrend
+      estimate={estimatedStrengthFixture}
+      units={new UnitConverter("metric")}
+    />,
+  );
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "About How this is calculated for Estimated single-rep strength",
+    }),
+  );
+  expect(alertSpy).toHaveBeenCalledWith(
+    "How this is calculated for Estimated single-rep strength",
+    expect.stringContaining("Estimated 1-Rep Max (e1RM)"),
+    [{ text: "Close" }],
+  );
+  expect(alertSpy).toHaveBeenCalledWith(
+    "How this is calculated for Estimated single-rep strength",
+    expect.stringContaining("Epley formula"),
+    [{ text: "Close" }],
+  );
+  alertSpy.mockRestore();
 });
