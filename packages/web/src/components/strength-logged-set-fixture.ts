@@ -70,8 +70,8 @@ export const estimatedStrengthFixture = {
   exerciseName: "Bench press",
   equipment: "Barbell",
   history: [
-    { date: "2026-11-03", actualWeight: 80, actualReps: 8, estimatedMax: 101.3 },
-    { date: "2026-11-07", actualWeight: 80, actualReps: 7, estimatedMax: 98.6 },
+    { date: "2026-11-03", actualWeight: 80, actualReps: 6, estimatedMax: 96 },
+    { date: "2026-11-12", actualWeight: 70, actualReps: 8, estimatedMax: 88.6 },
     { date: "2026-11-20", actualWeight: 85, actualReps: 6, estimatedMax: 102 },
   ].map((point) => ({
     ...point,
@@ -82,7 +82,7 @@ export const estimatedStrengthFixture = {
   trend: {
     direction: "increasing",
     summary: "Estimated strength increased.",
-    changeMagnitudeKg: 0.7,
+    changeMagnitudeKg: 6,
     firstDate: "2026-11-03",
     latestDate: "2026-11-20",
   },
