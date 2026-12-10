@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 
 import { StrengthLoggedSetComparison } from "./StrengthLoggedSetComparison.tsx";
-import { estimatedStrengthFixture, loggedSetFixture } from "./strength-logged-set-fixture.ts";
+import { loggedSetFixture, loggedSetTrendFixture } from "./strength-logged-set-fixture.ts";
 import {
   flatBenchmarkRow,
   repImprovementRow,
@@ -14,22 +14,8 @@ vi.mock("./DofekChart.tsx", () => ({ DofekChart: () => null }));
 
 afterEach(cleanup);
 
-it("shows the full strength trend only for the selected exercise and equipment", () => {
-  render(
-    <StrengthLoggedSetComparison
-      data={loggedSetFixture}
-      strengthHistory={{
-        data: [
-          {
-            exerciseName: "bench press",
-            equipment: "barbell",
-            estimatedStrength: estimatedStrengthFixture,
-            exerciseOrder: null,
-          },
-        ],
-      }}
-    />,
-  );
+it("shows the selected exercise's strength trend without filtering it by reps", () => {
+  render(<StrengthLoggedSetComparison data={loggedSetTrendFixture} />);
   expect(screen.getByRole("status")).toHaveTextContent("102.0 kg estimated · 85.0 kg × 6 reps");
   fireEvent.click(screen.getByText("Recorded sessions (4)"));
   fireEvent.change(screen.getByRole("combobox", { name: "Rep count" }), { target: { value: "8" } });
@@ -39,6 +25,12 @@ it("shows the full strength trend only for the selected exercise and equipment",
   });
   expect(screen.queryByText(/102.0 kg estimated/)).toBeNull();
   expect(screen.getByText(/A strength trend needs three workouts/)).toBeTruthy();
+});
+
+it("retains the paired sessions and estimates during a range refresh", () => {
+  render(<StrengthLoggedSetComparison data={loggedSetTrendFixture} loading />);
+  expect(screen.getByText(/102.0 kg estimated · 85.0 kg × 6 reps/)).toBeTruthy();
+  expect(screen.getByText("Recorded sessions (4)")).toBeTruthy();
 });
 it("renders exact rep evidence and missing sessions", () => {
   render(<StrengthLoggedSetComparison data={loggedSetFixture} />);

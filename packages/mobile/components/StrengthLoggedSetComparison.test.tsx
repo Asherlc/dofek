@@ -4,7 +4,7 @@ import { UnitConverter } from "@dofek/format/units";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { StrengthLoggedSetComparison } from "./StrengthLoggedSetComparison";
-import { estimatedStrengthFixture, loggedSetFixture } from "./strength-logged-set-fixture";
+import { loggedSetFixture, loggedSetTrendFixture } from "./strength-logged-set-fixture";
 import {
   flatBenchmarkRow,
   repImprovementRow,
@@ -13,21 +13,11 @@ import {
 
 afterEach(cleanup);
 
-it("shows the full strength trend only for the selected exercise and equipment", () => {
+it("shows the selected exercise's strength trend without filtering it by reps", () => {
   render(
     <StrengthLoggedSetComparison
-      data={loggedSetFixture}
+      data={loggedSetTrendFixture}
       units={new UnitConverter("metric")}
-      strengthHistory={{
-        data: [
-          {
-            exerciseName: "bench press",
-            equipment: "barbell",
-            estimatedStrength: estimatedStrengthFixture,
-            exerciseOrder: null,
-          },
-        ],
-      }}
     />,
   );
   expect(screen.getByText(/102.0 kg estimated · 85.0 kg × 6 reps/)).toBeTruthy();
@@ -37,6 +27,18 @@ it("shows the full strength trend only for the selected exercise and equipment",
   fireEvent.click(screen.getByRole("button", { name: "Bench press · Dumbbell" }));
   expect(screen.queryByText(/102.0 kg estimated/)).toBeNull();
   expect(screen.getByText(/A strength trend needs three workouts/)).toBeTruthy();
+});
+
+it("retains the paired sessions and estimates during a range refresh", () => {
+  render(
+    <StrengthLoggedSetComparison
+      data={loggedSetTrendFixture}
+      loading
+      units={new UnitConverter("metric")}
+    />,
+  );
+  expect(screen.getByText(/102.0 kg estimated · 85.0 kg × 6 reps/)).toBeTruthy();
+  expect(screen.getByText("Recorded sessions (4)")).toBeTruthy();
 });
 const openRecordedSessions = () => {
   fireEvent.click(screen.getByRole("button", { name: "Recorded sessions (4)" }));

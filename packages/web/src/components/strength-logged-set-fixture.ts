@@ -87,3 +87,12 @@ export const estimatedStrengthFixture = {
     latestDate: "2026-11-20",
   },
 } satisfies NonNullable<StrengthExerciseHistoryRow["estimatedStrength"]>;
+
+export const loggedSetTrendFixture = {
+  ...loggedSetFixture,
+  exercises: loggedSetFixture.exercises.map((exercise) =>
+    exercise.exerciseId === "bench"
+      ? { ...exercise, estimatedStrength: estimatedStrengthFixture }
+      : exercise,
+  ),
+};

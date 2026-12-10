@@ -210,6 +210,47 @@ describe("StrengthProgressionRepository database semantics", () => {
       first: { weightKg: 90 },
       latest: { weightKg: 110 },
     });
+    expect(all.exercises[0]?.estimatedStrength).toMatchObject({
+      exerciseName: "Bench Press",
+      equipment: "Barbell",
+      trend: {
+        direction: "increasing",
+        changeMagnitudeKg: 23.3,
+        firstDate: "2026-04-01",
+        latestDate: "2026-07-01",
+      },
+    });
+    expect(
+      all.exercises[0]?.estimatedStrength?.history.map(({ sourceSetId, ...entry }) => entry),
+    ).toEqual([
+      {
+        date: "2026-04-01",
+        estimatedMax: 105,
+        actualWeight: 90,
+        recordedWeight: { value: 90, unit: "kg" },
+        actualReps: 5,
+        provider: primaryProvider,
+        fatigueMarker: "Failure",
+      },
+      {
+        date: "2026-05-01",
+        estimatedMax: 116.7,
+        actualWeight: 100,
+        recordedWeight: { value: 100, unit: "kg" },
+        actualReps: 5,
+        provider: primaryProvider,
+        fatigueMarker: "Failure",
+      },
+      {
+        date: "2026-07-01",
+        estimatedMax: 128.3,
+        actualWeight: 110,
+        recordedWeight: { value: 110, unit: "kg" },
+        actualReps: 5,
+        provider: primaryProvider,
+        fatigueMarker: "Failure",
+      },
+    ]);
     const restricted = await new StrengthProgressionRepository(context.db, userId, "UTC", {
       kind: "limited",
       paid: false,
@@ -223,6 +264,7 @@ describe("StrengthProgressionRepository database semantics", () => {
       sourceProviders: expect.arrayContaining([primaryProvider, mirrorProvider]),
     });
     expect(restricted.exercises[0]?.comparisons[0]?.latest).toBeNull();
+    expect(restricted.exercises[0]?.estimatedStrength).toBeUndefined();
     const futureActivity = randomUUID();
     await context.db.execute(sql`
       INSERT INTO fitness.activity (
@@ -237,7 +279,10 @@ describe("StrengthProgressionRepository database semantics", () => {
     await context.db.execute(sql`
       INSERT INTO fitness.strength_set (
         activity_id, exercise_id, exercise_index, set_index, set_type, weight_kg, reps, raw
-      ) VALUES (${futureActivity}::uuid, ${benchExercise}::uuid, 0, 0, 'working', 200, 5, '{}'::jsonb)
+      ) VALUES (
+        ${futureActivity}::uuid, ${benchExercise}::uuid, 0, 0, 'working', 200, 5,
+        '{"weight":200,"setTag":"Failure","exerciseName":"Bench Press (Barbell)","reportedWeightUnit":"kg","weightUnit":"kg","reps":5}'::jsonb
+      )
     `);
     const withFuture = await new StrengthProgressionRepository(
       context.db,
@@ -245,6 +290,10 @@ describe("StrengthProgressionRepository database semantics", () => {
       "UTC",
     ).listLoggedSetComparison(null);
     expect(withFuture.exercises[0]?.totalLoggedSets).toBe(3);
+    expect(withFuture.exercises[0]?.estimatedStrength?.history).toHaveLength(3);
+    expect(
+      withFuture.exercises[0]?.estimatedStrength?.history.map(({ actualWeight }) => actualWeight),
+    ).not.toContain(200);
     const recent = await new StrengthProgressionRepository(
       context.db,
       userId,
@@ -406,6 +455,33 @@ describe("StrengthProgressionRepository database semantics", () => {
           },
         ],
       },
+    ]);
+  });
+
+  it("applies the three-workout requirement after grouping separate exercise IDs", async () => {
+    const alias = randomUUID();
+    await context.db.execute(sql`
+      INSERT INTO fitness.exercise (id, name, equipment)
+      VALUES (${alias}::uuid, 'bench press', 'Barbell')
+    `);
+    await context.db.execute(sql`
+      UPDATE fitness.strength_set SET exercise_id = ${alias}::uuid
+      WHERE activity_id = ${latestActivity}::uuid AND set_index = 1 AND exercise_id = ${benchExercise}::uuid
+    `);
+
+    const { exercises } = await new StrengthProgressionRepository(
+      context.db,
+      userId,
+      "UTC",
+    ).listLoggedSetComparison(null);
+    const bench = exercises.find((exercise) => exercise.exerciseIds?.includes(alias));
+    expect(bench?.exerciseIds).toEqual([benchExercise, alias].sort());
+    expect(
+      bench?.estimatedStrength?.history.map(({ date, actualWeight }) => [date, actualWeight]),
+    ).toEqual([
+      ["2026-04-01", 90],
+      ["2026-05-01", 100],
+      ["2026-07-01", 110],
     ]);
   });
 });

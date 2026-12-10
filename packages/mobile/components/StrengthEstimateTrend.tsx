@@ -43,8 +43,13 @@ export function StrengthEstimateTrend({
   const selected = points.find((point) => point.sourceSetId === selectedId) ?? latest;
 
   const weight = (value: number) => formatMeasurementText(units.formatWeight(value));
-  const detail = (point: StrengthEstimate["history"][number]) =>
-    `${weight(point.estimatedMax)} estimated · ${loadFormatter.format(units.convertWeight(point.actualWeight))} ${units.weightLabel} × ${point.actualReps} reps`;
+  const detail = (point: StrengthEstimate["history"][number]) => {
+    const load =
+      point.recordedWeight?.unit === units.weightLabel
+        ? point.recordedWeight.value
+        : units.convertWeight(point.actualWeight);
+    return `${weight(point.estimatedMax)} estimated · ${loadFormatter.format(load)} ${units.weightLabel} × ${point.actualReps} reps`;
+  };
   const plottedWeights = points.map((point) => point.weight);
   const minimum = Math.min(...plottedWeights);
   const maximum = Math.max(...plottedWeights);

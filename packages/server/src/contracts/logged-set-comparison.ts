@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { estimatedOneRepMaxRowSchema } from "./strength-exercise-history.ts";
 
 const heaviestSetSchema = z.object({
   reps: z.number().int().positive(),
@@ -15,6 +16,7 @@ const exerciseSchema = z.object({
   exerciseIds: z.array(z.string().uuid()).optional(),
   exerciseName: z.string(),
   equipment: z.string().nullable(),
+  estimatedStrength: estimatedOneRepMaxRowSchema.optional(),
   totalLoggedSets: z.number().int().nonnegative(),
   sessions: z.array(
     z.object({

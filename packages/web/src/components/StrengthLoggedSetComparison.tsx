@@ -1,8 +1,7 @@
 import { formatDateMedium } from "@dofek/format/format";
 import { formatMeasurementText } from "@dofek/format/units";
 import { providerLabel } from "@dofek/providers/providers";
-import { loggedStrengthExerciseIdentity } from "@dofek/training/training";
-import type { LoggedSetComparison, StrengthExerciseHistoryRow } from "dofek-server/types";
+import type { LoggedSetComparison } from "dofek-server/types";
 import { useState } from "react";
 import {
   type StrengthProgressionRow,
@@ -19,17 +18,11 @@ export function StrengthLoggedSetComparison({
   loading = false,
   error,
   progressionRows,
-  strengthHistory,
 }: {
   data?: LoggedSetComparison;
   loading?: boolean;
   error?: { message: string } | null;
   progressionRows?: StrengthProgressionRow[];
-  strengthHistory?: {
-    data?: StrengthExerciseHistoryRow[];
-    loading?: boolean;
-    error?: { message: string } | null;
-  };
 }) {
   const units = useUnitConverter();
   const [exerciseKey, setExerciseKey] = useState<string | null>(null);
@@ -48,14 +41,6 @@ export function StrengthLoggedSetComparison({
     : undefined;
   const comparison =
     exercise?.comparisons.find((item) => item.reps === reps) ?? exercise?.comparisons[0];
-  const loggedIdentity = exercise ? loggedStrengthExerciseIdentity(exercise).key : null;
-  const matchingEstimates = loggedIdentity
-    ? strengthHistory?.data?.filter(
-        (row) =>
-          row.estimatedStrength && loggedStrengthExerciseIdentity(row).key === loggedIdentity,
-      )
-    : undefined;
-  const estimate = matchingEstimates?.length === 1 ? matchingEstimates[0]?.estimatedStrength : null;
   const weight = (value: number) => formatMeasurementText(units.formatWeight(value));
   return (
     <section className="card p-4 space-y-4">
@@ -109,24 +94,16 @@ export function StrengthLoggedSetComparison({
               Across {exercise.sessions.length} recorded sessions
             </p>
           </div>
-          {strengthHistory?.error ? (
-            <QueryStatePanel error={strengthHistory.error} height={72} />
-          ) : null}
-          {estimate ? (
-            <StrengthEstimateTrend estimate={estimate} key={exercise.exerciseId} />
-          ) : strengthHistory?.loading && !strengthHistory.error ? (
-            <QueryStatePanel
-              variant="loading"
-              height={72}
-              contextLabel="Estimated single-rep strength"
+          {exercise.estimatedStrength ? (
+            <StrengthEstimateTrend
+              estimate={exercise.estimatedStrength}
+              key={exercise.exerciseId}
             />
-          ) : strengthHistory && !strengthHistory.error ? (
+          ) : (
             <p className="text-sm text-muted">
-              {matchingEstimates && matchingEstimates.length > 1
-                ? "Multiple histories match this exercise. See Estimated single-rep strength for each history."
-                : "A strength trend needs three workouts with qualifying sets and recorded fatigue."}
+              A strength trend needs three workouts with qualifying sets and recorded fatigue.
             </p>
-          ) : null}
+          )}
           <details className="border-t border-border text-sm">
             <summary className="min-h-11 cursor-pointer content-center text-accent">
               Recorded sessions ({exercise.sessions.length})

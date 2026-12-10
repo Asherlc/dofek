@@ -1,70 +1,13 @@
 /** @vitest-environment jsdom */
 
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
-import { z } from "zod";
-
-vi.mock("./DofekChart.tsx", () => ({
-  DofekChart: ({
-    option,
-    empty,
-    emptyMessage,
-  }: {
-    option: { tooltip?: { formatter?: (point: { dataIndex: number }) => string } };
-    empty?: boolean;
-    emptyMessage?: string;
-  }) => (
-    <div
-      data-testid="estimated-max-chart"
-      data-option={JSON.stringify(option)}
-      data-empty={String(Boolean(empty))}
-      data-empty-message={emptyMessage}
-    >
-      {empty ? (
-        emptyMessage
-      ) : (
-        <div>{option.tooltip?.formatter?.({ dataIndex: 0 })?.split("<br/>").join(" ")}</div>
-      )}
-    </div>
-  ),
-}));
-
-import { EstimatedMaxChart } from "./EstimatedMaxChart.tsx";
+import { describe, expect, it } from "vitest";
+import { StrengthExerciseOrder } from "./StrengthExerciseOrder.tsx";
 
 const squat = {
   exerciseName: "Barbell Back Squat",
   equipment: null,
-  estimatedStrength: {
-    exerciseName: "Barbell Back Squat",
-    equipment: null,
-    history: [
-      {
-        date: "2026-05-01",
-        estimatedMax: 118,
-        actualWeight: 100,
-        actualReps: 5,
-        sourceSetId: "00000000-0000-4000-8000-000000000001",
-        provider: "strong-csv",
-        fatigueMarker: "Failure" as const,
-      },
-      {
-        date: "2026-07-01",
-        estimatedMax: 128,
-        actualWeight: 110,
-        actualReps: 5,
-        sourceSetId: "00000000-0000-4000-8000-000000000002",
-        provider: "strong-csv",
-        fatigueMarker: "Failure" as const,
-      },
-    ],
-    trend: {
-      direction: "increasing" as const,
-      summary: "Estimated max increased from first to latest estimate.",
-      changeMagnitudeKg: 10,
-      firstDate: "2026-05-01",
-      latestDate: "2026-07-01",
-    },
-  },
+  estimatedStrength: null,
   exerciseOrder: null,
 };
 
@@ -110,15 +53,6 @@ const squatWithOrder = {
   },
 };
 
-const chartOptionSchema = z.object({
-  series: z.array(z.object({ name: z.string() })),
-});
-
-function chartOption(): z.infer<typeof chartOptionSchema> {
-  const chart = screen.getByTestId("estimated-max-chart");
-  return chartOptionSchema.parse(JSON.parse(chart.dataset.option ?? "{}"));
-}
-
 function selectorSummary() {
   const trigger = screen.getByText("Exercise").closest("button");
   if (!(trigger instanceof HTMLElement)) throw new Error("Expected exercise selector trigger");
@@ -129,24 +63,14 @@ function openSelector() {
   fireEvent.click(selectorSummary());
 }
 
-describe("EstimatedMaxChart eligibility and tooltip", () => {
-  it("explains the minimum when the chart has no trend", () => {
-    render(<EstimatedMaxChart exercises={[]} />);
-    expect(
-      screen.getByText("A trend needs three workouts with qualifying sets and recorded fatigue."),
-    ).toBeInTheDocument();
-  });
-
-  it("shows the recorded load, repetitions, and fatigue evidence in the tooltip", () => {
-    render(<EstimatedMaxChart exercises={[squat]} />);
-    expect(screen.getByText(/Recorded set · 100.0 kg × 5/)).toBeInTheDocument();
-    expect(screen.getByText(/Strong set tag · Failure/)).toBeInTheDocument();
-  });
+it("shows when there is no exercise order evidence in the selected period", () => {
+  render(<StrengthExerciseOrder exercises={[squat]} />);
+  expect(screen.getByText("No exercise order evidence in this period")).toBeInTheDocument();
 });
 
-describe("EstimatedMaxChart exercise selector", () => {
+describe("StrengthExerciseOrder exercise selector", () => {
   it("opens a native disclosure, focuses search, filters, and selects with focus returned to the trigger", () => {
-    render(<EstimatedMaxChart exercises={[squat, orderOnlyPullUp]} />);
+    render(<StrengthExerciseOrder exercises={[squatWithOrder, orderOnlyPullUp]} />);
 
     openSelector();
     const search = screen.getByRole("searchbox", { name: "Search exercises" });
@@ -163,7 +87,7 @@ describe("EstimatedMaxChart exercise selector", () => {
   });
 
   it("closes with Escape and returns focus to the trigger; no-results message for an unmatched search", () => {
-    render(<EstimatedMaxChart exercises={[squat, orderOnlyPullUp]} />);
+    render(<StrengthExerciseOrder exercises={[squatWithOrder, orderOnlyPullUp]} />);
 
     openSelector();
     const search = screen.getByRole("searchbox", { name: "Search exercises" });
@@ -176,7 +100,7 @@ describe("EstimatedMaxChart exercise selector", () => {
   });
 
   it("closes with Escape from an option button and returns focus to the trigger", () => {
-    render(<EstimatedMaxChart exercises={[squat, orderOnlyPullUp]} />);
+    render(<StrengthExerciseOrder exercises={[squatWithOrder, orderOnlyPullUp]} />);
 
     openSelector();
     fireEvent.keyDown(screen.getByRole("button", { name: "Barbell Back Squat" }), {
@@ -187,33 +111,14 @@ describe("EstimatedMaxChart exercise selector", () => {
     expect(selectorSummary()).toHaveFocus();
   });
 
-  it("keeps order-only lifts selectable with an accurate chart empty state", () => {
-    render(<EstimatedMaxChart exercises={[squat, orderOnlyPullUp]} />);
-
-    openSelector();
-    fireEvent.click(screen.getByRole("button", { name: "Weighted Pull Up" }));
-
-    expect(screen.getByTestId("estimated-max-chart")).toHaveAttribute("data-empty", "true");
-    expect(screen.getByTestId("estimated-max-chart")).toHaveAttribute(
-      "data-empty-message",
-      "A trend needs three workouts with qualifying sets and recorded fatigue.",
-    );
-    expect(chartOption().series).toHaveLength(0);
-  });
-
   it("does not pair same-name lifts with different equipment", () => {
     render(
-      <EstimatedMaxChart
+      <StrengthExerciseOrder
         exercises={[
           {
-            ...squat,
+            ...squatWithOrder,
             exerciseName: "Chest Press",
             equipment: "FREE-WEIGHT",
-            estimatedStrength: {
-              ...squat.estimatedStrength,
-              exerciseName: "Chest Press",
-              equipment: "FREE-WEIGHT",
-            },
           },
           { ...orderOnlyPullUp, exerciseName: "Chest Press", equipment: "FREE_WEIGHT" },
         ]}
@@ -223,17 +128,17 @@ describe("EstimatedMaxChart exercise selector", () => {
     openSelector();
     fireEvent.click(screen.getByRole("button", { name: /FREE_WEIGHT/ }));
 
-    expect(screen.getByTestId("estimated-max-chart")).toHaveAttribute("data-empty", "true");
+    expect(screen.getByRole("region", { name: "Exercise order evidence" })).toHaveTextContent(
+      "Jun 1, 2026",
+    );
   });
 });
 
-describe("EstimatedMaxChart order evidence", () => {
-  it("places the condensed callout above the chart with observed date and position and a closed table", () => {
-    render(<EstimatedMaxChart exercises={[squatWithOrder]} />);
+describe("StrengthExerciseOrder order evidence", () => {
+  it("shows the observed date and position with a closed set table", () => {
+    render(<StrengthExerciseOrder exercises={[squatWithOrder]} />);
 
     const callout = screen.getByRole("region", { name: "Exercise order evidence" });
-    const chart = screen.getByTestId("estimated-max-chart");
-    expect(callout.compareDocumentPosition(chart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(callout).toHaveTextContent("May 20, 2026");
     expect(callout).toHaveTextContent("exercise 3");
     expect(callout).toHaveTextContent(/If getting stronger at Barbell Back Squat is a priority/);
@@ -243,7 +148,7 @@ describe("EstimatedMaxChart order evidence", () => {
   });
 
   it("suggests keeping the lift first when the latest verified position is first", () => {
-    render(<EstimatedMaxChart exercises={[orderOnlyPullUp]} />);
+    render(<StrengthExerciseOrder exercises={[orderOnlyPullUp]} />);
 
     const callout = screen.getByRole("region", { name: "Exercise order evidence" });
     expect(callout).toHaveTextContent(
@@ -252,7 +157,7 @@ describe("EstimatedMaxChart order evidence", () => {
   });
 
   it("does not suggest keeping first when the latest verified position is later", () => {
-    render(<EstimatedMaxChart exercises={[squatWithOrder]} />);
+    render(<StrengthExerciseOrder exercises={[squatWithOrder]} />);
 
     const callout = screen.getByRole("region", { name: "Exercise order evidence" });
     expect(callout).not.toHaveTextContent("keep it first");
@@ -280,7 +185,7 @@ describe("EstimatedMaxChart order evidence", () => {
         },
       },
     };
-    render(<EstimatedMaxChart exercises={[skipped]} />);
+    render(<StrengthExerciseOrder exercises={[skipped]} />);
 
     const table = screen.getByRole("table", { name: "Set-number comparison" });
     expect(within(table).getAllByRole("row")).toHaveLength(4);
@@ -292,7 +197,7 @@ describe("EstimatedMaxChart order evidence", () => {
   });
 
   it("aligns both sessions by set number with missing cells marked and actual units and reps", () => {
-    render(<EstimatedMaxChart exercises={[orderOnlyPullUp]} />);
+    render(<StrengthExerciseOrder exercises={[orderOnlyPullUp]} />);
 
     const table = screen.getByRole("table", { name: "Set-number comparison" });
     expect(within(table).getByText(/May 1, 2026/)).toBeInTheDocument();
@@ -301,14 +206,5 @@ describe("EstimatedMaxChart order evidence", () => {
     expect(within(table).getByText("25.5 kg × 5")).toBeInTheDocument();
     expect(within(table).getByText("45 lbs × 3")).toBeInTheDocument();
     expect(within(table).getByText("Not recorded")).toBeInTheDocument();
-  });
-
-  it("shows the estimated-strength trend summary for a lift with estimates", () => {
-    render(<EstimatedMaxChart exercises={[squat]} />);
-
-    expect(
-      screen.getByText("Estimated max increased from first to latest estimate."),
-    ).toBeVisible();
-    expect(screen.getByText("May 1 – Jul 1")).toBeVisible();
   });
 });

@@ -118,6 +118,137 @@ describe("StrengthProgressionRepository", () => {
     });
   });
 
+  it("combines aliases before choosing the best estimate from each qualifying workout", async () => {
+    const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, "0")}`;
+    const benchExercise = id(201);
+    const benchAlias = id(202);
+    const squatExercise = id(203);
+    const workout = (
+      day: number,
+      weight: number,
+      {
+        exerciseId = benchExercise,
+        exerciseName = "Bench Press",
+        setIndex = 0,
+        tagged = true,
+      } = {},
+    ) => {
+      const date = `2026-07-${String(day).padStart(2, "0")}`;
+      const activityNumber = day + (exerciseId === squatExercise ? 100 : 0);
+      const activityId = id(activityNumber);
+      return {
+        ...baseRow,
+        activity_id: activityId,
+        activity_started_at: `${date}T18:00:00.000Z`,
+        activity_ended_at: `${date}T19:00:00.000Z`,
+        session_date: date,
+        set_activity_id: activityId,
+        set_provider: "strong-csv",
+        exercise_id: exerciseId,
+        exercise_name: exerciseName,
+        set_id: id(activityNumber * 10 + setIndex),
+        set_index: setIndex,
+        weight_kg: weight,
+        raw: {
+          weight,
+          reps: 5,
+          weightUnit: "kg",
+          reportedWeightUnit: "kg",
+          exerciseName: `${exerciseName} (Barbell)`,
+          setTag: tagged ? "Failure" : "Working",
+        },
+      };
+    };
+
+    const winner = workout(1, 100);
+    const alias = { exerciseId: benchAlias, exerciseName: "bench press" };
+    const squat = { exerciseId: squatExercise, exerciseName: "Squat" };
+    const result = await new StrengthProgressionRepository(
+      executeDb([
+        workout(29, 120, alias),
+        workout(1, 95, { setIndex: 1 }),
+        workout(1, 100, { setIndex: 2 }),
+        winner,
+        { ...workout(1, 90, { setIndex: 3 }), set_id: id(9) },
+        workout(1, 200, { setIndex: 4, tagged: false }),
+        workout(1, 100, { setIndex: 5 }),
+        workout(8, 105),
+        workout(15, 110, alias),
+        workout(22, 115, alias),
+        { ...workout(20, 100), reps: null },
+        { ...workout(21, 100), weight_kg: null },
+        workout(1, 100, squat),
+        workout(8, 110, squat),
+        workout(15, 200, { ...squat, tagged: false }),
+      ]),
+      baseRow.activity_id,
+      "UTC",
+    ).listLoggedSetComparison(null);
+
+    expect(result.exercises).toHaveLength(2);
+    const bench = result.exercises.find(({ exerciseId }) => exerciseId === benchExercise);
+    expect(bench).toMatchObject({
+      exerciseIds: [benchExercise, benchAlias],
+      exerciseName: "Bench Press",
+      equipment: "Barbell",
+    });
+    expect(bench?.sessions).toHaveLength(5);
+    const history = bench?.estimatedStrength?.history;
+    expect(history?.map(({ date, estimatedMax }) => [date, estimatedMax])).toEqual([
+      ["2026-07-01", 116.7],
+      ["2026-07-08", 122.5],
+      ["2026-07-15", 128.3],
+      ["2026-07-22", 134.1],
+      ["2026-07-29", 140],
+    ]);
+    expect(history?.[0]).toMatchObject({
+      actualWeight: 100,
+      actualReps: 5,
+      sourceSetId: winner.set_id,
+      provider: "strong-csv",
+      fatigueMarker: "Failure",
+      recordedWeight: { value: 100, unit: "kg" },
+    });
+    expect(bench?.estimatedStrength).toMatchObject({
+      exerciseName: "Bench Press",
+      equipment: "Barbell",
+      trend: {
+        direction: "increasing",
+        changeMagnitudeKg: 23.3,
+        firstDate: "2026-07-01",
+        latestDate: "2026-07-29",
+      },
+    });
+    expect(
+      result.exercises.find(({ exerciseId }) => exerciseId === squatExercise)?.estimatedStrength,
+    ).toBeUndefined();
+
+    const morning = workout(8, 45.359);
+    const sameDay = await new StrengthProgressionRepository(
+      executeDb([
+        winner,
+        {
+          ...morning,
+          session_date: "2026-07-01",
+          activity_started_at: "2026-07-01T08:00:00.000Z",
+          raw: { ...morning.raw, weight: 100, weightUnit: "lbs", reportedWeightUnit: "lbs" },
+        },
+        {
+          ...workout(15, 110, alias),
+          session_date: "2026-07-01",
+          activity_started_at: "2026-07-01T08:00:00.000Z",
+        },
+      ]),
+      baseRow.activity_id,
+      "UTC",
+    ).listLoggedSetComparison(null);
+    expect(sameDay.exercises[0]?.estimatedStrength?.history).toMatchObject([
+      { actualWeight: 45.359, recordedWeight: { value: 100, unit: "lbs" } },
+      { actualWeight: 110 },
+      { actualWeight: 100 },
+    ]);
+  });
+
   it.each([
     ["Bicep Curl", "Dumbbell", " BICEP  CURL - Dumbbell ", " dumbbell ", 1],
     ["Press", "İp", "Press - İp", "İp", 1],

@@ -1,9 +1,8 @@
 import { formatDateMedium } from "@dofek/format/format";
 import { formatMeasurementText, type UnitConverter } from "@dofek/format/units";
 import { providerLabel } from "@dofek/providers/providers";
-import { loggedStrengthExerciseIdentity } from "@dofek/training/training";
 import { Ionicons } from "@expo/vector-icons";
-import type { LoggedSetComparison, StrengthExerciseHistoryRow } from "dofek-server/types";
+import type { LoggedSetComparison } from "dofek-server/types";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { openExternalUrl } from "../lib/open-external-url";
@@ -23,18 +22,12 @@ export function StrengthLoggedSetComparison({
   error,
   units,
   progressionRows,
-  strengthHistory,
 }: {
   data?: LoggedSetComparison;
   loading?: boolean;
   error?: { message: string } | null;
   units: UnitConverter;
   progressionRows?: StrengthProgressionRow[];
-  strengthHistory?: {
-    data?: StrengthExerciseHistoryRow[];
-    loading?: boolean;
-    error?: { message: string } | null;
-  };
 }) {
   const [exerciseKey, setExerciseKey] = useState<string | null>(null);
   const [reps, setReps] = useState<number | null>(null);
@@ -54,14 +47,6 @@ export function StrengthLoggedSetComparison({
     : undefined;
   const comparison =
     exercise?.comparisons.find((item) => item.reps === reps) ?? exercise?.comparisons[0];
-  const loggedIdentity = exercise ? loggedStrengthExerciseIdentity(exercise).key : null;
-  const matchingEstimates = loggedIdentity
-    ? strengthHistory?.data?.filter(
-        (row) =>
-          row.estimatedStrength && loggedStrengthExerciseIdentity(row).key === loggedIdentity,
-      )
-    : undefined;
-  const estimate = matchingEstimates?.length === 1 ? matchingEstimates[0]?.estimatedStrength : null;
   const weight = (value: number) => formatMeasurementText(units.formatWeight(value));
   return (
     <View style={styles.card}>
@@ -112,24 +97,17 @@ export function StrengthLoggedSetComparison({
               <Text style={styles.meta}>Across {exercise.sessions.length} recorded sessions</Text>
             </View>
           </View>
-          {strengthHistory?.error ? (
-            <QueryStatePanel
-              variant="error"
-              message={strengthHistory.error.message}
-              minHeight={72}
+          {exercise.estimatedStrength ? (
+            <StrengthEstimateTrend
+              estimate={exercise.estimatedStrength}
+              key={exercise.exerciseId}
+              units={units}
             />
-          ) : null}
-          {estimate ? (
-            <StrengthEstimateTrend estimate={estimate} key={exercise.exerciseId} units={units} />
-          ) : strengthHistory?.loading && !strengthHistory.error ? (
-            <QueryStatePanel variant="loading" minHeight={72} />
-          ) : strengthHistory && !strengthHistory.error ? (
+          ) : (
             <Text style={styles.meta}>
-              {matchingEstimates && matchingEstimates.length > 1
-                ? "Multiple histories match this exercise. See Estimated single-rep strength for each history."
-                : "A strength trend needs three workouts with qualifying sets and recorded fatigue."}
+              A strength trend needs three workouts with qualifying sets and recorded fatigue.
             </Text>
-          ) : null}
+          )}
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: sessionsExpanded }}

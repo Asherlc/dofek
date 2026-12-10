@@ -19,6 +19,21 @@ it("preserves fractional precision in the recorded load", () => {
   expect(screen.getByText(/82.55 kg × 8 reps/)).toBeTruthy();
 });
 
+it("shows the recorded load when its units match the display units", () => {
+  const point = estimatedStrengthFixture.history[0];
+  if (!point) throw new Error("Expected a workout");
+  const history = [
+    { ...point, actualWeight: 22.68, recordedWeight: { value: 50, unit: "lbs" as const } },
+  ];
+  render(
+    <StrengthEstimateTrend
+      estimate={{ ...estimatedStrengthFixture, history }}
+      units={new UnitConverter("imperial")}
+    />,
+  );
+  expect(screen.getByText(/50\.0 lbs × 8 reps/)).toBeTruthy();
+});
+
 it("uses the selected workout's estimate and the actual set that produced it", () => {
   render(
     <StrengthEstimateTrend
