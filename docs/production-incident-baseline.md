@@ -42444,6 +42444,8 @@ Local qualification and CI are separate from production throughput acceptance. T
   next successful analytics refresh. For a future mismatch, compare the group
   row in both databases before inspecting the rendered title or icon.
   [Activity deduplication runbook](clickhouse-activity-dedup-runbook.md)
+- **Remaining production risk.** The mismatch may persist in production until
+  this fix is deployed and a successful analytics refresh completes.
 
 ### PR validation follow-up
 

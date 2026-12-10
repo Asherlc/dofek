@@ -101,7 +101,20 @@ it("publishes the Postgres group classification through dbt and the legacy Click
     const migration = createMigration();
     if (!migration.run) throw new Error("Expected an executable activity group type migration");
     await migration.run({ command: ({ query }) => run(query) }, context.connectionString);
-    expect(await readLegacy()).toEqual([]);
+    // Pending compatibility row: raw CDC has the group but dbt has not published
+    // classification yet. The row stays visible with NULL classification/modality
+    // (not dropped) so legacy consumers keep membership/origin context.
+    expect(await readLegacy()).toEqual([
+      { id: groupId, canonical_type: null, modality: null, name: "Power Zone Ride" },
+    ]);
+    expect(
+      await read(
+        `SELECT activity_id, member_activity_id FROM ${database}.v_activity_members WHERE activity_id = '${groupId}' ORDER BY member_activity_id`,
+      ),
+    ).toEqual([
+      { activity_id: groupId, member_activity_id: activityId },
+      { activity_id: groupId, member_activity_id: linkedActivityId },
+    ]);
 
     await refresh();
     expect(await readPublished()).toEqual([

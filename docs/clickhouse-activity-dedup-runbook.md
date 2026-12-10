@@ -21,18 +21,77 @@ sport filters, and analytics use the resolved group type. Sensor selection uses
 the group's source samples. See the [ClickHouse source migration](../src/db/clickhouse-migrations/0137_activity_group_type.ts)
 and [PostgreSQL table engine](https://clickhouse.com/docs/reference/engines/table-engines/integrations/postgresql).
 
+The [deduped activities model](../analytics/models/read_models/deduped_activities.sql)
+joins the live Postgres group catalog by owner and group ID. When a group is
+deleted or merged in Postgres, dbt writes a tombstone for its previously
+published ClickHouse row. The [legacy view](../src/db/clickhouse-activity-origin.ts)
+honors that tombstone while raw CDC catches up. Before the first publication
+of a group, the legacy view exposes its members and title with null
+`canonical_type` and `modality`.
+
 When an activity card and detail page disagree on the sport, compare
 `canonical_type` and `modality` by owner and group ID in `fitness.v_activity_group`
 and `analytics.deduped_activities FINAL`. For a lagging projection, check the last
-successful analytics build and its source connection. The source table definition
-holds its Postgres connection settings. Update that definition during a
-Postgres endpoint or credential rotation and verify a scoped analytics build.
+successful analytics build and its source connection.
 
-Activity title search indexes the same group type. The revised publication
-checkpoint replays existing titles through the usual bounded analytics build.
-Search uses its existing indexing status until that replay finishes.
-See the [publisher](../src/activity-search/publisher.ts) and
-[Activities search setup](../deploy/README.md#activities-search).
+Activity title search indexes the same group type. A canonical replay
+restarts bounded publication using the existing checkpoint document and
+preserves readiness for established indexes. Search sport filters can lag
+until replay reaches those records. Fresh indexes become searchable when
+their initial publication finishes. Account erasure uses the same
+checkpoint throughout. See the [publisher](../src/activity-search/publisher.ts)
+and [Activities search setup](../deploy/README.md#activities-search).
+
+### Rotating the Postgres source-table connection
+
+Use a new versioned ClickHouse migration to replace
+`postgres_fitness.activity_group_type`. The [migrator](../src/db/run-migrate.ts)
+passes the runtime `DATABASE_URL` to ClickHouse migrations. Follow
+[migration 0137](../src/db/clickhouse-migrations/0137_activity_group_type.ts)
+to turn that URL into PostgreSQL table-engine arguments.
+
+1. If the rotation must keep both credentials usable during the swap (for
+   validation and rollback), provision a separately authorized Postgres login
+   through committed configuration/migration before the swap and keep the old
+   login usable. A role has a single password
+   ([ALTER ROLE](https://www.postgresql.org/docs/current/sql-alterrole.html)),
+   so changing one role's password in place cannot overlap old and new
+   credentials. Point the runtime `DATABASE_URL` at the new login for the
+   migration; never hard-code credentials in the migration module.
+2. In the next numbered migration registered in
+   [`registry.ts`](../src/db/clickhouse-migrations/registry.ts), first read
+   `comment` from [`system.tables`](https://clickhouse.com/docs/reference/system-tables/tables)
+   for the live table name. Give the staged replacement
+   (`postgres_fitness.activity_group_type_next`, same Atomic database, same
+   columns `id`, `user_id`, `canonical_type`, `modality`, PostgreSQL engine
+   pointing at `fitness.v_activity_group` with the new connection details) one
+   migration-specific nonsecret table `COMMENT` as its marker. If the live
+   table already carries that marker, skip the exchange: a retry after the
+   exchange committed but before the migration journal recorded it must not
+   swap the names back.
+3. Otherwise validate the staged table before swapping — its columns match
+   the live source table and a bounded read returns the expected
+   owner-scoped rows — then exchange the names atomically:
+
+   ```sql
+   EXCHANGE TABLES postgres_fitness.activity_group_type
+   AND postgres_fitness.activity_group_type_next;
+   ```
+
+   [EXCHANGE TABLES](https://clickhouse.com/docs/reference/statements/exchange)
+   swaps the names atomically in an Atomic database.
+4. Deploy through the normal migrator, then run the scoped analytics build
+   and verification for a known group from the
+   [read-model runbook](clickhouse-read-model-deploy-runbook.md#recording-origin-rollout)
+   (owner-scoped inputs per the
+   [canonical encoder](../analytics/README.md#scoped-activity-input)): the
+   group in `analytics.deduped_activities FINAL` must match
+   `fitness.v_activity_group` for the same owner and group ID.
+5. After the scoped build succeeds, remove the retired definition with a
+   committed cleanup migration. Retire the old login after its other
+   consumers have moved. If validation fails before cleanup, restore the old
+   runtime `DATABASE_URL` and deploy a new compensating migration to exchange
+   the live table with the retained old definition. Repeat the scoped build.
 
 ## Required Shape
 

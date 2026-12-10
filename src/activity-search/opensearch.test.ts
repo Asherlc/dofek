@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ActivitySearchIndex, firstActivityId } from "./opensearch.ts";
 
 const endpoint = "https://search.example.test";
@@ -24,11 +24,11 @@ beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
-function index() {
+function index(Index = ActivitySearchIndex) {
   const url = new URL(endpoint);
   url.username = fixtureUsername;
   url.password = fixturePassword;
-  return new ActivitySearchIndex(url.href);
+  return new Index(url.href);
 }
 
 function runMutation<T>(request: (requestId: string) => Promise<T>) {
@@ -187,7 +187,11 @@ describe("ActivitySearchIndex", () => {
   });
 
   it("round trips the checkpoint, readiness, and publication revision", async () => {
+    // Evaluate the schema inside this test so mutation testing exercises its initialization.
+    vi.resetModules();
+    const { ActivitySearchIndex: ReloadedIndex } = await import("./opensearch.ts");
     const state = { checkpoint, ready: true, publicationRevision: 2 };
+    const searchIndex = index(ReloadedIndex);
     server.use(
       http.post(`${indexPath}/_bulk`, async ({ request }) => {
         expect(
@@ -204,8 +208,8 @@ describe("ActivitySearchIndex", () => {
       }),
     );
 
-    await index().saveState(state, runMutation);
-    await expect(index().loadState()).resolves.toEqual(state);
+    await searchIndex.saveState(state, runMutation);
+    await expect(searchIndex.loadState()).resolves.toEqual(state);
   });
 
   it("checks deletion in the account's documents and rejects a partial erase", async () => {
