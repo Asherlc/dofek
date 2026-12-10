@@ -84,6 +84,52 @@ final class WhoopBleFrameParserTests: XCTestCase {
 
     // MARK: - IMU sample extraction
 
+    func testHistoricalR21PreservesSamplesAndTheirSourceTime() throws {
+        var payload = Data(count: 1232)
+        payload[0] = 0x2F
+        payload[1] = 21
+        payload[2] = 0x80
+        payload[7] = 1
+        writeInt16LE(&payload, offset: 11, value: 8192)
+        writeInt16LE(&payload, offset: 16, value: 100)
+        writeInt16LE(&payload, offset: 20, value: 4096)
+        writeInt16LE(&payload, offset: 622, value: 100)
+        // Set independent channel values on the last sample of the frame.
+        writeInt16LE(&payload, offset: 418, value: -8192)
+        writeInt16LE(&payload, offset: 618, value: 2048)
+        writeInt16LE(&payload, offset: 830, value: 164)
+        writeInt16LE(&payload, offset: 1030, value: -328)
+        writeInt16LE(&payload, offset: 1230, value: 492)
+        let bytes = buildMaverickFrame(payload: payload)
+        let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(bytes))
+        let samples = WhoopBleFrameParser.extractImuSamples(from: frame)
+
+        XCTAssertEqual(samples.count, 100)
+        let first = try XCTUnwrap(samples.first)
+        let last = try XCTUnwrap(samples.last)
+        XCTAssertEqual(first.accelerometerX, 1)
+        XCTAssertEqual(last.accelerometerY, -2)
+        XCTAssertEqual(last.accelerometerZ, 0.5)
+        XCTAssertEqual(last.gyroscopeX, 10 * .pi / 180, accuracy: 0.0001)
+        XCTAssertEqual(last.gyroscopeY, -20 * .pi / 180, accuracy: 0.0001)
+        XCTAssertEqual(last.gyroscopeZ, 30 * .pi / 180, accuracy: 0.0001)
+        XCTAssertEqual(WhoopBleSampleSerializer.recordedTime(first), 1.25)
+        XCTAssertEqual(WhoopBleSampleSerializer.recordedTime(last), 2.24, accuracy: 0.0001)
+        let record = try XCTUnwrap(WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: [:]))
+        XCTAssertEqual(record.sourceTime, 1.25)
+        XCTAssertEqual(record.payload["frameHex"] as? String, bytes.map { String(format: "%02x", $0) }.joined())
+    }
+
+    func testHistoricalSensorRecordWithZeroClockUsesReceptionTime() throws {
+        for (layout, length) in [(18, 112), (21, 1232), (26, 76)] {
+            var body = Data([0x2F, UInt8(layout), 0x80]) + Data(count: length - 3)
+            writeInt16LE(&body, offset: 11, value: 8192)
+            let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(buildMaverickFrame(payload: body)))
+            let record = try XCTUnwrap(WhoopBleSensorRecord.serialize(frame: frame, deviceInfo: [:]))
+            XCTAssertNil(record.sourceTime, "Layout \(layout) must fall back to reception time")
+        }
+    }
+
     func testExtractImuSamplesFromRealtimeIMU() throws {
         var payload = Data(count: 28 + 2 * 12)
         payload[0] = WhoopBleConstants.packetTypeRealtimeIMU

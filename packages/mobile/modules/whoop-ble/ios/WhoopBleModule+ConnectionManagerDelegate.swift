@@ -8,7 +8,7 @@ private struct WhoopNotificationSamples {
     var receivedLiveImu = false
     var realtime: [WhoopRealtimeDataSample] = []
     var records: [WhoopBleSensorRecord] = []
-    var retainedR18Frames = IndexSet()
+    var retainedHistoricalFrames = IndexSet()
     var historicalImuIndices = IndexSet()
 }
 
@@ -19,6 +19,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         cmdFrameParser.reset()
         managedHistoryPeripheralId = nil
         historyOffload.reset()
+        fullHistoryRecording = WhoopBleFullHistoryRecording()
     }
 
     func connectionManagerDidBecomeReady(
@@ -35,13 +36,15 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
             peripheralId: peripheral.identifier.uuidString,
             peripheralName: peripheral.name,
             wasStreaming: wasStreaming,
-            supportsManagedHistory: supportsManagedHistory
+            supportsManagedHistory: supportsManagedHistory,
+            supportsFullHistory: manager.hasCmdResponseCharacteristic && service == WhoopBleConstants.maverickServiceUUID
         )
     }
 
     /// Publish and activate notification readiness on the connection manager's BLE queue.
     func publishReadyConnection(
-        peripheralId: String, peripheralName: String?, wasStreaming: Bool, supportsManagedHistory: Bool = false
+        peripheralId: String, peripheralName: String?, wasStreaming: Bool, supportsManagedHistory: Bool = false,
+        supportsFullHistory: Bool = false
     ) {
         guard !captureSuspended, captureFailure == nil else {
             connectionManager.disconnect()
@@ -50,6 +53,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         lastKnownDeviceId = peripheralId
         lastKnownDeviceName = peripheralName
         lastKnownHistorySupported = supportsManagedHistory
+        lastKnownFullHistorySupported = supportsFullHistory
         if supportsManagedHistory, let identifier = UUID(uuidString: peripheralId) {
             do {
                 if try uploader.isManagedHistoryEnabled(for: identifier) { managedHistoryPeripheralId = identifier }
@@ -81,6 +85,8 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
             // A restored stream restarts the motion grace; raw bytes alone do not.
             watchdog.setImuExpected(true)
         }
+        applyFullHistoryRecording()
+        if fullHistoryRecording.status == .waiting { emitDeviceState() }
         if wasStreaming {
             startManagedHistoryIfEnabled()
             historyObserver.begin(
@@ -100,6 +106,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
     ) {
         watchdog.stop()
         stopManagedHistory()
+        fullHistoryRecording = WhoopBleFullHistoryRecording()
         historyObserver.finish(reason: .disconnect)
         frameParser.reset()
         cmdFrameParser.reset()
@@ -120,6 +127,47 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
 
     func connectionManager(_: WhoopBleConnectionManager, didUpdateUnsupportedDevice _: Bool) {
         emitDeviceState()
+    }
+
+    func deviceSummaryPayload() throws -> [String: Any] {
+        try connectionManager.syncOnBleQueue {
+            let connectedPeripheral = connectionManager.connectedPeripheral
+            let rejected = connectionManager.rejectedUnsupportedPeripheral
+            let peripheralId: String?
+            let peripheralName: String?
+            if let rejected {
+                peripheralId = rejected.id.uuidString
+                peripheralName = rejected.name
+            } else {
+                peripheralId = connectedPeripheral?.identifier.uuidString ?? lastKnownDeviceId
+                peripheralName = connectedPeripheral?.name ?? lastKnownDeviceName
+            }
+            let battery = connectionManager.batteryStatus
+            var summary: [String: Any] = [
+                "id": (peripheralId as Any?) ?? NSNull(),
+                "name": (peripheralName as Any?) ?? NSNull(),
+                "connectionState": connectionManager.state.rawValue,
+                "imuBufferedSamples": try uploader.sampleCount(stream: .imu),
+                "realtimeBufferedSamples": try uploader.sampleCount(stream: .realtime),
+                "battery": [
+                    "percentage": (battery.percentage as Any?) ?? NSNull(),
+                    "isCharging": (battery.isCharging as Any?) ?? NSNull(),
+                ],
+                "unsupportedDevice": connectionManager.unsupportedDevice,
+            ]
+            if lastKnownHistorySupported, let peripheralId, peripheralId == lastKnownDeviceId,
+               let identifier = UUID(uuidString: peripheralId) {
+                summary["managedHistoryEnabled"] = try uploader.isManagedHistoryEnabled(for: identifier)
+            }
+            if lastKnownFullHistorySupported, let peripheralId, peripheralId == lastKnownDeviceId,
+               let identifier = UUID(uuidString: peripheralId) {
+                let preference = try uploader.fullHistoryPreference(for: identifier)
+                summary["fullHistoryRecordingEnabled"] = preference == .enabled
+                summary["fullHistoryRecordingStatus"] = fullHistoryRecording.status(for: preference).rawValue
+                summary["fullHistoryRecordingError"] = fullHistoryRecording.error
+            }
+            return summary
+        }
     }
 
     func connectionManager(
@@ -149,7 +197,9 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         if let name = manager.connectedPeripheral?.name, !name.isEmpty { deviceInfo["name"] = String(name.prefix(200)) }
         let batch = collectNotificationSamples(frames, deviceInfo: deviceInfo, receivedAt: receivedAt)
         if batch.receivedLiveImu { watchdog.recordImuReceived() }
-        captureDiagnostics.recordParsed(imuCount: batch.imu.count, realtimeSamples: batch.realtime)
+        captureDiagnostics.recordParsed(
+            imuCount: batch.imu.count - batch.historicalImuIndices.count, realtimeSamples: batch.realtime
+        )
 
         do {
             try persistSamples(
@@ -163,7 +213,8 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
 
         for (index, frame) in frames.enumerated() {
             historyOffload.receiveCommittedFrame(
-                frame, historicalRecordRetained: batch.retainedR18Frames.contains(index), send: sendHistoryCommand
+                frame, historicalRecordRetained: batch.retainedHistoricalFrames.contains(index),
+                send: sendHistoryCommand
             )
         }
         // Persistence and this notification's whole frame loop have run, so a
@@ -185,7 +236,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
             )
             if let sensorRecord {
                 batch.records.append(sensorRecord)
-                if isBiometricR18 { batch.retainedR18Frames.insert(index) }
+                if WhoopBleSensorRecord.hasCapturedHistoricalLayout(frame) { batch.retainedHistoricalFrames.insert(index) }
             }
             packetTypeCounts[frame.packetType, default: 0] += 1
             if packetTypeCounts[frame.packetType] == 1 {
@@ -198,7 +249,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
             }
 
             let samples = WhoopBleFrameParser.extractImuSamples(from: frame)
-            if !samples.isEmpty, frame.packetType != WhoopBleConstants.packetTypeHistoricalIMU {
+            if !samples.isEmpty, !frame.isHistoricalImuPacket {
                 batch.receivedLiveImu = true
             }
 
@@ -224,7 +275,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
                     }
                 )
             )
-            if historyObserver.isActive, frame.packetType == WhoopBleConstants.packetTypeHistoricalIMU, !samples.isEmpty {
+            if frame.isHistoricalImuPacket, !samples.isEmpty {
                 batch.historicalImuIndices.insert(integersIn: imuStart..<(imuStart + samples.count))
             }
             if let realtimeData = WhoopBleFrameParser.extractRealtimeData(from: frame) {
@@ -243,7 +294,13 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
             return
         }
         totalSamplesExtracted += UInt64(imu.count)
-        publishOrientation(imu)
+        if historicalImuIndices.isEmpty {
+            publishOrientation(imu)
+        } else if historicalImuIndices.count < imu.count {
+            publishOrientation(imu.enumerated().compactMap { index, sample in
+                historicalImuIndices.contains(index) ? nil : sample
+            })
+        }
         let historicalResult = try uploader.append(deviceId: deviceId, samplesByStream: [
             .realtime: WhoopBleSampleSerializer.realtime(realtime),
             .imu: WhoopBleSampleSerializer.imu(imu),
@@ -277,6 +334,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
 
         let frames = cmdFrameParser.feed(data)
         for frame in frames {
+            receiveFullHistoryRecordingReply(frame)
             if !captureSuspended, captureFailure == nil {
                 historyOffload.receiveCommandResponse(frame, send: sendHistoryCommand)
             } else {

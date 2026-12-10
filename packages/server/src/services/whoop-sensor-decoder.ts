@@ -11,7 +11,8 @@ export function isWhoopImuPacket(frameHex: string): boolean {
   return (
     packetType === "33" ||
     packetType === "34" ||
-    (frameHex.length >= 28 && frameHex.slice(16, 20) === "2b15")
+    (frameHex.length >= 28 && frameHex.slice(16, 20) === "2b15") ||
+    (frameHex.length === 1244 * 2 && frameHex.slice(16, 22) === "2f1580")
   );
 }
 
@@ -78,8 +79,22 @@ export function decodeWhoopSensorRecord(input: WhoopSensorRecord): WhoopSensorRe
       { label: "Cardiac flags", value: frame.readUInt8(36), unit: "raw" },
       { label: "Band state", value: frame.readUInt8(81), unit: "raw" },
     ];
+    // The R18 reference applies a 0–8 g plausibility range to dynamic acceleration.
+    // https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_SENSORS.md#r18-biometric-summary
+    const dynamicAcceleration = frame.readFloatLE(41);
+    if (dynamicAcceleration >= 0 && dynamicAcceleration <= 8) {
+      result.fields.push({ label: "Dynamic acceleration", value: dynamicAcceleration, unit: "g" });
+    }
+    for (const [label, offset] of [
+      ["Gravity X", 45],
+      ["Gravity Y", 49],
+      ["Gravity Z", 53],
+    ] as const) {
+      const value = frame.readFloatLE(offset);
+      if (Number.isFinite(value)) result.fields.push({ label, value, unit: "g" });
+    }
     result.interpretation =
-      "Capture-backed R18 encoding; temperature calibration and raw status meanings are unverified.";
+      "Capture-backed R18 motion and temperature fields. Temperature calibration and raw status meanings are unverified.";
   }
   return result;
 }

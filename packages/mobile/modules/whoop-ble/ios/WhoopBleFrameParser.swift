@@ -228,15 +228,11 @@ final class WhoopBleFrameParser {
         )
     }
 
-    /// Whether a parsed frame carries the `0x34` IMU stream framing the decoder
-    /// reads: format-1 header and at least the 28-byte stream header before the
-    /// CRC32 trailer. A frame passing this can still decode to zero samples
-    /// (zero counts or truncated sample bytes); anything short of it is not a
-    /// well-formed historical IMU packet.
+    /// Recognizes the historical R21 layout or the format-one IMU stream header.
+    /// Either can be retained even when the sample decoder returns zero samples.
     static func hasHistoricalImuFraming(_ frame: WhoopFrame) -> Bool {
-        frame.packetType == WhoopBleConstants.packetTypeHistoricalIMU
-            && frame.hasFormatOneHeader
-            && frame.payload.count >= 32
+        frame.isHistoricalR21 || (frame.packetType == WhoopBleConstants.packetTypeHistoricalIMU
+            && frame.hasFormatOneHeader && frame.payload.count >= 32)
     }
 
     /// Extract IMU samples from a parsed WHOOP frame.
@@ -246,7 +242,7 @@ final class WhoopBleFrameParser {
     ///
     /// Handles two formats:
     /// 1. IMU stream (types 0x33/0x34): interleaved 12-byte samples at offset 28
-    /// 2. R21 Maverick (type 0x2B, record 21): separate channel arrays at fixed offsets
+    /// 2. R21 Maverick (live 0x2B or historical 0x2F): separate channel arrays
     static func extractImuSamples(from frame: WhoopFrame) -> [WhoopImuSample] {
         let payload = frame.payload
         let payloadBodyCount = payload.count - 4 // Exclude the validated CRC32 trailer from sample bounds.
@@ -284,10 +280,10 @@ final class WhoopBleFrameParser {
             return samples
         }
 
-        // R21 Maverick raw packet (type 0x2B, record type 21)
+        // Live and historical R21 use the same channel offsets.
         // Need at least 1032 + 200 = 1232 bytes for the gyroscope Z array.
-        if frame.packetType == WhoopBleConstants.packetTypeRealtimeRawData &&
-           frame.recordType == 21 &&
+        if (frame.isHistoricalR21 || (frame.packetType == WhoopBleConstants.packetTypeRealtimeRawData
+            && frame.recordType == 21)) &&
            payloadBodyCount >= 1232 {
 
             let countA = min(Int(payload.readUInt16LE(at: 16)), 100)
@@ -328,7 +324,8 @@ final class WhoopBleFrameParser {
     static func extractRealtimeData(from frame: WhoopFrame) -> WhoopRealtimeDataSample? {
     // swiftlint:enable function_body_length
         // Handle 0x2F HISTORICAL_DATA record type 18 (116-byte payload)
-        // HR at byte 14, R-R at bytes 16-17, quaternion at bytes 33-48
+        // HR at byte 14, R-R at bytes 16-17. The server decodes dynamic acceleration
+        // and gravity at payload offsets 33/37/41/45 from the retained frame.
         if frame.packetType == WhoopBleConstants.packetTypeHistoricalData
             && frame.recordType == 18
             && frame.payload.count >= 50 {
@@ -336,11 +333,6 @@ final class WhoopBleFrameParser {
             let heartRate = payload[payload.startIndex + 14]
             let intervalCount = payload[payload.startIndex + 15]
             let rrIntervalMs = intervalCount != 0 ? payload.readUInt16LE(at: payload.startIndex + 16) : 0
-
-            let quaternionW = payload.readFloat32LE(at: payload.startIndex + 33)
-            let quaternionX = payload.readFloat32LE(at: payload.startIndex + 37)
-            let quaternionY = payload.readFloat32LE(at: payload.startIndex + 41)
-            let quaternionZ = payload.readFloat32LE(at: payload.startIndex + 45)
 
             var opticalBytes = Data(count: WhoopBleConstants.realtimeDataOpticalByteCount)
             // Preserve bytes 14-31 (HR + R-R + surrounding data) for analysis
@@ -355,10 +347,10 @@ final class WhoopBleFrameParser {
                 subSeconds: frame.subSeconds,
                 heartRate: heartRate,
                 rrIntervalMs: rrIntervalMs,
-                quaternionW: quaternionW,
-                quaternionX: quaternionX,
-                quaternionY: quaternionY,
-                quaternionZ: quaternionZ,
+                quaternionW: 0,
+                quaternionX: 0,
+                quaternionY: 0,
+                quaternionZ: 0,
                 opticalBytes: opticalBytes
             )
         }

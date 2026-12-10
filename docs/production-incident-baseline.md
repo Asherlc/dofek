@@ -42161,3 +42161,114 @@ Local qualification and CI are separate from production throughput acceptance. T
   passed. Verify the same checks on the updated PR head. If this limit is
   reached again, use the full statement sizes from the scoped refresh
   test, including dbt's incremental insert and introspection wrappers.
+
+## 2026-12-09 (UTC) — WHOOP reconnect replay omitted historical IMU
+
+- **Impact and evidence.** Live WHOOP IMU parsing stopped at 15:28:07 and
+  resumed at 15:37:05 after an automatic reconnect. The phone's native journal
+  recorded a completed passive replay in the 15:37:05–15:39:05 window with
+  615 R18 biometric frames, zero `0x34` historical IMU packets, and zero
+  historical IMU samples queued. Axiom confirmed the reconnect and resumed
+  IMU parsing. Seven earlier completed replay windows for the same strap in
+  48 hours of Axiom data also carried R18 frames and zero historical IMU
+  packets, including 386 R18 frames in the window ending at 15:28:13.
+- **Cause and mitigation.** Subsequent automatic attempts timed out during
+  service discovery or encryption before the 15:37 reconnect. Dofek-managed
+  history was disabled, so Dofek sent no history request during the replay. The
+  investigation used read-only device and Axiom access. Why the passive replay
+  omitted raw motion remains unresolved.
+- **Follow-up with the WHOOP app open.** A bounded Kafka read starting at
+  15:39:05 returned 286 raw IMU packets for the strap, all R21 (`0x2B/21`),
+  with strap timestamps from 15:38:56 to 15:43:41. The read found zero `0x34`
+  packets and zero raw IMU packets timestamped inside the gap. Axiom confirmed
+  decoded IMU uploads continued through 15:44:10, with the earliest sample in
+  the follow-up batches timestamped 15:39:03.
+- **App binary and later evidence.** The installed WHOOP build matched the
+  inspected IPA, 5.81.0 (797255). Its foreground timer can request history
+  after five minutes, later than the first follow-up read. The next bounded
+  Kafka read found 368 more R21 packets timestamped 15:43:42–15:49:49, all
+  after the gap, and zero `0x34` packets. The active iPhone session had no
+  ATT write trace, so the timer firing and raw flash contents remain unknown.
+  [WHOOP iOS history request timing](whoop-ble-protocol.md#whoop-ios-history-request-timing)
+- **Wi-Fi HCI trace with Bluetooth toggled on the iPhone.** Apple Bluetooth
+  logging captured the strap link down from 15:59:48 to 16:01:06. After
+  `GET_HELLO` at 16:01:07, the client sent `GET_DATA_RANGE` and
+  `SEND_HISTORICAL_DATA` at 16:01:10 and 16:01:11. The strap finished five
+  acknowledged chunks with 240 R18 frames, 78 timestamped inside the outage.
+  A second pull started at 16:03:33 and returned 144 newer R18 frames. The
+  second range response advanced both the read and trim pages from 84,999 to
+  85,015. Both pulls reached `HISTORY_COMPLETE`. Through 16:06:29, the trace
+  contained zero `0x34` packets and zero `0x69` writes. R21 motion resumed at
+  16:01:07 and contained zero frames from the outage. A test of strap-side raw
+  saving before disconnect is needed to establish whether the same offload
+  can recover raw motion. The trace establishes transfer behavior and leaves
+  raw flash contents unresolved.
+- **Raw-saving test setup.** The Mac probe discovered the WHOOP MG after
+  iPhone Bluetooth was turned off. The strap rejected the Mac's notification
+  subscription for insufficient encryption and its `GET_HELLO` write for
+  insufficient authentication. On the bonded iPhone, LightBlue listed the
+  strap but could not connect while iOS held the link. The trace confirmed
+  zero `0x69` writes. Dofek was relaunched and resumed IMU uploads.
+- **Bonded iPhone session-saving test.** A locally built, separately
+  provisioned temporary iPhone helper attached to the paired WHOOP MG over
+  the existing bond and sent session-saving enable `0x69 [01, 01]` at
+  16:31:37 UTC. The capture showed an ATT write response. Toggling iPhone
+  Bluetooth in Control Center produced a
+  confirmed HCI disconnect at 16:32:14.690 UTC and reconnect at
+  16:33:29.492 UTC (74.802 seconds). About nine seconds after reconnect,
+  the stock WHOOP app sent `GET_DATA_RANGE` and `SEND_HISTORICAL_DATA`,
+  acknowledged four chunks, and reached `HISTORY_COMPLETE` at
+  16:33:51.935 UTC. The transfer returned 91 R18 frames, 75 stamped in the
+  gap, with zero historical IMU packets (`0x34`) and zero R21 IMU frames
+  dated in the gap. Live R21 resumed at 16:33:30 UTC. Disable
+  `0x69 [01, 00]` at 16:34:04 UTC also received an ATT write response.
+  The capture showed no matching firmware reply to either write.
+  Session-saving state and offline IMU retention remain unknown. The
+  temporary app, signing profile, and bundle registration were removed.
+  iPhone Bluetooth was restored and Dofek was relaunched.
+  [WHOOP iOS history request timing](whoop-ble-protocol.md#whoop-ios-history-request-timing)
+- **Capture reanalysis.** `GET_HELLO` reported MG firmware `50.44.1.0`.
+  The two temporary probe `0x69` writes were the only commands without
+  four-byte alignment. The firmware sent no reply to either 17-byte frame.
+  All 121 aligned commands received a matched reply. Format 1 framing
+  pads the five-byte command body to eight bytes before CRC and length
+  calculation, yielding a 20-byte frame. The probe left session-saving
+  activation unverified. The official iOS app wrote
+  `enable_r22_packets=2` before and after the gap, and the strap
+  returned success on all 20 feature writes on each side. The capture
+  contained zero `0x2F`/R21 and zero `0x34` frames. NOOP captured
+  `0x2F`/R21 on firmware `50.40.1.0`. Its `50.42.1.0` configuration
+  reference interprets a stored 2 as off for the master flag. Raw IMU
+  retention during the gap remains unresolved.
+  [Format 1 framing](https://github.com/ryanbr/noop/blob/main/docs/PROTOCOL_TRANSPORT.md#format-1-framing)
+  · [NOOP hardware capture](https://github.com/ryanbr/noop/pull/455)
+  · [Feature flag inventory](https://github.com/ryanbr/noop/blob/main/docs/PROTOCOL_CONFIGURATION.md#feature-flag-inventory).
+- **Padded `0x69` enable retest.** On December 9 at 17:16:03.534 UTC, the
+  temporary helper sent a padded 20-byte revision-1 `0x69` enable on the
+  existing iPhone bond. The firmware returned result 1 (`SUCCESS`) at
+  17:16:03.564 UTC, 30 ms later. iOS retained the same HCI connection
+  across WHOOP and Dofek process restarts. Offloads completed at
+  17:17:33.326 and 17:21:10.593 UTC. The capture contained 575 CRC-valid
+  historical six-axis IMU frames of type `0x2F` and layout 21, with zero
+  `0x34` frames. All 33 captured replay chunks reported the number of wire
+  frames. The capture included 550 adjacent R18 and R21 pairs at the same
+  record index and timestamp. Forty R26 frames interleaved at earlier
+  indices while indices within each layout advanced. There were 303 unique
+  R21 frame timestamps after the enable reply, spanning 17:16:04.319 to
+  17:21:06.319 UTC. Some frames
+  also predated the write. The capture establishes raw IMU replay on MG
+  firmware `50.44.1.0`. Acquisition during a disconnected interval remains
+  unresolved. Developer launch attempts to send disable timed out. At
+  17:29 UTC, the helper displayed a firmware `0x24` response with result
+  1 (`SUCCESS`) after the user tapped disable. The helper and its
+  temporary signing registration were removed.
+- **Remaining risk and follow-up.** Installed iOS build `1.2.3314 (1796702831)`
+  records history for up to two minutes after reconnect. The
+  [expanded observer](https://github.com/Asherlc/dofek/pull/3654) landed after
+  this build and can report historical frames arriving outside that window.
+  Repeat the physical reconnect with an iOS build that decodes historical
+  R21 and confirms recording on the strap before disconnect. Compare the
+  source timestamps of individual historical IMU samples with the measured
+  Bluetooth outage. Count samples inside that interval and record whether
+  Dofek initiated the request.
+  [WHOOP history telemetry](whoop-ble-protocol.md#reconnect-history-telemetry)

@@ -225,7 +225,7 @@ final class WhoopBleHistoryReconnectObserver {
         context: WhoopBleHistoryObservationContext
     ) {
         let marker = frame.metadataMarker
-        let isHistoricalImu = frame.packetType == WhoopBleConstants.packetTypeHistoricalIMU
+        let isHistoricalImu = frame.isHistoricalImuPacket
         if !active {
             // Full stream framing only gates opening a window; once active,
             // any parser-accepted `0x34` counts by packet type.

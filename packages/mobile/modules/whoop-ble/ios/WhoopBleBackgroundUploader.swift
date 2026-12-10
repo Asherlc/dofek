@@ -147,6 +147,14 @@ final class WhoopBleBackgroundUploader: NSObject {
         try queue.sync { try store.setManagedHistoryEnabled(enabled, for: peripheralId) }
     }
 
+    func fullHistoryPreference(for peripheralId: UUID) throws -> WhoopBleFullHistoryPreference? {
+        try queue.sync { try store.fullHistoryPreference(for: peripheralId) }
+    }
+
+    func setFullHistoryPreference(_ preference: WhoopBleFullHistoryPreference?, for peripheralId: UUID) throws {
+        try queue.sync { try store.setFullHistoryPreference(preference, for: peripheralId) }
+    }
+
     func flush() throws {
         try queue.sync {
             // Validate storage synchronously so callers receive storage failures.

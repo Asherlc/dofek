@@ -29,6 +29,7 @@ import {
   connect as connectWhoop,
   disconnect as disconnectWhoop,
   findWhoop,
+  setFullHistoryRecordingEnabled,
   setManagedHistoryEnabled,
   startImuStreaming,
   stopImuStreaming,
@@ -41,6 +42,7 @@ type DeviceAction =
   | "forget"
   | "start-streaming"
   | "stop-streaming"
+  | "toggle-full-history-recording"
   | "toggle-managed-history";
 
 function errorMessage(error: unknown): string {
@@ -160,6 +162,13 @@ export default function BluetoothDeviceDetailScreen() {
           }
           const currentState = device.managedHistoryEnabled ?? false;
           await setManagedHistoryEnabled(peripheralId, !currentState);
+        } else if (action === "toggle-full-history-recording") {
+          const peripheralId = device.peripheralId;
+          if (!peripheralId) {
+            throw new Error("Cannot toggle full-resolution motion history without a peripheral ID");
+          }
+          const currentState = device.fullHistoryRecordingEnabled ?? false;
+          await setFullHistoryRecordingEnabled(peripheralId, !currentState);
         }
         await loadDevice();
       } catch (actionError: unknown) {
@@ -208,6 +217,19 @@ export default function BluetoothDeviceDetailScreen() {
     );
   };
 
+  const handleFullHistoryRecordingPress = () => {
+    if (
+      pendingAction ||
+      !device ||
+      device.kind !== "whoop" ||
+      !device.peripheralId ||
+      device.fullHistoryRecordingEnabled === undefined
+    ) {
+      return;
+    }
+    void runAction("toggle-full-history-recording");
+  };
+
   if (loading && devices.length === 0) {
     return (
       <View style={styles.stateContainer}>
@@ -241,6 +263,21 @@ export default function BluetoothDeviceDetailScreen() {
   const connectionAction: DeviceAction = connected ? "disconnect" : "connect";
   const connectionLabel = connected ? `Disconnect ${device.name}` : `Connect ${device.name}`;
   const statusLabel = bluetoothDeviceStatusLabel(device);
+  const fullHistoryRecordingError =
+    device.kind === "whoop" ? device.fullHistoryRecordingError : undefined;
+  const displayError = error ?? (fullHistoryRecordingError || null);
+  const fullHistoryStatusLabel =
+    device.kind === "whoop" && device.fullHistoryRecordingStatus === "queued"
+      ? "Will apply when the strap reconnects"
+      : device.kind === "whoop" && device.fullHistoryRecordingStatus === "waiting"
+        ? "Waiting for strap confirmation"
+        : device.kind === "whoop" && device.fullHistoryRecordingStatus === "accepted"
+          ? device.fullHistoryRecordingEnabled
+            ? "Recording enabled by strap"
+            : "Recording disabled by strap"
+          : device.kind === "whoop" && device.fullHistoryRecordingStatus === "failed"
+            ? "Not confirmed by strap"
+            : null;
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -291,11 +328,11 @@ export default function BluetoothDeviceDetailScreen() {
         )}
       </View>
 
-      {error ? (
+      {displayError ? (
         <QueryStatePanel
           variant="error"
           title="Bluetooth action failed"
-          message={error}
+          message={displayError}
           minHeight={112}
         />
       ) : null}
@@ -380,6 +417,38 @@ export default function BluetoothDeviceDetailScreen() {
               {device.managedHistoryEnabled ? "Disable" : "Enable"} Dofek-managed history
             </Text>
           </Pressable>
+        )}
+      {device.kind === "whoop" &&
+        device.peripheralId &&
+        device.fullHistoryRecordingEnabled !== undefined && (
+          <View style={styles.fullHistoryGroup}>
+            <Pressable
+              accessibilityRole="switch"
+              accessibilityLabel="Record full-resolution motion history"
+              accessibilityState={{
+                busy: pendingAction === "toggle-full-history-recording",
+                disabled: pendingAction !== null,
+                checked: device.fullHistoryRecordingEnabled,
+              }}
+              disabled={pendingAction !== null}
+              onPress={handleFullHistoryRecordingPress}
+              style={[
+                styles.secondaryButton,
+                pendingAction === "toggle-full-history-recording" ? styles.disabledButton : null,
+              ]}
+            >
+              <Text style={styles.streamingButtonText}>
+                {device.fullHistoryRecordingEnabled ? "Disable" : "Enable"} full-resolution motion
+                history recording
+              </Text>
+            </Pressable>
+            <Text style={styles.experimentalCaption}>
+              Experimental: recovery across Bluetooth disconnects is still being tested.
+            </Text>
+            {fullHistoryStatusLabel ? (
+              <Text style={styles.experimentalCaption}>{fullHistoryStatusLabel}</Text>
+            ) : null}
+          </View>
         )}
     </ScrollView>
   );
@@ -475,5 +544,12 @@ const styles = StyleSheet.create({
   },
   disabledButton: {
     opacity: 0.6,
+  },
+  fullHistoryGroup: {
+    gap: spacing.sm,
+  },
+  experimentalCaption: {
+    color: colors.textSecondary,
+    fontSize: fontSize.sm,
   },
 });

@@ -236,14 +236,17 @@ The iOS motion watchdog retries the same enable request used at stream startup.
 
 The command payload (including params) is followed by a CRC32 trailer to form the full frame payload.
 
-## R21 Raw Data Format (type 0x2B, record type 21)
+## R21 Raw Data Format
 
-1236-byte payload containing 100 accelerometer samples and 100 gyroscope samples:
+WHOOP 5/MG capture confirms this layout for live `0x2B` and historical `0x2F`
+records. Each captured frame is 1,244 bytes including the eight-byte header
+and four-byte payload checksum, with 100 accelerometer and 100 gyroscope samples.
 
 | Payload Offset | Size | Field |
 |---|---|---|
-| 0 | 1 | Packet type (0x2B) |
+| 0 | 1 | Packet type (`0x2B` live, `0x2F` historical) |
 | 1 | 1 | Record type (21 = 0x15) |
+| 2 | 1 | Marker `0x80` on the captured frames |
 | 16 | 2 | countA — accelerometer sample count (u16 LE, typically 100) |
 | 20 | 200 | ax samples (100 × i16 LE) |
 | 220 | 200 | ay samples (100 × i16 LE) |
@@ -256,6 +259,8 @@ The command payload (including params) is followed by a CRC32 trailer to form th
 - Sensor range: ±8g (1g ≈ 4096 LSB)
 - Sample rate: ~50-100 Hz (100 samples per frame, frames at ~1Hz)
 - Accelerometer and gyroscope arrays are stored separately (not interleaved)
+
+[Captured historical R21 replay](production-incident-baseline.md#2026-12-09-utc--whoop-reconnect-replay-omitted-historical-imu)
 
 ## Standard Sync Sequence
 
@@ -272,6 +277,50 @@ The WHOOP app performs this sequence on connection:
 9. App sends `HISTORICAL_DATA_RESULT (0x17)` ACKs for each chunk
 10. Concurrent: strap streams `REALTIME_DATA (0x28)` with HR + orientation quaternion at ~1 Hz
 
+### WHOOP iOS history request timing
+
+Static inspection of `com.whoop.iphone` 5.81.0 (build 797255, Mach-O UUID
+`0C16DFB3-623E-3F12-AA0C-97D14DE9C12D`) found several ways to start a pull.
+The initialized Bluetooth path calls the history manager at `0x1000dd61c`.
+On the foreground timer path, the app schedules an `NSTimer` for 300 seconds
+at `0x100385cb0`. Its `startSyncWhileActive` callback reaches the same pull
+entry, and the app cancels the timer when it enters the background. The fetch
+path at `0x100476768` skips a fetch within 900 seconds of history completion. A
+separate last-sync validation at `0x10037fac4` uses a 1,200-second threshold.
+The manager can decline a new request when disconnected or when a pull is
+already running.
+
+The iOS ATT capture shows `GET_DATA_RANGE (0x22)` followed by
+`SEND_HISTORICAL_DATA (0x16)` and `HISTORY_START`. The IPA decodes a raw oldest
+page and timestamp in the range response. Its command table names
+`ToggleHistoricalIMUData`. Its legacy raw recording selector uses the separate
+`TurnOffOnRawDataCollectionRecording` command case. The captured pulls contain
+zero `0x69` writes. On the independently inspected
+WHOOP 5/MG firmware, `0x69` controls session saving and `0x6A` controls live
+delivery. Raw IMU must be retained on the strap during the outage to be replayed
+after reconnect.
+[Retained iOS ATT capture](../packages/mobile/modules/whoop-ble/Tests/fixtures/imu-activation-capture.tsv#L344-L355)
+[WHOOP 5/MG collection controls](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_CONFIGURATION.md#collection-storage-and-live-transport)
+
+### Full-resolution motion history recording
+
+The iOS device settings offer **Record full-resolution motion history** for
+WHOOP 5.0 and MG straps on the `fd4b0001` service. The experimental setting is
+off by default and stored locally per strap and account. Enabling it sends
+format-1 command `0x69` with body `01 01 00 00 00` on the current connection
+and after reconnect. Disabling it sends body `01 00 00 00 00`, or queues that
+write for the next connection. The app waits for a successful strap response
+with the matching command and sequence before showing confirmation.
+Signing out or clearing app data removes the saved preference. If the strap
+was enabled, the firmware state after that cleanup is unknown.
+
+The recording switch controls session saving on the strap. The separate
+managed-history switch controls whether Dofek requests and acknowledges a
+transfer. The raw replay capture establishes that MG firmware `50.44.1.0`
+can return R21 motion records. Recording through a physical Bluetooth outage
+with the switch enabled still needs verification.
+[WHOOP MG enable, replay, and disable capture](production-incident-baseline.md#2026-12-09-utc--whoop-reconnect-replay-omitted-historical-imu)
+
 ### Historical offload checkpoint
 
 The March 29, 2026 WHOOP iOS PacketLogger capture shows the app reading the
@@ -285,6 +334,13 @@ header, `HISTORY_END` carries an eight-byte token at frame offsets 21–28
 a command response and advances to the next chunk. See the [retained ATT
 fixture](../packages/mobile/modules/whoop-ble/Tests/fixtures/imu-activation-capture.tsv#L347-L620)
 and the [independent WHOOP 5.0 offload experiments](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/BLE_REVERSE_ENGINEERING.md#whoop-50-historical-offload).
+
+The later MG capture includes mixed R18, R21, and R26 chunks. R18 and R21 can
+share a record index. R26 can follow either with an earlier index. Dofek
+checks ordering within each layout and counts every retained frame against
+the chunk total before acknowledging it. R26 remains an opaque sensor record
+with its source clock used for erasure.
+[Mixed WHOOP MG replay capture](production-incident-baseline.md#2026-12-09-utc--whoop-reconnect-replay-omitted-historical-imu)
 
 Reassembling captured ATT values by characteristic and checking the WHOOP
 payload CRC32 yielded five acknowledged chunks containing 71 `0x2F` R18
@@ -342,8 +398,8 @@ Disabling uploads and changing the account or server remove retained reconnect
 summaries. A whole-account purge clears the full connection journal.
 
 Outside a reconnect window, a validated history marker, a captured R18 frame,
-or a correctly framed historical IMU packet (`0x34`) opens an
-`observedTransfer` window for up to two minutes. A correctly framed `0x34`
+or a correctly framed historical IMU packet (`0x34` or `0x2F` R21) opens an
+`observedTransfer` window for up to two minutes. A correctly framed packet
 counts toward packet totals even if it yields zero decoded samples.
 `wireCompletion` closes an observed window when a confirmed history start
 precedes `HISTORY_COMPLETE` in that window and the full notification has been
@@ -381,11 +437,11 @@ Axiom stores the following fields in `attributes.custom` on the
 | `historyReconnectObservationSource` | `reconnectWindow` begins at restored readiness. `observedTransfer` begins on historical activity outside that window. Older journals omit this field. |
 | `historyReconnectStartMarkerCount`, `historyReconnectEndMarkerCount`, `historyReconnectCompleteMarkerCount` | Counts of validated history start, end, and completion markers seen in the window. |
 | `historyReconnectBiometricFrameCount` | Validated captured R18 `0x2F` frames. |
-| `historyReconnectHistoricalImuPacketCount` | Parsed historical IMU `0x34` packets counted by type while a window is active, including frames that decode to zero samples. A `0x34` frame needs a full stream header to open an `observedTransfer` window. |
-| `historyReconnectDecodedSampleCount` | IMU samples decoded from those `0x34` packets, distinct from live `0x33` samples. |
-| `historyReconnectQueuedSampleCount`, `historyReconnectQueuedOldestTimestamp`, `historyReconnectQueuedNewestTimestamp` | `0x34` samples accepted by the durable inbox after erasure filtering, with source-time bounds when any were queued. Confirm upload, broker publication, and R2 arrival separately. |
+| `historyReconnectHistoricalImuPacketCount` | Historical IMU packets from the `0x34` stream or the verified `0x2F` R21 layout, including frames that decode to zero samples. A `0x34` frame needs a full stream header to open an `observedTransfer` window. |
+| `historyReconnectDecodedSampleCount` | IMU samples decoded from historical packets. |
+| `historyReconnectQueuedSampleCount`, `historyReconnectQueuedOldestTimestamp`, `historyReconnectQueuedNewestTimestamp` | Historical IMU samples accepted by the durable inbox after erasure filtering, with source-time bounds when any were queued. Confirm upload, broker publication, and R2 arrival separately. |
 | `historyReconnectBiometricRecordedOldestTimestamp`, `historyReconnectBiometricRecordedNewestTimestamp` | Device-clock bounds of captured R18 frames with a valid recorded time after the device erasure cutoff and a receipt time also after it, matching durable staging's `min(receipt, source)` erasure. |
-| `historyReconnectHistoricalImuRecordedOldestTimestamp`, `historyReconnectHistoricalImuRecordedNewestTimestamp` | Device-clock bounds of decoded `0x34` samples with a valid recorded time after the device erasure cutoff. Each timestamp includes the sample's fractional position within its frame. |
+| `historyReconnectHistoricalImuRecordedOldestTimestamp`, `historyReconnectHistoricalImuRecordedNewestTimestamp` | Device-clock bounds of decoded historical IMU samples with a valid recorded time after the device erasure cutoff. Each timestamp includes the sample's fractional position within its frame. |
 
 Set `ACCOUNT_ID` to the authorized account under investigation before running
 the query. The event ID deduplicates journal replay across JavaScript lifetimes.
@@ -423,7 +479,7 @@ history. Use `imuRecordedOldest` and `imuRecordedNewest` to check decoded
 raw motion. The queued bounds show which motion reached the durable inbox.
 Identifying a request sent by the WHOOP app requires a Bluetooth trace.
 
-A completed replay with zero `0x34` packets means the phone observed a wire
+A completed replay with zero historical IMU packets means the phone observed a wire
 completion and parsed zero historical IMU frames during the window. Check
 frame parser errors before drawing conclusions about delivery. An unresolved
 replay leaves retained motion coverage inconclusive. A new native build is
@@ -511,11 +567,13 @@ Historical data replayed during sync. Contains the same sensor data as the compa
 | 28 | 1 | Session marker | |
 | **29** | **1** | **Smoothed HR (bpm)** | Tracks ~2-3 bpm below byte 14 |
 | 30-32 | 3 | Padding | |
-| **33-36** | **4** | **Quaternion W (float32 LE)** | Confirmed unit quaternion (magnitude ~1.00) |
-| **37-40** | **4** | **Quaternion X (float32 LE)** | |
-| **41-44** | **4** | **Quaternion Y (float32 LE)** | |
-| **45-48** | **4** | **Quaternion Z (float32 LE)** | |
+| **33-36** | **4** | **Dynamic acceleration (float32 LE)** | Gravity-removed acceleration in g |
+| **37-40** | **4** | **Gravity X (float32 LE)** | Gravity vector in g |
+| **41-44** | **4** | **Gravity Y (float32 LE)** | |
+| **45-48** | **4** | **Gravity Z (float32 LE)** | |
 | 49-115 | 67 | Config/metadata | Partially decoded |
+
+[Capture-backed R18 field reference](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_SENSORS.md#r18-biometric-summary)
 
 For captured R18 and R21 records, combine the timestamp as
 `unix_seconds + fractional_ticks / 32768`, before adding any IMU sample offset.
@@ -578,9 +636,9 @@ All commands are sent automatically when the iOS app connects to the strap and a
 |---|---|---|---|
 | Heart Rate (bpm) | 0x28 compact, byte 8; 0x2F R18, byte 14 | 1 Hz | **Stored** as the strap-reported `heart_rate`, independently of interval availability |
 | R-R Interval (ms) | 0x28 compact, bytes 10-11 | 1 Hz | **Stored** in metric stream `rr_interval_ms` channel |
-| Accelerometer (3-axis) | 0x2B R21 | ~100 Hz | **Stored** in `inertial_measurement_unit_sample` |
-| Gyroscope (3-axis) | 0x2B R21 | ~100 Hz | **Stored** in `inertial_measurement_unit_sample` |
-| Orientation quaternion | 0x2F R18, bytes 33-48 | During sync | **Stored** in metric stream `orientation` channel when present |
+| Accelerometer (3-axis) | Live `0x2B` and historical `0x2F` R21 | ~100 Hz | **Stored** in `inertial_measurement_unit_sample` |
+| Gyroscope (3-axis) | Live `0x2B` and historical `0x2F` R21 | ~100 Hz | **Stored** in `inertial_measurement_unit_sample` |
+| Dynamic acceleration and gravity vector | 0x2F R18, bytes 33-48 | ~1 Hz | **Decoded** from the retained packet in the sensor snapshot |
 | Historical R-R | 0x2F R18, bytes 16-17 | During sync | **Stored** in metric stream `rr_interval_ms` channel alongside reported heart rate |
 
 Activity charts prefer reported BPM at the same provider priority and timestamp.
@@ -1069,8 +1127,8 @@ exercise all 71 captured records and distinguish source time from reception time
 
 The native [serializer](../packages/mobile/modules/whoop-ble/ios/WhoopBleSensorRecord.swift)
 preserves complete CRC-valid full type-40 realtime and type-43/type-47 sensor
-records. It also retains live `0x33`, historical `0x34`, and R21 `0x2B/21` IMU
-packets, even when their payload produces zero decoded samples.
+records. It also retains live `0x33` and `0x2B/21` and historical `0x34` and
+`0x2F/21` IMU packets, even when their payload produces zero decoded samples.
 Full realtime records retain their opaque optical region instead of discarding
 it at the ingestion boundary. Each record has a stable capture identity and observed
 device-information strings. Records enter the existing SQLite outbox as
