@@ -403,10 +403,15 @@ export class CyclingAnalyticsRepository {
       this.#timezone,
       this.#accessWindow,
     ).getForActivities(activityRows.map((row) => row.id));
-    const normalizedPowerRows = activityRows.map((row) => ({
-      activity_id: row.id,
-      power_tss: activityPowerMetrics.get(row.id)?.power_tss ?? null,
-    }));
+    const normalizedPowerRows = activityRows.map((row) => {
+      const metrics = activityPowerMetrics.get(row.id);
+      return {
+        activity_id: row.id,
+        power_tss: metrics?.power_tss ?? null,
+        normalized_power: metrics?.normalized_power,
+        ftp: metrics?.ftp,
+      };
+    });
     const currentThreshold = await new CyclingThresholdRepository(
       this.#db,
       this.#sensorStore,

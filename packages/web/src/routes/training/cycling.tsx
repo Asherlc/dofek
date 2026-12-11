@@ -188,6 +188,7 @@ function CyclingContent({
               data={performance.data?.pmc.data ?? []}
               model={performance.data?.pmc.model}
               availability={performance.data?.availability?.pmc}
+              trainingLoadWarning={performance.data?.pmc.trainingLoadWarning}
               loading={performance.isLoading}
             />
           </Section>

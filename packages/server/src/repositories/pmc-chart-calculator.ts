@@ -1,3 +1,4 @@
+import { formatPmcTrainingLoadWarning, type PmcTrainingLoadWarning } from "@dofek/training/pmc";
 import { PmcEwmaCalculator } from "./pmc-ewma-calculator.ts";
 import type {
   PmcActivityRow,
@@ -27,6 +28,7 @@ interface PmcChart {
   unavailableReason: string | null;
   data: ReturnType<PmcEwmaCalculator["compute"]>;
   model: PmcChartModel;
+  trainingLoadWarning: PmcTrainingLoadWarning | null;
 }
 
 export class PmcChartCalculator {
@@ -48,14 +50,41 @@ export class PmcChartCalculator {
       ),
     );
     const thresholdPower = input.currentFtp;
-    const unsupportedCount = input.activityRows.filter(
-      (activity) => !powerTssByActivity.has(activity.id),
-    ).length;
-    if (unsupportedCount > 0) {
+    const evidenceByActivity = new Map<string, PmcNormalizedPowerRow>();
+    for (const row of input.normalizedPowerRows) evidenceByActivity.set(row.activity_id, row);
+    const warning: PmcTrainingLoadWarning = {
+      totalCount: 0,
+      missingPowerCount: 0,
+      missingFtpCount: 0,
+      otherCount: 0,
+    };
+    for (const activity of input.activityRows) {
+      if (powerTssByActivity.has(activity.id)) continue;
+      warning.totalCount += 1;
+      const evidence = evidenceByActivity.get(activity.id);
+      if (!evidence || evidence.normalized_power === undefined) {
+        warning.otherCount += 1;
+      } else if (
+        evidence.normalized_power == null ||
+        !Number.isFinite(evidence.normalized_power) ||
+        evidence.normalized_power < 0
+      ) {
+        warning.missingPowerCount += 1;
+      } else if (evidence.ftp === undefined) {
+        warning.otherCount += 1;
+      } else if (evidence.ftp == null || !Number.isFinite(evidence.ftp) || evidence.ftp <= 0) {
+        warning.missingFtpCount += 1;
+      } else {
+        warning.otherCount += 1;
+      }
+    }
+    if (warning.totalCount > 0) {
+      const formatted = formatPmcTrainingLoadWarning(warning);
       return {
         data: [],
-        unavailableReason: `Training load is unavailable for ${unsupportedCount} cycling ${unsupportedCount === 1 ? "activity" : "activities"}: power-derived training stress is missing. Record cycling power with a usable threshold to calculate training load.`,
+        unavailableReason: `${formatted.heading}: ${formatted.reasons.map((reason) => reason.text).join(" ")}`,
         model: { ftp: thresholdPower },
+        trainingLoadWarning: warning,
       };
     }
     const dailyLoad = this.#trainingLoadCalculator.calculateDailyLoad({
@@ -72,6 +101,6 @@ export class PmcChartCalculator {
           });
     const model: PmcChartModel = { ftp: thresholdPower };
 
-    return { data, model, unavailableReason: null };
+    return { data, model, unavailableReason: null, trainingLoadWarning: null };
   }
 }

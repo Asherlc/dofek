@@ -21,6 +21,12 @@ vi.mock("./TrainingChartEmptyState.tsx", () => ({
   TrainingChartEmptyState: () => <div>More training data is needed</div>,
 }));
 
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ children, search }: { children: React.ReactNode; search?: Record<string, string> }) => (
+    <a href={`/settings?${new URLSearchParams(search ?? {}).toString()}`}>{children}</a>
+  ),
+}));
+
 type TooltipFormatter = (params: Array<{ seriesName: string; value: [string, number] }>) => string;
 
 function isTooltipFormatter(value: unknown): value is TooltipFormatter {
@@ -96,5 +102,99 @@ describe("PmcChart", () => {
     );
 
     expect(screen.getByText(/current threshold 220W/)).toBeTruthy();
+  });
+
+  it("renders the missing-FTP warning before the generic empty state with a settings link", () => {
+    render(
+      <PmcChart
+        data={[]}
+        availability={{
+          status: "insufficient_data",
+          sourceLabel: "Training load",
+          observedCount: 0,
+          minimumCount: 1,
+          message: "Record more activities.",
+        }}
+        trainingLoadWarning={{
+          totalCount: 2,
+          missingPowerCount: 0,
+          missingFtpCount: 2,
+          otherCount: 0,
+        }}
+      />,
+    );
+    expect(screen.getByText("Training load unavailable for 2 rides")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "2 rides have power but no FTP for their ride dates. Set an FTP effective on or before each ride date in Cycling FTP settings.",
+      ),
+    ).toBeTruthy();
+    const link = screen.getByRole("link", { name: "Open Cycling FTP settings" });
+    expect(link.getAttribute("href")).toBe("/settings?tab=models-units&section=cycling-ftp");
+    expect(screen.queryByText("More training data is needed")).toBeNull();
+    expect(screen.queryByText("No training load data")).toBeNull();
+    expect(
+      screen.getByText(
+        "The chart uses rides from before the selected range, so the count may include earlier rides.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("puts the FTP settings link immediately under the FTP instruction, before other reasons", () => {
+    const { container } = render(
+      <PmcChart
+        data={[]}
+        trainingLoadWarning={{
+          totalCount: 3,
+          missingPowerCount: 1,
+          missingFtpCount: 1,
+          otherCount: 1,
+        }}
+      />,
+    );
+    const text = container.textContent ?? "";
+    const ftpIndex = text.indexOf("1 ride has power but no FTP for its ride date.");
+    const linkIndex = text.indexOf("Open Cycling FTP settings");
+    const powerIndex = text.indexOf("1 ride is missing usable power data.");
+    expect(ftpIndex).toBeGreaterThanOrEqual(0);
+    expect(linkIndex).toBeGreaterThan(ftpIndex);
+    expect(powerIndex).toBeGreaterThan(linkIndex);
+  });
+
+  it("renders the warning once instead of alongside a chart", () => {
+    render(
+      <PmcChart
+        data={[{ date: "2026-01-01", load: 10, ctl: 42, atl: 50, tsb: -8 }]}
+        trainingLoadWarning={{
+          totalCount: 1,
+          missingPowerCount: 0,
+          missingFtpCount: 1,
+          otherCount: 0,
+        }}
+      />,
+    );
+    expect(screen.getAllByText("Training load unavailable for 1 ride")).toHaveLength(1);
+    expect(screen.queryByTestId("training-chart")).toBeNull();
+  });
+
+  it("renders a singular missing-power warning without an FTP link", () => {
+    render(
+      <PmcChart
+        data={[]}
+        trainingLoadWarning={{
+          totalCount: 1,
+          missingPowerCount: 1,
+          missingFtpCount: 0,
+          otherCount: 0,
+        }}
+      />,
+    );
+    expect(screen.getByText("Training load unavailable for 1 ride")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "1 ride is missing usable power data. Check whether the original recordings include power in watts.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Open Cycling FTP settings" })).toBeNull();
   });
 });

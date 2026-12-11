@@ -8,6 +8,7 @@ import {
   cyclingDurabilitySelectionSchema,
 } from "../contracts/cycling-durability.ts";
 import { cyclingPowerProfileSchema } from "../contracts/cycling-power-profile.ts";
+import { pmcTrainingLoadWarningSchema } from "../contracts/pmc-training-load-warning.ts";
 import { trainingChartAvailabilitySchema } from "../contracts/training-chart-availability.ts";
 import { selectedChartCustomRangeQuery, selectedChartRangeQuery } from "../lib/chart-range.ts";
 import { selectedChartRangeDaysSchema } from "../lib/date-window.ts";
@@ -80,6 +81,7 @@ const pmcSchema = z.object({
   model: z.object({
     ftp: z.number().nullable(),
   }),
+  trainingLoadWarning: pmcTrainingLoadWarningSchema.nullable(),
 });
 const performanceOutputSchema = z.object({
   powerCurve: z.object({ recent: powerCurveSchema, season: powerCurveSchema }),
@@ -265,7 +267,7 @@ export const cyclingRouter = router({
     CacheTTL.LONG,
     async ({ ctx, range }) =>
       performanceOutputSchema.parse(await requireRepository(ctx).getPerformance(range)),
-    { expiresAt: "localDayBoundary", keyVersion: "manual-ftp-power-stress-v6" },
+    { expiresAt: "localDayBoundary", keyVersion: "manual-ftp-power-stress-v7" },
   ),
   activities: selectedChartCustomRangeQuery(
     "cycling.activities",

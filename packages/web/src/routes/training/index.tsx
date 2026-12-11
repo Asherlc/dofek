@@ -65,6 +65,7 @@ export function TrainingOverview() {
             data={pmcData.data?.data ?? []}
             model={pmcData.data?.model ?? null}
             availability={pmcData.data?.availability}
+            trainingLoadWarning={pmcData.data?.trainingLoadWarning}
             loading={pmcData.isLoading}
           />
         )}

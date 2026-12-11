@@ -61,7 +61,12 @@ export type {
   WalkingBiomechanicsRow,
 } from "./routers/hiking.ts";
 // PMC router types
-export type { PmcChartResult, PmcDataPoint, TssModelInfo } from "./routers/pmc.ts";
+export type {
+  PmcChartResult,
+  PmcDataPoint,
+  PmcTrainingLoadWarning,
+  TssModelInfo,
+} from "./routers/pmc.ts";
 // Power router types
 export type { CriticalPowerModel } from "./routers/power.ts";
 export type {

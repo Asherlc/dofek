@@ -61,6 +61,7 @@ describe("PmcChartCalculator", () => {
       data: [],
       unavailableReason: null,
       model: { ftp: 265 },
+      trainingLoadWarning: null,
     });
   });
 
@@ -76,8 +77,14 @@ describe("PmcChartCalculator", () => {
       displayDays: 90,
     });
     expect(result.data).toEqual([]);
+    expect(result.trainingLoadWarning).toEqual({
+      totalCount: 2,
+      missingPowerCount: 0,
+      missingFtpCount: 0,
+      otherCount: 2,
+    });
     expect(result.unavailableReason).toBe(
-      "Training load is unavailable for 2 cycling activities: power-derived training stress is missing. Record cycling power with a usable threshold to calculate training load.",
+      "Training load unavailable for 2 rides: 2 rides are missing other data needed to calculate training load.",
     );
   });
 
@@ -91,6 +98,7 @@ describe("PmcChartCalculator", () => {
       displayDays: 90,
     });
     expect(result.unavailableReason).toBeNull();
+    expect(result.trainingLoadWarning).toBeNull();
     expect(result.data.find((point) => point.date === activity.date)?.load).toBe(0);
   });
   it("withholds a chart when any activity has unknown load", () => {
@@ -102,7 +110,13 @@ describe("PmcChartCalculator", () => {
       displayDays: 90,
     });
     expect(result.data).toEqual([]);
-    expect(result.unavailableReason).toContain("1 cycling activity");
+    expect(result.trainingLoadWarning).toEqual({
+      totalCount: 1,
+      missingPowerCount: 0,
+      missingFtpCount: 0,
+      otherCount: 1,
+    });
+    expect(result.unavailableReason).toContain("Training load unavailable for 1 ride");
   });
 
   it("returns an unavailable chart when canonical stress is missing", () => {
@@ -119,9 +133,67 @@ describe("PmcChartCalculator", () => {
     expect(result).toEqual({
       data: [],
       unavailableReason:
-        "Training load is unavailable for 1 cycling activity: power-derived training stress is missing. Record cycling power with a usable threshold to calculate training load.",
+        "Training load unavailable for 1 ride: 1 ride is missing other data needed to calculate training load.",
       model: { ftp: 190 },
+      trainingLoadWarning: {
+        totalCount: 1,
+        missingPowerCount: 0,
+        missingFtpCount: 0,
+        otherCount: 1,
+      },
     });
+  });
+
+  it("classifies rides with usable power but no ride-date FTP", () => {
+    const result = makeCalculator().buildChart({
+      currentFtp: 200,
+      activityRows: [makeActivityRow({ id: "one" }), makeActivityRow({ id: "two" })],
+      normalizedPowerRows: [
+        { activity_id: "one", power_tss: null, normalized_power: 180, ftp: null },
+        { activity_id: "two", power_tss: null, normalized_power: 190, ftp: 0 },
+      ],
+      queryDays: 407,
+      displayDays: 90,
+    });
+    expect(result.trainingLoadWarning).toEqual({
+      totalCount: 2,
+      missingPowerCount: 0,
+      missingFtpCount: 2,
+      otherCount: 0,
+    });
+    expect(result.unavailableReason).toBe(
+      "Training load unavailable for 2 rides: 2 rides have power but no FTP for their ride dates. Set an FTP effective on or before each ride date in Cycling FTP settings.",
+    );
+  });
+
+  it("classifies mutually exclusive missing-power, missing-FTP, and other reasons", () => {
+    const result = makeCalculator().buildChart({
+      currentFtp: 200,
+      activityRows: [
+        makeActivityRow({ id: "missing-power" }),
+        makeActivityRow({ id: "missing-ftp" }),
+        makeActivityRow({ id: "other" }),
+        makeActivityRow({ id: "supported" }),
+      ],
+      normalizedPowerRows: [
+        { activity_id: "missing-power", power_tss: null, normalized_power: null, ftp: 200 },
+        { activity_id: "missing-ftp", power_tss: null, normalized_power: 200, ftp: null },
+        { activity_id: "other", power_tss: null },
+        { activity_id: "supported", power_tss: 0, normalized_power: 0, ftp: 200 },
+      ],
+      queryDays: 407,
+      displayDays: 90,
+    });
+    expect(result.data).toEqual([]);
+    expect(result.trainingLoadWarning).toEqual({
+      totalCount: 3,
+      missingPowerCount: 1,
+      missingFtpCount: 1,
+      otherCount: 1,
+    });
+    expect(result.unavailableReason).toBe(
+      "Training load unavailable for 3 rides: 1 ride has power but no FTP for its ride date. Set an FTP effective on or before that ride date in Cycling FTP settings. 1 ride is missing usable power data. Check whether the original recordings include power in watts. 1 ride is missing other data needed to calculate training load.",
+    );
   });
 
   it("builds a power-only chart from canonical per-activity stress", () => {

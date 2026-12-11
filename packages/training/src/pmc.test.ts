@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeTrimp } from "./pmc.ts";
+import { computeTrimp, formatPmcTrainingLoadWarning } from "./pmc.ts";
 
 describe("computeTrimp", () => {
   it("returns 0 when maxHr equals restingHr", () => {
@@ -55,5 +55,34 @@ describe("computeTrimp", () => {
     // trimp = 1 * 1.0 * 0.64 * exp(1.92 * 1.0)
     const expected = 1 * 1.0 * 0.64 * Math.exp(1.92);
     expect(computeTrimp(1, 190, 190, 0)).toBeCloseTo(expected, 5);
+  });
+});
+
+describe("formatPmcTrainingLoadWarning", () => {
+  it("puts FTP first, then power, then other, and notes the pre-range rides", () => {
+    const formatted = formatPmcTrainingLoadWarning({
+      totalCount: 3,
+      missingPowerCount: 1,
+      missingFtpCount: 1,
+      otherCount: 1,
+    });
+    expect(formatted.heading).toBe("Training load unavailable for 3 rides");
+    expect(formatted.reasons).toEqual([
+      {
+        kind: "missingFtp",
+        text: "1 ride has power but no FTP for its ride date. Set an FTP effective on or before that ride date in Cycling FTP settings.",
+      },
+      {
+        kind: "missingPower",
+        text: "1 ride is missing usable power data. Check whether the original recordings include power in watts.",
+      },
+      {
+        kind: "other",
+        text: "1 ride is missing other data needed to calculate training load.",
+      },
+    ]);
+    expect(formatted.scopeNote).toBe(
+      "The chart uses rides from before the selected range, so the count may include earlier rides.",
+    );
   });
 });
