@@ -422,14 +422,27 @@ describe("ActivitiesScreen", () => {
     await waitFor(() => expect(screen.getAllByLabelText("View from the summit")).toHaveLength(2));
 
     // Scrolling far executes only the newly visible row; rows that scrolled
-    // away trigger no new lookup.
+    // away trigger no new lookup but keep their loaded photos from cache.
     fireViewableItemsChanged([20]);
     await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(3));
     expect(queriedIds().at(-1)).toBe("photo-ride-19");
+    await waitFor(() => expect(screen.getAllByLabelText("View from the summit")).toHaveLength(3));
 
+    // All rows off-screen: photo queries disable without new executions,
+    // and the cached photos remain rendered.
     fireViewableItemsChanged([]);
     await act(async () => {});
     expect(queryFn).toHaveBeenCalledTimes(3);
+    expect(screen.getAllByLabelText("View from the summit")).toHaveLength(3);
+
+    // Re-visible rows render their cached photos immediately, then the
+    // stale queries (production staleTime: 0) renew in the background:
+    // exactly the two previously visible IDs fetch again, 5 calls total.
+    fireViewableItemsChanged([1, 2]);
+    expect(screen.getAllByLabelText("View from the summit")).toHaveLength(3);
+    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(5));
+    expect(queriedIds().slice(-2)).toEqual(["photo-ride-0", "photo-ride-1"]);
+    expect(screen.getAllByLabelText("View from the summit")).toHaveLength(3);
   });
 
   it("does not keep photo visibility when a visible row moves off-screen on reorder", () => {
@@ -491,7 +504,12 @@ describe("ActivitiesScreen", () => {
     expect(screen.getAllByLabelText("View from the summit")).toHaveLength(1);
   });
 
-  it("does not keep photo visibility from a previous page", () => {
+  // Disjoint pages carry distinct activity IDs, so the stale
+  // position-qualified key from the previous page can never enable a
+  // page-2 row; visibility only returns when a new viewability event
+  // reports the row. The same-ID move case is covered by the reorder
+  // test above.
+  it("does not enable photos for a new page until rows are reported viewable again", () => {
     activityMocks.mockQuery = activityListQuery(
       Array.from({ length: 21 }, (_, index) =>
         activity({ id: `page-ride-${index}`, name: `Page ride ${index}`, location: null }),
@@ -507,9 +525,12 @@ describe("ActivitiesScreen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next activities page" }));
     expect(screen.getByText("Page ride 20")).toBeDefined();
     expect(new Set(enabledIds.slice(enabledBeforePageChange))).toEqual(new Set<string>());
+    expect(screen.queryByLabelText("View from the summit")).toBeNull();
 
+    // The re-fired event at the same index is what enables the new row.
     fireViewableItemsChanged([1]);
     expect(new Set(enabledIds.slice(enabledBeforePageChange))).toEqual(new Set(["page-ride-20"]));
+    expect(screen.getAllByLabelText("View from the summit")).toHaveLength(1);
   });
 
   it("keeps provider-removed activities visible without requesting their retired photos", () => {

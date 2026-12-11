@@ -340,22 +340,26 @@ vi.mock("react-native", () => {
       {
         ref: elementRef,
         "data-testid": testID,
-        style: flattenStyle(style) ?? flattenStyle(contentContainerStyle),
+        style: flattenStyle(style),
       },
-      React.createElement(
-        React.Fragment,
-        null,
-        ListHeaderComponent,
-        refreshControl,
-        ...data.map((item, index) =>
-          React.createElement(
-            React.Fragment,
-            { key: keyExtractor(item, index) },
-            renderItem({ item, index }),
+      el(
+        "View",
+        { style: flattenStyle(contentContainerStyle) },
+        React.createElement(
+          React.Fragment,
+          null,
+          ListHeaderComponent,
+          refreshControl,
+          ...data.map((item, index) =>
+            React.createElement(
+              React.Fragment,
+              { key: keyExtractor(item, index) },
+              renderItem({ item, index }),
+            ),
           ),
+          data.length === 0 ? ListEmptyComponent : null,
+          ListFooterComponent,
         ),
-        data.length === 0 ? ListEmptyComponent : null,
-        ListFooterComponent,
       ),
     );
   }

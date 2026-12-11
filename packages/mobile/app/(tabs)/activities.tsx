@@ -297,22 +297,32 @@ export default function ActivitiesScreen() {
       ]).then(() => undefined),
   });
 
-  const completedDays = searching
-    ? searchQuery.data?.pages.flatMap(({ activities }) =>
-        activities.map(({ date, ...activity }) => ({ date, activities: [activity] })),
-      )
-    : pageData?.days;
+  // Memoized on the stable query payloads so viewability state updates do
+  // not recreate agendaDays (and therefore listRows) on every render.
+  const completedDays = useMemo(
+    () =>
+      searching
+        ? searchQuery.data?.pages.flatMap(({ activities }) =>
+            activities.map(({ date, ...activity }) => ({ date, activities: [activity] })),
+          )
+        : pageData?.days,
+    [searching, searchQuery.data, pageData?.days],
+  );
   const listQuery = searching ? searchQuery : query;
   const hasListData = searching ? !!searchQuery.data : !!pageData;
   const upcomingAgenda = useMemo(
     () => filterUpcomingActivityAgenda(upcomingQuery.data, upcomingSport),
     [upcomingQuery.data, upcomingSport],
   );
-  const agendaDays = futureOnly
-    ? upcomingAgenda.days.map((day) => ({ ...day, activities: [] }))
-    : (completedDays ?? [])
-        .filter((day) => day.activities.length > 0)
-        .map((day) => ({ ...day, workouts: [] }));
+  const agendaDays = useMemo(
+    () =>
+      futureOnly
+        ? upcomingAgenda.days.map((day) => ({ ...day, activities: [] }))
+        : (completedDays ?? [])
+            .filter((day) => day.activities.length > 0)
+            .map((day) => ({ ...day, workouts: [] })),
+    [futureOnly, upcomingAgenda, completedDays],
+  );
   const hasActivities = agendaDays.some((day) => day.activities.length > 0);
   // Flattened FlatList rows: day headers, planned workouts, and completed
   // activities keep stable discriminated identity across modes and pages.
