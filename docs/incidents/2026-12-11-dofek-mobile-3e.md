@@ -36,6 +36,7 @@ HTTP status `200`, with `1` hit.
 
 ```apl
 ['dofek-logs']
+| where _time >= datetime(2026-12-07T15:10:00Z) and _time < datetime(2026-12-11T06:00:00Z)
 | where ['service.name'] == 'dofek-web'
 | where body has 'billing' or body contains '/api/webhooks/app-store'
 | extend route = case(
