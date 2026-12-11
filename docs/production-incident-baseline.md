@@ -42776,3 +42776,24 @@ mutation score to 100%. Both real migration tests passed.
   tests. Add reconciliation for a pending release receipt when a prerequisite
   conclusively failed before publication. DOFEK-SERVER-83 remains unresolved
   while the remaining metric-stream receipts are pending.
+
+
+## 2026-12-11 — WHOOP bridge tests selected an unavailable simulator runtime
+
+- **Symptoms and impact.** The iOS Release archive completed for PR #3687, but
+  the WHOOP Expo bridge tests could not start. The native build check blocked
+  the pull request.
+- **Evidence and cause.** The job used Xcode 27.2. The bridge runner selected
+  an iPhone 18 Pro on iOS 27.0 from its device inventory. When Xcode tried to
+  install the test host, it reported that the iOS 27.0 runtime path was missing.
+  The runner image lists iOS 27.2 iPhone simulators. The reason the selected
+  iOS 27.0 runtime was unusable on that runner remains unknown.
+  [Failed CI job](https://github.com/Asherlc/dofek/actions/runs/48886480443/job/150342211331)
+  · [Runner image inventory](https://github.com/actions/runner-images/blob/xcode-27-arm64/20261123.0387/images/macos/xcode-27-arm64-Readme.md#installed-simulators).
+- **Fix and follow-up.** CI passes Xcode's selected iOS Simulator SDK version
+  to the bridge test runner. The runner requires an available iPhone on that
+  runtime and reports a missing runtime directly. The CLI regression covers
+  the case where an older device appears first or is already booted. The
+  hosted native build verifies that the selected runtime launches the tests.
+  [Bridge CI workflow](../.github/workflows/build-mobile.yml)
+  · [Bridge runner regression tests](../packages/mobile/scripts/test-ios-bridge.test.ts).

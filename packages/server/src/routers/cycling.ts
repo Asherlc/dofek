@@ -1,6 +1,7 @@
 import { activityDataStateSchema } from "@dofek/format/activity-data-state";
 import { formatDateYmdInTimeZone, shiftDateYmd } from "@dofek/format/format";
 import { ACTIVITY_MODALITIES } from "@dofek/training/activity-types";
+import { pmcTrainingLoadWarningSchema } from "@dofek/training/pmc";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
@@ -8,7 +9,6 @@ import {
   cyclingDurabilitySelectionSchema,
 } from "../contracts/cycling-durability.ts";
 import { cyclingPowerProfileSchema } from "../contracts/cycling-power-profile.ts";
-import { pmcTrainingLoadWarningSchema } from "../contracts/pmc-training-load-warning.ts";
 import { trainingChartAvailabilitySchema } from "../contracts/training-chart-availability.ts";
 import { selectedChartCustomRangeQuery, selectedChartRangeQuery } from "../lib/chart-range.ts";
 import { selectedChartRangeDaysSchema } from "../lib/date-window.ts";

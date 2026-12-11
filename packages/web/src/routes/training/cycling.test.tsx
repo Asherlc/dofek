@@ -70,7 +70,13 @@ vi.mock("../../components/ChartDescriptionTooltip.tsx", () => ({
   ChartDescriptionTooltip: () => null,
 }));
 vi.mock("../../components/PmcChart.tsx", () => ({
-  PmcChart: () => <div data-testid="pmc-chart" />,
+  PmcChart: ({ trainingLoadWarning }: { trainingLoadWarning?: { totalCount: number } | null }) => (
+    <div data-testid="pmc-chart">
+      {trainingLoadWarning
+        ? `Training load unavailable for ${trainingLoadWarning.totalCount} rides`
+        : null}
+    </div>
+  ),
 }));
 vi.mock("../../components/PowerCurveChart.tsx", () => ({
   PowerCurveChart: () => <div data-testid="power-curve" />,
@@ -154,6 +160,12 @@ vi.mock("../../lib/trpc.ts", () => ({
                   pmc: {
                     data: [],
                     model: { ftp: null },
+                    trainingLoadWarning: {
+                      totalCount: 1,
+                      missingPowerCount: 1,
+                      missingFtpCount: 0,
+                      otherCount: 0,
+                    },
                   },
                   estimateEvidence: state.estimateEvidenceAvailable
                     ? {
@@ -351,7 +363,8 @@ describe("CyclingTab", () => {
     await renderCyclingTab();
 
     expect(screen.getByText("4.00")).toBeTruthy();
-    expect(screen.queryByText("Cycling analytics unavailable")).toBeNull();
+    expect(screen.getByText(/Training load unavailable for 1 rides/)).toBeTruthy();
+    expect(screen.getByText("Cycling analytics unavailable")).toBeTruthy();
   });
 
   it("renders a failed performance query once while keeping activity analytics visible", async () => {

@@ -36,7 +36,9 @@ describe("PmcChartCalculator", () => {
     const result = calculator.buildChart({
       currentFtp: null,
       activityRows: [activity],
-      normalizedPowerRows: [{ activity_id: activity.id, power_tss: 100 }],
+      normalizedPowerRows: [
+        { activity_id: activity.id, power_tss: 100, normalized_power: 180, ftp: 200 },
+      ],
       queryDays: 4,
       displayDays: 4,
     });
@@ -69,10 +71,7 @@ describe("PmcChartCalculator", () => {
     const result = makeCalculator().buildChart({
       currentFtp: 190,
       activityRows: [makeActivityRow({ id: "one" }), makeActivityRow({ id: "two" })],
-      normalizedPowerRows: [
-        { activity_id: "one", power_tss: null },
-        { activity_id: "two", power_tss: null },
-      ],
+      normalizedPowerRows: [],
       queryDays: 407,
       displayDays: 90,
     });
@@ -93,7 +92,9 @@ describe("PmcChartCalculator", () => {
     const result = makeCalculator().buildChart({
       currentFtp: null,
       activityRows: [activity],
-      normalizedPowerRows: [{ activity_id: activity.id, power_tss: 0 }],
+      normalizedPowerRows: [
+        { activity_id: activity.id, power_tss: 0, normalized_power: 0, ftp: 200 },
+      ],
       queryDays: 407,
       displayDays: 90,
     });
@@ -105,7 +106,9 @@ describe("PmcChartCalculator", () => {
     const result = makeCalculator().buildChart({
       currentFtp: 190,
       activityRows: [makeActivityRow({ id: "known" }), makeActivityRow({ id: "unknown" })],
-      normalizedPowerRows: [{ activity_id: "known", power_tss: 100 }],
+      normalizedPowerRows: [
+        { activity_id: "known", power_tss: 100, normalized_power: 180, ftp: 200 },
+      ],
       queryDays: 407,
       displayDays: 90,
     });
@@ -150,7 +153,7 @@ describe("PmcChartCalculator", () => {
       activityRows: [makeActivityRow({ id: "one" }), makeActivityRow({ id: "two" })],
       normalizedPowerRows: [
         { activity_id: "one", power_tss: null, normalized_power: 180, ftp: null },
-        { activity_id: "two", power_tss: null, normalized_power: 190, ftp: 0 },
+        { activity_id: "two", power_tss: null, normalized_power: 190, ftp: null },
       ],
       queryDays: 407,
       displayDays: 90,
@@ -162,8 +165,26 @@ describe("PmcChartCalculator", () => {
       otherCount: 0,
     });
     expect(result.unavailableReason).toBe(
-      "Training load unavailable for 2 rides: 2 rides have power but no FTP for their ride dates. Set an FTP effective on or before each ride date in Cycling FTP settings.",
+      "Training load unavailable for 2 rides: 2 rides have power but no functional threshold power (FTP) for their ride dates. Set an FTP effective on or before each ride date in Cycling FTP settings.",
     );
+  });
+
+  it("classifies usable power and FTP without canonical stress as other", () => {
+    const result = makeCalculator().buildChart({
+      currentFtp: 200,
+      activityRows: [makeActivityRow({ id: "other" })],
+      normalizedPowerRows: [
+        { activity_id: "other", power_tss: null, normalized_power: 180, ftp: 200 },
+      ],
+      queryDays: 407,
+      displayDays: 90,
+    });
+    expect(result.trainingLoadWarning).toEqual({
+      totalCount: 1,
+      missingPowerCount: 0,
+      missingFtpCount: 0,
+      otherCount: 1,
+    });
   });
 
   it("classifies mutually exclusive missing-power, missing-FTP, and other reasons", () => {
@@ -178,7 +199,6 @@ describe("PmcChartCalculator", () => {
       normalizedPowerRows: [
         { activity_id: "missing-power", power_tss: null, normalized_power: null, ftp: 200 },
         { activity_id: "missing-ftp", power_tss: null, normalized_power: 200, ftp: null },
-        { activity_id: "other", power_tss: null },
         { activity_id: "supported", power_tss: 0, normalized_power: 0, ftp: 200 },
       ],
       queryDays: 407,
@@ -192,7 +212,7 @@ describe("PmcChartCalculator", () => {
       otherCount: 1,
     });
     expect(result.unavailableReason).toBe(
-      "Training load unavailable for 3 rides: 1 ride has power but no FTP for its ride date. Set an FTP effective on or before that ride date in Cycling FTP settings. 1 ride is missing usable power data. Check whether the original recordings include power in watts. 1 ride is missing other data needed to calculate training load.",
+      "Training load unavailable for 3 rides: 1 ride has power but no functional threshold power (FTP) for its ride date. Set an FTP effective on or before that ride date in Cycling FTP settings. 1 ride is missing usable power data. Check whether the original recordings include power in watts. 1 ride is missing other data needed to calculate training load.",
     );
   });
 
@@ -206,7 +226,9 @@ describe("PmcChartCalculator", () => {
           id: "power-activity",
         }),
       ],
-      normalizedPowerRows: [{ activity_id: "power-activity", power_tss: 125 }],
+      normalizedPowerRows: [
+        { activity_id: "power-activity", power_tss: 125, normalized_power: 180, ftp: 200 },
+      ],
       queryDays: 407,
       displayDays: 90,
     });

@@ -5,6 +5,8 @@
  * Shared between web and iOS via @dofek/training.
  */
 
+import { z } from "zod";
+
 export interface PmcDataPoint {
   date: string;
   load: number;
@@ -17,12 +19,14 @@ export interface TssModelInfo {
   ftp: number | null;
 }
 
-export interface PmcTrainingLoadWarning {
-  totalCount: number;
-  missingPowerCount: number;
-  missingFtpCount: number;
-  otherCount: number;
-}
+export const pmcTrainingLoadWarningSchema = z.object({
+  totalCount: z.number().int().nonnegative(),
+  missingPowerCount: z.number().int().nonnegative(),
+  missingFtpCount: z.number().int().nonnegative(),
+  otherCount: z.number().int().nonnegative(),
+});
+
+export type PmcTrainingLoadWarning = z.infer<typeof pmcTrainingLoadWarningSchema>;
 
 export interface PmcChartResult {
   data: PmcDataPoint[];
@@ -49,8 +53,8 @@ export function formatPmcTrainingLoadWarning(warning: PmcTrainingLoadWarning): {
       kind: "missingFtp",
       text:
         warning.missingFtpCount === 1
-          ? "1 ride has power but no FTP for its ride date. Set an FTP effective on or before that ride date in Cycling FTP settings."
-          : `${warning.missingFtpCount} rides have power but no FTP for their ride dates. Set an FTP effective on or before each ride date in Cycling FTP settings.`,
+          ? "1 ride has power but no functional threshold power (FTP) for its ride date. Set an FTP effective on or before that ride date in Cycling FTP settings."
+          : `${warning.missingFtpCount} rides have power but no functional threshold power (FTP) for their ride dates. Set an FTP effective on or before each ride date in Cycling FTP settings.`,
     });
   }
   if (warning.missingPowerCount > 0) {

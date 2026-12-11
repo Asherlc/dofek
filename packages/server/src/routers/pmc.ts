@@ -1,15 +1,15 @@
-import type {
-  PmcChartResult,
-  PmcDataPoint,
-  PmcTrainingLoadWarning,
-  TssModelInfo,
+import {
+  type PmcChartResult,
+  type PmcDataPoint,
+  type PmcTrainingLoadWarning,
+  pmcTrainingLoadWarningSchema,
+  type TssModelInfo,
 } from "@dofek/training/pmc";
 
 export type { PmcChartResult, PmcDataPoint, PmcTrainingLoadWarning, TssModelInfo };
 
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { pmcTrainingLoadWarningSchema } from "../contracts/pmc-training-load-warning.ts";
 import {
   makeTrainingChartAvailability,
   type TrainingChartAvailability,

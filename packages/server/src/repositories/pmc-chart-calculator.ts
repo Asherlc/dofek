@@ -62,17 +62,11 @@ export class PmcChartCalculator {
       if (powerTssByActivity.has(activity.id)) continue;
       warning.totalCount += 1;
       const evidence = evidenceByActivity.get(activity.id);
-      if (!evidence || evidence.normalized_power === undefined) {
+      if (!evidence) {
         warning.otherCount += 1;
-      } else if (
-        evidence.normalized_power == null ||
-        !Number.isFinite(evidence.normalized_power) ||
-        evidence.normalized_power < 0
-      ) {
+      } else if (evidence.normalized_power == null) {
         warning.missingPowerCount += 1;
-      } else if (evidence.ftp === undefined) {
-        warning.otherCount += 1;
-      } else if (evidence.ftp == null || !Number.isFinite(evidence.ftp) || evidence.ftp <= 0) {
+      } else if (evidence.ftp == null) {
         warning.missingFtpCount += 1;
       } else {
         warning.otherCount += 1;

@@ -7,6 +7,26 @@ import { z } from "zod";
 
 const mobileDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const iosDirectory = resolve(mobileDirectory, "ios");
+const requestedRuntimeArgument = process.argv[2];
+if (process.argv.length > 3) {
+  throw new Error(
+    "Expected at most one iOS Simulator runtime version argument, for example 27.2, or omit it to auto-select an available iPhone.",
+  );
+}
+// Stock simulator inventory identifiers encode major.minor (an optional patch
+// suffix is separate), matching the granularity of the Simulator SDK version.
+const requestedRuntimeMatch = requestedRuntimeArgument?.match(/^(\d+)\.(\d+)(?:\.\d+)?$/);
+if (requestedRuntimeArgument !== undefined && !requestedRuntimeMatch) {
+  throw new Error(
+    `Invalid iOS Simulator runtime version "${requestedRuntimeArgument}". Pass the version reported by \`xcrun --sdk iphonesimulator --show-sdk-version\`, for example 27.2, or omit it to auto-select an available iPhone.`,
+  );
+}
+const requestedRuntime = requestedRuntimeMatch
+  ? {
+      majorVersion: Number(requestedRuntimeMatch[1]),
+      minorVersion: Number(requestedRuntimeMatch[2]),
+    }
+  : undefined;
 const podfile = resolve(iosDirectory, "Podfile");
 const marker = "  # WHOOP Expo bridge XCTest dependencies";
 if (!existsSync(podfile))
@@ -67,21 +87,42 @@ const phones = Object.entries(inventory.devices).flatMap(([runtime, devices]) =>
     /^com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+)-(\d+)(?:-\d+)?$/,
   );
   if (!version) return [];
-  const major = Number(version[1]);
-  const minor = Number(version[2]);
+  const majorVersion = Number(version[1]);
+  const minorVersion = Number(version[2]);
   // The WHOOP bridge test host's deployment target is iOS 16.4.
-  if (major < 16 || (major === 16 && minor < 4)) return [];
-  return devices.filter(
-    (device) =>
-      device.isAvailable &&
-      device.deviceTypeIdentifier.startsWith("com.apple.CoreSimulator.SimDeviceType.iPhone-"),
-  );
+  if (majorVersion < 16 || (majorVersion === 16 && minorVersion < 4)) return [];
+  return devices
+    .filter(
+      (device) =>
+        device.isAvailable &&
+        device.deviceTypeIdentifier.startsWith("com.apple.CoreSimulator.SimDeviceType.iPhone-"),
+    )
+    .map((device) => ({ device, majorVersion, minorVersion }));
 });
-const simulator = phones.find((device) => device.state === "Booted") ?? phones[0];
-if (!simulator)
+const requestedPhones =
+  requestedRuntime === undefined
+    ? phones
+    : phones.filter(
+        (phone) =>
+          phone.majorVersion === requestedRuntime.majorVersion &&
+          phone.minorVersion === requestedRuntime.minorVersion,
+      );
+const selectedPhone =
+  requestedPhones.find((phone) => phone.device.state === "Booted") ?? requestedPhones[0];
+if (!selectedPhone) {
+  if (requestedRuntime !== undefined) {
+    throw new Error(
+      `No available iPhone Simulator was found for the requested iOS ${requestedRuntime.majorVersion}.${requestedRuntime.minorVersion} runtime. Install the simulator runtime matching the selected Xcode's Simulator SDK version, reported by \`xcrun --sdk iphonesimulator --show-sdk-version\`, then retry. Bridge tests will not fall back to a different iOS runtime.`,
+    );
+  }
   throw new Error(
     "Install an iPhone Simulator runtime for iOS 16.4 or later before running bridge tests",
   );
+}
+const simulator = selectedPhone.device;
+console.log(
+  `Using iOS ${selectedPhone.majorVersion}.${selectedPhone.minorVersion} Simulator (id=${simulator.udid}) for bridge tests`,
+);
 
 execFileSync(
   "xcodebuild",

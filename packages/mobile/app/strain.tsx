@@ -10,7 +10,7 @@ import { shouldShowBlockingLoading } from "@dofek/scoring/loading-policy";
 import { aggregateWeeklyVolume } from "@dofek/scoring/scoring";
 import type { ClimbingFilters as ClimbingFilterValues } from "@dofek/training/climbing-filters";
 import { climbingStrengthsSchema } from "@dofek/training/climbing-strengths";
-import { formatPmcTrainingLoadWarning } from "@dofek/training/pmc";
+import { formatPmcTrainingLoadWarning, pmcTrainingLoadWarningSchema } from "@dofek/training/pmc";
 import { TRAINING_TERMINOLOGY } from "@dofek/training/terminology";
 import {
   collapseWeeklyVolumeActivityTypes,
@@ -159,6 +159,17 @@ export function TrainingAnalysis({
           ),
     [cyclingPowerProfile.data],
   );
+  const parsedTrainingLoadWarning = useMemo(() => {
+    const rawWarning = pmcQuery.data?.trainingLoadWarning;
+    if (pmcQuery.data == null || rawWarning === undefined) {
+      return { data: null, error: null };
+    }
+    return safeParseData(
+      pmcTrainingLoadWarningSchema.nullable(),
+      rawWarning,
+      "PMC training load warning",
+    );
+  }, [pmcQuery.data]);
   const climbingStrengthsQuery = trpc.climbing.strengths.useQuery(
     {
       days: strengthsAllTime ? null : days,
@@ -303,7 +314,8 @@ export function TrainingAnalysis({
   const weeklyVolume = weeklyVolumeParsed.data;
   const verticalAscent = trainingData?.verticalAscent ?? [];
   const trainingLoadWarning =
-    section === "cycling" ? (pmcQuery.data?.trainingLoadWarning ?? null) : null;
+    section === "cycling" ? (parsedTrainingLoadWarning.data ?? null) : null;
+  const trainingLoadWarningError = section === "cycling" ? parsedTrainingLoadWarning.error : null;
   const formattedTrainingLoadWarning = trainingLoadWarning
     ? formatPmcTrainingLoadWarning(trainingLoadWarning)
     : null;
@@ -494,7 +506,7 @@ export function TrainingAnalysis({
           </>
         ))}
 
-      {section === "cycling" && pmcQuery.isError && pmcQuery.data == null ? (
+      {section === "cycling" && pmcQuery.isError ? (
         <QueryStatePanel
           variant="error"
           title="Could not load training load"
@@ -507,6 +519,14 @@ export function TrainingAnalysis({
               : undefined
           }
         />
+      ) : null}
+
+      {section === "cycling" && trainingLoadWarningError ? (
+        <View style={styles.card}>
+          <Text style={styles.warningText}>
+            Training load warning could not be read. Pull to refresh to reload it.
+          </Text>
+        </View>
       ) : null}
 
       {section === "cycling" && formattedTrainingLoadWarning ? (

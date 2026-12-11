@@ -94,8 +94,8 @@ if (tool === 'xcrun') process.stdout.write(JSON.stringify({devices: state.device
     helper,
     podfile,
     configure: (value: unknown) => writeFileSync(state, JSON.stringify(value)),
-    run: () =>
-      spawnSync(process.execPath, [tsx, runner], {
+    run: (args: string[] = []) =>
+      spawnSync(process.execPath, [tsx, runner, ...args], {
         cwd: root,
         encoding: "utf8",
         env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
@@ -164,6 +164,100 @@ describe("iOS bridge runner CLI", () => {
     });
     expect(setup.run().status).toBe(0);
     expect(setup.calls()[2]?.args).toContain("platform=iOS Simulator,id=fresh");
+  });
+
+  it("selects the requested iOS 27.2 runtime over a booted older runtime", () => {
+    const setup = fixture();
+    setup.configure({
+      devices: {
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
+          {
+            deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro",
+            isAvailable: true,
+            name: "iPhone 18 Pro",
+            udid: "older-running",
+            state: "Booted",
+          },
+        ],
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
+          {
+            deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro",
+            isAvailable: true,
+            name: "iPhone 18 Pro",
+            udid: "requested",
+            state: "Shutdown",
+          },
+        ],
+      },
+    });
+    const result = setup.run(["27.2"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("iOS 27.2");
+    expect(setup.calls()[2]?.args).toContain("platform=iOS Simulator,id=requested");
+  });
+
+  it("matches a requested runtime against a stock inventory identifier with a patch suffix", () => {
+    const setup = fixture();
+    setup.configure({
+      devices: {
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-2-1": [
+          {
+            deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro",
+            isAvailable: true,
+            name: "iPhone 18 Pro",
+            udid: "requested",
+            state: "Shutdown",
+          },
+        ],
+      },
+    });
+    const result = setup.run(["27.2"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(setup.calls()[2]?.args).toContain("platform=iOS Simulator,id=requested");
+  });
+
+  it("fails without falling back when the requested runtime has no available iPhone", () => {
+    const setup = fixture();
+    setup.configure({
+      devices: {
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
+          {
+            deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro",
+            isAvailable: true,
+            name: "iPhone 18 Pro",
+            udid: "older-running",
+            state: "Booted",
+          },
+        ],
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-20": [
+          {
+            deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro",
+            isAvailable: true,
+            name: "iPhone 18 Pro",
+            udid: "newer-minor",
+            state: "Booted",
+          },
+        ],
+      },
+    });
+    const result = setup.run(["27.2"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("No available iPhone Simulator");
+    expect(result.stderr).toContain("iOS 27.2");
+    expect(result.stderr).toContain("xcrun --sdk iphonesimulator --show-sdk-version");
+    expect(setup.calls().map((call) => call.tool)).toEqual(["pod", "xcrun"]);
+  });
+
+  it("rejects an invalid runtime version before running tools", () => {
+    const setup = fixture();
+    const result = setup.run(["27.x"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("Invalid iOS Simulator runtime version");
+    expect(setup.calls()).toEqual([]);
+    const extraResult = setup.run(["27.2", "extra"]);
+    expect(extraResult.status).not.toBe(0);
+    expect(extraResult.stderr).toContain("at most one iOS Simulator runtime version");
+    expect(setup.calls()).toEqual([]);
   });
 
   it.each(["Booted", "Shutdown"])(
