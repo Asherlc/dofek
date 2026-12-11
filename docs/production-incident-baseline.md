@@ -42657,6 +42657,16 @@ mutation score to 100%. Both real migration tests passed.
 - **Follow-up.** After the review fixes, GitHub Spell Check rejected
   `uppercased` in a UUID regression test title. Replaced it with `uppercase`
   and reran Spell Check before pushing. [Spell check](https://github.com/Asherlc/dofek/actions/runs/48833773873/job/150156021364)
+- From 20:08 to 20:12 UTC, seven server jobs for PR #3668 stopped during
+  image setup. Requests to Docker Hub's token endpoint returned HTTP 500 or
+  504 responses or timed out while runners resolved ClickHouse, Oxia,
+  BuildKit, TimescaleDB, and Redis images. This blocked the merge checks
+  before those jobs reached their tests. The same image references later
+  resolved from the workspace, and Docker reported its registry operational.
+  The next GitHub run checks access from a fresh runner.
+  [CI run and BookKeeper setup artifact](https://github.com/Asherlc/dofek/actions/runs/48865355708)
+  · [PeerDB image setup](https://github.com/Asherlc/dofek/actions/runs/48865355708/job/150267670088)
+  · [Docker status](https://www.dockerstatus.com/).
 
 ## 2026-12-11 (UTC) — Activity sensor-sample timeout after classification rollout
 

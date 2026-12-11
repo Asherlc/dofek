@@ -60,18 +60,26 @@ async function setupPausedAnalyticsQueue(
     cleaned = true;
     queue.removeListener("newListener", onListener);
     queue.removeListener("waiting", onQueued);
-    await closeAnalyticsRefreshWaiters();
-    await processing?.catch(() => undefined); // Expected shutdown rejection asserted via shutdown().
-    if (previousJobId !== undefined && queuedJobId && queuedJobId !== previousJobId) {
-      const queuedJob = await queue.getJob(queuedJobId);
-      await queuedJob?.remove();
-      expect.soft(await queue.getJob(queuedJobId)).toBeUndefined();
+    // Restore the queue and close resources even if an earlier cleanup step rejects.
+    try {
+      await closeAnalyticsRefreshWaiters();
+      await processing?.catch(() => undefined); // Expected shutdown rejection asserted via shutdown().
+      if (previousJobId !== undefined && queuedJobId && queuedJobId !== previousJobId) {
+        const queuedJob = await queue.getJob(queuedJobId);
+        await queuedJob?.remove();
+        expect.soft(await queue.getJob(queuedJobId)).toBeUndefined();
+      }
+    } finally {
+      try {
+        if (wasPaused === false) await queue.resume();
+        if (previousJobId !== undefined)
+          expect
+            .soft(await queue.getDeduplicationJobId(ANALYTICS_REFRESH_QUEUE))
+            .toBe(previousJobId);
+      } finally {
+        await Promise.all([closeAllQueueResources(), pool.close()]);
+      }
     }
-    if (wasPaused === false) await queue.resume();
-    if (previousJobId !== undefined)
-      expect.soft(await queue.getDeduplicationJobId(ANALYTICS_REFRESH_QUEUE)).toBe(previousJobId);
-    await closeAllQueueResources();
-    await pool.close();
   };
   try {
     previousJobId = await queue.getDeduplicationJobId(ANALYTICS_REFRESH_QUEUE);
