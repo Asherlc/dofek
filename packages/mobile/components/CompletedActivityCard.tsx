@@ -21,12 +21,14 @@ export function CompletedActivityCard({
   units,
   selectMode,
   selected,
+  photoPreviewEnabled,
   onPress,
 }: {
   activity: Activity;
   units: ReturnType<typeof useUnitConverter>;
   selectMode: boolean;
   selected: boolean;
+  photoPreviewEnabled: boolean;
   onPress: () => void;
 }) {
   const activityTypeLabel = formatActivityTypeLabel(activity.activityType);
@@ -106,7 +108,7 @@ export function CompletedActivityCard({
         </View>
       ) : !activity.isProviderAbsent ? (
         <View pointerEvents="none">
-          <ActivityPhotoPreview activityId={activity.id} />
+          <ActivityPhotoPreview activityId={activity.id} enabled={photoPreviewEnabled} />
         </View>
       ) : null}
       <ActivitySourceDisclosure tree={activity.source.tree} />

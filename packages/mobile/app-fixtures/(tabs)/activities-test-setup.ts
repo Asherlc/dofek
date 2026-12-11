@@ -39,7 +39,11 @@ export const activityMocks: {
   weekListInput: unknown;
   weekListOptions: WeekListQueryOptions | undefined;
   calendarDataInput: unknown;
-  calendarDataOptions: { placeholderData?: (previousData: unknown) => unknown } | undefined;
+  calendarDataOptions:
+    | { enabled?: boolean; placeholderData?: (previousData: unknown) => unknown }
+    | undefined;
+  calendarDataFetch: ((input: { days?: number }) => Promise<unknown>) | undefined;
+  refreshInvalidate: (() => Promise<void> | void) | null | undefined;
   overviewInput: unknown;
   overviewOptions:
     | { enabled?: boolean; placeholderData?: (previousData: unknown) => unknown }
@@ -83,6 +87,8 @@ export const activityMocks: {
   weekListOptions: undefined,
   calendarDataInput: undefined,
   calendarDataOptions: undefined,
+  calendarDataFetch: undefined,
+  refreshInvalidate: undefined,
   overviewInput: undefined,
   overviewOptions: undefined,
   bulkDeleteMutateAsync: vi.fn(),
@@ -102,13 +108,25 @@ export const activityMocks: {
 };
 
 export function mockActivityImages(images: unknown[]): void {
-  mockImagesQuery.mockReturnValue({
-    data: { images, coverage: [], acquisition: [] },
-    error: null,
-    isLoading: false,
-    isFetching: false,
-    refetch: vi.fn(),
-  });
+  // Enabled-aware like TanStack Query: a disabled (off-screen) preview
+  // performs no lookup and exposes no data until it becomes viewable.
+  mockImagesQuery.mockImplementation((_input: unknown, options?: { enabled?: boolean }) =>
+    options?.enabled === false
+      ? {
+          data: undefined,
+          error: null,
+          isLoading: false,
+          isFetching: false,
+          refetch: vi.fn(),
+        }
+      : {
+          data: { images, coverage: [], acquisition: [] },
+          error: null,
+          isLoading: false,
+          isFetching: false,
+          refetch: vi.fn(),
+        },
+  );
 }
 
 vi.mock("expo-router", () => ({
@@ -208,11 +226,24 @@ vi.mock("../../lib/trpc", () => ({
       },
       calendarData: {
         useQuery: (
-          input: unknown,
-          options: { placeholderData?: (previousData: unknown) => unknown } | undefined,
+          input: { days?: number },
+          options:
+            | { enabled?: boolean; placeholderData?: (previousData: unknown) => unknown }
+            | undefined,
         ) => {
           activityMocks.calendarDataInput = input;
           activityMocks.calendarDataOptions = options;
+          const liveQuery = useLiveQuery(
+            {
+              queryKey: ["calendar-data", input],
+              queryFn: () => activityMocks.calendarDataFetch?.(input),
+              enabled: Boolean(activityMocks.calendarDataFetch) && (options?.enabled ?? true),
+              retry: false,
+              placeholderData: options?.placeholderData,
+            },
+            activityMocks.liveQueryClient ?? queryFixtureClient,
+          );
+          if (activityMocks.calendarDataFetch) return liveQuery;
           return activityMocks.mockCalendarQuery;
         },
       },
@@ -286,7 +317,14 @@ vi.mock("../../lib/trpc", () => ({
         activityOverview: { invalidate: activityMocks.invalidateActivityOverview },
         upcomingWorkouts: { invalidate: activityMocks.invalidateUpcoming },
         searchActivities: { invalidate: vi.fn() },
-        calendarData: { invalidate: activityMocks.invalidateCalendarData },
+        calendarData: {
+          invalidate: () => {
+            activityMocks.invalidateCalendarData();
+            return (activityMocks.liveQueryClient ?? queryFixtureClient).invalidateQueries({
+              queryKey: ["calendar-data"],
+            });
+          },
+        },
       },
       activity: {
         list: { invalidate: activityMocks.invalidateActivityList },
@@ -308,7 +346,10 @@ vi.mock("../../lib/units", () => ({
 }));
 
 vi.mock("../../lib/useRefresh", () => ({
-  useRefresh: () => ({ refreshing: false, onRefresh: vi.fn() }),
+  useRefresh: (input: { invalidate?: (() => Promise<void> | void) | null }) => {
+    activityMocks.refreshInvalidate = input.invalidate;
+    return { refreshing: false, onRefresh: vi.fn() };
+  },
 }));
 
 vi.mock("react-native-svg", () => ({
@@ -361,6 +402,8 @@ beforeEach(() => {
   activityMocks.weekListInput = undefined;
   activityMocks.calendarDataInput = undefined;
   activityMocks.calendarDataOptions = undefined;
+  activityMocks.calendarDataFetch = undefined;
+  activityMocks.refreshInvalidate = undefined;
   activityMocks.overviewInput = undefined;
   activityMocks.overviewOptions = undefined;
   activityMocks.bulkDeleteMutateAsync = vi.fn();

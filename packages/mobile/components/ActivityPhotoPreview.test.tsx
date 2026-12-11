@@ -29,6 +29,38 @@ describe("ActivityPhotoPreview", () => {
     );
   });
 
+  it("looks up photos only while viewable and keeps an already downloaded photo off-screen", () => {
+    query.mockReturnValue({
+      data: undefined,
+      error: null,
+      isLoading: false,
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+    const view = render(<ActivityPhotoPreview activityId="activity-1" enabled={false} />);
+    expect(query).toHaveBeenCalledWith(
+      { id: "activity-1" },
+      expect.objectContaining({ enabled: false }),
+    );
+    expect(screen.queryByRole("progressbar")).toBeNull();
+
+    query.mockReturnValue({
+      data: { images: [activityImageFixture], coverage: [], acquisition: [] },
+      error: null,
+      isLoading: false,
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+    view.rerender(<ActivityPhotoPreview activityId="activity-1" enabled={false} />);
+    expect(screen.getByLabelText("View from the summit")).toBeTruthy();
+
+    view.rerender(<ActivityPhotoPreview activityId="activity-1" enabled />);
+    expect(query).toHaveBeenLastCalledWith(
+      { id: "activity-1" },
+      expect.objectContaining({ enabled: true }),
+    );
+  });
+
   it("keeps a downloaded photo visible after refresh errors and directs retries to the activity", () => {
     const refetch = vi.fn();
     query.mockReturnValue({

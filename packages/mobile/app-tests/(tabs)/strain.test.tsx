@@ -1,17 +1,23 @@
 // @vitest-environment jsdom
 
-import { climbingBestOnsightFixture } from "@dofek/training/fixtures/climbing-best-onsight";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { Alert } from "react-native";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  cachedIntensityFixture,
+  companionIntensityFixture,
+  decouplingRidesFixture,
   defaultMockTrainingData,
+  modelHrZonesFixture,
+  modelPolarizationFixture,
+  neutralWorkloadTrainingData,
   noPolarizationWeeks,
+  progressiveOverloadFixture,
   recentCyclingActivityFixture,
   sectionExpectations,
+  trainingDataWithClimbingProgression,
+  trainingDataWithWeeklyVolume,
 } from "../../app-fixtures/(tabs)/strain-test-helpers";
-import { demonstratedGradeFixture } from "../../components/climbing-demonstrated-grade-fixture";
-import { climbingProgressionFixture } from "../../components/climbing-progression-test-helpers";
 import { routeComparisonFixture } from "../../components/route-comparison-fixtures";
 import { intervalRun, runningData } from "../../components/running-training-test-helpers";
 import { loggedSetFixture } from "../../components/strength-logged-set-fixture";
@@ -31,6 +37,7 @@ import {
   mockHrZonesInvalidate,
   mockHrZonesState,
   mockLocationMapInvalidate,
+  mockNarrowQueryCalls,
   mockPolarizationInvalidate,
   mockPolarizationState,
   mockProcessingStatusInvalidate,
@@ -44,7 +51,11 @@ import {
   mockStrengthsState,
   mockTrainingInvalidate,
   mockTrainingState,
+  mockWorkloadRatioInvalidate,
+  mockWorkloadRatioState,
   resetStrainMocks,
+  successfulBestOnsightResult,
+  successfulDemonstratedGradeResult,
 } from "./strain-test-helpers";
 
 describe("StrainScreen", () => {
@@ -435,12 +446,7 @@ describe("StrainScreen", () => {
     mockTrainingState.data = undefined;
     mockTrainingState.isError = true;
     mockTrainingState.error = new Error("Training unavailable");
-    mockDemonstratedGradeQuery.mockReturnValue({
-      data: demonstratedGradeFixture,
-      isLoading: false,
-      isFetching: false,
-      error: null,
-    });
+    mockDemonstratedGradeQuery.mockReturnValue(successfulDemonstratedGradeResult());
     const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
@@ -487,48 +493,8 @@ describe("StrainScreen", () => {
   });
 
   it("renders model labels, values, and calculation details", async () => {
-    mockHrZonesState.data = {
-      maxHr: 190,
-      weeks: [],
-      intensityDistribution: {
-        model: "karvonen-five-zone",
-        activityScope: "endurance",
-        totalSeconds: 3600,
-        zones: [{ zone: 2, label: "Aerobic", seconds: 3600, percent: 100 }],
-        explanation: "Mobile descriptive intensity explanation.",
-      },
-    };
-    mockPolarizationState.data = {
-      model: "treff-three-zone",
-      activityScope: "cycling",
-      threshold: 2,
-      maxHr: 190,
-      explanation: "Mobile cycling polarization explanation.",
-      method: {
-        formula: "Mobile Treff formula.",
-        zoneBasis: "Mobile Treff zones.",
-        calculationChoice: "Mobile calculation choice.",
-        interpretation: "Mobile descriptive PI interpretation.",
-        source: {
-          title: "Treff source",
-          url: "https://doi.org/10.3389/fphys.2019.00707",
-        },
-      },
-      weeks: [
-        {
-          week: "2026-07-20",
-          z1Seconds: 4800,
-          z2Seconds: 600,
-          z3Seconds: 600,
-          polarizationIndex: 2,
-          totalSeconds: 6000,
-          zonePercentages: { z1: 80, z2: 10, z3: 10 },
-          status: "not_polarized",
-          statusLabel: "Not polarized",
-          explanation: "Server says exactly 2.00 is not polarized.",
-        },
-      ],
-    };
+    mockHrZonesState.data = modelHrZonesFixture;
+    mockPolarizationState.data = modelPolarizationFixture;
 
     const { default: StrainScreen } = await import("../../app/strain");
     const alertSpy = vi.spyOn(Alert, "alert").mockImplementation(() => {});
@@ -579,17 +545,7 @@ describe("StrainScreen", () => {
   });
 
   it("keeps cached server models visible with background query failures", async () => {
-    mockHrZonesState.data = {
-      maxHr: 190,
-      weeks: [],
-      intensityDistribution: {
-        model: "karvonen-five-zone",
-        activityScope: "endurance",
-        totalSeconds: 3600,
-        zones: [{ zone: 2, label: "Aerobic", seconds: 3600, percent: 100 }],
-        explanation: "Cached mobile intensity distribution.",
-      },
-    };
+    mockHrZonesState.data = cachedIntensityFixture;
     mockHrZonesState.isError = true;
     mockHrZonesState.error = new Error("Intensity refresh failed");
     mockPolarizationState.data = noPolarizationWeeks;
@@ -644,30 +600,7 @@ describe("StrainScreen", () => {
   });
 
   it("shows the neutral server-owned workload comparison", async () => {
-    mockTrainingState.data = {
-      workloadRatio: {
-        context: {
-          label: "Recent-to-baseline workload ratio",
-          description:
-            "Compares load from the latest 7 days with an equivalent 7-day baseline from the latest 28 days.",
-          recentDays: 5,
-          baselineDays: 20,
-        },
-        displayedDate: "2026-03-28",
-        timeSeries: [
-          {
-            date: "2026-03-28",
-            dailyLoad: 0,
-            acuteLoad: 133,
-            chronicLoad: 33,
-            workloadRatio: 4,
-          },
-        ],
-      },
-      activities: [],
-      weeklyVolume: [],
-      verticalAscent: [],
-    };
+    mockTrainingState.data = neutralWorkloadTrainingData;
 
     const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
@@ -677,7 +610,7 @@ describe("StrainScreen", () => {
     expect(screen.getByText("20-day baseline load")).toBeTruthy();
     expect(
       screen.getByText(
-        "Compares load from the latest 7 days with an equivalent 7-day baseline from the latest 28 days.",
+        "Compares load from the latest 5 days with an equivalent 5-day baseline from the latest 20 days.",
       ),
     ).toBeTruthy();
     expect(screen.getByText("4.00")).toBeTruthy();
@@ -714,35 +647,7 @@ describe("StrainScreen", () => {
   it("renders server-authored exercise trend evidence", async () => {
     mockTrainingState.data = {
       ...defaultMockTrainingData(),
-      progressiveOverload: [
-        {
-          exerciseName: "Back Squat",
-          equipment: "BARBELL",
-          observations: [
-            { week: "2026-03-09", totalVolumeKg: 1_000 },
-            { week: "2026-03-23", totalVolumeKg: 1_200 },
-          ],
-          period: {
-            startWeek: "2026-03-09",
-            endWeek: "2026-03-23",
-            observationCount: 2,
-            elapsedWeekCount: 3,
-          },
-          slopeKgPerWeek: 100,
-          trend: "increasing",
-          uncertainty: {
-            availability: "unavailable",
-            level: 0.95,
-            method: "residual_circular_moving_block_bootstrap",
-            methodLabel: "95% moving-block interval",
-            reason: "insufficient_observations",
-            statement: "Uncertainty needs at least 4 recorded weeks; this estimate has 2.",
-          },
-          interpretation: "Recorded weekly volume increased over this period.",
-          deloadContext:
-            "Recorded volume cannot distinguish a planned deload from missed training or incomplete data.",
-        },
-      ],
+      progressiveOverload: progressiveOverloadFixture,
     };
 
     const { default: StrainScreen } = await import("../../app/strain");
@@ -772,17 +677,7 @@ describe("StrainScreen", () => {
     mockTrainingState.data = undefined;
     mockTrainingState.isError = true;
     mockTrainingState.error = new Error("Training data failed to load");
-    mockHrZonesState.data = {
-      maxHr: 190,
-      weeks: [],
-      intensityDistribution: {
-        model: "karvonen-five-zone",
-        activityScope: "endurance",
-        totalSeconds: 3600,
-        zones: [{ zone: 2, label: "Aerobic", seconds: 3600, percent: 100 }],
-        explanation: "Independent intensity data remains available.",
-      },
-    };
+    mockHrZonesState.data = companionIntensityFixture;
 
     const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
@@ -813,14 +708,7 @@ describe("StrainScreen", () => {
 
   it("keeps cached climbing data visible during background refetch failures", async () => {
     mockStrengthsState.data = undefined;
-    mockTrainingState.data = {
-      ...defaultMockTrainingData(),
-      climbing: {
-        gradeProgression: climbingProgressionFixture(),
-        volumeByGrade: [],
-        sessionSummary: [],
-      },
-    };
+    mockTrainingState.data = trainingDataWithClimbingProgression();
     mockTrainingState.isError = true;
     mockTrainingState.error = new Error("Climbing refresh failed");
 
@@ -899,11 +787,7 @@ describe("StrainScreen", () => {
   });
 
   it("opens the selected onsight send in the existing viewer and closes back to the matrix", async () => {
-    mockBestOnsightQuery.mockReturnValue({
-      data: climbingBestOnsightFixture(),
-      isLoading: false,
-      error: null,
-    });
+    mockBestOnsightQuery.mockReturnValue(successfulBestOnsightResult());
     const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
 
@@ -929,17 +813,8 @@ describe("StrainScreen", () => {
     mockTrainingState.data = undefined;
     mockTrainingState.isError = true;
     mockTrainingState.error = new Error("Training data failed to load");
-    mockBestOnsightQuery.mockReturnValue({
-      data: climbingBestOnsightFixture(),
-      isLoading: false,
-      error: null,
-    });
-    mockDemonstratedGradeQuery.mockReturnValue({
-      data: demonstratedGradeFixture,
-      isLoading: false,
-      isFetching: false,
-      error: null,
-    });
+    mockBestOnsightQuery.mockReturnValue(successfulBestOnsightResult());
+    mockDemonstratedGradeQuery.mockReturnValue(successfulDemonstratedGradeResult());
 
     const { default: StrainScreen } = await import("../../app/strain");
     render(<StrainScreen />);
@@ -987,11 +862,7 @@ describe("StrainScreen", () => {
   it("keeps the open onsight detail when training finishes loading", async () => {
     mockTrainingState.data = undefined;
     mockTrainingState.isLoading = true;
-    mockBestOnsightQuery.mockReturnValue({
-      data: climbingBestOnsightFixture(),
-      isLoading: false,
-      error: null,
-    });
+    mockBestOnsightQuery.mockReturnValue(successfulBestOnsightResult());
 
     const { TrainingAnalysis } = await import("../../app/strain");
     const view = render(<TrainingAnalysis section="climbing" isFocused />);
@@ -1012,6 +883,81 @@ describe("StrainScreen", () => {
     expect(screen.getAllByText("Best recorded onsight")).toHaveLength(1);
     expect(screen.getByText("Volume by Grade")).toBeTruthy();
   });
+
+  it("displays Training Load independently while trainingV2 is still pending", async () => {
+    const { TrainingAnalysis } = await import("../../app/strain");
+    Object.assign(mockTrainingState, { data: undefined, isLoading: true, isFetching: true });
+    const view = render(<TrainingAnalysis section="overview" isFocused />);
+    expect(screen.getByText("Training Load")).toBeTruthy();
+    expect(screen.getByText("27")).toBeTruthy();
+    const lastWorkloadCall = () => mockNarrowQueryCalls.workloadRatio.at(-1);
+    expect(lastWorkloadCall()?.input).toEqual({ days: 90, endDate: "2026-03-28" });
+    expect(lastWorkloadCall()?.options.enabled).toBe(true);
+    expect(screen.getByTestId("query-state-loading")).toBeTruthy();
+    expect(screen.queryAllByText("Weekly Volume")).toHaveLength(1);
+    mockQueryState.timeRangePreference.days = 30;
+    mockQueryState.todayQueryDate = "2026-03-29";
+    view.rerender(<TrainingAnalysis section="overview" isFocused />);
+    expect(lastWorkloadCall()?.input).toEqual({ days: 30, endDate: "2026-03-29" });
+    expect(screen.getByText("Training Load")).toBeTruthy();
+    expect(screen.getByText("27")).toBeTruthy();
+    expect(screen.getByTestId("query-state-loading")).toBeTruthy();
+    mockQueryState.timeRangePreference.days = 90;
+    mockQueryState.todayQueryDate = "2026-03-28";
+    view.rerender(<TrainingAnalysis section="overview" isFocused />);
+    Object.assign(mockTrainingState, {
+      data: trainingDataWithWeeklyVolume(),
+      isLoading: false,
+      isFetching: false,
+    });
+    view.rerender(<TrainingAnalysis section="overview" isFocused />);
+    expect(screen.getAllByText("Weekly Volume")).toHaveLength(2);
+    expect(screen.getByText("Training Load")).toBeTruthy();
+    expect(screen.queryByTestId("query-state-loading")).toBeNull();
+  });
+
+  it("settles Training Load and Weekly Volume errors independently", async () => {
+    const { TrainingAnalysis } = await import("../../app/strain");
+    Object.assign(mockTrainingState, {
+      data: undefined,
+      isLoading: false,
+      isFetching: false,
+      isError: true,
+      error: new Error("Weekly bundle failed"),
+    });
+    const view = render(<TrainingAnalysis section="overview" isFocused />);
+    expect(screen.getByText("Training Load")).toBeTruthy();
+    expect(screen.getByText("27")).toBeTruthy();
+    expect(screen.getByText("Could not load weekly volume")).toBeTruthy();
+    expect(screen.getAllByText("Weekly bundle failed")).toHaveLength(1);
+    expect(screen.getAllByTestId("query-state-error")).toHaveLength(1);
+    Object.assign(mockTrainingState, {
+      data: trainingDataWithWeeklyVolume(),
+      isLoading: false,
+      isFetching: false,
+      isError: false,
+      error: null,
+    });
+    Object.assign(mockWorkloadRatioState, {
+      data: undefined,
+      isLoading: false,
+      isFetching: false,
+      isError: true,
+      error: new Error("Workload failed"),
+    });
+    view.rerender(<TrainingAnalysis section="overview" isFocused />);
+    expect(screen.queryByText("Training Load")).toBeNull();
+    expect(screen.getByText("Could not load training load")).toBeTruthy();
+    expect(screen.getAllByText("Workload failed")).toHaveLength(1);
+    expect(screen.getAllByText("Weekly Volume")).toHaveLength(2);
+  });
+
+  it("invalidates the independent workload query on pull-to-refresh", async () => {
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="overview" isFocused />);
+    await mockQueryState.refreshInvalidate?.();
+    expect(mockWorkloadRatioInvalidate).toHaveBeenCalledOnce();
+  });
 });
 
 it("requests decoupling for the selected Cycling range and shows the empty state", async () => {
@@ -1026,39 +972,7 @@ it("requests decoupling for the selected Cycling range and shows the empty state
 });
 
 it("selects a repeat ride from chart data and opens that activity", async () => {
-  mockDecouplingQuery.mockReturnValue({
-    data: {
-      workoutName: "Endurance",
-      rides: [
-        {
-          activityId: "ride-1",
-          name: "Endurance",
-          date: "2026-03-15T12:00:00Z",
-          elapsedSeconds: 3600,
-          modality: null,
-          percent: 4,
-          method: "equal_elapsed_time_halves_power_to_heart_rate",
-          powerMeasurementKind: "direct",
-          heartRateMeasurementKind: "unknown",
-          firstHalf: { meanWatts: 200, meanBpm: 130, coveragePct: 99, pairedSeconds: 1782 },
-          secondHalf: { meanWatts: 195, meanBpm: 135, coveragePct: 98, pairedSeconds: 1764 },
-        },
-        {
-          activityId: "ride-2",
-          name: "Endurance",
-          date: "2026-03-15T12:00:00Z",
-          elapsedSeconds: 3600,
-          modality: null,
-          percent: 4,
-          method: "equal_elapsed_time_halves_power_to_heart_rate",
-          powerMeasurementKind: "direct",
-          heartRateMeasurementKind: "unknown",
-          firstHalf: { meanWatts: 200, meanBpm: 130, coveragePct: 99, pairedSeconds: 1782 },
-          secondHalf: { meanWatts: 195, meanBpm: 135, coveragePct: 98, pairedSeconds: 1764 },
-        },
-      ],
-    },
-  });
+  mockDecouplingQuery.mockReturnValue({ data: decouplingRidesFixture });
   try {
     const { TrainingAnalysis } = await import("../../app/strain");
     render(<TrainingAnalysis section="cycling" isFocused />);

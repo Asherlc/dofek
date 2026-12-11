@@ -132,6 +132,9 @@ export const styles = StyleSheet.create({
   daySection: {
     gap: spacing.sm,
   },
+  searchDayHeader: {
+    marginTop: spacing.sm,
+  },
   dayHeaderRow: {
     alignItems: "center",
     flexDirection: "row",

@@ -2,10 +2,10 @@
 
 ## 2026-12-09 (UTC) — WHOOP disk-write warnings recur after direct chunk uploads
 
-- **Impact and evidence.** DOFEK-MOBILE-2Z reached five occurrences for one
-  user. Two December 7 warnings came from build `1796603883`. At 17:40 UTC on
-  December 9, build `1796702831` reported 4.29 GB of writes in a handled
-  MetricKit diagnostic. No crash occurred in that event. Both builds contain
+- **Impact and evidence.** DOFEK-MOBILE-2Z reached five handled MetricKit
+  warnings for one user, with zero crashed threads. Two December 7 warnings
+  came from build `1796603883`. At 17:40:19 UTC on December 9, build
+  `1796702831` reported an app-wide write total of 4.29 GB. Both builds contain
   the direct chunk upload change. The December 7 stacks show WAL commits
   during reservation and acknowledgment. The December 9 stack shows the
   acknowledgment commit again. Later logs in the same trace show successful
@@ -15,7 +15,14 @@
   · [December 7 acknowledgment](https://east-bay-software.sentry.io/issues/7857169057/events/479ad32a3cb84c7eb3bc9465134c8628/)
   · [December 9 diagnostic](https://east-bay-software.sentry.io/issues/7857169057/events/92179c093e434b11988bb3f8b8332f1f/)
   · [Trace](https://east-bay-software.sentry.io/explore/traces/trace/84e5fc15811d4326acc37c47d9883a11)
-  · [Write reduction](https://github.com/Asherlc/dofek/pull/3602).
+  · [Write reduction](https://github.com/Asherlc/dofek/pull/3602)
+  · [MetricKit write totals](https://developer.apple.com/documentation/metrickit/mxdiskwriteexceptiondiagnostic/totalwritescaused).
+- **Native build boundary.** The raw MetricKit reports identify builds
+  `1795054733` (`35500faed`) and `1796334044` (`776bf661b`) before #3602.
+  The three later warnings came from `1796603883` (`cd36aafe4`) and
+  `1796702831` (`8912146f2`), both with #3602. All five predate #3657.
+  [November 19 report](https://east-bay-software.sentry.io/issues/7857169057/events/4947244e01c34372b2c78a16e8465f59/)
+  · [December 3 report](https://east-bay-software.sentry.io/issues/7857169057/events/a2cb6c1d64c24c00b3a7fab8c74cccc6/).
 - **Daily signpost evidence.** The latest queue summary for build
   `1796702831` covers December 7 at 08:00 UTC through December 8 at 08:00 UTC.
   It reports 19.38 MB of logical writes across 88 acknowledgment intervals
@@ -60,8 +67,8 @@
   and App Store Connect returned no diagnostic resource for either affected
   build. PR #3309 addressed secure deletion on sign-out, #3472 tuned
   checkpoints, #3602 removed per-sample expansion, and #3460 compressed the
-  transport body. The current main branch still persists the uncompressed
-  body in SQLite. Validate any change to that storage against durable retry,
+  transport body. The affected builds still persisted the uncompressed
+  body in SQLite. Validate the storage change against durable retry,
   upgrade and rollback, and erasure on a debuggable iPhone build.
   [Previous device investigation](#2026-11-23--whoop-upload-queue-checkpoints-caused-excessive-ios-disk-writes)
   · [Sign-out purge](https://github.com/Asherlc/dofek/pull/3309)
@@ -79,10 +86,18 @@
   28.24 MB. The total includes WAL bytes, estimated bytes for distinct pages
   in the final checkpoint, and temporary upload file bytes. The real SQLite
   tests exercise retry after reopen for both queue formats and preserve a
-  pre-upgrade pending body's exact bytes. Production validation still needs
-  a rebuilt iPhone app and a comparable period of capture and delivery.
+  pre-upgrade pending body's exact bytes. The native build with #3657,
+  `1796912000`, finished uploading to TestFlight on December 10 at 14:54:20 UTC.
+  Physical acceptance remains open. On a rebuilt iPhone app, compare
+  reservation and acknowledgment writes per confirmed sample during matched
+  sustained background capture, then verify server publication and local
+  retirement across offline retry and app reopen.
   [Reservation implementation](../packages/mobile/modules/whoop-ble/ios/WhoopBleSampleStore.swift)
-  · [Replay fixture](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BInboxWriteTests.swift).
+  · [Replay fixture](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BInboxWriteTests.swift)
+  · [#3657](https://github.com/Asherlc/dofek/pull/3657)
+  · [TestFlight upload](https://github.com/Asherlc/dofek/actions/runs/48571398016/job/149240224451)
+  · [Physical-device audit](ios-physical-device-release-audit.md)
+  · [Related Sentry issue DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/).
 
 ## 2026-12-09 (UTC) — Redis timeout stopped the Fly sync runner
 
@@ -259,6 +274,33 @@
   reports missing data.
   [WHOOP diagnostic procedure](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility).
 
+- **December 11 follow-up.** Sentry recorded 332 lifetime events across 13
+  iOS builds for one user. In the December 8–11 instrumented cohort, 128
+  failed attempts mapped to 99 outbox reservations. All 17,801 source samples
+  reached Redpanda. The shipped uploader validated the acknowledgments and
+  retired all 99 reservations. Retirement took up to 78 seconds
+  after the last failure and 3 minutes 49 seconds after the first. Redpanda saw
+  repeat publication for 37 reservations. Downstream visibility and recovery
+  outside the matched cohorts remain unverified.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2K).
+
+  On build `1796949098`, the origin published the last failed reservation's
+  16 samples at 03:13:45.501 UTC and finished HTTP 200 at 03:13:45.512. The
+  phone recorded HTTP 200 and 43 response-body bytes before reporting `-1005`
+  at 03:13:50.035 without validating the acknowledgment. The retry published
+  the same reservation and retired it at 03:14:22. Across the cohort, 37 failed
+  attempts matched an origin HTTP 200, including 25 with HTTP 200 recorded on
+  the phone. The interruption's trigger remains unknown. Request-level edge
+  logs and device network diagnostics were unavailable.
+  [Exact event](https://east-bay-software.sentry.io/issues/7848698610/events/34d5f3d07c5845d8b9510e2fb723e7c7/) ·
+  [Failed attempt](https://east-bay-software.sentry.io/explore/logs/?project=-1&logsPinned=01a26317bdc47bb3b988f6df929c6be1) ·
+  [Native retirement](https://east-bay-software.sentry.io/explore/logs/?project=-1&logsPinned=01a263183d0271a6bf30fa05efa60d05).
+
+  The 2M timeouts affected three of the same reservations on separate attempts.
+  The 2B HTTP 409s shared an app session and affected distinct reservations.
+  [2M timeouts](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2M) ·
+  [2B HTTP 409s](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2B).
+
 ## 2026-12-07 — StoreKit subscription failure reported twice
 
 - **Impact.** One production subscription attempt by one user failed at 15:13:49
@@ -303,10 +345,30 @@
   [Billing service](../packages/mobile/lib/app-store-billing.ts) ·
   [Telemetry](../packages/mobile/lib/telemetry.ts) ·
   [Regression test](../packages/mobile/lib/app-store-billing.test.ts)
+- **Apple attribution.** The adapter called `Product.purchase` with the cached
+  product. The native stack shows the bridge catching and reporting the error.
+  Apple’s `.unknown` case carries no underlying error. The app lifecycle
+  breadcrumbs leave the purchase UI and the scene at purchase start unknown.
+  Sentry’s `production` label identifies Dofek’s deployment environment.
+  [Shipped StoreKit adapter](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/modules/app-store-billing/ios/AppStoreBillingService.swift#L251-L301) ·
+  [Native event and breadcrumbs](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-3D)
+- **Verified rollout.** iOS build `1796692851` included the duplicate-report fix
+  and the native purchase diagnostics. It uploaded to TestFlight on December 8
+  at `02:08:27 UTC`. App Store Connect listed it as Ready for Distribution under
+  version `1.2.3313`. The server diagnostics were verified in production on
+  December 8 at `05:52:19 UTC`.
+  [Duplicate-report fix](https://github.com/Asherlc/dofek/pull/3626) ·
+  [Purchase diagnostics](https://github.com/Asherlc/dofek/pull/3627) ·
+  [TestFlight receipt](https://api.github.com/repos/Asherlc/dofek/deployments/8366394433/statuses) ·
+  [App Store version record](https://api.appstoreconnect.apple.com/v1/appStoreVersions/ea19dcf6-716b-4eac-82dd-23c56cbe005a) ·
+  [Server deployment receipt](https://api.github.com/repos/Asherlc/dofek/deployments/8369517857/statuses)
 - **Recurrence evidence.** Use the purchase attempt ID to find the mobile,
-  native, and server records after the telemetry ships. If StoreKit still
-  reports a generic error, record how the affected iPhone installed Dofek
-  and capture a sysdiagnose immediately after the failure.
+  native, and server records. In the 14-day Sentry search ending December 11
+  at `05:43 UTC`, the original event was the only native billing error and there
+  were no events tagged `purchase_attempt_id`. Recovery of the original attempt
+  remains unverified. If StoreKit still reports a generic error, record how the
+  affected iPhone installed Dofek and capture a sysdiagnose immediately after
+  the failure.
   [Purchase diagnostics runbook](axiom-observability-runbook.md#app-store-purchase-attempts)
 
 ## 2026-12-04 — PostgreSQL rejected provider sync history connections
@@ -42142,10 +42204,18 @@ Local qualification and CI are separate from production throughput acceptance. T
   provider-side cause remains unknown. At 17:25:50 UTC, a read-only
   `ListObjectsV2` from the same worker container returned HTTP 200 on the first
   attempt for the same bucket and prefix. Listing recovered without operator
-  intervention. The next cleanup pass runs on the existing 15-minute schedule.
-  Its completion was unverified.
+  intervention. At 17:52:24.212 UTC, Axiom recorded a scheduled
+  `ListObjectsV2` from the same worker for the same bucket and prefix that
+  returned HTTP 200. Completion of the 17:37 UTC pass and any specific orphan
+  deletions remain unverified.
   [Cloudflare status history](https://www.cloudflarestatus.com/history)
+  · [Axiom recovery trace](https://app.axiom.co/asherlc-9e63/query?initForm=%7B%22apl%22%3A%22%5B%27dofek-traces%27%5D%20%7C%20where%20trace_id%20%3D%3D%20%27d99c73f4bbea10a04a5a424f3e61e7a0%27%20%7C%20project%20_time%2C%20name%2C%20%5B%27attributes.http.response.status_code%27%5D%2C%20%5B%27attributes.aws.s3.bucket%27%5D%2C%20%5B%27attributes.url.query%27%5D%22%2C%22queryOptions%22%3A%7B%22quickRange%22%3A%227d%22%7D%7D)
   · [Upload recovery runbook](file-upload-architecture.md#recovery-and-cleanup).
+- **Reporting.** PR #3629 moved confirmed terminal R2 HTTP 5xx errors from
+  Sentry to the `external.http.server_errors` metric after SDK retries. The
+  worker continues to log failures and run on its 15-minute schedule.
+  [Reporting change](https://github.com/Asherlc/dofek/pull/3629)
+  · [Verified production deployment](https://github.com/Asherlc/dofek/actions/runs/48696580761).
 - **Follow-up.** If the failure recurs, capture the R2 response request ID and
   repeat the same read-only bucket and prefix listing from the worker. Sentry's
   HTTP breadcrumbs identified the operation and retry count, while the generic
@@ -42457,6 +42527,57 @@ the SQL for both historical and current migrations and brought the focused
 mutation score to 100%. Both real migration tests passed.
 [Shared coverage job](https://github.com/Asherlc/dofek/actions/runs/48616442742/job/149403344663)
 · [Mutation job](https://github.com/Asherlc/dofek/actions/runs/48616442742/job/149404541368)
+
+### Production rollout blocked on December 10
+
+- **Impact.** The climbing activity still showed the Cardio icon after the
+  classification fix merged. Both web replicas and the worker were running
+  `a8d46b7f7b36f189a55de457e00f2ff9a5efb445` on the digest recorded in verified
+  server receipt `8419924078`. The public health endpoint returned `ok` and
+  the worker and analytics worker each had one running replica.
+- **Cause and evidence.** The earlier release for `ac69bfd8c` opened receipt
+  `8451076838`, then stopped in **Deploy Infra / Terraform Apply** at
+  `terraform init -lock-timeout=5m`. The first fatal error was `Failed to
+  request discovery document` for `app.terraform.io`, followed by `context
+  deadline exceeded`. HashiCorp reported suspending HCP Terraform during its
+  security investigation. The stack job was skipped. The later release for
+  `5b2c6ec25` stopped at **Admit forward-only server publication and record
+  intent** with `unresolved server publication 8451076838 (PENDING)`.
+  [Terraform job](https://github.com/Asherlc/dofek/actions/runs/48622905040/job/149426861335)
+  · [HashiCorp incident](https://status.hashicorp.com/incidents/01M9DS6RZCX399J3JDHHHVJ65W)
+  · [Classification release job](https://github.com/Asherlc/dofek/actions/runs/48655011414/job/149540401445).
+- **Recovery.** The operator approved retiring receipt `8451076838` after
+  rechecking that web and worker still matched the prior verified release.
+  The `web-stack` target published CI-validated source `5d0df5890` without a
+  Terraform apply. GitHub finalized receipt `8460420371`, and both web replicas,
+  the worker, and the analytics worker reported the expected image digest.
+  Public `/healthz` returned `ok`. [Production release](https://github.com/Asherlc/dofek/actions/runs/48696580761)
+  · [Publication recovery](../deploy/README.md#publication-recovery).
+- **Validation.** ClickHouse applied migration `0137_activity_group_type` at
+  02:48:16 UTC on December 11. `deduped_activities` succeeded at 03:03:04 UTC.
+  The exact activity row and the authenticated activity-list response then
+  returned `climbing`, where both had returned `cardio` before the release.
+  All 125 focused page, card, and icon tests passed. The Paseo browser tab
+  required sign-in, so the rendered card was not inspected directly.
+
+## 2026-12-11 (UTC) — Activity sensor-sample timeout after classification rollout
+
+- **Impact and evidence.** The first cycle recorded 13 failed datasets after
+  `activity_sensor_sample` completed one of two batches. ClickHouse query
+  `00637ccf-db6b-4c9e-a60b-21e4133c3508` for the December 11 batch read
+  956,221,028 rows and wrote zero rows before failing with code 159,
+  `TIMEOUT_EXCEEDED`, at the four-minute query limit. The activity
+  classification model had already published the corrected row.
+  [ClickHouse query log](https://clickhouse.com/docs/operations/system-tables/query_log)
+  · [Activity sensor model](../analytics/models/read_models/activity_sensor_sample.sql).
+- **Remaining risk and follow-up.** The next build refused admission for
+  `metric-stream-source`. PostgreSQL recorded owner
+  `0c179cd8-5b53-4199-b1cd-faa8bfaa11f6` with intent `analytics-build`,
+  `quiescent=false`, `query_terminal=false`, and a null `query_id`. The
+  replay's scan size still needs diagnosis. The ownership guard remains in
+  force. Recover only after an approved publisher pause and proof that the
+  prior executor and its requests have terminated.
+  [Verified recovery procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
 
 ## 2026-12-11 (UTC) — Activity merge PR failed spelling and mutation checks
 

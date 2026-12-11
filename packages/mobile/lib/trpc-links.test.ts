@@ -101,6 +101,34 @@ describe("createMobileTrpcLinks", () => {
     expect(timelineSignal).toMatchObject({ aborted: true });
   });
 
+  it("keeps workloadRatio independent while other requests batch", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const results = [{ result: { data: {} } }];
+      return Response.json(url.searchParams.has("batch") ? results : results[0]);
+    });
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({
+        url: "https://dofek.test/api/trpc",
+        fetch: fetchImpl,
+        methodOverride: "POST",
+      }),
+    });
+    void client.query("recovery.workloadRatio", { days: 7, endDate: "2026-12-08" });
+    void client.query("processing.status");
+
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+
+    const urls = fetchImpl.mock.calls.map(([input]) => new URL(String(input)));
+    expect(urls.filter((url) => !url.searchParams.has("batch")).map((url) => url.pathname)).toEqual(
+      ["/api/trpc/recovery.workloadRatio"],
+    );
+    expect(urls.filter((url) => url.searchParams.has("batch")).map((url) => url.pathname)).toEqual([
+      "/api/trpc/processing.status",
+    ]);
+    expect(fetchImpl.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "POST"]);
+  });
+
   it("keeps dashboard and timeline requests independent and batches other requests by operation type", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
@@ -122,6 +150,7 @@ describe("createMobileTrpcLinks", () => {
       client.query("mobileDashboard.trainingV2"),
       client.query("insights.findings", {}),
       client.query("activitySensorRotation.timelinePage", {}),
+      client.query("calendar.weekListV2", { weeks: 4, page: 0, pageSize: 20 }),
       client.query("processing.status"),
       client.query("anomalyDetection.check"),
       client.mutation("healthKitSync.recordSync", {}),
@@ -137,11 +166,90 @@ describe("createMobileTrpcLinks", () => {
         "/api/trpc/mobileDashboard.trainingV2",
         "/api/trpc/insights.findings",
         "/api/trpc/activitySensorRotation.timelinePage",
+        "/api/trpc/calendar.weekListV2",
       ],
     );
     expect(urls.filter((url) => url.searchParams.has("batch")).map((url) => url.pathname)).toEqual([
       "/api/trpc/processing.status,anomalyDetection.check",
       "/api/trpc/healthKitSync.recordSync,healthKitSync.pushQuantitySamples",
     ]);
+  });
+
+  it("delivers weekListV2 feeds over its own POST while the shared Activities batch is held", async () => {
+    const cards = Array.from({ length: 20 }, (_, index) => ({
+      id: `seeded-no-map-${index + 1}`,
+      name: `Activity ${index + 1}`,
+      location: null,
+    }));
+    const feedData = { days: [{ activities: cards }], totalCount: cards.length };
+    const delayedPaths = [
+      "calendar.activityOverview",
+      "calendar.calendarData",
+      "activity.images",
+      "sync.providers",
+    ];
+    const batchStarted = Promise.withResolvers<void>();
+    const releaseBatch = Promise.withResolvers<void>();
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
+      if (paths.some((path) => delayedPaths.includes(path))) {
+        batchStarted.resolve();
+        await releaseBatch.promise;
+      }
+      const results = paths.map((path) => ({
+        result: { data: path === "calendar.weekListV2" ? feedData : [] },
+      }));
+      return Response.json(url.searchParams.has("batch") ? results : results[0]);
+    });
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({
+        url: "https://dofek.test/api/trpc",
+        fetch: fetchImpl,
+        methodOverride: "POST",
+        headers: () => ({
+          Authorization: "Bearer session-token",
+          "x-timezone": "America/Los_Angeles",
+        }),
+      }),
+    });
+    const feed = client.query("calendar.weekListV2", {
+      weeks: 4,
+      page: 0,
+      pageSize: 20,
+    });
+    const siblings = Promise.all([
+      client.query("calendar.activityOverview", { weeks: 4, endDate: "2026-11-30" }),
+      client.query("calendar.calendarData", { days: 28 }),
+      client.query("activity.images", { id: "activity-1" }),
+      client.query("sync.providers", {}),
+    ]);
+    const siblingsFinished = vi.fn();
+    void siblings.then(siblingsFinished);
+
+    try {
+      await batchStarted.promise;
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+      const urls = fetchImpl.mock.calls.map(([input]) => new URL(String(input)));
+      const individual = urls.filter((url) => !url.searchParams.has("batch"));
+      expect(individual.map((url) => url.pathname)).toEqual(["/api/trpc/calendar.weekListV2"]);
+      const batches = urls.filter((url) => url.searchParams.has("batch"));
+      expect(batches).toHaveLength(1);
+      expect(batches.map((url) => url.pathname.split("/").at(-1)?.split(","))).toEqual([
+        delayedPaths,
+      ]);
+      for (const [, init] of fetchImpl.mock.calls) {
+        expect(init?.method).toBe("POST");
+        expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer session-token");
+        expect(new Headers(init?.headers).get("x-timezone")).toBe("America/Los_Angeles");
+      }
+
+      await expect(feed).resolves.toEqual(feedData);
+      expect(siblingsFinished).not.toHaveBeenCalled();
+    } finally {
+      releaseBatch.resolve();
+      await Promise.allSettled([feed, siblings]);
+    }
+    expect(siblingsFinished).toHaveBeenCalledOnce();
   });
 });

@@ -83,6 +83,7 @@ export function TrainingAnalysis({
   isFocused: boolean;
 }) {
   const show = (target: TrainingSection) => section == null || section === target;
+  const isOverview = section === "overview";
   const showLoad = show("overview") || show("recovery");
   const showTrainingData = showLoad || show("cycling") || show("strength") || show("climbing");
   const [climbingFilters, setClimbingFilters] = useState<ClimbingFilterValues>({});
@@ -111,6 +112,13 @@ export function TrainingAnalysis({
     { days, endDate, ...(Object.keys(climbingFilters).length ? { climbingFilters } : {}) },
     {
       enabled: isHydrated && showTrainingData,
+      placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
+    },
+  );
+  const workloadQuery = trpc.recovery.workloadRatio.useQuery(
+    { days, endDate },
+    {
+      enabled: isHydrated && isOverview,
       placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
     },
   );
@@ -258,6 +266,7 @@ export function TrainingAnalysis({
   const processingStatus = useProcessingStatus({ datasets: ["activity", "recovery", "training"] });
 
   useReportQueryError(trainingQuery);
+  useReportQueryError(workloadQuery);
   useReportQueryError(climbingLocationMapQuery);
   useReportQueryError(climbingDemonstratedGradeQuery);
   useReportQueryError(climbingStrengthsQuery);
@@ -266,7 +275,7 @@ export function TrainingAnalysis({
 
   const trainingData = isHydrated ? trainingQuery.data : undefined;
 
-  const workloadResult = trainingData?.workloadRatio;
+  const workloadResult = isOverview ? workloadQuery.data : trainingData?.workloadRatio;
   const workloadData = workloadResult?.timeSeries ?? [];
   const recentLoadLabel =
     workloadResult == null ? "Recent load" : `Recent ${workloadResult.context.recentDays}-day load`;
@@ -286,6 +295,15 @@ export function TrainingAnalysis({
   const hasCachedTrainingData = trainingData != null;
   const hasCachedClimbingData = trainingData?.climbing != null;
   const shouldShowTrainingQueryError = trainingQuery.isError && !hasCachedTrainingData;
+  const shouldShowOverviewWorkloadLoading =
+    isOverview &&
+    shouldShowBlockingLoading({
+      data: workloadQuery.data,
+      isFetching: workloadQuery.isFetching,
+      isLoading: workloadQuery.isLoading,
+    });
+  const shouldShowOverviewWorkloadError =
+    isOverview && workloadQuery.isError && workloadQuery.data == null;
   const shouldShowClimbingSection = !trainingQuery.isError || hasCachedClimbingData;
   const collapsedWeeklyVolume = collapseWeeklyVolumeActivityTypes(weeklyVolume, 6);
   const activityTypeTotalsMap = new Map<string, number>();
@@ -303,6 +321,40 @@ export function TrainingAnalysis({
   const chronicLoad = todayWorkload?.chronicLoad ?? 0;
   const workloadRatio = todayWorkload?.workloadRatio;
   const verticalAscentAvailability = trainingData?.chartAvailability?.verticalAscent;
+  const trainingLoadCard = (
+    <View style={styles.card}>
+      <ChartTitleWithTooltip
+        title="Training Load"
+        description={
+          workloadResult == null
+            ? "Daily training load and recent-versus-baseline comparison."
+            : `Technical name: ${TRAINING_TERMINOLOGY.workloadRatio.technicalName}. ${TRAINING_TERMINOLOGY.workloadRatio.details}`
+        }
+        textStyle={styles.cardTitle}
+      />
+      <View style={styles.loadGrid}>
+        <View style={styles.loadItem}>
+          <Text style={styles.loadValue}>{formatTrainingLoad(acuteLoad)}</Text>
+          <Text style={styles.loadLabel}>{recentLoadLabel}</Text>
+        </View>
+        <View style={styles.loadItem}>
+          <Text style={styles.loadValue}>{formatTrainingLoad(chronicLoad)}</Text>
+          <Text style={styles.loadLabel}>{baselineLoadLabel}</Text>
+        </View>
+        <View style={styles.loadItem}>
+          <Text style={styles.loadValue}>
+            {workloadRatio != null ? formatNumber(workloadRatio, 2) : "--"}
+          </Text>
+          <Text style={styles.loadLabel}>
+            {workloadResult == null ? "Ratio" : workloadResult.context.label}
+          </Text>
+        </View>
+      </View>
+      {workloadResult == null ? null : (
+        <Text style={styles.ratioHint}>{workloadResult.context.description}</Text>
+      )}
+    </View>
+  );
 
   const isLoading = shouldShowBlockingLoading({
     data: trainingData,
@@ -313,6 +365,7 @@ export function TrainingAnalysis({
     invalidate: () =>
       Promise.all([
         utils.mobileDashboard.trainingV2.invalidate(),
+        ...(isOverview ? [utils.recovery.workloadRatio.invalidate()] : []),
         utils.cycling.decoupling.invalidate(),
         utils.running.dynamicsV2.invalidate(),
         utils.climbing.locationMap.invalidate(),
@@ -359,10 +412,31 @@ export function TrainingAnalysis({
         loading={processingStatus.isLoading}
       />
 
-      {showTrainingData &&
-        (isLoading ? (
+      {showLoad && isOverview ? (
+        shouldShowOverviewWorkloadLoading ? (
           <QueryStatePanel variant="loading" minHeight={200} />
-        ) : shouldShowTrainingQueryError ? (
+        ) : shouldShowOverviewWorkloadError ? (
+          <QueryStatePanel
+            variant="error"
+            title="Could not load training load"
+            message={
+              workloadQuery.error
+                ? userFacingErrorMessage(
+                    workloadQuery.error,
+                    "Training load could not be loaded. Please try again.",
+                  )
+                : undefined
+            }
+          />
+        ) : (
+          trainingLoadCard
+        )
+      ) : null}
+
+      {showTrainingData &&
+        (isLoading && !isOverview ? (
+          <QueryStatePanel variant="loading" minHeight={200} />
+        ) : shouldShowTrainingQueryError && !isOverview ? (
           <QueryStatePanel
             variant="error"
             title="Could not load training data"
@@ -377,40 +451,7 @@ export function TrainingAnalysis({
           />
         ) : (
           <>
-            {showLoad ? (
-              <View style={styles.card}>
-                <ChartTitleWithTooltip
-                  title="Training Load"
-                  description={
-                    workloadResult == null
-                      ? "Daily training load and recent-versus-baseline comparison."
-                      : `Technical name: ${TRAINING_TERMINOLOGY.workloadRatio.technicalName}. ${TRAINING_TERMINOLOGY.workloadRatio.details}`
-                  }
-                  textStyle={styles.cardTitle}
-                />
-                <View style={styles.loadGrid}>
-                  <View style={styles.loadItem}>
-                    <Text style={styles.loadValue}>{formatTrainingLoad(acuteLoad)}</Text>
-                    <Text style={styles.loadLabel}>{recentLoadLabel}</Text>
-                  </View>
-                  <View style={styles.loadItem}>
-                    <Text style={styles.loadValue}>{formatTrainingLoad(chronicLoad)}</Text>
-                    <Text style={styles.loadLabel}>{baselineLoadLabel}</Text>
-                  </View>
-                  <View style={styles.loadItem}>
-                    <Text style={styles.loadValue}>
-                      {workloadRatio != null ? formatNumber(workloadRatio, 2) : "--"}
-                    </Text>
-                    <Text style={styles.loadLabel}>
-                      {workloadResult == null ? "Ratio" : workloadResult.context.label}
-                    </Text>
-                  </View>
-                </View>
-                {workloadResult == null ? null : (
-                  <Text style={styles.ratioHint}>{workloadResult.context.description}</Text>
-                )}
-              </View>
-            ) : null}
+            {showLoad && !isOverview ? trainingLoadCard : null}
 
             {show("cycling") ? (
               <View style={styles.card}>
@@ -625,9 +666,25 @@ export function TrainingAnalysis({
         />
       ) : null}
 
-      {show("overview") && !isLoading && !shouldShowTrainingQueryError && (
+      {show("overview") && (isOverview || (!isLoading && !shouldShowTrainingQueryError)) && (
         <>
           {/* Weekly volume summary */}
+          {isOverview && shouldShowTrainingQueryError && !weeklyVolumeParsed.error ? (
+            <QueryStatePanel
+              variant="error"
+              title="Could not load weekly volume"
+              message={
+                trainingQuery.error
+                  ? userFacingErrorMessage(
+                      trainingQuery.error,
+                      "Weekly volume could not be loaded. Please try again.",
+                    )
+                  : undefined
+              }
+            />
+          ) : isOverview && isLoading && !weeklyVolumeParsed.error ? (
+            <QueryStatePanel variant="loading" minHeight={120} />
+          ) : null}
           {weeklyVolumeParsed.error && (
             <View style={styles.card}>
               <Text style={styles.cardTitle}>Weekly Volume</Text>

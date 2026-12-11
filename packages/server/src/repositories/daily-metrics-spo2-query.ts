@@ -14,6 +14,9 @@ import {
 import { healthSensorSamplesSql } from "./health-sensor-query.ts";
 import { whoopTemperatureDailyCte } from "./whoop-sensor-repository.ts";
 
+/** Measured 90-day window where the one-pass sensor scan improves memory and bytes read. */
+const ONE_SCAN_RANGE_DAYS = 90;
+
 const sampleDailySchema = z.object({
   date: dateStringSchema,
   provider_id: z.string(),
@@ -51,13 +54,55 @@ function sampleDailyClickHouseCte(includeWindowStart: boolean): string {
   )`;
 }
 
+/**
+ * One physical scan serving both channels for the trends/findings read path.
+ * Temperature is WHOOP-only per the dbt model contract; measured_at semantics
+ * (including delayed replay) are preserved because no recorded_date pruning is
+ * applied to temperature, and the argMin winner is replayed per timestamp.
+ * Limited to the measured 90-day window to avoid higher peak memory on long histories.
+ */
+function unifiedHealthSensorCte(): string {
+  return `timestamp_samples AS (
+    SELECT
+      sample.channel AS channel,
+      sample.measured_at AS measured_at,
+      if(sample.channel = 'skin_temperature', 'whoop_ble', health_sensor.provider_id) AS provider,
+      sample.source_name AS source_name,
+      argMin(sample.value, sample.id) AS scalar
+    FROM analytics.daily_health_sensor AS health_sensor FINAL
+    ARRAY JOIN health_sensor.samples AS sample
+    WHERE health_sensor.user_id = {userId:UUID}
+      AND (
+        (sample.channel = 'spo2' AND measured_at >= toDateTime64({spo2WindowStart:String}, 6, {timezone:String})
+          AND measured_at < toDateTime64(addDays(toDate({spo2EndDate:String}), 1), 6, {timezone:String}))
+        OR (sample.channel = 'skin_temperature' AND measured_at >= toDateTime64({spo2WindowStart:String}, 3, {timezone:String})
+          AND measured_at < toDateTime64(addDays(toDate({spo2EndDate:String}), 1), 3, {timezone:String})
+          AND measured_at <= now64(3) + INTERVAL 5 MINUTE)
+      )
+    GROUP BY channel, measured_at, provider, source_name
+  ),
+  sample_daily AS (
+    SELECT toDate(toTimeZone(measured_at, {timezone:String})) AS date,
+      provider AS provider_id, source_name,
+      if(channel = 'spo2', avg(scalar), NULL) AS spo2_avg,
+      if(channel = 'skin_temperature', avg(scalar), NULL) AS skin_temp_c
+    FROM timestamp_samples
+    GROUP BY date, provider, source_name, channel
+  )`;
+}
+
 /** Read-only overlay: current sensor samples never become PostgreSQL daily state. */
 export async function fetchDailyMetricsWithSpo2Cte(input: DailyMetricsSourceInput): Promise<SQL> {
+  const useOneScan = input.days === ONE_SCAN_RANGE_DAYS;
+  const query = useOneScan
+    ? `WITH ${unifiedHealthSensorCte()}
+     SELECT toString(date) AS date, provider_id, source_name, spo2_avg, skin_temp_c FROM sample_daily`
+    : `WITH ${sampleDailyClickHouseCte(input.days !== null)}, ${whoopTemperatureDailyCte(input.days !== null)}
+     SELECT toString(date) AS date, provider_id, source_name, spo2_avg, CAST(NULL AS Nullable(Float64)) AS skin_temp_c FROM spo2_sample_daily
+     UNION ALL SELECT toString(date), provider_id, source_name, CAST(NULL AS Nullable(Float64)), skin_temp_c FROM temperature_sample_daily`;
   const rows = await input.sensorStore.query(
     sampleDailySchema,
-    `WITH ${sampleDailyClickHouseCte(input.days !== null)}, ${whoopTemperatureDailyCte(input.days !== null)}
-     SELECT toString(date) AS date, provider_id, source_name, spo2_avg, CAST(NULL AS Nullable(Float64)) AS skin_temp_c FROM spo2_sample_daily
-     UNION ALL SELECT toString(date), provider_id, source_name, CAST(NULL AS Nullable(Float64)), skin_temp_c FROM temperature_sample_daily`,
+    query,
     dailyMetricsSpo2QueryParams(input),
   );
   const oxygen = rows.filter((row) => row.spo2_avg != null);
