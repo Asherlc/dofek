@@ -125,8 +125,8 @@ export async function waitForPeerDbActivityMembership(
         FROM fitness.activity
         WHERE user_id = ${userId}::uuid
           AND id = ANY(${sql.param(uniqueActivityIds)}::uuid[])
-          AND deleted_at IS NULL
           AND provider_absent_at IS NULL
+          AND deleted_at IS NULL
       `,
     );
     const mirrored = await client.query<z.infer<typeof mirroredMembershipRowSchema>>({
