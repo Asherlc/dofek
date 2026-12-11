@@ -153,18 +153,12 @@ export class PmcRepository extends BaseRepository {
       this.timezone,
       this.accessWindow,
     ).getForActivities(activityRows.map((row) => row.id));
-    const normalizedPowerRows = activityRows.flatMap((row) => {
-      const metrics = activityPowerById.get(row.id);
-      if (!metrics) return [];
-      return [
-        {
-          activity_id: row.id,
-          power_tss: metrics.power_tss ?? null,
-          normalized_power: metrics.normalized_power ?? null,
-          ftp: metrics.ftp ?? null,
-        },
-      ];
-    });
+    const normalizedPowerRows = [...activityPowerById.entries()].map(([activityId, metrics]) => ({
+      activity_id: activityId,
+      power_tss: metrics.power_tss,
+      normalized_power: metrics.normalized_power,
+      ftp: metrics.ftp,
+    }));
 
     const currentThreshold = await new CyclingThresholdRepository(
       this.db,

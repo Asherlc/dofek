@@ -323,6 +323,126 @@ describe("CyclingAnalyticsRepository", () => {
     expect(getForActivities).toHaveBeenCalledWith(["11111111-1111-4111-8111-111111111111"]);
     expect(result.pmc).toBeDefined();
     expect(result.pmc.data).toBeInstanceOf(Array);
+    expect(result.pmc.data).toEqual([]);
+    expect(result.pmc.trainingLoadWarning).toEqual({
+      totalCount: 1,
+      missingPowerCount: 0,
+      missingFtpCount: 0,
+      otherCount: 1,
+    });
+  });
+
+  it.each([
+    {
+      label: "known missing power",
+      ftp: 250,
+      np: null,
+      expectedWarning: {
+        totalCount: 1,
+        missingPowerCount: 1,
+        missingFtpCount: 0,
+        otherCount: 0,
+      },
+    },
+    {
+      label: "known power with no dated FTP",
+      ftp: null,
+      np: 220,
+      expectedWarning: {
+        totalCount: 1,
+        missingPowerCount: 0,
+        missingFtpCount: 1,
+        otherCount: 0,
+      },
+    },
+  ])(
+    "classifies the PMC training-load warning for $label",
+    async ({ ftp, np, expectedWarning }) => {
+      mockThresholds(ftp, np);
+      const sensorStore = makeMockSensorStore();
+      vi.mocked(sensorStore.query)
+        .mockResolvedValueOnce([powerComparisonRow(300, 400, 500)])
+        .mockResolvedValueOnce([performanceActivityRow()]);
+      const repository = new CyclingAnalyticsRepository(
+        { execute: vi.fn().mockResolvedValue([{ id: "11111111-1111-4111-8111-111111111111" }]) },
+        "11111111-1111-4111-8111-111111111111",
+        "UTC",
+        sensorStore,
+      );
+
+      const result = await repository.getPerformance(ChartRange.fromDays(90));
+
+      expect(result.pmc.data).toEqual([]);
+      expect(result.pmc.trainingLoadWarning).toEqual(expectedWarning);
+    },
+  );
+
+  it("classifies present power and FTP evidence without power TSS as other", async () => {
+    vi.spyOn(CyclingThresholdRepository.prototype, "getForActivities").mockResolvedValue(
+      new Map([
+        [
+          "11111111-1111-4111-8111-111111111111",
+          {
+            activity_id: "11111111-1111-4111-8111-111111111111",
+            started_at: "2026-07-10T10:00:00.000Z",
+            ended_at: "2026-07-10T11:00:00.000Z",
+            activity_date: "2026-07-10",
+            canonical_type: "cycling",
+            normalized_power: 220,
+            power_sample_count: 3600,
+            ftp: 250,
+            intensity_factor: 220 / 250,
+            power_tss: null,
+            threshold: {
+              value: 250,
+              unit: "watt",
+              effective_from: "2026-01-01",
+              source_record_id: "00000000-0000-4000-8000-000000000001",
+              kind: "configured",
+            },
+          } satisfies CyclingActivityPowerMetrics,
+        ],
+      ]),
+    );
+    const sensorStore = makeMockSensorStore();
+    vi.mocked(sensorStore.query)
+      .mockResolvedValueOnce([powerComparisonRow(300, 400, 500)])
+      .mockResolvedValueOnce([performanceActivityRow()]);
+    const repository = new CyclingAnalyticsRepository(
+      { execute: vi.fn().mockResolvedValue([{ id: "11111111-1111-4111-8111-111111111111" }]) },
+      "11111111-1111-4111-8111-111111111111",
+      "UTC",
+      sensorStore,
+    );
+
+    const result = await repository.getPerformance(ChartRange.fromDays(90));
+
+    expect(result.pmc.data).toEqual([]);
+    expect(result.pmc.trainingLoadWarning).toEqual({
+      totalCount: 1,
+      missingPowerCount: 0,
+      missingFtpCount: 0,
+      otherCount: 1,
+    });
+  });
+
+  it("leaves the PMC training-load warning null when power TSS is available", async () => {
+    mockThresholds(250, 220);
+    const sensorStore = makeMockSensorStore();
+    vi.mocked(sensorStore.query)
+      .mockResolvedValueOnce([powerComparisonRow(300, 400, 500)])
+      .mockResolvedValueOnce([performanceActivityRow()]);
+    const repository = new CyclingAnalyticsRepository(
+      { execute: vi.fn().mockResolvedValue([{ id: "11111111-1111-4111-8111-111111111111" }]) },
+      "11111111-1111-4111-8111-111111111111",
+      "UTC",
+      sensorStore,
+    );
+
+    const result = await repository.getPerformance(ChartRange.fromDays(90));
+
+    expect(result.pmc.trainingLoadWarning).toBeNull();
+    expect(result.pmc.data.length).toBeGreaterThan(0);
   });
 
   it("builds critical-power summaries and omits incomplete curve points", async () => {
