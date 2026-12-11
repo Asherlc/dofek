@@ -84,6 +84,22 @@ async function scheduleActivityRestoreAnalyticsRefresh(
   }
 }
 
+async function scheduleActivityMergeAnalyticsRefresh(
+  userId: string,
+  activityIds: string[],
+): Promise<string | null> {
+  try {
+    return await enqueueActivityRecomputeAnalyticsRefresh(userId, activityIds);
+  } catch (error) {
+    const { captureException } = await import("@sentry/node");
+    captureException(error, {
+      tags: { phase: "activity-merge-analytics-enqueue" },
+      extra: { userId, activityCount: activityIds.length },
+    });
+    return null;
+  }
+}
+
 const activityMergePreviewSchema = z.object({
   originalGroupId: z.guid(),
   originalActivityId: z.guid(),
@@ -588,7 +604,7 @@ export const activityRouter = router({
     .input(
       z.object({
         ids: z
-          .array(z.guid())
+          .array(z.guid().transform((id) => id.toLowerCase()))
           .min(2)
           .max(MAX_BULK_DELETE_ACTIVITY_IDS)
           .refine((ids) => new Set(ids).size === ids.length, "Activity IDs must be unique"),
@@ -615,7 +631,7 @@ export const activityRouter = router({
     .input(
       z.object({
         ids: z
-          .array(z.guid())
+          .array(z.guid().transform((id) => id.toLowerCase()))
           .min(2)
           .max(MAX_BULK_DELETE_ACTIVITY_IDS)
           .refine((ids) => new Set(ids).size === ids.length, "Activity IDs must be unique"),
@@ -637,11 +653,11 @@ export const activityRouter = router({
             return repo.mergeActivities(input.ids, input.originalActivityId);
           },
         );
-        await enqueueActivityRecomputeAnalyticsRefresh(ctx.userId, [
+        await invalidateActivityListCaches(ctx.userId);
+        const analyticsJobId = await scheduleActivityMergeAnalyticsRefresh(ctx.userId, [
           ...new Set([...merged.memberActivityIds, ...merged.affectedGroupIds]),
         ]);
-        await invalidateActivityListCaches(ctx.userId);
-        return { success: true, groupId: merged.groupId };
+        return { success: true, groupId: merged.groupId, analyticsJobId };
       } catch (error) {
         if (isRelationMissingError(error)) {
           throw new TRPCError({

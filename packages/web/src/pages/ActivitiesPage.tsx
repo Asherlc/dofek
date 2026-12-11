@@ -85,6 +85,7 @@ export function ActivitiesPage() {
       activityType: string;
     };
   } | null>(null);
+  const [mergeAnalyticsGroupId, setMergeAnalyticsGroupId] = useState<string | null>(null);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [selectedActivities, setSelectedActivities] = useState<
     Map<
@@ -259,7 +260,7 @@ export function ActivitiesPage() {
     },
   });
   const mergeActivities = trpc.activity.merge.useMutation({
-    onSuccess: async () => {
+    onSuccess: async (data) => {
       await Promise.all([
         trpcUtils.calendar.weekListV2.invalidate(),
         trpcUtils.calendar.searchActivities.invalidate(),
@@ -274,6 +275,7 @@ export function ActivitiesPage() {
       setSelectMode(false);
       setConfirmMerge(false);
       setCapturedMergeConfirmation(null);
+      setMergeAnalyticsGroupId(data?.analyticsJobId === null ? data.groupId : null);
     },
   });
   const restoreProviderAbsent = trpc.activity.restoreProviderAbsent.useMutation({
@@ -377,6 +379,7 @@ export function ActivitiesPage() {
     mergePreview != null &&
     !mergePreviewQuery.isLoading &&
     !mergePreviewQuery.isError &&
+    !mergePreviewQuery.isFetching &&
     !mergePreviewQuery.isPlaceholderData &&
     selectedActivityIds.has(mergePreview.originalGroupId);
   const mergeEligible = isSameTypeMerge || isMixedPreviewMerge;
@@ -394,6 +397,7 @@ export function ActivitiesPage() {
   const mergePreviewChecking =
     isYogaStretchingPair &&
     (mergePreviewQuery.isLoading ||
+      (mergePreviewQuery.isFetching && !mergePreviewQuery.isError) ||
       (mergePreviewQuery.isPlaceholderData && !mergePreviewQuery.isError) ||
       (mergePreview === undefined && !mergePreviewQuery.isError));
 
@@ -593,6 +597,7 @@ export function ActivitiesPage() {
                     mergePreview={mergePreviewForControls}
                     mergePreviewChecking={mergePreviewChecking}
                     mergePreviewError={isYogaStretchingPair ? mergePreviewQuery.error : null}
+                    mergePreviewRetrying={mergePreviewQuery.isFetching}
                     isYogaStretchingPair={isYogaStretchingPair}
                     mixedTypes={selectedTypes.size > 1}
                     deletePending={bulkDelete.isPending}
@@ -604,6 +609,7 @@ export function ActivitiesPage() {
                     onCancelSelection={cancelSelection}
                     onDeleteSelected={() => setConfirmDelete(true)}
                     onMergeSelected={openMergeConfirmation}
+                    onRetryMergePreview={() => void mergePreviewQuery.refetch()}
                     onRestoreSelected={() => setConfirmRestore(true)}
                     onConfirmDelete={handleConfirmDelete}
                     onConfirmMerge={handleConfirmMerge}
@@ -631,6 +637,19 @@ export function ActivitiesPage() {
                 ) : null}
                 {!futureOnly && mergeActivities.error ? (
                   <QueryStatePanel error={mergeActivities.error} height={80} />
+                ) : null}
+                {!futureOnly && mergeAnalyticsGroupId ? (
+                  <p role="status" className="text-sm text-muted">
+                    Activities merged. Analytics refresh couldn't start. Open the{" "}
+                    <Link
+                      to="/activity/$id"
+                      params={{ id: mergeAnalyticsGroupId }}
+                      className="underline underline-offset-2 hover:text-foreground"
+                    >
+                      merged activity
+                    </Link>{" "}
+                    and choose Recompute to rebuild its analytics.
+                  </p>
                 ) : null}
                 {!futureOnly && restoreProviderAbsent.error ? (
                   <QueryStatePanel error={restoreProviderAbsent.error} height={80} />

@@ -42,6 +42,7 @@ const mergePreviewRowSchema = z.object({
   original_activity_id: z.string(),
   source_name: z.string(),
   activity_type: z.string(),
+  covers_selection: z.boolean(),
 });
 
 export interface ActivityMergePreview {
@@ -703,7 +704,7 @@ export class ActivityRepository extends BaseRepository {
    * overlap, so a manually merged pair with a small time shift still qualifies.
    */
   async findMergePreview(activityIds: string[]): Promise<ActivityMergePreview | null> {
-    const ids = [...new Set(activityIds)];
+    const ids = [...new Set(activityIds.map((id) => id.toLowerCase()))];
     if (ids.length !== 2) return null;
     const rows = await this.query(
       mergePreviewRowSchema,
@@ -730,10 +731,28 @@ export class ActivityRepository extends BaseRepository {
         JOIN fitness.activity AS a ON a.id = member.member_activity_id
           AND a.user_id = ${this.userId}::uuid
           AND a.deleted_at IS NULL AND a.provider_absent_at IS NULL
+      ), selection_bounds AS (
+        SELECT
+          COALESCE(
+            MIN(started_at) FILTER (WHERE provider_type IS DISTINCT FROM 'climbing_log'),
+            MIN(started_at)
+          ) AS started_at,
+          GREATEST(
+            COALESCE(
+              MAX(started_at) FILTER (WHERE provider_type IS DISTINCT FROM 'climbing_log'),
+              MAX(started_at)
+            ),
+            MAX(ended_at) FILTER (WHERE provider_type IS DISTINCT FROM 'climbing_log')
+          ) AS ended_at
+        FROM active_members
       ), pairs AS (
         SELECT
           recording.group_id AS original_group_id,
           recording.id AS original_activity_id,
+          recording.started_at AS recording_started_at,
+          recording.ended_at AS recording_ended_at,
+          imported.started_at AS imported_started_at,
+          imported.ended_at AS imported_ended_at,
           recording.canonical_type AS activity_type,
           COALESCE(
             NULLIF(BTRIM(recording.source_name), ''),
@@ -763,13 +782,19 @@ export class ActivityRepository extends BaseRepository {
       )
       SELECT original_group_id::text AS original_group_id,
         original_activity_id::text AS original_activity_id,
-        source_name, activity_type
-      FROM pairs WHERE app_match IS NOT NULL AND source_name IS NOT NULL
+        source_name, activity_type,
+        (
+          selection_bounds.started_at >= LEAST(pairs.recording_started_at, pairs.imported_started_at)
+          AND selection_bounds.ended_at <= GREATEST(pairs.recording_ended_at, pairs.imported_ended_at)
+        ) AS covers_selection
+      FROM pairs
+      CROSS JOIN selection_bounds
+      WHERE app_match IS NOT NULL AND source_name IS NOT NULL
       LIMIT 2`,
     );
     if (rows.length !== 1) return null;
     const row = rows[0];
-    if (!row) return null;
+    if (!row?.covers_selection) return null;
     return {
       originalGroupId: row.original_group_id,
       originalActivityId: row.original_activity_id,
@@ -783,7 +808,14 @@ export class ActivityRepository extends BaseRepository {
     activityIds: string[],
     originalActivityId?: string,
   ): Promise<{ groupId: string; memberActivityIds: string[]; affectedGroupIds: string[] }> {
-    const ids = [...new Set(activityIds)];
+    const ids = [...new Set(activityIds.map((id) => id.toLowerCase()))];
+    if (ids.length < 2) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "Select at least two activities to merge.",
+      });
+    }
+    const confirmedOriginalActivityId = originalActivityId?.toLowerCase();
     await this.db.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${`activity-groups:${this.userId}`}, 0))`,
     );
@@ -804,7 +836,7 @@ export class ActivityRepository extends BaseRepository {
       });
     }
     const mixedTypes = new Set(selected.map((row) => row.canonical_type)).size !== 1;
-    if (!mixedTypes && originalActivityId) {
+    if (!mixedTypes && confirmedOriginalActivityId) {
       throw new TRPCError({
         code: "PRECONDITION_FAILED",
         message:
@@ -817,10 +849,15 @@ export class ActivityRepository extends BaseRepository {
       if (!preview) {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
-          message: "Selected activities must have the same type.",
+          message: confirmedOriginalActivityId
+            ? "The confirmed original no longer applies. Refresh the activity list and try again."
+            : "Selected activities must have the same type.",
         });
       }
-      if (!originalActivityId || originalActivityId !== preview.originalActivityId) {
+      if (
+        !confirmedOriginalActivityId ||
+        confirmedOriginalActivityId !== preview.originalActivityId
+      ) {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
           message: "Confirm the original activity before merging these types.",
@@ -856,10 +893,13 @@ export class ActivityRepository extends BaseRepository {
           confirmed_recording_activity_id: z.guid().nullable(),
           manual_merge_canonical_type: z.string().nullable(),
         }),
-        sql`SELECT confirmed_recording_activity_id,
-          manual_merge_canonical_type::text AS manual_merge_canonical_type
-        FROM fitness.activity_group WHERE user_id = ${this.userId}::uuid
-          AND id IN (${sql.join(
+        sql`SELECT effective_group.confirmed_recording_activity_id,
+          ag.manual_merge_canonical_type::text AS manual_merge_canonical_type
+        FROM fitness.activity_group AS ag
+        LEFT JOIN fitness.v_activity_group AS effective_group
+          ON effective_group.id = ag.id AND effective_group.user_id = ag.user_id
+        WHERE ag.user_id = ${this.userId}::uuid
+          AND ag.id IN (${sql.join(
             groupIds.map((id) => sql`${id}::uuid`),
             sql`, `,
           )})`,
@@ -893,7 +933,7 @@ export class ActivityRepository extends BaseRepository {
         AND group_id <> ${retained.id}::uuid`);
     if (mixedTypes) {
       await this.db.execute(
-        sql`UPDATE fitness.activity_group SET manual_merge = true, confirmed_recording_activity_id = ${originalActivityId}::uuid, manual_merge_canonical_type = NULL
+        sql`UPDATE fitness.activity_group SET manual_merge = true, confirmed_recording_activity_id = ${confirmedOriginalActivityId}::uuid, manual_merge_canonical_type = NULL
           WHERE user_id = ${this.userId}::uuid AND id = ${retained.id}::uuid`,
       );
     } else {

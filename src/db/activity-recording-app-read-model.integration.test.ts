@@ -428,7 +428,7 @@ describe("deduped_activities recording-app read model", () => {
       ),
       importedMember("Synthetic Recorder - Deactivation"),
     ]);
-    expect(await readProjected()).toEqual({
+    const inferredWithInvalidPointer = {
       activity_id: groupId,
       primary_activity_id: recordingId,
       representative_activity_id: importedId,
@@ -457,7 +457,20 @@ describe("deduped_activities recording-app read model", () => {
           value: "synthetic recorder",
         },
       ],
+    };
+    expect(await readProjected()).toEqual(inferredWithInvalidPointer);
+
+    // The bridge above was left holding an invalid confirmed pointer; make
+    // the fallback explicit by installing a fresh invalid pointer and
+    // re-asserting that valid inference still resolves the recorder.
+    await activeClient.command({
+      query: `TRUNCATE TABLE ${targetSchema}.activity_group_type`,
     });
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.activity_group_type VALUES
+        ('${groupId}', '${testUserId}', 'pilates', NULL, toUUID('00000000-0000-0000-0000-000000000998'))`,
+    });
+    expect(await readProjected()).toEqual(inferredWithInvalidPointer);
 
     // An empty delimited title payload carries neither a label prefix nor
     // protocol evidence, so it cannot establish the recording-app match.

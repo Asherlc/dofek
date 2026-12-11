@@ -28,6 +28,7 @@ export interface ActivityControlsProps {
   mergePreview?: { sourceName: string; activityType: string } | null;
   mergePreviewChecking?: boolean;
   mergePreviewError?: unknown;
+  mergePreviewRetrying?: boolean;
   isYogaStretchingPair?: boolean;
   mixedTypes: boolean;
   deletePending: boolean;
@@ -39,6 +40,7 @@ export interface ActivityControlsProps {
   onCancelSelection: () => void;
   onDeleteSelected: () => void;
   onMergeSelected: () => void;
+  onRetryMergePreview?: () => void;
   onRestoreSelected: () => void;
   onConfirmDelete: () => void;
   onConfirmMerge: () => void;
@@ -64,6 +66,7 @@ export function ActivityControls({
   mergePreview,
   mergePreviewChecking,
   mergePreviewError,
+  mergePreviewRetrying,
   isYogaStretchingPair,
   mixedTypes,
   deletePending,
@@ -75,6 +78,7 @@ export function ActivityControls({
   onCancelSelection,
   onDeleteSelected,
   onMergeSelected,
+  onRetryMergePreview,
   onRestoreSelected,
   onConfirmDelete,
   onConfirmMerge,
@@ -168,15 +172,29 @@ export function ActivityControls({
                 Merge
               </button>
               {mergePreviewChecking ? (
-                <span className="text-xs text-muted">
+                <span className="text-xs text-muted" role="status">
                   Checking whether these activities can be merged…
                 </span>
               ) : mergePreviewError ? (
-                <span className="text-xs text-red-400" role="alert">
-                  {userFacingErrorMessage(mergePreviewError)}
-                </span>
+                <>
+                  <span className="text-xs text-red-400" role="alert">
+                    {userFacingErrorMessage(mergePreviewError)}
+                  </span>
+                  {onRetryMergePreview ? (
+                    <button
+                      type="button"
+                      onClick={onRetryMergePreview}
+                      disabled={mergePreviewRetrying}
+                      className="px-3 py-1.5 text-xs rounded bg-accent/10 text-foreground hover:bg-surface-hover disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      {mergePreviewRetrying ? "Retrying..." : "Retry"}
+                    </button>
+                  ) : null}
+                </>
               ) : isYogaStretchingPair && mergePreview === null ? (
-                <span className="text-xs text-muted">These activities could not be merged.</span>
+                <span className="text-xs text-muted" role="status">
+                  These activities could not be merged.
+                </span>
               ) : mixedTypes && !isYogaStretchingPair ? (
                 <span className="text-xs text-muted">Select activities of one type to merge.</span>
               ) : null}

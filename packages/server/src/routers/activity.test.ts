@@ -1340,6 +1340,7 @@ describe("activityRouter", () => {
 
     it("merge schedules refreshes for source members and group IDs and invalidates activity caches", async () => {
       mockEnqueueActivityRecomputeAnalyticsRefresh.mockClear();
+      mockEnqueueActivityRecomputeAnalyticsRefresh.mockResolvedValueOnce("merge-job-1");
       vi.mocked(queryCache.invalidateByPrefix).mockClear();
       const groupIds = [
         "00000000-0000-0000-0000-000000000001",
@@ -1368,6 +1369,7 @@ describe("activityRouter", () => {
       await expect(caller.merge({ ids: groupIds })).resolves.toEqual({
         success: true,
         groupId: groupIds[0],
+        analyticsJobId: "merge-job-1",
       });
 
       expect(mockEnqueueActivityRecomputeAnalyticsRefresh).toHaveBeenCalledWith("user-1", [
@@ -1377,6 +1379,70 @@ describe("activityRouter", () => {
       ]);
       expect(queryCache.invalidateByPrefix).toHaveBeenCalledWith("user-1:activity.");
       expect(queryCache.invalidateByPrefix).toHaveBeenCalledWith("user-1:calendar.");
+      expect(
+        vi.mocked(queryCache.invalidateByPrefix).mock.invocationCallOrder[0] ??
+          Number.POSITIVE_INFINITY,
+      ).toBeLessThan(
+        mockEnqueueActivityRecomputeAnalyticsRefresh.mock.invocationCallOrder[0] ??
+          Number.NEGATIVE_INFINITY,
+      );
+    });
+
+    it("returns success with null analyticsJobId when post-merge analytics enqueue fails after caches are invalidated", async () => {
+      const Sentry = await import("@sentry/node");
+      vi.mocked(Sentry.captureException).mockClear();
+      mockEnqueueActivityRecomputeAnalyticsRefresh.mockClear();
+      vi.mocked(queryCache.invalidateByPrefix).mockClear();
+      const enqueueError = new Error("redis unavailable");
+      mockEnqueueActivityRecomputeAnalyticsRefresh.mockRejectedValueOnce(enqueueError);
+      const groupIds = [
+        "00000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000002",
+      ];
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce(
+          groupIds.map((id) => ({
+            id,
+            canonical_type: "cycling",
+            started_at: "2026-09-20T08:00:00Z",
+          })),
+        )
+        .mockResolvedValueOnce(
+          groupIds.map(() => ({
+            confirmed_recording_activity_id: null,
+            manual_merge_canonical_type: null,
+          })),
+        )
+        .mockResolvedValueOnce([{ id: "member-a" }, { id: "member-b" }])
+        .mockResolvedValue([]);
+      const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+      await expect(caller.merge({ ids: groupIds })).resolves.toEqual({
+        success: true,
+        groupId: groupIds[0],
+        analyticsJobId: null,
+      });
+
+      expect(mockEnqueueActivityRecomputeAnalyticsRefresh).toHaveBeenCalledWith("user-1", [
+        "member-a",
+        "member-b",
+        ...groupIds,
+      ]);
+      expect(queryCache.invalidateByPrefix).toHaveBeenCalledWith("user-1:activity.");
+      expect(queryCache.invalidateByPrefix).toHaveBeenCalledWith("user-1:calendar.");
+      expect(
+        vi.mocked(queryCache.invalidateByPrefix).mock.invocationCallOrder[0] ??
+          Number.POSITIVE_INFINITY,
+      ).toBeLessThan(
+        mockEnqueueActivityRecomputeAnalyticsRefresh.mock.invocationCallOrder[0] ??
+          Number.NEGATIVE_INFINITY,
+      );
+      expect(Sentry.captureException).toHaveBeenCalledWith(enqueueError, {
+        tags: { phase: "activity-merge-analytics-enqueue" },
+        extra: { userId: "user-1", activityCount: 4 },
+      });
     });
 
     it("merge rejects duplicate activity IDs before querying the database", async () => {
@@ -1386,6 +1452,57 @@ describe("activityRouter", () => {
 
       await expect(caller.merge({ ids: [id, id] })).rejects.toMatchObject({ code: "BAD_REQUEST" });
       expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("merge rejects case-variant duplicate activity IDs before querying the database", async () => {
+      const execute = vi.fn().mockResolvedValue([]);
+      const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+      const id = "00000000-0000-4000-8000-00000000000a";
+
+      await expect(
+        caller.merge({ ids: [id.toUpperCase(), id.toLowerCase()] }),
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("merge accepts uppercased distinct activity IDs and queries with lowercase IDs", async () => {
+      const groupIds = [
+        "00000000-0000-4000-8000-00000000000a",
+        "00000000-0000-4000-8000-00000000000b",
+      ];
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce(
+          groupIds.map((id) => ({
+            id,
+            canonical_type: "cycling",
+            started_at: "2026-09-20T08:00:00Z",
+          })),
+        )
+        .mockResolvedValueOnce(
+          groupIds.map(() => ({
+            confirmed_recording_activity_id: null,
+            manual_merge_canonical_type: null,
+          })),
+        )
+        .mockResolvedValueOnce([{ id: "member-a" }, { id: "member-b" }])
+        .mockResolvedValue([]);
+      const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+      await expect(
+        caller.merge({ ids: groupIds.map((id) => id.toUpperCase()) }),
+      ).resolves.toMatchObject({ success: true, groupId: groupIds[0] });
+
+      const compiledParams = execute.mock.calls.flatMap(
+        ([query]) => new PgDialect().sqlToQuery(query).params,
+      );
+      expect(compiledParams).toContain(groupIds[0]);
+      expect(compiledParams).toContain(groupIds[1]);
+      expect(compiledParams).not.toContain(groupIds[0]?.toUpperCase());
+      expect(compiledParams).not.toContain(groupIds[1]?.toUpperCase());
     });
 
     it("merge reports an actionable error when the activity view is missing", async () => {
@@ -1509,6 +1626,7 @@ describe("activityRouter", () => {
           original_activity_id: originalActivityId,
           source_name: "recorder",
           activity_type: "yoga",
+          covers_selection: true,
         },
       ]);
       const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
@@ -1541,6 +1659,17 @@ describe("activityRouter", () => {
       await expect(caller.mergePreview({ ids: [firstId, firstId] })).rejects.toMatchObject({
         code: "BAD_REQUEST",
       });
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("rejects case-variant duplicate activity IDs before querying the database", async () => {
+      const execute = vi.fn().mockResolvedValue([]);
+      const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+      const id = "00000000-0000-4000-8000-00000000000a";
+
+      await expect(
+        caller.mergePreview({ ids: [id.toUpperCase(), id.toLowerCase()] }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
       expect(execute).not.toHaveBeenCalled();
     });
 

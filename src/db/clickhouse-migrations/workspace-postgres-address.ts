@@ -9,8 +9,8 @@ export function workspacePostgresAddress(postgresConnectionString: string): stri
   const clickhouse = URL.parse(CLICKHOUSE_URL);
   if (
     clickhouse &&
-    loopbackHostnames.has(postgres.hostname) &&
-    loopbackHostnames.has(clickhouse.hostname) &&
+    loopbackHostnames.has(postgres.hostname.toLowerCase()) &&
+    loopbackHostnames.has(clickhouse.hostname.toLowerCase()) &&
     postgres.port === POSTGRES_PORT &&
     clickhouse.port === CLICKHOUSE_HTTP_PORT
   ) {

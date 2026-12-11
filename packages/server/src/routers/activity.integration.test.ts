@@ -543,6 +543,135 @@ describe("Activity router", () => {
       expect(unequalResult.result?.data).toBeNull();
     });
 
+    it("merge preview requires the matched pair to cover every member of both groups", async () => {
+      const [recording, imported] = await insertMixedMergePair();
+      if (!recording || !imported) throw new Error("Failed to insert mixed merge pair");
+      const eligible = await query("activity.mergePreview", {
+        ids: [recording.group_id, imported.group_id],
+      });
+      expect(eligible.result?.data).toMatchObject({ originalActivityId: recording.id });
+
+      const nonce = crypto.randomUUID();
+      const [afternoon] = await executeWithSchema(
+        testCtx.db,
+        z.object({ id: z.guid(), group_id: z.guid() }),
+        sql`INSERT INTO fitness.activity (
+            provider_id, user_id, external_id, canonical_type, provider_type, started_at, ended_at, name
+          ) VALUES (
+            'merge-importer', ${TEST_USER_ID}, ${`${nonce}-afternoon`}, 'yoga', 'yoga',
+            '2026-09-20 13:00:00+00', '2026-09-20 14:00:00+00', 'Merge late'
+          ) RETURNING id::text AS id, group_id::text AS group_id`,
+      );
+      if (!afternoon) throw new Error("Failed to insert afternoon yoga activity");
+
+      // Widen the Yoga group with an unrelated afternoon workout through the
+      // ordinary same-type merge, leaving the morning pair outside its bounds.
+      const widened = await mutation("activity.merge", {
+        ids: [imported.group_id, afternoon.group_id],
+      });
+      expect(widened.result?.error).toBeUndefined();
+      expect(widened.result?.result?.data).toMatchObject({
+        success: true,
+        groupId: imported.group_id,
+      });
+
+      const preview = await query("activity.mergePreview", {
+        ids: [recording.group_id, imported.group_id],
+      });
+      expect(preview.error).toBeUndefined();
+      expect(preview.result?.data).toBeNull();
+
+      const rejected = await mutation("activity.merge", {
+        ids: [recording.group_id, imported.group_id],
+        originalActivityId: recording.id,
+      });
+      expect(rejected.result?.error?.data?.code).toBe("PRECONDITION_FAILED");
+      expect(rejected.result?.error?.message).toContain("no longer applies");
+
+      const membership = await executeWithSchema(
+        testCtx.db,
+        z.object({ id: z.guid(), group_id: z.guid() }),
+        sql`SELECT id::text AS id, group_id::text AS group_id FROM fitness.activity
+          WHERE user_id = ${TEST_USER_ID}::uuid AND id IN (${sql.join(
+            [recording.id, imported.id, afternoon.id].map((id) => sql`${id}::uuid`),
+            sql`, `,
+          )}) ORDER BY started_at`,
+      );
+      expect(membership).toEqual([
+        { id: recording.id, group_id: recording.group_id },
+        { id: imported.id, group_id: imported.group_id },
+        { id: afternoon.id, group_id: imported.group_id },
+      ]);
+    });
+
+    it("merge preview returns null when a second attributed pair falls outside the group bounds", async () => {
+      const [recording, imported] = await insertMixedMergePair();
+      if (!recording || !imported) throw new Error("Failed to insert mixed merge pair");
+      const eligible = await query("activity.mergePreview", {
+        ids: [recording.group_id, imported.group_id],
+      });
+      expect(eligible.result?.data).toMatchObject({ originalActivityId: recording.id });
+
+      // A second recording in the stretching group forms another attributed
+      // pair with the same imported yoga activity. Its envelope starts after
+      // the first recording, so it cannot cover the widened group bounds,
+      // while the first pair's envelope still covers every member. Unique
+      // attribution across both groups must still reject the selection.
+      const nonce = crypto.randomUUID();
+      const [secondRecording] = await executeWithSchema(
+        testCtx.db,
+        z.object({ id: z.guid(), group_id: z.guid() }),
+        sql`INSERT INTO fitness.activity (
+            provider_id, user_id, external_id, canonical_type, provider_type,
+            started_at, ended_at, name, source_name, raw
+          ) VALUES (
+            'merge-recorder', ${TEST_USER_ID}, ${`${nonce}-second-recording`}, 'stretching', 'stretching',
+            '2026-09-20T08:00:40.000Z', '2026-09-20T08:06:40.000Z',
+            'Merge late', 'Merge Recorder',
+            '{"sourceBundle":"com.merge.recorder","sourceName":"Merge Recorder"}'::jsonb
+          ) RETURNING id::text AS id, group_id::text AS group_id`,
+      );
+      if (!secondRecording) throw new Error("Failed to insert second recording");
+      expect(secondRecording.group_id).not.toBe(recording.group_id);
+
+      const widened = await mutation("activity.merge", {
+        ids: [recording.group_id, secondRecording.group_id],
+      });
+      expect(widened.result?.error).toBeUndefined();
+      expect(widened.result?.result?.data).toMatchObject({
+        success: true,
+        groupId: recording.group_id,
+      });
+
+      const preview = await query("activity.mergePreview", {
+        ids: [recording.group_id, imported.group_id],
+      });
+      expect(preview.error).toBeUndefined();
+      expect(preview.result?.data).toBeNull();
+
+      const rejected = await mutation("activity.merge", {
+        ids: [recording.group_id, imported.group_id],
+        originalActivityId: recording.id,
+      });
+      expect(rejected.result?.error?.data?.code).toBe("PRECONDITION_FAILED");
+      expect(rejected.result?.error?.message).toContain("no longer applies");
+
+      const membership = await executeWithSchema(
+        testCtx.db,
+        z.object({ id: z.guid(), group_id: z.guid() }),
+        sql`SELECT id::text AS id, group_id::text AS group_id FROM fitness.activity
+          WHERE user_id = ${TEST_USER_ID}::uuid AND id IN (${sql.join(
+            [recording.id, secondRecording.id, imported.id].map((id) => sql`${id}::uuid`),
+            sql`, `,
+          )}) ORDER BY started_at`,
+      );
+      expect(membership).toEqual([
+        { id: recording.id, group_id: recording.group_id },
+        { id: secondRecording.id, group_id: recording.group_id },
+        { id: imported.id, group_id: imported.group_id },
+      ]);
+    });
+
     it("merge preview confirms a mixed merge that retains the original group", async () => {
       const [recording, imported] = await insertMixedMergePair();
       if (!recording || !imported) throw new Error("Failed to insert mixed merge pair");
@@ -752,6 +881,58 @@ describe("Activity router", () => {
       expect(stored).toEqual([{ confirmed: null, manual_type: "stretching" }]);
     });
 
+    it("merge rejects case-variant duplicate IDs and leaves a confirmed group untouched", async () => {
+      const nonce = crypto.randomUUID();
+      const groupId = `${nonce.slice(0, -1)}a`;
+      const [activity] = await testCtx.db.execute<{ id: string; group_id: string }>(sql`
+        INSERT INTO fitness.activity (provider_id, user_id, external_id, canonical_type, provider_type, started_at, ended_at, name, group_id)
+        VALUES
+          ('test_provider', ${TEST_USER_ID}, ${`${nonce}-confirmed`}, 'stretching', 'stretching', '2026-09-20 08:00:00+00', '2026-09-20 08:06:00+00', 'Merge early', ${groupId}::uuid)
+        RETURNING id::text AS id, group_id::text AS group_id`);
+      if (!activity) throw new Error("Failed to insert confirmed merge group");
+      await testCtx.db.execute(sql`
+        UPDATE fitness.activity_group SET confirmed_recording_activity_id = ${activity.id}::uuid
+        WHERE id = ${groupId}::uuid`);
+
+      async function readGroupState() {
+        const [stored] = await executeWithSchema(
+          testCtx.db,
+          z.object({ confirmed: z.guid().nullable(), manual_type: z.string().nullable() }),
+          sql`SELECT confirmed_recording_activity_id::text AS confirmed,
+              manual_merge_canonical_type::text AS manual_type
+            FROM fitness.activity_group WHERE id = ${groupId}::uuid`,
+        );
+        const [projected] = await executeWithSchema(
+          testCtx.db,
+          z.object({ started_at: z.string(), ended_at: z.string().nullable() }),
+          sql`SELECT started_at::text AS started_at, ended_at::text AS ended_at
+            FROM fitness.v_activity_group WHERE id = ${groupId}::uuid`,
+        );
+        const members = await executeWithSchema(
+          testCtx.db,
+          z.object({ id: z.guid() }),
+          sql`SELECT id::text AS id FROM fitness.activity
+            WHERE group_id = ${groupId}::uuid ORDER BY started_at`,
+        );
+        return { stored, projected, members };
+      }
+
+      const before = await readGroupState();
+      expect(before.stored).toEqual({ confirmed: activity.id, manual_type: null });
+
+      const result = await mutation("activity.merge", {
+        ids: [groupId.toUpperCase(), groupId.toLowerCase()],
+      });
+      expect(result.result?.error?.data?.code).toBe("BAD_REQUEST");
+
+      const preview = await query("activity.mergePreview", {
+        ids: [groupId.toUpperCase(), groupId.toLowerCase()],
+      });
+      expect(preview.error?.data?.code).toBe("BAD_REQUEST");
+
+      expect(await readGroupState()).toEqual(before);
+    });
+
     it("keeps the confirmed stretching classification through a later same-type span merge", async () => {
       const [recording, imported] = await insertMixedMergePair();
       if (!recording || !imported) throw new Error("Failed to insert mixed merge pair");
@@ -811,6 +992,38 @@ describe("Activity router", () => {
       await testCtx.db.execute(
         sql`DELETE FROM fitness.provider_priority WHERE provider_id = 'merge-importer'`,
       );
+    });
+
+    it("ordinary same-type merge does not pin a type for an inactive confirmed original", async () => {
+      const inserted = await insertMergePair();
+      if (inserted.length !== 2) throw new Error("Failed to insert same-type merge pair");
+      // Point the earliest group at the other group's activity: the stored
+      // confirmation is inactive, so the view projects no confirmed original.
+      await testCtx.db.execute(sql`
+        UPDATE fitness.activity_group SET confirmed_recording_activity_id = ${inserted[1]?.id}::uuid
+        WHERE id = ${inserted[0]?.group_id}::uuid`);
+
+      const effective = await executeWithSchema(
+        testCtx.db,
+        z.object({ confirmed: z.guid().nullable() }),
+        sql`SELECT confirmed_recording_activity_id::text AS confirmed
+          FROM fitness.v_activity_group WHERE id = ${inserted[0]?.group_id}::uuid`,
+      );
+      expect(effective).toEqual([{ confirmed: null }]);
+
+      const result = await mutation("activity.merge", {
+        ids: inserted.map((row) => row.group_id),
+      });
+      expect(result.result?.error).toBeUndefined();
+
+      const stored = await executeWithSchema(
+        testCtx.db,
+        z.object({ confirmed: z.guid().nullable(), manual_type: z.string().nullable() }),
+        sql`SELECT confirmed_recording_activity_id::text AS confirmed,
+            manual_merge_canonical_type::text AS manual_type
+          FROM fitness.activity_group WHERE id = ${inserted[0]?.group_id}::uuid`,
+      );
+      expect(stored).toEqual([{ confirmed: null, manual_type: null }]);
     });
 
     it("merge preview rejects a stale original after the selection becomes same-type", async () => {

@@ -13,7 +13,7 @@ import {
   seedSpecificActivityTypeFixture,
   testUserId,
 } from "../deduped-activities-test-helpers.ts";
-import { activity } from "../schema/activity.ts";
+import { activity, activityGroup } from "../schema/activity.ts";
 import { userProfile } from "../schema/reference.ts";
 import { setupTestDatabase } from "../test-helpers.ts";
 import { ensureProvider } from "../tokens.ts";
@@ -21,7 +21,11 @@ import { createMigration as createPriorMigration } from "./0132_activity_measure
 import { createMigration as create0137Migration } from "./0137_activity_group_type.ts";
 import { createMigration } from "./0139_confirmed_recording_activity_id.ts";
 
-it("replaces the activity group type bridge with the confirmed origin column and is retry-safe", async () => {
+const stretchingGroupId = "00000000-0000-0000-0000-000000000505";
+const stretchingActivityId = "00000000-0000-0000-0000-000000000606";
+const yogaActivityId = "00000000-0000-0000-0000-000000000707";
+
+it("replaces the activity group type bridge with the confirmed origin column and is retry-safe under concurrent runs", async () => {
   const database = `activity_group_type_0139_test_${randomBytes(6).toString("hex")}`;
   const client = createClient({ url: requireClickHouseUrl() });
   const context = await setupTestDatabase();
@@ -52,6 +56,22 @@ it("replaces the activity group type bridge with the confirmed origin column and
   const readColumns = () =>
     read(`SELECT name FROM system.columns
       WHERE database = '${database}' AND table = 'activity_group_type' ORDER BY position`);
+  const readNextColumns = () =>
+    read(`SELECT name FROM system.columns
+      WHERE database = '${database}' AND table = 'activity_group_type_next' ORDER BY position`);
+  const fiveColumns = [
+    { name: "id" },
+    { name: "user_id" },
+    { name: "canonical_type" },
+    { name: "modality" },
+    { name: "confirmed_recording_activity_id" },
+  ];
+  const fourColumns = [
+    { name: "id" },
+    { name: "user_id" },
+    { name: "canonical_type" },
+    { name: "modality" },
+  ];
 
   try {
     await context.db
@@ -84,6 +104,48 @@ it("replaces the activity group type bridge with the confirmed origin column and
       },
     ]);
 
+    await ensureProvider(context.db, "synthetic-recorder", "Synthetic Recorder");
+    await ensureProvider(context.db, "synthetic-importer", "Synthetic Importer");
+    await context.db.insert(activity).values([
+      {
+        id: stretchingActivityId,
+        groupId: stretchingGroupId,
+        userId: testUserId,
+        providerId: "synthetic-recorder",
+        externalId: "confirmed-stretching",
+        canonicalType: "stretching",
+        providerType: "stretching",
+        modality: "functional",
+        startedAt: new Date("2026-10-05T08:00:00Z"),
+        endedAt: new Date("2026-10-05T08:06:00Z"),
+        name: "Confirmed Morning Stretch",
+        sourceName: "Synthetic Recorder",
+      },
+      {
+        id: yogaActivityId,
+        groupId: stretchingGroupId,
+        userId: testUserId,
+        providerId: "synthetic-importer",
+        externalId: "confirmed-yoga",
+        canonicalType: "yoga",
+        providerType: "yoga",
+        modality: "mixed",
+        startedAt: new Date("2026-10-05T08:01:10Z"),
+        endedAt: new Date("2026-10-05T08:07:10Z"),
+        name: "Synthetic Recorder - Morning Flow",
+      },
+    ]);
+    await context.db
+      .update(activityGroup)
+      .set({ confirmedRecordingActivityId: stretchingActivityId })
+      .where(eq(activityGroup.id, stretchingGroupId));
+    expect(
+      await context.db
+        .select({ confirmedRecordingActivityId: activityGroup.confirmedRecordingActivityId })
+        .from(activityGroup)
+        .where(eq(activityGroup.id, stretchingGroupId)),
+    ).toEqual([{ confirmedRecordingActivityId: stretchingActivityId }]);
+
     await seedSpecificActivityTypeFixture(client, database, "cardio", "climbing");
     await run(`ALTER TABLE ${database}.activity_source_records UPDATE canonical_type = 'cardio'
       WHERE activity_id = '${linkedActivityId}' SETTINGS mutations_sync = 2`);
@@ -99,7 +161,6 @@ it("replaces the activity group type bridge with the confirmed origin column and
       await run(statement);
     }
 
-    // Apply 0137 to establish the four-column bridge, then 0139 to replace it.
     const migration0137 = create0137Migration();
     if (!migration0137.run) throw new Error("Expected an executable 0137 migration");
     await migration0137.run({ command: ({ query }) => run(query) }, context.connectionString);
@@ -128,46 +189,63 @@ it("replaces the activity group type bridge with the confirmed origin column and
         return client.query({ ...options, query: mapQuery(options.query) });
       },
     };
-    await migration.run(mappedClient, context.connectionString);
-    // Marker check, stage, bounded preflight including the new bridge column,
-    // atomic exchange, then cleanup of the retired definition.
+    // Missing staged row: preflight fails before EXCHANGE, leaving the
+    // five-column stage unmapped under _next and the live table untouched.
+    const missingRowClient: ClickHouseCommandClient = {
+      command: mappedClient.command,
+      query: (options) => {
+        if (options.query.includes("activity_group_type_next WHERE id =")) {
+          return Promise.resolve({ json: () => Promise.resolve([]) });
+        }
+        migrationQueries.push(mapQuery(options.query));
+        return client.query({ ...options, query: mapQuery(options.query) });
+      },
+    };
+    await expect(migration.run(missingRowClient, context.connectionString)).rejects.toThrowError(
+      "0139 staged activity_group_type preflight did not return the bounded live owner/group sample",
+    );
+    expect(migrationQueries.filter((query) => query.includes("EXCHANGE TABLES"))).toHaveLength(0);
+    expect(await readColumns()).toEqual(fourColumns);
+    expect(await readNextColumns()).toEqual(fiveColumns);
+    migrationQueries.length = 0;
+
+    await Promise.all([
+      migration.run(mappedClient, context.connectionString),
+      migration.run(mappedClient, context.connectionString),
+    ]);
+    expect(migrationQueries.filter((query) => query.includes("EXCHANGE TABLES"))).toHaveLength(1);
+    expect(migrationQueries.filter((query) => query.includes("CREATE TABLE"))).toHaveLength(1);
     expect(migrationQueries).toEqual([
       expect.stringContaining("system.tables"),
       expect.stringContaining("DROP TABLE IF EXISTS"),
       expect.stringContaining("CREATE TABLE"),
-      expect.stringContaining("SELECT id, confirmed_recording_activity_id FROM"),
+      expect.stringContaining("activity_group_type LIMIT 1"),
+      expect.stringContaining("confirmed_recording_activity_id FROM"),
       expect.stringContaining("EXCHANGE TABLES"),
-      expect.stringContaining("DROP TABLE IF EXISTS"),
+      expect.stringContaining("system.tables"),
     ]);
-    expect(await readColumns()).toEqual([
-      { name: "id" },
-      { name: "user_id" },
-      { name: "canonical_type" },
-      { name: "modality" },
-      { name: "confirmed_recording_activity_id" },
+    expect(await readColumns()).toEqual(fiveColumns);
+    expect(await readNextColumns()).toEqual(fourColumns);
+    expect(
+      await read(
+        `SELECT id, user_id, canonical_type, modality, confirmed_recording_activity_id
+         FROM ${database}.activity_group_type WHERE id = '${stretchingGroupId}'`,
+      ),
+    ).toEqual([
+      {
+        id: stretchingGroupId,
+        user_id: testUserId,
+        canonical_type: "stretching",
+        modality: "functional",
+        confirmed_recording_activity_id: stretchingActivityId,
+      },
     ]);
 
-    // Retry safety: the live table carries the migration marker, so a second
-    // run returns immediately without disturbing the exchanged definition.
-    // A leftover staged table (crash between exchange and cleanup) is dropped.
-    await run(`CREATE TABLE ${database}.activity_group_type_next (id UUID) ENGINE = Memory`);
     migrationQueries.length = 0;
     await migration.run(mappedClient, context.connectionString);
-    expect(migrationQueries).toEqual([
-      expect.stringContaining("system.tables"),
-      expect.stringContaining("DROP TABLE IF EXISTS"),
-    ]);
-    expect(
-      await read(`SELECT name FROM system.tables
-        WHERE database = '${database}' AND name = 'activity_group_type_next'`),
-    ).toEqual([]);
-    expect(await readColumns()).toEqual([
-      { name: "id" },
-      { name: "user_id" },
-      { name: "canonical_type" },
-      { name: "modality" },
-      { name: "confirmed_recording_activity_id" },
-    ]);
+    expect(migrationQueries).toEqual([expect.stringContaining("system.tables")]);
+    expect(await readNextColumns()).toEqual(fourColumns);
+    expect(await readColumns()).toEqual(fiveColumns);
 
     await refresh();
     expect(await readPublished()).toEqual([

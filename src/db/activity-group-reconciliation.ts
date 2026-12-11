@@ -291,6 +291,37 @@ export async function reconcileActivityGroups(
     await transaction.execute(sql`UPDATE fitness.activity SET group_id = ${groupId}::uuid
       WHERE user_id = ${userId}::uuid AND id IN (${memberIds}) AND group_id IS DISTINCT FROM ${groupId}::uuid`);
   }
+  // Inactive members ride along with an alias consolidation below, but the
+  // active-component transfer above cannot see a provider-absent confirmed
+  // original that is still stored on the alias source. Capture those stored
+  // candidates before any members move; after the move, eligibility is
+  // checked against the target's serving member projection, which excludes
+  // deleted and superseded members without duplicating revision parsing.
+  const absentConfirmedByAliasGroup = new Map<string, string>();
+  if (decision.aliases.length > 0) {
+    const aliasGroupIds = [...new Set(decision.aliases.map((alias) => alias.aliasGroupId))];
+    const absentConfirmedRows = await executeWithSchema(
+      transaction,
+      z.object({
+        group_id: z.guid(),
+        confirmed_recording_activity_id: z.guid(),
+      }),
+      sql`SELECT g.id AS group_id, g.confirmed_recording_activity_id
+        FROM fitness.activity_group AS g
+        JOIN fitness.activity AS a
+          ON a.id = g.confirmed_recording_activity_id AND a.user_id = g.user_id AND a.group_id = g.id
+        WHERE g.user_id = ${userId}::uuid
+          AND g.id IN (${sql.join(
+            aliasGroupIds.map((id) => sql`${id}::uuid`),
+            sql`, `,
+          )})
+          AND g.confirmed_recording_activity_id IS NOT NULL
+          AND a.provider_absent_at IS NOT NULL AND a.deleted_at IS NULL`,
+    );
+    for (const row of absentConfirmedRows) {
+      absentConfirmedByAliasGroup.set(row.group_id, row.confirmed_recording_activity_id);
+    }
+  }
   for (const alias of decision.aliases) {
     const groupId = resolveTarget(alias.groupId);
     if (groupId === alias.aliasGroupId)
@@ -307,5 +338,41 @@ export async function reconcileActivityGroups(
       if (target === alias.aliasGroupId) targets.set(aliasId, groupId);
     }
     targets.set(alias.aliasGroupId, groupId);
+  }
+  if (absentConfirmedByAliasGroup.size > 0) {
+    // Collect every alias that resolves to a target before transferring, so
+    // distinct candidates for the same target cannot be resolved by alias
+    // order. A stored candidate already on the target always wins through
+    // the IS NULL guard, preserving active confirmation priority.
+    const candidatesByTarget = new Map<string, Set<string>>();
+    for (const alias of decision.aliases) {
+      const candidateId = absentConfirmedByAliasGroup.get(alias.aliasGroupId);
+      if (!candidateId) continue;
+      const groupId = resolveTarget(alias.aliasGroupId);
+      const candidates = candidatesByTarget.get(groupId) ?? new Set<string>();
+      candidates.add(candidateId);
+      candidatesByTarget.set(groupId, candidates);
+    }
+    for (const [groupId, candidates] of candidatesByTarget) {
+      // Intersect with the serving members before cardinality: a superseded
+      // or deleted candidate the view no longer serves must not block a
+      // still-serving dormant candidate from the same target.
+      const servingRows = await executeWithSchema(
+        transaction,
+        z.object({ member_activity_ids: z.array(z.guid()) }),
+        sql`SELECT member_activity_ids FROM fitness.v_activity_group
+          WHERE user_id = ${userId}::uuid AND id = ${groupId}::uuid`,
+      );
+      const servingIds = new Set(servingRows[0]?.member_activity_ids ?? []);
+      const servingCandidates = [...candidates].filter((id) => servingIds.has(id));
+      if (servingCandidates.length !== 1) continue;
+      const [candidateId] = servingCandidates;
+      if (!candidateId) continue;
+      await transaction.execute(
+        sql`UPDATE fitness.activity_group SET confirmed_recording_activity_id = ${candidateId}::uuid
+          WHERE user_id = ${userId}::uuid AND id = ${groupId}::uuid
+            AND confirmed_recording_activity_id IS NULL`,
+      );
+    }
   }
 }

@@ -2,8 +2,8 @@
 -- This file is the source definition for fresh databases, local test schemas,
 -- and future forward migrations that need to update the deployed view.
 --
--- To change v_activity: edit THIS file and add a forward migration when the
--- deployed view definition must change.
+-- To change v_activity: edit drizzle/_views/01_v_activity.sql and add a
+-- forward migration when the deployed view definition must change.
 -- Git merge conflicts here force developers to reconcile concurrent changes.
 
 CREATE OR REPLACE VIEW fitness.v_activity_group AS
