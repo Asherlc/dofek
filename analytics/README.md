@@ -10,6 +10,31 @@ requires schema preparation, projection coverage and backlog initialization
 before API release. See [dbt incremental models](https://docs.getdbt.com/docs/build/incremental-models)
 and [ClickHouse projections](https://clickhouse.com/docs/data-modeling/projections).
 
+[`daily_health_measurement`](models/read_models/daily_health_measurement.sql)
+builds one row per user and UTC measured date from `daily_health_sensor`
+`FINAL` only. It rebuilds at most 32 dirty user-days per invocation,
+matching the `daily_health_sensor` per-cycle capacity: a day is dirty when
+its sorted contributor array `(provider_id, recorded_date, refresh_version)`
+differs from the previous `FINAL` row, or when the day disappeared (emitted
+once as an empty replacement). Expansion reads only the dirty days'
+contributing receipts, deduplicates samples exactly with `argMin(value, id)`
+per channel, effective provider, source, and measured timestamp
+(temperature is always `whoop_ble`), then emits `sum`/`count` tuples per
+day: past temperature samples bucket to the UTC minute, while future
+temperature and all SpO2 samples stay exact so readers keep the
+`now64(3) + 5 minute` temperature cutoff. Each scheduled cycle invokes the
+model once, so a larger backlog drains only across later cycles; there is no
+automatic backfill and no repeated drain within a cycle. The integration
+fixture passes `health_measurement_day_batch_size` 8 explicitly through the
+model var so its bounded-batch cases stay small; production uses the
+model default of 32.
+The production reader stays on the old path until a coverage check proves all
+of the following for every user and measured date: the upstream day markers
+are complete, `contributor_versions` match the exact current contributor set,
+per-source counts and sums match the same grouping over
+`argMin(value, id)`-deduped `daily_health_sensor FINAL` samples, and
+disappeared days carry their single empty replacement.
+
 This directory is a dbt project. Files under `analytics/models/` are not imported by
 TypeScript directly; dbt discovers them by path and runs them as models.
 

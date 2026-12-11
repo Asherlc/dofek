@@ -238,33 +238,70 @@ final_groups AS (
 ),
 
 best_per_group AS (
-  SELECT DISTINCT ON (fg.group_id)
-    fg.group_id,
-    r.id AS canonical_id,
-    r.provider_id,
-    r.user_id,
-    r.canonical_type,
-    r.provider_type,
-    r.modality,
-    r.started_at,
-    r.ended_at,
-    r.source_name,
-    r.prio
-  FROM final_groups AS fg
-  INNER JOIN ranked AS r ON fg.activity_id = r.id
+  SELECT DISTINCT ON (candidate.group_id)
+    candidate.group_id,
+    candidate.canonical_id,
+    candidate.provider_id,
+    candidate.user_id,
+    candidate.canonical_type,
+    candidate.provider_type,
+    candidate.modality,
+    candidate.bound_started_at,
+    candidate.bound_ended_at,
+    candidate.source_name,
+    candidate.prio
+  FROM (
+    SELECT
+      fg.group_id,
+      r.id AS canonical_id,
+      r.provider_id,
+      r.user_id,
+      r.canonical_type,
+      r.provider_type,
+      r.modality,
+      r.source_name,
+      r.prio,
+      r.complete_working_set_count,
+      r.set_count,
+      r.exercise_count,
+      -- Group bounds are window aggregates over every member row, computed
+      -- here before DISTINCT ON picks the representative, so consumers never
+      -- join a separately aggregated bounds relation back onto the winner.
+      -- Climbing logs bound a group only when it has no recorded workout:
+      -- non-climbing members supply both bounds, otherwise the span is the
+      -- earliest to latest logged climb (zero duration for a single log).
+      COALESCE(
+        MIN(r.started_at) FILTER (
+          WHERE r.provider_type IS DISTINCT FROM 'climbing_log'
+        ) OVER (PARTITION BY fg.group_id),
+        MIN(r.started_at) OVER (PARTITION BY fg.group_id)
+      ) AS bound_started_at,
+      CASE
+        WHEN
+          COUNT(*) FILTER (
+            WHERE r.provider_type IS DISTINCT FROM 'climbing_log'
+          ) OVER (PARTITION BY fg.group_id) = 0
+          THEN MAX(r.started_at) OVER (PARTITION BY fg.group_id)
+        ELSE MAX(r.ended_at) FILTER (
+          WHERE r.provider_type IS DISTINCT FROM 'climbing_log'
+        ) OVER (PARTITION BY fg.group_id)
+      END AS bound_ended_at
+    FROM final_groups AS fg
+    INNER JOIN ranked AS r ON fg.activity_id = r.id
+  ) AS candidate
   ORDER BY
-    fg.group_id ASC,
-    (r.provider_type IS NOT DISTINCT FROM 'climbing_log') ASC,
-    r.complete_working_set_count DESC,
-    r.set_count DESC,
-    r.exercise_count DESC,
-    (r.canonical_type NOT IN ('cardio', 'other')) DESC,
+    candidate.group_id ASC,
+    (candidate.provider_type IS NOT DISTINCT FROM 'climbing_log') ASC,
+    candidate.complete_working_set_count DESC,
+    candidate.set_count DESC,
+    candidate.exercise_count DESC,
+    (candidate.canonical_type NOT IN ('cardio', 'other')) DESC,
     COALESCE(
-      NULLIF(LOWER(TRIM(r.provider_type)), '') <> LOWER(r.canonical_type::text),
+      NULLIF(LOWER(TRIM(candidate.provider_type)), '') <> LOWER(candidate.canonical_type::text),
       false
     ) DESC,
-    r.prio ASC,
-    r.id ASC
+    candidate.prio ASC,
+    candidate.canonical_id ASC
 ),
 
 best_context_per_group AS (
@@ -293,23 +330,6 @@ best_context_per_group AS (
     END ASC,
     r.prio ASC,
     r.id ASC
-),
-
-group_bounds AS (
-  SELECT
-    fg.group_id,
-    COALESCE(
-      MIN(r.started_at) FILTER (WHERE r.provider_type IS DISTINCT FROM 'climbing_log'),
-      MIN(r.started_at)
-    ) AS started_at,
-    CASE
-      WHEN COUNT(*) FILTER (WHERE r.provider_type IS DISTINCT FROM 'climbing_log') = 0
-        THEN MAX(r.started_at)
-      ELSE MAX(r.ended_at) FILTER (WHERE r.provider_type IS DISTINCT FROM 'climbing_log')
-    END AS ended_at
-  FROM final_groups AS fg
-  INNER JOIN ranked AS r ON fg.activity_id = r.id
-  GROUP BY fg.group_id
 ),
 
 recording_app_candidates AS (
@@ -381,15 +401,15 @@ inferred_recording_origin AS (
     candidates.recording_end_utc_offset_minutes,
     candidates.recording_local_time_source
   FROM recording_app_candidates AS candidates
-  INNER JOIN group_bounds AS bounds ON candidates.group_id = bounds.group_id
+  INNER JOIN best_per_group AS bounds ON candidates.group_id = bounds.group_id
   INNER JOIN fitness.activity_group AS ag ON candidates.group_id = ag.id
   WHERE
     candidates.pair_count = 1
     -- An explicit manual merge decision owns the group span; the inferred
     -- pair must not shorten it to the recording member's bounds.
     AND ag.manual_merge_canonical_type IS null
-    AND LEAST(candidates.recording_started_at, candidates.imported_started_at) = bounds.started_at
-    AND GREATEST(candidates.recording_ended_at, candidates.imported_ended_at) = bounds.ended_at
+    AND LEAST(candidates.recording_started_at, candidates.imported_started_at) = bounds.bound_started_at
+    AND GREATEST(candidates.recording_ended_at, candidates.imported_ended_at) = bounds.bound_ended_at
 ),
 
 confirmed_recording_origin AS (
@@ -436,6 +456,101 @@ absent_source_links AS (
   GROUP BY fg.group_id
 ),
 
+best_effort_per_group AS (
+  SELECT DISTINCT ON (fg.group_id)
+    fg.group_id,
+    r.id AS activity_id,
+    r.perceived_exertion
+  FROM final_groups AS fg
+  INNER JOIN ranked AS r ON fg.activity_id = r.id
+  WHERE r.perceived_exertion IS NOT null
+  ORDER BY fg.group_id ASC, r.effort_prio ASC, r.id ASC
+),
+
+best_name_per_group AS (
+  SELECT DISTINCT ON (fg.group_id)
+    fg.group_id,
+    r.name
+  FROM final_groups AS fg
+  INNER JOIN ranked AS r ON fg.activity_id = r.id
+  WHERE
+    r.name IS NOT null
+    AND (NOT r.is_strong_strength OR NULLIF(TRIM(r.name), '') IS NOT null)
+  ORDER BY fg.group_id ASC, r.is_strong_strength DESC, r.name_prio ASC, r.id ASC
+),
+
+best_notes_per_group AS (
+  SELECT DISTINCT ON (fg.group_id)
+    fg.group_id,
+    r.notes
+  FROM final_groups AS fg
+  INNER JOIN ranked AS r ON fg.activity_id = r.id
+  WHERE r.notes IS NOT null
+  ORDER BY fg.group_id ASC, r.notes_prio ASC, r.id ASC
+),
+
+merged_raw AS (
+  SELECT
+    sub.group_id,
+    JSONB_OBJECT_AGG(sub.key, sub.value) AS raw
+  FROM (
+    SELECT
+      fg.group_id,
+      raw_entry.key,
+      raw_entry.value,
+      ROW_NUMBER() OVER (
+        PARTITION BY fg.group_id, raw_entry.key ORDER BY r.prio ASC, r.id ASC
+      ) AS rn
+    FROM final_groups AS fg
+    INNER JOIN ranked AS r ON fg.activity_id = r.id
+    LEFT JOIN best_effort_per_group AS effort ON fg.group_id = effort.group_id
+    CROSS JOIN LATERAL JSONB_EACH(COALESCE(r.raw, '{}'::jsonb)) AS raw_entry (key, value)
+    -- Effort evidence belongs to the source of the selected rating.
+    WHERE raw_entry.key <> 'workoutEffort' OR r.id = effort.activity_id
+  ) AS sub
+  WHERE sub.rn = 1
+  GROUP BY sub.group_id
+),
+
+group_source_providers AS (
+  SELECT
+    fg.group_id,
+    ARRAY_AGG(DISTINCT r.provider_id ORDER BY r.provider_id) AS source_providers
+  FROM final_groups AS fg
+  INNER JOIN ranked AS r ON fg.activity_id = r.id
+  GROUP BY fg.group_id
+),
+
+group_source_external_ids AS (
+  SELECT
+    fg.group_id,
+    JSONB_AGG(
+      JSONB_BUILD_OBJECT(
+        'providerId', r.provider_id,
+        'externalId', r.external_id,
+        'memberActivityId', r.id::text,
+        -- Preserve the per-member upstream app for grouped Apple Health rows.
+        'subsource', COALESCE(
+          NULLIF(TRIM(r.raw ->> 'sourceName'), ''),
+          NULLIF(TRIM(r.source_name), '')
+        )
+      )
+      ORDER BY r.provider_id, r.id
+    ) AS source_external_ids
+  FROM final_groups AS fg
+  INNER JOIN ranked AS r ON fg.activity_id = r.id
+  WHERE r.external_id IS NOT null AND r.external_id <> ''
+  GROUP BY fg.group_id
+),
+
+group_member_ids AS (
+  SELECT
+    fg.group_id,
+    ARRAY_AGG(fg.activity_id ORDER BY fg.activity_id) AS member_activity_ids
+  FROM final_groups AS fg
+  GROUP BY fg.group_id
+),
+
 merged AS (
   SELECT
     b.group_id AS id,
@@ -457,27 +572,17 @@ merged AS (
     CASE
       WHEN confirmed.recording_activity_id IS NOT null THEN confirmed.recording_started_at
       WHEN inferred.recording_activity_id IS NOT null THEN inferred.recording_started_at
-      ELSE bounds.started_at
+      ELSE b.bound_started_at
     END AS started_at,
     CASE
       WHEN confirmed.recording_activity_id IS NOT null THEN confirmed.recording_ended_at
       WHEN inferred.recording_activity_id IS NOT null THEN inferred.recording_ended_at
-      ELSE bounds.ended_at
+      ELSE b.bound_ended_at
     END AS ended_at,
     b.source_name,
     effort.perceived_exertion,
-    (
-      SELECT r.name FROM final_groups AS fg2 INNER JOIN ranked AS r ON fg2.activity_id = r.id
-      WHERE
-        fg2.group_id = b.group_id AND r.name IS NOT null
-        AND (NOT r.is_strong_strength OR NULLIF(TRIM(r.name), '') IS NOT null)
-      ORDER BY r.is_strong_strength DESC, r.name_prio ASC, r.id ASC LIMIT 1
-    ) AS name,
-    (
-      SELECT r.notes FROM final_groups AS fg2 INNER JOIN ranked AS r ON fg2.activity_id = r.id
-      WHERE fg2.group_id = b.group_id AND r.notes IS NOT null
-      ORDER BY r.notes_prio ASC, r.id ASC LIMIT 1
-    ) AS notes,
+    best_name.name,
+    best_notes.notes,
     CASE
       WHEN confirmed.recording_activity_id IS NOT null
         THEN
@@ -515,54 +620,10 @@ merged AS (
         THEN inferred.recording_local_time_source
       ELSE context.local_time_source
     END AS local_time_source,
-    (
-      SELECT JSONB_OBJECT_AGG(sub.key, sub.value)
-      FROM (
-        SELECT
-          raw_entry.key,
-          raw_entry.value,
-          ROW_NUMBER() OVER (PARTITION BY raw_entry.key ORDER BY r.prio ASC) AS rn
-        FROM final_groups AS fg2
-        INNER JOIN ranked AS r ON fg2.activity_id = r.id,
-          LATERAL JSONB_EACH(COALESCE(r.raw, '{}'::jsonb)) AS raw_entry (key, value)
-        WHERE
-          fg2.group_id = b.group_id
-          -- Effort evidence belongs to the source of the selected rating.
-          AND (raw_entry.key <> 'workoutEffort' OR r.id = effort.activity_id)
-      ) AS sub
-      WHERE sub.rn = 1
-    ) AS raw,
-    (
-      SELECT ARRAY_AGG(DISTINCT r.provider_id ORDER BY r.provider_id)
-      FROM final_groups AS fg2 INNER JOIN ranked AS r ON fg2.activity_id = r.id
-      WHERE fg2.group_id = b.group_id
-    ) AS source_providers,
-    (
-      SELECT
-        JSONB_AGG(
-          JSONB_BUILD_OBJECT(
-            'providerId', r.provider_id,
-            'externalId', r.external_id,
-            'memberActivityId', r.id::text,
-            -- Preserve the per-member upstream app for grouped Apple Health rows.
-            'subsource', COALESCE(
-              NULLIF(TRIM(r.raw ->> 'sourceName'), ''),
-              NULLIF(TRIM(r.source_name), '')
-            )
-          )
-          ORDER BY r.provider_id
-        )
-      FROM final_groups AS fg2 INNER JOIN ranked AS r ON fg2.activity_id = r.id
-      WHERE
-        fg2.group_id = b.group_id
-        AND r.external_id IS NOT null
-        AND r.external_id <> ''
-    ) AS source_external_ids,
-    (
-      SELECT ARRAY_AGG(fg2.activity_id ORDER BY fg2.activity_id)
-      FROM final_groups AS fg2
-      WHERE fg2.group_id = b.group_id
-    ) AS member_activity_ids,
+    merged_raw.raw,
+    group_source_providers.source_providers,
+    group_source_external_ids.source_external_ids,
+    group_member_ids.member_activity_ids,
     absent_source_links.absent_source_external_ids,
     inferred.recording_activity_id AS inferred_recording_activity_id,
     inferred.imported_activity_id AS inferred_imported_activity_id,
@@ -570,16 +631,14 @@ merged AS (
     confirmed.recording_activity_id AS confirmed_recording_activity_id,
     ag.manual_merge_canonical_type::text AS manual_merge_canonical_type
   FROM best_per_group AS b
-  INNER JOIN group_bounds AS bounds ON b.group_id = bounds.group_id
   INNER JOIN best_context_per_group AS context ON b.group_id = context.group_id
-  LEFT JOIN LATERAL (
-    SELECT
-      r.id AS activity_id,
-      r.perceived_exertion
-    FROM final_groups AS fg2 INNER JOIN ranked AS r ON fg2.activity_id = r.id
-    WHERE fg2.group_id = b.group_id AND r.perceived_exertion IS NOT null
-    ORDER BY r.effort_prio ASC, r.id ASC LIMIT 1
-  ) AS effort ON true
+  LEFT JOIN best_effort_per_group AS effort ON b.group_id = effort.group_id
+  LEFT JOIN best_name_per_group AS best_name ON b.group_id = best_name.group_id
+  LEFT JOIN best_notes_per_group AS best_notes ON b.group_id = best_notes.group_id
+  LEFT JOIN merged_raw ON b.group_id = merged_raw.group_id
+  LEFT JOIN group_source_providers ON b.group_id = group_source_providers.group_id
+  LEFT JOIN group_source_external_ids ON b.group_id = group_source_external_ids.group_id
+  LEFT JOIN group_member_ids ON b.group_id = group_member_ids.group_id
   LEFT JOIN absent_source_links ON b.group_id = absent_source_links.group_id
   LEFT JOIN inferred_recording_origin AS inferred ON b.group_id = inferred.group_id
   LEFT JOIN confirmed_recording_origin AS confirmed ON b.group_id = confirmed.group_id

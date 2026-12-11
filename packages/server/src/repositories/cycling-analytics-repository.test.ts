@@ -377,29 +377,26 @@ describe("CyclingAnalyticsRepository", () => {
     },
   );
 
-  it("classifies present power and FTP evidence without power TSS as other", async () => {
+  it("classifies known power with no dated FTP by the threshold map key", async () => {
+    // The map key is the requested activity ID; metrics.activity_id is the
+    // distinct canonical ID. The PMC row must use the map key so the known
+    // power evidence is matched to the requested activity.
     vi.spyOn(CyclingThresholdRepository.prototype, "getForActivities").mockResolvedValue(
       new Map([
         [
           "11111111-1111-4111-8111-111111111111",
           {
-            activity_id: "11111111-1111-4111-8111-111111111111",
+            activity_id: "22222222-2222-4222-8222-222222222222",
             started_at: "2026-07-10T10:00:00.000Z",
             ended_at: "2026-07-10T11:00:00.000Z",
             activity_date: "2026-07-10",
             canonical_type: "cycling",
             normalized_power: 220,
             power_sample_count: 3600,
-            ftp: 250,
-            intensity_factor: 220 / 250,
+            ftp: null,
+            intensity_factor: null,
             power_tss: null,
-            threshold: {
-              value: 250,
-              unit: "watt",
-              effective_from: "2026-01-01",
-              source_record_id: "00000000-0000-4000-8000-000000000001",
-              kind: "configured",
-            },
+            threshold: null,
           } satisfies CyclingActivityPowerMetrics,
         ],
       ]),
@@ -421,8 +418,8 @@ describe("CyclingAnalyticsRepository", () => {
     expect(result.pmc.trainingLoadWarning).toEqual({
       totalCount: 1,
       missingPowerCount: 0,
-      missingFtpCount: 0,
-      otherCount: 1,
+      missingFtpCount: 1,
+      otherCount: 0,
     });
   });
 
