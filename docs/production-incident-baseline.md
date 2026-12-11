@@ -42490,7 +42490,7 @@ mutation score to 100%. Both real migration tests passed.
   All 125 focused page, card, and icon tests passed. The Paseo browser tab
   required sign-in, so the rendered card was not inspected directly.
 
-### December 11 UTC sensor-sample timeout during the first analytics cycle
+## 2026-12-11 (UTC) — Activity sensor-sample timeout after classification rollout
 
 - **Impact and evidence.** The first cycle recorded 13 failed datasets after
   `activity_sensor_sample` completed one of two batches. ClickHouse query
