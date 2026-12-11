@@ -2,10 +2,10 @@
 
 ## 2026-12-09 (UTC) — WHOOP disk-write warnings recur after direct chunk uploads
 
-- **Impact and evidence.** DOFEK-MOBILE-2Z reached five occurrences for one
-  user. Two December 7 warnings came from build `1796603883`. At 17:40 UTC on
-  December 9, build `1796702831` reported 4.29 GB of writes in a handled
-  MetricKit diagnostic. No crash occurred in that event. Both builds contain
+- **Impact and evidence.** DOFEK-MOBILE-2Z reached five handled MetricKit
+  warnings for one user, with zero crashed threads. Two December 7 warnings
+  came from build `1796603883`. At 17:40:19 UTC on December 9, build
+  `1796702831` reported an app-wide write total of 4.29 GB. Both builds contain
   the direct chunk upload change. The December 7 stacks show WAL commits
   during reservation and acknowledgment. The December 9 stack shows the
   acknowledgment commit again. Later logs in the same trace show successful
@@ -15,7 +15,14 @@
   · [December 7 acknowledgment](https://east-bay-software.sentry.io/issues/7857169057/events/479ad32a3cb84c7eb3bc9465134c8628/)
   · [December 9 diagnostic](https://east-bay-software.sentry.io/issues/7857169057/events/92179c093e434b11988bb3f8b8332f1f/)
   · [Trace](https://east-bay-software.sentry.io/explore/traces/trace/84e5fc15811d4326acc37c47d9883a11)
-  · [Write reduction](https://github.com/Asherlc/dofek/pull/3602).
+  · [Write reduction](https://github.com/Asherlc/dofek/pull/3602)
+  · [MetricKit write totals](https://developer.apple.com/documentation/metrickit/mxdiskwriteexceptiondiagnostic/totalwritescaused).
+- **Native build boundary.** The raw MetricKit reports identify builds
+  `1795054733` (`35500faed`) and `1796334044` (`776bf661b`) before #3602.
+  The three later warnings came from `1796603883` (`cd36aafe4`) and
+  `1796702831` (`8912146f2`), both with #3602. All five predate #3657.
+  [November 19 report](https://east-bay-software.sentry.io/issues/7857169057/events/4947244e01c34372b2c78a16e8465f59/)
+  · [December 3 report](https://east-bay-software.sentry.io/issues/7857169057/events/a2cb6c1d64c24c00b3a7fab8c74cccc6/).
 - **Daily signpost evidence.** The latest queue summary for build
   `1796702831` covers December 7 at 08:00 UTC through December 8 at 08:00 UTC.
   It reports 19.38 MB of logical writes across 88 acknowledgment intervals
@@ -60,8 +67,8 @@
   and App Store Connect returned no diagnostic resource for either affected
   build. PR #3309 addressed secure deletion on sign-out, #3472 tuned
   checkpoints, #3602 removed per-sample expansion, and #3460 compressed the
-  transport body. The current main branch still persists the uncompressed
-  body in SQLite. Validate any change to that storage against durable retry,
+  transport body. The affected builds still persisted the uncompressed
+  body in SQLite. Validate the storage change against durable retry,
   upgrade and rollback, and erasure on a debuggable iPhone build.
   [Previous device investigation](#2026-11-23--whoop-upload-queue-checkpoints-caused-excessive-ios-disk-writes)
   · [Sign-out purge](https://github.com/Asherlc/dofek/pull/3309)
@@ -79,10 +86,18 @@
   28.24 MB. The total includes WAL bytes, estimated bytes for distinct pages
   in the final checkpoint, and temporary upload file bytes. The real SQLite
   tests exercise retry after reopen for both queue formats and preserve a
-  pre-upgrade pending body's exact bytes. Production validation still needs
-  a rebuilt iPhone app and a comparable period of capture and delivery.
+  pre-upgrade pending body's exact bytes. The native build with #3657,
+  `1796912000`, finished uploading to TestFlight on December 10 at 14:54:20 UTC.
+  Physical acceptance remains open. On a rebuilt iPhone app, compare
+  reservation and acknowledgment writes per confirmed sample during matched
+  sustained background capture, then verify server publication and local
+  retirement across offline retry and app reopen.
   [Reservation implementation](../packages/mobile/modules/whoop-ble/ios/WhoopBleSampleStore.swift)
-  · [Replay fixture](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BInboxWriteTests.swift).
+  · [Replay fixture](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BInboxWriteTests.swift)
+  · [#3657](https://github.com/Asherlc/dofek/pull/3657)
+  · [TestFlight upload](https://github.com/Asherlc/dofek/actions/runs/48571398016/job/149240224451)
+  · [Physical-device audit](ios-physical-device-release-audit.md)
+  · [Related Sentry issue DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/).
 
 ## 2026-12-09 (UTC) — Redis timeout stopped the Fly sync runner
 
