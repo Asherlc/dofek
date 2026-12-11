@@ -134,7 +134,8 @@ final class TestWhoopUploadTransport: WhoopUploadTransport {
         responseURL: URL? = nil,
         acceptsGzip: Bool = false,
         timing: WhoopUploadTiming? = nil,
-        uploadAttempt: WhoopUploadAttempt? = nil
+        uploadAttempt: WhoopUploadAttempt? = nil,
+        error: Error? = nil
     ) {
         let task = requests[index]
         guard requests.last(where: { $0.2 == task.2 })?.0 == task.0 else { return }
@@ -149,7 +150,7 @@ final class TestWhoopUploadTransport: WhoopUploadTransport {
                 sentGzip: task.0.value(forHTTPHeaderField: "Content-Encoding") == "gzip",
                 timing: timing, uploadAttempt: uploadAttempt
             ),
-            nil
+            error
         )
     }
     func fail(_ index: Int, error: Error = URLError(.unknown), uploadAttempt: WhoopUploadAttempt? = nil) {

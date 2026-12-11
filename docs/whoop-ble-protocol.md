@@ -697,6 +697,22 @@ promise that every source sample produced a row. See the
 [realtime writer](../packages/server/src/repositories/whoop-ble-sync-repository.ts)
 and [IMU router](../packages/server/src/routers/inertial-measurement-unit-sync.ts).
 
+For `sensorRecords`, a newer server returns an optional `receipt` echoing the
+validated request `batchId` and `bufferInstanceId` after broker publication of
+the full nonempty input. The server emits the receipt when `inserted` equals
+the submitted sample count and the count is positive.
+See the [sensor-records router](../packages/server/src/routers/whoop-ble-sync.ts).
+The native uploader accepts the receipt during a `-1005` completion
+(`NSURLErrorNetworkConnectionLost`) at HTTP 200 from the configured origin on
+the exact percent-encoded route with no query or fragment when the
+acknowledgment parses completely, both identifiers match the reserved batch,
+and `inserted` equals the reserved sample count. Acceptance retires the
+reservation through the existing transaction and reports the transport error once.
+A missing, malformed, mismatched, or wrong-origin/path/status/stream receipt
+leaves the reservation pending. A different transport error or a missing
+response body also leaves the reservation pending. Clean success without a
+receipt keeps the existing acknowledgment path, including with an older server.
+
 The previous [background session](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background)
 continues to reconcile pre-upgrade tasks. The native app-delegate subscriber
 can acknowledge a restored task before React supplies credentials. When

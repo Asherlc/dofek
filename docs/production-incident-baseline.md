@@ -376,6 +376,23 @@
   [2M timeouts](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2M) ·
   [2B HTTP 409s](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2B).
 
+- **December 11 receipt follow-up.** A sampled `sensorRecords` upload finished
+  with HTTP 200 and broker publication at the origin and an HTTP 200 response
+  with body bytes at the phone before URLSession reported
+  `NSURLErrorNetworkConnectionLost` (`-1005`). The phone retained the
+  reservation and a retry published the same records again. The trigger for
+  the connection loss remains unlocated. The receipt described in
+  [Independent upload streams and retention](whoop-ble-protocol.md#independent-upload-streams-and-retention)
+  echoes the validated batch identifiers after broker publication of the full
+  nonempty input. The native uploader accepts a complete matching receipt on
+  `-1005` for `sensorRecords` at HTTP 200 from the configured origin on the
+  exact percent-encoded route with no query or fragment when `inserted`
+  equals the reserved sample count. Acceptance retires the reservation through
+  the existing transaction and reports the transport error once. Interruptions
+  without a valid matching receipt still retry and can republish.
+  [Sensor-records router](../packages/server/src/routers/whoop-ble-sync.ts) ·
+  [Background uploader](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift)
+
 ## 2026-12-07 — StoreKit subscription failure reported twice
 
 - **Impact.** One production subscription attempt by one user failed at 15:13:49
