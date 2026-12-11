@@ -187,6 +187,7 @@ describe("Activities browsing and search", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Training time/ }));
     expect(activityMocks.calendarDataOptions?.enabled).toBe(false);
     expect(screen.queryByText("Training time (minutes per day)")).toBeNull();
+    expect(activityMocks.refreshInvalidate).toBeTypeOf("function");
     await act(async () => {
       await activityMocks.refreshInvalidate?.();
     });

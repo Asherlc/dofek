@@ -225,6 +225,7 @@ vi.mock("../../lib/trpc", () => ({
               queryFn: () => activityMocks.calendarDataFetch?.(input),
               enabled: Boolean(activityMocks.calendarDataFetch) && (options?.enabled ?? true),
               retry: false,
+              placeholderData: options?.placeholderData,
             },
             activityMocks.liveQueryClient ?? queryFixtureClient,
           );
@@ -301,7 +302,7 @@ vi.mock("../../lib/trpc", () => ({
         calendarData: {
           invalidate: () => {
             activityMocks.invalidateCalendarData();
-            return activityMocks.liveQueryClient?.invalidateQueries({
+            return (activityMocks.liveQueryClient ?? queryFixtureClient).invalidateQueries({
               queryKey: ["calendar-data"],
             });
           },
