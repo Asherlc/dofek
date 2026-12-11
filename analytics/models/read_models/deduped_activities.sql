@@ -35,7 +35,8 @@ group_classification AS (
         user_id,
         canonical_type,
         modality,
-        confirmed_recording_activity_id
+        confirmed_recording_activity_id,
+        manual_merge_canonical_type AS manual_type
     FROM {{ source('activity_catalog', 'activity_group_type') }}
     {% if activity_refresh_scoped %}
     WHERE user_id = toUUID('{{ var("activity_refresh_user_id") }}')
@@ -606,6 +607,7 @@ current_deduped_activities AS (
         AND inferred_recording_origin.user_id = merged.user_id
         AND inferred_recording_origin.pair_started_at = merged.started_at
         AND inferred_recording_origin.pair_ended_at = merged.ended_at
+        AND manual_type IS null
     LEFT JOIN {{ ref('activity_source_records') }} AS primary_member FINAL
         ON primary_member.activity_id = resolved_primary_activity_id
         AND primary_member.group_id = merged.group_id

@@ -457,7 +457,7 @@ export function createActivityDeleteAnalyticsQueue(
   connection?: ConnectionOptions,
 ): Queue<ActivityAnalyticsJobData> {
   return new Queue(ACTIVITY_DELETE_ANALYTICS_QUEUE, {
-    connection: connection ?? getRedisConnection(),
+    connection: connection ?? getRedisCommandConnection(),
   });
 }
 

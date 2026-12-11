@@ -59,12 +59,13 @@ it("replaces the activity group type bridge with the confirmed origin column and
   const readNextColumns = () =>
     read(`SELECT name FROM system.columns
       WHERE database = '${database}' AND table = 'activity_group_type_next' ORDER BY position`);
-  const fiveColumns = [
+  const sixColumns = [
     { name: "id" },
     { name: "user_id" },
     { name: "canonical_type" },
     { name: "modality" },
     { name: "confirmed_recording_activity_id" },
+    { name: "manual_merge_canonical_type" },
   ];
   const fourColumns = [
     { name: "id" },
@@ -137,7 +138,10 @@ it("replaces the activity group type bridge with the confirmed origin column and
     ]);
     await context.db
       .update(activityGroup)
-      .set({ confirmedRecordingActivityId: stretchingActivityId })
+      .set({
+        confirmedRecordingActivityId: stretchingActivityId,
+        manualMergeCanonicalType: "stretching",
+      })
       .where(eq(activityGroup.id, stretchingGroupId));
     expect(
       await context.db
@@ -190,7 +194,7 @@ it("replaces the activity group type bridge with the confirmed origin column and
       },
     };
     // Missing staged row: preflight fails before EXCHANGE, leaving the
-    // five-column stage unmapped under _next and the live table untouched.
+    // six-column stage unmapped under _next and the live table untouched.
     const missingRowClient: ClickHouseCommandClient = {
       command: mappedClient.command,
       query: (options) => {
@@ -206,7 +210,7 @@ it("replaces the activity group type bridge with the confirmed origin column and
     );
     expect(migrationQueries.filter((query) => query.includes("EXCHANGE TABLES"))).toHaveLength(0);
     expect(await readColumns()).toEqual(fourColumns);
-    expect(await readNextColumns()).toEqual(fiveColumns);
+    expect(await readNextColumns()).toEqual(sixColumns);
     migrationQueries.length = 0;
 
     await Promise.all([
@@ -220,15 +224,15 @@ it("replaces the activity group type bridge with the confirmed origin column and
       expect.stringContaining("DROP TABLE IF EXISTS"),
       expect.stringContaining("CREATE TABLE"),
       expect.stringContaining("activity_group_type LIMIT 1"),
-      expect.stringContaining("confirmed_recording_activity_id FROM"),
+      expect.stringContaining("manual_merge_canonical_type FROM"),
       expect.stringContaining("EXCHANGE TABLES"),
       expect.stringContaining("system.tables"),
     ]);
-    expect(await readColumns()).toEqual(fiveColumns);
+    expect(await readColumns()).toEqual(sixColumns);
     expect(await readNextColumns()).toEqual(fourColumns);
     expect(
       await read(
-        `SELECT id, user_id, canonical_type, modality, confirmed_recording_activity_id
+        `SELECT id, user_id, canonical_type, modality, confirmed_recording_activity_id, manual_merge_canonical_type
          FROM ${database}.activity_group_type WHERE id = '${stretchingGroupId}'`,
       ),
     ).toEqual([
@@ -238,6 +242,7 @@ it("replaces the activity group type bridge with the confirmed origin column and
         canonical_type: "stretching",
         modality: "functional",
         confirmed_recording_activity_id: stretchingActivityId,
+        manual_merge_canonical_type: "stretching",
       },
     ]);
 
@@ -245,7 +250,7 @@ it("replaces the activity group type bridge with the confirmed origin column and
     await migration.run(mappedClient, context.connectionString);
     expect(migrationQueries).toEqual([expect.stringContaining("system.tables")]);
     expect(await readNextColumns()).toEqual(fourColumns);
-    expect(await readColumns()).toEqual(fiveColumns);
+    expect(await readColumns()).toEqual(sixColumns);
 
     await refresh();
     expect(await readPublished()).toEqual([

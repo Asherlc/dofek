@@ -1,5 +1,6 @@
 import { Client } from "pg";
 import { z } from "zod";
+import { captureException } from "../../lib/error-reporting.ts";
 import { logger } from "../../logger.ts";
 import { parsePostgresConnectionForClickHouse } from "../clickhouse.ts";
 import { MIGRATION_LOCK_KEY } from "../migrate.ts";
@@ -19,6 +20,7 @@ const stagedRowsSchema = z.array(
     canonical_type: z.string(),
     modality: z.string().nullable(),
     confirmed_recording_activity_id: z.guid().nullable(),
+    manual_merge_canonical_type: z.string().nullable(),
   }),
 );
 
@@ -66,7 +68,8 @@ WHERE database = 'postgres_fitness' AND name = 'activity_group_type'`,
   user_id UUID,
   canonical_type String,
   modality Nullable(String),
-  confirmed_recording_activity_id Nullable(UUID)
+  confirmed_recording_activity_id Nullable(UUID),
+  manual_merge_canonical_type Nullable(String)
 ) ENGINE = PostgreSQL(${postgres})
 COMMENT '${marker}'`,
         );
@@ -78,8 +81,8 @@ COMMENT '${marker}'`,
         const liveSample = liveSampleRowsSchema.parse(await liveSampleResult.json())[0];
         const stagedResult = await client.query({
           query: liveSample
-            ? `SELECT id, user_id, canonical_type, modality, confirmed_recording_activity_id FROM postgres_fitness.activity_group_type_next WHERE id = ${clickHouseStringLiteral(liveSample.id)} AND user_id = ${clickHouseStringLiteral(liveSample.user_id)} LIMIT 1`
-            : "SELECT id, user_id, canonical_type, modality, confirmed_recording_activity_id FROM postgres_fitness.activity_group_type_next LIMIT 1",
+            ? `SELECT id, user_id, canonical_type, modality, confirmed_recording_activity_id, manual_merge_canonical_type FROM postgres_fitness.activity_group_type_next WHERE id = ${clickHouseStringLiteral(liveSample.id)} AND user_id = ${clickHouseStringLiteral(liveSample.user_id)} LIMIT 1`
+            : "SELECT id, user_id, canonical_type, modality, confirmed_recording_activity_id, manual_merge_canonical_type FROM postgres_fitness.activity_group_type_next LIMIT 1",
           format: "JSONEachRow",
         });
         const stagedRows = stagedRowsSchema.parse(await stagedResult.json());
@@ -100,6 +103,7 @@ AND postgres_fitness.activity_group_type_next`,
       } finally {
         await lockClient.end().catch((error: unknown) => {
           logger.warn("0139 migration lock client shutdown failed: %s", error);
+          captureException(error, { tags: { migration: marker } });
         });
       }
     },

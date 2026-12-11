@@ -290,8 +290,8 @@ describe("activity group reconciliation adapter", () => {
     ).toEqual([group, userId, first, second, group]);
   });
 
-  it("transfers a unique provider-absent confirmed original after alias consolidation", async () => {
-    const absentId = "20000000-0000-4000-8000-000000000003";
+  it("transfers a unique stored confirmed original after alias consolidation", async () => {
+    const storedId = "20000000-0000-4000-8000-000000000003";
     const database = databaseWithRows([
       [],
       [
@@ -304,20 +304,20 @@ describe("activity group reconciliation adapter", () => {
           ...memberRow(second, newerGroup, second),
           created_at: "2026-09-01T11:00:00Z",
           group_created_at: "2026-09-01T11:00:00Z",
-          confirmed_recording_activity_id: absentId,
+          confirmed_recording_activity_id: storedId,
           overlapping_activity_ids: [first],
         },
       ],
       [],
       // Component membership update for the active imported member.
       [],
-      // Stored provider-absent candidate on the alias source group.
-      [{ group_id: newerGroup, confirmed_recording_activity_id: absentId }],
+      // Stored candidate on the alias source group.
+      [{ group_id: newerGroup, confirmed_recording_activity_id: storedId }],
       // Alias membership, alias rewrite, and alias insert writes.
       [],
       [],
       [],
-      [{ member_activity_ids: [first, second, absentId] }],
+      [{ member_activity_ids: [first, second, storedId] }],
     ]);
     await reconcileActivityGroups(database, userId);
     const calls = database.queries();
@@ -332,20 +332,19 @@ describe("activity group reconciliation adapter", () => {
     expect(aliasMoveIndex).toBeGreaterThanOrEqual(0);
     expect(servingIndex).toBeGreaterThan(aliasMoveIndex);
     expect(transferIndex).toBeGreaterThan(servingIndex);
-    expect(calls[transferIndex]?.params).toEqual([absentId, userId, group]);
-    // The stored candidate must still belong to the alias source group.
-    expect(
-      calls.some(
-        (call) =>
-          call.sql.includes("a.provider_absent_at IS NOT NULL") &&
-          call.sql.includes("a.group_id = g.id"),
-      ),
-    ).toBe(true);
+    expect(calls[transferIndex]?.params).toEqual([storedId, userId, group]);
+    // The stored candidate must still belong to the alias source group; a
+    // restore after the snapshot must not drop it, so capture does not
+    // re-check provider absence.
+    const captureCall = calls.find((call) => call.sql.includes("a.group_id = g.id"));
+    expect(captureCall?.sql).toContain("a.user_id = g.user_id");
+    expect(captureCall?.sql).toContain("a.deleted_at IS NULL");
+    expect(captureCall?.sql).not.toContain("a.provider_absent_at IS NOT NULL");
   });
 
-  it("does not choose a provider-absent confirmed original when aliases to one target are ambiguous", async () => {
-    const absentId = "20000000-0000-4000-8000-000000000003";
-    const otherAbsentId = "20000000-0000-4000-8000-000000000004";
+  it("does not choose a stored confirmed original when aliases to one target are ambiguous", async () => {
+    const storedId = "20000000-0000-4000-8000-000000000003";
+    const otherStoredId = "20000000-0000-4000-8000-000000000004";
     const third = "20000000-0000-4000-8000-000000000005";
     const thirdGroup = "30000000-0000-4000-8000-000000000003";
     const database = databaseWithRows([
@@ -360,14 +359,14 @@ describe("activity group reconciliation adapter", () => {
           ...memberRow(second, newerGroup, second),
           created_at: "2026-09-01T11:00:00Z",
           group_created_at: "2026-09-01T11:00:00Z",
-          confirmed_recording_activity_id: absentId,
+          confirmed_recording_activity_id: storedId,
           overlapping_activity_ids: [first],
         },
         {
           ...memberRow(third, thirdGroup, third),
           created_at: "2026-09-01T12:00:00Z",
           group_created_at: "2026-09-01T12:00:00Z",
-          confirmed_recording_activity_id: otherAbsentId,
+          confirmed_recording_activity_id: otherStoredId,
           overlapping_activity_ids: [first],
         },
       ],
@@ -375,8 +374,8 @@ describe("activity group reconciliation adapter", () => {
       // Component membership update.
       [],
       [
-        { group_id: newerGroup, confirmed_recording_activity_id: absentId },
-        { group_id: thirdGroup, confirmed_recording_activity_id: otherAbsentId },
+        { group_id: newerGroup, confirmed_recording_activity_id: storedId },
+        { group_id: thirdGroup, confirmed_recording_activity_id: otherStoredId },
       ],
       // Alias membership, alias rewrite, and alias insert writes for both aliases.
       [],
@@ -386,7 +385,7 @@ describe("activity group reconciliation adapter", () => {
       [],
       [],
       // Both candidates still serve the target, so the choice stays ambiguous.
-      [{ member_activity_ids: [first, second, absentId, otherAbsentId] }],
+      [{ member_activity_ids: [first, second, storedId, otherStoredId] }],
     ]);
     await reconcileActivityGroups(database, userId);
     const calls = database.queries();
@@ -396,8 +395,8 @@ describe("activity group reconciliation adapter", () => {
     expect(calls.some((call) => call.sql.includes("member_activity_ids"))).toBe(true);
   });
 
-  it("transfers the serving provider-absent candidate when a superseded candidate also aliases to the target", async () => {
-    const absentId = "20000000-0000-4000-8000-000000000003";
+  it("transfers the serving stored candidate when a superseded candidate also aliases to the target", async () => {
+    const storedId = "20000000-0000-4000-8000-000000000003";
     const supersededId = "20000000-0000-4000-8000-000000000004";
     const third = "20000000-0000-4000-8000-000000000005";
     const thirdGroup = "30000000-0000-4000-8000-000000000003";
@@ -413,7 +412,7 @@ describe("activity group reconciliation adapter", () => {
           ...memberRow(second, newerGroup, second),
           created_at: "2026-09-01T11:00:00Z",
           group_created_at: "2026-09-01T11:00:00Z",
-          confirmed_recording_activity_id: absentId,
+          confirmed_recording_activity_id: storedId,
           overlapping_activity_ids: [first],
         },
         {
@@ -428,7 +427,7 @@ describe("activity group reconciliation adapter", () => {
       // Component membership update.
       [],
       [
-        { group_id: newerGroup, confirmed_recording_activity_id: absentId },
+        { group_id: newerGroup, confirmed_recording_activity_id: storedId },
         { group_id: thirdGroup, confirmed_recording_activity_id: supersededId },
       ],
       // Alias membership, alias rewrite, and alias insert writes for both aliases.
@@ -439,13 +438,13 @@ describe("activity group reconciliation adapter", () => {
       [],
       [],
       // The superseded candidate is absent from the serving projection.
-      [{ member_activity_ids: [first, second, third, absentId] }],
+      [{ member_activity_ids: [first, second, third, storedId] }],
     ]);
     await reconcileActivityGroups(database, userId);
     const calls = database.queries();
     expect(
       calls.find((call) => call.sql.includes("SET confirmed_recording_activity_id"))?.params,
-    ).toEqual([absentId, userId, group]);
+    ).toEqual([storedId, userId, group]);
   });
 
   it("rejects a merge that would close an existing alias chain", async () => {

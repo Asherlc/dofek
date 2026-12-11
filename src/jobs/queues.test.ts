@@ -417,6 +417,32 @@ describe("queues", () => {
         connection: connection ?? expect.objectContaining({ host: "localhost", port: 6379 }),
       });
     });
+
+    it("createActivityDeleteAnalyticsQueue defaults to the command connection and passes an explicit connection through unchanged", async () => {
+      process.env.REDIS_URL = "redis://localhost:6379";
+      const { ACTIVITY_DELETE_ANALYTICS_QUEUE, createActivityDeleteAnalyticsQueue } = await import(
+        "./queues.ts"
+      );
+
+      createActivityDeleteAnalyticsQueue();
+      expect(MockQueue).toHaveBeenCalledWith(ACTIVITY_DELETE_ANALYTICS_QUEUE, {
+        connection: expect.objectContaining({
+          host: "localhost",
+          port: 6379,
+          commandTimeout: 5000,
+        }),
+      });
+
+      vi.clearAllMocks();
+      const explicit = { host: "test", port: 9999 };
+      createActivityDeleteAnalyticsQueue(explicit);
+      expect(MockQueue).toHaveBeenCalledWith(ACTIVITY_DELETE_ANALYTICS_QUEUE, {
+        connection: explicit,
+      });
+      expect(MockQueue).toHaveBeenCalledWith(ACTIVITY_DELETE_ANALYTICS_QUEUE, {
+        connection: { host: "test", port: 9999 },
+      });
+    });
   });
 
   describe("zipEntryExtractJobDataSchema", () => {
@@ -549,7 +575,7 @@ describe("queues", () => {
       {
         getter: "getActivityDeleteAnalyticsQueue",
         queue: "ACTIVITY_DELETE_ANALYTICS_QUEUE",
-        expectedConnection: { host: "localhost", port: 6379 },
+        expectedConnection: { host: "localhost", port: 6379, commandTimeout: 5000 },
       },
       {
         getter: "getSyncQueue",

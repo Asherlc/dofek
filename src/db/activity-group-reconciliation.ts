@@ -292,15 +292,19 @@ export async function reconcileActivityGroups(
       WHERE user_id = ${userId}::uuid AND id IN (${memberIds}) AND group_id IS DISTINCT FROM ${groupId}::uuid`);
   }
   // Inactive members ride along with an alias consolidation below, but the
-  // active-component transfer above cannot see a provider-absent confirmed
-  // original that is still stored on the alias source. Capture those stored
-  // candidates before any members move; after the move, eligibility is
-  // checked against the target's serving member projection, which excludes
-  // deleted and superseded members without duplicating revision parsing.
-  const absentConfirmedByAliasGroup = new Map<string, string>();
+  // active-component transfer above cannot see a confirmed original that was
+  // inactive in the initial snapshot and is still stored on the alias source.
+  // Capture those stored candidates before the alias moves below. Do not
+  // re-check provider absence here: a restore committed after the snapshot
+  // clears it, yet the member was not moved by the active components above
+  // and still belongs to the alias source group (a.group_id = g.id), which
+  // is the eligibility invariant. After the move, eligibility is checked
+  // against the target's serving member projection, which excludes deleted
+  // and superseded members without duplicating revision parsing.
+  const storedConfirmedByAliasGroup = new Map<string, string>();
   if (decision.aliases.length > 0) {
     const aliasGroupIds = [...new Set(decision.aliases.map((alias) => alias.aliasGroupId))];
-    const absentConfirmedRows = await executeWithSchema(
+    const storedConfirmedRows = await executeWithSchema(
       transaction,
       z.object({
         group_id: z.guid(),
@@ -316,10 +320,10 @@ export async function reconcileActivityGroups(
             sql`, `,
           )})
           AND g.confirmed_recording_activity_id IS NOT NULL
-          AND a.provider_absent_at IS NOT NULL AND a.deleted_at IS NULL`,
+          AND a.deleted_at IS NULL`,
     );
-    for (const row of absentConfirmedRows) {
-      absentConfirmedByAliasGroup.set(row.group_id, row.confirmed_recording_activity_id);
+    for (const row of storedConfirmedRows) {
+      storedConfirmedByAliasGroup.set(row.group_id, row.confirmed_recording_activity_id);
     }
   }
   for (const alias of decision.aliases) {
@@ -339,14 +343,14 @@ export async function reconcileActivityGroups(
     }
     targets.set(alias.aliasGroupId, groupId);
   }
-  if (absentConfirmedByAliasGroup.size > 0) {
+  if (storedConfirmedByAliasGroup.size > 0) {
     // Collect every alias that resolves to a target before transferring, so
     // distinct candidates for the same target cannot be resolved by alias
     // order. A stored candidate already on the target always wins through
     // the IS NULL guard, preserving active confirmation priority.
     const candidatesByTarget = new Map<string, Set<string>>();
     for (const alias of decision.aliases) {
-      const candidateId = absentConfirmedByAliasGroup.get(alias.aliasGroupId);
+      const candidateId = storedConfirmedByAliasGroup.get(alias.aliasGroupId);
       if (!candidateId) continue;
       const groupId = resolveTarget(alias.aliasGroupId);
       const candidates = candidatesByTarget.get(groupId) ?? new Set<string>();
@@ -356,7 +360,7 @@ export async function reconcileActivityGroups(
     for (const [groupId, candidates] of candidatesByTarget) {
       // Intersect with the serving members before cardinality: a superseded
       // or deleted candidate the view no longer serves must not block a
-      // still-serving dormant candidate from the same target.
+      // still-serving stored candidate from the same target.
       const servingRows = await executeWithSchema(
         transaction,
         z.object({ member_activity_ids: z.array(z.guid()) }),

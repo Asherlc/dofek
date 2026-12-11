@@ -341,7 +341,7 @@ describe("stable activity group payload union", () => {
       const newGroup = "00000000-0000-0000-0000-000000000705";
       await activeClient.command({
         query: `INSERT INTO ${database}.activity_group_type VALUES
-          ('${oldGroup}', '${userId}', 'climbing', NULL, NULL), ('${newGroup}', '${userId}', 'climbing', NULL, NULL)`,
+          ('${oldGroup}', '${userId}', 'climbing', NULL, NULL, NULL), ('${newGroup}', '${userId}', 'climbing', NULL, NULL, NULL)`,
       });
       const raw = (version: number) =>
         JSON.stringify({
@@ -455,7 +455,7 @@ describe("stable activity group payload union", () => {
       const newGroup = "00000000-0000-0000-0000-000000000705";
       await activeClient.command({
         query: `INSERT INTO ${database}.activity_group_type VALUES
-          ('${oldGroup}', '${userId}', 'climbing', NULL, NULL), ('${newGroup}', '${userId}', 'climbing', NULL, NULL)`,
+          ('${oldGroup}', '${userId}', 'climbing', NULL, NULL, NULL), ('${newGroup}', '${userId}', 'climbing', NULL, NULL, NULL)`,
       });
       const syncIdentifier = "whoop://workout/revised-climb";
       const raw = (version: number) =>
@@ -597,7 +597,7 @@ async function seedFixture(
     `DROP DATABASE IF EXISTS ${database} SYNC`,
     `CREATE DATABASE ${database}`,
     createActivityGroupTypeSql(database),
-    `INSERT INTO ${database}.activity_group_type VALUES ('${groupId}', '${userId}', 'cycling', NULL, NULL)`,
+    `INSERT INTO ${database}.activity_group_type VALUES ('${groupId}', '${userId}', 'cycling', NULL, NULL, NULL)`,
     createSourceActivitySql(database),
     createProviderPrioritySql(database),
     createDevicePrioritySql(database),

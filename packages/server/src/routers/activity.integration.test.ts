@@ -934,7 +934,11 @@ describe("Activity router", () => {
     });
 
     it("keeps the confirmed stretching classification through a later same-type span merge", async () => {
-      const [recording, imported] = await insertMixedMergePair();
+      // A 60s shift makes the recording/imported pair envelope exactly cover
+      // the final group bounds (08:00-08:07) once the follow-up inside those
+      // bounds is merged, so the inferred recording origin would otherwise
+      // own the representative and span despite the manual merge type.
+      const [recording, imported] = await insertMixedMergePair(60);
       if (!recording || !imported) throw new Error("Failed to insert mixed merge pair");
       const preview = await query("activity.mergePreview", {
         ids: [recording.group_id, imported.group_id],
@@ -945,53 +949,109 @@ describe("Activity router", () => {
         originalActivityId: recording.id,
       });
       expect(confirmedMerge.result?.error).toBeUndefined();
-      // Force the yoga import to remain the representative after the span
-      // merge, so only the persisted manual classification can keep the
-      // group typed as stretching.
-      await testCtx.db.execute(sql`INSERT INTO fitness.provider_priority (provider_id, priority)
-        VALUES ('merge-importer', 1)
-        ON CONFLICT (provider_id) DO UPDATE SET priority = excluded.priority`);
-      const nonce = crypto.randomUUID();
-      const [late] = await testCtx.db.execute<{ id: string; group_id: string }>(sql`
-        INSERT INTO fitness.activity (provider_id, user_id, external_id, canonical_type, provider_type, started_at, ended_at, name)
-        VALUES ('merge-recorder', ${TEST_USER_ID}, ${`${nonce}-late`}, 'stretching', 'stretching',
-          '2026-09-20 08:10:00+00', '2026-09-20 08:16:00+00', 'Merge late')
-        RETURNING id::text AS id, group_id::text AS group_id`);
-      if (!late) throw new Error("Failed to insert late stretching activity");
 
-      const result = await mutation("activity.merge", {
-        ids: [recording.group_id, late.group_id],
-      });
-      expect(result.result?.error).toBeUndefined();
-
-      const [stored] = await testCtx.db.execute<{
-        confirmed: string | null;
-        manual_type: string | null;
-      }>(sql`
-        SELECT confirmed_recording_activity_id::text AS confirmed,
-          manual_merge_canonical_type::text AS manual_type
-        FROM fitness.activity_group WHERE id = ${recording.group_id}::uuid`);
-      expect(stored).toEqual({ confirmed: null, manual_type: "stretching" });
-
-      const projected = await testCtx.db.execute<{
-        canonical_type: string;
-        canonical_id: string;
-        started_at: string;
-        ended_at: string;
-      }>(sql`
-        SELECT canonical_type::text AS canonical_type, canonical_id::text AS canonical_id,
-          started_at::text AS started_at, ended_at::text AS ended_at
-        FROM fitness.v_activity_group WHERE id = ${recording.group_id}::uuid`);
-      expect(projected).toHaveLength(1);
-      expect(projected[0]).toMatchObject({
-        canonical_type: "stretching",
-        canonical_id: imported.id,
-        started_at: "2026-09-20 08:00:00+00",
-        ended_at: "2026-09-20 08:16:00+00",
-      });
-      await testCtx.db.execute(
-        sql`DELETE FROM fitness.provider_priority WHERE provider_id = 'merge-importer'`,
+      // The confirmed original serves its own 08:00-08:06 bounds, not the
+      // imported copy's shifted span.
+      const firstProjected = await executeWithSchema(
+        testCtx.db,
+        z.object({
+          canonical_type: z.string(),
+          started_at: z.string(),
+          ended_at: z.string().nullable(),
+        }),
+        sql`SELECT canonical_type::text AS canonical_type,
+            started_at::text AS started_at, ended_at::text AS ended_at
+          FROM fitness.v_activity_group WHERE id = ${recording.group_id}::uuid`,
       );
+      expect(firstProjected).toHaveLength(1);
+      expect(firstProjected[0]).toMatchObject({
+        canonical_type: "stretching",
+        started_at: "2026-09-20 08:00:00+00",
+        ended_at: "2026-09-20 08:06:00+00",
+      });
+
+      const [priorPriority] = await executeWithSchema(
+        testCtx.db,
+        z.object({ priority: z.number() }),
+        sql`SELECT priority FROM fitness.provider_priority WHERE provider_id = 'merge-importer'`,
+      );
+      try {
+        // Force the yoga import to remain the representative after the span
+        // merge, so only the persisted manual classification can keep the
+        // group typed as stretching.
+        await testCtx.db.execute(sql`INSERT INTO fitness.provider_priority (provider_id, priority)
+          VALUES ('merge-importer', 1)
+          ON CONFLICT (provider_id) DO UPDATE SET priority = excluded.priority`);
+        const nonce = crypto.randomUUID();
+        const [followUp] = await executeWithSchema(
+          testCtx.db,
+          z.object({ id: z.guid(), group_id: z.guid() }),
+          sql`INSERT INTO fitness.activity (provider_id, user_id, external_id, canonical_type, provider_type, started_at, ended_at, name)
+            VALUES ('merge-recorder', ${TEST_USER_ID}, ${`${nonce}-follow-up`}, 'stretching', 'stretching',
+              '2026-09-20 08:06:10+00', '2026-09-20 08:06:30+00', 'Merge late')
+            RETURNING id::text AS id, group_id::text AS group_id`,
+        );
+        if (!followUp) throw new Error("Failed to insert stretching follow-up activity");
+
+        const result = await mutation("activity.merge", {
+          ids: [recording.group_id, followUp.group_id],
+        });
+        expect(result.result?.error).toBeUndefined();
+
+        const [stored] = await executeWithSchema(
+          testCtx.db,
+          z.object({ confirmed: z.guid().nullable(), manual_type: z.string().nullable() }),
+          sql`SELECT confirmed_recording_activity_id::text AS confirmed,
+              manual_merge_canonical_type::text AS manual_type
+            FROM fitness.activity_group WHERE id = ${recording.group_id}::uuid`,
+        );
+        expect(stored).toEqual({ confirmed: null, manual_type: "stretching" });
+
+        const projected = await executeWithSchema(
+          testCtx.db,
+          z.object({
+            canonical_type: z.string(),
+            canonical_id: z.guid(),
+            started_at: z.string(),
+            ended_at: z.string().nullable(),
+          }),
+          sql`SELECT canonical_type::text AS canonical_type, canonical_id::text AS canonical_id,
+              started_at::text AS started_at, ended_at::text AS ended_at
+            FROM fitness.v_activity_group WHERE id = ${recording.group_id}::uuid`,
+        );
+        expect(projected).toHaveLength(1);
+        expect(projected[0]).toMatchObject({
+          canonical_type: "stretching",
+          canonical_id: imported.id,
+          started_at: "2026-09-20 08:00:00+00",
+          ended_at: "2026-09-20 08:07:00+00",
+        });
+
+        const members = await executeWithSchema(
+          testCtx.db,
+          z.object({ id: z.guid(), group_id: z.guid() }),
+          sql`SELECT id::text AS id, group_id::text AS group_id FROM fitness.activity
+            WHERE user_id = ${TEST_USER_ID}::uuid AND id IN (${sql.join(
+              [recording.id, imported.id, followUp.id].map((id) => sql`${id}::uuid`),
+              sql`, `,
+            )}) ORDER BY started_at`,
+        );
+        expect(members).toEqual([
+          { id: recording.id, group_id: recording.group_id },
+          { id: imported.id, group_id: recording.group_id },
+          { id: followUp.id, group_id: recording.group_id },
+        ]);
+      } finally {
+        if (priorPriority) {
+          await testCtx.db.execute(sql`INSERT INTO fitness.provider_priority (provider_id, priority)
+            VALUES ('merge-importer', ${priorPriority.priority})
+            ON CONFLICT (provider_id) DO UPDATE SET priority = excluded.priority`);
+        } else {
+          await testCtx.db.execute(
+            sql`DELETE FROM fitness.provider_priority WHERE provider_id = 'merge-importer'`,
+          );
+        }
+      }
     });
 
     it("ordinary same-type merge does not pin a type for an inactive confirmed original", async () => {

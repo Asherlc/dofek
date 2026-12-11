@@ -407,7 +407,14 @@ async function seedTablesAndMembership(
     table: `${database}.activity_group_type`,
     format: "JSONEachRow",
     values: [
-      { id: groupId, user_id: testUserId, canonical_type: groupActivityType, modality: null },
+      {
+        id: groupId,
+        user_id: testUserId,
+        canonical_type: groupActivityType,
+        modality: null,
+        confirmed_recording_activity_id: null,
+        manual_merge_canonical_type: null,
+      },
     ],
   });
   await client.command({

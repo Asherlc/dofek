@@ -140,8 +140,8 @@ describe("packed activity refresh scope on ClickHouse and dbt", () => {
     await client.command({ query: `DROP TABLE ${database}.activity_location_summary_rows SYNC` });
     await client.command({
       query: `INSERT INTO ${database}.activity_group_type VALUES
-        ('${newMember}', '${TEST_USER_ID}', 'running', NULL, NULL),
-        ('${foreignMember}', '${foreignUser}', 'running', NULL, NULL)`,
+        ('${newMember}', '${TEST_USER_ID}', 'running', NULL, NULL, NULL),
+        ('${foreignMember}', '${foreignUser}', 'running', NULL, NULL, NULL)`,
     });
     await client.insert({
       table: `${database}.activity`,

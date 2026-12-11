@@ -382,8 +382,12 @@ inferred_recording_origin AS (
     candidates.recording_local_time_source
   FROM recording_app_candidates AS candidates
   INNER JOIN group_bounds AS bounds ON candidates.group_id = bounds.group_id
+  INNER JOIN fitness.activity_group AS ag ON candidates.group_id = ag.id
   WHERE
     candidates.pair_count = 1
+    -- An explicit manual merge decision owns the group span; the inferred
+    -- pair must not shorten it to the recording member's bounds.
+    AND ag.manual_merge_canonical_type IS null
     AND LEAST(candidates.recording_started_at, candidates.imported_started_at) = bounds.started_at
     AND GREATEST(candidates.recording_ended_at, candidates.imported_ended_at) = bounds.ended_at
 ),
@@ -563,7 +567,8 @@ merged AS (
     inferred.recording_activity_id AS inferred_recording_activity_id,
     inferred.imported_activity_id AS inferred_imported_activity_id,
     inferred.recording_app_match AS inferred_recording_app_match,
-    confirmed.recording_activity_id AS confirmed_recording_activity_id
+    confirmed.recording_activity_id AS confirmed_recording_activity_id,
+    ag.manual_merge_canonical_type::text AS manual_merge_canonical_type
   FROM best_per_group AS b
   INNER JOIN group_bounds AS bounds ON b.group_id = bounds.group_id
   INNER JOIN best_context_per_group AS context ON b.group_id = context.group_id

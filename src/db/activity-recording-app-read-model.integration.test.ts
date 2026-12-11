@@ -41,7 +41,7 @@ describe("deduped_activities recording-app read model", () => {
     });
     await activeClient.command({
       query: `INSERT INTO ${targetSchema}.activity_group_type VALUES
-        ('${groupId}', '${testUserId}', 'pilates', NULL, NULL)`,
+        ('${groupId}', '${testUserId}', 'pilates', NULL, NULL, NULL)`,
     });
     await activeClient.command({
       query: `TRUNCATE TABLE ${targetSchema}.activity_source_records`,
@@ -52,6 +52,7 @@ describe("deduped_activities recording-app read model", () => {
     const importedId = "00000000-0000-0000-0000-000000000502";
     const copyId = "00000000-0000-0000-0000-000000000503";
     const unrelatedId = "00000000-0000-0000-0000-000000000504";
+    const followUpId = "00000000-0000-0000-0000-000000000505";
     interface SyntheticMember {
       canonicalType: string;
       endOffsetMinutes: number;
@@ -287,7 +288,7 @@ describe("deduped_activities recording-app read model", () => {
     });
     await activeClient.command({
       query: `INSERT INTO ${targetSchema}.activity_group_type VALUES
-        ('${groupId}', '${testUserId}', 'pilates', NULL, toUUID('${recordingId}'))`,
+        ('${groupId}', '${testUserId}', 'pilates', NULL, toUUID('${recordingId}'), NULL)`,
     });
     expect(await readProjected()).toEqual({
       activity_id: groupId,
@@ -325,7 +326,7 @@ describe("deduped_activities recording-app read model", () => {
     });
     await activeClient.command({
       query: `INSERT INTO ${targetSchema}.activity_group_type VALUES
-        ('${groupId}', '${testUserId}', 'pilates', NULL, toUUID('00000000-0000-0000-0000-000000000999'))`,
+        ('${groupId}', '${testUserId}', 'pilates', NULL, toUUID('00000000-0000-0000-0000-000000000999'), NULL)`,
     });
     expect(await readProjected()).toEqual({
       activity_id: groupId,
@@ -468,9 +469,67 @@ describe("deduped_activities recording-app read model", () => {
     });
     await activeClient.command({
       query: `INSERT INTO ${targetSchema}.activity_group_type VALUES
-        ('${groupId}', '${testUserId}', 'pilates', NULL, toUUID('00000000-0000-0000-0000-000000000998'))`,
+        ('${groupId}', '${testUserId}', 'pilates', NULL, toUUID('00000000-0000-0000-0000-000000000998'), NULL)`,
     });
     expect(await readProjected()).toEqual(inferredWithInvalidPointer);
+
+    // An explicit same-type manual merge preserves the full group span even
+    // though the inferred pair still matches the aggregate bounds.
+    await insertMembers([
+      {
+        id: followUpId,
+        providerId: "synthetic-extra",
+        externalId: "synthetic-extra-workout",
+        canonicalType: "stretching",
+        modality: "mind_body",
+        startedAt: "2026-07-05 08:06:10",
+        endedAt: "2026-07-05 08:06:30",
+        sourceName: null,
+        name: "Follow-up Stretch",
+        timezone: "UTC",
+        startOffsetMinutes: 0,
+        endOffsetMinutes: 0,
+        raw: "{}",
+        priority: 50,
+      },
+    ]);
+    await activeClient.command({
+      query: `TRUNCATE TABLE ${targetSchema}.activity_group_type`,
+    });
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.activity_group_type VALUES
+        ('${groupId}', '${testUserId}', 'stretching', 'mind_body', NULL, 'stretching')`,
+    });
+    expect(await readProjected()).toEqual({
+      activity_id: groupId,
+      primary_activity_id: null,
+      representative_activity_id: importedId,
+      provider_id: "synthetic-import",
+      canonical_type: "stretching",
+      provider_type: "yoga",
+      modality: "mind_body",
+      started_at: "2026-07-05 08:00:00.000000",
+      ended_at: "2026-07-05 08:07:10.000000",
+      name: "Synthetic Recorder - Deactivation",
+      timezone: "UTC",
+      start_utc_offset_minutes: 0,
+      end_utc_offset_minutes: 0,
+      local_time_source: "provider_timezone",
+      primary_provider_id: null,
+      primary_source_name: null,
+      primary_canonical_type: null,
+      source_providers: ["synthetic-extra", "synthetic-import", "synthetic-recorder"],
+      member_activity_ids: [recordingId, importedId, followUpId],
+      origin_candidate_member_ids: [recordingId, importedId, followUpId],
+      origin_evidence: [],
+    });
+    await activeClient.command({
+      query: `TRUNCATE TABLE ${targetSchema}.activity_group_type`,
+    });
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.activity_group_type VALUES
+        ('${groupId}', '${testUserId}', 'pilates', NULL, NULL, NULL)`,
+    });
 
     // An empty delimited title payload carries neither a label prefix nor
     // protocol evidence, so it cannot establish the recording-app match.

@@ -1697,8 +1697,9 @@ describe("ActivitiesPage", () => {
     fireEvent.click(screen.getByText("Stretching"));
     const merge = screen.getByRole("button", { name: "Merge" });
     expect(merge).toBeDisabled();
-    expect(screen.getByText(/could not be merged/i)).toBeDefined();
-    expect(screen.getByText(/could not be merged/i).getAttribute("role")).toBe("status");
+    const emptyPanel = screen.getByTestId("query-state-empty");
+    expect(emptyPanel).toHaveTextContent("These activities could not be merged.");
+    expect(emptyPanel.closest('[role="status"]')).not.toBeNull();
   });
 
   it("shows error state when merge preview query fails", () => {
@@ -1729,6 +1730,7 @@ describe("ActivitiesPage", () => {
     const merge = screen.getByRole("button", { name: "Merge" });
     expect(merge).toBeDisabled();
     expect(screen.getByText("Preview failed")).toBeDefined();
+    expect(screen.getByTestId("query-state-error")).toHaveTextContent("Preview failed");
   });
 
   it("disables merge when a Yoga/Stretching preview errors with stale positive data", () => {
@@ -1800,7 +1802,15 @@ describe("ActivitiesPage", () => {
     fireEvent.click(screen.getByText("Yoga Session"));
     fireEvent.click(screen.getByText("Stretching"));
     expect(screen.getByRole("button", { name: "Merge" })).toBeDisabled();
-    expect(screen.getByText(/Checking whether these activities can be merged/)).toBeDefined();
+    expect(screen.getByTestId("query-state-loading")).toBeDefined();
+    expect(
+      screen.getByRole("status", { name: /Checking whether these activities can be merged/ }),
+    ).toBeDefined();
+    const checkingTexts = screen.getAllByText(/Checking whether these activities can be merged/);
+    expect(checkingTexts).toHaveLength(2);
+    expect(checkingTexts.some((element) => element.getAttribute("aria-hidden") === "true")).toBe(
+      true,
+    );
     expect(screen.queryByText("Confirm Merge")).toBeNull();
     expect(mergeMutate).not.toHaveBeenCalled();
   });
@@ -1889,9 +1899,10 @@ describe("ActivitiesPage", () => {
     expect(screen.queryByText("Confirm Merge")).toBeNull();
     expect(mergeMutate).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Merge" })).toBeDisabled();
+    expect(screen.getByTestId("query-state-loading")).toBeDefined();
     expect(
-      screen.getByText(/Checking whether these activities can be merged/).getAttribute("role"),
-    ).toBe("status");
+      screen.getByRole("status", { name: /Checking whether these activities can be merged/ }),
+    ).toBeDefined();
 
     mergePreviewQuery.mockReturnValue({
       data: preview,
@@ -1936,6 +1947,42 @@ describe("ActivitiesPage", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Preview failed");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(refetch).toHaveBeenCalledOnce();
+  });
+
+  it("disables merge preview retry while a refetch is in flight", () => {
+    const refetch = vi.fn();
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [
+            activity({ id: "yoga-1", name: "Yoga Session", activityType: "yoga" }),
+            activity({ id: "stretch-1", name: "Stretching", activityType: "stretching" }),
+          ],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    mergePreviewQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      isFetching: true,
+      error: new Error("Preview failed"),
+      refetch,
+    });
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Yoga Session"));
+    fireEvent.click(screen.getByText("Stretching"));
+    expect(screen.getByRole("button", { name: "Merge" })).toBeDisabled();
+    expect(screen.getByTestId("query-state-error")).toHaveTextContent("Preview failed");
+    const retry = screen.getByRole("button", { name: "Retrying..." });
+    expect(retry).toBeDisabled();
+    fireEvent.click(retry);
+    expect(refetch).not.toHaveBeenCalled();
   });
 
   it("keeps the delete confirmation when the selection changes", () => {

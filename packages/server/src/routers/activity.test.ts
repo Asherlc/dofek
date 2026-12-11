@@ -1,6 +1,7 @@
 import { mapHrZones } from "@dofek/zones/zones";
 import { TRPCError } from "@trpc/server";
 import { queryCache } from "dofek/lib/cache";
+import { DrizzleQueryError } from "drizzle-orm/errors";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActivityRow } from "../models/activity.ts";
@@ -1445,6 +1446,67 @@ describe("activityRouter", () => {
       });
     });
 
+    it("merge rejects when the analytics job ID violates the output contract", async () => {
+      mockEnqueueActivityRecomputeAnalyticsRefresh.mockClear();
+      mockEnqueueActivityRecomputeAnalyticsRefresh.mockResolvedValueOnce(123);
+      const groupIds = [
+        "00000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000002",
+      ];
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce(
+          groupIds.map((id) => ({
+            id,
+            canonical_type: "cycling",
+            started_at: "2026-09-20T08:00:00Z",
+          })),
+        )
+        .mockResolvedValueOnce(
+          groupIds.map(() => ({
+            confirmed_recording_activity_id: null,
+            manual_merge_canonical_type: null,
+          })),
+        )
+        .mockResolvedValueOnce([{ id: "member-a" }, { id: "member-b" }])
+        .mockResolvedValue([]);
+      const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+      await expect(caller.merge({ ids: groupIds })).rejects.toMatchObject({
+        code: "INTERNAL_SERVER_ERROR",
+      });
+    });
+
+    it("merge rejects when the retained group ID violates the output contract", async () => {
+      mockEnqueueActivityRecomputeAnalyticsRefresh.mockClear();
+      mockEnqueueActivityRecomputeAnalyticsRefresh.mockResolvedValueOnce("merge-job-1");
+      const groupIds = [
+        "00000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000002",
+      ];
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          { id: "not-a-guid", canonical_type: "cycling", started_at: "2026-09-20T08:00:00Z" },
+          { id: groupIds[1], canonical_type: "cycling", started_at: "2026-09-20T09:00:00Z" },
+        ])
+        .mockResolvedValueOnce(
+          groupIds.map(() => ({
+            confirmed_recording_activity_id: null,
+            manual_merge_canonical_type: null,
+          })),
+        )
+        .mockResolvedValueOnce([{ id: "member-a" }, { id: "member-b" }])
+        .mockResolvedValue([]);
+      const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+      await expect(caller.merge({ ids: groupIds })).rejects.toMatchObject({
+        code: "INTERNAL_SERVER_ERROR",
+      });
+    });
+
     it("merge rejects duplicate activity IDs before querying the database", async () => {
       const execute = vi.fn().mockResolvedValue([]);
       const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
@@ -1468,6 +1530,8 @@ describe("activityRouter", () => {
     });
 
     it("merge accepts uppercase distinct activity IDs and queries with lowercase IDs", async () => {
+      mockEnqueueActivityRecomputeAnalyticsRefresh.mockClear();
+      mockEnqueueActivityRecomputeAnalyticsRefresh.mockResolvedValueOnce("merge-job-1");
       const groupIds = [
         "00000000-0000-4000-8000-00000000000a",
         "00000000-0000-4000-8000-00000000000b",
@@ -1688,6 +1752,24 @@ describe("activityRouter", () => {
       });
     });
 
+    it("maps a Drizzle-wrapped missing activity view to PRECONDITION_FAILED", async () => {
+      const wrapped = new DrizzleQueryError(
+        "SELECT ... FROM fitness.v_activity_group",
+        [firstId, secondId],
+        Object.assign(new Error('relation "fitness.v_activity_group" does not exist'), {
+          code: "42P01",
+        }),
+      );
+      const execute = vi.fn().mockRejectedValue(wrapped);
+      const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+      await expect(caller.mergePreview({ ids: [firstId, secondId] })).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message:
+          "Activity data is unavailable because the activity view is missing. Run migrations and retry.",
+      });
+    });
+
     it("propagates unexpected errors unchanged", async () => {
       const execute = vi.fn().mockRejectedValue(new Error("connection refused"));
       const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
@@ -1695,6 +1777,24 @@ describe("activityRouter", () => {
       await expect(caller.mergePreview({ ids: [firstId, secondId] })).rejects.toThrow(
         "connection refused",
       );
+    });
+
+    it("propagates Drizzle-wrapped unexpected errors unchanged", async () => {
+      const wrapped = new DrizzleQueryError(
+        "SELECT ... FROM fitness.v_activity_group",
+        [firstId, secondId],
+        Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" }),
+      );
+      const execute = vi.fn().mockRejectedValue(wrapped);
+      const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+      const caught: unknown = await caller
+        .mergePreview({ ids: [firstId, secondId] })
+        .catch((error: unknown) => error);
+      expect(caught).toBeInstanceOf(TRPCError);
+      expect(caught).toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+      if (!(caught instanceof TRPCError)) throw new Error("expected a TRPCError");
+      expect(caught.cause).toBe(wrapped);
     });
   });
 

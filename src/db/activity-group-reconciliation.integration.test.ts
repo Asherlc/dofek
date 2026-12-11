@@ -408,9 +408,9 @@ describe("transactional activity group reconciliation", () => {
     await reconcile();
 
     expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
-    const [targetGroup] = await context.db.execute<{
-      confirmed_recording_activity_id: string | null;
-    }>(
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
       sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
     );
     expect(targetGroup?.confirmed_recording_activity_id).toBe(firstManualMember.id);
@@ -465,9 +465,9 @@ describe("transactional activity group reconciliation", () => {
     await reconcile();
 
     expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
-    const [targetGroup] = await context.db.execute<{
-      confirmed_recording_activity_id: string | null;
-    }>(
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
       sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
     );
     expect(targetGroup?.confirmed_recording_activity_id).toBe(olderGroup.id);
@@ -511,9 +511,9 @@ describe("transactional activity group reconciliation", () => {
 
     expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
     expect(await membership(thirdMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
-    const [targetGroup] = await context.db.execute<{
-      confirmed_recording_activity_id: string | null;
-    }>(
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
       sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
     );
     expect(targetGroup?.confirmed_recording_activity_id).toBeNull();
@@ -547,9 +547,9 @@ describe("transactional activity group reconciliation", () => {
     await reconcile();
 
     expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
-    const [targetGroup] = await context.db.execute<{
-      manual_merge_canonical_type: string | null;
-    }>(
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ manual_merge_canonical_type: z.string().nullable() }),
       sql`SELECT manual_merge_canonical_type FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
     );
     expect(targetGroup?.manual_merge_canonical_type).toBe("stretching");
@@ -593,9 +593,9 @@ describe("transactional activity group reconciliation", () => {
 
     expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
     expect(await membership(thirdMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
-    const [targetGroup] = await context.db.execute<{
-      manual_merge_canonical_type: string | null;
-    }>(
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ manual_merge_canonical_type: z.string().nullable() }),
       sql`SELECT manual_merge_canonical_type FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
     );
     expect(targetGroup?.manual_merge_canonical_type).toBeNull();
@@ -640,9 +640,12 @@ describe("transactional activity group reconciliation", () => {
       SET manual_merge = true, confirmed_recording_activity_id = ${superseded.id}
       WHERE id = ${superseded.groupId}`);
 
-    const effective = await context.db.execute<{ member_activity_ids: string[] }>(sql`
-      SELECT member_activity_ids FROM fitness.v_activity_group
-      WHERE id IN (${superseded.groupId}, ${latest.groupId})`);
+    const effective = await executeWithSchema(
+      context.db,
+      z.object({ member_activity_ids: z.array(z.guid()) }),
+      sql`SELECT member_activity_ids FROM fitness.v_activity_group
+      WHERE id IN (${superseded.groupId}, ${latest.groupId})`,
+    );
     expect(effective.flatMap((row) => row.member_activity_ids)).toEqual([latest.id]);
 
     await reconcile();
@@ -651,9 +654,9 @@ describe("transactional activity group reconciliation", () => {
     // component, but its stored confirmation must not transfer.
     expect(await membership(superseded.id)).toEqual([{ group_id: olderGroup.groupId }]);
     expect(await membership(latest.id)).toEqual([{ group_id: olderGroup.groupId }]);
-    const [targetGroup] = await context.db.execute<{
-      confirmed_recording_activity_id: string | null;
-    }>(
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
       sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
     );
     expect(targetGroup?.confirmed_recording_activity_id).toBeNull();
@@ -707,9 +710,12 @@ describe("transactional activity group reconciliation", () => {
       SET manual_merge = true, confirmed_recording_activity_id = ${live.id}
       WHERE id = ${live.groupId}`);
 
-    const effective = await context.db.execute<{ member_activity_ids: string[] }>(sql`
-      SELECT member_activity_ids FROM fitness.v_activity_group
-      WHERE id IN (${superseded.groupId}, ${latest.groupId}, ${live.groupId})`);
+    const effective = await executeWithSchema(
+      context.db,
+      z.object({ member_activity_ids: z.array(z.guid()) }),
+      sql`SELECT member_activity_ids FROM fitness.v_activity_group
+      WHERE id IN (${superseded.groupId}, ${latest.groupId}, ${live.groupId})`,
+    );
     expect(effective.flatMap((row) => row.member_activity_ids)).toEqual(
       expect.arrayContaining([latest.id, live.id]),
     );
@@ -720,9 +726,9 @@ describe("transactional activity group reconciliation", () => {
     expect(await membership(live.id)).toEqual([{ group_id: olderGroup.groupId }]);
     expect(await membership(superseded.id)).toEqual([{ group_id: olderGroup.groupId }]);
     expect(await membership(latest.id)).toEqual([{ group_id: olderGroup.groupId }]);
-    const [targetGroup] = await context.db.execute<{
-      confirmed_recording_activity_id: string | null;
-    }>(
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
       sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
     );
     expect(targetGroup?.confirmed_recording_activity_id).toBe(live.id);
@@ -807,6 +813,76 @@ describe("transactional activity group reconciliation", () => {
     expect(restored?.member_activity_ids).toEqual(
       expect.arrayContaining([target.id, confirmed.id, imported.id]),
     );
+  });
+
+  it("preserves a confirmed original restored between the grouping snapshot and alias capture", async () => {
+    const target = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+      "stretching",
+    );
+    const confirmed = await activity(
+      "group-test-a",
+      "2026-09-01T08:10:00Z",
+      "2026-09-01T08:50:00Z",
+      "2026-09-01T10:00:00Z",
+      "yoga",
+    );
+    const imported = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T11:00:00Z",
+      "stretching",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${confirmed.groupId}
+      WHERE id = ${imported.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${confirmed.id}
+      WHERE id = ${confirmed.groupId}`);
+    await context.db.execute(
+      sql`UPDATE fitness.activity SET provider_absent_at = NOW() WHERE id = ${confirmed.id}`,
+    );
+
+    let statementCount = 0;
+    let restored = false;
+    await context.db.transaction(async (transaction) => {
+      await reconcileActivityGroups(
+        {
+          async execute(query) {
+            const rows = await transaction.execute(query);
+            statementCount++;
+            if (statementCount === 2) {
+              // Statement 2 is the initial active-member snapshot. Commit the
+              // restore on a separate connection before reconciliation reads
+              // again, so alias capture now sees provider_absent_at cleared.
+              await context.db.execute(sql`UPDATE fitness.activity
+                SET provider_absent_at = NULL WHERE id = ${confirmed.id}`);
+              restored = true;
+            }
+            return rows;
+          },
+        },
+        userId,
+      );
+    });
+
+    expect(restored).toBe(true);
+    expect(await membership(confirmed.id)).toEqual([{ group_id: target.groupId }]);
+    expect(await membership(imported.id)).toEqual([{ group_id: target.groupId }]);
+    expect(await aliases()).toContainEqual({
+      alias_id: confirmed.groupId,
+      group_id: target.groupId,
+      reason: "merge",
+    });
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
+      sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${target.groupId}`,
+    );
+    expect(targetGroup?.confirmed_recording_activity_id).toBe(confirmed.id);
   });
 
   it("does not let a superseded provider-absent candidate block a serving dormant original on the same alias target", async () => {

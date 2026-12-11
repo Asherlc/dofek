@@ -638,6 +638,13 @@ export const activityRouter = router({
         originalActivityId: z.guid().optional(),
       }),
     )
+    .output(
+      z.object({
+        success: z.literal(true),
+        groupId: z.guid(),
+        analyticsJobId: z.string().nullable(),
+      }),
+    )
     .mutation(async ({ ctx, input }) => {
       try {
         const merged = await withAccountErasureUserWriteFence(
