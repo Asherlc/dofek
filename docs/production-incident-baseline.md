@@ -42,16 +42,21 @@
   to the floating alias. Swarm replaced the catalog task with the same ARM64
   manifest. A second redeploy with the exact pin below rolled the unrelated
   service and preserved the catalog task ID, manifest, and seeded row.
-- **Proposed prevention.** Deployment approval is pending. Pin the stack
-  and existing prefetch to the live reference
+- **Implemented prevention.** The stack pins the verified live reference
   `postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58`.
   It matches the official `18.7-alpine3.25` index and the current production
-  PostgreSQL 18.7 / Alpine 3.25.0 container. On the first authorized release,
+  PostgreSQL 18.7 / Alpine 3.25.0 container. The existing prefetch and
+  `pg_isready` probe use the same immutable digest from the stack.
+  Runtime preflight rejects caller-supplied catalog image drift before apply.
+  Workflow contract tests protect the pin across checked-in apply overlays.
+  Production rollout is pending. On the first authorized release,
   verify that the catalog task and ARM64 manifest stay in place, all slots
   remain active, normalization advances, and the CDC causal markers pass.
   [Official image source](https://github.com/docker-library/postgres/tree/d01214e73b32f5c9795c54fc70ee169fbb9ea03d/18/alpine3.25)
   · [Stack definition](../deploy/docker-compose.yml#L568)
-  · [Prefetch](../.github/workflows/deploy-web-stack.yml#L677).
+  · [Prefetch](../.github/workflows/deploy-web-stack.yml#L655)
+  · [Rendered-stack validation](../.github/workflows/deploy-web-stack.yml#L701)
+  · [Catalog readiness probe](../.github/workflows/deploy-web-stack.yml#L1181).
 
 ## 2026-12-09 (UTC) — WHOOP disk-write warnings recur after direct chunk uploads
 
