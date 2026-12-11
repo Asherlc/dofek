@@ -3,7 +3,7 @@ import type { RunPortableSyncQueuesInput } from "./portable-sync-queues.ts";
 
 const mocks = vi.hoisted(() => ({
   listen: vi.fn(),
-  closeReadiness: vi.fn(),
+  closeReadiness: vi.fn((callback?: (error?: NodeJS.ErrnoException) => void) => callback?.()),
   healthStatus: vi.fn<() => number>(),
   closeQueues: vi.fn(async () => undefined),
   closeLockPool: vi.fn(async () => undefined),
@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   prepare: vi.fn(async () => undefined),
   run: vi.fn<(input: RunPortableSyncQueuesInput) => Promise<void>>(),
   initProductionSentry: vi.fn(),
+  captureException: vi.fn(),
 }));
 
 vi.mock("node:http", () => ({
@@ -38,7 +39,8 @@ vi.mock("../instrumentation.ts", () => ({
   startInstrumentation: vi.fn(() => ({ shutdown: mocks.shutdownInstrumentation })),
 }));
 vi.mock("../lib/sentry.ts", () => ({ initProductionSentry: mocks.initProductionSentry }));
-vi.mock("../logger.ts", () => ({ logger: { info: vi.fn() } }));
+vi.mock("../lib/error-reporting.ts", () => ({ captureException: mocks.captureException }));
+vi.mock("../logger.ts", () => ({ logger: { info: vi.fn(), error: vi.fn() } }));
 vi.mock("../providers/index.ts", () => ({
   getEnabledSyncProviders: vi.fn(() => [{ id: "kilter" }, { id: "tension" }, { id: "strava" }]),
 }));
@@ -76,6 +78,14 @@ afterEach(() => {
   }
 });
 
+function signalShutdown() {
+  const stop = process.listeners("SIGTERM").find((listener) => {
+    return !previousListeners.get("SIGTERM")?.has(listener);
+  });
+  if (!stop) throw new Error("The worker did not register a shutdown handler");
+  stop("SIGTERM");
+}
+
 describe("portable sync worker startup", () => {
   it("starts only the configured queues, then drains and flushes on shutdown", async () => {
     vi.stubEnv("SYNC_WORKER_PROVIDERS", "kilter,tension,kilter");
@@ -85,18 +95,14 @@ describe("portable sync worker startup", () => {
       onReady();
       expect(mocks.listen).toHaveBeenCalledWith(3002, "::");
       expect(mocks.healthStatus()).toBe(200);
-      const stop = process.listeners("SIGTERM").find((listener) => {
-        return !previousListeners.get("SIGTERM")?.has(listener);
-      });
-      if (!stop) throw new Error("The worker did not register a shutdown handler");
-      stop("SIGTERM");
+      signalShutdown();
       expect(signal.aborted).toBe(true);
       expect(mocks.healthStatus()).toBe(503);
     });
 
     await import("./portable-sync-worker.ts");
 
-    expect(mocks.closeReadiness).toHaveBeenCalled();
+    expect(mocks.closeReadiness).toHaveBeenCalledOnce();
     expect(mocks.closeQueues).toHaveBeenCalledOnce();
     expect(mocks.closeLockPool).toHaveBeenCalledOnce();
     expect(mocks.closeDatabase).toHaveBeenCalledOnce();
@@ -119,6 +125,112 @@ describe("portable sync worker startup", () => {
       });
       expect(added).toHaveLength(1);
     }
+  });
+
+  it.each([new Error("Portable selector failed"), undefined])(
+    "preserves a selector failure of %s when closing Redis times out",
+    async (initialError) => {
+      vi.stubEnv("SYNC_WORKER_PROVIDERS", "kilter");
+      const quitTimeout = new Error("Command timed out");
+      mocks.run.mockRejectedValueOnce(initialError);
+      mocks.closeQueues.mockRejectedValueOnce(quitTimeout);
+
+      await expect(import("./portable-sync-worker.ts")).rejects.toBe(initialError);
+
+      expect(mocks.captureException).toHaveBeenCalledWith(quitTimeout, {
+        tags: { source: "portable-sync-worker", phase: "close-queue-connections" },
+      });
+      expect(mocks.closeLockPool).toHaveBeenCalledOnce();
+      expect(mocks.closeDatabase).toHaveBeenCalledOnce();
+      expect(mocks.shutdownInstrumentation).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("waits for other resource closures and keeps a cleanup-only failure fatal", async () => {
+    vi.stubEnv("SYNC_WORKER_PROVIDERS", "kilter");
+    let finishDatabase = () => {};
+    const database = new Promise<undefined>((resolve) => {
+      finishDatabase = () => resolve(undefined);
+    });
+    const quitTimeout = new Error("Command timed out");
+    const shutdownError = new Error("Telemetry shutdown failed");
+    mocks.closeQueues.mockRejectedValueOnce(quitTimeout);
+    mocks.closeDatabase.mockReturnValueOnce(database);
+    mocks.shutdownInstrumentation.mockRejectedValueOnce(shutdownError);
+
+    const result = import("./portable-sync-worker.ts").then(
+      () => ({ status: "fulfilled" }),
+      (reason: unknown) => ({ status: "rejected", reason }),
+    );
+    try {
+      await vi.waitFor(() => expect(mocks.closeDatabase).toHaveBeenCalledOnce());
+      expect(mocks.shutdownInstrumentation).not.toHaveBeenCalled();
+    } finally {
+      finishDatabase();
+    }
+
+    expect(await result).toEqual({ status: "rejected", reason: quitTimeout });
+    expect(mocks.captureException).toHaveBeenCalledWith(shutdownError, {
+      tags: { source: "portable-sync-worker", phase: "shutdown-telemetry" },
+    });
+  });
+
+  it("keeps the selector error and flushes the SDK when cleanup reporting throws", async () => {
+    vi.stubEnv("SYNC_WORKER_PROVIDERS", "kilter");
+    const initialError = new Error("Portable selector failed");
+    const quitTimeout = new Error("Command timed out");
+    Object.defineProperty(quitTimeout, "cause", {
+      get() {
+        throw new Error("Unreadable cause");
+      },
+    });
+    mocks.run.mockRejectedValueOnce(initialError);
+    mocks.closeQueues.mockRejectedValueOnce(quitTimeout);
+    mocks.captureException.mockImplementationOnce((error: Error) => error.cause);
+
+    await expect(import("./portable-sync-worker.ts")).rejects.toBe(initialError);
+    expect(mocks.closeLockPool).toHaveBeenCalledOnce();
+    expect(mocks.closeDatabase).toHaveBeenCalledOnce();
+    expect(mocks.shutdownInstrumentation).toHaveBeenCalledOnce();
+  });
+
+  it("stops readiness on SIGTERM and waits for its callback before SDK shutdown", async () => {
+    vi.stubEnv("SYNC_WORKER_PROVIDERS", "kilter");
+    let finishReadiness: (() => void) | undefined;
+    mocks.closeReadiness.mockImplementationOnce((callback) => {
+      finishReadiness = callback;
+    });
+    mocks.run.mockImplementationOnce(async ({ onReady }) => {
+      onReady();
+      signalShutdown();
+      expect(mocks.closeReadiness).toHaveBeenCalledOnce();
+    });
+
+    const result = import("./portable-sync-worker.ts");
+    try {
+      await vi.waitFor(() => expect(mocks.closeDatabase).toHaveBeenCalledOnce());
+      expect(mocks.closeReadiness).toHaveBeenCalledOnce();
+      expect(mocks.shutdownInstrumentation).not.toHaveBeenCalled();
+    } finally {
+      finishReadiness?.();
+      await result;
+    }
+    expect(mocks.shutdownInstrumentation).toHaveBeenCalledOnce();
+  });
+
+  it("still flushes when readiness was never started", async () => {
+    vi.stubEnv("SYNC_WORKER_PROVIDERS", "kilter");
+    const notRunning = Object.assign(new Error("Server is not running"), {
+      code: "ERR_SERVER_NOT_RUNNING",
+    });
+    mocks.closeReadiness.mockImplementationOnce((callback) => callback?.(notRunning));
+    const initialError = new Error("Startup failed before readiness");
+    mocks.prepare.mockRejectedValueOnce(initialError);
+
+    await expect(import("./portable-sync-worker.ts")).rejects.toBe(initialError);
+    expect(mocks.closeReadiness).toHaveBeenCalledWith(expect.any(Function));
+    expect(mocks.captureException).not.toHaveBeenCalled();
+    expect(mocks.shutdownInstrumentation).toHaveBeenCalledOnce();
   });
 
   it.each([

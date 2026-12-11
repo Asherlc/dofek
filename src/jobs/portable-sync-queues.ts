@@ -3,6 +3,7 @@ import type { ConnectionOptions, Processor, Queue } from "bullmq";
 import { Worker } from "bullmq";
 import { captureException } from "../lib/error-reporting.ts";
 import { shouldReportProviderError } from "../lib/provider-error-reporting.ts";
+import { logger } from "../logger.ts";
 import type { createPortableSyncSlot } from "./portable-sync-slot.ts";
 import { getProviderQueueConfig, type ProviderQueueConfig } from "./provider-queue-config.ts";
 import { createProviderSyncQueue, type SyncJobData } from "./queues.ts";
@@ -31,6 +32,14 @@ export interface RunPortableSyncQueuesInput {
   signal: AbortSignal;
   slot: ReturnType<typeof createPortableSyncSlot>;
   onReady: () => void;
+}
+
+function reportCleanupFailure(error: unknown, tags: Record<string, string | undefined>): void {
+  try {
+    captureException(error, { tags: { source: "portable-sync-selector", ...tags } });
+  } catch {
+    logger.error("[portable-sync-selector] Failed to report cleanup error", tags);
+  }
 }
 
 /**
@@ -70,7 +79,8 @@ async function claimOne(
   if (signal.aborted) return false;
 
   let claimed = false;
-  let draining: Promise<void> | undefined;
+  let draining: Promise<boolean> | undefined;
+  const closeErrors = new Set<unknown>();
 
   const worker = new Worker<SyncJobData>(
     queue.name,
@@ -90,10 +100,14 @@ async function claimOne(
     },
   );
   // BullMQ emits worker errors separately from failed job attempts.
-  worker.on("error", (error) => {
-    captureException(error, {
-      tags: { source: "portable-sync-selector", queue: queue.name },
-    });
+  worker.on("error", (error: unknown) => {
+    if (draining) {
+      closeErrors.add(error);
+    } else {
+      captureException(error, {
+        tags: { source: "portable-sync-selector", queue: queue.name },
+      });
+    }
   });
   worker.on("failed", (_job, error) => {
     if (shouldReportProviderError(error)) {
@@ -105,33 +119,54 @@ async function claimOne(
 
   // If another worker drains the queue first, close as soon as BullMQ reports
   // it rather than waiting out the claim window.
-  worker.once("drained", () => {
-    draining = worker.close();
-  });
-  const onAbort = () => {
-    void worker.close();
+  const closeWorker = () => {
+    // BullMQ can emit from close() and still resolve. Start observing before
+    // invoking it, and retain any rejection from close() itself as well.
+    draining ??= Promise.resolve()
+      .then(() => worker.close())
+      .then(
+        () => true,
+        (error: unknown) => {
+          closeErrors.add(error);
+          return false;
+        },
+      );
+    return draining;
   };
-  signal.addEventListener("abort", onAbort, { once: true });
+  worker.once("drained", closeWorker);
+  signal.addEventListener("abort", closeWorker, { once: true });
 
   const windowController = new AbortController();
+  let failure: { error: unknown } | undefined;
+  const run = worker.run().catch((error: unknown) => {
+    failure = { error };
+  });
   try {
     // `run()` resolves after the single claimed job finishes (`pause(true)`
     // empties the main loop). The timer is the fallback for a claim that never
     // happens, so one candidate cannot block the round robin indefinitely.
     // Both promises are observed by race, so neither can reject unhandled.
     await Promise.race([
-      worker.run(),
+      run,
       sleep(CLAIM_WINDOW_MS, undefined, { signal: windowController.signal }),
     ]);
-    return claimed;
-  } catch (error) {
-    if (!signal.aborted) throw error;
-    return claimed;
   } finally {
     windowController.abort();
-    signal.removeEventListener("abort", onAbort);
-    await (draining ?? worker.close());
+    signal.removeEventListener("abort", closeWorker);
   }
+
+  // A normal close lets run() settle even if the claim window already won.
+  // If close() rejected, proceed with cleanup even if run() is still pending.
+  if (await closeWorker()) await run;
+  for (const error of closeErrors) {
+    if (!failure) {
+      failure = { error };
+    } else if (!Object.is(failure.error, error)) {
+      reportCleanupFailure(error, { phase: "close-worker", queue: queue.name });
+    }
+  }
+  if (failure) throw failure.error;
+  return claimed;
 }
 
 /**
@@ -159,12 +194,12 @@ export async function runPortableSyncQueues({
     config: getProviderQueueConfig(providerId),
   }));
 
+  let failure: { error: unknown } | undefined;
   try {
     await Promise.all(
       candidates.map(({ queue, config }) => queue.setGlobalConcurrency(config.concurrency)),
     );
-    if (signal.aborted) return;
-    onReady();
+    if (!signal.aborted) onReady();
 
     let cursor = 0;
     while (!signal.aborted) {
@@ -210,7 +245,29 @@ export async function runPortableSyncQueues({
         }
       }
     }
-  } finally {
-    await Promise.all([slot.take(null), ...candidates.map(({ queue }) => queue.close())]);
+  } catch (error) {
+    failure = { error };
   }
+
+  const cleanup = [
+    { run: () => slot.take(null), tags: { phase: "release-slot", redis_command: "EVAL" } },
+    ...candidates.map(({ queue }) => ({
+      run: () => queue.close(),
+      tags: { phase: "close-queue", queue: queue.name },
+    })),
+  ];
+  await Promise.all(
+    cleanup.map(async ({ run, tags }) => {
+      try {
+        await run();
+      } catch (error) {
+        if (failure) {
+          reportCleanupFailure(error, tags);
+        } else {
+          failure = { error };
+        }
+      }
+    }),
+  );
+  if (failure) throw failure.error;
 }
