@@ -259,6 +259,33 @@
   reports missing data.
   [WHOOP diagnostic procedure](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility).
 
+- **December 11 follow-up.** Sentry recorded 332 lifetime events across 13
+  iOS builds for one user. In the December 8–11 instrumented cohort, 128
+  failed attempts mapped to 99 outbox reservations. All 17,801 source samples
+  reached Redpanda. The shipped uploader validated the acknowledgments and
+  retired all 99 reservations. Retirement took up to 78 seconds
+  after the last failure and 3 minutes 49 seconds after the first. Redpanda saw
+  repeat publication for 37 reservations. Downstream visibility and recovery
+  outside the matched cohorts remain unverified.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2K).
+
+  On build `1796949098`, the origin published the last failed reservation's
+  16 samples at 03:13:45.501 UTC and finished HTTP 200 at 03:13:45.512. The
+  phone recorded HTTP 200 and 43 response-body bytes before reporting `-1005`
+  at 03:13:50.035 without validating the acknowledgment. The retry published
+  the same reservation and retired it at 03:14:22. Across the cohort, 37 failed
+  attempts matched an origin HTTP 200, including 25 with HTTP 200 recorded on
+  the phone. The interruption's trigger remains unknown. Request-level edge
+  logs and device network diagnostics were unavailable.
+  [Exact event](https://east-bay-software.sentry.io/issues/7848698610/events/34d5f3d07c5845d8b9510e2fb723e7c7/) ·
+  [Failed attempt](https://east-bay-software.sentry.io/explore/logs/?project=-1&logsPinned=01a26317bdc47bb3b988f6df929c6be1) ·
+  [Native retirement](https://east-bay-software.sentry.io/explore/logs/?project=-1&logsPinned=01a263183d0271a6bf30fa05efa60d05).
+
+  The 2M timeouts affected three of the same reservations on separate attempts.
+  The 2B HTTP 409s shared an app session and affected distinct reservations.
+  [2M timeouts](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2M) ·
+  [2B HTTP 409s](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2B).
+
 ## 2026-12-07 — StoreKit subscription failure reported twice
 
 - **Impact.** One production subscription attempt by one user failed at 15:13:49
