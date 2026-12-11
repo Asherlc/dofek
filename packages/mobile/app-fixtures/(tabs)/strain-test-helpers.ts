@@ -1,3 +1,4 @@
+import { climbingProgressionFixture } from "../../components/climbing-progression-test-helpers";
 import type { TrainingSection } from "../../lib/training-sections";
 
 export const noPolarizationWeeks = {
@@ -86,6 +87,24 @@ export function defaultMockTrainingData(): Record<string, unknown> {
   };
 }
 
+export function trainingDataWithWeeklyVolume() {
+  return {
+    ...defaultMockTrainingData(),
+    weeklyVolume: [{ week: "2026-03-23", canonical_type: "cycling", count: 1, hours: 2 }],
+  };
+}
+
+export function trainingDataWithClimbingProgression() {
+  return {
+    ...defaultMockTrainingData(),
+    climbing: {
+      gradeProgression: climbingProgressionFixture(),
+      volumeByGrade: [],
+      sessionSummary: [],
+    },
+  };
+}
+
 export function recentCyclingActivityFixture() {
   return {
     id: 42,
@@ -102,3 +121,158 @@ export function recentCyclingActivityFixture() {
     calories: 640,
   };
 }
+
+export const modelHrZonesFixture = {
+  maxHr: 190,
+  weeks: [],
+  intensityDistribution: {
+    model: "karvonen-five-zone",
+    activityScope: "endurance",
+    totalSeconds: 3600,
+    zones: [{ zone: 2, label: "Aerobic", seconds: 3600, percent: 100 }],
+    explanation: "Mobile descriptive intensity explanation.",
+  },
+};
+
+export const modelPolarizationFixture = {
+  model: "treff-three-zone",
+  activityScope: "cycling",
+  threshold: 2,
+  maxHr: 190,
+  explanation: "Mobile cycling polarization explanation.",
+  method: {
+    formula: "Mobile Treff formula.",
+    zoneBasis: "Mobile Treff zones.",
+    calculationChoice: "Mobile calculation choice.",
+    interpretation: "Mobile descriptive PI interpretation.",
+    source: {
+      title: "Treff source",
+      url: "https://doi.org/10.3389/fphys.2019.00707",
+    },
+  },
+  weeks: [
+    {
+      week: "2026-07-20",
+      z1Seconds: 4800,
+      z2Seconds: 600,
+      z3Seconds: 600,
+      polarizationIndex: 2,
+      totalSeconds: 6000,
+      zonePercentages: { z1: 80, z2: 10, z3: 10 },
+      status: "not_polarized",
+      statusLabel: "Not polarized",
+      explanation: "Server says exactly 2.00 is not polarized.",
+    },
+  ],
+};
+
+export const cachedIntensityFixture = {
+  maxHr: 190,
+  weeks: [],
+  intensityDistribution: {
+    model: "karvonen-five-zone",
+    activityScope: "endurance",
+    totalSeconds: 3600,
+    zones: [{ zone: 2, label: "Aerobic", seconds: 3600, percent: 100 }],
+    explanation: "Cached mobile intensity distribution.",
+  },
+};
+
+export const neutralWorkloadTrainingData = {
+  workloadRatio: {
+    context: {
+      label: "Recent-to-baseline workload ratio",
+      description:
+        "Compares load from the latest 7 days with an equivalent 7-day baseline from the latest 28 days.",
+      recentDays: 5,
+      baselineDays: 20,
+    },
+    displayedDate: "2026-03-28",
+    timeSeries: [
+      {
+        date: "2026-03-28",
+        dailyLoad: 0,
+        acuteLoad: 133,
+        chronicLoad: 33,
+        workloadRatio: 4,
+      },
+    ],
+  },
+  activities: [],
+  weeklyVolume: [],
+  verticalAscent: [],
+};
+
+export const progressiveOverloadFixture = [
+  {
+    exerciseName: "Back Squat",
+    equipment: "BARBELL",
+    observations: [
+      { week: "2026-03-09", totalVolumeKg: 1_000 },
+      { week: "2026-03-23", totalVolumeKg: 1_200 },
+    ],
+    period: {
+      startWeek: "2026-03-09",
+      endWeek: "2026-03-23",
+      observationCount: 2,
+      elapsedWeekCount: 3,
+    },
+    slopeKgPerWeek: 100,
+    trend: "increasing",
+    uncertainty: {
+      availability: "unavailable",
+      level: 0.95,
+      method: "residual_circular_moving_block_bootstrap",
+      methodLabel: "95% moving-block interval",
+      reason: "insufficient_observations",
+      statement: "Uncertainty needs at least 4 recorded weeks; this estimate has 2.",
+    },
+    interpretation: "Recorded weekly volume increased over this period.",
+    deloadContext:
+      "Recorded volume cannot distinguish a planned deload from missed training or incomplete data.",
+  },
+];
+
+export const decouplingRidesFixture = {
+  workoutName: "Endurance",
+  rides: [
+    {
+      activityId: "ride-1",
+      name: "Endurance",
+      date: "2026-03-15T12:00:00Z",
+      elapsedSeconds: 3600,
+      modality: null,
+      percent: 4,
+      method: "equal_elapsed_time_halves_power_to_heart_rate",
+      powerMeasurementKind: "direct",
+      heartRateMeasurementKind: "unknown",
+      firstHalf: { meanWatts: 200, meanBpm: 130, coveragePct: 99, pairedSeconds: 1782 },
+      secondHalf: { meanWatts: 195, meanBpm: 135, coveragePct: 98, pairedSeconds: 1764 },
+    },
+    {
+      activityId: "ride-2",
+      name: "Endurance",
+      date: "2026-03-15T12:00:00Z",
+      elapsedSeconds: 3600,
+      modality: null,
+      percent: 4,
+      method: "equal_elapsed_time_halves_power_to_heart_rate",
+      powerMeasurementKind: "direct",
+      heartRateMeasurementKind: "unknown",
+      firstHalf: { meanWatts: 200, meanBpm: 130, coveragePct: 99, pairedSeconds: 1782 },
+      secondHalf: { meanWatts: 195, meanBpm: 135, coveragePct: 98, pairedSeconds: 1764 },
+    },
+  ],
+};
+
+export const companionIntensityFixture = {
+  maxHr: 190,
+  weeks: [],
+  intensityDistribution: {
+    model: "karvonen-five-zone",
+    activityScope: "endurance",
+    totalSeconds: 3600,
+    zones: [{ zone: 2, label: "Aerobic", seconds: 3600, percent: 100 }],
+    explanation: "Independent intensity data remains available.",
+  },
+};
