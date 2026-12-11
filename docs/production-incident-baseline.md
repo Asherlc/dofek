@@ -42635,6 +42635,29 @@ mutation score to 100%. Both real migration tests passed.
   All 125 focused page, card, and icon tests passed. The Paseo browser tab
   required sign-in, so the rendered card was not inspected directly.
 
+## 2026-12-11 (UTC) — Activity merge PR failed spelling and mutation checks
+
+- **Impact and evidence.** PR #3668 was blocked in CI. The spell check
+  reported `Unknown word (GOWOD)`. `Run Stryker` reported
+  `Final mutation score 63.24 under breaking threshold 75` for the
+  activity repository and `Final mutation score 0.00 under breaking
+  threshold 75` for the activity router. The aggregate gates propagated
+  these failures. [Spell check](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739011025)
+  · [Repository mutation job](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739977883)
+  · [Router mutation job](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739977831)
+- **Root cause.** The spelling dictionary lacked the recording app name.
+  Merge preview had integration coverage, while the mutation runner
+  selects unit tests. The repository unit tests also missed several
+  preview and persistence branches.
+- **Fix and validation.** Registered GOWOD and added unit tests for preview
+  validation and errors, original group selection, and the stored fields
+  after a merge. The same changed-line mutation commands passed locally
+  at 98.53% for the repository and 100% for the router. CSpell, 148 focused
+  tests, sandbox lint, and workspace typechecks passed.
+- **Follow-up.** After the review fixes, GitHub Spell Check rejected
+  `uppercased` in a UUID regression test title. Replaced it with `uppercase`
+  and reran Spell Check before pushing. [Spell check](https://github.com/Asherlc/dofek/actions/runs/48833773873/job/150156021364)
+
 ## 2026-12-11 (UTC) — Activity sensor-sample timeout after classification rollout
 
 - **Impact and evidence.** The first cycle recorded 13 failed datasets after
@@ -42668,7 +42691,9 @@ mutation score to 100%. Both real migration tests passed.
   `0c179cd8-5b53-4199-b1cd-faa8bfaa11f6` with intent `analytics-build`,
   `quiescent=false`, `query_terminal=false`, and a null `query_id`. That owner
   remained nonterminal at 05:38:26 UTC, when its PostgreSQL backend was absent.
-  The proposed sensor-only refresh timestamp awaits approval and validation.
+  At that checkpoint, the proposed sensor-only refresh timestamp still needed
+  approval and validation. The [approved recovery](#approved-recovery-on-december-11)
+  later restored production publication.
   In the failed window, using the current group timestamp for legacy rows
   would select the same cohort again. Using each verified predecessor timestamp
   would leave 211 groups and 275,394 published sample keys in the two-day
@@ -42682,25 +42707,62 @@ mutation score to 100%. Both real migration tests passed.
   · [Pinned dbt adapter](https://github.com/ClickHouse/dbt-clickhouse/blob/v1.10.3/dbt/include/clickhouse/macros/materializations/table.sql#L376)
   · [Verified recovery procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
 
-## 2026-12-11 (UTC) — Activity merge PR failed spelling and mutation checks
+### Approved recovery on December 11
 
-- **Impact and evidence.** PR #3668 was blocked in CI. The spell check
-  reported `Unknown word (GOWOD)`. `Run Stryker` reported
-  `Final mutation score 63.24 under breaking threshold 75` for the
-  activity repository and `Final mutation score 0.00 under breaking
-  threshold 75` for the activity router. The aggregate gates propagated
-  these failures. [Spell check](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739011025)
-  · [Repository mutation job](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739977883)
-  · [Router mutation job](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739977831)
-- **Root cause.** The spelling dictionary lacked the recording app name.
-  Merge preview had integration coverage, while the mutation runner
-  selects unit tests. The repository unit tests also missed several
-  preview and persistence branches.
-- **Fix and validation.** Registered GOWOD and added unit tests for preview
-  validation and errors, original group selection, and the stored fields
-  after a merge. The same changed-line mutation commands passed locally
-  at 98.53% for the repository and 100% for the router. CSpell, 148 focused
-  tests, sandbox lint, and workspace typechecks passed.
-- **Follow-up.** After the review fixes, GitHub Spell Check rejected
-  `uppercased` in a UUID regression test title. Replaced it with `uppercase`
-  and reran Spell Check before pushing. [Spell check](https://github.com/Asherlc/dofek/actions/runs/48833773873/job/150156021364)
+- An earlier release failed during Terraform initialization and skipped the
+  server stack and receipt finalizer. Its pending deployment `8462100254`
+  blocked subsequent releases at target resolution. After confirming that
+  web and worker still matched the last verified image, the operator approved
+  marking that exact receipt inactive. The canonical web-stack release then
+  deployed #3673 and finalized successful receipt `8478315687`. ClickHouse
+  applied migration 0138 at 17:41:33 UTC.
+  [Failed prerequisite](https://github.com/Asherlc/dofek/actions/runs/48711655908/job/149736843104)
+  · [Blocked publisher](https://github.com/Asherlc/dofek/actions/runs/48831885978/job/150148272195)
+  · [Verified release](https://github.com/Asherlc/dofek/actions/runs/48833632794).
+- The operator drained seven services and the standalone resync, verified the
+  original executor and Postgres backend had terminated, and observed zero
+  active or queued ClickHouse requests and zero unfinished account erasures.
+  One scoped ClickHouse mutation seeded only the `sensor_replay_at` column
+  for the 1,246 verified activity versions. Each predecessor preserved the
+  original sensor inputs and supplied the conservative timestamp proxy.
+  Read-back matched all 1,246 timestamps with zero rows seeded outside that
+  cohort. One advisory-locked Postgres update marked the abandoned execution
+  terminal and quiescent. The replacement admitted the original
+  `analytics-build` reservation `2026-12-11 02:58:09.966057 UTC`.
+  [Migration and recovery boundary](clickhouse-read-model-deploy-runbook.md#activity-sensor-replay-timestamp-rollout).
+- Both sensor batches finished. The December 11 insert
+  `081e9924-6529-437e-90f8-fec7ec6f4cc5` ran in 31.582 seconds, read
+  628,044,887 rows, and wrote 171,851. The main dbt phase passed all 47 models.
+  The bounded drains and cycling power phase completed, and the recovered
+  reservation retired after 455 datasets were recorded with zero failures.
+  The 13 queued cache outcomes were recorded as skipped because no registered
+  caches needed warming. The first cycle crossed the startup readiness budget
+  during ghost-history and cache work. The task finished the cycle and exited
+  zero at 18:31:08 UTC as Swarm replaced it.
+  [Release evidence](https://github.com/Asherlc/dofek/actions/runs/48833632794)
+  · [Worker readiness implementation](../src/analytics-worker.ts).
+- Web returned HTTP 200 after the replacement admitted the original intent.
+  All publishers and the named resync returned to their recorded replica
+  counts or running state. The live ClickHouse sink moved from offset
+  `296230169` to `296249295` in the first post-restore observation and
+  the R2 archive remained current. Later Intervals.icu and Strava operations
+  completed analytics and cache processing for eight of the original
+  dataset pairs. Peloton and Withings committed fresh inputs, with five data
+  pairs still awaiting the metric-stream receipt. The original failures remain
+  in the append-only ledger.
+  [Processing evidence contract](processing-status-runbook.md#what-the-status-proves).
+- A subsequent cycle acquired a fresh reservation at 18:33:25 UTC, passed
+  both sensor batches and the cycling phase, and finished its cache step at
+  18:47:49.631 UTC. Analytics readiness returned `status=ok` with no last
+  failure. At 18:48:38 UTC, the live ClickHouse committed offset was
+  `296322647` and lag was 6,881,573 records. Lag fell from 6,931,515 at
+  18:46:50 as the sink resumed its own publication reservations. The archive
+  remained at the tip. All seven managed services were at their original
+  replica counts and public web health returned HTTP 200.
+- Follow-up work should distinguish a progressing first cycle from a stalled
+  worker in the rollout and health checks. Classification changed the general
+  activity revision used by the heart-rate coverage and location models, so
+  those consumers also need model-specific invalidation and load regression
+  tests. Add reconciliation for a pending release receipt when a prerequisite
+  conclusively failed before publication. DOFEK-SERVER-83 remains unresolved
+  while the remaining metric-stream receipts are pending.

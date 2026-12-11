@@ -88,7 +88,7 @@ export const strengthRouter = router({
     {
       outputSchema: loggedSetComparisonSchema,
       expiresAt: "localDayBoundary",
-      keyVersion: "logged-set-comparison-v3",
+      keyVersion: "logged-set-comparison-v4",
     },
   ),
   volumeOverTime: selectedChartRangeQuery(

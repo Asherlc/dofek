@@ -51,18 +51,21 @@ log starts December 5. [December 11 incident baseline][baseline] ·
 
 ## Fix and recovery status
 
-8M tracks the sensor replay correction. The latest blocked admission was
-observed at 05:28:40.545 UTC, and the original owner was still blocked at the
-05:37 UTC snapshot. Verified recovery remains with 83. The existing procedure
-requires isolating publishers, proving executor and request termination, and
-replaying the retained intent and ingestion reservation. A successful build
-and retirement of that intent are the recovery checks. The 8N investigation
+8M tracks the sensor replay correction. The initial investigation recorded a
+refusal at 05:28:40.545 UTC, and the original owner was still blocked at the
+05:37 UTC snapshot. The later [SERVER-83 recovery][83-recovery] restored
+analytics and ClickHouse publication. Kafka catch-up remained in progress at
+that checkpoint. The existing procedure requires isolating publishers, proving
+executor and request termination, and replaying the retained intent and
+ingestion reservation. A successful build and retirement of that intent are
+the recovery checks. The 8N investigation
 found no separate defect in child termination or failure reporting.
-[Latest observed refusal][83-latest] · [Verified recovery procedure][recovery].
+[Last refusal in the initial window][83-latest] · [Verified recovery procedure][recovery].
 
 [8n]: https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8N
 [8m]: https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8M
 [83]: https://east-bay-software.sentry.io/issues/DOFEK-SERVER-83
+[83-recovery]: 2026-12-11-dofek-server-83.md
 [8n-nov30]: https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8N/events/e00742fb8cd248c3aa58dfe011c68d0a/
 [8n-dec01]: https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8N/events/9e3150ecfea74082a4407b4bf6670934/
 [8n-dec02]: https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8N/events/2aee0434d57d4c49a34abc7cb196ab43/

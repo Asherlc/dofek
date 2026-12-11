@@ -2,10 +2,9 @@ import { formatDateMedium } from "@dofek/format/format";
 import { formatMeasurementText, type UnitConverter } from "@dofek/format/units";
 import { providerLabel } from "@dofek/providers/providers";
 import { Ionicons } from "@expo/vector-icons";
-import type { LoggedSetComparison } from "dofek-server/types";
+import type { CachedLoggedSetComparison } from "dofek-server/types";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { openExternalUrl } from "../lib/open-external-url";
 import {
   type StrengthProgressionRow,
   strengthEvidenceSummary,
@@ -13,7 +12,7 @@ import {
 } from "../lib/training-progression";
 import { colors } from "../theme";
 import { QueryStatePanel } from "./QueryStatePanel";
-import { StrengthEstimateTrend } from "./StrengthEstimateTrend";
+import { StrengthLoggedSetTrend } from "./StrengthLoggedSetTrend";
 import { StrengthProgressionEvidence } from "./StrengthProgressionEvidence";
 import { TrainingProgressionStatusCard } from "./TrainingProgressionStatusCard";
 export function StrengthLoggedSetComparison({
@@ -23,7 +22,7 @@ export function StrengthLoggedSetComparison({
   units,
   progressionRows,
 }: {
-  data?: LoggedSetComparison;
+  data?: CachedLoggedSetComparison;
   loading?: boolean;
   error?: { message: string } | null;
   units: UnitConverter;
@@ -31,7 +30,6 @@ export function StrengthLoggedSetComparison({
 }) {
   const [exerciseKey, setExerciseKey] = useState<string | null>(null);
   const [reps, setReps] = useState<number | null>(null);
-  const [expanded, setExpanded] = useState(false);
   const [sessionsExpanded, setSessionsExpanded] = useState(false);
   const exercise =
     data?.exercises.find(
@@ -47,6 +45,7 @@ export function StrengthLoggedSetComparison({
     : undefined;
   const comparison =
     exercise?.comparisons.find((item) => item.reps === reps) ?? exercise?.comparisons[0];
+  const repLabel = (value: number) => (value === 1 ? "1 rep" : `${value} reps`);
   const weight = (value: number) => formatMeasurementText(units.formatWeight(value));
   return (
     <View style={styles.card}>
@@ -97,17 +96,40 @@ export function StrengthLoggedSetComparison({
               <Text style={styles.meta}>Across {exercise.sessions.length} recorded sessions</Text>
             </View>
           </View>
-          {exercise.estimatedStrength ? (
-            <StrengthEstimateTrend
-              estimate={exercise.estimatedStrength}
-              key={exercise.exerciseId}
+          {exercise.comparisons.length > 1 ? (
+            <View style={styles.choices}>
+              {exercise.comparisons.map((item) => (
+                <Pressable
+                  key={item.reps}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: item === comparison }}
+                  onPress={() => setReps(item.reps)}
+                  style={[
+                    styles.button,
+                    styles.option,
+                    item === comparison && styles.selectedOption,
+                  ]}
+                >
+                  <Text style={[styles.text, item === comparison && styles.selectedText]}>
+                    {repLabel(item.reps)}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+          {comparison?.latest ? (
+            <StrengthLoggedSetTrend
+              history={comparison.history ?? [comparison.first, comparison.latest]}
+              reps={comparison.reps}
+              key={`${exercise.exerciseId}:${comparison.reps}`}
               units={units}
             />
-          ) : (
+          ) : comparison ? (
             <Text style={styles.meta}>
-              A strength trend needs three workouts with qualifying sets and recorded fatigue.
+              Log another {comparison.reps}-rep set for this exercise on a different day to see a
+              trend.
             </Text>
-          )}
+          ) : null}
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: sessionsExpanded }}
@@ -124,31 +146,10 @@ export function StrengthLoggedSetComparison({
           </Pressable>
           {sessionsExpanded ? (
             <>
-              {exercise.comparisons.length > 1 ? (
-                <View style={styles.choices}>
-                  {exercise.comparisons.map((item) => (
-                    <Pressable
-                      key={item.reps}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: item === comparison }}
-                      onPress={() => setReps(item.reps)}
-                      style={[
-                        styles.button,
-                        styles.option,
-                        item === comparison && styles.selectedOption,
-                      ]}
-                    >
-                      <Text style={[styles.text, item === comparison && styles.selectedText]}>
-                        {item.reps} reps
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ) : null}
               {comparison ? (
                 <View style={styles.choices}>
                   <View style={styles.summary}>
-                    <Text style={styles.text}>Heaviest set of {comparison.reps} reps</Text>
+                    <Text style={styles.text}>Heaviest set of {repLabel(comparison.reps)}</Text>
                     <Text style={styles.value}>
                       {weight(comparison.first.weightKg)}
                       {comparison.latest ? ` → ${weight(comparison.latest.weightKg)}` : ""}
@@ -185,32 +186,6 @@ export function StrengthLoggedSetComparison({
                   </View>
                 );
               })}
-            </>
-          ) : null}
-        </>
-      ) : null}
-      {data ? (
-        <>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded }}
-            onPress={() => setExpanded(!expanded)}
-            style={styles.button}
-          >
-            <Text style={styles.link}>About this comparison</Text>
-          </Pressable>
-          {expanded ? (
-            <>
-              <Text style={styles.meta}>{data.research.summary}</Text>
-              <Pressable
-                accessibilityRole="link"
-                onPress={() =>
-                  void openExternalUrl(data.research.url, "StrengthLoggedSetComparison")
-                }
-                style={styles.button}
-              >
-                <Text style={styles.link}>Read the study</Text>
-              </Pressable>
             </>
           ) : null}
         </>

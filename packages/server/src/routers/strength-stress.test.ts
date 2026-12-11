@@ -106,7 +106,7 @@ describe("strengthRouter", () => {
       await expect(makeCaller().loggedSetComparison({ days: 90 })).resolves.toEqual(data);
       expect(load).toHaveBeenCalledWith(90);
       expect(cachedQueryOptions).toContainEqual(
-        expect.objectContaining({ maxAge: 3_600_000, keyVersion: "logged-set-comparison-v3" }),
+        expect.objectContaining({ maxAge: 3_600_000, keyVersion: "logged-set-comparison-v4" }),
       );
     } finally {
       load.mockRestore();

@@ -1,18 +1,64 @@
-import type { LoggedSetComparison, StrengthExerciseHistoryRow } from "dofek-server/types";
+import type { CachedLoggedSetComparison, LoggedSetComparison } from "dofek-server/types";
 
-const set = (weightKg: number, reps = 6) => ({
+const heaviestSet = (weightKg: number, reps: number, setId: string) => ({
   weightKg,
   reps,
-  setId: "set",
+  setId,
   sourceProviders: ["whoop"],
 });
-const sessions = [3, 7, 12, 20].map((day, index) => ({
-  activityId: String(day),
-  date: `2026-11-${String(day).padStart(2, "0")}`,
-  loggedSets: [3, 4, 2, 3][index] ?? 3,
-  sourceProviders: ["whoop"],
-  heaviestSets: index === 2 ? [set(70, 8)] : [set([80, 82.5, 0, 85][index] ?? 80)],
-}));
+const bench6Nov3 = heaviestSet(80, 6, "set-bench-6-2026-11-03");
+const bench6Nov7 = heaviestSet(82.5, 6, "set-bench-6-2026-11-07");
+const bench8Nov12 = heaviestSet(70, 8, "set-bench-8-2026-11-12");
+const bench6Nov20 = heaviestSet(85, 6, "set-bench-6-2026-11-20");
+const dumbbell6Nov12 = heaviestSet(20, 6, "set-dumbbell-6-2026-11-12");
+
+const bench6First = { ...bench6Nov3, activityId: "3", date: "2026-11-03" };
+const bench6Middle = { ...bench6Nov7, activityId: "7", date: "2026-11-07" };
+const bench6Latest = { ...bench6Nov20, activityId: "20", date: "2026-11-20" };
+const bench8Only = { ...bench8Nov12, activityId: "12", date: "2026-11-12" };
+const dumbbellOnly = {
+  ...dumbbell6Nov12,
+  activityId: "dumbbell-session",
+  date: "2026-11-12",
+};
+
+export const loggedSetHistoryFixture = [
+  { date: bench6First.date, weightKg: bench6First.weightKg },
+  { date: bench6Middle.date, weightKg: bench6Middle.weightKg },
+  { date: bench6Latest.date, weightKg: bench6Latest.weightKg },
+];
+
+const sessions = [
+  {
+    activityId: "3",
+    date: "2026-11-03",
+    loggedSets: 3,
+    sourceProviders: ["whoop"],
+    heaviestSets: [bench6Nov3],
+  },
+  {
+    activityId: "7",
+    date: "2026-11-07",
+    loggedSets: 4,
+    sourceProviders: ["whoop"],
+    heaviestSets: [bench6Nov7],
+  },
+  {
+    activityId: "12",
+    date: "2026-11-12",
+    loggedSets: 2,
+    sourceProviders: ["whoop"],
+    heaviestSets: [bench8Nov12],
+  },
+  {
+    activityId: "20",
+    date: "2026-11-20",
+    loggedSets: 3,
+    sourceProviders: ["whoop"],
+    heaviestSets: [bench6Nov20],
+  },
+];
+
 export const loggedSetFixture: LoggedSetComparison = {
   exercises: [
     {
@@ -25,14 +71,16 @@ export const loggedSetFixture: LoggedSetComparison = {
         {
           reps: 6,
           observedDates: 3,
-          first: { ...set(80), activityId: "3", date: "2026-11-03" },
-          latest: { ...set(85), activityId: "20", date: "2026-11-20" },
+          first: bench6First,
+          latest: bench6Latest,
+          history: loggedSetHistoryFixture,
         },
         {
           reps: 8,
           observedDates: 1,
-          first: { ...set(70, 8), activityId: "12", date: "2026-11-12" },
+          first: bench8Only,
           latest: null,
+          history: [{ date: bench8Only.date, weightKg: bench8Only.weightKg }],
         },
       ],
     },
@@ -47,15 +95,16 @@ export const loggedSetFixture: LoggedSetComparison = {
           date: "2026-11-12",
           loggedSets: 1,
           sourceProviders: ["whoop"],
-          heaviestSets: [set(20)],
+          heaviestSets: [dumbbell6Nov12],
         },
       ],
       comparisons: [
         {
           reps: 6,
           observedDates: 1,
-          first: { ...set(20), activityId: "dumbbell-session", date: "2026-11-12" },
+          first: dumbbellOnly,
           latest: null,
+          history: [{ date: dumbbellOnly.date, weightKg: dumbbellOnly.weightKg }],
         },
       ],
     },
@@ -66,33 +115,15 @@ export const loggedSetFixture: LoggedSetComparison = {
   },
 };
 
-export const estimatedStrengthFixture = {
-  exerciseName: "Bench press",
-  equipment: "Barbell",
-  history: [
-    { date: "2026-11-03", actualWeight: 80, actualReps: 6, estimatedMax: 96 },
-    { date: "2026-11-12", actualWeight: 70, actualReps: 8, estimatedMax: 88.6 },
-    { date: "2026-11-20", actualWeight: 85, actualReps: 6, estimatedMax: 102 },
-  ].map((point) => ({
-    ...point,
-    sourceSetId: point.date,
-    provider: "strong-csv",
-    fatigueMarker: "Failure",
-  })),
-  trend: {
-    direction: "increasing",
-    summary: "Estimated strength increased.",
-    changeMagnitudeKg: 6,
-    firstDate: "2026-11-03",
-    latestDate: "2026-11-20",
-  },
-} satisfies NonNullable<StrengthExerciseHistoryRow["estimatedStrength"]>;
-
-export const loggedSetTrendFixture = {
+export const legacyLoggedSetFixture: CachedLoggedSetComparison = {
   ...loggedSetFixture,
-  exercises: loggedSetFixture.exercises.map((exercise) =>
-    exercise.exerciseId === "bench"
-      ? { ...exercise, estimatedStrength: estimatedStrengthFixture }
-      : exercise,
-  ),
+  exercises: loggedSetFixture.exercises.map((exercise) => ({
+    ...exercise,
+    comparisons: exercise.comparisons.map((comparison) => ({
+      reps: comparison.reps,
+      observedDates: comparison.observedDates,
+      first: comparison.first,
+      latest: comparison.latest,
+    })),
+  })),
 };

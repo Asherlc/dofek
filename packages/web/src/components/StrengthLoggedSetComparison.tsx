@@ -1,7 +1,7 @@
 import { formatDateMedium } from "@dofek/format/format";
 import { formatMeasurementText } from "@dofek/format/units";
 import { providerLabel } from "@dofek/providers/providers";
-import type { LoggedSetComparison } from "dofek-server/types";
+import type { CachedLoggedSetComparison } from "dofek-server/types";
 import { useState } from "react";
 import {
   type StrengthProgressionRow,
@@ -10,7 +10,7 @@ import {
 } from "../lib/training-progression.ts";
 import { useUnitConverter } from "../lib/unitContext.ts";
 import { QueryStatePanel } from "./QueryStatePanel.tsx";
-import { StrengthEstimateTrend } from "./StrengthEstimateTrend.tsx";
+import { StrengthLoggedSetTrend } from "./StrengthLoggedSetTrend.tsx";
 import { StrengthProgressionEvidence } from "./StrengthProgressionEvidence.tsx";
 import { TrainingProgressionStatusCard } from "./TrainingProgressionStatusCard.tsx";
 export function StrengthLoggedSetComparison({
@@ -19,7 +19,7 @@ export function StrengthLoggedSetComparison({
   error,
   progressionRows,
 }: {
-  data?: LoggedSetComparison;
+  data?: CachedLoggedSetComparison;
   loading?: boolean;
   error?: { message: string } | null;
   progressionRows?: StrengthProgressionRow[];
@@ -41,6 +41,7 @@ export function StrengthLoggedSetComparison({
     : undefined;
   const comparison =
     exercise?.comparisons.find((item) => item.reps === reps) ?? exercise?.comparisons[0];
+  const repLabel = (value: number) => (value === 1 ? "1 rep" : `${value} reps`);
   const weight = (value: number) => formatMeasurementText(units.formatWeight(value));
   return (
     <section className="card p-4 space-y-4">
@@ -94,38 +95,40 @@ export function StrengthLoggedSetComparison({
               Across {exercise.sessions.length} recorded sessions
             </p>
           </div>
-          {exercise.estimatedStrength ? (
-            <StrengthEstimateTrend
-              estimate={exercise.estimatedStrength}
-              key={exercise.exerciseId}
+          {exercise.comparisons.length > 1 ? (
+            <select
+              aria-label="Rep count"
+              className="min-h-11 max-w-full rounded-lg bg-surface border border-border px-3"
+              value={comparison?.reps}
+              onChange={(event) => setReps(Number(event.target.value))}
+            >
+              {exercise.comparisons.map((item) => (
+                <option key={item.reps} value={item.reps}>
+                  {repLabel(item.reps)}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          {comparison?.latest ? (
+            <StrengthLoggedSetTrend
+              history={comparison.history ?? [comparison.first, comparison.latest]}
+              reps={comparison.reps}
+              key={`${exercise.exerciseId}:${comparison.reps}`}
             />
-          ) : (
+          ) : comparison ? (
             <p className="text-sm text-muted">
-              A strength trend needs three workouts with qualifying sets and recorded fatigue.
+              Log another {comparison.reps}-rep set for this exercise on a different day to see a
+              trend.
             </p>
-          )}
+          ) : null}
           <details className="border-t border-border text-sm">
             <summary className="min-h-11 cursor-pointer content-center text-accent">
               Recorded sessions ({exercise.sessions.length})
             </summary>
             <div className="mt-4 space-y-4">
-              {exercise.comparisons.length > 1 ? (
-                <select
-                  aria-label="Rep count"
-                  className="min-h-11 max-w-full rounded-lg bg-surface border border-border px-3"
-                  value={comparison?.reps}
-                  onChange={(event) => setReps(Number(event.target.value))}
-                >
-                  {exercise.comparisons.map((item) => (
-                    <option key={item.reps} value={item.reps}>
-                      {item.reps} reps
-                    </option>
-                  ))}
-                </select>
-              ) : null}
               {comparison ? (
                 <div className="rounded-lg bg-surface p-3">
-                  <p>Heaviest set of {comparison.reps} reps</p>
+                  <p>Heaviest set of {repLabel(comparison.reps)}</p>
                   <strong className="text-2xl">
                     {weight(comparison.first.weightKg)}
                     {comparison.latest ? ` → ${weight(comparison.latest.weightKg)}` : ""}
@@ -148,7 +151,7 @@ export function StrengthLoggedSetComparison({
                       </th>
                       <th scope="col">Logged sets</th>
                       <th scope="col">
-                        Heaviest set{comparison ? ` of ${comparison.reps} reps` : ""}
+                        Heaviest set{comparison ? ` of ${repLabel(comparison.reps)}` : ""}
                       </th>
                       <th scope="col">Source</th>
                     </tr>
@@ -183,22 +186,6 @@ export function StrengthLoggedSetComparison({
             </div>
           </details>
         </>
-      ) : null}
-      {data ? (
-        <details className="text-sm">
-          <summary className="cursor-pointer text-accent">About this comparison</summary>
-          <p className="text-muted mt-2">
-            {data.research.summary}{" "}
-            <a
-              href={data.research.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-accent"
-            >
-              Read the study
-            </a>
-          </p>
-        </details>
       ) : null}
     </section>
   );
