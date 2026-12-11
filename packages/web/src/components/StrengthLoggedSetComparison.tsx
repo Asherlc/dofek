@@ -184,22 +184,6 @@ export function StrengthLoggedSetComparison({
           </details>
         </>
       ) : null}
-      {data ? (
-        <details className="text-sm">
-          <summary className="cursor-pointer text-accent">About this comparison</summary>
-          <p className="text-muted mt-2">
-            {data.research.summary}{" "}
-            <a
-              href={data.research.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-accent"
-            >
-              Read the study
-            </a>
-          </p>
-        </details>
-      ) : null}
     </section>
   );
 }

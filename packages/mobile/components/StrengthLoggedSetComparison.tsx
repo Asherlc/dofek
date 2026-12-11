@@ -5,7 +5,6 @@ import { Ionicons } from "@expo/vector-icons";
 import type { LoggedSetComparison } from "dofek-server/types";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { openExternalUrl } from "../lib/open-external-url";
 import {
   type StrengthProgressionRow,
   strengthEvidenceSummary,
@@ -31,7 +30,6 @@ export function StrengthLoggedSetComparison({
 }) {
   const [exerciseKey, setExerciseKey] = useState<string | null>(null);
   const [reps, setReps] = useState<number | null>(null);
-  const [expanded, setExpanded] = useState(false);
   const [sessionsExpanded, setSessionsExpanded] = useState(false);
   const exercise =
     data?.exercises.find(
@@ -185,32 +183,6 @@ export function StrengthLoggedSetComparison({
                   </View>
                 );
               })}
-            </>
-          ) : null}
-        </>
-      ) : null}
-      {data ? (
-        <>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded }}
-            onPress={() => setExpanded(!expanded)}
-            style={styles.button}
-          >
-            <Text style={styles.link}>About this comparison</Text>
-          </Pressable>
-          {expanded ? (
-            <>
-              <Text style={styles.meta}>{data.research.summary}</Text>
-              <Pressable
-                accessibilityRole="link"
-                onPress={() =>
-                  void openExternalUrl(data.research.url, "StrengthLoggedSetComparison")
-                }
-                style={styles.button}
-              >
-                <Text style={styles.link}>Read the study</Text>
-              </Pressable>
             </>
           ) : null}
         </>
