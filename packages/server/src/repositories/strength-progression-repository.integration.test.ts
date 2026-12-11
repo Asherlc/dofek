@@ -1,10 +1,38 @@
 import { randomUUID } from "node:crypto";
-import { sql } from "drizzle-orm";
+import { type SQLWrapper, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import { StrengthProgressionRepository } from "./strength-progression-repository.ts";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function collectPlanNodes(value: unknown, nodes: Record<string, unknown>[]): void {
+  if (Array.isArray(value)) {
+    for (const item of value) collectPlanNodes(item, nodes);
+  } else if (isRecord(value)) {
+    nodes.push(value);
+    for (const child of Object.values(value)) collectPlanNodes(child, nodes);
+  }
+}
+
+function countExpensiveSourceAggregateNodes(plan: unknown): number {
+  const nodes: Record<string, unknown>[] = [];
+  collectPlanNodes(plan, nodes);
+  return nodes.filter((node) => {
+    const loops = node["Actual Loops"];
+    const output = node["Output"];
+    if (typeof loops !== "number" || loops <= 0 || !Array.isArray(output)) return false;
+    const text = output.filter((part): part is string => typeof part === "string").join(" ");
+    return (
+      /array_agg\(DISTINCT[^)]*provider_id/.test(text) ||
+      /jsonb_agg[\s\S]*memberActivityId/.test(text)
+    );
+  }).length;
+}
 
 describe("StrengthProgressionRepository database semantics", () => {
   const userId = randomUUID();
@@ -483,6 +511,130 @@ describe("StrengthProgressionRepository database semantics", () => {
       ["2026-05-01", 100],
       ["2026-07-01", 110],
     ]);
+  });
+
+  it("summary reads avoid source-provider aggregates in analyzed plans and detail reads preserve origin title distinct from group title", async () => {
+    // Create a distinct-title fixture: group where v_activity.name differs from v_activity_group.name
+    // Strong-csv member (origin primary) has name "Native strength title"
+    // Apple Health mirror with source_name='Strong' has name "Mirror title"
+    // Both are strong-strength for group election; mirror wins by lower id
+    // Use deterministic low/high ids with random prefix to avoid retry collisions
+    const prefix = randomUUID().replace(/-/g, "").slice(0, 8);
+    const strongIdFinal = `00000000-0000-4000-8000-${prefix}9999`;
+    const mirrorIdFinal = `00000000-0000-4000-8000-${prefix}0001`;
+    // DB-relative recent date so the fixture falls inside getStrengthProgression's
+    // 56-day window and its analyzed plan exercises the expensive aggregates on baseline.
+    const [recentDay] = await executeWithSchema(
+      context.db,
+      z.object({ day: z.string() }),
+      sql`SELECT (CURRENT_DATE - 2)::text AS day`,
+    );
+    if (!recentDay) throw new Error("Recent fixture day is required");
+    const fixtureStartedAt = `${recentDay.day}T18:00:00.000Z`;
+    const fixtureEndedAt = `${recentDay.day}T19:00:00.000Z`;
+
+    // Ensure apple_health provider exists
+    await context.db.execute(sql`
+      INSERT INTO fitness.provider (id, name, user_id)
+      VALUES ('apple_health', 'Apple Health', ${userId}::uuid)
+      ON CONFLICT (id) DO NOTHING
+    `);
+
+    await context.db.execute(sql`
+      INSERT INTO fitness.activity (
+        id, group_id, provider_id, user_id, external_id, canonical_type, provider_type,
+        started_at, ended_at, name, source_name, raw, timezone,
+        start_utc_offset_minutes, end_utc_offset_minutes, local_time_source
+      ) VALUES
+        (${strongIdFinal}::uuid, ${strongIdFinal}::uuid, ${primaryProvider}, ${userId}::uuid, ${`distinct-strong-${prefix}`},
+          'strength', 'strength_training', ${fixtureStartedAt}::timestamptz,
+          ${fixtureEndedAt}::timestamptz, 'Native strength title', 'Strong', '{}'::jsonb,
+          'America/Los_Angeles', -420, -420, 'device_timezone'),
+        (${mirrorIdFinal}::uuid, ${strongIdFinal}::uuid, 'apple_health', ${userId}::uuid, ${`distinct-mirror-${prefix}`},
+          'strength', 'weightlifting', ${fixtureStartedAt}::timestamptz,
+          ${fixtureEndedAt}::timestamptz, 'Mirror title', 'Strong', '{}'::jsonb,
+          'America/Los_Angeles', -420, -420, 'provider_timezone')
+    `);
+
+    await context.db.execute(sql`
+      INSERT INTO fitness.strength_set (
+        activity_id, exercise_id, exercise_index, set_index, set_type, weight_kg, reps, raw
+      ) VALUES
+        (${strongIdFinal}::uuid, ${benchExercise}::uuid, 0, 0, 'working', 95, 5, '{"weight":95,"setTag":"Failure","exerciseName":"Bench Press (Barbell)","reportedWeightUnit":"kg","weightUnit":"kg","reps":5}'::jsonb),
+        (${mirrorIdFinal}::uuid, ${benchExercise}::uuid, 0, 0, 'working', 95, 5, '{"weight_kg":95,"number_of_reps":5}'::jsonb)
+    `);
+
+    // Verify the fixture has distinct titles
+    const [titles] = await executeWithSchema(
+      context.db,
+      z.object({
+        group_name: z.string().nullable(),
+        activity_name: z.string().nullable(),
+      }),
+      sql`SELECT
+        (SELECT name FROM fitness.v_activity_group WHERE id = ${strongIdFinal}::uuid) AS group_name,
+        (SELECT name FROM fitness.v_activity WHERE id = ${strongIdFinal}::uuid) AS activity_name`,
+    );
+    expect(titles?.group_name).toBe("Mirror title");
+    expect(titles?.activity_name).toBe("Native strength title");
+
+    // Capture analyzed plans around each generated summary SQL via EXPLAIN,
+    // then execute normally for result validation.
+    const analyzedPlans: unknown[] = [];
+    const capturingDb = {
+      execute: async <TRow extends Record<string, unknown>>(
+        query: SQLWrapper | string,
+      ): Promise<TRow[]> => {
+        if (typeof query !== "string") {
+          const [planRow] = await executeWithSchema(
+            context.db,
+            z.object({ "QUERY PLAN": z.unknown() }),
+            sql`EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) ${query.getSQL()}`,
+          );
+          if (!planRow) throw new Error("Analyzed plan row is required");
+          analyzedPlans.push(planRow["QUERY PLAN"]);
+        }
+        return context.db.execute<TRow>(query);
+      },
+    };
+
+    const summaryResult = await new StrengthProgressionRepository(
+      capturingDb,
+      userId,
+      "UTC",
+    ).listLoggedSetComparison(null);
+    expect(summaryResult.exercises.length).toBeGreaterThan(0);
+    expect(analyzedPlans.length).toBeGreaterThan(0);
+    const comparisonAggregateNodes = analyzedPlans.reduce(
+      (sum, plan) => sum + countExpensiveSourceAggregateNodes(plan),
+      0,
+    );
+
+    analyzedPlans.length = 0;
+    await new StrengthProgressionRepository(capturingDb, userId, "UTC").getStrengthProgression();
+    expect(analyzedPlans.length).toBeGreaterThan(0);
+    const evidenceAggregateNodes = analyzedPlans.reduce(
+      (sum, plan) => sum + countExpensiveSourceAggregateNodes(plan),
+      0,
+    );
+
+    expect([comparisonAggregateNodes, evidenceAggregateNodes]).toEqual([0, 0]);
+
+    // Verify detail read (listRange) returns origin title, not group title
+    const detailResult = await new StrengthProgressionRepository(
+      context.db,
+      userId,
+      "UTC",
+    ).listRange({
+      startDate: recentDay.day,
+      endDate: recentDay.day,
+      providers: [],
+      exerciseIds: [],
+      cursor: null,
+      limit: 100,
+    });
+    const session = detailResult.sessions.find((s) => s.activity_id === strongIdFinal);
+    expect(session?.name).toBe("Native strength title");
   });
 });
 
