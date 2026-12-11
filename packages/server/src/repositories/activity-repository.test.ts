@@ -1229,10 +1229,11 @@ describe("ActivityRepository", () => {
         confirmed_recording_activity_id: string | null;
         manual_merge_canonical_type: string | null;
       }[],
+      effectiveDecisions?: typeof decisions,
     ) {
       const laterId = "00000000-0000-4000-8000-000000000001";
       const earlierId = "00000000-0000-4000-8000-000000000002";
-      const { repo, execute } = makeRepository([
+      const selectedRows = [
         {
           id: laterId,
           canonical_type: "cycling",
@@ -1245,7 +1246,18 @@ describe("ActivityRepository", () => {
           started_at: "2026-09-01T08:00:00Z",
           ...decisions[1],
         },
-      ]);
+      ];
+      // The decisions query reads the effective confirmed original from
+      // v_activity_group but the manual type from raw activity_group, so
+      // route it separately from the selected rows when a test needs the
+      // effective and raw values to differ.
+      const execute = vi.fn().mockImplementation((query) => {
+        const compiledQuery = dialect.sqlToQuery(query);
+        if (compiledQuery.sql.includes("effective_group.confirmed_recording_activity_id"))
+          return Promise.resolve(effectiveDecisions ?? withUnknownLocalTimeContext(selectedRows));
+        return Promise.resolve(withUnknownLocalTimeContext(selectedRows));
+      });
+      const repo = new ActivityRepository({ execute }, "user-1", "UTC");
 
       const result = await repo.mergeActivities([laterId, earlierId]);
       const calls = execute.mock.calls.map(([query]) => dialect.sqlToQuery(query));
@@ -1278,25 +1290,6 @@ describe("ActivityRepository", () => {
       expect(groupUpdate?.params).toEqual([null, "user-1", earlierId]);
     });
 
-    it("mergeActivities persists the retained type when a selected group has a confirmed original", async () => {
-      const { result, earlierId, laterId, decisionsQuery, groupUpdate } =
-        await mergeSameTypeWithStoredDecisions([
-          {
-            confirmed_recording_activity_id: "00000000-0000-4000-8000-000000000099",
-            manual_merge_canonical_type: null,
-          },
-          { confirmed_recording_activity_id: null, manual_merge_canonical_type: null },
-        ]);
-
-      expect(result.groupId).toBe(earlierId);
-      expect(decisionsQuery?.params).toEqual(
-        expect.arrayContaining([laterId, earlierId, "user-1"]),
-      );
-      expect(groupUpdate?.sql).toContain("confirmed_recording_activity_id = NULL");
-      expect(groupUpdate?.sql).toContain("::fitness.canonical_activity_type");
-      expect(groupUpdate?.params).toEqual(["cycling", "user-1", earlierId]);
-    });
-
     it("mergeActivities persists the retained type when a selected group has a manual type", async () => {
       const { result, earlierId, laterId, decisionsQuery, groupUpdate } =
         await mergeSameTypeWithStoredDecisions([
@@ -1313,16 +1306,48 @@ describe("ActivityRepository", () => {
       expect(groupUpdate?.params).toEqual(["cycling", "user-1", earlierId]);
     });
 
-    it("mergeActivities reads the effective confirmed original for same-type pinning", async () => {
-      const { result, earlierId, decisionsQuery, groupUpdate } =
-        await mergeSameTypeWithStoredDecisions([
-          { confirmed_recording_activity_id: null, manual_merge_canonical_type: null },
-          { confirmed_recording_activity_id: null, manual_merge_canonical_type: null },
-        ]);
+    it("mergeActivities pins the retained type only when the effective confirmed original exists", async () => {
+      const noStoredDecision = {
+        confirmed_recording_activity_id: null,
+        manual_merge_canonical_type: null,
+      };
+      // Raw stored decisions are empty, but the effective view row carries a
+      // confirmed original, so the retained type is persisted as manual.
+      const active = await mergeSameTypeWithStoredDecisions(
+        [noStoredDecision, noStoredDecision],
+        [
+          {
+            confirmed_recording_activity_id: "00000000-0000-4000-8000-000000000099",
+            manual_merge_canonical_type: null,
+          },
+          noStoredDecision,
+        ],
+      );
 
-      expect(result.groupId).toBe(earlierId);
-      expect(decisionsQuery?.sql).toContain("LEFT JOIN fitness.v_activity_group");
-      expect(groupUpdate?.params).toEqual([null, "user-1", earlierId]);
+      expect(active.result.groupId).toBe(active.earlierId);
+      expect(active.decisionsQuery?.sql).toContain(
+        "LEFT JOIN fitness.v_activity_group AS effective_group",
+      );
+      expect(active.decisionsQuery?.sql).toContain(
+        "effective_group.confirmed_recording_activity_id",
+      );
+      expect(active.groupUpdate?.sql).toContain("::fitness.canonical_activity_type");
+      expect(active.groupUpdate?.params).toEqual(["cycling", "user-1", active.earlierId]);
+
+      // A raw stored confirmation the view no longer projects (inactive)
+      // must not pin the type; the real-PostgreSQL case covers this shape too.
+      const inactive = await mergeSameTypeWithStoredDecisions(
+        [
+          {
+            confirmed_recording_activity_id: "00000000-0000-4000-8000-000000000099",
+            manual_merge_canonical_type: null,
+          },
+          noStoredDecision,
+        ],
+        [noStoredDecision, noStoredDecision],
+      );
+
+      expect(inactive.groupUpdate?.params).toEqual([null, "user-1", inactive.earlierId]);
     });
 
     it("restoreProviderAbsent skips SQL when no activity ids are provided", async () => {
