@@ -345,10 +345,30 @@
   [Billing service](../packages/mobile/lib/app-store-billing.ts) ·
   [Telemetry](../packages/mobile/lib/telemetry.ts) ·
   [Regression test](../packages/mobile/lib/app-store-billing.test.ts)
+- **Apple attribution.** The adapter called `Product.purchase` with the cached
+  product. The native stack shows the bridge catching and reporting the error.
+  Apple’s `.unknown` case carries no underlying error. The app lifecycle
+  breadcrumbs leave the purchase UI and the scene at purchase start unknown.
+  Sentry’s `production` label identifies Dofek’s deployment environment.
+  [Shipped StoreKit adapter](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/modules/app-store-billing/ios/AppStoreBillingService.swift#L251-L301) ·
+  [Native event and breadcrumbs](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-3D)
+- **Verified rollout.** iOS build `1796692851` included the duplicate-report fix
+  and the native purchase diagnostics. It uploaded to TestFlight on December 8
+  at `02:08:27 UTC`. App Store Connect listed it as Ready for Distribution under
+  version `1.2.3313`. The server diagnostics were verified in production on
+  December 8 at `05:52:19 UTC`.
+  [Duplicate-report fix](https://github.com/Asherlc/dofek/pull/3626) ·
+  [Purchase diagnostics](https://github.com/Asherlc/dofek/pull/3627) ·
+  [TestFlight receipt](https://api.github.com/repos/Asherlc/dofek/deployments/8366394433/statuses) ·
+  [App Store version record](https://api.appstoreconnect.apple.com/v1/appStoreVersions/ea19dcf6-716b-4eac-82dd-23c56cbe005a) ·
+  [Server deployment receipt](https://api.github.com/repos/Asherlc/dofek/deployments/8369517857/statuses)
 - **Recurrence evidence.** Use the purchase attempt ID to find the mobile,
-  native, and server records after the telemetry ships. If StoreKit still
-  reports a generic error, record how the affected iPhone installed Dofek
-  and capture a sysdiagnose immediately after the failure.
+  native, and server records. In the 14-day Sentry search ending December 11
+  at `05:43 UTC`, the original event was the only native billing error and there
+  were no events tagged `purchase_attempt_id`. Recovery of the original attempt
+  remains unverified. If StoreKit still reports a generic error, record how the
+  affected iPhone installed Dofek and capture a sysdiagnose immediately after
+  the failure.
   [Purchase diagnostics runbook](axiom-observability-runbook.md#app-store-purchase-attempts)
 
 ## 2026-12-04 — PostgreSQL rejected provider sync history connections
