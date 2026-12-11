@@ -44,6 +44,7 @@ the exact section.
 | [schema.md](schema.md) | Database layout, raw-data-only rules, and view/dedup behavior. |
 | [climbing-context.md](climbing-context.md) | Canonical climbing graph, grade ownership, scoped attempts, execution facts and server projections. |
 | [cross-source-matching-evaluation.md](cross-source-matching-evaluation.md) | Fixture-backed matching cases, cross-domain research, and an evaluation procedure for source identity and ambiguity. |
+| [wearable-workout-model-evaluation.md](wearable-workout-model-evaluation.md) | Workout collection targets, WHOOP motion checks, and evaluation criteria for the personal model. |
 | [climbing-trait-coverage.md](climbing-trait-coverage.md) | Observed climbing source fields, verified Kaya metadata, intentional exclusions, and hold/angle interpretation. |
 | [climbing-log-model-cutover.md](climbing-log-model-cutover.md) | Tested preparation, bounded conversion, validation and finalization for populated upgrades. |
 | [altitude-provenance.md](altitude-provenance.md) | Provider-by-provider altitude source confidence and modeling implications. |
