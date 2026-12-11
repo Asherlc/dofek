@@ -686,6 +686,7 @@ export function webStackSteps() {
       id: z.string().optional(),
       if: z.string().optional(),
       uses: z.string().optional(),
+      env: z.record(z.string(), z.string()).optional(),
       with: z.record(z.unknown()).optional(),
       run: z.string().optional(),
     })),

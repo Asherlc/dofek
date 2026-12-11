@@ -210,6 +210,17 @@ Pricing and limits checked November 23, 2026.
   measured from its own start. See the [worker health implementation](../src/analytics-worker.ts).
 - Netdata has a 768 MiB container memory limit and a checked-in `deploy/netdata/netdata.conf` that bounds dbengine retention to two tiers: one day of per-second data capped at 96 MiB and seven days of per-minute data capped at 128 MiB. The stack mounts this file as a Docker Swarm config, so changing it must also rotate the config key in `deploy/docker-compose.yml` (for example `netdata_db_limits_v2`).
 - PeerDB uses an internal catalog Postgres service, Temporal, worker services, and a private SeaweedFS S3 staging bucket (service hostname `peerdb-minio`). Its persistent catalog and staging data live under `/mnt/dofek-data/peerdb-catalog` and `/mnt/dofek-data/peerdb-minio`. The catalog uses the PostgreSQL 18 image layout: mount the host directory at `/var/lib/postgresql`, not `/var/lib/postgresql/data`, so the image can manage its versioned data directory. Production mirrors use 100,000-row CDC batches and single-worker 100,000-row initial snapshot partitions so PeerDB can stay inside its fixed memory limits at the cost of slower catch-up.
+  The [stack](docker-compose.yml#L568) pins the catalog to the official
+  PostgreSQL 18.7 / Alpine 3.25 image index. The deploy prefetch and catalog
+  readiness probe derive that digest from the stack. Runtime preflight checks
+  the rendered stack with any caller-supplied override.
+  [Workflow contract tests](../.github/workflows/deploy-web-stack-catalog.test.ts)
+  protect the literal catalog image in the checked-in apply overlays, including
+  ones added after preflight. The literal reference matches the running catalog
+  and prevents tag updates from replacing the task during unrelated releases.
+  Update the digest explicitly for catalog upgrades.
+  [Official image source](https://github.com/docker-library/postgres/tree/d01214e73b32f5c9795c54fc70ee169fbb9ea03d/18/alpine3.25)
+  · [Swarm image resolution](https://docs.docker.com/reference/cli/docker/stack/deploy/).
 - Kafka stores local `metric_stream` ingest data under `/mnt/dofek-data/kafka-broker/data` and uses R2 for its remote log tier. Redpanda Connect independently archives the three routed source topics to `dofek-metric-stream-archive`; it is not the broker's remote-segment reader. The original `/mnt/dofek-data/redpanda` directory is now an empty read-only worker hold mount. See the [retention and cleanup record](kafka/retention-policy.md) and [Kafka tiering documentation](https://kafka.apache.org/44/operations/tiered-storage/). The ClickHouse sink and R2 archive services must be healthy before any metric-stream writer change is considered deployed safely.
 - The historical Postgres `fitness.metric_stream` hypertable has been retired; metric-stream durability is Redpanda plus the R2 archive, and ClickHouse is the serving copy. The `cdc-health` service alerts on remaining PeerDB slot lag at 16 GiB and fails the check at 32 GiB so operators have headroom before Postgres reaches the 64 GiB per-slot WAL cap.
 - The Oracle override scales Portainer, CloudBeaver, pgAdmin, PeerDB UI, and

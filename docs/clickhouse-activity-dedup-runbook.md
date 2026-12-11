@@ -18,7 +18,7 @@ A user-confirmed cross-type merge stores its original recording in
 `activity_group.confirmed_recording_activity_id`; `fitness.v_activity_group`
 projects it only while that member is still an active member of the group, and
 the `activity_group_type` bridge (migration
-`0138_confirmed_recording_activity_id`) carries it to ClickHouse. When the
+`0139_confirmed_recording_activity_id`) carries it to ClickHouse. When the
 confirmed member is in the group's active members, `deduped_activities` uses it
 ahead of the inferred recording origin for canonical time, local-time context,
 name, and primary source; otherwise it falls back to the existing inference.

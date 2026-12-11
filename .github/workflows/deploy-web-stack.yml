@@ -147,14 +147,20 @@ jobs:
         process.stdin.setEncoding("utf8");
         let input = "";
         for await (const chunk of process.stdin) input += chunk;
-        const config = parse(input);
+        const config = parse(input, { prettyErrors: false });
         const [operation, service = "web"] = process.argv.slice(1);
         if (!config?.services?.[service]) throw new Error(`Resolved stack config is missing services.${service}`);
-        if (operation === "only") config.services = { [service]: config.services[service] };
-        else delete config.services[service];
-        // Swarm resolves env files when rendering, even with --skip-interpolation.
-        // Escape literal dollars so the deploy command preserves the resolved values.
-        process.stdout.write(JSON.stringify(config).replaceAll("$", () => "$$"));
+        if (operation === "image") {
+          const image = config.services[service].image;
+          if (typeof image !== "string" || !image) throw new Error(`Resolved stack config is missing services.${service}.image`);
+          process.stdout.write(image);
+        } else {
+          if (operation === "only") config.services = { [service]: config.services[service] };
+          else delete config.services[service];
+          // Swarm resolves env files when rendering, even with --skip-interpolation.
+          // Escape literal dollars so the deploy command preserves the resolved values.
+          process.stdout.write(JSON.stringify(config).replaceAll("$", () => "$$"));
+        }
       APPLY_MAINTENANCE_NOTICE: |
         stack_file_flags=()
         read -r -a stack_file_flags <<< "$STACK_FILE_FLAGS"
@@ -652,6 +658,8 @@ jobs:
           IMAGE_TAG: ${{ steps.resolve.outputs.tag }}
           IMAGE_REF: ${{ inputs.image_ref }}
         run: |
+          set -euo pipefail
+          peerdb_catalog_image="$(pnpm tsx scripts/stack-service-image.ts deploy/docker-compose.yml peerdb-catalog)"
           echo "Starting deploy with IMAGE_TAG=${IMAGE_TAG}"
           REQUESTED_IMAGE="${IMAGE_REF:-ghcr.io/asherlc/dofek:${IMAGE_TAG}}"
           pnpm tsx scripts/resolve-deploy-image.ts \
@@ -663,7 +671,7 @@ jobs:
             exit 1
           fi
 
-          ssh -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 "${SSH_USER}@${server_host}" 'bash -se' <<'REMOTE'
+          ssh -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 "${SSH_USER}@${server_host}" "bash -se -- '$peerdb_catalog_image'" <<'REMOTE'
           set -euo pipefail
           pull_if_missing() {
             image="$1"
@@ -674,7 +682,9 @@ jobs:
             docker pull "$image"
           }
           pull_if_missing "timescale/timescaledb-ha:pg18.3-ts2.26.4-all"
+          # Main Postgres readiness probes still use this client tag.
           pull_if_missing "postgres:18-alpine"
+          pull_if_missing "$1"
           pull_if_missing "ghcr.io/peerdb-io/peerdb-server:stable-v0.36.19"
           pull_if_missing "ghcr.io/peerdb-io/flow-api:stable-v0.36.19"
           pull_if_missing "ghcr.io/peerdb-io/flow-snapshot-worker:stable-v0.36.19"
@@ -686,17 +696,36 @@ jobs:
           pull_if_missing "amazon/aws-cli:2.37.1@sha256:b0dd5a4d216a1786863541a201baa7b7b4c5032bec9c6e72c38d01cafd7e8db8"
           pull_if_missing "dbeaver/cloudbeaver:26.0.3@sha256:3daa6269a49198363af3f0fcd8af58def9a32fa38152b9ab37854dc80c16a4a4"
           REMOTE
+          echo "peerdb_catalog_image=$peerdb_catalog_image" >> "$GITHUB_OUTPUT"
 
       - name: Validate rendered stack files
         env:
           APP_IMAGE: ${{ steps.pull_images.outputs.image_ref }}
+          PEERDB_CATALOG_IMAGE: ${{ steps.pull_images.outputs.peerdb_catalog_image }}
         run: |
+          set -euo pipefail
+          : "${PEERDB_CATALOG_IMAGE:?PEERDB_CATALOG_IMAGE is required}"
+          base_catalog_image="$(node --input-type=module -e "$STACK_SERVICE_FILTER" image peerdb-catalog < deploy/docker-compose.yml)"
+          if [[ ! "$base_catalog_image" =~ @sha256:[a-f0-9]{64}$ || "${base_catalog_image##*@}" != "${PEERDB_CATALOG_IMAGE##*@}" ]]; then
+            echo "::error::The prefetched PeerDB catalog image digest must match deploy/docker-compose.yml" >&2
+            exit 1
+          fi
+
+          validate_catalog_image() {
+            local rendered_catalog_image
+            rendered_catalog_image="$(node --input-type=module -e "$STACK_SERVICE_FILTER" image peerdb-catalog)" || return 1
+            if [ "$rendered_catalog_image" != "$base_catalog_image" ]; then
+              echo "::error::Rendered PeerDB catalog image must match the literal reference in deploy/docker-compose.yml" >&2
+              return 1
+            fi
+          }
+
           stack_file_flags=()
           read -r -a stack_file_flags <<< "$STACK_FILE_FLAGS"
           node "$RUNNER_TEMP/run-with-dotenv-env.mjs" \
-            env APP_IMAGE="$APP_IMAGE" docker stack config "${stack_file_flags[@]}" >/dev/null
+            env APP_IMAGE="$APP_IMAGE" docker stack config "${stack_file_flags[@]}" | validate_catalog_image
           node "$RUNNER_TEMP/run-with-dotenv-env.mjs" \
-            env APP_IMAGE="$APP_IMAGE" docker stack config "${stack_file_flags[@]}" -c deploy/stack.cdc-quiesce.yml >/dev/null
+            env APP_IMAGE="$APP_IMAGE" docker stack config "${stack_file_flags[@]}" -c deploy/stack.cdc-quiesce.yml | validate_catalog_image
 
       - name: Upload web assets to R2
         env:
@@ -1150,10 +1179,13 @@ jobs:
           done
 
       - name: Wait for PeerDB catalog
+        env:
+          PEERDB_CATALOG_IMAGE: ${{ steps.pull_images.outputs.peerdb_catalog_image }}
         run: |
+          catalog_image="${PEERDB_CATALOG_IMAGE:?PEERDB_CATALOG_IMAGE is required}"
           for attempt in $(seq 1 36); do
             if timeout 15s docker run --rm --network "${STACK_NAME}_default" \
-              postgres:18-alpine pg_isready --host=peerdb-catalog --username=postgres --dbname=postgres --quiet; then
+              "$catalog_image" pg_isready --host=peerdb-catalog --username=postgres --dbname=postgres --quiet; then
               break
             fi
             if [ "$attempt" -eq 36 ]; then

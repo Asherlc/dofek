@@ -5,7 +5,7 @@ import { runClickHouseMigrationStatement } from "./statement-runner.ts";
 import type { ClickHouseMigration } from "./types.ts";
 import { workspacePostgresAddress } from "./workspace-postgres-address.ts";
 
-const marker = "0138_confirmed_recording_activity_id";
+const marker = "0139_confirmed_recording_activity_id";
 
 const tableCommentRowsSchema = z.array(z.object({ comment: z.string() }));
 

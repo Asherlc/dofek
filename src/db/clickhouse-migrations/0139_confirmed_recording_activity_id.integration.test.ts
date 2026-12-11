@@ -19,10 +19,10 @@ import { setupTestDatabase } from "../test-helpers.ts";
 import { ensureProvider } from "../tokens.ts";
 import { createMigration as createPriorMigration } from "./0132_activity_measured_workout_view.ts";
 import { createMigration as create0137Migration } from "./0137_activity_group_type.ts";
-import { createMigration } from "./0138_confirmed_recording_activity_id.ts";
+import { createMigration } from "./0139_confirmed_recording_activity_id.ts";
 
 it("replaces the activity group type bridge with the confirmed origin column and is retry-safe", async () => {
-  const database = `activity_group_type_0138_test_${randomBytes(6).toString("hex")}`;
+  const database = `activity_group_type_0139_test_${randomBytes(6).toString("hex")}`;
   const client = createClient({ url: requireClickHouseUrl() });
   const context = await setupTestDatabase();
   context.addCleanup(async () => {
@@ -99,7 +99,7 @@ it("replaces the activity group type bridge with the confirmed origin column and
       await run(statement);
     }
 
-    // Apply 0137 to establish the four-column bridge, then 0138 to replace it.
+    // Apply 0137 to establish the four-column bridge, then 0139 to replace it.
     const migration0137 = create0137Migration();
     if (!migration0137.run) throw new Error("Expected an executable 0137 migration");
     await migration0137.run({ command: ({ query }) => run(query) }, context.connectionString);
@@ -111,7 +111,7 @@ it("replaces the activity group type bridge with the confirmed origin column and
     ]);
 
     const migration = createMigration();
-    if (!migration.run) throw new Error("Expected an executable 0138 migration");
+    if (!migration.run) throw new Error("Expected an executable 0139 migration");
     const mapQuery = (query: string) =>
       query
         .replaceAll("postgres_fitness.", `${database}.`)

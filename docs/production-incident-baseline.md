@@ -1,5 +1,63 @@
 # Production Incident Baseline
 
+## 2026-12-11 (UTC) — Floating PeerDB catalog image interrupts CDC (DOFEK-SERVER-3B)
+
+- **Impact and recovery.** The CDC health monitor saw inactive PeerDB
+  replication slots with reserved WAL on November 18 at 23:14:39.540 (provider
+  inventory and sensor priority), November 23 at 01:24:45.725 (sensor priority),
+  and December 8 at 05:28:51.879 (all three flows). The affected flows had
+  normalized new batches by 23:19:38.453, 01:31:16.975, and 05:33:51.873,
+  respectively. The December 8 deployment passed its CDC causal markers at
+  05:36:47. On December 11, all three slots were active with reserved WAL,
+  the health monitor passed, and synced and normalized cursors matched with
+  no pending batch. Sentry recorded zero attributed users. The exact
+  replication interruption durations and any user-visible staleness remain
+  unverified.
+  [November 18 event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-3B/events/94e5dd090ec2450d9b6cbe985e4aa13c/)
+  · [November 23 event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-3B/events/f700e79c4b204637aaab3a01a6fbc0fb/)
+  · [December 8 event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-3B/events/017ef566a6d042d1965f9e7ac7e6af36/).
+- **Root cause.** `Apply dependency stack before migrations` resolved a new
+  multi-architecture index for `postgres:18-alpine` and Swarm replaced the
+  single PeerDB catalog task on each of the three releases. The retained task
+  specs differ only at `ContainerSpec.Image`. The November 23 replacement
+  selected the same ARM64 image as its predecessor. The December 8 task
+  was created at 05:28:15.409. Temporal logged `connect: connection refused`
+  to the catalog at 05:28:18.891, then a catalog DNS failure at 05:28:18.990.
+  The health check found all three slots inactive with 87,696 retained WAL
+  bytes each. Later index changes on December 9 and 11 again replaced the
+  catalog task while selecting the same ARM64 image as on December 8.
+  [November 18 deploy](https://github.com/Asherlc/dofek/actions/runs/44417812218/job/135203785486)
+  · [November 23 deploy](https://github.com/Asherlc/dofek/actions/runs/45076129674/job/137426725800)
+  · [December 8 deploy](https://github.com/Asherlc/dofek/actions/runs/47992565792/job/147228988455)
+  · [Docker image resolution](https://docs.docker.com/reference/cli/docker/stack/deploy/).
+- **Stock reproduction.** An isolated ARM64 Swarm on Docker Engine 29.5.2
+  ran the production catalog service definition with a synthetic password,
+  a disposable volume, and an unrelated service. `docker pull --platform
+  linux/arm64` resolved the current pinned index to ARM64 manifest
+  `sha256:529fa6f100dd3362fc5b69b5202def03967083406037ab20033ad0748ac70d0a`.
+  After `docker stack config -c /tmp/stack.yml` passed, the fixture used
+  `docker stack deploy -c /tmp/stack.yml --with-registry-auth --detach=true dofek3b`
+  to move from the December 9 index
+  `sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411`
+  to the floating alias. Swarm replaced the catalog task with the same ARM64
+  manifest. A second redeploy with the exact pin below rolled the unrelated
+  service and preserved the catalog task ID, manifest, and seeded row.
+- **Implemented prevention.** The stack pins the verified live reference
+  `postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58`.
+  It matches the official `18.7-alpine3.25` index and the current production
+  PostgreSQL 18.7 / Alpine 3.25.0 container. The existing prefetch and
+  `pg_isready` probe use the same immutable digest from the stack.
+  Runtime preflight rejects caller-supplied catalog image drift before apply.
+  Workflow contract tests protect the pin across checked-in apply overlays.
+  Production rollout is pending. On the first authorized release,
+  verify that the catalog task and ARM64 manifest stay in place, all slots
+  remain active, normalization advances, and the CDC causal markers pass.
+  [Official image source](https://github.com/docker-library/postgres/tree/d01214e73b32f5c9795c54fc70ee169fbb9ea03d/18/alpine3.25)
+  · [Stack definition](../deploy/docker-compose.yml#L568)
+  · [Prefetch](../.github/workflows/deploy-web-stack.yml#L655)
+  · [Rendered-stack validation](../.github/workflows/deploy-web-stack.yml#L701)
+  · [Catalog readiness probe](../.github/workflows/deploy-web-stack.yml#L1181).
+
 ## 2026-12-09 (UTC) — WHOOP disk-write warnings recur after direct chunk uploads
 
 - **Impact and evidence.** DOFEK-MOBILE-2Z reached five handled MetricKit
@@ -101,18 +159,19 @@
 
 ## 2026-12-09 (UTC) — Redis timeout stopped the Fly sync runner
 
-- **Impact.** Fly's Kilter and Tension sync capacity went offline at 10:20 UTC.
+- **Impact.** Fly's Kilter and Tension sync capacity went offline at 10:20 UTC
+  for about 5 hours and 22 minutes.
   Oracle's web, Redis, and worker services retained their running tasks, and
   Axiom recorded web and worker activity after the exit. No affected user or
   failed sync was identified in the evidence reviewed.
   [Oracle handoff and Fly capacity](../deploy/fly-runner/README.md#production-setup).
 - **Evidence.** Fly readiness failed at 10:20:13 UTC. Sentry recorded an
-  uncaught `ioredis` `Command timed out` error at 10:20:15 UTC on Machine
+  uncaught `ioredis` `Command timed out` error at 10:20:15.035 UTC on Machine
   `8dd959be564728`, release `18a97a31a`. The Oracle gateway logged two Fly
   Redis connections closing about six seconds before the exception. Fly
   reported `exit_code=0`, `oom_killed=false`, and `requested_stop=false` at
   10:20:16 UTC.
-  [Sentry event](https://east-bay-software.sentry.io/issues/7890469777/events/568010bd3b894817b8d8da339adc5e5e/).
+  [DOFEK-SERVER-8W event](https://east-bay-software.sentry.io/issues/7890469777/events/568010bd3b894817b8d8da339adc5e5e/).
 - **Why Fly stayed stopped.** Production initializes both Sentry and PostHog
   exception autocapture. Each SDK defers the fatal exit when it sees the
   other's uncaught-exception handler. A local reproduction with the pinned
@@ -130,15 +189,27 @@
   exact command and reason for the timeout remain unresolved. Record the
   failed Redis operation before shutdown cleanup on a recurrence. The Machine
   was started at 15:42 UTC. Its private readiness check passed, and the
-  portable sync slot was renewing in Oracle Redis. After rollout, trigger one
-  provider sync and record its time. Match the Axiom attempt to the `success`
-  entry in Dofek sync history for that provider and time window. Verify the
-  attempt's `worker_instance` matches the Fly Machine ID. If multiple attempts
-  match, record attribution as unconfirmed. The Axiom `returned` outcome can
-  coexist with a sync failure recorded by Dofek.
+  portable sync slot was renewing in Oracle Redis. After rollout, Axiom
+  recorded Tension attempts from the same Machine at 23:18:21.024 UTC on
+  December 9 and 23:18:20.206 UTC on December 10. Each matched one successful
+  scheduled Tension sync in Dofek's PostgreSQL history. The Axiom `returned`
+  outcome alone can coexist with a sync failure recorded by Dofek. Sentry
+  recorded one matching production error through December 11 at 05:40 UTC.
+  Fly's subsequent exits in that window aligned with deployment drains.
   [Sync history status](../packages/providers-meta/src/sync-log-presentation.ts)
   · [Redis slow log](https://redis.io/docs/latest/commands/slowlog/)
-  · [Sync attribution query](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs).
+  · [Sync attribution query](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs)
+  · [December 11 Fly drain and restart](https://github.com/Asherlc/dofek/actions/runs/48696580761/job/149693347121).
+- **Diagnostic defect.** Local fault injection used stubbed I/O and the pinned
+  ioredis timer. Timeouts in the selector's slot-release `EVAL` and the worker's
+  shared Redis `QUIT` each replaced the initial error with the same
+  `Command.js:207` frame seen in the incident.
+  The Sentry trace has no command span to identify whether either cleanup path
+  ran. Preserving the first error and recording the cleanup phase would keep
+  that evidence available on recurrence.
+  [Selector cleanup](https://github.com/Asherlc/dofek/blob/18a97a31a562ed96647ad2bab472c222560ea547/src/jobs/portable-sync-queues.ts#L213)
+  · [Worker cleanup](https://github.com/Asherlc/dofek/blob/18a97a31a562ed96647ad2bab472c222560ea547/src/jobs/portable-sync-worker.ts#L64)
+  · [Sentry trace](https://east-bay-software.sentry.io/explore/traces/trace/aba45ed13ff44a5f9835171329eeba94).
 - **Prevention and validation.** The portable worker explicitly configures
   Sentry to exit on a fatal exception with PostHog autocapture active. In the
   production Linux image with the patch mounted, a simulated ioredis timeout
@@ -146,7 +217,11 @@
   the same `on-failure` policy restarted once, reported readiness HTTP 200, and
   completed a fixture Kilter job against real Redis. PostHog delivery on that
   fatal path is best effort because Sentry flushes its own client before exit.
-  [Portable worker startup](../src/jobs/portable-sync-worker.ts).
+  PR #3655 shipped as `a8d46b7f` to the same Fly Machine, which passed private
+  readiness at 19:43:11 UTC on December 9.
+  [Portable worker startup](../src/jobs/portable-sync-worker.ts)
+  · [PR #3655](https://github.com/Asherlc/dofek/pull/3655)
+  · [Verified production rollout](https://github.com/Asherlc/dofek/actions/runs/48378622779/job/148583057417).
 
 ## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
 
@@ -42563,21 +42638,49 @@ mutation score to 100%. Both real migration tests passed.
 ## 2026-12-11 (UTC) — Activity sensor-sample timeout after classification rollout
 
 - **Impact and evidence.** The first cycle recorded 13 failed datasets after
-  `activity_sensor_sample` completed one of two batches. ClickHouse query
-  `00637ccf-db6b-4c9e-a60b-21e4133c3508` for the December 11 batch read
-  956,221,028 rows and wrote zero rows before failing with code 159,
-  `TIMEOUT_EXCEEDED`, at the four-minute query limit. The activity
-  classification model had already published the corrected row.
-  [ClickHouse query log](https://clickhouse.com/docs/operations/system-tables/query_log)
-  · [Activity sensor model](../analytics/models/read_models/activity_sensor_sample.sql).
+  `activity_sensor_sample` completed one of two batches.
+  `cycling_activity_power_metrics` did not run. The affected user count is
+  unknown. ClickHouse query `00637ccf-db6b-4c9e-a60b-21e4133c3508` for the
+  December 11 batch read 956,221,028 rows and wrote zero rows before failing at
+  03:07:58 UTC with code 159, `TIMEOUT_EXCEEDED`, at the four-minute query limit.
+  The activity classification model had already published the corrected row on
+  release `5d0df5890`. Sentry recorded the child failure (8N) and then the build
+  failure (8M) in the same trace.
+  [Sentry trace](https://east-bay-software.sentry.io/explore/traces/trace/b18b00e3f5d547cb84e850677b1632dd)
+  · [ClickHouse query log](https://clickhouse.com/docs/operations/system-tables/query_log).
+- **Cause and verified scope.** The rollout published 1,246 group revisions at
+  03:02:13 UTC. Every retained before-and-after pair changed canonical type or
+  modality and had identical sensor inputs, including time bounds, source sync
+  time, membership, active membership, deletion state, and the `climbing_log`
+  flag. The sensor model uses the general group refresh timestamp, so it
+  selected 8,878,502 historical replay keys. The same batch and query hash had
+  completed in 19.068 seconds at 02:37:49 UTC with 169,690 replay keys. The
+  failed run used #3575's materialized replay inputs. The processor profile
+  attributed 82.544 seconds to the historical `deduped_sensor` read and 95.690
+  seconds to two `sensor_scalar_sample` fallback reads. Published-sample reads
+  accounted for 3.951 seconds of processor work.
+  [Classification change](https://github.com/Asherlc/dofek/pull/3659)
+  · [Deployed replay query](https://github.com/Asherlc/dofek/blob/5d0df5890541c8df6be89e0a002afe0d2f088b37/analytics/models/read_models/activity_sensor_sample.sql#L118)
+  · [Replay materialization](https://github.com/Asherlc/dofek/pull/3575)
+  · [ClickHouse processor profile](https://clickhouse.com/docs/operations/system-tables/processors_profile_log).
 - **Remaining risk and follow-up.** The next build refused admission for
-  `metric-stream-source`. PostgreSQL recorded owner
+  `metric-stream-source` at 03:13:40 UTC (83). PostgreSQL recorded owner
   `0c179cd8-5b53-4199-b1cd-faa8bfaa11f6` with intent `analytics-build`,
-  `quiescent=false`, `query_terminal=false`, and a null `query_id`. The
-  replay's scan size still needs diagnosis. The ownership guard remains in
-  force. Recover only after an approved publisher pause and proof that the
-  prior executor and its requests have terminated.
-  [Verified recovery procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
+  `quiescent=false`, `query_terminal=false`, and a null `query_id`. That owner
+  remained nonterminal at 05:38:26 UTC, when its PostgreSQL backend was absent.
+  The proposed sensor-only refresh timestamp awaits approval and validation.
+  In the failed window, using the current group timestamp for legacy rows
+  would select the same cohort again. Using each verified predecessor timestamp
+  would leave 211 groups and 275,394 published sample keys in the two-day
+  replay. The true historical sensor timestamps are unknown. Any correction
+  needs separate approval and exact-version evidence. Drain the old dbt
+  writers before adding the column because the pinned adapter builds its
+  append column list from the destination schema. Recover only after an
+  approved publisher pause and proof that the prior executor and its requests
+  have terminated.
+  [First admission failure](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-83/events/31e0e7420e7d47b28352558e7a99ecc5/)
+  · [Pinned dbt adapter](https://github.com/ClickHouse/dbt-clickhouse/blob/v1.10.3/dbt/include/clickhouse/macros/materializations/table.sql#L376)
+  · [Verified recovery procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
 
 ## 2026-12-11 (UTC) — Activity merge PR failed spelling and mutation checks
 

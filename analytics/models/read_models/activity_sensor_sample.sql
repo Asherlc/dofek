@@ -40,17 +40,15 @@ activity_group_state AS (
         deduped.activity_id AS group_activity_id,
         deduped.user_id AS user_id,
         deduped.started_at AS started_at,
-        deduped.ended_at AS ended_at,
         greatest(
             coalesce(deduped.ended_at, deduped.started_at + INTERVAL 12 HOUR),
             deduped.started_at
         ) AS effective_ended_at,
         deduped.source_synced_at AS source_synced_at,
-        deduped.member_activity_ids AS member_activity_ids,
         deduped.active_member_activity_ids AS active_member_activity_ids,
         deduped.is_deleted AS is_deleted,
         coalesce(deduped.provider_type, '') = 'climbing_log' AS is_point_only,
-        deduped.refreshed_at AS refreshed_at
+        coalesce(deduped.sensor_replay_at, deduped.refreshed_at) AS sensor_replay_at
     FROM {{ ref('deduped_activities') }} AS deduped FINAL
     WHERE 1 = 1
         {% if activity_refresh_scoped %}
@@ -67,11 +65,9 @@ current_activity AS (
         activity_group_state.group_activity_id AS activity_id,
         activity_group_state.user_id,
         activity_group_state.started_at,
-        activity_group_state.ended_at,
         activity_group_state.effective_ended_at,
         activity_group_state.source_synced_at,
-        activity_group_state.refreshed_at AS group_refreshed_at,
-        activity_group_state.member_activity_ids,
+        activity_group_state.sensor_replay_at,
         activity_group_state.active_member_activity_ids
     FROM activity_group_state
     WHERE activity_group_state.is_deleted = 0 AND NOT activity_group_state.is_point_only
@@ -82,11 +78,9 @@ activity_days AS (
         activity_id,
         user_id,
         started_at,
-        ended_at,
         effective_ended_at,
         source_synced_at,
-        group_refreshed_at,
-        member_activity_ids,
+        sensor_replay_at,
         active_member_activity_ids,
         arrayJoin(arrayMap(
             day_offset -> addDays(toDate(started_at), day_offset),
@@ -116,16 +110,16 @@ sensor_batch_samples AS (
 ),
 
 {% if replay_canonical_changes %}
--- A canonical change can affect a published key without a new sensor event.
--- Replay only keys already published for groups changed during this batch.
+-- A sensor-relevant group change can affect a key without a new sensor event.
+-- Replay only published keys of groups whose sensor inputs changed this batch.
 activity_replay_keys AS MATERIALIZED (
     SELECT published.*
     FROM {{ this }} AS published FINAL
     WHERE (published.user_id, published.activity_id) IN (
         SELECT user_id, group_activity_id
         FROM activity_group_state
-        WHERE refreshed_at >= toDateTime64('{{ model.batch.event_time_start.strftime("%Y-%m-%d %H:%M:%S") }}', 9, 'UTC')
-            AND refreshed_at < toDateTime64('{{ model.batch.event_time_end.strftime("%Y-%m-%d %H:%M:%S") }}', 9, 'UTC')
+        WHERE sensor_replay_at >= toDateTime64('{{ model.batch.event_time_start.strftime("%Y-%m-%d %H:%M:%S") }}', 9, 'UTC')
+            AND sensor_replay_at < toDateTime64('{{ model.batch.event_time_end.strftime("%Y-%m-%d %H:%M:%S") }}', 9, 'UTC')
     )
 ),
 {% endif %}
@@ -225,11 +219,10 @@ resolved_samples AS (
         samples.source_type AS source_type,
         samples.source_metric_stream_id AS source_metric_stream_id,
         samples.measurement_kind AS measurement_kind,
-        samples.source_activity_id AS source_activity_id,
         samples.is_deleted AS is_deleted,
         greatest(
             {% if replay_canonical_changes %}
-            if(samples.replay_activity_id IS NOT null, activity_days.group_refreshed_at, samples.refreshed_at),
+            if(samples.replay_activity_id IS NOT null, activity_days.sensor_replay_at, samples.refreshed_at),
             {% endif %}
             samples.refreshed_at,
             activity_days.source_synced_at
@@ -375,7 +368,7 @@ stale_activity_samples AS (
         existing_samples.source_type AS stale_source_type,
         existing_samples.source_metric_stream_id AS stale_source_metric_stream_id,
         existing_samples.measurement_kind AS stale_measurement_kind,
-        greatest(existing_samples.refreshed_at, activity_group_state.refreshed_at) AS stale_refreshed_at
+        greatest(existing_samples.refreshed_at, activity_group_state.sensor_replay_at) AS stale_refreshed_at
     FROM existing_activity_samples AS existing_samples
     INNER ALL JOIN batch_samples AS samples
         ON samples.user_id = existing_samples.user_id
@@ -436,7 +429,11 @@ SELECT
     activity_samples.measurement_kind,
     toUInt64(toUnixTimestamp64Nano(now64(9))) AS refresh_version,
     activity_samples.is_deleted,
+    {% if replay_canonical_changes %}
+    greatest(activity_samples.source_refreshed_at, published.refreshed_at) AS refreshed_at
+    {% else %}
     activity_samples.source_refreshed_at AS refreshed_at
+    {% endif %}
 FROM activity_samples
 {% if replay_canonical_changes %}
 LEFT JOIN activity_replay_keys AS published
@@ -456,7 +453,7 @@ WHERE published.activity_id IS null OR NOT isNotDistinctFrom(
         activity_samples.source_metric_stream_id,
         activity_samples.measurement_kind,
         activity_samples.is_deleted,
-        activity_samples.source_refreshed_at
+        greatest(activity_samples.source_refreshed_at, published.refreshed_at)
     ),
     tuple(
         published.scalar,

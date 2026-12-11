@@ -19,7 +19,7 @@ import { setupTestDatabase } from "../test-helpers.ts";
 import { ensureProvider } from "../tokens.ts";
 import { createMigration as createPriorMigration } from "./0132_activity_measured_workout_view.ts";
 import { createMigration } from "./0137_activity_group_type.ts";
-import { createMigration as create0138Migration } from "./0138_confirmed_recording_activity_id.ts";
+import { createMigration as create0139Migration } from "./0139_confirmed_recording_activity_id.ts";
 
 it("publishes the Postgres group classification through dbt and the legacy ClickHouse view", async () => {
   const database = `activity_group_type_test_${randomBytes(6).toString("hex")}`;
@@ -105,9 +105,9 @@ it("publishes the Postgres group classification through dbt and the legacy Click
     if (!migration.run) throw new Error("Expected an executable activity group type migration");
     await migration.run({ command: ({ query }) => run(query) }, context.connectionString);
     // The current dbt model also reads the confirmed-origin column added by
-    // 0138; production applies the migrations sequentially before analytics.
-    const migration0138 = create0138Migration();
-    if (!migration0138.run) throw new Error("Expected an executable 0138 migration");
+    // 0139; production applies the migrations sequentially before analytics.
+    const migration0139 = create0139Migration();
+    if (!migration0139.run) throw new Error("Expected an executable 0139 migration");
     const mapQuery = (query: string) =>
       query
         .replaceAll("'postgres_fitness'", `'${database}'`)
@@ -117,7 +117,7 @@ it("publishes the Postgres group classification through dbt and the legacy Click
       command: (options) => run(options.query),
       query: (options) => client.query({ ...options, query: mapQuery(options.query) }),
     };
-    await migration0138.run(mappedClient, context.connectionString);
+    await migration0139.run(mappedClient, context.connectionString);
     // Pending compatibility row: raw CDC has the group but dbt has not published
     // classification yet. The row stays visible with NULL classification/modality
     // (not dropped) so legacy consumers keep membership/origin context.
