@@ -106,13 +106,25 @@ export const activityMocks: {
 };
 
 export function mockActivityImages(images: unknown[]): void {
-  mockImagesQuery.mockReturnValue({
-    data: { images, coverage: [], acquisition: [] },
-    error: null,
-    isLoading: false,
-    isFetching: false,
-    refetch: vi.fn(),
-  });
+  // Enabled-aware like TanStack Query: a disabled (off-screen) preview
+  // performs no lookup and exposes no data until it becomes viewable.
+  mockImagesQuery.mockImplementation((_input: unknown, options?: { enabled?: boolean }) =>
+    options?.enabled === false
+      ? {
+          data: undefined,
+          error: null,
+          isLoading: false,
+          isFetching: false,
+          refetch: vi.fn(),
+        }
+      : {
+          data: { images, coverage: [], acquisition: [] },
+          error: null,
+          isLoading: false,
+          isFetching: false,
+          refetch: vi.fn(),
+        },
+  );
 }
 
 vi.mock("expo-router", () => ({
