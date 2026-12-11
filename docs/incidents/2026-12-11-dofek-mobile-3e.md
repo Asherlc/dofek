@@ -23,12 +23,26 @@ still showed the original build.
 [Replacement build release](https://github.com/Asherlc/dofek/actions/runs/47967266142) ·
 [App Store Connect](https://appstoreconnect.apple.com/apps/6760842046/distribution)
 
-A read-only production database check on December 11 found no Apple transaction
-or subscription recorded for the affected account. Axiom returned no verification
-or Apple webhook requests for the query with a start of December 7 at 15:10 UTC
-and a requested end of December 11 at 06:00 UTC.
-Apple's notification history returned zero records in production and sandbox
-through December 11 at 05:44 UTC. The underlying StoreKit cause, installation
-source, charge outcome, and purchase recovery remain unconfirmed.
-[Transaction verification flow](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/lib/app-store-billing.ts#L67-L77) ·
-[Apple notification history](https://developer.apple.com/documentation/appstoreserverapi/get-notification-history)
+The native failure on the shared trace stopped the subscription call before
+Dofek's verification step, which requires a verified native purchase result.
+The underlying StoreKit cause, installation source, Apple transaction and charge
+outcome, and entitlement recovery remain unconfirmed.
+[Shipped verification flow](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/lib/app-store-billing.ts#L67-L77)
+
+The December 11 Axiom search used start `2026-12-07T15:10:00Z` and requested
+end `2026-12-11T06:00:00Z`. Its sole aggregate row was `purchase-context`,
+HTTP status `200`, with `1` hit.
+[Axiom query instructions](../axiom-observability-runbook.md#queries)
+
+```apl
+['dofek-logs']
+| where ['service.name'] == 'dofek-web'
+| where body has 'billing' or body contains '/api/webhooks/app-store'
+| extend route = case(
+    body contains 'billing.appStorePurchaseContext', 'purchase-context',
+    body contains 'billing.verifyAppStoreTransaction', 'verify',
+    body contains '/api/webhooks/app-store', 'apple-webhook', '')
+| where route != ''
+| summarize hits = count() by route,
+    status = extract(@' (\d{3}) (?:\d|[.])', 1, tostring(body))
+```
