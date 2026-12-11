@@ -106,6 +106,31 @@ The important deploy steps are:
 If the job times out, identify the last active step and inspect both GitHub
 logs and server state before retrying.
 
+## Activity sensor replay timestamp rollout
+
+[Migration 0138](../src/db/clickhouse-migrations/0138_activity_sensor_replay_at.ts)
+adds nullable `sensor_replay_at` to `analytics.deduped_activities`. The
+[web-stack workflow](../.github/workflows/deploy-web-stack.yml) drains the
+scheduled analytics writer and the other migration publishers. The
+[quiescence check](../scripts/wait-migration-quiescence.ts) verifies their old
+tasks have stopped before migrations run. Keep manual dbt writers paused across
+this boundary as well. With the
+[pinned dbt-clickhouse append path](https://github.com/ClickHouse/dbt-clickhouse/blob/v1.10.3/dbt/include/clickhouse/macros/materializations/table.sql#L376),
+the old model's SELECT supplies fewer columns than the updated target expects.
+Start both models from the same new image after the migration. If application
+readers roll back, retain the additive column and keep analytics stopped until
+a schema-compatible writer is available.
+
+Legacy rows use the general refresh timestamp until a sensor timestamp is
+known. The migration leaves legacy rows untouched, so replaying the failed
+December 11 window can still select the original 1,246-group cohort and time
+out. Any one-time seed requires separate approval, exact current and
+predecessor versions, and verified equality of their sensor inputs. Preserve
+legitimate work in the lookback. Use the existing
+[owner recovery procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention)
+and verify both batches, the downstream cycling phase, and subsequent admission
+before declaring recovery.
+
 ## Known Failure: New PeerDB Table Added Before Its Migration
 
 For DOFEK-SERVER-3B, [deploy 37873586628](https://github.com/Asherlc/dofek/actions/runs/37873586628)

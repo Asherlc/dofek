@@ -20,6 +20,11 @@ import {
   userId,
 } from "./activity-payload-dbt-microbatch-test-helpers.ts";
 import { createSensorScalarSampleSql } from "./activity-payload-dbt-source-test-helpers.ts";
+import {
+  groupId,
+  seedSpecificActivityTypeFixture,
+  testUserId,
+} from "./deduped-activities-test-helpers.ts";
 
 describe("activity sensor sample append reconciliation", () => {
   const database = `activity_sensor_append_${randomBytes(6).toString("hex")}`;
@@ -38,6 +43,184 @@ describe("activity sensor sample append reconciliation", () => {
     await client.close();
     await rm(artifactDirectory, { recursive: true, force: true });
   });
+
+  it("publishes classification changes without rewriting historical sensor samples", async () => {
+    await seedSpecificActivityTypeFixture(client, database);
+    await client.command({ query: `DROP TABLE ${database}.deduped_activities SYNC` });
+    await client.command({
+      query: `RENAME TABLE ${database}.source_activity TO ${database}.activity`,
+    });
+    await client.command({ query: `DROP TABLE ${database}.deduped_sensor SYNC` });
+    await client.command({ query: createDedupedSensorSql(database) });
+    await client.command({
+      query: `INSERT INTO ${database}.deduped_sensor
+        (user_id, recorded_at, recorded_date, channel, scalar, provider_id,
+         refresh_version, refreshed_at) VALUES
+        ('${testUserId}', '2026-07-05 16:05:00', '2026-07-05', 'heart_rate', 120, 'whoop',
+         1, '2026-07-05 17:02:00')`,
+    });
+    const readGroup = async () => {
+      const result = await client.query({
+        query: `SELECT canonical_type, toString(refresh_version) AS version,
+          toString(refreshed_at) AS refreshed_at, toString(sensor_replay_at) AS sensor_replay_at,
+          toTypeName(groups.sensor_replay_at) AS sensor_replay_type
+          FROM ${database}.deduped_activities AS groups FINAL`,
+        format: "JSONEachRow",
+      });
+      return z
+        .tuple([
+          z.object({
+            canonical_type: z.string(),
+            version: z.string(),
+            refreshed_at: z.string(),
+            sensor_replay_at: z.string().nullable(),
+            sensor_replay_type: z.string(),
+          }),
+        ])
+        .parse(await result.json())[0];
+    };
+    const readSamples = async () => {
+      const result = await client.query({
+        query: `SELECT * REPLACE(toString(refresh_version) AS refresh_version)
+          FROM ${database}.activity_sensor_sample FINAL ORDER BY activity_id, recorded_at`,
+        format: "JSONEachRow",
+      });
+      return result.json();
+    };
+
+    await runDbtBatch(
+      database,
+      artifactDirectory,
+      ["deduped_activities", "activity_sensor_sample"],
+      "2026-07-05",
+      "2026-07-06",
+    );
+    const freshGroup = await readGroup();
+    expect(freshGroup.sensor_replay_type).toBe("Nullable(DateTime64(9, 'UTC'))");
+    expect(freshGroup.sensor_replay_at).toBe(freshGroup.refreshed_at);
+    await client.command({
+      query: `ALTER TABLE ${database}.deduped_activities
+        UPDATE refreshed_at = '2026-07-05 17:03:00', sensor_replay_at = NULL
+        WHERE 1 SETTINGS mutations_sync=2`,
+    });
+    const priorGroup = await readGroup();
+    const published = await readSamples();
+    expect(published).toEqual([expect.objectContaining({ activity_id: groupId, scalar: 120 })]);
+    await client.command({ query: `TRUNCATE TABLE ${database}.activity_group_type` });
+    await client.insert({
+      table: `${database}.activity_group_type`,
+      format: "JSONEachRow",
+      values: [{ id: groupId, user_id: testUserId, canonical_type: "climbing", modality: null }],
+    });
+
+    await runDbtBatch(
+      database,
+      artifactDirectory,
+      ["deduped_activities"],
+      "2026-07-05",
+      "2026-07-06",
+    );
+    const reclassified = await readGroup();
+    expect(priorGroup.canonical_type).toBe("cycling");
+    expect(reclassified.canonical_type).toBe("climbing");
+    expect(BigInt(reclassified.version)).toBeGreaterThan(BigInt(priorGroup.version));
+    expect(reclassified.refreshed_at > priorGroup.refreshed_at).toBe(true);
+    expect(reclassified.sensor_replay_at).toBe(priorGroup.refreshed_at);
+    const replayDay = reclassified.refreshed_at.slice(0, 10);
+    const replayEnd = new Date(Date.parse(replayDay) + 86_400_000).toISOString().slice(0, 10);
+    await runDbtBatch(
+      database,
+      artifactDirectory,
+      ["activity_sensor_sample"],
+      replayDay,
+      replayEnd,
+    );
+    expect(await readSamples()).toEqual(published);
+    await client.command({ query: "SYSTEM FLUSH LOGS query_log, processors_profile_log" });
+    const replayProfile = await client.query({
+      query: `SELECT toUInt32(count()) AS stages, toUInt32(sum(input_rows)) AS keys
+        FROM system.processors_profile_log
+        WHERE name = 'MaterializingCTETransform'
+          AND plan_step_description = 'Materializing CTE: activity_replay_keys'
+          AND query_id = (
+            SELECT query_id FROM system.query_log
+            WHERE type = 'QueryFinish' AND query_kind = 'Insert'
+              AND has(tables, '${database}.activity_sensor_sample')
+              AND position(query, 'model.dofek_analytics.activity_sensor_sample') > 0
+            ORDER BY event_time_microseconds DESC LIMIT 1
+          )`,
+      format: "JSONEachRow",
+    });
+    expect(await replayProfile.json()).toEqual([{ stages: 1, keys: 0 }]);
+    await runDbtBatch(
+      database,
+      artifactDirectory,
+      ["deduped_activities", "activity_sensor_sample"],
+      replayDay,
+      replayEnd,
+    );
+    expect(await readGroup()).toEqual(reclassified);
+    expect(await readSamples()).toEqual(published);
+  }, 120_000);
+
+  it("replays a seeded predecessor without moving published freshness backward", async () => {
+    await seedSensorFixture(client, database);
+    await runDbtBatch(
+      database,
+      artifactDirectory,
+      ["activity_sensor_sample"],
+      "2026-09-04",
+      "2026-09-05",
+    );
+    const publishedFreshness = "2026-09-08 12:00:00.000000000";
+    await client.command({
+      query: `ALTER TABLE ${database}.activity_sensor_sample UPDATE refreshed_at = {publishedFreshness:DateTime64(9, 'UTC')}
+        WHERE activity_id = '${oldGroupId}' SETTINGS mutations_sync=2`,
+      query_params: { publishedFreshness },
+    });
+    await client.command({
+      query: `ALTER TABLE ${database}.deduped_activities
+        UPDATE sensor_replay_at = '2026-09-07 12:00:00', refreshed_at = '2026-09-09 12:00:00'
+        WHERE activity_id = '${oldGroupId}' SETTINGS mutations_sync=2`,
+    });
+    const replay = () =>
+      runDbtBatch(
+        database,
+        artifactDirectory,
+        ["activity_sensor_sample"],
+        "2026-09-07",
+        "2026-09-08",
+      );
+    const readSample = async () => {
+      const result = await client.query({
+        query: `SELECT scalar, toString(refresh_version) AS version, toString(refreshed_at) AS refreshed_at
+          FROM ${database}.activity_sensor_sample FINAL WHERE activity_id = '${oldGroupId}'`,
+        format: "JSONEachRow",
+      });
+      return z
+        .tuple([z.object({ scalar: z.number(), version: z.string(), refreshed_at: z.string() })])
+        .parse(await result.json())[0];
+    };
+    const published = await readSample();
+    expect(published).toMatchObject({ scalar: 100, refreshed_at: publishedFreshness });
+    await replay();
+    expect(await readSample()).toEqual(published);
+
+    // This revision is outside the daily input window. Only the seeded group replay sees it.
+    await client.command({
+      query: `INSERT INTO ${database}.deduped_sensor
+        (user_id, recorded_at, recorded_date, channel, scalar, source_activity_id,
+         refresh_version, refreshed_at) VALUES
+        ('${userId}', '2026-09-04 10:30:00', '2026-09-04', 'heart_rate', 130, '${movedMemberId}',
+         2, '2026-09-04 12:00:00')`,
+    });
+    await replay();
+    const updated = await readSample();
+    expect(updated).toMatchObject({ scalar: 130, refreshed_at: publishedFreshness });
+    expect(BigInt(updated.version)).toBeGreaterThan(BigInt(published.version));
+    await replay();
+    expect(await readSample()).toEqual(updated);
+  }, 120_000);
 
   it("retains mergeable projected versions when a bounded sensor batch is replayed", async () => {
     await seedSensorFixture(client, database);
@@ -167,7 +350,7 @@ describe("activity sensor sample append reconciliation", () => {
           ('${oldGroupId}', '${userId}', '2026-09-04 10:00:00',
            '2026-09-04 11:00:00', '2026-09-04 12:00:00',
            ['${movedMemberId}', '${retainedMemberId}'], {activeMembers:Array(UUID)},
-           {version:UInt64}, 0, {refreshedAt:DateTime64(9, 'UTC')}, NULL)`,
+           {version:UInt64}, 0, {refreshedAt:DateTime64(9, 'UTC')}, NULL, {refreshedAt:DateTime64(9, 'UTC')})`,
         query_params: { activeMembers, version, refreshedAt: `${day} 12:00:00` },
       });
 
@@ -238,7 +421,7 @@ describe("activity sensor sample append reconciliation", () => {
     await client.command({
       query: `INSERT INTO ${database}.deduped_activities VALUES
         ('${unrelatedGroupId}', '${userId}', '2026-09-04 10:00:00', '2026-09-04 11:00:00',
-         '2026-09-04 12:00:00', [], [], 2, 0, '2026-09-04 12:00:00', NULL)`,
+         '2026-09-04 12:00:00', [], [], 2, 0, '2026-09-04 12:00:00', NULL, NULL)`,
     });
     // Keep historical versions in distinct parts so dbt can read the earlier event window.
     await client.command({ query: `SYSTEM STOP MERGES ${database}.deduped_sensor` });
@@ -257,7 +440,7 @@ describe("activity sensor sample append reconciliation", () => {
       query: `INSERT INTO ${database}.deduped_activities VALUES
         ('${oldGroupId}', '${userId}', '2026-09-04 10:00:00', '2026-09-04 11:00:00',
          '2026-09-04 12:00:00', ['${movedMemberId}', '${retainedMemberId}'],
-         ['${movedMemberId}', '${retainedMemberId}'], 2, 0, '2026-09-07 12:00:00', NULL)`,
+         ['${movedMemberId}', '${retainedMemberId}'], 2, 0, '2026-09-07 12:00:00', NULL, NULL)`,
     });
     await insertAmbientSample("2026-09-07", 2, 150, 0);
     await insertAmbientSample("2026-09-08", 3, 150, 1);
@@ -286,7 +469,7 @@ describe("activity sensor sample append reconciliation", () => {
         query: `INSERT INTO ${database}.deduped_activities VALUES
           ('${unrelatedGroupId}', '${userId}', '2026-09-04 10:00:00', '2026-09-04 11:00:00',
            '2026-09-04 12:00:00', ['${unrelatedMemberId}'], ['${unrelatedMemberId}'], 2, 0,
-           '2026-09-04 12:00:00', NULL)`,
+           '2026-09-04 12:00:00', NULL, NULL)`,
       });
       const insertAmbientSample = (day: string, version: number, deleted: number) =>
         client.command({
@@ -370,7 +553,7 @@ describe("activity sensor sample append reconciliation", () => {
       `INSERT INTO ${database}.deduped_activities
         SELECT reinterpretAsUUID(toUInt128(number + 10000)), toUUID('${userId}'),
           toDateTime64(toDate('2016-01-01') + toInt32(number), 6, 'UTC') + INTERVAL 10 HOUR AS started,
-          started + INTERVAL 1 HOUR, ${priorFreshness}, [], [], 1, 0, ${priorFreshness}, NULL
+          started + INTERVAL 1 HOUR, ${priorFreshness}, [], [], 1, 0, ${priorFreshness}, NULL, NULL
         FROM numbers(${groupCount})`,
       `INSERT INTO ${database}.deduped_sensor
         (user_id, recorded_at, recorded_date, channel, scalar, provider_id, refresh_version, is_deleted, refreshed_at)
@@ -476,7 +659,7 @@ describe("activity sensor sample append reconciliation", () => {
          toDateTime64('2026-09-06 12:00:00', 9, 'UTC'),
          ['${movedMemberId}', '${retainedMemberId}'],
          ['${movedMemberId}', '${retainedMemberId}'], 2, 0,
-         toDateTime64('2026-09-06 12:00:00', 9, 'UTC'), NULL)`,
+         toDateTime64('2026-09-06 12:00:00', 9, 'UTC'), NULL, NULL)`,
     });
 
     // The current window includes an ambient sample at each cross-midnight endpoint.

@@ -681,17 +681,29 @@ current_deduped_activity_state AS (
         {% if is_incremental() %}
         existing_activities.refresh_version AS previous_refresh_version,
         existing_activities.refreshed_at AS previous_refreshed_at,
+        coalesce(existing_activities.sensor_replay_at, existing_activities.refreshed_at)
+            AS previous_sensor_replay_at,
         toUInt8(
             existing_activities.activity_id IS null
             OR existing_activities.is_deleted = 1
+            OR NOT (
+                isNotDistinctFrom(current_activities.started_at, existing_activities.started_at)
+                AND isNotDistinctFrom(current_activities.ended_at, existing_activities.ended_at)
+                AND isNotDistinctFrom(current_activities.source_synced_at, existing_activities.source_synced_at)
+                AND current_activities.member_activity_ids = existing_activities.member_activity_ids
+                AND current_activities.active_member_activity_ids = existing_activities.active_member_activity_ids
+                AND (coalesce(current_activities.provider_type, '') = 'climbing_log')
+                = (coalesce(existing_activities.provider_type, '') = 'climbing_log')
+            )
+        ) AS sensor_inputs_changed,
+        toUInt8(
+            sensor_inputs_changed = 1
             OR NOT (
                 isNotDistinctFrom(current_activities.primary_activity_id, existing_activities.primary_activity_id)
                 AND isNotDistinctFrom(current_activities.provider_id, existing_activities.provider_id)
                 AND isNotDistinctFrom(current_activities.canonical_type, existing_activities.canonical_type)
                 AND isNotDistinctFrom(current_activities.provider_type, existing_activities.provider_type)
                 AND isNotDistinctFrom(current_activities.modality, existing_activities.modality)
-                AND isNotDistinctFrom(current_activities.started_at, existing_activities.started_at)
-                AND isNotDistinctFrom(current_activities.ended_at, existing_activities.ended_at)
                 AND isNotDistinctFrom(current_activities.source_name, existing_activities.source_name)
                 AND isNotDistinctFrom(current_activities.name, existing_activities.name)
                 AND isNotDistinctFrom(current_activities.notes, existing_activities.notes)
@@ -700,12 +712,9 @@ current_deduped_activity_state AS (
                 AND isNotDistinctFrom(current_activities.end_utc_offset_minutes, existing_activities.end_utc_offset_minutes)
                 AND isNotDistinctFrom(current_activities.local_time_source, existing_activities.local_time_source)
                 AND isNotDistinctFrom(current_activities.raw, existing_activities.raw)
-                AND isNotDistinctFrom(current_activities.source_synced_at, existing_activities.source_synced_at)
                 AND current_activities.source_providers = existing_activities.source_providers
                 AND current_activities.source_external_ids = existing_activities.source_external_ids
                 AND current_activities.absent_source_external_ids = existing_activities.absent_source_external_ids
-                AND current_activities.member_activity_ids = existing_activities.member_activity_ids
-                AND current_activities.active_member_activity_ids = existing_activities.active_member_activity_ids
                 AND isNotDistinctFrom(current_activities.representative_activity_id, existing_activities.representative_activity_id)
                 AND isNotDistinctFrom(current_activities.primary_provider_id, existing_activities.primary_provider_id)
                 AND isNotDistinctFrom(current_activities.primary_source_name, existing_activities.primary_source_name)
@@ -717,6 +726,8 @@ current_deduped_activity_state AS (
         {% else %}
         CAST(null, 'Nullable(UInt64)') AS previous_refresh_version,
         CAST(null, 'Nullable(DateTime64(9, \'UTC\'))') AS previous_refreshed_at,
+        CAST(null, 'Nullable(DateTime64(9, \'UTC\'))') AS previous_sensor_replay_at,
+        toUInt8(1) AS sensor_inputs_changed,
         toUInt8(1) AS has_changed
         {% endif %}
     FROM scoped_current_deduped_activities AS current_activities
@@ -742,7 +753,12 @@ versioned_current_deduped_activities AS (
             has_changed = 0,
             coalesce(previous_refreshed_at, refresh_clock.refreshed_at),
             refresh_clock.refreshed_at
-        ) AS lifecycle_refreshed_at
+        ) AS lifecycle_refreshed_at,
+        CAST(if(
+            sensor_inputs_changed = 1,
+            refresh_clock.refreshed_at,
+            coalesce(previous_sensor_replay_at, refresh_clock.refreshed_at)
+        ) AS Nullable(DateTime64(9, 'UTC'))) AS sensor_replay_at
     FROM current_deduped_activity_state
     CROSS JOIN refresh_clock
 )
@@ -782,7 +798,8 @@ FROM (
         lifecycle_refresh_version AS refresh_version,
         0 AS is_deleted,
         lifecycle_refreshed_at AS refreshed_at,
-        primary_canonical_type
+        primary_canonical_type,
+        sensor_replay_at
     FROM versioned_current_deduped_activities
     {% if is_incremental() %}
     WHERE has_changed = 1
@@ -826,7 +843,8 @@ FROM (
         ) AS refresh_version,
         1 AS is_deleted,
         refresh_clock.refreshed_at AS refreshed_at,
-        primary_canonical_type
+        primary_canonical_type,
+        CAST(refresh_clock.refreshed_at AS Nullable(DateTime64(9, 'UTC'))) AS sensor_replay_at
     FROM stale_deduped_activities
     CROSS JOIN refresh_clock
     {% endif %}

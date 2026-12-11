@@ -125,7 +125,20 @@ describe("deduped_activities read model", () => {
         });
         return result.json();
       };
+      const readReplayTimestamp = async () => {
+        const result = await activeClient.query({
+          query: `SELECT toString(toUnixTimestamp64Nano(sensor_replay_at)) AS replay_timestamp,
+            sensor_replay_at = refreshed_at AS matches_refresh
+            FROM ${targetSchema}.deduped_activities FINAL`,
+          format: "JSONEachRow",
+        });
+        const [group] = z
+          .tuple([z.object({ replay_timestamp: z.string(), matches_refresh: z.literal(1) })])
+          .parse(await result.json());
+        return BigInt(group.replay_timestamp);
+      };
       await refresh();
+      const firstReplayTimestamp = await readReplayTimestamp();
       await activeClient.command({
         query: `ALTER TABLE ${targetSchema}.activity_source_records UPDATE is_deleted = 1
           WHERE activity_id = '${linkedActivityId}' SETTINGS mutations_sync = 2`,
@@ -163,6 +176,8 @@ describe("deduped_activities read model", () => {
         is_deleted: 0,
       };
       expect(await readGroup()).toEqual([visible]);
+      const memberRemovedAt = await readReplayTimestamp();
+      expect(memberRemovedAt).toBeGreaterThan(firstReplayTimestamp);
       await activeClient.command({
         query: `ALTER TABLE ${targetSchema}.activity_source_records UPDATE is_deleted = 1
           WHERE activity_id = '${activityId}' SETTINGS mutations_sync = 2`,
@@ -171,12 +186,15 @@ describe("deduped_activities read model", () => {
       expect(await readGroup()).toEqual([
         expect.objectContaining({ activity_id: groupId, is_deleted: 1 }),
       ]);
+      const deletedAt = await readReplayTimestamp();
+      expect(deletedAt).toBeGreaterThan(memberRemovedAt);
       await activeClient.command({
         query: `ALTER TABLE ${targetSchema}.activity_source_records UPDATE is_deleted = 0
           WHERE activity_id = '${activityId}' SETTINGS mutations_sync = 2`,
       });
       await refresh();
       expect(await readGroup()).toEqual([visible]);
+      expect(await readReplayTimestamp()).toBeGreaterThan(deletedAt);
     },
   );
 
@@ -195,6 +213,11 @@ describe("deduped_activities read model", () => {
         "climbing",
         "climbing",
       );
+      const refresh = () =>
+        activeClient.command({
+          query: `INSERT INTO ${targetSchema}.deduped_activities ${renderDedupedActivitiesSelectSql(targetSchema)}`,
+        });
+      await refresh();
       await activeClient.command({ query: `TRUNCATE TABLE ${targetSchema}.deduped_sensor` });
       await activeClient.command({
         query: `ALTER TABLE ${targetSchema}.activity_source_records UPDATE
@@ -204,8 +227,10 @@ describe("deduped_activities read model", () => {
       ended_at = if(activity_id = toUUID('${activityId}') OR ${missingEnd ? 1 : 0}, NULL, ended_at)
       WHERE 1 SETTINGS mutations_sync = 2`,
       });
+      await refresh();
       const result = await activeClient.query({
-        query: renderDedupedActivitiesSelectSql(targetSchema),
+        query: `SELECT *, toUInt8(sensor_replay_at = refreshed_at) AS replay_advanced
+          FROM ${targetSchema}.deduped_activities FINAL`,
         format: "JSONEachRow",
       });
       const rows = z
@@ -216,6 +241,7 @@ describe("deduped_activities read model", () => {
             provider_type: z.string(),
             source_providers: z.array(z.string()),
             member_activity_ids: z.array(z.string()),
+            replay_advanced: z.union([z.literal(0), z.literal(1)]),
           }),
         )
         .parse(await result.json());
@@ -230,6 +256,7 @@ describe("deduped_activities read model", () => {
           provider_type: pointOnly ? "climbing_log" : "climbing",
           source_providers: ["kilter", "whoop"],
           member_activity_ids: [activityId, linkedActivityId],
+          replay_advanced: pointOnly || missingEnd ? 1 : 0,
         },
       ]);
     },

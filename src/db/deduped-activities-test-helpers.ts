@@ -498,7 +498,8 @@ function createDedupedActivitiesTableSql(targetSchema: string): string {
   refresh_version UInt64,
   is_deleted UInt8,
   refreshed_at DateTime64(9, 'UTC'),
-  primary_canonical_type Nullable(String)
+  primary_canonical_type Nullable(String),
+  sensor_replay_at Nullable(DateTime64(9, 'UTC')) DEFAULT NULL
 )
 ENGINE = ReplacingMergeTree(refresh_version)
 ORDER BY (user_id, activity_id)`;
