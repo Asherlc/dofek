@@ -6,6 +6,7 @@ import { createClient } from "@clickhouse/client";
 import { GenericContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { createDedupedActivitiesSql } from "../db/activity-payload-dbt-microbatch-test-helpers.ts";
 import { buildSensorMotionSampleTableSql } from "../db/clickhouse-motion-sample.ts";
 import { buildPostgresFitnessRawTableStatements } from "../db/clickhouse-raw-tables.ts";
 import { buildIngestMetricStreamCreateTableSql } from "../metric-stream/clickhouse-table.ts";
@@ -101,23 +102,7 @@ describe("analytics microbatch bounds", () => {
       for (const statement of buildPostgresFitnessRawTableStatements()) {
         await clickHouse.command({ query: statement });
       }
-      await clickHouse.command({
-        query: `CREATE TABLE analytics.deduped_activities (
-  activity_id UUID,
-  user_id UUID,
-  provider_type Nullable(String),
-  started_at DateTime64(6, 'UTC'),
-  ended_at Nullable(DateTime64(6, 'UTC')),
-  member_activity_ids Array(UUID),
-  active_member_activity_ids Array(UUID) DEFAULT [],
-  source_synced_at DateTime64(9, 'UTC'),
-  is_deleted UInt8,
-  refresh_version UInt64,
-  refreshed_at DateTime64(9, 'UTC')
-)
-ENGINE = ReplacingMergeTree(refresh_version)
-ORDER BY (user_id, activity_id)`,
-      });
+      await clickHouse.command({ query: createDedupedActivitiesSql("analytics") });
       await clickHouse.command({
         query: `CREATE TABLE analytics.activity_sensor_sample (
   activity_id UUID,
