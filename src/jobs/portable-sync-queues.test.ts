@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { setImmediate } from "node:timers/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { runPortableSyncQueues } from "./portable-sync-queues.ts";
 import { createPortableSyncSlot } from "./portable-sync-slot.ts";
@@ -138,6 +139,40 @@ describe("portable sync cleanup", () => {
 
     await expect(runWithCandidate(controller)).rejects.toBe(closeError);
     expect(mocks.closeQueue).toHaveBeenCalledOnce();
+  });
+
+  it("propagates a failed blocking disconnect without waiting for a stranded run", async () => {
+    const controller = new AbortController();
+    const closeError = new Error("Blocking disconnect failed");
+    let finishRun = () => {};
+    mocks.runWorker.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finishRun = resolve;
+      }),
+    );
+    let finishClose = () => {};
+    const closed = new Promise<void>((resolve) => {
+      finishClose = resolve;
+    });
+    mocks.closeWorker.mockImplementationOnce(async (worker: EventEmitter) => {
+      controller.abort();
+      worker.emit("error", closeError);
+      finishClose();
+    });
+
+    let reason: unknown;
+    const result = runWithCandidate(controller).catch((error: unknown) => {
+      reason = error;
+    });
+    try {
+      await closed;
+      await setImmediate();
+      expect(reason).toBe(closeError);
+      expect(mocks.closeQueue).toHaveBeenCalledOnce();
+    } finally {
+      finishRun();
+      await result;
+    }
   });
 
   it.each([undefined, new Error("Worker failed during drain")])(

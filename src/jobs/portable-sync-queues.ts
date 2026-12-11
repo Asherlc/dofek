@@ -79,7 +79,7 @@ async function claimOne(
   if (signal.aborted) return false;
 
   let claimed = false;
-  let draining: Promise<boolean> | undefined;
+  let draining: Promise<void> | undefined;
   const closeErrors = new Set<unknown>();
 
   const worker = new Worker<SyncJobData>(
@@ -124,13 +124,9 @@ async function claimOne(
     // invoking it, and retain any rejection from close() itself as well.
     draining ??= Promise.resolve()
       .then(() => worker.close())
-      .then(
-        () => true,
-        (error: unknown) => {
-          closeErrors.add(error);
-          return false;
-        },
-      );
+      .catch((error: unknown) => {
+        closeErrors.add(error);
+      });
     return draining;
   };
   worker.once("drained", closeWorker);
@@ -155,9 +151,11 @@ async function claimOne(
     signal.removeEventListener("abort", closeWorker);
   }
 
-  // A normal close lets run() settle even if the claim window already won.
-  // If close() rejected, proceed with cleanup even if run() is still pending.
-  if (await closeWorker()) await run;
+  await closeWorker();
+  // BullMQ can resolve close() after emitting a disconnect failure that
+  // skipped the loop drain. Keep any observed run error and only wait for
+  // run() after an error-free close.
+  if (closeErrors.size === 0) await run;
   for (const error of closeErrors) {
     if (!failure) {
       failure = { error };

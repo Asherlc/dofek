@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   run: vi.fn<(input: RunPortableSyncQueuesInput) => Promise<void>>(),
   initProductionSentry: vi.fn(),
   captureException: vi.fn(),
+  logError: vi.fn(),
 }));
 
 vi.mock("node:http", () => ({
@@ -40,7 +41,7 @@ vi.mock("../instrumentation.ts", () => ({
 }));
 vi.mock("../lib/sentry.ts", () => ({ initProductionSentry: mocks.initProductionSentry }));
 vi.mock("../lib/error-reporting.ts", () => ({ captureException: mocks.captureException }));
-vi.mock("../logger.ts", () => ({ logger: { info: vi.fn(), error: vi.fn() } }));
+vi.mock("../logger.ts", () => ({ logger: { info: vi.fn(), error: mocks.logError } }));
 vi.mock("../providers/index.ts", () => ({
   getEnabledSyncProviders: vi.fn(() => [{ id: "kilter" }, { id: "tension" }, { id: "strava" }]),
 }));
@@ -179,16 +180,19 @@ describe("portable sync worker startup", () => {
     vi.stubEnv("SYNC_WORKER_PROVIDERS", "kilter");
     const initialError = new Error("Portable selector failed");
     const quitTimeout = new Error("Command timed out");
-    Object.defineProperty(quitTimeout, "cause", {
-      get() {
-        throw new Error("Unreadable cause");
-      },
-    });
     mocks.run.mockRejectedValueOnce(initialError);
     mocks.closeQueues.mockRejectedValueOnce(quitTimeout);
-    mocks.captureException.mockImplementationOnce((error: Error) => error.cause);
+    mocks.captureException.mockImplementationOnce(() => {
+      throw new Error("Reporting unavailable");
+    });
 
     await expect(import("./portable-sync-worker.ts")).rejects.toBe(initialError);
+    expect(mocks.logError.mock.calls).toEqual([
+      [
+        "[portable-sync-worker] Failed to report cleanup error",
+        { phase: "close-queue-connections" },
+      ],
+    ]);
     expect(mocks.closeLockPool).toHaveBeenCalledOnce();
     expect(mocks.closeDatabase).toHaveBeenCalledOnce();
     expect(mocks.shutdownInstrumentation).toHaveBeenCalledOnce();

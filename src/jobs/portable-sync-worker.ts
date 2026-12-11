@@ -88,6 +88,7 @@ const closeResource = async (phase: string, close: () => unknown) => {
       try {
         captureException(error, { tags: { source: "portable-sync-worker", phase } });
       } catch {
+        // Redis errors can carry command arguments and server-provided text.
         logger.error("[portable-sync-worker] Failed to report cleanup error", { phase });
       }
     } else {
