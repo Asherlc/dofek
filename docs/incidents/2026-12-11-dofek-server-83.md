@@ -25,10 +25,9 @@ in SERVER-8M. [Incident baseline](../production-incident-baseline.md#2026-12-11-
 · [Deployed owner](https://github.com/Asherlc/dofek/blob/5d0df5890541c8df6be89e0a002afe0d2f088b37/src/analytics/analytics-query-owner.ts#L170-L185)
 · [Native dbt regression](../../src/analytics/dbt-build.integration.test.ts#L172).
 
-**Recovery status and acceptance.** Read-only checks found no active ClickHouse
+**Initial recovery checkpoint.** Read-only checks found no active ClickHouse
 writes or queued write work while publishers were still running. Recovery
-remained unverified, and the investigation authorized no production changes.
-Qualify the SERVER-8M fix against the failed batch. Separately authorized
+remained unverified during the initial investigation. Separately authorized
 recovery requires a controlled publisher pause, verified executor and request
 termination, and preservation of the pending intent and original reservation.
 Accept recovery when the December 11 batch and its downstream analytics and
@@ -37,3 +36,12 @@ Reconcile the 13 recorded dataset failures separately because scheduled
 selection excludes datasets already marked failed.
 [Verified recovery procedure](2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention)
 · [Dataset selection](../../src/processing/processing-event-store.ts#L366).
+
+**Production recovery.** After the approved owner handoff, both sensor
+batches and the downstream cycling phase passed. The retained intent retired.
+The next analytics and cache cycle reported healthy at 18:47:49 UTC on
+December 11. The live ClickHouse sink resumed consumption. At the 18:50 UTC
+checkpoint, Kafka still had about 6.88 million records queued and five
+Peloton and Withings dataset pairs awaited metric-stream receipts.
+[Approved recovery and verification](../production-incident-baseline.md#approved-recovery-on-december-11)
+· [Production rollout](https://github.com/Asherlc/dofek/actions/runs/48833632794).

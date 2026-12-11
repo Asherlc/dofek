@@ -42668,7 +42668,9 @@ mutation score to 100%. Both real migration tests passed.
   `0c179cd8-5b53-4199-b1cd-faa8bfaa11f6` with intent `analytics-build`,
   `quiescent=false`, `query_terminal=false`, and a null `query_id`. That owner
   remained nonterminal at 05:38:26 UTC, when its PostgreSQL backend was absent.
-  The proposed sensor-only refresh timestamp awaits approval and validation.
+  At that checkpoint, the proposed sensor-only refresh timestamp still needed
+  approval and validation. The [approved recovery](#approved-recovery-on-december-11)
+  later restored production publication.
   In the failed window, using the current group timestamp for legacy rows
   would select the same cohort again. Using each verified predecessor timestamp
   would leave 211 groups and 275,394 published sample keys in the two-day
