@@ -1,10 +1,11 @@
 # DOFEK-MOBILE-3E — Duplicate subscription error report
 
 On December 7, 2026, one user saw “Unable to Complete Request” in iOS
-Settings after a subscription attempt failed. The native bridge reported the
-StoreKit error as 3D, then rejected the purchase call. JavaScript reported that
-same rejection as 3E on the shared trace. The December 11 Sentry review still
-showed one occurrence of 3E.
+Settings after a subscription attempt failed. The native bridge reported
+`StoreKitError.unknown (Code: 2)` under Sentry issue
+DOFEK-MOBILE-3D and rejected the purchase call. JavaScript reported the same
+rejection under Sentry issue DOFEK-MOBILE-3E on the shared trace. The
+December 11 Sentry review still showed one occurrence of DOFEK-MOBILE-3E.
 [JavaScript issue](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-3E) ·
 [Native issue](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-3D) ·
 [Shared trace](https://east-bay-software.sentry.io/explore/traces/trace/f24942461745420cac560ca2b701afd8) ·
@@ -23,8 +24,9 @@ still showed the original build.
 [App Store Connect](https://appstoreconnect.apple.com/apps/6760842046/distribution)
 
 A read-only production database check on December 11 found no Apple transaction
-or subscription recorded for the affected account. Axiom showed no verification
-or Apple webhook request from December 7 at 15:10 UTC through the review.
+or subscription recorded for the affected account. Axiom returned no verification
+or Apple webhook requests for the query with a start of December 7 at 15:10 UTC
+and a requested end of December 11 at 06:00 UTC.
 Apple's notification history returned zero records in production and sandbox
 through December 11 at 05:44 UTC. The underlying StoreKit cause, installation
 source, charge outcome, and purchase recovery remain unconfirmed.
