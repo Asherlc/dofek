@@ -137,6 +137,7 @@ describe("production analytics read-model build", () => {
       "resting_heart_rate_sleep_window",
       "daily_sleep",
       "daily_health_sensor",
+      "daily_health_measurement",
       "daily_recovery_inputs",
       "daily_recovery",
       "daily_activity_load",
