@@ -61,13 +61,16 @@ time outside logged workouts supplies non-workout examples. Track sensor gaps
 as missing and keep ambiguous reference intervals out of scored labels.
 
 Score the candidate and the frozen detector on the same untouched days and
-archive snapshot. Match predictions to logged workouts one-to-one at an
-intersection over union of at least 0.5 and require at least 80% unambiguous
-observed reference coverage. Report coverage and excluded counts, detection
-with and without requiring the correct type, precision and recall by type,
-start and end errors, and false workout calls with the amount of observed
-ordinary awake time. The initial workout target is at least 80% precision and
-80% recall.
+archive snapshot. Require at least 80% unambiguous observed reference coverage
+and an intersection over union of at least 0.5 for a pair to qualify. Choose
+the one-to-one assignment that matches the most workouts, then maximizes the
+sum of their overlaps measured by intersection over union. Sort predictions
+and references by start time, then end time. Keep the scorer and its
+dependencies fixed for reproducible tie handling. Report coverage and excluded
+counts, detection with and without requiring the correct type, precision and
+recall by type, start and end errors, and false workout calls with the amount
+of observed ordinary awake time. The initial workout target is at least 80%
+precision and 80% recall.
 
 Ten held-out sessions per type can support an initial comparison. Even 9 of
 10 matches gives a 95% interval of about 60–98% for recall under an
@@ -84,7 +87,7 @@ in effect for each audit.
 | Check | Historical result |
 | --- | --- |
 | Workout motion | 46 of 329 workouts met the 80% usable-clip threshold. All five logged entries in the December 1–2 follow-up met it. Two entries overlap by one minute. |
-| Daily motion | 8 of 14 complete days met the 80% daily threshold in the November 19–December 2 audit. At most 7 met the stricter five-minute input requirement. |
+| Daily motion | 8 of 14 complete days met the 80% daily threshold in the November 19–December 2 audit. At most 7 days could meet that threshold when qualifying inputs required pulse and usable motion clips across five consecutive minutes. |
 | Training examples | At the audited cutoff, 7 walks, 4 climbs, and 16 strength sessions met the 80% workout coverage threshold. |
 | Workout labels | 233 of 329 had an unambiguous type and one source supporting both endpoints. |
 | Prospective test | No qualifying fresh test set had been verified. Physical locked-phone and reconnect checks were still outstanding at the pause. |
