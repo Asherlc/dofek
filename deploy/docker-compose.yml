@@ -566,7 +566,8 @@ services:
     env_file: ${METRIC_STREAM_HISTORY_R2_ARCHIVE_ENV_FILE:?METRIC_STREAM_HISTORY_R2_ARCHIVE_ENV_FILE is required}
 
   peerdb-catalog:
-    image: postgres:18-alpine
+    # PostgreSQL 18.7 on Alpine 3.25. Preserve the deployed tag spelling.
+    image: postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
     environment:
       PGUSER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}

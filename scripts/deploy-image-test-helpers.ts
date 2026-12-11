@@ -61,6 +61,7 @@ export function runDeployImageFixture({
       "  console.log(JSON.stringify({digest: JSON.parse(process.env.FIXTURE_DIGEST)}));",
       "} else if (args[0] === 'pull') { console.log('pulled ' + args[1]);",
       "} else if (command === 'image inspect') {",
+      "  if (process.env.FIXTURE_MISSING_IMAGE_PREFIX && args[2].startsWith(process.env.FIXTURE_MISSING_IMAGE_PREFIX)) process.exit(1);",
       "  const pinned = args[2].endsWith('@' + process.env.FIXTURE_PINNED_DIGEST);",
       "  const release = pinned || !fs.existsSync(process.env.FIXTURE_MOVED) ? process.env.FIXTURE_RELEASE : 'wrong-release-after-tag-move';",
       "  if (args.includes('{{json .Config.Labels}}')) console.log(JSON.stringify({'org.opencontainers.image.revision': release}));",
@@ -71,9 +72,13 @@ export function runDeployImageFixture({
       "} else if (command === 'inspect --type') {",
       "  if (args[5] !== '{\"image\":{{json .Spec.ContainerSpec.Image}},\"state\":{{json .Status.State}}}') { console.error('Task inspection must request only image and state'); process.exit(2); }",
       "  console.log(JSON.stringify({image: JSON.parse(process.env.FIXTURE_TASK_IMAGES)[Number(args[3].slice(4))], state: process.env.FIXTURE_TASK_STATE}));",
+      "} else if (args[0] === 'run' && args.includes('pg_isready')) { process.exit(0);",
       "} else if (command === 'stack config') {",
       "  const web = {image: process.env.APP_IMAGE, env_file: [process.env.WEB_ENV_FILE], environment: {PASSWORD: 'fixture$token'}};",
-      "  console.log(JSON.stringify({version: '3.8', services: {web, clickhouse: {image: 'fixture-clickhouse'}, worker: {deploy: {replicas: 0}}}}));",
+      "  const services = {web, clickhouse: {image: 'fixture-clickhouse'}, worker: {deploy: {replicas: 0}}};",
+      "  const image = args.includes('deploy/stack.cdc-quiesce.yml') && process.env.FIXTURE_QUIESCED_CATALOG_IMAGE || process.env.FIXTURE_CATALOG_IMAGE;",
+      "  if (image) services['peerdb-catalog'] = {image};",
+      "  console.log(JSON.stringify({version: '3.8', services}));",
       "} else if (command === 'stack deploy') {",
       "  console.log('DEPLOY_IMAGE=' + process.env.APP_IMAGE);",
       "  console.log('WEB_ENV_FILE=' + process.env.WEB_ENV_FILE);",
@@ -83,7 +88,14 @@ export function runDeployImageFixture({
   );
   chmodSync(dockerPath, 0o755);
   const sshPath = join(directory, "ssh");
-  writeFileSync(sshPath, "#!/usr/bin/env node\nprocess.exit(0);\n");
+  writeFileSync(
+    sshPath,
+    `#!/usr/bin/env bash
+case "\${@: -1}" in
+  "bash -se"|"bash -se -- "*) exec bash -c "\${@: -1}" ;;
+esac
+`,
+  );
   chmodSync(sshPath, 0o755);
   try {
     const options: SpawnSyncOptionsWithStringEncoding = {
