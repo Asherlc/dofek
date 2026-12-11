@@ -175,6 +175,63 @@ describe("createMobileTrpcLinks", () => {
     ]);
   });
 
+  it("keeps provider detail history and processing status independent while provider stats is held", async () => {
+    const statsStarted = Promise.withResolvers<void>();
+    const releaseStats = Promise.withResolvers<void>();
+    const statsData = [{ providerId: "wahoo", totalRecords: 1 }];
+    const logsData = [{ id: "log-1" }];
+    const statusData = { status: "ok" };
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
+      if (paths.includes("sync.providerStats")) {
+        statsStarted.resolve();
+        await releaseStats.promise;
+      }
+      const dataFor = (path: string) =>
+        path === "sync.providerStats"
+          ? statsData
+          : path === "providerDetail.logs"
+            ? logsData
+            : statusData;
+      const results = paths.map((path) => ({ result: { data: dataFor(path) } }));
+      return Response.json(url.searchParams.has("batch") ? results : results[0]);
+    });
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({
+        url: "https://dofek.test/api/trpc",
+        fetch: fetchImpl,
+        methodOverride: "POST",
+      }),
+    });
+    const stats = client.query("sync.providerStats", {});
+    const logs = client.query("providerDetail.logs", { providerId: "wahoo" });
+    const status = client.query("processing.status");
+    const statsFinished = vi.fn();
+    void stats.then(statsFinished);
+
+    try {
+      await statsStarted.promise;
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+      const urls = fetchImpl.mock.calls.map(([input]) => new URL(String(input)));
+      expect(
+        urls.filter((url) => !url.searchParams.has("batch")).map((url) => url.pathname),
+      ).toEqual(["/api/trpc/sync.providerStats"]);
+      expect(
+        urls.filter((url) => url.searchParams.has("batch")).map((url) => url.pathname),
+      ).toEqual(["/api/trpc/providerDetail.logs,processing.status"]);
+
+      await expect(logs).resolves.toEqual(logsData);
+      await expect(status).resolves.toEqual(statusData);
+      expect(statsFinished).not.toHaveBeenCalled();
+    } finally {
+      releaseStats.resolve();
+      await Promise.allSettled([stats, logs, status]);
+    }
+    await expect(stats).resolves.toEqual(statsData);
+    expect(statsFinished).toHaveBeenCalledOnce();
+  });
+
   it("delivers weekListV2 feeds over its own POST while the shared Activities batch is held", async () => {
     const cards = Array.from({ length: 20 }, (_, index) => ({
       id: `seeded-no-map-${index + 1}`,
