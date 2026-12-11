@@ -41,7 +41,7 @@ see the [removal scope](../../docs/superpowers/specs/2026-11-03-remove-daily-sco
   synchronization from iPhone and Apple Watch sensors.
 - **Mobile Dashboard**: Simplified mobile-first health and recovery tracking with SVG-based charts (`react-native-svg`).
 - **Nutrition history**: Read-only nutrition history, totals, source resolution, and analytics.
-- **Sets and performance** shows the selected exercise and equipment's estimated single-rep strength trend. The server returns the trend alongside the recorded sessions for the selected period. Tap a chart point or its accessible data row to see the logged load and reps. The **Recorded sessions** disclosure starts closed and contains the rep-count comparison and source details. [Strength comparison](components/StrengthLoggedSetComparison.tsx) · [Estimate eligibility](../server/src/repositories/strength-set-estimate.ts).
+- **Sets and performance** charts the heaviest logged set on each date for the selected exercise, equipment, and rep count. Pick a rep count to update the chart and recorded sessions. A trend needs observations on two dates. Tap a chart point or its accessible data row to see its date and logged load. [Strength comparison](components/StrengthLoggedSetComparison.tsx) · [Logged trend](components/StrengthLoggedSetTrend.tsx).
 
 The [Sleep route](app/sleep.tsx) lets users browse stages by sleep date independently
 of the trend range and starts on the latest date returned by the server.

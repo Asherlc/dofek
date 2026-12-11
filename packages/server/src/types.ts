@@ -17,7 +17,11 @@ export type {
   CyclingDurabilityResult,
   CyclingDurabilitySelection,
 } from "./contracts/cycling-durability.ts";
-export type { LoggedSetComparison, LoggedSetExercise } from "./contracts/logged-set-comparison.ts";
+export type {
+  CachedLoggedSetComparison,
+  LoggedSetComparison,
+  LoggedSetExercise,
+} from "./contracts/logged-set-comparison.ts";
 // Climbing router types
 export type {
   ClimbingGradeProgressionRow,
