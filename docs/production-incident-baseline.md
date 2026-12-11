@@ -42681,3 +42681,63 @@ mutation score to 100%. Both real migration tests passed.
   [First admission failure](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-83/events/31e0e7420e7d47b28352558e7a99ecc5/)
   · [Pinned dbt adapter](https://github.com/ClickHouse/dbt-clickhouse/blob/v1.10.3/dbt/include/clickhouse/macros/materializations/table.sql#L376)
   · [Verified recovery procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
+
+### Approved recovery on December 11
+
+- An earlier release failed during Terraform initialization and skipped the
+  server stack and receipt finalizer. Its pending deployment `8462100254`
+  blocked subsequent releases at target resolution. After confirming that
+  web and worker still matched the last verified image, the operator approved
+  marking that exact receipt inactive. The canonical web-stack release then
+  deployed #3673 and finalized successful receipt `8478315687`. ClickHouse
+  applied migration 0138 at 17:41:33 UTC.
+  [Failed prerequisite](https://github.com/Asherlc/dofek/actions/runs/48711655908/job/149736843104)
+  · [Blocked publisher](https://github.com/Asherlc/dofek/actions/runs/48831885978/job/150148272195)
+  · [Verified release](https://github.com/Asherlc/dofek/actions/runs/48833632794).
+- The operator drained seven services and the standalone resync, verified the
+  original executor and Postgres backend had terminated, and observed zero
+  active or queued ClickHouse requests and zero unfinished account erasures.
+  One scoped ClickHouse mutation seeded only the `sensor_replay_at` column
+  for the 1,246 verified activity versions. Each predecessor preserved the
+  original sensor inputs and supplied the conservative timestamp proxy.
+  Read-back matched all 1,246 timestamps with zero rows seeded outside that
+  cohort. One advisory-locked Postgres update marked the abandoned execution
+  terminal and quiescent. The replacement admitted the original
+  `analytics-build` reservation `2026-12-11 02:58:09.966057 UTC`.
+  [Migration and recovery boundary](clickhouse-read-model-deploy-runbook.md#activity-sensor-replay-timestamp-rollout).
+- Both sensor batches finished. The December 11 insert
+  `081e9924-6529-437e-90f8-fec7ec6f4cc5` ran in 31.582 seconds, read
+  628,044,887 rows, and wrote 171,851. The main dbt phase passed all 47 models.
+  The bounded drains and cycling power phase completed, and the recovered
+  reservation retired after 455 datasets were recorded with zero failures.
+  The 13 queued cache outcomes were recorded as skipped because no registered
+  caches needed warming. The first cycle crossed the startup readiness budget
+  during ghost-history and cache work. The task finished the cycle and exited
+  zero at 18:31:08 UTC as Swarm replaced it.
+  [Release evidence](https://github.com/Asherlc/dofek/actions/runs/48833632794)
+  · [Worker readiness implementation](../src/analytics-worker.ts).
+- Web returned HTTP 200 after the replacement admitted the original intent.
+  All publishers and the named resync returned to their recorded replica
+  counts or running state. The live ClickHouse sink moved from offset
+  `296230169` to `296249295` in the first post-restore observation and
+  the R2 archive remained current. Later Intervals.icu and Strava operations
+  completed analytics and cache processing for eight of the original
+  dataset pairs. Peloton and Withings committed fresh inputs, with five data
+  pairs still awaiting the metric-stream receipt. The original failures remain
+  in the append-only ledger.
+  [Processing evidence contract](processing-status-runbook.md#what-the-status-proves).
+- A subsequent cycle acquired a fresh reservation at 18:33:25 UTC, passed
+  both sensor batches and the cycling phase, and finished its cache step at
+  18:47:49.631 UTC. Analytics readiness returned `status=ok` with no last
+  failure. At 18:48:38 UTC, the live ClickHouse committed offset was
+  `296322647` and lag was 6,881,573 records. Lag fell from 6,931,515 at
+  18:46:50 as the sink resumed its own publication reservations. The archive
+  remained at the tip. All seven managed services were at their original
+  replica counts and public web health returned HTTP 200.
+- Follow-up work should distinguish a progressing first cycle from a stalled
+  worker in the rollout and health checks. Classification changed the general
+  activity revision used by the heart-rate coverage and location models, so
+  those consumers also need model-specific invalidation and load regression
+  tests. Add reconciliation for a pending release receipt when a prerequisite
+  conclusively failed before publication. DOFEK-SERVER-83 remains unresolved
+  while the remaining metric-stream receipts are pending.
