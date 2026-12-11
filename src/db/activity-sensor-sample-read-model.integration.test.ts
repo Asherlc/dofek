@@ -377,7 +377,8 @@ async function seedFixture(client: ClickHouseClient, targetSchema: string): Prom
       member_activity_ids Array(UUID),
       active_member_activity_ids Array(UUID) DEFAULT [],
       is_deleted UInt8,
-      refreshed_at DateTime64(9, 'UTC')
+      refreshed_at DateTime64(9, 'UTC'),
+      sensor_replay_at Nullable(DateTime64(9, 'UTC')) DEFAULT NULL
     )
     ENGINE = ReplacingMergeTree()
     ORDER BY (user_id, activity_id)`,

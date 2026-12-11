@@ -42638,18 +42638,46 @@ mutation score to 100%. Both real migration tests passed.
 ## 2026-12-11 (UTC) — Activity sensor-sample timeout after classification rollout
 
 - **Impact and evidence.** The first cycle recorded 13 failed datasets after
-  `activity_sensor_sample` completed one of two batches. ClickHouse query
-  `00637ccf-db6b-4c9e-a60b-21e4133c3508` for the December 11 batch read
-  956,221,028 rows and wrote zero rows before failing with code 159,
-  `TIMEOUT_EXCEEDED`, at the four-minute query limit. The activity
-  classification model had already published the corrected row.
-  [ClickHouse query log](https://clickhouse.com/docs/operations/system-tables/query_log)
-  · [Activity sensor model](../analytics/models/read_models/activity_sensor_sample.sql).
+  `activity_sensor_sample` completed one of two batches.
+  `cycling_activity_power_metrics` did not run. The affected user count is
+  unknown. ClickHouse query `00637ccf-db6b-4c9e-a60b-21e4133c3508` for the
+  December 11 batch read 956,221,028 rows and wrote zero rows before failing at
+  03:07:58 UTC with code 159, `TIMEOUT_EXCEEDED`, at the four-minute query limit.
+  The activity classification model had already published the corrected row on
+  release `5d0df5890`. Sentry recorded the child failure (8N) and then the build
+  failure (8M) in the same trace.
+  [Sentry trace](https://east-bay-software.sentry.io/explore/traces/trace/b18b00e3f5d547cb84e850677b1632dd)
+  · [ClickHouse query log](https://clickhouse.com/docs/operations/system-tables/query_log).
+- **Cause and verified scope.** The rollout published 1,246 group revisions at
+  03:02:13 UTC. Every retained before-and-after pair changed canonical type or
+  modality and had identical sensor inputs, including time bounds, source sync
+  time, membership, active membership, deletion state, and the `climbing_log`
+  flag. The sensor model uses the general group refresh timestamp, so it
+  selected 8,878,502 historical replay keys. The same batch and query hash had
+  completed in 19.068 seconds at 02:37:49 UTC with 169,690 replay keys. The
+  failed run used #3575's materialized replay inputs. The processor profile
+  attributed 82.544 seconds to the historical `deduped_sensor` read and 95.690
+  seconds to two `sensor_scalar_sample` fallback reads. Published-sample reads
+  accounted for 3.951 seconds of processor work.
+  [Classification change](https://github.com/Asherlc/dofek/pull/3659)
+  · [Deployed replay query](https://github.com/Asherlc/dofek/blob/5d0df5890541c8df6be89e0a002afe0d2f088b37/analytics/models/read_models/activity_sensor_sample.sql#L118)
+  · [Replay materialization](https://github.com/Asherlc/dofek/pull/3575)
+  · [ClickHouse processor profile](https://clickhouse.com/docs/operations/system-tables/processors_profile_log).
 - **Remaining risk and follow-up.** The next build refused admission for
-  `metric-stream-source`. PostgreSQL recorded owner
+  `metric-stream-source` at 03:13:40 UTC (83). PostgreSQL recorded owner
   `0c179cd8-5b53-4199-b1cd-faa8bfaa11f6` with intent `analytics-build`,
-  `quiescent=false`, `query_terminal=false`, and a null `query_id`. The
-  replay's scan size still needs diagnosis. The ownership guard remains in
-  force. Recover only after an approved publisher pause and proof that the
-  prior executor and its requests have terminated.
-  [Verified recovery procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
+  `quiescent=false`, `query_terminal=false`, and a null `query_id`. That owner
+  remained nonterminal at 05:38:26 UTC, when its PostgreSQL backend was absent.
+  The proposed sensor-only refresh timestamp awaits approval and validation.
+  In the failed window, using the current group timestamp for legacy rows
+  would select the same cohort again. Using each verified predecessor timestamp
+  would leave 211 groups and 275,394 published sample keys in the two-day
+  replay. The true historical sensor timestamps are unknown. Any correction
+  needs separate approval and exact-version evidence. Drain the old dbt
+  writers before adding the column because the pinned adapter builds its
+  append column list from the destination schema. Recover only after an
+  approved publisher pause and proof that the prior executor and its requests
+  have terminated.
+  [First admission failure](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-83/events/31e0e7420e7d47b28352558e7a99ecc5/)
+  · [Pinned dbt adapter](https://github.com/ClickHouse/dbt-clickhouse/blob/v1.10.3/dbt/include/clickhouse/macros/materializations/table.sql#L376)
+  · [Verified recovery procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
