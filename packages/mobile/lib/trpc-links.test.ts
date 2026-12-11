@@ -101,6 +101,34 @@ describe("createMobileTrpcLinks", () => {
     expect(timelineSignal).toMatchObject({ aborted: true });
   });
 
+  it("keeps workloadRatio independent while other requests batch", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const results = [{ result: { data: {} } }];
+      return Response.json(url.searchParams.has("batch") ? results : results[0]);
+    });
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({
+        url: "https://dofek.test/api/trpc",
+        fetch: fetchImpl,
+        methodOverride: "POST",
+      }),
+    });
+    void client.query("recovery.workloadRatio", { days: 7, endDate: "2026-12-08" });
+    void client.query("processing.status");
+
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+
+    const urls = fetchImpl.mock.calls.map(([input]) => new URL(String(input)));
+    expect(urls.filter((url) => !url.searchParams.has("batch")).map((url) => url.pathname)).toEqual(
+      ["/api/trpc/recovery.workloadRatio"],
+    );
+    expect(urls.filter((url) => url.searchParams.has("batch")).map((url) => url.pathname)).toEqual([
+      "/api/trpc/processing.status",
+    ]);
+    expect(fetchImpl.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "POST"]);
+  });
+
   it("keeps dashboard and timeline requests independent and batches other requests by operation type", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
