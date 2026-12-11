@@ -499,7 +499,7 @@ merged_raw AS (
       raw_entry.key,
       raw_entry.value,
       ROW_NUMBER() OVER (
-        PARTITION BY fg.group_id, raw_entry.key ORDER BY r.prio ASC
+        PARTITION BY fg.group_id, raw_entry.key ORDER BY r.prio ASC, r.id ASC
       ) AS rn
     FROM final_groups AS fg
     INNER JOIN ranked AS r ON fg.activity_id = r.id
@@ -535,7 +535,7 @@ group_source_external_ids AS (
           NULLIF(TRIM(r.source_name), '')
         )
       )
-      ORDER BY r.provider_id
+      ORDER BY r.provider_id, r.id
     ) AS source_external_ids
   FROM final_groups AS fg
   INNER JOIN ranked AS r ON fg.activity_id = r.id

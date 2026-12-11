@@ -118,4 +118,68 @@ describe("fitness.v_activity per-group work", () => {
     visit(plan);
     expect(worstNodeWork).toBeLessThan(MAX_SINGLE_NODE_WORK);
   });
+
+  // Isolated from the per-group work check above: its own database, cleaned
+  // up in finally, so it neither depends on nor disturbs that test's groups
+  // regardless of execution order. Both members share one provider and its
+  // priority, so the lowest activity ID must win the conflicting raw key and
+  // come first in source_external_ids, matching the name, notes, effort, and
+  // representative tie-breaks.
+  it("breaks same-provider raw and external-ID ties by ascending activity ID", async () => {
+    const tieContext = await setupTestDatabase();
+    try {
+      const tieGroupCount = 120;
+      await tieContext.db.execute(sql`INSERT INTO fitness.provider (id, name)
+        VALUES ('whoop', 'WHOOP')
+        ON CONFLICT (id) DO NOTHING`);
+      await tieContext.db.execute(sql`INSERT INTO fitness.activity_group (id, user_id)
+        SELECT ('20000000-0000-4000-8000-' || lpad(fixture::text, 12, '0'))::uuid,
+          ${TEST_USER_ID}::uuid
+        FROM generate_series(1, ${tieGroupCount}) AS fixture
+        ON CONFLICT DO NOTHING`);
+      // Insert the higher-ID members first (id_offset 1 before id_offset 0) so
+      // insertion order disagrees with ascending activity ID.
+      await tieContext.db.execute(sql`INSERT INTO fitness.activity (
+        id, group_id, user_id, provider_id, external_id, canonical_type, provider_type,
+        started_at, ended_at, raw
+      ) SELECT
+        ('20000000-0000-4000-8000-' || lpad((1000 + fixture * 2 + member.id_offset)::text, 12, '0'))::uuid,
+        ('20000000-0000-4000-8000-' || lpad(fixture::text, 12, '0'))::uuid,
+        ${TEST_USER_ID}::uuid, 'whoop', 'tie-' || member.label || '-' || fixture, 'cardio', 'Cardio',
+        '2026-09-02T10:00:00Z'::timestamptz, '2026-09-02T11:00:00Z'::timestamptz,
+        jsonb_build_object('tieMarker', member.label || '-' || fixture)
+        FROM (VALUES ('high', 1), ('low', 0)) AS member(label, id_offset)
+        CROSS JOIN generate_series(1, ${tieGroupCount}) AS fixture
+        ORDER BY member.id_offset DESC
+        ON CONFLICT DO NOTHING`);
+
+      const rows = await executeWithSchema(
+        tieContext.db,
+        z.object({
+          id: z.string(),
+          tie_marker: z.string(),
+          first_external_id: z.string(),
+          second_external_id: z.string(),
+        }),
+        sql`SELECT id,
+            raw ->> 'tieMarker' AS tie_marker,
+            source_external_ids -> 0 ->> 'externalId' AS first_external_id,
+            source_external_ids -> 1 ->> 'externalId' AS second_external_id
+          FROM fitness.v_activity
+          WHERE id IN (
+            SELECT ('20000000-0000-4000-8000-' || lpad(fixture::text, 12, '0'))::uuid
+            FROM generate_series(1, ${tieGroupCount}) AS fixture
+          )`,
+      );
+      expect(rows).toHaveLength(tieGroupCount);
+      for (const row of rows) {
+        const fixture = Number.parseInt(row.id.slice(-12), 10);
+        expect(row.tie_marker).toBe(`low-${fixture}`);
+        expect(row.first_external_id).toBe(`tie-low-${fixture}`);
+        expect(row.second_external_id).toBe(`tie-high-${fixture}`);
+      }
+    } finally {
+      await tieContext.cleanup();
+    }
+  });
 });
