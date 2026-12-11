@@ -1,5 +1,58 @@
 # Production Incident Baseline
 
+## 2026-12-11 (UTC) — Floating PeerDB catalog image interrupts CDC (DOFEK-SERVER-3B)
+
+- **Impact and recovery.** The CDC health monitor saw inactive PeerDB
+  replication slots with reserved WAL on November 18 at 23:14:39.540 (provider
+  inventory and sensor priority), November 23 at 01:24:45.725 (sensor priority),
+  and December 8 at 05:28:51.879 (all three flows). The affected flows had
+  normalized new batches by 23:19:38.453, 01:31:16.975, and 05:33:51.873,
+  respectively. The December 8 deployment passed its CDC causal markers at
+  05:36:47. On December 11, all three slots were active with reserved WAL,
+  the health monitor passed, and synced and normalized cursors matched with
+  no pending batch. Sentry recorded zero attributed users. The exact
+  replication interruption durations and any user-visible staleness remain
+  unverified.
+  [November 18 event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-3B/events/94e5dd090ec2450d9b6cbe985e4aa13c/)
+  · [November 23 event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-3B/events/f700e79c4b204637aaab3a01a6fbc0fb/)
+  · [December 8 event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-3B/events/017ef566a6d042d1965f9e7ac7e6af36/).
+- **Root cause.** `Apply dependency stack before migrations` resolved a new
+  multi-architecture index for `postgres:18-alpine` and Swarm replaced the
+  single PeerDB catalog task on each of the three releases. The retained task
+  specs differ only at `ContainerSpec.Image`. The November 23 replacement
+  selected the same ARM64 image as its predecessor. The December 8 task
+  was created at 05:28:15.409. Temporal logged `connect: connection refused`
+  to the catalog at 05:28:18.891, then a catalog DNS failure at 05:28:18.990.
+  The health check found all three slots inactive with 87,696 retained WAL
+  bytes each. Later index changes on December 9 and 11 again replaced the
+  catalog task while selecting the same ARM64 image as on December 8.
+  [November 18 deploy](https://github.com/Asherlc/dofek/actions/runs/44417812218/job/135203785486)
+  · [November 23 deploy](https://github.com/Asherlc/dofek/actions/runs/45076129674/job/137426725800)
+  · [December 8 deploy](https://github.com/Asherlc/dofek/actions/runs/47992565792/job/147228988455)
+  · [Docker image resolution](https://docs.docker.com/reference/cli/docker/stack/deploy/).
+- **Stock reproduction.** An isolated ARM64 Swarm on Docker Engine 29.5.2
+  ran the production catalog service definition with a synthetic password,
+  a disposable volume, and an unrelated service. `docker pull --platform
+  linux/arm64` resolved the current pinned index to ARM64 manifest
+  `sha256:529fa6f100dd3362fc5b69b5202def03967083406037ab20033ad0748ac70d0a`.
+  After `docker stack config -c /tmp/stack.yml` passed, the fixture used
+  `docker stack deploy -c /tmp/stack.yml --with-registry-auth --detach=true dofek3b`
+  to move from the December 9 index
+  `sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411`
+  to the floating alias. Swarm replaced the catalog task with the same ARM64
+  manifest. A second redeploy with the exact pin below rolled the unrelated
+  service and preserved the catalog task ID, manifest, and seeded row.
+- **Proposed prevention.** Deployment approval is pending. Pin the stack
+  and existing prefetch to the live reference
+  `postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58`.
+  It matches the official `18.7-alpine3.25` index and the current production
+  PostgreSQL 18.7 / Alpine 3.25.0 container. On the first authorized release,
+  verify that the catalog task and ARM64 manifest stay in place, all slots
+  remain active, normalization advances, and the CDC causal markers pass.
+  [Official image source](https://github.com/docker-library/postgres/tree/d01214e73b32f5c9795c54fc70ee169fbb9ea03d/18/alpine3.25)
+  · [Stack definition](../deploy/docker-compose.yml#L568)
+  · [Prefetch](../.github/workflows/deploy-web-stack.yml#L677).
+
 ## 2026-12-09 (UTC) — WHOOP disk-write warnings recur after direct chunk uploads
 
 - **Impact and evidence.** DOFEK-MOBILE-2Z reached five occurrences for one
