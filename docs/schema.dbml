@@ -544,6 +544,8 @@ table fitness.activity_group {
   id uuid [pk, not null, default: `gen_random_uuid()`]
   user_id uuid [not null]
   anchor_activity_id uuid
+  confirmed_recording_activity_id uuid
+  manual_merge_canonical_type canonical_activity_type
   created_at "timestamp with time zone" [not null, default: `now()`]
   manual_merge boolean [not null, default: false]
 

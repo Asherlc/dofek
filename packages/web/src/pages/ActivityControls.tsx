@@ -3,6 +3,7 @@ import {
   type ActivityAgendaPreset,
   isActivityAgendaPreset,
 } from "@dofek/format/activity-agenda";
+import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { formatActivityTypeLabel } from "@dofek/training/training";
 import { useId } from "react";
 
@@ -24,6 +25,10 @@ export interface ActivityControlsProps {
   selectedVisibleCount: number;
   mergeEligible: boolean;
   mergePending: boolean;
+  mergePreview?: { sourceName: string; activityType: string } | null;
+  mergePreviewChecking?: boolean;
+  mergePreviewError?: unknown;
+  isYogaStretchingPair?: boolean;
   mixedTypes: boolean;
   deletePending: boolean;
   restorePending: boolean;
@@ -56,6 +61,10 @@ export function ActivityControls({
   selectedVisibleCount,
   mergeEligible,
   mergePending,
+  mergePreview,
+  mergePreviewChecking,
+  mergePreviewError,
+  isYogaStretchingPair,
   mixedTypes,
   deletePending,
   restorePending,
@@ -126,13 +135,16 @@ export function ActivityControls({
           ) : confirmMerge ? (
             <>
               <span className="text-xs text-muted">
-                Merge selected activities into one activity spanning their times? Original provider
-                records remain.
+                {mergePreview
+                  ? `Keep ${mergePreview.sourceName} · ${formatActivityTypeLabel(mergePreview.activityType)} and its recorded time. Both source records will remain.`
+                  : "Merge selected activities into one activity spanning their times? Original provider records remain."}
               </span>
               <button
                 type="button"
                 onClick={onConfirmMerge}
-                disabled={mergePending || !mergeEligible}
+                disabled={
+                  mergePending || !mergeEligible || mergePreviewChecking || !!mergePreviewError
+                }
                 className="px-3 py-1.5 text-xs rounded bg-accent text-on-accent disabled:opacity-50"
               >
                 {mergePending ? "Merging..." : "Confirm Merge"}
@@ -143,13 +155,29 @@ export function ActivityControls({
               <button
                 type="button"
                 onClick={onMergeSelected}
-                disabled={!mergeEligible || mergePending}
-                title={mixedTypes ? "Selected activities must have the same type" : undefined}
+                disabled={
+                  !mergeEligible || mergePending || mergePreviewChecking || !!mergePreviewError
+                }
+                title={
+                  mixedTypes && !isYogaStretchingPair
+                    ? "Selected activities must have the same type"
+                    : undefined
+                }
                 className="px-3 py-1.5 text-xs rounded bg-accent text-on-accent disabled:opacity-50"
               >
                 Merge
               </button>
-              {mixedTypes ? (
+              {mergePreviewChecking ? (
+                <span className="text-xs text-muted">
+                  Checking whether these activities can be merged…
+                </span>
+              ) : mergePreviewError ? (
+                <span className="text-xs text-red-400" role="alert">
+                  {userFacingErrorMessage(mergePreviewError)}
+                </span>
+              ) : isYogaStretchingPair && mergePreview === null ? (
+                <span className="text-xs text-muted">These activities could not be merged.</span>
+              ) : mixedTypes && !isYogaStretchingPair ? (
                 <span className="text-xs text-muted">Select activities of one type to merge.</span>
               ) : null}
               {showHidden ? (

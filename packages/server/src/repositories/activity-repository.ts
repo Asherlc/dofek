@@ -37,6 +37,20 @@ function activityNotFoundError(): TRPCError {
   return new TRPCError({ code: "NOT_FOUND", message: "Activity not found" });
 }
 
+const mergePreviewRowSchema = z.object({
+  original_group_id: z.string(),
+  original_activity_id: z.string(),
+  source_name: z.string(),
+  activity_type: z.string(),
+});
+
+export interface ActivityMergePreview {
+  readonly originalGroupId: string;
+  readonly originalActivityId: string;
+  readonly sourceName: string;
+  readonly activityType: string;
+}
+
 const powerCurveSampleSchema = z.object({
   activity_id: z.string(),
   activity_date: z.string(),
@@ -683,9 +697,91 @@ export class ActivityRepository extends BaseRepository {
     return { deletedCount: uniqueActivityIds.length, memberActivityIds };
   }
 
+  /**
+   * Identify the recording to keep for a visible Yoga/Stretching pair. Uses the
+   * same recording-app evidence as reconciliation but only requires a positive
+   * overlap, so a manually merged pair with a small time shift still qualifies.
+   */
+  async findMergePreview(activityIds: string[]): Promise<ActivityMergePreview | null> {
+    const ids = [...new Set(activityIds)];
+    if (ids.length !== 2) return null;
+    const rows = await this.query(
+      mergePreviewRowSchema,
+      sql`
+      WITH selected_groups AS (
+        SELECT id, canonical_type, member_activity_ids
+        FROM fitness.v_activity_group
+        WHERE user_id = ${this.userId}::uuid
+          AND id IN (${sql.join(
+            ids.map((id) => sql`${id}::uuid`),
+            sql`, `,
+          )})
+          ${this.timestampAccessPredicate(sql`started_at`)}
+      ), eligible_groups AS (
+        SELECT COUNT(*) = 2
+          AND COUNT(*) FILTER (WHERE canonical_type = 'yoga') = 1
+          AND COUNT(*) FILTER (WHERE canonical_type = 'stretching') = 1 AS ok
+        FROM selected_groups
+      ), active_members AS (
+        SELECT a.id, a.group_id, a.provider_id, a.provider_type, a.canonical_type,
+          a.started_at, a.ended_at, a.source_name, a.name, a.raw
+        FROM selected_groups AS sg
+        CROSS JOIN LATERAL unnest(sg.member_activity_ids) AS member(member_activity_id)
+        JOIN fitness.activity AS a ON a.id = member.member_activity_id
+          AND a.user_id = ${this.userId}::uuid
+          AND a.deleted_at IS NULL AND a.provider_absent_at IS NULL
+      ), pairs AS (
+        SELECT
+          recording.group_id AS original_group_id,
+          recording.id AS original_activity_id,
+          recording.canonical_type AS activity_type,
+          COALESCE(
+            NULLIF(BTRIM(recording.source_name), ''),
+            NULLIF(BTRIM(recording.raw ->> 'sourceName'), '')
+          ) AS source_name,
+          fitness.activity_recording_app_match(
+            recording.source_name, recording.raw,
+            imported.source_name, imported.name, imported.raw
+          ) AS app_match
+        FROM active_members AS recording
+        JOIN active_members AS imported
+          ON recording.group_id <> imported.group_id
+          AND recording.provider_id <> imported.provider_id
+          AND recording.provider_type <> 'climbing_log'
+          AND imported.provider_type <> 'climbing_log'
+          AND (
+            (recording.canonical_type = 'yoga' AND imported.canonical_type = 'stretching')
+            OR (recording.canonical_type = 'stretching' AND imported.canonical_type = 'yoga')
+          )
+          AND recording.ended_at IS NOT NULL AND imported.ended_at IS NOT NULL
+          AND EXTRACT(EPOCH FROM (recording.ended_at - recording.started_at)) > 0
+          AND EXTRACT(EPOCH FROM (recording.ended_at - recording.started_at))
+            = EXTRACT(EPOCH FROM (imported.ended_at - imported.started_at))
+          AND recording.started_at < imported.ended_at
+          AND recording.ended_at > imported.started_at
+        WHERE (SELECT ok FROM eligible_groups)
+      )
+      SELECT original_group_id::text AS original_group_id,
+        original_activity_id::text AS original_activity_id,
+        source_name, activity_type
+      FROM pairs WHERE app_match IS NOT NULL AND source_name IS NOT NULL
+      LIMIT 2`,
+    );
+    if (rows.length !== 1) return null;
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      originalGroupId: row.original_group_id,
+      originalActivityId: row.original_activity_id,
+      sourceName: row.source_name,
+      activityType: row.activity_type,
+    };
+  }
+
   /** Merge visible activity groups while preserving their provider source rows. */
   async mergeActivities(
     activityIds: string[],
+    originalActivityId?: string,
   ): Promise<{ groupId: string; memberActivityIds: string[]; affectedGroupIds: string[] }> {
     const ids = [...new Set(activityIds)];
     await this.db.execute(
@@ -707,21 +803,77 @@ export class ActivityRepository extends BaseRepository {
           "Some selected activities are no longer visible. Refresh the activity list and try again.",
       });
     }
-    if (new Set(selected.map((row) => row.canonical_type)).size !== 1) {
+    const mixedTypes = new Set(selected.map((row) => row.canonical_type)).size !== 1;
+    if (!mixedTypes && originalActivityId) {
       throw new TRPCError({
         code: "PRECONDITION_FAILED",
-        message: "Selected activities must have the same type.",
+        message:
+          "The confirmed original no longer applies. Refresh the activity list and try again.",
       });
     }
-    const retained = [...selected].sort(
-      (a, b) => a.started_at.localeCompare(b.started_at) || a.id.localeCompare(b.id),
-    )[0];
+    let retained: { id: string; canonical_type: string; started_at: string } | undefined;
+    if (mixedTypes) {
+      const preview = await this.findMergePreview(ids);
+      if (!preview) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Selected activities must have the same type.",
+        });
+      }
+      if (!originalActivityId || originalActivityId !== preview.originalActivityId) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Confirm the original activity before merging these types.",
+        });
+      }
+      retained = selected.find((row) => row.id === preview.originalGroupId);
+      if (!retained) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Confirm the original activity before merging these types.",
+        });
+      }
+    } else {
+      retained = [...selected].sort(
+        (a, b) => a.started_at.localeCompare(b.started_at) || a.id.localeCompare(b.id),
+      )[0];
+    }
     if (!retained)
       throw new TRPCError({
         code: "BAD_REQUEST",
         message: "Select at least two activities to merge.",
       });
     const groupIds = selected.map((row) => row.id);
+    // An ordinary same-type span merge clears the confirmed original, but a
+    // selected group carrying one (or a prior manual classification) has
+    // already had its classification chosen by the user: persist the common
+    // selected type so the span merge cannot silently retype the group to
+    // its representative's type.
+    let manualMergeCanonicalType: string | null = null;
+    if (!mixedTypes) {
+      const storedDecisions = await this.query(
+        z.object({
+          confirmed_recording_activity_id: z.guid().nullable(),
+          manual_merge_canonical_type: z.string().nullable(),
+        }),
+        sql`SELECT confirmed_recording_activity_id,
+          manual_merge_canonical_type::text AS manual_merge_canonical_type
+        FROM fitness.activity_group WHERE user_id = ${this.userId}::uuid
+          AND id IN (${sql.join(
+            groupIds.map((id) => sql`${id}::uuid`),
+            sql`, `,
+          )})`,
+      );
+      if (
+        storedDecisions.some(
+          (row) =>
+            row.confirmed_recording_activity_id !== null ||
+            row.manual_merge_canonical_type !== null,
+        )
+      ) {
+        manualMergeCanonicalType = retained.canonical_type;
+      }
+    }
     const members = await this.query(
       z.object({ id: z.string() }),
       sql`SELECT id::text AS id
@@ -739,8 +891,17 @@ export class ActivityRepository extends BaseRepository {
           sql`, `,
         )})
         AND group_id <> ${retained.id}::uuid`);
-    await this.db.execute(sql`UPDATE fitness.activity_group SET manual_merge = true
-      WHERE user_id = ${this.userId}::uuid AND id = ${retained.id}::uuid`);
+    if (mixedTypes) {
+      await this.db.execute(
+        sql`UPDATE fitness.activity_group SET manual_merge = true, confirmed_recording_activity_id = ${originalActivityId}::uuid, manual_merge_canonical_type = NULL
+          WHERE user_id = ${this.userId}::uuid AND id = ${retained.id}::uuid`,
+      );
+    } else {
+      await this.db.execute(
+        sql`UPDATE fitness.activity_group SET manual_merge = true, confirmed_recording_activity_id = NULL, manual_merge_canonical_type = ${manualMergeCanonicalType}::fitness.canonical_activity_type
+          WHERE user_id = ${this.userId}::uuid AND id = ${retained.id}::uuid`,
+      );
+    }
     for (const retiredId of groupIds.filter((id) => id !== retained.id)) {
       await this.db.execute(sql`UPDATE fitness.activity_group_alias SET group_id = ${retained.id}::uuid
         WHERE user_id = ${this.userId}::uuid AND group_id = ${retiredId}::uuid`);

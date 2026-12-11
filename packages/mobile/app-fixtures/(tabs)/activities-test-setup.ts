@@ -46,6 +46,7 @@ export const activityMocks: {
     | undefined;
   bulkDeleteMutateAsync: CallableVitestMock;
   mergeMutateAsync: CallableVitestMock;
+  mergePreviewQuery: CallableVitestMock;
   mockMergeShouldFail: boolean;
   invalidateWeekList: CallableVitestMock;
   invalidateActivityOverview: CallableVitestMock;
@@ -86,6 +87,7 @@ export const activityMocks: {
   overviewOptions: undefined,
   bulkDeleteMutateAsync: vi.fn(),
   mergeMutateAsync: vi.fn(),
+  mergePreviewQuery: vi.fn(),
   mockMergeShouldFail: false,
   invalidateWeekList: vi.fn(),
   invalidateActivityOverview: vi.fn(),
@@ -232,6 +234,10 @@ vi.mock("../../lib/trpc", () => ({
     },
     activity: {
       images: { useQuery: mockImagesQuery },
+      mergePreview: {
+        useQuery: (input: unknown, options: unknown) =>
+          activityMocks.mergePreviewQuery(input, options),
+      },
       merge: {
         useMutation: (options?: {
           onSuccess?: () => Promise<void> | void;
@@ -360,6 +366,13 @@ beforeEach(() => {
   activityMocks.bulkDeleteMutateAsync = vi.fn();
   activityMocks.mergeMutateAsync = vi.fn();
   activityMocks.mockMergeShouldFail = false;
+  activityMocks.mergePreviewQuery = vi.fn();
+  activityMocks.mergePreviewQuery.mockReturnValue({
+    data: undefined,
+    isLoading: false,
+    isError: false,
+    error: null,
+  });
   activityMocks.invalidateWeekList = vi.fn();
   activityMocks.invalidateActivityOverview = vi.fn();
   activityMocks.invalidateCalendarData = vi.fn();

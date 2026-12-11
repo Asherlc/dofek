@@ -12,6 +12,8 @@ const memberSchema = z.object({
   overlapping_activity_ids: z.array(z.guid()),
   manual_merge: z.boolean(),
   manual_merge_anchor_id: z.guid(),
+  confirmed_recording_activity_id: z.guid().nullable(),
+  manual_merge_canonical_type: z.string().nullable(),
 });
 const aliasSchema = z.object({ alias_id: z.guid(), group_id: z.guid() });
 
@@ -41,6 +43,7 @@ export async function reconcileActivityGroups(
     sql`
     WITH active AS MATERIALIZED (
       SELECT a.id, a.group_id, a.created_at, g.created_at AS group_created_at, g.manual_merge,
+        g.confirmed_recording_activity_id, g.manual_merge_canonical_type,
         first_value(a.id) OVER (PARTITION BY g.id ORDER BY a.created_at, a.id) AS manual_merge_anchor_id,
         first_value(a.id) OVER (PARTITION BY g.id ORDER BY a.created_at, a.id) AS anchor_activity_id,
         a.provider_id, a.external_id, a.canonical_type, a.provider_type, a.started_at,
@@ -129,6 +132,8 @@ export async function reconcileActivityGroups(
     SELECT active.id, active.group_id, active.created_at, active.group_created_at, active.manual_merge,
       active.manual_merge_anchor_id,
       active.anchor_activity_id,
+      active.confirmed_recording_activity_id,
+      active.manual_merge_canonical_type,
       COALESCE(overlap_edges.overlapping_activity_ids, ARRAY[]::uuid[]) AS overlapping_activity_ids
     FROM active LEFT JOIN overlap_edges ON overlap_edges.activity_id = active.id`,
   );
@@ -143,6 +148,7 @@ export async function reconcileActivityGroups(
     ]),
   );
   const originalGroups = new Map(members.map((member) => [member.id, member.group_id]));
+  const membersById = new Map(members.map((member) => [member.id, member]));
   const storedAliases = await executeWithSchema(
     transaction,
     aliasSchema,
@@ -205,6 +211,79 @@ export async function reconcileActivityGroups(
       );
     }
     if (component.memberIds.every((id) => originalGroups.get(id) === groupId)) continue;
+    // Preserve a single clear confirmed original across merges. Inactivity
+    // never clears it here; the serving view falls back while the member is
+    // inactive and becomes effective again on reactivation. The IS NULL guard
+    // retains the target group's preexisting decision, even if its confirmed
+    // member is currently inactive. Ambiguous multiple candidates are skipped.
+    const componentMemberIds = new Set(component.memberIds);
+    const confirmedIds = new Set<string>();
+    for (const memberId of component.memberIds) {
+      const confirmedId = membersById.get(memberId)?.confirmed_recording_activity_id;
+      if (confirmedId && componentMemberIds.has(confirmedId)) {
+        confirmedIds.add(confirmedId);
+      }
+    }
+    if (confirmedIds.size > 0) {
+      // The grouping snapshot still lists superseded HealthKit revisions as
+      // members; the serving group view excludes them. Intersect the stored
+      // candidates with the view's effective confirmed IDs so a superseded
+      // stored ID does not block transfer of a still-live one.
+      const componentGroupIds = [
+        ...new Set(
+          component.memberIds
+            .map((id) => originalGroups.get(id))
+            .filter((id): id is string => id !== undefined),
+        ),
+      ];
+      if (componentGroupIds.length > 0) {
+        const effectiveRows = await executeWithSchema(
+          transaction,
+          z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
+          sql`SELECT confirmed_recording_activity_id FROM fitness.v_activity_group
+            WHERE user_id = ${userId}::uuid
+              AND id IN (${sql.join(
+                componentGroupIds.map((id) => sql`${id}::uuid`),
+                sql`, `,
+              )})
+              AND confirmed_recording_activity_id IS NOT NULL`,
+        );
+        const effectiveIds = new Set(
+          effectiveRows.flatMap((row) =>
+            row.confirmed_recording_activity_id &&
+            confirmedIds.has(row.confirmed_recording_activity_id)
+              ? [row.confirmed_recording_activity_id]
+              : [],
+          ),
+        );
+        if (effectiveIds.size === 1) {
+          const [confirmedId] = effectiveIds;
+          await transaction.execute(
+            sql`UPDATE fitness.activity_group SET confirmed_recording_activity_id = ${confirmedId}::uuid
+              WHERE user_id = ${userId}::uuid AND id = ${groupId}::uuid
+                AND confirmed_recording_activity_id IS NULL`,
+          );
+        }
+      }
+    }
+    // Preserve a single clear manual classification the same way: an
+    // unambiguous stored type survives automatic consolidation, an
+    // ambiguous set (or none) leaves the target untouched.
+    const manualTypes = new Set<string>();
+    for (const memberId of component.memberIds) {
+      const manualType = membersById.get(memberId)?.manual_merge_canonical_type;
+      if (manualType) manualTypes.add(manualType);
+    }
+    if (manualTypes.size === 1) {
+      const [manualType] = manualTypes;
+      if (manualType) {
+        await transaction.execute(
+          sql`UPDATE fitness.activity_group SET manual_merge_canonical_type = ${manualType}::fitness.canonical_activity_type
+            WHERE user_id = ${userId}::uuid AND id = ${groupId}::uuid
+              AND manual_merge_canonical_type IS NULL`,
+        );
+      }
+    }
     const memberIds = sql.join(
       component.memberIds.map((id) => sql`${id}::uuid`),
       sql`, `,

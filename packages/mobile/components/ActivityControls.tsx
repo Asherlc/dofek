@@ -1,4 +1,5 @@
 import { ACTIVITY_AGENDA_RANGES, type ActivityAgendaPreset } from "@dofek/format/activity-agenda";
+import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { formatActivityTypeLabel } from "@dofek/training/training";
 import { useEffect, useState } from "react";
 import { AccessibilityInfo, Platform, Text, TouchableOpacity, View } from "react-native";
@@ -17,6 +18,10 @@ export interface ActivityControlsProps {
   deletePending: boolean;
   mergePending: boolean;
   mergeEligible: boolean;
+  mergePreview?: { sourceName: string; activityType: string } | null;
+  mergePreviewChecking?: boolean;
+  mergePreviewError?: unknown;
+  isYogaStretchingPair?: boolean;
   mixedTypes: boolean;
   onActivityTypeChange: (activityType: string) => void;
   onPresetChange: (preset: ActivityAgendaPreset) => void;
@@ -37,6 +42,10 @@ export function ActivityControls({
   deletePending,
   mergePending,
   mergeEligible,
+  mergePreview,
+  mergePreviewChecking,
+  mergePreviewError,
+  isYogaStretchingPair,
   mixedTypes,
   onActivityTypeChange,
   onPresetChange,
@@ -89,20 +98,36 @@ export function ActivityControls({
           <TouchableOpacity
             style={[
               styles.deleteSelectionButton,
-              !mergeEligible || mergePending ? styles.disabledAction : null,
+              !mergeEligible || mergePending || mergePreviewChecking || mergePreviewError
+                ? styles.disabledAction
+                : null,
             ]}
             onPress={onMergeSelected}
-            disabled={!mergeEligible || mergePending}
+            disabled={!mergeEligible || mergePending || mergePreviewChecking || !!mergePreviewError}
             activeOpacity={0.7}
             accessibilityRole="button"
             accessibilityLabel="Merge selected activities"
-            accessibilityState={{ busy: mergePending, disabled: !mergeEligible || mergePending }}
+            accessibilityState={{
+              busy: mergePending,
+              disabled:
+                !mergeEligible || mergePending || mergePreviewChecking || !!mergePreviewError,
+            }}
           >
             <Text style={styles.deleteSelectionButtonText}>
               {mergePending ? "Merging..." : "Merge"}
             </Text>
           </TouchableOpacity>
-          {mixedTypes ? (
+          {mergePreviewChecking ? (
+            <Text style={styles.selectionGuidance}>
+              Checking whether these activities can be merged…
+            </Text>
+          ) : mergePreviewError ? (
+            <Text style={styles.selectionGuidance}>
+              {userFacingErrorMessage(mergePreviewError)}
+            </Text>
+          ) : isYogaStretchingPair && mergePreview === null ? (
+            <Text style={styles.selectionGuidance}>These activities could not be merged.</Text>
+          ) : mixedTypes && !isYogaStretchingPair ? (
             <Text style={styles.selectionGuidance}>Select activities of one type to merge.</Text>
           ) : null}
           <TouchableOpacity

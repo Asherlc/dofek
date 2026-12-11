@@ -1354,6 +1354,12 @@ describe("activityRouter", () => {
             started_at: "2026-09-20T08:00:00Z",
           })),
         )
+        .mockResolvedValueOnce(
+          groupIds.map(() => ({
+            confirmed_recording_activity_id: null,
+            manual_merge_canonical_type: null,
+          })),
+        )
         .mockResolvedValueOnce([{ id: "member-a" }, { id: "member-b" }])
         .mockResolvedValue([]);
       const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });

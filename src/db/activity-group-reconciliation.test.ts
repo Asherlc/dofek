@@ -17,6 +17,8 @@ function memberRow(id: string, groupId = group, anchorId = first) {
     created_at: createdAt,
     group_created_at: createdAt,
     anchor_activity_id: anchorId,
+    confirmed_recording_activity_id: null,
+    manual_merge_canonical_type: null,
     overlapping_activity_ids: [],
     manual_merge: false,
     manual_merge_anchor_id: anchorId,
@@ -49,6 +51,8 @@ describe("activity group reconciliation adapter", () => {
           created_at: createdAt,
           group_created_at: createdAt,
           anchor_activity_id: first,
+          confirmed_recording_activity_id: null,
+          manual_merge_canonical_type: null,
           overlapping_activity_ids: [second],
           manual_merge: false,
           manual_merge_anchor_id: first,
@@ -59,6 +63,8 @@ describe("activity group reconciliation adapter", () => {
           created_at: "2026-09-02T10:00:00Z",
           group_created_at: "2026-09-02T10:00:00Z",
           anchor_activity_id: second,
+          confirmed_recording_activity_id: null,
+          manual_merge_canonical_type: null,
           overlapping_activity_ids: [],
           manual_merge: false,
           manual_merge_anchor_id: second,
@@ -203,6 +209,85 @@ describe("activity group reconciliation adapter", () => {
       "Activity group alias cycle",
     );
     expect(database.queries().filter((query) => /INSERT|UPDATE/.test(query.sql))).toEqual([]);
+  });
+
+  it("transfers a single manual merge classification to the consolidation target", async () => {
+    const database = databaseWithRows([
+      [],
+      [
+        { ...memberRow(first), overlapping_activity_ids: [second] },
+        {
+          ...memberRow(second, newerGroup, second),
+          created_at: "2026-09-02T10:00:00Z",
+          group_created_at: "2026-09-02T10:00:00Z",
+          manual_merge_canonical_type: "stretching",
+        },
+      ],
+      [],
+    ]);
+    await reconcileActivityGroups(database, userId);
+    const calls = database.queries();
+    expect(
+      calls.find((call) => call.sql.includes("SET manual_merge_canonical_type"))?.params,
+    ).toEqual(["stretching", userId, group]);
+    expect(calls.some((call) => call.sql.includes("v_activity_group"))).toBe(false);
+  });
+
+  it("transfers a confirmed original only when the group view still lists it as a member", async () => {
+    const database = databaseWithRows([
+      [],
+      [
+        {
+          ...memberRow(first),
+          confirmed_recording_activity_id: first,
+          overlapping_activity_ids: [second],
+        },
+        {
+          ...memberRow(second, newerGroup, second),
+          created_at: "2026-09-02T10:00:00Z",
+          group_created_at: "2026-09-02T10:00:00Z",
+        },
+      ],
+      [],
+      [{ confirmed_recording_activity_id: first }, { confirmed_recording_activity_id: null }],
+    ]);
+    await reconcileActivityGroups(database, userId);
+    const calls = database.queries();
+    expect(calls.some((call) => call.sql.includes("v_activity_group"))).toBe(true);
+    expect(
+      calls.find((call) => call.sql.includes("SET confirmed_recording_activity_id"))?.params,
+    ).toEqual([first, userId, group]);
+  });
+
+  it("skips a confirmed original the group view no longer lists as a member", async () => {
+    const database = databaseWithRows([
+      [],
+      [
+        {
+          ...memberRow(first),
+          confirmed_recording_activity_id: first,
+          overlapping_activity_ids: [second],
+        },
+        {
+          ...memberRow(second, newerGroup, second),
+          created_at: "2026-09-02T10:00:00Z",
+          group_created_at: "2026-09-02T10:00:00Z",
+        },
+      ],
+      [],
+      // The superseded revision projects no effective confirmed ID.
+      [{ confirmed_recording_activity_id: null }, { confirmed_recording_activity_id: null }],
+    ]);
+    await reconcileActivityGroups(database, userId);
+    const calls = database.queries();
+    expect(calls.some((call) => call.sql.includes("v_activity_group"))).toBe(true);
+    expect(calls.some((call) => call.sql.includes("SET confirmed_recording_activity_id"))).toBe(
+      false,
+    );
+    // Membership still consolidates.
+    expect(
+      calls.find((call) => call.sql.includes("UPDATE fitness.activity SET group_id"))?.params,
+    ).toEqual([group, userId, first, second, group]);
   });
 
   it("rejects a merge that would close an existing alias chain", async () => {

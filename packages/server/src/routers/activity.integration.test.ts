@@ -15,6 +15,13 @@ import { createTestCallerFactory } from "./test-helpers.ts";
 
 const createActivityCaller = createTestCallerFactory(activityRouter);
 
+const MERGE_TEST_NAMES = [
+  "Merge early",
+  "Merge late",
+  "Merge preview original",
+  "Merge Recorder - Merge preview imported",
+];
+
 describe("Activity router", () => {
   let server: ReturnType<import("express").Express["listen"]>;
   let baseUrl: string;
@@ -33,7 +40,10 @@ describe("Activity router", () => {
     const staleGroups = await testCtx.db.execute<{
       group_id: string;
     }>(sql`SELECT DISTINCT group_id::text AS group_id
-      FROM fitness.activity WHERE user_id = ${TEST_USER_ID}::uuid AND name IN ('Merge early', 'Merge late')`);
+      FROM fitness.activity WHERE user_id = ${TEST_USER_ID}::uuid AND name IN (${sql.join(
+        MERGE_TEST_NAMES.map((name) => sql`${name}`),
+        sql`, `,
+      )})`);
     const staleGroupIds = staleGroups.map((row) => row.group_id);
     if (staleGroupIds.length > 0) {
       const staleAliases = await testCtx.db.execute<{
@@ -54,7 +64,10 @@ describe("Activity router", () => {
             sql`, `,
           )}))`);
       await testCtx.db.execute(sql`DELETE FROM fitness.activity WHERE user_id = ${TEST_USER_ID}::uuid
-        AND name IN ('Merge early', 'Merge late')`);
+        AND name IN (${sql.join(
+          MERGE_TEST_NAMES.map((name) => sql`${name}`),
+          sql`, `,
+        )})`);
       const removeGroupIds = [
         ...new Set([...staleGroupIds, ...staleAliases.map((row) => row.alias_id)]),
       ];
@@ -339,11 +352,42 @@ describe("Activity router", () => {
       RETURNING id::text AS id, group_id::text AS group_id`);
   }
 
+  /** A GOWOD-style recording and its imported yoga copy, shifted by 73s by default. */
+  async function insertMixedMergePair(shiftSeconds = 73, importedDurationSeconds = 360) {
+    const nonce = crypto.randomUUID();
+    const recordingStart = Date.parse("2026-09-20T08:00:00.000Z");
+    const recordingEnd = Date.parse("2026-09-20T08:06:00.000Z");
+    const importedStart = recordingStart + shiftSeconds * 1000;
+    await testCtx.db.execute(
+      sql`INSERT INTO fitness.provider (id, name, user_id) VALUES
+        ('merge-recorder', 'Merge Recorder', ${TEST_USER_ID}),
+        ('merge-importer', 'Merge Importer', ${TEST_USER_ID})
+        ON CONFLICT (id) DO NOTHING`,
+    );
+    return testCtx.db.execute<{ id: string; group_id: string }>(sql`
+      INSERT INTO fitness.activity (
+        provider_id, user_id, external_id, canonical_type, provider_type,
+        started_at, ended_at, name, source_name, raw
+      ) VALUES
+        ('merge-recorder', ${TEST_USER_ID}, ${`${nonce}-recording`}, 'stretching', 'stretching',
+          ${new Date(recordingStart).toISOString()}, ${new Date(recordingEnd).toISOString()},
+          'Merge preview original', 'Merge Recorder',
+          '{"sourceBundle":"com.merge.recorder","sourceName":"Merge Recorder"}'::jsonb),
+        ('merge-importer', ${TEST_USER_ID}, ${`${nonce}-imported`}, 'yoga', 'yoga',
+          ${new Date(importedStart).toISOString()},
+          ${new Date(importedStart + importedDurationSeconds * 1000).toISOString()},
+          'Merge Recorder - Merge preview imported', null, '{}'::jsonb)
+      RETURNING id::text AS id, group_id::text AS group_id`);
+  }
+
   afterEach(async () => {
     const groups = await testCtx.db.execute<{
       group_id: string;
     }>(sql`SELECT DISTINCT group_id::text AS group_id
-      FROM fitness.activity WHERE user_id = ${TEST_USER_ID}::uuid AND name IN ('Merge early', 'Merge late')`);
+      FROM fitness.activity WHERE user_id = ${TEST_USER_ID}::uuid AND name IN (${sql.join(
+        MERGE_TEST_NAMES.map((name) => sql`${name}`),
+        sql`, `,
+      )})`);
     const groupIds = groups.map((row) => row.group_id);
     if (groupIds.length === 0) return;
     const aliases = await testCtx.db.execute<{
@@ -364,7 +408,10 @@ describe("Activity router", () => {
           sql`, `,
         )}))`);
     await testCtx.db.execute(sql`DELETE FROM fitness.activity WHERE user_id = ${TEST_USER_ID}::uuid
-      AND name IN ('Merge early', 'Merge late')`);
+      AND name IN (${sql.join(
+        MERGE_TEST_NAMES.map((name) => sql`${name}`),
+        sql`, `,
+      )})`);
     const allGroupIds = [...new Set([...groupIds, ...aliases.map((row) => row.alias_id)])];
     await testCtx.db.execute(sql`DELETE FROM fitness.activity_group WHERE user_id = ${TEST_USER_ID}::uuid
       AND id IN (${sql.join(
@@ -395,6 +442,14 @@ describe("Activity router", () => {
         SELECT started_at::text AS started_at, ended_at::text AS ended_at FROM fitness.v_activity WHERE id = ${inserted[0]?.group_id}::uuid`);
       expect(new Date(merged?.started_at ?? "").toISOString()).toBe("2026-09-20T08:00:00.000Z");
       expect(new Date(merged?.ended_at ?? "").toISOString()).toBe("2026-09-20T14:00:00.000Z");
+      const [storedDecisions] = await testCtx.db.execute<{
+        confirmed: string | null;
+        manual_type: string | null;
+      }>(sql`
+        SELECT confirmed_recording_activity_id::text AS confirmed,
+          manual_merge_canonical_type::text AS manual_type
+        FROM fitness.activity_group WHERE id = ${inserted[0]?.group_id}::uuid`);
+      expect(storedDecisions).toEqual({ confirmed: null, manual_type: null });
       expect(
         await testCtx.db.execute(
           sql`SELECT alias_id FROM fitness.activity_group_alias WHERE alias_id = ${inserted[1]?.group_id}::uuid AND group_id = ${inserted[0]?.group_id}::uuid`,
@@ -434,6 +489,341 @@ describe("Activity router", () => {
         )}) ORDER BY started_at`,
       );
       expect(groups.map((row) => row.group_id)).toEqual(inserted.map((row) => row.group_id));
+    });
+
+    it("merge preview identifies the confirmed original across a 73-second shifted pair", async () => {
+      const [recording, imported] = await insertMixedMergePair();
+      if (!recording || !imported) throw new Error("Failed to insert mixed merge pair");
+      expect(recording.group_id).not.toBe(imported.group_id);
+
+      const result = await query("activity.mergePreview", {
+        ids: [recording.group_id, imported.group_id],
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.result?.data).toEqual({
+        originalGroupId: recording.group_id,
+        originalActivityId: recording.id,
+        sourceName: "Merge Recorder",
+        activityType: "stretching",
+      });
+    });
+
+    it("merge preview returns null for unsupported mixed types", async () => {
+      const inserted = await insertMergePair("yoga");
+      if (inserted.length !== 2) throw new Error("Failed to insert mixed merge pair");
+
+      const result = await query("activity.mergePreview", {
+        ids: inserted.map((row) => row.group_id),
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.result?.data).toBeNull();
+    });
+
+    it("merge preview returns null without overlap or with unequal durations", async () => {
+      const [nonOverlappingRecording, nonOverlappingImported] = await insertMixedMergePair(400);
+      const [unequalRecording, unequalImported] = await insertMixedMergePair(73, 300);
+      if (
+        !nonOverlappingRecording ||
+        !nonOverlappingImported ||
+        !unequalRecording ||
+        !unequalImported
+      )
+        throw new Error("Failed to insert mixed merge pair");
+
+      const nonOverlappingResult = await query("activity.mergePreview", {
+        ids: [nonOverlappingRecording.group_id, nonOverlappingImported.group_id],
+      });
+      expect(nonOverlappingResult.result?.data).toBeNull();
+
+      const unequalResult = await query("activity.mergePreview", {
+        ids: [unequalRecording.group_id, unequalImported.group_id],
+      });
+      expect(unequalResult.result?.data).toBeNull();
+    });
+
+    it("merge preview confirms a mixed merge that retains the original group", async () => {
+      const [recording, imported] = await insertMixedMergePair();
+      if (!recording || !imported) throw new Error("Failed to insert mixed merge pair");
+      const preview = await query("activity.mergePreview", {
+        ids: [recording.group_id, imported.group_id],
+      });
+      expect(preview.result?.data).toMatchObject({ originalActivityId: recording.id });
+
+      const result = await mutation("activity.merge", {
+        ids: [recording.group_id, imported.group_id],
+        originalActivityId: recording.id,
+      });
+
+      expect(result.result?.error).toBeUndefined();
+      expect(result.result?.result?.data).toMatchObject({
+        success: true,
+        groupId: recording.group_id,
+      });
+      const membership = await testCtx.db.execute<{ group_id: string }>(sql`
+        SELECT DISTINCT group_id::text AS group_id FROM fitness.activity WHERE id IN (${sql.join(
+          [recording.id, imported.id].map((id) => sql`${id}::uuid`),
+          sql`, `,
+        )})`);
+      expect(membership).toEqual([{ group_id: recording.group_id }]);
+    });
+
+    it("merge preview rejects a mixed merge without a confirmed original", async () => {
+      const [recording, imported] = await insertMixedMergePair();
+      if (!recording || !imported) throw new Error("Failed to insert mixed merge pair");
+
+      const result = await mutation("activity.merge", {
+        ids: [recording.group_id, imported.group_id],
+      });
+
+      expect(result.result?.error?.data?.code).toBe("PRECONDITION_FAILED");
+      expect(result.result?.error?.message).toContain("Confirm the original activity");
+      const groups = await testCtx.db.execute<{ group_id: string }>(
+        sql`SELECT group_id::text AS group_id FROM fitness.activity WHERE id IN (${sql.join(
+          [recording.id, imported.id].map((id) => sql`${id}::uuid`),
+          sql`, `,
+        )}) ORDER BY started_at`,
+      );
+      expect(groups.map((row) => row.group_id)).toEqual([recording.group_id, imported.group_id]);
+    });
+
+    it("merge preview rejects a mixed merge with a mismatched original", async () => {
+      const [recording, imported] = await insertMixedMergePair();
+      if (!recording || !imported) throw new Error("Failed to insert mixed merge pair");
+
+      const result = await mutation("activity.merge", {
+        ids: [recording.group_id, imported.group_id],
+        originalActivityId: imported.id,
+      });
+
+      expect(result.result?.error?.data?.code).toBe("PRECONDITION_FAILED");
+      expect(result.result?.error?.message).toContain("Confirm the original activity");
+      const groups = await testCtx.db.execute<{ group_id: string }>(
+        sql`SELECT group_id::text AS group_id FROM fitness.activity WHERE id IN (${sql.join(
+          [recording.id, imported.id].map((id) => sql`${id}::uuid`),
+          sql`, `,
+        )}) ORDER BY started_at`,
+      );
+      expect(groups.map((row) => row.group_id)).toEqual([recording.group_id, imported.group_id]);
+    });
+
+    it("confirmed merge stores the original on the retained group and projects it until invalidated", async () => {
+      const [recording, imported] = await insertMixedMergePair();
+      if (!recording || !imported) throw new Error("Failed to insert mixed merge pair");
+      const preview = await query("activity.mergePreview", {
+        ids: [recording.group_id, imported.group_id],
+      });
+      expect(preview.result?.data).toMatchObject({ originalActivityId: recording.id });
+
+      const merged = await mutation("activity.merge", {
+        ids: [recording.group_id, imported.group_id],
+        originalActivityId: recording.id,
+      });
+      expect(merged.result?.error).toBeUndefined();
+
+      const stored = await testCtx.db.execute<{ confirmed: string | null }>(sql`
+        SELECT confirmed_recording_activity_id::text AS confirmed
+        FROM fitness.activity_group WHERE id = ${recording.group_id}::uuid`);
+      expect(stored).toEqual([{ confirmed: recording.id }]);
+
+      const projected = await testCtx.db.execute<{
+        confirmed: string | null;
+        canonical_type: string;
+        started_at: string;
+        ended_at: string;
+        canonical_id: string;
+        provider_id: string;
+        source_name: string | null;
+      }>(sql`
+        SELECT confirmed_recording_activity_id::text AS confirmed,
+          canonical_type::text AS canonical_type,
+          started_at::text AS started_at, ended_at::text AS ended_at,
+          canonical_id::text AS canonical_id, provider_id, source_name
+        FROM fitness.v_activity_group WHERE id = ${recording.group_id}::uuid`);
+      // Exactly one row for the merged multi-member group, and source_name
+      // stays with the representative (canonical_id/provider_id); the confirmed
+      // original surfaces only via primary_source_name on v_activity below.
+      expect(projected).toHaveLength(1);
+      expect(projected[0]).toMatchObject({
+        confirmed: recording.id,
+        canonical_type: "stretching",
+        started_at: "2026-09-20 08:00:00+00",
+        ended_at: "2026-09-20 08:06:00+00",
+      });
+      expect(projected[0]?.source_name).toBe(
+        projected[0]?.canonical_id === recording.id ? "Merge Recorder" : null,
+      );
+      expect(projected[0]?.provider_id).toBe(
+        projected[0]?.canonical_id === recording.id ? "merge-recorder" : "merge-importer",
+      );
+
+      const served = await testCtx.db.execute<{
+        primary_activity_id: string | null;
+        primary_canonical_type: string | null;
+        primary_source_name: string | null;
+      }>(sql`
+        SELECT primary_activity_id::text AS primary_activity_id,
+          primary_canonical_type::text AS primary_canonical_type, primary_source_name
+        FROM fitness.v_activity WHERE id = ${recording.group_id}::uuid`);
+      expect(served).toEqual([
+        {
+          primary_activity_id: recording.id,
+          primary_canonical_type: "stretching",
+          primary_source_name: "Merge Recorder",
+        },
+      ]);
+
+      await testCtx.db.execute(sql`DELETE FROM fitness.activity WHERE id = ${recording.id}::uuid`);
+      // No FK on confirmed_recording_activity_id (an FK cycle with
+      // activity_user_group_fk is rejected by the account-erasure planner):
+      // the stored ID dangles, and the views must ignore it and fall back.
+      const dangling = await testCtx.db.execute<{ confirmed: string | null }>(sql`
+        SELECT confirmed_recording_activity_id::text AS confirmed
+        FROM fitness.activity_group WHERE id = ${recording.group_id}::uuid`);
+      expect(dangling).toEqual([{ confirmed: recording.id }]);
+      const invalidated = await testCtx.db.execute<{ confirmed: string | null }>(sql`
+        SELECT confirmed_recording_activity_id::text AS confirmed
+        FROM fitness.v_activity_group WHERE id = ${recording.group_id}::uuid`);
+      expect(invalidated).toEqual([{ confirmed: null }]);
+      const fallback = await testCtx.db.execute<{ primary_activity_id: string | null }>(sql`
+        SELECT primary_activity_id::text AS primary_activity_id
+        FROM fitness.v_activity WHERE id = ${recording.group_id}::uuid`);
+      expect(fallback).toHaveLength(1);
+      expect(fallback[0]?.primary_activity_id).not.toBe(recording.id);
+    });
+
+    it("projects the raw sourceName fallback when the confirmed original has no stored source_name", async () => {
+      const [recording, imported] = await insertMixedMergePair();
+      if (!recording || !imported) throw new Error("Failed to insert mixed merge pair");
+      await testCtx.db.execute(sql`UPDATE fitness.activity SET source_name = NULL
+        WHERE id = ${recording.id}::uuid`);
+
+      const preview = await query("activity.mergePreview", {
+        ids: [recording.group_id, imported.group_id],
+      });
+      expect(preview.result?.data).toMatchObject({
+        originalActivityId: recording.id,
+        sourceName: "Merge Recorder",
+      });
+
+      const merged = await mutation("activity.merge", {
+        ids: [recording.group_id, imported.group_id],
+        originalActivityId: recording.id,
+      });
+      expect(merged.result?.error).toBeUndefined();
+
+      const served = await testCtx.db.execute<{
+        primary_activity_id: string | null;
+        primary_source_name: string | null;
+      }>(sql`
+        SELECT primary_activity_id::text AS primary_activity_id, primary_source_name
+        FROM fitness.v_activity WHERE id = ${recording.group_id}::uuid`);
+      expect(served).toEqual([
+        { primary_activity_id: recording.id, primary_source_name: "Merge Recorder" },
+      ]);
+    });
+
+    it("ordinary same-type merge clears a stored confirmed original", async () => {
+      const nonce = crypto.randomUUID();
+      const inserted = await testCtx.db.execute<{ id: string; group_id: string }>(sql`
+        INSERT INTO fitness.activity (provider_id, user_id, external_id, canonical_type, provider_type, started_at, ended_at, name)
+        VALUES
+          ('test_provider', ${TEST_USER_ID}, ${`${nonce}-confirmed`}, 'stretching', 'stretching', '2026-09-20 08:00:00+00', '2026-09-20 08:06:00+00', 'Merge early'),
+          ('test_provider', ${TEST_USER_ID}, ${`${nonce}-extra`}, 'stretching', 'stretching', '2026-09-20 08:10:00+00', '2026-09-20 08:16:00+00', 'Merge late')
+        RETURNING id::text AS id, group_id::text AS group_id`);
+      if (inserted.length !== 2) throw new Error("Failed to insert same-type merge pair");
+      await testCtx.db.execute(sql`
+        UPDATE fitness.activity_group SET confirmed_recording_activity_id = ${inserted[0]?.id}::uuid
+        WHERE id = ${inserted[0]?.group_id}::uuid`);
+
+      const result = await mutation("activity.merge", {
+        ids: inserted.map((row) => row.group_id),
+      });
+
+      expect(result.result?.error).toBeUndefined();
+      const stored = await testCtx.db.execute<{
+        confirmed: string | null;
+        manual_type: string | null;
+      }>(sql`
+        SELECT confirmed_recording_activity_id::text AS confirmed,
+          manual_merge_canonical_type::text AS manual_type
+        FROM fitness.activity_group WHERE id = ${inserted[0]?.group_id}::uuid`);
+      expect(stored).toEqual([{ confirmed: null, manual_type: "stretching" }]);
+    });
+
+    it("keeps the confirmed stretching classification through a later same-type span merge", async () => {
+      const [recording, imported] = await insertMixedMergePair();
+      if (!recording || !imported) throw new Error("Failed to insert mixed merge pair");
+      const preview = await query("activity.mergePreview", {
+        ids: [recording.group_id, imported.group_id],
+      });
+      expect(preview.result?.data).toMatchObject({ originalActivityId: recording.id });
+      const confirmedMerge = await mutation("activity.merge", {
+        ids: [recording.group_id, imported.group_id],
+        originalActivityId: recording.id,
+      });
+      expect(confirmedMerge.result?.error).toBeUndefined();
+      // Force the yoga import to remain the representative after the span
+      // merge, so only the persisted manual classification can keep the
+      // group typed as stretching.
+      await testCtx.db.execute(sql`INSERT INTO fitness.provider_priority (provider_id, priority)
+        VALUES ('merge-importer', 1)
+        ON CONFLICT (provider_id) DO UPDATE SET priority = excluded.priority`);
+      const nonce = crypto.randomUUID();
+      const [late] = await testCtx.db.execute<{ id: string; group_id: string }>(sql`
+        INSERT INTO fitness.activity (provider_id, user_id, external_id, canonical_type, provider_type, started_at, ended_at, name)
+        VALUES ('merge-recorder', ${TEST_USER_ID}, ${`${nonce}-late`}, 'stretching', 'stretching',
+          '2026-09-20 08:10:00+00', '2026-09-20 08:16:00+00', 'Merge late')
+        RETURNING id::text AS id, group_id::text AS group_id`);
+      if (!late) throw new Error("Failed to insert late stretching activity");
+
+      const result = await mutation("activity.merge", {
+        ids: [recording.group_id, late.group_id],
+      });
+      expect(result.result?.error).toBeUndefined();
+
+      const [stored] = await testCtx.db.execute<{
+        confirmed: string | null;
+        manual_type: string | null;
+      }>(sql`
+        SELECT confirmed_recording_activity_id::text AS confirmed,
+          manual_merge_canonical_type::text AS manual_type
+        FROM fitness.activity_group WHERE id = ${recording.group_id}::uuid`);
+      expect(stored).toEqual({ confirmed: null, manual_type: "stretching" });
+
+      const projected = await testCtx.db.execute<{
+        canonical_type: string;
+        canonical_id: string;
+        started_at: string;
+        ended_at: string;
+      }>(sql`
+        SELECT canonical_type::text AS canonical_type, canonical_id::text AS canonical_id,
+          started_at::text AS started_at, ended_at::text AS ended_at
+        FROM fitness.v_activity_group WHERE id = ${recording.group_id}::uuid`);
+      expect(projected).toHaveLength(1);
+      expect(projected[0]).toMatchObject({
+        canonical_type: "stretching",
+        canonical_id: imported.id,
+        started_at: "2026-09-20 08:00:00+00",
+        ended_at: "2026-09-20 08:16:00+00",
+      });
+      await testCtx.db.execute(
+        sql`DELETE FROM fitness.provider_priority WHERE provider_id = 'merge-importer'`,
+      );
+    });
+
+    it("merge preview rejects a stale original after the selection becomes same-type", async () => {
+      const inserted = await insertMergePair();
+      if (inserted.length !== 2) throw new Error("Failed to insert merge pair");
+
+      const result = await mutation("activity.merge", {
+        ids: inserted.map((row) => row.group_id),
+        originalActivityId: inserted[0]?.id,
+      });
+
+      expect(result.result?.error?.data?.code).toBe("PRECONDITION_FAILED");
+      expect(result.result?.error?.message).toContain("no longer applies");
     });
   });
 

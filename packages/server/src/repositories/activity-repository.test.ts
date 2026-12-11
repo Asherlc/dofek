@@ -60,9 +60,14 @@ describe("ActivityRepository", () => {
     );
   }
 
-  function makeRepository(rows: Record<string, unknown>[] = []) {
+  function makeRepository(
+    rows: Record<string, unknown>[] = [],
+    previewRows: Record<string, unknown>[] = [],
+  ) {
     const execute = vi.fn().mockImplementation((query) => {
       const compiledQuery = dialect.sqlToQuery(query);
+      if (compiledQuery.sql.includes("fitness.activity_recording_app_match"))
+        return Promise.resolve(previewRows);
       if (compiledQuery.sql.includes("fitness.v_climbing_log_activity")) return Promise.resolve([]);
       if (compiledQuery.sql.includes("identity_candidates")) {
         const requestedId = compiledQuery.params[0];
@@ -748,8 +753,20 @@ describe("ActivityRepository", () => {
       const laterId = "00000000-0000-4000-8000-000000000001";
       const earlierId = "00000000-0000-4000-8000-000000000002";
       const { repo, execute } = makeRepository([
-        { id: laterId, canonical_type: "cycling", started_at: "2026-09-02T08:00:00Z" },
-        { id: earlierId, canonical_type: "cycling", started_at: "2026-09-01T08:00:00Z" },
+        {
+          id: laterId,
+          canonical_type: "cycling",
+          started_at: "2026-09-02T08:00:00Z",
+          confirmed_recording_activity_id: null,
+          manual_merge_canonical_type: null,
+        },
+        {
+          id: earlierId,
+          canonical_type: "cycling",
+          started_at: "2026-09-01T08:00:00Z",
+          confirmed_recording_activity_id: null,
+          manual_merge_canonical_type: null,
+        },
       ]);
 
       await expect(repo.mergeActivities([laterId, earlierId])).resolves.toEqual({
@@ -814,7 +831,90 @@ describe("ActivityRepository", () => {
         code: "PRECONDITION_FAILED",
         message: "Selected activities must have the same type.",
       });
+      expect(execute).toHaveBeenCalledTimes(3);
+    });
+
+    it("mergeActivities rejects a supplied original for an ordinary same-type merge", async () => {
+      const firstId = "00000000-0000-4000-8000-000000000001";
+      const secondId = "00000000-0000-4000-8000-000000000002";
+      const { repo, execute } = makeRepository([
+        { id: firstId, canonical_type: "cycling", started_at: "2026-09-01T08:00:00Z" },
+        { id: secondId, canonical_type: "cycling", started_at: "2026-09-02T08:00:00Z" },
+      ]);
+
+      await expect(
+        repo.mergeActivities([firstId, secondId], "00000000-0000-4000-8000-000000000099"),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message:
+          "The confirmed original no longer applies. Refresh the activity list and try again.",
+      });
       expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("mergeActivities retains the confirmed original group for an eligible mixed pair", async () => {
+      const recordingId = "00000000-0000-4000-8000-000000000001";
+      const importedId = "00000000-0000-4000-8000-000000000002";
+      const originalActivityId = "00000000-0000-4000-8000-000000000003";
+      const { repo, execute } = makeRepository(
+        [
+          { id: recordingId, canonical_type: "stretching", started_at: "2026-09-01T08:01:13Z" },
+          { id: importedId, canonical_type: "yoga", started_at: "2026-09-01T08:00:00Z" },
+        ],
+        [
+          {
+            original_group_id: recordingId,
+            original_activity_id: originalActivityId,
+            source_name: "recorder",
+            activity_type: "stretching",
+          },
+        ],
+      );
+
+      await expect(
+        repo.mergeActivities([importedId, recordingId], originalActivityId),
+      ).resolves.toMatchObject({ groupId: recordingId });
+      expect(
+        execute.mock.calls
+          .map(([query]) => dialect.sqlToQuery(query).sql)
+          .some((sqlText) => sqlText.includes("fitness.activity_recording_app_match")),
+      ).toBe(true);
+    });
+
+    it("mergeActivities rejects an eligible mixed pair without a confirmed original", async () => {
+      const recordingId = "00000000-0000-4000-8000-000000000001";
+      const importedId = "00000000-0000-4000-8000-000000000002";
+      const previewRows = [
+        {
+          original_group_id: recordingId,
+          original_activity_id: "00000000-0000-4000-8000-000000000003",
+          source_name: "recorder",
+          activity_type: "stretching",
+        },
+      ];
+      const { repo, execute } = makeRepository(
+        [
+          { id: recordingId, canonical_type: "stretching", started_at: "2026-09-01T08:01:13Z" },
+          { id: importedId, canonical_type: "yoga", started_at: "2026-09-01T08:00:00Z" },
+        ],
+        previewRows,
+      );
+
+      await expect(repo.mergeActivities([recordingId, importedId])).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message: "Confirm the original activity before merging these types.",
+      });
+      await expect(
+        repo.mergeActivities([recordingId, importedId], "00000000-0000-4000-8000-000000000099"),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message: "Confirm the original activity before merging these types.",
+      });
+      expect(
+        execute.mock.calls
+          .map(([query]) => dialect.sqlToQuery(query).sql)
+          .filter((sqlText) => sqlText.includes("UPDATE fitness.activity SET group_id")),
+      ).toHaveLength(0);
     });
 
     it("restoreProviderAbsent skips SQL when no activity ids are provided", async () => {

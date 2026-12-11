@@ -329,7 +329,38 @@ export default function ActivitiesScreen() {
   }, [query.data, query.isPlaceholderData]);
   const selectedCount = selectedActivityIds.size;
   const selectedTypes = new Set(selectedActivities.values());
-  const mergeEligible = selectedCount >= 2 && selectedTypes.size === 1;
+  const isYogaStretchingPair =
+    selectedCount === 2 &&
+    selectedTypes.size === 2 &&
+    selectedTypes.has("yoga") &&
+    selectedTypes.has("stretching");
+  const mergePreviewQuery = trpc.activity.mergePreview.useQuery(
+    { ids: [...selectedActivityIds] },
+    { enabled: isYogaStretchingPair },
+  );
+  const mergePreview = mergePreviewQuery.data;
+  const isSameTypeMerge = selectedCount >= 2 && selectedTypes.size === 1;
+  const isMixedPreviewMerge =
+    isYogaStretchingPair &&
+    mergePreview != null &&
+    !mergePreviewQuery.isLoading &&
+    !mergePreviewQuery.isError &&
+    !mergePreviewQuery.isPlaceholderData &&
+    selectedActivityIds.has(mergePreview.originalGroupId);
+  const mergeEligible = isSameTypeMerge || isMixedPreviewMerge;
+  const mergePreviewForControls = isMixedPreviewMerge
+    ? mergePreview
+    : isYogaStretchingPair &&
+        mergePreview === null &&
+        !mergePreviewQuery.isError &&
+        !mergePreviewQuery.isPlaceholderData
+      ? null
+      : undefined;
+  const mergePreviewChecking =
+    isYogaStretchingPair &&
+    (mergePreviewQuery.isLoading ||
+      (mergePreviewQuery.isPlaceholderData && !mergePreviewQuery.isError) ||
+      (mergePreview === undefined && !mergePreviewQuery.isError));
   const toggleSelectedActivity = (activityId: string, activityType: string) => {
     setSelectedActivities((current) => {
       const next = new Map(current);
@@ -386,14 +417,31 @@ export default function ActivitiesScreen() {
   };
   const confirmMerge = () => {
     if (!mergeEligible) return;
-    Alert.alert(
-      "Merge Activities",
-      "Combine the selected activities into one activity spanning their times? Original provider records remain.",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Merge", onPress: () => mergeActivities.mutate({ ids: [...selectedActivityIds] }) },
-      ],
-    );
+    const ids = [...selectedActivityIds];
+    const preview =
+      !isSameTypeMerge &&
+      isMixedPreviewMerge &&
+      mergePreview &&
+      selectedActivityIds.has(mergePreview.originalGroupId)
+        ? mergePreview
+        : null;
+    if (!isSameTypeMerge && !preview) return;
+    const confirmLabel = preview
+      ? `Keep ${preview.sourceName} · ${formatActivityTypeLabel(preview.activityType)}`
+      : "Merge";
+    const message = preview
+      ? `Keep ${preview.sourceName} · ${formatActivityTypeLabel(preview.activityType)} and its recorded time. Both source records will remain.`
+      : "Combine the selected activities into one activity spanning their times? Original provider records remain.";
+    Alert.alert("Merge Activities", message, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: confirmLabel,
+        onPress: () =>
+          mergeActivities.mutate(
+            preview ? { ids, originalActivityId: preview.originalActivityId } : { ids },
+          ),
+      },
+    ]);
   };
 
   return (
@@ -566,6 +614,10 @@ export default function ActivitiesScreen() {
             deletePending={bulkDelete.isPending}
             mergePending={mergeActivities.isPending}
             mergeEligible={mergeEligible}
+            mergePreview={mergePreviewForControls}
+            mergePreviewChecking={mergePreviewChecking}
+            mergePreviewError={isYogaStretchingPair ? mergePreviewQuery.error : null}
+            isYogaStretchingPair={isYogaStretchingPair}
             mixedTypes={selectedTypes.size > 1}
             onActivityTypeChange={updateActivityType}
             onPresetChange={updatePreset}

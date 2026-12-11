@@ -40,9 +40,9 @@ export async function seedProductionDbtFixture(
     `CREATE DATABASE ${database}`,
     createActivityGroupTypeSql(database),
     `INSERT INTO ${database}.activity_group_type VALUES
-      ('${wahooActivityId}', '${TEST_USER_ID}', 'other', NULL),
-      ('${pelotonActivityId}', '${TEST_USER_ID}', 'cycling', 'indoor'),
-      ('${unrelatedActivityId}', '${TEST_USER_ID}', 'cycling', NULL)`,
+      ('${wahooActivityId}', '${TEST_USER_ID}', 'other', NULL, NULL),
+      ('${pelotonActivityId}', '${TEST_USER_ID}', 'cycling', 'indoor', NULL),
+      ('${unrelatedActivityId}', '${TEST_USER_ID}', 'cycling', NULL, NULL)`,
     buildPostgresFitnessProviderFieldPriorityRawTableStatement().replaceAll(
       "postgres_fitness.",
       `${database}.`,

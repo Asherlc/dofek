@@ -212,6 +212,8 @@ entity "activity_group" {
   --
   user_id : uuid <<FK>>
   anchor_activity_id : uuid
+  confirmed_recording_activity_id : uuid
+  manual_merge_canonical_type : canonical_activity_type
   created_at : timestamp
   manual_merge : boolean
 }

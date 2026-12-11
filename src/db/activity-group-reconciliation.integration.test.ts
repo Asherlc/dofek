@@ -375,6 +375,339 @@ describe("transactional activity group reconciliation", () => {
     expect(targetGroup?.manual_merge).toBe(true);
   });
 
+  it("transfers a single confirmed original when its group merges into an overlap component", async () => {
+    const olderGroup = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const firstManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T10:00:00Z",
+    );
+    const secondManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T13:00:00Z",
+      "2026-09-01T14:00:00Z",
+      "2026-09-01T11:00:00Z",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${firstManualMember.groupId}
+      WHERE id = ${secondManualMember.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${firstManualMember.id}
+      WHERE id = ${firstManualMember.groupId}`);
+
+    await reconcile();
+
+    expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    const [targetGroup] = await context.db.execute<{
+      confirmed_recording_activity_id: string | null;
+    }>(
+      sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(targetGroup?.confirmed_recording_activity_id).toBe(firstManualMember.id);
+    expect(await aliases()).toContainEqual({
+      alias_id: firstManualMember.groupId,
+      group_id: olderGroup.groupId,
+      reason: "merge",
+    });
+  });
+
+  it("retains the target group's confirmed original when a merged group carries another", async () => {
+    const olderGroup = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const firstManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T10:00:00Z",
+    );
+    const secondManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T13:00:00Z",
+      "2026-09-01T14:00:00Z",
+      "2026-09-01T11:00:00Z",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${firstManualMember.groupId}
+      WHERE id = ${secondManualMember.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${firstManualMember.id}
+      WHERE id = ${firstManualMember.groupId}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET confirmed_recording_activity_id = ${olderGroup.id}
+      WHERE id = ${olderGroup.groupId}`);
+
+    await reconcile();
+
+    expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    const [targetGroup] = await context.db.execute<{
+      confirmed_recording_activity_id: string | null;
+    }>(
+      sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(targetGroup?.confirmed_recording_activity_id).toBe(olderGroup.id);
+  });
+
+  it("leaves the target group confirmed original unset when merged groups carry distinct originals", async () => {
+    const olderGroup = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const firstManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T10:00:00Z",
+    );
+    const secondManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T13:00:00Z",
+      "2026-09-01T14:00:00Z",
+      "2026-09-01T11:00:00Z",
+    );
+    const thirdMember = await activity(
+      "strava",
+      "2026-09-01T08:02:00Z",
+      "2026-09-01T08:58:00Z",
+      "2026-09-01T12:00:00Z",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${firstManualMember.groupId}
+      WHERE id = ${secondManualMember.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${firstManualMember.id}
+      WHERE id = ${firstManualMember.groupId}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET confirmed_recording_activity_id = ${thirdMember.id}
+      WHERE id = ${thirdMember.groupId}`);
+
+    await reconcile();
+
+    expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    expect(await membership(thirdMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    const [targetGroup] = await context.db.execute<{
+      confirmed_recording_activity_id: string | null;
+    }>(
+      sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(targetGroup?.confirmed_recording_activity_id).toBeNull();
+  });
+
+  it("transfers a single manual merge classification when its group merges into an overlap component", async () => {
+    const olderGroup = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const firstManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T10:00:00Z",
+    );
+    const secondManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T13:00:00Z",
+      "2026-09-01T14:00:00Z",
+      "2026-09-01T11:00:00Z",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${firstManualMember.groupId}
+      WHERE id = ${secondManualMember.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, manual_merge_canonical_type = 'stretching'
+      WHERE id = ${firstManualMember.groupId}`);
+
+    await reconcile();
+
+    expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    const [targetGroup] = await context.db.execute<{
+      manual_merge_canonical_type: string | null;
+    }>(
+      sql`SELECT manual_merge_canonical_type FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(targetGroup?.manual_merge_canonical_type).toBe("stretching");
+  });
+
+  it("leaves the target group manual classification unset when merged groups carry distinct classifications", async () => {
+    const olderGroup = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const firstManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T10:00:00Z",
+    );
+    const secondManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T13:00:00Z",
+      "2026-09-01T14:00:00Z",
+      "2026-09-01T11:00:00Z",
+    );
+    const thirdMember = await activity(
+      "strava",
+      "2026-09-01T08:02:00Z",
+      "2026-09-01T08:58:00Z",
+      "2026-09-01T12:00:00Z",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${firstManualMember.groupId}
+      WHERE id = ${secondManualMember.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, manual_merge_canonical_type = 'stretching'
+      WHERE id = ${firstManualMember.groupId}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, manual_merge_canonical_type = 'yoga'
+      WHERE id = ${thirdMember.groupId}`);
+
+    await reconcile();
+
+    expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    expect(await membership(thirdMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    const [targetGroup] = await context.db.execute<{
+      manual_merge_canonical_type: string | null;
+    }>(
+      sql`SELECT manual_merge_canonical_type FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(targetGroup?.manual_merge_canonical_type).toBeNull();
+  });
+
+  it("does not transfer a confirmed original superseded by a newer HealthKit revision", async () => {
+    await context.db.execute(sql`INSERT INTO fitness.provider (id, name)
+      VALUES ('apple_health', 'Apple Health') ON CONFLICT (id) DO NOTHING`);
+    const olderGroup = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const superseded = await sourcedActivity({
+      provider: "apple_health",
+      canonicalType: "yoga",
+      start: "2026-09-01T08:00:00Z",
+      end: "2026-09-01T09:00:00Z",
+      created: "2026-09-01T10:00:00Z",
+      raw: {
+        metadata: {
+          HKMetadataKeySyncIdentifier: "reconciliation-superseded-sync",
+          HKMetadataKeySyncVersion: "1",
+        },
+      },
+    });
+    const latest = await sourcedActivity({
+      provider: "apple_health",
+      canonicalType: "yoga",
+      start: "2026-09-01T08:00:00Z",
+      end: "2026-09-01T09:00:00Z",
+      created: "2026-09-01T11:00:00Z",
+      raw: {
+        metadata: {
+          HKMetadataKeySyncIdentifier: "reconciliation-superseded-sync",
+          HKMetadataKeySyncVersion: "2",
+        },
+      },
+    });
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${superseded.id}
+      WHERE id = ${superseded.groupId}`);
+
+    const effective = await context.db.execute<{ member_activity_ids: string[] }>(sql`
+      SELECT member_activity_ids FROM fitness.v_activity_group
+      WHERE id IN (${superseded.groupId}, ${latest.groupId})`);
+    expect(effective.flatMap((row) => row.member_activity_ids)).toEqual([latest.id]);
+
+    await reconcile();
+
+    // Automatic grouping is unchanged: the superseded member still joins the
+    // component, but its stored confirmation must not transfer.
+    expect(await membership(superseded.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    const [targetGroup] = await context.db.execute<{
+      confirmed_recording_activity_id: string | null;
+    }>(
+      sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(targetGroup?.confirmed_recording_activity_id).toBeNull();
+  });
+
+  it("transfers a live confirmed original when a superseded candidate is also present", async () => {
+    await context.db.execute(sql`INSERT INTO fitness.provider (id, name)
+      VALUES ('apple_health', 'Apple Health') ON CONFLICT (id) DO NOTHING`);
+    const olderGroup = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const superseded = await sourcedActivity({
+      provider: "apple_health",
+      canonicalType: "yoga",
+      start: "2026-09-01T08:00:00Z",
+      end: "2026-09-01T09:00:00Z",
+      created: "2026-09-01T10:00:00Z",
+      raw: {
+        metadata: {
+          HKMetadataKeySyncIdentifier: "reconciliation-joint-sync",
+          HKMetadataKeySyncVersion: "1",
+        },
+      },
+    });
+    const latest = await sourcedActivity({
+      provider: "apple_health",
+      canonicalType: "yoga",
+      start: "2026-09-01T08:00:00Z",
+      end: "2026-09-01T09:00:00Z",
+      created: "2026-09-01T11:00:00Z",
+      raw: {
+        metadata: {
+          HKMetadataKeySyncIdentifier: "reconciliation-joint-sync",
+          HKMetadataKeySyncVersion: "2",
+        },
+      },
+    });
+    const live = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T12:00:00Z",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${superseded.id}
+      WHERE id = ${superseded.groupId}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${live.id}
+      WHERE id = ${live.groupId}`);
+
+    const effective = await context.db.execute<{ member_activity_ids: string[] }>(sql`
+      SELECT member_activity_ids FROM fitness.v_activity_group
+      WHERE id IN (${superseded.groupId}, ${latest.groupId}, ${live.groupId})`);
+    expect(effective.flatMap((row) => row.member_activity_ids)).toEqual(
+      expect.arrayContaining([latest.id, live.id]),
+    );
+    expect(effective.flatMap((row) => row.member_activity_ids)).not.toContain(superseded.id);
+
+    await reconcile();
+
+    expect(await membership(live.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    expect(await membership(superseded.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    const [targetGroup] = await context.db.execute<{
+      confirmed_recording_activity_id: string | null;
+    }>(
+      sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(targetGroup?.confirmed_recording_activity_id).toBe(live.id);
+  });
+
   it("keeps identity through late provider addition and provider priority changes", async () => {
     const first = await activity();
     await reconcile();

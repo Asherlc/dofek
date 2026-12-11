@@ -84,6 +84,13 @@ async function scheduleActivityRestoreAnalyticsRefresh(
   }
 }
 
+const activityMergePreviewSchema = z.object({
+  originalGroupId: z.guid(),
+  originalActivityId: z.guid(),
+  sourceName: z.string(),
+  activityType: z.string(),
+});
+
 const activityAnalyticsJobStatusSchema = z.object({
   status: z.enum(["pending", "completed", "failed"]),
   error: z.string().nullable(),
@@ -577,6 +584,33 @@ export const activityRouter = router({
       }
     }),
 
+  mergePreview: protectedProcedure
+    .input(
+      z.object({
+        ids: z
+          .array(z.guid())
+          .min(2)
+          .max(MAX_BULK_DELETE_ACTIVITY_IDS)
+          .refine((ids) => new Set(ids).size === ids.length, "Activity IDs must be unique"),
+      }),
+    )
+    .output(activityMergePreviewSchema.nullable())
+    .query(async ({ ctx, input }) => {
+      try {
+        const repo = new ActivityRepository(ctx.db, ctx.userId, ctx.timezone, ctx.accessWindow);
+        return await repo.findMergePreview(input.ids);
+      } catch (error) {
+        if (isRelationMissingError(error)) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              "Activity data is unavailable because the activity view is missing. Run migrations and retry.",
+          });
+        }
+        throw error;
+      }
+    }),
+
   merge: protectedProcedure
     .input(
       z.object({
@@ -585,6 +619,7 @@ export const activityRouter = router({
           .min(2)
           .max(MAX_BULK_DELETE_ACTIVITY_IDS)
           .refine((ids) => new Set(ids).size === ids.length, "Activity IDs must be unique"),
+        originalActivityId: z.guid().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -599,7 +634,7 @@ export const activityRouter = router({
               ctx.timezone,
               ctx.accessWindow,
             );
-            return repo.mergeActivities(input.ids);
+            return repo.mergeActivities(input.ids, input.originalActivityId);
           },
         );
         await enqueueActivityRecomputeAnalyticsRefresh(ctx.userId, [
