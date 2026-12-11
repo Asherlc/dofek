@@ -42457,3 +42457,29 @@ the SQL for both historical and current migrations and brought the focused
 mutation score to 100%. Both real migration tests passed.
 [Shared coverage job](https://github.com/Asherlc/dofek/actions/runs/48616442742/job/149403344663)
 · [Mutation job](https://github.com/Asherlc/dofek/actions/runs/48616442742/job/149404541368)
+
+### Production rollout blocked on December 10
+
+- **Impact.** The climbing activity still showed the Cardio icon after the
+  classification fix merged. Both web replicas and the worker were running
+  `a8d46b7f7b36f189a55de457e00f2ff9a5efb445` on the digest recorded in verified
+  server receipt `8419924078`. The public health endpoint returned `ok` and
+  the worker and analytics worker each had one running replica.
+- **Cause and evidence.** The earlier release for `ac69bfd8c` opened receipt
+  `8451076838`, then stopped in **Deploy Infra / Terraform Apply** at
+  `terraform init -lock-timeout=5m`. The first fatal error was `Failed to
+  request discovery document` for `app.terraform.io`, followed by `context
+  deadline exceeded`. HashiCorp reported suspending HCP Terraform during its
+  security investigation. The stack job was skipped. The later release for
+  `5b2c6ec25` stopped at **Admit forward-only server publication and record
+  intent** with `unresolved server publication 8451076838 (PENDING)`.
+  [Terraform job](https://github.com/Asherlc/dofek/actions/runs/48622905040/job/149426861335)
+  · [HashiCorp incident](https://status.hashicorp.com/incidents/01M9DS6RZCX399J3JDHHHVJ65W)
+  · [Classification release job](https://github.com/Asherlc/dofek/actions/runs/48655011414/job/149540401445).
+- **Recovery and remaining risk.** Production recovery awaits approval. The
+  failed image never reached Swarm. Recheck the live image identities and
+  release history before marking that exact intent inactive. The existing
+  `web-stack` target can publish a CI-validated descendant with no pending
+  infrastructure changes. Verify the new receipt, migration 0137, and the
+  activity icon after the analytics refresh. Until then, the live history
+  retains the old classification. [Publication recovery](../deploy/README.md#publication-recovery).
