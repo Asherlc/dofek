@@ -20,7 +20,6 @@ import {
 
 interface PausedAnalyticsQueueHarness {
   pool: ReturnType<typeof createAccountErasureWorkLockPool>;
-  dispatched: Promise<void>;
   waiterRegistered: Promise<void>;
   readonly queuedJobId: string | undefined;
   start: (data: ActivityAnalyticsJobData, database: Pick<Database, "execute">) => Promise<void>;
@@ -29,10 +28,8 @@ interface PausedAnalyticsQueueHarness {
 }
 
 /**
- * Pauses the shared analytics-refresh queue, records any job dispatched to it,
- * and restores the queue afterwards. Both cases in this file need the same
- * global Redis lifecycle: a paused queue so a dispatch stays inspectable,
- * the pre-existing deduplication job restored, and waiters settled on shutdown.
+ * Pauses the shared analytics-refresh queue, records any fresh job dispatched
+ * to it, and restores the queue afterwards.
  */
 async function setupPausedAnalyticsQueue(
   connectionString: string,
@@ -44,13 +41,10 @@ async function setupPausedAnalyticsQueue(
   let queuedJobId: string | undefined;
   let processing: Promise<void> | undefined;
   let cleaned = false;
-  let signalDispatched: () => void = () => undefined;
-  const dispatched = new Promise<void>((resolve) => {
-    signalDispatched = resolve;
-  });
+  // `waiting` tracks a fresh job for cleanup only; a deduplicated add
+  // inserts none, so ignore the pre-existing job id.
   const onQueued = (job: { id?: string }) => {
-    queuedJobId = job.id;
-    signalDispatched();
+    if (job.id !== previousJobId) queuedJobId = job.id;
   };
   queue.on("waiting", onQueued);
   let signalWaiterRegistered: () => void = () => undefined;
@@ -89,7 +83,6 @@ async function setupPausedAnalyticsQueue(
   }
   return {
     pool,
-    dispatched,
     waiterRegistered,
     get queuedJobId() {
       return queuedJobId;
@@ -223,9 +216,11 @@ describe("activity analytics wait lifecycle (Postgres and Redis integration)", (
         { type: "activity-recompute-analytics-refresh", userId, activityIds: [activityId] },
         gatedDatabase,
       );
+      // `waiterRegistered` proves the worker's add and waiter registration,
+      // whether the add inserted a fresh job or deduplicated onto one.
       const outcome = await Promise.race([
         secondPollStarted.promise.then(() => "second-poll" as const),
-        harness.dispatched.then(() => "dispatched" as const),
+        harness.waiterRegistered.then(() => "waiter-registered" as const),
         processing.then(
           () => "settled" as const,
           () => "settled" as const,
@@ -236,8 +231,7 @@ describe("activity analytics wait lifecycle (Postgres and Redis integration)", (
 
       await insertMirrorRow(newGroupId, 2);
       releaseSecondPoll.resolve();
-      await harness.dispatched;
-      expect(harness.queuedJobId).toBeDefined();
+      await harness.waiterRegistered;
       await harness.shutdown();
     } finally {
       releaseSecondPoll.resolve();
