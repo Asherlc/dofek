@@ -16,12 +16,13 @@ import {
 import { isConnectionFailure, userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { processingPollInterval } from "@dofek/providers/processing-status";
 import { formatActivityTypeLabel } from "@dofek/training/training";
+import type { AppRouterOutputs } from "dofek-server/router";
 import { Link, useRouter } from "expo-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  FlatList,
   RefreshControl,
-  ScrollView,
   Text,
   TextInput,
   TouchableOpacity,
@@ -42,7 +43,7 @@ import { useUnitConverter } from "../../lib/units";
 import { useProcessingStatus } from "../../lib/useProcessingStatus";
 import { useRefresh } from "../../lib/useRefresh";
 import { useTodayQueryDate } from "../../lib/useTodayQueryDate";
-import { colors } from "../../theme";
+import { colors, spacing } from "../../theme";
 
 const ACTIVITY_PAGE_SIZE = 20;
 const ALL_ACTIVITY_TYPES = "all";
@@ -51,6 +52,27 @@ const ACTIVITY_VIEWS = [
   { id: "upcoming", title: "Upcoming" },
 ] as const;
 type ActivityView = (typeof ACTIVITY_VIEWS)[number]["id"];
+
+type PlannedWorkout = AppRouterOutputs["calendar"]["upcomingWorkouts"][number]["workouts"][number];
+type CompletedActivity =
+  AppRouterOutputs["calendar"]["weekListV2"]["days"][number]["activities"][number];
+
+type ActivityListRow =
+  | { kind: "day-header"; key: string; date: string }
+  | { kind: "planned"; key: string; workout: PlannedWorkout }
+  | { kind: "activity"; key: string; activity: CompletedActivity };
+
+// Any positive intersection counts as viewable: RN's ViewabilityHelper
+// prefilters to rows intersecting the viewport before applying the percent.
+const ACTIVITY_VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 0 };
+
+// RN's ViewToken shape for ActivityListRow (not exported by RN 0.88 types).
+type ActivityRowViewToken = {
+  item: ActivityListRow;
+  key: string;
+  index?: number;
+  isViewable: boolean;
+};
 
 type ActivitySearchSelection =
   | { kind: "title" | "name"; name: string }
@@ -292,6 +314,53 @@ export default function ActivitiesScreen() {
         .filter((day) => day.activities.length > 0)
         .map((day) => ({ ...day, workouts: [] }));
   const hasActivities = agendaDays.some((day) => day.activities.length > 0);
+  // Flattened FlatList rows: day headers, planned workouts, and completed
+  // activities keep stable discriminated identity across modes and pages.
+  // Activity keys are position-qualified (id + row index) so a row that moves
+  // off-screen keeps no stale visibility until the next native event.
+  const listRows = useMemo<ActivityListRow[]>(() => {
+    const rows = agendaDays.flatMap((day, dayIndex): ActivityListRow[] => [
+      {
+        kind: "day-header",
+        key: `day:${day.date}:${dayIndex}`,
+        date: day.date,
+      },
+      ...day.workouts.map(
+        (workout): ActivityListRow => ({
+          kind: "planned",
+          key: `planned:${workout.providerId}:${workout.id}`,
+          workout,
+        }),
+      ),
+      ...day.activities.map(
+        (activity): ActivityListRow => ({
+          kind: "activity",
+          key: activity.id,
+          activity,
+        }),
+      ),
+    ]);
+    return rows.map((row, index) =>
+      row.kind === "activity" ? { ...row, key: `activity:${row.activity.id}:${index}` } : row,
+    );
+  }, [agendaDays]);
+  const [viewableActivityKeys, setViewableActivityKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const onViewableItemsChanged = useCallback(
+    ({ viewableItems }: { viewableItems: ReadonlyArray<ActivityRowViewToken> }) => {
+      const next = new Set<string>();
+      for (const token of viewableItems) {
+        if (token.item.kind === "activity") next.add(token.item.key);
+      }
+      setViewableActivityKeys((previous) =>
+        previous.size === next.size && [...next].every((key) => previous.has(key))
+          ? previous
+          : next,
+      );
+    },
+    [],
+  );
   const sportTypes = overviewQuery.data?.activityTypes ?? lastSportTypes.current;
   const { startDate, endDate } = futureOnly ? upcomingRange : agendaRange;
   const rangeCaption = formatActivityAgendaCaption(startDate, endDate);
@@ -396,19 +465,41 @@ export default function ActivitiesScreen() {
     );
   };
 
-  return (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
-      refreshControl={
-        <RefreshControl
-          refreshing={refreshing}
-          onRefresh={onRefresh}
-          tintColor={colors.textSecondary}
-        />
-      }
-    >
+  const searchingLoadingOnly = searching && listQuery.isLoading && !hasListData;
+  const searchingErrorOnly =
+    searching &&
+    listQuery.isError &&
+    !isSharedConnectionFailure(listQuery.error) &&
+    (!hasListData || !hasActivities);
+  const searchingEmpty =
+    searching &&
+    !hasActivities &&
+    !searchQuery.hasNextPage &&
+    !isSharedConnectionFailure(listQuery.error);
+  const showSearchingRows =
+    searching && !searchingLoadingOnly && !searchingErrorOnly && !searchingEmpty;
+
+  const listEmptyContent = searching ? (
+    searchingLoadingOnly ? (
+      <QueryStatePanel variant="loading" minHeight={200} />
+    ) : searchingErrorOnly ? (
+      <QueryStatePanel
+        variant="error"
+        message={userFacingErrorMessage(listQuery.error)}
+        onRetry={() => void listQuery.refetch()}
+        retrying={listQuery.isFetching}
+      />
+    ) : searchingEmpty ? (
+      <QueryStatePanel variant="empty" message="No matching activities." minHeight={120} />
+    ) : null
+  ) : showAgendaLoading ? (
+    <QueryStatePanel variant="loading" minHeight={200} />
+  ) : showRangeEmpty ? (
+    <QueryStatePanel variant="empty" message="No workouts in this date range." minHeight={120} />
+  ) : null;
+
+  const listHeader = (
+    <>
       <ProcessingStatusWidget
         data={processingStatus.data}
         error={
@@ -659,73 +750,18 @@ export default function ActivitiesScreen() {
         </>
       ) : null}
 
-      {searching ? (
-        listQuery.isLoading && !hasListData ? (
-          <QueryStatePanel variant="loading" minHeight={200} />
-        ) : listQuery.isError &&
-          !isSharedConnectionFailure(listQuery.error) &&
-          (!hasListData || !hasActivities) ? (
-          <QueryStatePanel
-            variant="error"
-            message={userFacingErrorMessage(listQuery.error)}
-            onRetry={() => void listQuery.refetch()}
-            retrying={listQuery.isFetching}
-          />
-        ) : !hasActivities &&
-          !searchQuery.hasNextPage &&
-          !isSharedConnectionFailure(listQuery.error) ? (
-          <QueryStatePanel variant="empty" message="No matching activities." minHeight={120} />
-        ) : (
-          <>
-            {listQuery.isError && !isSharedConnectionFailure(listQuery.error) ? (
-              <QueryStatePanel
-                variant="error"
-                message={userFacingErrorMessage(listQuery.error)}
-                minHeight={72}
-                style={styles.backgroundErrorPanel}
-                onRetry={() => void listQuery.refetch()}
-                retrying={listQuery.isFetching}
-              />
-            ) : null}
-            {agendaDays.map((day) => (
-              <View key={day.activities[0]?.id ?? day.date} style={styles.daySection}>
-                <View style={styles.dayHeaderRow}>
-                  <Text style={styles.dayHeader}>{formatDayHeader(day.date)}</Text>
-                  <View style={styles.dayHeaderRule} />
-                </View>
-                {day.activities.map((activity) => (
-                  <CompletedActivityCard
-                    key={activity.id}
-                    activity={activity}
-                    units={units}
-                    selectMode={selectMode}
-                    selected={selectedActivityIds.has(activity.id)}
-                    onPress={() => {
-                      if (selectMode) {
-                        toggleSelectedActivity(activity.id, activity.activityType);
-                        return;
-                      }
-                      router.push(`/activity/${activity.id}`);
-                    }}
-                  />
-                ))}
-              </View>
-            ))}
-            {searchQuery.hasNextPage ? (
-              <TouchableOpacity
-                style={styles.selectButton}
-                accessibilityRole="button"
-                disabled={searchQuery.isFetching}
-                onPress={() => void searchQuery.fetchNextPage()}
-              >
-                <Text style={styles.selectButtonText}>
-                  {searchQuery.isFetchingNextPage ? "Loading…" : "Load more"}
-                </Text>
-              </TouchableOpacity>
-            ) : null}
-          </>
-        )
-      ) : (
+      {showSearchingRows && listQuery.isError && !isSharedConnectionFailure(listQuery.error) ? (
+        <QueryStatePanel
+          variant="error"
+          message={userFacingErrorMessage(listQuery.error)}
+          minHeight={72}
+          style={styles.backgroundErrorPanel}
+          onRetry={() => void listQuery.refetch()}
+          retrying={listQuery.isFetching}
+        />
+      ) : null}
+
+      {!searching ? (
         <View style={styles.daySection}>
           <Text accessibilityRole="header" style={styles.dayHeader}>
             Workout calendar
@@ -753,58 +789,88 @@ export default function ActivitiesScreen() {
               retrying={upcomingQuery.isFetching}
             />
           ) : null}
-          {showAgendaLoading ? (
-            <QueryStatePanel variant="loading" minHeight={200} />
-          ) : showRangeEmpty ? (
-            <QueryStatePanel
-              variant="empty"
-              message="No workouts in this date range."
-              minHeight={120}
-            />
-          ) : (
-            agendaDays.map((day) => (
-              <View key={day.date} style={styles.daySection}>
-                <View style={styles.dayHeaderRow}>
-                  <Text style={styles.dayHeader}>{formatDayHeader(day.date)}</Text>
-                  <View style={styles.dayHeaderRule} />
-                </View>
-                {day.workouts.map((workout) => (
-                  <PlannedWorkoutCard
-                    key={`${workout.providerId}:${workout.id}`}
-                    workout={workout}
-                  />
-                ))}
-                {day.activities.map((activity) => (
-                  <CompletedActivityCard
-                    key={activity.id}
-                    activity={activity}
-                    units={units}
-                    selectMode={selectMode}
-                    selected={selectedActivityIds.has(activity.id)}
-                    onPress={() => {
-                      if (selectMode) {
-                        toggleSelectedActivity(activity.id, activity.activityType);
-                        return;
-                      }
-                      router.push(`/activity/${activity.id}`);
-                    }}
-                  />
-                ))}
-              </View>
-            ))
-          )}
-          {!futureOnly ? (
-            <PaginationControls
-              page={currentActivityPage}
-              pageSize={ACTIVITY_PAGE_SIZE}
-              totalItems={activityCount}
-              itemLabel="activities"
-              onPageChange={setActivityPage}
-            />
-          ) : null}
         </View>
-      )}
-    </ScrollView>
+      ) : null}
+    </>
+  );
+
+  const listFooter = searching ? (
+    showSearchingRows && searchQuery.hasNextPage ? (
+      <TouchableOpacity
+        style={styles.selectButton}
+        accessibilityRole="button"
+        disabled={searchQuery.isFetching}
+        onPress={() => void searchQuery.fetchNextPage()}
+      >
+        <Text style={styles.selectButtonText}>
+          {searchQuery.isFetchingNextPage ? "Loading…" : "Load more"}
+        </Text>
+      </TouchableOpacity>
+    ) : null
+  ) : !futureOnly ? (
+    <PaginationControls
+      page={currentActivityPage}
+      pageSize={ACTIVITY_PAGE_SIZE}
+      totalItems={activityCount}
+      itemLabel="activities"
+      onPageChange={setActivityPage}
+    />
+  ) : null;
+
+  return (
+    <FlatList
+      testID="activities-list"
+      style={styles.container}
+      contentContainerStyle={[styles.content, styles.daySection]}
+      keyboardShouldPersistTaps="handled"
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          tintColor={colors.textSecondary}
+        />
+      }
+      data={listRows}
+      keyExtractor={(row) => row.key}
+      renderItem={({ item }) => {
+        if (item.kind === "day-header") {
+          return (
+            <View style={[styles.daySection, searching && styles.searchDayHeader]}>
+              <View style={styles.dayHeaderRow}>
+                <Text style={styles.dayHeader}>{formatDayHeader(item.date)}</Text>
+                <View style={styles.dayHeaderRule} />
+              </View>
+            </View>
+          );
+        }
+        if (item.kind === "planned") {
+          return <PlannedWorkoutCard workout={item.workout} />;
+        }
+        const activity = item.activity;
+        return (
+          <CompletedActivityCard
+            activity={activity}
+            units={units}
+            selectMode={selectMode}
+            selected={selectedActivityIds.has(activity.id)}
+            photoPreviewEnabled={viewableActivityKeys.has(item.key)}
+            onPress={() => {
+              if (selectMode) {
+                toggleSelectedActivity(activity.id, activity.activityType);
+                return;
+              }
+              router.push(`/activity/${activity.id}`);
+            }}
+          />
+        );
+      }}
+      ListHeaderComponent={listHeader}
+      ListHeaderComponentStyle={{ gap: spacing.md }}
+      ListEmptyComponent={listEmptyContent ?? undefined}
+      ListFooterComponent={listFooter ?? undefined}
+      viewabilityConfig={ACTIVITY_VIEWABILITY_CONFIG}
+      onViewableItemsChanged={onViewableItemsChanged}
+    />
   );
 }
 

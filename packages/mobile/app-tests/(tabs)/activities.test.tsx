@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { AccessibilityInfo, Alert, Platform } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +25,39 @@ import { samplePlannedWorkout } from "../../components/PlannedWorkoutCard.fixtur
 
 const { default: ActivitiesScreen } = await import("../../app/(tabs)/activities");
 const connectionMessage = "We couldn't reach the server. Check your connection and try again.";
+
+/**
+ * Simulate RN FlatList viewability by row index. The detail payload is the
+ * currently visible row indices; the test harness maps each index to the
+ * actual data item and keyExtractor key.
+ */
+function fireViewableItemsChanged(visibleIndices: number[]) {
+  fireEvent(
+    screen.getByTestId("activities-list"),
+    new CustomEvent("viewableItemsChanged", { detail: visibleIndices }),
+  );
+}
+
+/**
+ * Enabled-set-only helper: records the distinct activity IDs whose photo
+ * query is enabled (disabled previews perform no lookup under TanStack
+ * semantics). The core 20-row agenda test instead spies on a real queryFn
+ * execution; browser/search, pagination, and reorder tests use this helper.
+ */
+function mockEnabledAwareImages(enabledIds: string[]): void {
+  mockImagesQuery.mockImplementation((input: { id: string }, options?: { enabled?: boolean }) => {
+    if (options?.enabled) enabledIds.push(input.id);
+    return options?.enabled === false
+      ? { data: undefined, error: null, isLoading: false, isFetching: false, refetch: vi.fn() }
+      : {
+          data: { images: [activityImageFixture], coverage: [], acquisition: [] },
+          error: null,
+          isLoading: false,
+          isFetching: false,
+          refetch: vi.fn(),
+        };
+  });
+}
 
 function renderLiveActivityList(fetch: NonNullable<typeof activityMocks.livePageFetch>) {
   activityMocks.liveQueryClient = new QueryClient({
@@ -332,11 +365,151 @@ describe("ActivitiesScreen", () => {
     activityMocks.mockQuery = activityListQuery([activity({ location: null })]);
     mockActivityImages([activityImageFixture, { ...activityImageFixture, id: "photo-2" }]);
     render(<ActivitiesScreen />);
+    expect(screen.queryByLabelText("View from the summit")).toBeNull();
+    expect(mockImagesQuery).toHaveBeenCalledWith(
+      { id: "activity-1" },
+      expect.objectContaining({ enabled: false, meta: { persist: false } }),
+    );
+    fireViewableItemsChanged([1]);
     expect(screen.getAllByLabelText("View from the summit")).toHaveLength(1);
     expect(mockImagesQuery).toHaveBeenCalledWith(
       { id: "activity-1" },
-      expect.objectContaining({ meta: { persist: false } }),
+      expect.objectContaining({ enabled: true, meta: { persist: false } }),
     );
+  });
+
+  it("loads photos only for viewable no-map rows in a 20-activity agenda", async () => {
+    activityMocks.mockQuery = activityListQuery(
+      Array.from({ length: 20 }, (_, index) =>
+        activity({ id: `photo-ride-${index}`, name: `Photo ride ${index}`, location: null }),
+      ),
+    );
+    // Real TanStack execution: the spy queryFn runs only for enabled
+    // previews, so call counts prove actual transport-level lookups.
+    const queryFn = vi.fn(async (_context: { queryKey: [string, string] }) => ({
+      images: [activityImageFixture],
+      coverage: [],
+      acquisition: [],
+    }));
+    mockImagesQuery.mockImplementation((input: { id: string }, options?: { enabled?: boolean }) =>
+      useQuery({
+        queryKey: ["activity-images", input.id],
+        queryFn,
+        enabled: options?.enabled ?? true,
+        retry: false,
+      }),
+    );
+    const queriedIds = () => queryFn.mock.calls.map((call) => call[0].queryKey[1]);
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <ActivitiesScreen />
+      </QueryClientProvider>,
+    );
+
+    // Zero initial off-screen executions: no queryFn runs until a row is
+    // reported viewable.
+    expect(screen.getByText("Photo ride 19")).toBeDefined();
+    expect(queryFn).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("View from the summit")).toBeNull();
+
+    // Initial viewport shows the first two eligible rows: exactly one
+    // execution per distinct visible ID.
+    fireViewableItemsChanged([1, 2]);
+    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    expect(new Set(queriedIds())).toEqual(new Set(["photo-ride-0", "photo-ride-1"]));
+    await waitFor(() => expect(screen.getAllByLabelText("View from the summit")).toHaveLength(2));
+
+    // Scrolling far executes only the newly visible row; rows that scrolled
+    // away trigger no new lookup.
+    fireViewableItemsChanged([20]);
+    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(3));
+    expect(queriedIds().at(-1)).toBe("photo-ride-19");
+
+    fireViewableItemsChanged([]);
+    await act(async () => {});
+    expect(queryFn).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not keep photo visibility when a visible row moves off-screen on reorder", () => {
+    const rides = [
+      activity({ id: "reorder-0", name: "Reorder ride 0", location: null }),
+      activity({ id: "reorder-1", name: "Reorder ride 1", location: null }),
+      activity({ id: "reorder-2", name: "Reorder ride 2", location: null }),
+    ];
+    activityMocks.mockQuery = activityListQuery(rides);
+    const enabledIds: string[] = [];
+    mockEnabledAwareImages(enabledIds);
+    const { rerender } = render(<ActivitiesScreen />);
+    fireViewableItemsChanged([1]);
+    expect(new Set(enabledIds)).toEqual(new Set(["reorder-0"]));
+    expect(screen.getAllByLabelText("View from the summit")).toHaveLength(1);
+
+    // Same activity moves from index 1 to index 3 before any new native
+    // viewability event: its position-qualified key is no longer viewable,
+    // so no photo lookup is enabled for it.
+    const enabledBeforeReorder = enabledIds.length;
+    activityMocks.mockQuery = activityListQuery([rides[1], rides[2], rides[0]]);
+    rerender(<ActivitiesScreen />);
+    expect(screen.queryByLabelText("View from the summit")).toBeNull();
+    expect(new Set(enabledIds.slice(enabledBeforeReorder))).toEqual(new Set<string>());
+
+    fireViewableItemsChanged([3]);
+    expect(new Set(enabledIds.slice(enabledBeforeReorder))).toEqual(new Set(["reorder-0"]));
+    expect(screen.getAllByLabelText("View from the summit")).toHaveLength(1);
+  });
+
+  it("loads photos only for viewable rows in search results", () => {
+    const results = Array.from({ length: 20 }, (_, index) =>
+      activity({
+        id: `search-ride-${index}`,
+        name: `Search ride ${index}`,
+        location: null,
+        date: "2026-03-18",
+      }),
+    );
+    titleSearchQuery.mockImplementation((_input, options) => ({
+      data: options.enabled ? { pages: [{ activities: results }] } : undefined,
+      hasNextPage: false,
+      isFetching: false,
+      fetchNextPage: vi.fn(),
+    }));
+    const enabledIds: string[] = [];
+    mockEnabledAwareImages(enabledIds);
+    render(<ActivitiesScreen />);
+    fireEvent.change(screen.getByLabelText("Search activity titles"), {
+      target: { value: "Ride" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    expect(screen.getByText("Search ride 19")).toBeDefined();
+    expect(new Set(enabledIds)).toEqual(new Set<string>());
+    expect(screen.queryByLabelText("View from the summit")).toBeNull();
+
+    fireViewableItemsChanged([1]);
+    expect(new Set(enabledIds)).toEqual(new Set(["search-ride-0"]));
+    expect(screen.getAllByLabelText("View from the summit")).toHaveLength(1);
+  });
+
+  it("does not keep photo visibility from a previous page", () => {
+    activityMocks.mockQuery = activityListQuery(
+      Array.from({ length: 21 }, (_, index) =>
+        activity({ id: `page-ride-${index}`, name: `Page ride ${index}`, location: null }),
+      ),
+    );
+    const enabledIds: string[] = [];
+    mockEnabledAwareImages(enabledIds);
+    render(<ActivitiesScreen />);
+    fireViewableItemsChanged([1]);
+    expect(new Set(enabledIds)).toEqual(new Set(["page-ride-0"]));
+
+    const enabledBeforePageChange = enabledIds.length;
+    fireEvent.click(screen.getByRole("button", { name: "Next activities page" }));
+    expect(screen.getByText("Page ride 20")).toBeDefined();
+    expect(new Set(enabledIds.slice(enabledBeforePageChange))).toEqual(new Set<string>());
+
+    fireViewableItemsChanged([1]);
+    expect(new Set(enabledIds.slice(enabledBeforePageChange))).toEqual(new Set(["page-ride-20"]));
   });
 
   it("keeps provider-removed activities visible without requesting their retired photos", () => {
@@ -453,6 +626,7 @@ describe("ActivitiesScreen", () => {
       ]);
       mockActivityImages([activityImageFixture]);
       render(<ActivitiesScreen />);
+      fireViewableItemsChanged([1]);
       if (selectMode) fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
       const sourceButton = screen.getByRole("button", { name: "Lineage: Hang Ten" });
       const cardAction = screen.getByRole("button", {
