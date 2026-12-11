@@ -295,13 +295,18 @@ describe("BluetoothDeviceDetailScreen", () => {
     const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
     render(<BluetoothDeviceDetailScreen />);
 
-    fireSwitchValueChange(
-      await screen.findByRole("switch", { name: "Live IMU streaming", checked: true }),
-    );
+    const toggle = await screen.findByRole("switch", {
+      name: "Live IMU streaming",
+      checked: true,
+    });
+    expect(screen.getByText("streaming")).toBeTruthy();
+    fireSwitchValueChange(toggle);
 
     expect(
       await screen.findByRole("switch", { name: "Live IMU streaming", checked: false }),
     ).toBeTruthy();
+    expect(screen.getByText("ready")).toBeTruthy();
+    expect(screen.queryByText("streaming")).toBeNull();
     expect(mocks.whoopStopImuStreaming).toHaveBeenCalledOnce();
     expect(mocks.whoopStartImuStreaming).not.toHaveBeenCalled();
   });
