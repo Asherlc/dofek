@@ -464,9 +464,27 @@ vi.mock("react-native", () => {
 
   const RefreshControl = createMockComponent("RefreshControl");
 
-  const Switch = ({ value, onValueChange, disabled, ...props }: Record<string, unknown>) =>
-    React.createElement("input", {
+  const Switch = ({
+    value,
+    onValueChange,
+    disabled,
+    accessibilityHint,
+    accessibilityLabel,
+    accessibilityRole,
+    accessibilityState,
+    testID,
+    ...props
+  }: Record<string, unknown>) => {
+    const ariaProps = ariaPropsFromAccessibilityState(accessibilityState);
+    return React.createElement("input", {
       ...props,
+      ...ariaProps,
+      "aria-checked": ariaProps["aria-checked"] ?? value,
+      "aria-description": accessibilityHint,
+      "aria-disabled": ariaProps["aria-disabled"] ?? disabled,
+      "aria-label": accessibilityLabel,
+      "data-testid": testID,
+      role: accessibilityRole ?? "switch",
       type: "checkbox",
       checked: value,
       onChange: () => {
@@ -474,6 +492,7 @@ vi.mock("react-native", () => {
       },
       disabled,
     });
+  };
   Switch.displayName = "Switch";
 
   const AppState = {
