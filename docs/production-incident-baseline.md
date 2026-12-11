@@ -42457,3 +42457,54 @@ the SQL for both historical and current migrations and brought the focused
 mutation score to 100%. Both real migration tests passed.
 [Shared coverage job](https://github.com/Asherlc/dofek/actions/runs/48616442742/job/149403344663)
 · [Mutation job](https://github.com/Asherlc/dofek/actions/runs/48616442742/job/149404541368)
+
+### Production rollout blocked on December 10
+
+- **Impact.** The climbing activity still showed the Cardio icon after the
+  classification fix merged. Both web replicas and the worker were running
+  `a8d46b7f7b36f189a55de457e00f2ff9a5efb445` on the digest recorded in verified
+  server receipt `8419924078`. The public health endpoint returned `ok` and
+  the worker and analytics worker each had one running replica.
+- **Cause and evidence.** The earlier release for `ac69bfd8c` opened receipt
+  `8451076838`, then stopped in **Deploy Infra / Terraform Apply** at
+  `terraform init -lock-timeout=5m`. The first fatal error was `Failed to
+  request discovery document` for `app.terraform.io`, followed by `context
+  deadline exceeded`. HashiCorp reported suspending HCP Terraform during its
+  security investigation. The stack job was skipped. The later release for
+  `5b2c6ec25` stopped at **Admit forward-only server publication and record
+  intent** with `unresolved server publication 8451076838 (PENDING)`.
+  [Terraform job](https://github.com/Asherlc/dofek/actions/runs/48622905040/job/149426861335)
+  · [HashiCorp incident](https://status.hashicorp.com/incidents/01M9DS6RZCX399J3JDHHHVJ65W)
+  · [Classification release job](https://github.com/Asherlc/dofek/actions/runs/48655011414/job/149540401445).
+- **Recovery.** The operator approved retiring receipt `8451076838` after
+  rechecking that web and worker still matched the prior verified release.
+  The `web-stack` target published CI-validated source `5d0df5890` without a
+  Terraform apply. GitHub finalized receipt `8460420371`, and both web replicas,
+  the worker, and the analytics worker reported the expected image digest.
+  Public `/healthz` returned `ok`. [Production release](https://github.com/Asherlc/dofek/actions/runs/48696580761)
+  · [Publication recovery](../deploy/README.md#publication-recovery).
+- **Validation.** ClickHouse applied migration `0137_activity_group_type` at
+  02:48:16 UTC on December 11. `deduped_activities` succeeded at 03:03:04 UTC.
+  The exact activity row and the authenticated activity-list response then
+  returned `climbing`, where both had returned `cardio` before the release.
+  All 125 focused page, card, and icon tests passed. The Paseo browser tab
+  required sign-in, so the rendered card was not inspected directly.
+
+## 2026-12-11 (UTC) — Activity sensor-sample timeout after classification rollout
+
+- **Impact and evidence.** The first cycle recorded 13 failed datasets after
+  `activity_sensor_sample` completed one of two batches. ClickHouse query
+  `00637ccf-db6b-4c9e-a60b-21e4133c3508` for the December 11 batch read
+  956,221,028 rows and wrote zero rows before failing with code 159,
+  `TIMEOUT_EXCEEDED`, at the four-minute query limit. The activity
+  classification model had already published the corrected row.
+  [ClickHouse query log](https://clickhouse.com/docs/operations/system-tables/query_log)
+  · [Activity sensor model](../analytics/models/read_models/activity_sensor_sample.sql).
+- **Remaining risk and follow-up.** The next build refused admission for
+  `metric-stream-source`. PostgreSQL recorded owner
+  `0c179cd8-5b53-4199-b1cd-faa8bfaa11f6` with intent `analytics-build`,
+  `quiescent=false`, `query_terminal=false`, and a null `query_id`. The
+  replay's scan size still needs diagnosis. The ownership guard remains in
+  force. Recover only after an approved publisher pause and proof that the
+  prior executor and its requests have terminated.
+  [Verified recovery procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
