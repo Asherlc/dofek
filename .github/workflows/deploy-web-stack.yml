@@ -226,7 +226,7 @@ jobs:
 
       - name: Install Fly CLI for the Oracle production release
         if: inputs.stack_override == 'deploy/stack.oracle.yml' && env.DEPLOY_ENVIRONMENT == 'prod'
-        uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
+        uses: superfly/flyctl-actions/setup-flyctl@bbcd1a56a152a17ba6a0f72011ea586b7364cbaa
         with:
           version: "0.5.16"
 
