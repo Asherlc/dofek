@@ -1436,6 +1436,13 @@
       "when": 1795281538236,
       "tag": "0204_confirmed_recording_origin_view",
       "breakpoints": true
+    },
+    {
+      "idx": 205,
+      "version": "7",
+      "when": 1795281538237,
+      "tag": "0205_activity_view_per_group_selection",
+      "breakpoints": true
     }
   ]
 }
