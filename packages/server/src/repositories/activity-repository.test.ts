@@ -917,6 +917,235 @@ describe("ActivityRepository", () => {
       ).toHaveLength(0);
     });
 
+    it("findMergePreview returns null without querying unless exactly two distinct IDs are selected", async () => {
+      const firstId = "00000000-0000-4000-8000-000000000001";
+      const secondId = "00000000-0000-4000-8000-000000000002";
+      const thirdId = "00000000-0000-4000-8000-000000000003";
+      const { repo, execute } = makeRepository([], []);
+
+      await expect(repo.findMergePreview([])).resolves.toBeNull();
+      await expect(repo.findMergePreview([firstId])).resolves.toBeNull();
+      await expect(repo.findMergePreview([firstId, firstId])).resolves.toBeNull();
+      await expect(repo.findMergePreview([firstId, secondId, thirdId])).resolves.toBeNull();
+
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("findMergePreview maps the sole preview row with both selected IDs bound", async () => {
+      const firstId = "00000000-0000-4000-8000-000000000001";
+      const secondId = "00000000-0000-4000-8000-000000000002";
+      const originalActivityId = "00000000-0000-4000-8000-000000000003";
+      const { repo, execute } = makeRepository(
+        [],
+        [
+          {
+            original_group_id: firstId,
+            original_activity_id: originalActivityId,
+            source_name: "recorder",
+            activity_type: "stretching",
+          },
+        ],
+      );
+
+      await expect(repo.findMergePreview([firstId, secondId])).resolves.toEqual({
+        originalGroupId: firstId,
+        originalActivityId,
+        sourceName: "recorder",
+        activityType: "stretching",
+      });
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      const compiled = dialect.sqlToQuery(execute.mock.calls[0]?.[0]);
+      expect(compiled.sql).toContain("fitness.v_activity_group");
+      expect(compiled.sql).toContain("fitness.activity_recording_app_match");
+      expect(compiled.params).toEqual(expect.arrayContaining([firstId, secondId, "user-1"]));
+    });
+
+    it("findMergePreview returns null when no pair matches", async () => {
+      const { repo } = makeRepository([], []);
+
+      await expect(
+        repo.findMergePreview([
+          "00000000-0000-4000-8000-000000000001",
+          "00000000-0000-4000-8000-000000000002",
+        ]),
+      ).resolves.toBeNull();
+    });
+
+    it("findMergePreview returns null when the preview is ambiguous", async () => {
+      const firstId = "00000000-0000-4000-8000-000000000001";
+      const secondId = "00000000-0000-4000-8000-000000000002";
+      const previewRow = {
+        original_group_id: firstId,
+        original_activity_id: "00000000-0000-4000-8000-000000000003",
+        source_name: "recorder",
+        activity_type: "stretching",
+      };
+      const { repo } = makeRepository([], [previewRow, previewRow]);
+
+      await expect(repo.findMergePreview([firstId, secondId])).resolves.toBeNull();
+    });
+
+    it("mergeActivities retains the confirmed original group even when it is the second selected row", async () => {
+      const recordingId = "00000000-0000-4000-8000-000000000001";
+      const importedId = "00000000-0000-4000-8000-000000000002";
+      const originalActivityId = "00000000-0000-4000-8000-000000000003";
+      const { repo, execute } = makeRepository(
+        [
+          { id: importedId, canonical_type: "yoga", started_at: "2026-09-01T08:00:00Z" },
+          { id: recordingId, canonical_type: "stretching", started_at: "2026-09-01T08:01:13Z" },
+        ],
+        [
+          {
+            original_group_id: recordingId,
+            original_activity_id: originalActivityId,
+            source_name: "recorder",
+            activity_type: "stretching",
+          },
+        ],
+      );
+
+      await expect(
+        repo.mergeActivities([importedId, recordingId], originalActivityId),
+      ).resolves.toMatchObject({ groupId: recordingId });
+
+      const calls = execute.mock.calls.map(([query]) => dialect.sqlToQuery(query));
+      const groupUpdate = calls.find((call) =>
+        call.sql.includes("UPDATE fitness.activity_group SET manual_merge"),
+      );
+      expect(groupUpdate?.sql).toContain("confirmed_recording_activity_id =");
+      expect(groupUpdate?.sql).toContain("manual_merge_canonical_type = NULL");
+      expect(groupUpdate?.params).toEqual([originalActivityId, "user-1", recordingId]);
+      const memberUpdate = calls.find((call) =>
+        call.sql.includes("UPDATE fitness.activity SET group_id"),
+      );
+      expect(memberUpdate?.params).toEqual(
+        expect.arrayContaining([recordingId, importedId, "user-1"]),
+      );
+    });
+
+    it("mergeActivities rejects a mixed pair whose preview original group is not selected", async () => {
+      const recordingId = "00000000-0000-4000-8000-000000000001";
+      const importedId = "00000000-0000-4000-8000-000000000002";
+      const unselectedGroupId = "00000000-0000-4000-8000-000000000004";
+      const originalActivityId = "00000000-0000-4000-8000-000000000003";
+      const { repo, execute } = makeRepository(
+        [
+          { id: recordingId, canonical_type: "stretching", started_at: "2026-09-01T08:01:13Z" },
+          { id: importedId, canonical_type: "yoga", started_at: "2026-09-01T08:00:00Z" },
+        ],
+        [
+          {
+            original_group_id: unselectedGroupId,
+            original_activity_id: originalActivityId,
+            source_name: "recorder",
+            activity_type: "stretching",
+          },
+        ],
+      );
+
+      await expect(
+        repo.mergeActivities([recordingId, importedId], originalActivityId),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message: "Confirm the original activity before merging these types.",
+      });
+      expect(
+        execute.mock.calls
+          .map(([query]) => dialect.sqlToQuery(query).sql)
+          .filter((sqlText) => sqlText.includes("UPDATE fitness.activity SET group_id")),
+      ).toHaveLength(0);
+    });
+
+    async function mergeSameTypeWithStoredDecisions(
+      decisions: {
+        confirmed_recording_activity_id: string | null;
+        manual_merge_canonical_type: string | null;
+      }[],
+    ) {
+      const laterId = "00000000-0000-4000-8000-000000000001";
+      const earlierId = "00000000-0000-4000-8000-000000000002";
+      const { repo, execute } = makeRepository([
+        {
+          id: laterId,
+          canonical_type: "cycling",
+          started_at: "2026-09-02T08:00:00Z",
+          ...decisions[0],
+        },
+        {
+          id: earlierId,
+          canonical_type: "cycling",
+          started_at: "2026-09-01T08:00:00Z",
+          ...decisions[1],
+        },
+      ]);
+
+      const result = await repo.mergeActivities([laterId, earlierId]);
+      const calls = execute.mock.calls.map(([query]) => dialect.sqlToQuery(query));
+      return {
+        result,
+        earlierId,
+        laterId,
+        decisionsQuery: calls.find((call) =>
+          call.sql.includes("manual_merge_canonical_type::text"),
+        ),
+        groupUpdate: calls.find((call) =>
+          call.sql.includes("UPDATE fitness.activity_group SET manual_merge"),
+        ),
+      };
+    }
+
+    it("mergeActivities persists no manual type for a same-type span merge without a stored decision", async () => {
+      const { result, earlierId, laterId, decisionsQuery, groupUpdate } =
+        await mergeSameTypeWithStoredDecisions([
+          { confirmed_recording_activity_id: null, manual_merge_canonical_type: null },
+          { confirmed_recording_activity_id: null, manual_merge_canonical_type: null },
+        ]);
+
+      expect(result.groupId).toBe(earlierId);
+      expect(decisionsQuery?.params).toEqual(
+        expect.arrayContaining([laterId, earlierId, "user-1"]),
+      );
+      expect(groupUpdate?.sql).toContain("confirmed_recording_activity_id = NULL");
+      expect(groupUpdate?.sql).toContain("::fitness.canonical_activity_type");
+      expect(groupUpdate?.params).toEqual([null, "user-1", earlierId]);
+    });
+
+    it("mergeActivities persists the retained type when a selected group has a confirmed original", async () => {
+      const { result, earlierId, laterId, decisionsQuery, groupUpdate } =
+        await mergeSameTypeWithStoredDecisions([
+          {
+            confirmed_recording_activity_id: "00000000-0000-4000-8000-000000000099",
+            manual_merge_canonical_type: null,
+          },
+          { confirmed_recording_activity_id: null, manual_merge_canonical_type: null },
+        ]);
+
+      expect(result.groupId).toBe(earlierId);
+      expect(decisionsQuery?.params).toEqual(
+        expect.arrayContaining([laterId, earlierId, "user-1"]),
+      );
+      expect(groupUpdate?.sql).toContain("confirmed_recording_activity_id = NULL");
+      expect(groupUpdate?.sql).toContain("::fitness.canonical_activity_type");
+      expect(groupUpdate?.params).toEqual(["cycling", "user-1", earlierId]);
+    });
+
+    it("mergeActivities persists the retained type when a selected group has a manual type", async () => {
+      const { result, earlierId, laterId, decisionsQuery, groupUpdate } =
+        await mergeSameTypeWithStoredDecisions([
+          { confirmed_recording_activity_id: null, manual_merge_canonical_type: "cycling" },
+          { confirmed_recording_activity_id: null, manual_merge_canonical_type: null },
+        ]);
+
+      expect(result.groupId).toBe(earlierId);
+      expect(decisionsQuery?.params).toEqual(
+        expect.arrayContaining([laterId, earlierId, "user-1"]),
+      );
+      expect(groupUpdate?.sql).toContain("confirmed_recording_activity_id = NULL");
+      expect(groupUpdate?.sql).toContain("::fitness.canonical_activity_type");
+      expect(groupUpdate?.params).toEqual(["cycling", "user-1", earlierId]);
+    });
+
     it("restoreProviderAbsent skips SQL when no activity ids are provided", async () => {
       const { repo, execute } = makeRepository([]);
 

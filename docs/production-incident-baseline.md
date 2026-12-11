@@ -42457,3 +42457,24 @@ the SQL for both historical and current migrations and brought the focused
 mutation score to 100%. Both real migration tests passed.
 [Shared coverage job](https://github.com/Asherlc/dofek/actions/runs/48616442742/job/149403344663)
 · [Mutation job](https://github.com/Asherlc/dofek/actions/runs/48616442742/job/149404541368)
+
+## 2026-12-11 (UTC) — Activity merge PR failed spelling and mutation checks
+
+- **Impact and evidence.** PR #3668 was blocked in CI. The spell check
+  reported `Unknown word (GOWOD)`. `Run Stryker` reported
+  `Final mutation score 63.24 under breaking threshold 75` for the
+  activity repository and `Final mutation score 0.00 under breaking
+  threshold 75` for the activity router. The aggregate gates propagated
+  these failures. [Spell check](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739011025)
+  · [Repository mutation job](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739977883)
+  · [Router mutation job](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739977831)
+- **Root cause.** The spelling dictionary lacked the recording app name.
+  Merge preview had integration coverage, while the mutation runner
+  selects unit tests. The repository unit tests also missed several
+  preview and persistence branches.
+- **Fix and validation.** Registered GOWOD and added unit tests for preview
+  validation and errors, original group selection, and the stored fields
+  after a merge. The same changed-line mutation commands passed locally
+  at 98.53% for the repository and 100% for the router. CSpell, 148 focused
+  tests, sandbox lint, and workspace typechecks passed.
+- **Follow-up.** Verify the checks for the pushed revision before merging.

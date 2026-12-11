@@ -1,6 +1,7 @@
 import { mapHrZones } from "@dofek/zones/zones";
 import { TRPCError } from "@trpc/server";
 import { queryCache } from "dofek/lib/cache";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActivityRow } from "../models/activity.ts";
 import { Activity } from "../models/activity.ts";
@@ -1493,6 +1494,78 @@ describe("activityRouter", () => {
         message:
           "Activity data is unavailable because the activity view is missing. Run migrations and retry.",
       });
+    });
+  });
+
+  describe("mergePreview", () => {
+    const firstId = "00000000-0000-4000-8000-000000000001";
+    const secondId = "00000000-0000-4000-8000-000000000002";
+    const originalActivityId = "00000000-0000-4000-8000-000000000003";
+
+    it("returns the scoped preview for an exact two-ID selection", async () => {
+      const execute = vi.fn().mockResolvedValueOnce([
+        {
+          original_group_id: firstId,
+          original_activity_id: originalActivityId,
+          source_name: "recorder",
+          activity_type: "yoga",
+        },
+      ]);
+      const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+      await expect(caller.mergePreview({ ids: [firstId, secondId] })).resolves.toEqual({
+        originalGroupId: firstId,
+        originalActivityId,
+        sourceName: "recorder",
+        activityType: "yoga",
+      });
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      const compiled = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0]);
+      expect(compiled.sql).toContain("fitness.v_activity_group");
+      expect(compiled.params).toEqual(expect.arrayContaining([firstId, secondId, "user-1"]));
+    });
+
+    it("returns null when no preview pair matches", async () => {
+      const execute = vi.fn().mockResolvedValueOnce([]);
+      const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+      await expect(caller.mergePreview({ ids: [firstId, secondId] })).resolves.toBeNull();
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects duplicate activity IDs before querying the database", async () => {
+      const execute = vi.fn().mockResolvedValue([]);
+      const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+      await expect(caller.mergePreview({ ids: [firstId, firstId] })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("maps a missing activity view to PRECONDITION_FAILED", async () => {
+      const execute = vi.fn().mockRejectedValue(
+        Object.assign(new Error('relation "fitness.v_activity_group" does not exist'), {
+          code: "42P01",
+        }),
+      );
+      const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+      await expect(caller.mergePreview({ ids: [firstId, secondId] })).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message:
+          "Activity data is unavailable because the activity view is missing. Run migrations and retry.",
+      });
+    });
+
+    it("propagates unexpected errors unchanged", async () => {
+      const execute = vi.fn().mockRejectedValue(new Error("connection refused"));
+      const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+      await expect(caller.mergePreview({ ids: [firstId, secondId] })).rejects.toThrow(
+        "connection refused",
+      );
     });
   });
 
