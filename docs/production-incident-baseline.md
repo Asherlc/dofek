@@ -42701,6 +42701,6 @@ mutation score to 100%. Both real migration tests passed.
   after a merge. The same changed-line mutation commands passed locally
   at 98.53% for the repository and 100% for the router. CSpell, 148 focused
   tests, sandbox lint, and workspace typechecks passed.
-- **Follow-up.** After the review fixes, Spell Check rejected the spelling of
-  uppercase in a UUID regression test title. Corrected the title and reran
-  the spelling check before pushing. [Spell check](https://github.com/Asherlc/dofek/actions/runs/48833773873/job/150156021364)
+- **Follow-up.** After the review fixes, GitHub Spell Check rejected
+  `uppercased` in a UUID regression test title. Replaced it with `uppercase`
+  and reran Spell Check before pushing. [Spell check](https://github.com/Asherlc/dofek/actions/runs/48833773873/job/150156021364)
