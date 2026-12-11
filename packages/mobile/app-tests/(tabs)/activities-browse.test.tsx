@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
   activity,
@@ -147,6 +148,56 @@ describe("Activities browsing and search", () => {
     expect(screen.getByRole("button", { name: /72 min/ })).toBeTruthy();
     // Display-bound to this week's Mon–Sun span; rolling rows before the week stay hidden.
     expect(screen.queryByRole("button", { name: /40 min/ })).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it("fetches the heatmap only while Training time is expanded and restores it on re-expansion", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2026-11-24T15:00:00.000Z"));
+    const calendarFetch = vi.fn(async (_input: { days?: number }) => [
+      {
+        date: "2026-11-24",
+        activityCount: 1,
+        totalMinutes: 42,
+        activityTypes: ["running"],
+        trainingTimeBand: "moderate",
+        trainingTimeMeaning: "Moderate training volume.",
+      },
+    ]);
+    activityMocks.calendarDataFetch = calendarFetch;
+    activityMocks.liveQueryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(<ActivitiesScreen />);
+
+    // Collapsed by default: no heatmap query and no heatmap on the first paint.
+    expect(activityMocks.calendarDataOptions?.enabled).toBe(false);
+    expect(calendarFetch).not.toHaveBeenCalled();
+    expect(screen.queryByText("Training time (minutes per day)")).toBeNull();
+
+    // Expanding issues one request for the existing selected range.
+    fireEvent.click(screen.getByRole("button", { name: /^Training time/ }));
+    await screen.findByText("Training time (minutes per day)");
+    expect(activityMocks.calendarDataOptions?.enabled).toBe(true);
+    expect(activityMocks.calendarDataInput).toEqual({ days: 28 });
+    expect(calendarFetch).toHaveBeenCalledTimes(1);
+
+    // Collapsing hides the heatmap and a refresh cannot refetch a disabled query.
+    fireEvent.click(screen.getByRole("button", { name: /^Training time/ }));
+    expect(activityMocks.calendarDataOptions?.enabled).toBe(false);
+    expect(screen.queryByText("Training time (minutes per day)")).toBeNull();
+    expect(activityMocks.refreshInvalidate).toBeTypeOf("function");
+    await act(async () => {
+      await activityMocks.refreshInvalidate?.();
+    });
+    expect(calendarFetch).toHaveBeenCalledTimes(1);
+
+    // Re-expanding fetches the same range again and renders the heatmap.
+    fireEvent.click(screen.getByRole("button", { name: /^Training time/ }));
+    await waitFor(() => expect(calendarFetch).toHaveBeenCalledTimes(2));
+    expect(activityMocks.calendarDataInput).toEqual({ days: 28 });
+    expect(screen.getByText("Training time (minutes per day)")).toBeTruthy();
     vi.useRealTimers();
   });
 

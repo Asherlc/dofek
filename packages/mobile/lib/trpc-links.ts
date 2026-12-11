@@ -45,7 +45,8 @@ export function createMobileTrpcLinks(
             operation.path === "mobileDashboard.recovery" ||
             operation.path === "mobileDashboard.trainingV2" ||
             operation.path === "insights.findings" ||
-            operation.path === "activitySensorRotation.timelinePage")),
+            operation.path === "activitySensorRotation.timelinePage" ||
+            operation.path === "calendar.weekListV2")),
       true: individualLink,
       false: batchLink,
     }),

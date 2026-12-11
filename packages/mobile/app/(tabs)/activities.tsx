@@ -213,7 +213,7 @@ export default function ActivitiesScreen() {
   const calendarQuery = trpc.calendar.calendarData.useQuery(
     { days: agendaRange.weeks * 7 },
     {
-      enabled: showOverview && !searching,
+      enabled: showOverview && !searching && trainingTimeExpanded,
       placeholderData: (previousData) =>
         previousData && previousData.length > 0 ? previousData : undefined,
     },
