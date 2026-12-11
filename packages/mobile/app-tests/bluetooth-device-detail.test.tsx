@@ -79,6 +79,14 @@ const whoop = {
   diagnostics: { imuBufferedSamples: 12, realtimeBufferedSamples: 4 },
 } satisfies BluetoothDevice;
 
+// React Native's Switch is a controlled checkbox-like input: activating it
+// flips its checked value, which produces the change that invokes
+// onValueChange with the next value. (fireEvent.change alone does not
+// dispatch through React's controlled-checkbox handling.)
+function fireSwitchValueChange(toggle: HTMLElement) {
+  fireEvent.click(toggle);
+}
+
 describe("BluetoothDeviceDetailScreen", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -233,19 +241,21 @@ describe("BluetoothDeviceDetailScreen", () => {
     const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
     render(<BluetoothDeviceDetailScreen />);
 
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "Start WHOOP inertial measurement unit (IMU) streaming",
-      }),
-    );
+    const toggle = await screen.findByRole("switch", {
+      name: "Live IMU streaming",
+      checked: false,
+    });
+    // A real Switch input with a stable visible label, not a Start/Stop button.
+    expect(toggle.tagName).toBe("INPUT");
+    expect(toggle.getAttribute("type")).toBe("checkbox");
+    expect(screen.getByText("Live IMU streaming")).toBeTruthy();
+    expect(screen.queryByText("Start inertial measurement unit (IMU) streaming")).toBeNull();
+    fireSwitchValueChange(toggle);
 
     await waitFor(() => expect(mocks.whoopStartImuStreaming).toHaveBeenCalledOnce());
+    expect(mocks.whoopStopImuStreaming).not.toHaveBeenCalled();
     expect(screen.getByText("streaming")).toBeTruthy();
-    expect(
-      screen.getByRole("button", {
-        name: "Stop WHOOP inertial measurement unit (IMU) streaming",
-      }),
-    ).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Live IMU streaming", checked: true })).toBeTruthy();
   });
 
   it("stops WHOOP IMU streaming and shows the specific native error", async () => {
@@ -257,17 +267,48 @@ describe("BluetoothDeviceDetailScreen", () => {
     const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
     render(<BluetoothDeviceDetailScreen />);
 
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "Stop WHOOP inertial measurement unit (IMU) streaming",
-      }),
-    );
+    const toggle = await screen.findByRole("switch", {
+      name: "Live IMU streaming",
+      checked: true,
+    });
+    // A real Switch input with a stable visible label, not a Start/Stop button.
+    expect(toggle.tagName).toBe("INPUT");
+    expect(toggle.getAttribute("type")).toBe("checkbox");
+    expect(screen.getByText("Live IMU streaming")).toBeTruthy();
+    expect(screen.queryByText("Stop inertial measurement unit (IMU) streaming")).toBeNull();
+    fireSwitchValueChange(toggle);
 
     expect(await screen.findByText(streamingError.message)).toBeTruthy();
+    expect(mocks.whoopStopImuStreaming).toHaveBeenCalledOnce();
     expect(mocks.captureException).toHaveBeenCalledWith(streamingError, {
       source: "bluetooth-device-detail-stop-streaming",
       deviceKind: "whoop",
     });
+    // Controlled: a failed stop preserves the streaming state.
+    expect(screen.getByRole("switch", { name: "Live IMU streaming", checked: true })).toBeTruthy();
+  });
+
+  it("stops WHOOP IMU streaming and renders the updated non-streaming status", async () => {
+    const streamingWhoop = { ...whoop, connectionState: "streaming" };
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices.mockResolvedValueOnce([streamingWhoop]).mockResolvedValue([whoop]);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    const toggle = await screen.findByRole("switch", {
+      name: "Live IMU streaming",
+      checked: true,
+    });
+    expect(screen.getByText("streaming")).toBeTruthy();
+    fireSwitchValueChange(toggle);
+
+    expect(
+      await screen.findByRole("switch", { name: "Live IMU streaming", checked: false }),
+    ).toBeTruthy();
+    expect(screen.getByText("ready")).toBeTruthy();
+    expect(screen.queryByText("streaming")).toBeNull();
+    expect(mocks.whoopStopImuStreaming).toHaveBeenCalledOnce();
+    expect(mocks.whoopStartImuStreaming).not.toHaveBeenCalled();
   });
 
   it("finds and connects the native WHOOP peripheral from a disconnected snapshot", async () => {
@@ -405,10 +446,20 @@ describe("BluetoothDeviceDetailScreen", () => {
     const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
     render(<BluetoothDeviceDetailScreen />);
 
-    fireEvent.click(
-      await screen.findByRole("switch", { name: "Dofek-managed history", checked: false }),
-    );
+    const toggle = await screen.findByRole("switch", {
+      name: "Dofek-managed history",
+      checked: false,
+    });
+    // A real Switch input with a static visible label, not an Enable/Disable button.
+    expect(toggle.tagName).toBe("INPUT");
+    expect(toggle.getAttribute("type")).toBe("checkbox");
+    expect(screen.getByText("Dofek-managed history")).toBeTruthy();
+    fireSwitchValueChange(toggle);
     expect(mocks.whoopSetManagedHistoryEnabled).not.toHaveBeenCalled();
+    // Controlled: cancelling the confirmation preserves the current preference.
+    expect(
+      screen.getByRole("switch", { name: "Dofek-managed history", checked: false }),
+    ).toBeTruthy();
     const buttons = vi.mocked(Alert.alert).mock.lastCall?.[2];
     expect(buttons?.find((button) => button.text === "Cancel")?.style).toBe("cancel");
     const confirm = buttons?.find((button) => button.text === "Enable")?.onPress;
@@ -430,7 +481,7 @@ describe("BluetoothDeviceDetailScreen", () => {
     const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
     render(<BluetoothDeviceDetailScreen />);
 
-    fireEvent.click(
+    fireSwitchValueChange(
       await screen.findByRole("switch", { name: "Dofek-managed history", checked: true }),
     );
     expect(
@@ -473,6 +524,10 @@ describe("BluetoothDeviceDetailScreen", () => {
       name: "Record full-resolution motion history",
       checked: false,
     });
+    // A real Switch input with a static visible label, not an Enable/Disable button.
+    expect(toggle.tagName).toBe("INPUT");
+    expect(toggle.getAttribute("type")).toBe("checkbox");
+    expect(screen.getByText("Record full-resolution motion history")).toBeTruthy();
     expect(screen.getByText(/Experimental/)).toBeTruthy();
     expect(
       screen.getByText(/recovery across Bluetooth disconnects is still being tested/),
@@ -483,7 +538,7 @@ describe("BluetoothDeviceDetailScreen", () => {
       screen.getByRole("switch", { name: "Dofek-managed history", checked: true }),
     ).toBeTruthy();
 
-    fireEvent.click(toggle);
+    fireSwitchValueChange(toggle);
 
     expect(
       await screen.findByRole("switch", {
@@ -519,7 +574,7 @@ describe("BluetoothDeviceDetailScreen", () => {
       checked: true,
     });
 
-    fireEvent.click(toggle);
+    fireSwitchValueChange(toggle);
 
     expect(
       await screen.findByRole("switch", {
@@ -591,7 +646,7 @@ describe("BluetoothDeviceDetailScreen", () => {
     const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
     render(<BluetoothDeviceDetailScreen />);
 
-    fireEvent.click(
+    fireSwitchValueChange(
       await screen.findByRole("switch", {
         name: "Record full-resolution motion history",
         checked: false,
@@ -603,6 +658,13 @@ describe("BluetoothDeviceDetailScreen", () => {
       source: "bluetooth-device-detail-toggle-full-history-recording",
       deviceKind: "whoop",
     });
+    // Controlled: a failed setter preserves the current preference.
+    expect(
+      screen.getByRole("switch", {
+        name: "Record full-resolution motion history",
+        checked: false,
+      }),
+    ).toBeTruthy();
   });
 
   it("hides full-resolution motion history when the native snapshot omits support", async () => {

@@ -7,6 +7,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from "react-native";
@@ -188,7 +189,7 @@ export default function BluetoothDeviceDetailScreen() {
     [device, loadDevice, pendingAction, router],
   );
 
-  const handleManagedHistoryPress = () => {
+  const handleManagedHistoryValueChange = (nextValue: boolean) => {
     if (
       pendingAction ||
       !device ||
@@ -199,6 +200,9 @@ export default function BluetoothDeviceDetailScreen() {
       return;
     }
     const currentState = device.managedHistoryEnabled;
+    if (nextValue === currentState) {
+      return;
+    }
     if (currentState) {
       void runAction("toggle-managed-history");
       return;
@@ -217,7 +221,7 @@ export default function BluetoothDeviceDetailScreen() {
     );
   };
 
-  const handleFullHistoryRecordingPress = () => {
+  const handleFullHistoryRecordingValueChange = (nextValue: boolean) => {
     if (
       pendingAction ||
       !device ||
@@ -227,7 +231,25 @@ export default function BluetoothDeviceDetailScreen() {
     ) {
       return;
     }
+    if (nextValue === device.fullHistoryRecordingEnabled) {
+      return;
+    }
     void runAction("toggle-full-history-recording");
+  };
+
+  const handleImuStreamingValueChange = (nextValue: boolean) => {
+    if (
+      pendingAction ||
+      !device ||
+      device.kind !== "whoop" ||
+      !isConnected(device.connectionState)
+    ) {
+      return;
+    }
+    if (nextValue === (device.connectionState === "streaming")) {
+      return;
+    }
+    void runAction(nextValue ? "start-streaming" : "stop-streaming");
   };
 
   if (loading && devices.length === 0) {
@@ -369,79 +391,74 @@ export default function BluetoothDeviceDetailScreen() {
           <Text style={styles.secondaryButtonText}>Forget device</Text>
         </Pressable>
       ) : connected ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={
-            device.connectionState === "streaming"
-              ? "Stop WHOOP inertial measurement unit (IMU) streaming"
-              : "Start WHOOP inertial measurement unit (IMU) streaming"
-          }
-          accessibilityState={{
-            busy: pendingAction === "start-streaming" || pendingAction === "stop-streaming",
-            disabled: pendingAction !== null,
-          }}
-          disabled={pendingAction !== null}
-          onPress={() =>
-            void runAction(
-              device.connectionState === "streaming" ? "stop-streaming" : "start-streaming",
-            )
-          }
-          style={[styles.secondaryButton, pendingAction !== null ? styles.disabledButton : null]}
+        <View
+          style={[
+            styles.switchRow,
+            pendingAction === "start-streaming" || pendingAction === "stop-streaming"
+              ? styles.disabledButton
+              : null,
+          ]}
         >
-          <Text style={styles.streamingButtonText}>
-            {device.connectionState === "streaming"
-              ? "Stop inertial measurement unit (IMU) streaming"
-              : "Start inertial measurement unit (IMU) streaming"}
-          </Text>
-        </Pressable>
+          <Text style={styles.switchLabel}>Live IMU streaming</Text>
+          <Switch
+            accessibilityLabel="Live IMU streaming"
+            accessibilityState={{
+              busy: pendingAction === "start-streaming" || pendingAction === "stop-streaming",
+              disabled: pendingAction !== null,
+              checked: device.connectionState === "streaming",
+            }}
+            disabled={pendingAction !== null}
+            onValueChange={handleImuStreamingValueChange}
+            value={device.connectionState === "streaming"}
+          />
+        </View>
       ) : null}
       {device.kind === "whoop" &&
         device.peripheralId &&
         device.managedHistoryEnabled !== undefined && (
-          <Pressable
-            accessibilityRole="switch"
-            accessibilityLabel="Dofek-managed history"
-            accessibilityState={{
-              busy: pendingAction === "toggle-managed-history",
-              disabled: pendingAction !== null,
-              checked: device.managedHistoryEnabled,
-            }}
-            disabled={pendingAction !== null}
-            onPress={handleManagedHistoryPress}
+          <View
             style={[
-              styles.secondaryButton,
+              styles.switchRow,
               pendingAction === "toggle-managed-history" ? styles.disabledButton : null,
             ]}
           >
-            <Text style={styles.streamingButtonText}>
-              {device.managedHistoryEnabled ? "Disable" : "Enable"} Dofek-managed history
-            </Text>
-          </Pressable>
+            <Text style={styles.switchLabel}>Dofek-managed history</Text>
+            <Switch
+              accessibilityLabel="Dofek-managed history"
+              accessibilityState={{
+                busy: pendingAction === "toggle-managed-history",
+                disabled: pendingAction !== null,
+                checked: device.managedHistoryEnabled,
+              }}
+              disabled={pendingAction !== null}
+              onValueChange={handleManagedHistoryValueChange}
+              value={device.managedHistoryEnabled}
+            />
+          </View>
         )}
       {device.kind === "whoop" &&
         device.peripheralId &&
         device.fullHistoryRecordingEnabled !== undefined && (
           <View style={styles.fullHistoryGroup}>
-            <Pressable
-              accessibilityRole="switch"
-              accessibilityLabel="Record full-resolution motion history"
-              accessibilityState={{
-                busy: pendingAction === "toggle-full-history-recording",
-                disabled: pendingAction !== null,
-                checked: device.fullHistoryRecordingEnabled,
-              }}
-              disabled={pendingAction !== null}
-              onPress={handleFullHistoryRecordingPress}
+            <View
               style={[
-                styles.secondaryButton,
+                styles.switchRow,
                 pendingAction === "toggle-full-history-recording" ? styles.disabledButton : null,
               ]}
             >
-              <Text style={styles.streamingButtonText}>
-                {device.fullHistoryRecordingEnabled ? "Disable" : "Enable"} full-resolution motion
-                history recording
-              </Text>
-            </Pressable>
+              <Text style={styles.switchLabel}>Record full-resolution motion history</Text>
+              <Switch
+                accessibilityLabel="Record full-resolution motion history"
+                accessibilityState={{
+                  busy: pendingAction === "toggle-full-history-recording",
+                  disabled: pendingAction !== null,
+                  checked: device.fullHistoryRecordingEnabled,
+                }}
+                disabled={pendingAction !== null}
+                onValueChange={handleFullHistoryRecordingValueChange}
+                value={device.fullHistoryRecordingEnabled}
+              />
+            </View>
             <Text style={styles.experimentalCaption}>
               Experimental: recovery across Bluetooth disconnects is still being tested.
             </Text>
@@ -537,13 +554,24 @@ const styles = StyleSheet.create({
     fontSize: fontSize.sm,
     fontWeight: fontWeight.bold,
   },
-  streamingButtonText: {
-    color: colors.accent,
-    fontSize: fontSize.sm,
-    fontWeight: fontWeight.bold,
-  },
   disabledButton: {
     opacity: 0.6,
+  },
+  switchRow: {
+    alignItems: "center",
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: "row",
+    gap: spacing.sm,
+    justifyContent: "space-between",
+    padding: spacing.sm,
+  },
+  switchLabel: {
+    color: colors.accent,
+    flexShrink: 1,
+    fontSize: fontSize.sm,
+    fontWeight: fontWeight.bold,
   },
   fullHistoryGroup: {
     gap: spacing.sm,
