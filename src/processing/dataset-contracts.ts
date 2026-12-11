@@ -43,6 +43,7 @@ export const PRODUCTION_DBT_MODELS = [
   "daily_sleep",
   "daily_recovery_inputs",
   "daily_health_sensor",
+  "daily_health_measurement",
   "daily_recovery",
   "daily_activity_load",
   "daily_strain",
@@ -255,6 +256,7 @@ export const DATASET_CONTRACTS = [
     ],
     analyticsModels: [
       "daily_health_sensor",
+      "daily_health_measurement",
       "daily_recovery_inputs",
       "daily_recovery",
       "daily_strain",
