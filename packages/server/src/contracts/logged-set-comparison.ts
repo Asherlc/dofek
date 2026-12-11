@@ -33,6 +33,9 @@ const exerciseSchema = z.object({
       observedDates: z.number().int().positive(),
       first: endpointSchema,
       latest: endpointSchema.nullable(),
+      // Optional for cached responses written before daily history was returned;
+      // new server responses always populate it.
+      history: z.array(endpointSchema).optional(),
     }),
   ),
 });

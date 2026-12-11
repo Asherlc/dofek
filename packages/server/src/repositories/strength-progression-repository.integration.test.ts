@@ -238,6 +238,17 @@ describe("StrengthProgressionRepository database semantics", () => {
       first: { weightKg: 90 },
       latest: { weightKg: 110 },
     });
+    expect(
+      all.exercises[0]?.comparisons[0]?.history?.map(({ date, reps, weightKg }) => [
+        date,
+        reps,
+        weightKg,
+      ]),
+    ).toEqual([
+      ["2026-04-01", 5, 90],
+      ["2026-05-01", 5, 100],
+      ["2026-07-01", 5, 110],
+    ]);
     expect(all.exercises[0]?.estimatedStrength).toMatchObject({
       exerciseName: "Bench Press",
       equipment: "Barbell",
@@ -292,6 +303,13 @@ describe("StrengthProgressionRepository database semantics", () => {
       sourceProviders: expect.arrayContaining([primaryProvider, mirrorProvider]),
     });
     expect(restricted.exercises[0]?.comparisons[0]?.latest).toBeNull();
+    expect(
+      restricted.exercises[0]?.comparisons[0]?.history?.map(({ date, reps, weightKg }) => [
+        date,
+        reps,
+        weightKg,
+      ]),
+    ).toEqual([["2026-05-01", 5, 100]]);
     expect(restricted.exercises[0]?.estimatedStrength).toBeUndefined();
     const futureActivity = randomUUID();
     await context.db.execute(sql`
@@ -480,6 +498,20 @@ describe("StrengthProgressionRepository database semantics", () => {
               sourceProviders: [primaryProvider, mirrorProvider].sort(),
             },
             latest: { date: "2026-07-01", weightKg: 25, sourceProviders: [primaryProvider] },
+            history: [
+              {
+                date: "2026-05-01",
+                reps: 6,
+                weightKg: 20,
+                sourceProviders: [primaryProvider, mirrorProvider].sort(),
+              },
+              {
+                date: "2026-07-01",
+                reps: 6,
+                weightKg: 25,
+                sourceProviders: [primaryProvider],
+              },
+            ],
           },
         ],
       },

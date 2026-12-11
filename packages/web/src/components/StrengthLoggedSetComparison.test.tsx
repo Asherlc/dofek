@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 
 import { StrengthLoggedSetComparison } from "./StrengthLoggedSetComparison.tsx";
-import { loggedSetFixture, loggedSetTrendFixture } from "./strength-logged-set-fixture.ts";
+import { legacyLoggedSetFixture, loggedSetFixture } from "./strength-logged-set-fixture.ts";
 import {
   flatBenchmarkRow,
   repImprovementRow,
@@ -14,22 +14,38 @@ vi.mock("./DofekChart.tsx", () => ({ DofekChart: () => null }));
 
 afterEach(cleanup);
 
-it("shows the selected exercise's strength trend without filtering it by reps", () => {
-  render(<StrengthLoggedSetComparison data={loggedSetTrendFixture} />);
-  expect(screen.getByRole("status")).toHaveTextContent("102.0 kg estimated · 85.0 kg × 6 reps");
+it("shows the logged trend for the selected reps above Recorded sessions", () => {
+  render(<StrengthLoggedSetComparison data={loggedSetFixture} />);
+  expect(screen.getByText("Heaviest 6-rep set by date (kg)")).toBeTruthy();
+  expect(screen.getByRole("status")).toHaveTextContent("Nov 20, 2026 · 85.0 kg × 6 reps");
+  const repPicker = screen.getByRole("combobox", { name: "Rep count" });
+  expect(screen.getByText("Recorded sessions (4)").closest("details")?.contains(repPicker)).toBe(
+    false,
+  );
+  fireEvent.change(repPicker, { target: { value: "8" } });
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(
+    screen.getByText("Log another 8-rep set for this exercise on a different day to see a trend."),
+  ).toBeTruthy();
   fireEvent.click(screen.getByText("Recorded sessions (4)"));
-  fireEvent.change(screen.getByRole("combobox", { name: "Rep count" }), { target: { value: "8" } });
-  expect(screen.getByRole("status")).toHaveTextContent("102.0 kg estimated · 85.0 kg × 6 reps");
+  expect(screen.getAllByText("Heaviest set of 8 reps")[0]).toBeTruthy();
   fireEvent.change(screen.getByRole("combobox", { name: "Exercise and equipment" }), {
     target: { value: "dumbbell" },
   });
-  expect(screen.queryByText(/102.0 kg estimated/)).toBeNull();
-  expect(screen.getByText(/A strength trend needs three workouts/)).toBeTruthy();
+  expect(
+    screen.getByText("Log another 6-rep set for this exercise on a different day to see a trend."),
+  ).toBeTruthy();
 });
 
-it("retains the paired sessions and estimates during a range refresh", () => {
-  render(<StrengthLoggedSetComparison data={loggedSetTrendFixture} loading />);
-  expect(screen.getByText(/102.0 kg estimated · 85.0 kg × 6 reps/)).toBeTruthy();
+it("falls back to first and latest logged sets for legacy cached responses", () => {
+  render(<StrengthLoggedSetComparison data={legacyLoggedSetFixture} />);
+  expect(screen.getByText("Heaviest 6-rep set by date (kg)")).toBeTruthy();
+  expect(screen.getByRole("status")).toHaveTextContent("Nov 20, 2026 · 85.0 kg × 6 reps");
+});
+
+it("retains the paired sessions and trend during a range refresh", () => {
+  render(<StrengthLoggedSetComparison data={loggedSetFixture} loading />);
+  expect(screen.getByText(/Nov 20, 2026 · 85.0 kg × 6 reps/)).toBeTruthy();
   expect(screen.getByText("Recorded sessions (4)")).toBeTruthy();
 });
 it("renders exact rep evidence and missing sessions", () => {
@@ -172,7 +188,7 @@ it("defaults Recorded sessions closed and expands on summary activation", () => 
   const summary = screen.getByText("Recorded sessions (4)");
   const details = summary.closest("details");
   expect(details?.hasAttribute("open")).toBe(false);
-  expect(details?.contains(screen.getByRole("combobox", { name: "Rep count" }))).toBe(true);
+  expect(details?.contains(screen.getByRole("combobox", { name: "Rep count" }))).toBe(false);
   expect(details?.contains(screen.getByText("Heaviest set of 6 reps", { selector: "p" }))).toBe(
     true,
   );

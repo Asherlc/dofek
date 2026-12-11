@@ -1,57 +1,44 @@
 import { formatDateMedium, formatDateShort } from "@dofek/format/format";
 import { formatMeasurementText, type UnitConverter } from "@dofek/format/units";
-import { TRAINING_TERMINOLOGY } from "@dofek/training/terminology";
-import type { StrengthExerciseHistoryRow } from "dofek-server/types";
+import type { LoggedSetComparison } from "dofek-server/types";
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Line, Polyline, Text as SvgText } from "react-native-svg";
 import { colors } from "../theme";
 import { AccessibleChart } from "./AccessibleChart";
-import { TrainingMethodDetails } from "./TrainingMethodDetails";
 
-type StrengthEstimate = NonNullable<StrengthExerciseHistoryRow["estimatedStrength"]>;
-const title = "Estimated single-rep strength";
-const loadFormatter = new Intl.NumberFormat(undefined, {
-  minimumFractionDigits: 1,
-  maximumFractionDigits: 3,
-});
+type LoggedSetPoint = NonNullable<
+  LoggedSetComparison["exercises"][number]["comparisons"][number]["history"]
+>[number];
 const padding = { top: 14, right: 14, bottom: 26, left: 48 };
 const height = 160;
 const dateOptions = { timeZone: "UTC" };
 
-export function StrengthEstimateTrend({
-  estimate,
+export function StrengthLoggedSetTrend({
+  history,
+  reps,
   units,
 }: {
-  estimate: StrengthEstimate;
+  history: readonly LoggedSetPoint[];
+  reps: number;
   units: UnitConverter;
 }) {
   const [width, setWidth] = useState(0);
   const [selectedId, setSelectedId] = useState<string>();
-  const points = estimate.history.map((point, index, entries) => {
-    const sameDate =
-      entries[index - 1]?.date === point.date || entries[index + 1]?.date === point.date;
-    const date = formatDateMedium(point.date, dateOptions);
-    return {
-      ...point,
-      label: sameDate ? `${date} · Workout ${index + 1}` : date,
-      timestamp: Date.parse(point.date),
-      weight: units.convertWeight(point.estimatedMax),
-    };
-  });
+  const title = `Heaviest ${reps}-rep set by date (${units.weightLabel})`;
+  const points = history.map((point) => ({
+    ...point,
+    label: formatDateMedium(point.date, dateOptions),
+    timestamp: Date.parse(point.date),
+    weight: units.convertWeight(point.weightKg),
+  }));
   const first = points[0];
   const latest = points.at(-1);
   if (!first || !latest) return null;
-  const selected = points.find((point) => point.sourceSetId === selectedId) ?? latest;
+  const selected = points.find((point) => point.setId === selectedId) ?? latest;
 
-  const weight = (value: number) => formatMeasurementText(units.formatWeight(value));
-  const detail = (point: StrengthEstimate["history"][number]) => {
-    const load =
-      point.recordedWeight?.unit === units.weightLabel
-        ? point.recordedWeight.value
-        : units.convertWeight(point.actualWeight);
-    return `${weight(point.estimatedMax)} estimated · ${loadFormatter.format(load)} ${units.weightLabel} × ${point.actualReps} reps`;
-  };
+  const detail = (point: LoggedSetPoint) =>
+    `${formatMeasurementText(units.formatWeight(point.weightKg))} × ${point.reps} reps`;
   const plottedWeights = points.map((point) => point.weight);
   const minimum = Math.min(...plottedWeights);
   const maximum = Math.max(...plottedWeights);
@@ -70,19 +57,19 @@ export function StrengthEstimateTrend({
   return (
     <View style={styles.container}>
       <Text accessibilityRole="header" style={styles.title}>
-        {title} ({units.weightLabel})
+        {title}
       </Text>
       <Text accessibilityLiveRegion="polite" style={styles.selection}>
         {selected.label} · {detail(selected)}
       </Text>
       <AccessibleChart
         title={title}
-        summary="Estimated weight by workout date."
+        summary="Heaviest logged set by date."
         rows={points.map((point) => ({
-          key: point.sourceSetId,
+          key: point.setId,
           label: point.label,
           value: detail(point),
-          onPress: () => setSelectedId(point.sourceSetId),
+          onPress: () => setSelectedId(point.setId),
         }))}
       >
         <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={styles.plot}>
@@ -115,12 +102,12 @@ export function StrengthEstimateTrend({
               />
               {points.map((point) => (
                 <Circle
-                  key={point.sourceSetId}
+                  key={point.setId}
                   cx={horizontal(point.timestamp)}
                   cy={vertical(point.weight)}
-                  r={point.sourceSetId === selected.sourceSetId ? 6 : 4}
+                  r={point.setId === selected.setId ? 6 : 4}
                   fill={colors.accent}
-                  onPress={() => setSelectedId(point.sourceSetId)}
+                  onPress={() => setSelectedId(point.setId)}
                 />
               ))}
               {[...new Set([first.date, latest.date])].map((date) => (
@@ -139,12 +126,6 @@ export function StrengthEstimateTrend({
           ) : null}
         </View>
       </AccessibleChart>
-      <TrainingMethodDetails
-        title={title}
-        technicalName={TRAINING_TERMINOLOGY.estimatedOneRepMax.technicalName}
-        lines={[TRAINING_TERMINOLOGY.estimatedOneRepMax.details]}
-        sourceActionId="estimated-strength-method"
-      />
     </View>
   );
 }

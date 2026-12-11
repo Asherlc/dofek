@@ -433,6 +433,7 @@ export class StrengthProgressionRepository extends BaseRepository {
             observedDates: observations.length,
             first,
             latest: observations.length > 1 ? (observations.at(-1) ?? null) : null,
+            history: observations,
           };
         })
         .sort((a, b) => b.observedDates - a.observedDates || a.reps - b.reps);

@@ -484,18 +484,29 @@ describe("StrengthProgressionRepository", () => {
         observedDates: 3,
         first: endpoint(1, 1, 105, 5, 100, ["strong", "whoop"]),
         latest: endpoint(4, 3, 409, 5, 115),
+        history: [
+          endpoint(1, 1, 105, 5, 100, ["strong", "whoop"]),
+          endpoint(5, 2, 509, 5, 110),
+          endpoint(4, 3, 409, 5, 115),
+        ],
       },
       {
         reps: 8,
         observedDates: 3,
         first: endpoint(1, 1, 108, 8, 65),
         latest: endpoint(4, 3, 408, 8, 70),
+        history: [
+          endpoint(1, 1, 108, 8, 65),
+          endpoint(5, 2, 508, 8, 68),
+          endpoint(4, 3, 408, 8, 70),
+        ],
       },
       {
         reps: 3,
         observedDates: 2,
         first: endpoint(5, 2, 510, 3, 125),
         latest: endpoint(4, 3, 410, 3, 130),
+        history: [endpoint(5, 2, 510, 3, 125), endpoint(4, 3, 410, 3, 130)],
       },
     ]);
   });

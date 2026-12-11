@@ -12,7 +12,7 @@ import {
 } from "../lib/training-progression";
 import { colors } from "../theme";
 import { QueryStatePanel } from "./QueryStatePanel";
-import { StrengthEstimateTrend } from "./StrengthEstimateTrend";
+import { StrengthLoggedSetTrend } from "./StrengthLoggedSetTrend";
 import { StrengthProgressionEvidence } from "./StrengthProgressionEvidence";
 import { TrainingProgressionStatusCard } from "./TrainingProgressionStatusCard";
 export function StrengthLoggedSetComparison({
@@ -95,17 +95,40 @@ export function StrengthLoggedSetComparison({
               <Text style={styles.meta}>Across {exercise.sessions.length} recorded sessions</Text>
             </View>
           </View>
-          {exercise.estimatedStrength ? (
-            <StrengthEstimateTrend
-              estimate={exercise.estimatedStrength}
-              key={exercise.exerciseId}
+          {exercise.comparisons.length > 1 ? (
+            <View style={styles.choices}>
+              {exercise.comparisons.map((item) => (
+                <Pressable
+                  key={item.reps}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: item === comparison }}
+                  onPress={() => setReps(item.reps)}
+                  style={[
+                    styles.button,
+                    styles.option,
+                    item === comparison && styles.selectedOption,
+                  ]}
+                >
+                  <Text style={[styles.text, item === comparison && styles.selectedText]}>
+                    {item.reps} reps
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+          {comparison?.latest ? (
+            <StrengthLoggedSetTrend
+              history={comparison.history ?? [comparison.first, comparison.latest]}
+              reps={comparison.reps}
+              key={`${exercise.exerciseId}:${comparison.reps}`}
               units={units}
             />
-          ) : (
+          ) : comparison ? (
             <Text style={styles.meta}>
-              A strength trend needs three workouts with qualifying sets and recorded fatigue.
+              Log another {comparison.reps}-rep set for this exercise on a different day to see a
+              trend.
             </Text>
-          )}
+          ) : null}
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: sessionsExpanded }}
@@ -122,27 +145,6 @@ export function StrengthLoggedSetComparison({
           </Pressable>
           {sessionsExpanded ? (
             <>
-              {exercise.comparisons.length > 1 ? (
-                <View style={styles.choices}>
-                  {exercise.comparisons.map((item) => (
-                    <Pressable
-                      key={item.reps}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: item === comparison }}
-                      onPress={() => setReps(item.reps)}
-                      style={[
-                        styles.button,
-                        styles.option,
-                        item === comparison && styles.selectedOption,
-                      ]}
-                    >
-                      <Text style={[styles.text, item === comparison && styles.selectedText]}>
-                        {item.reps} reps
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ) : null}
               {comparison ? (
                 <View style={styles.choices}>
                   <View style={styles.summary}>
