@@ -3,6 +3,7 @@ import { STRONG_PROVIDER_ID } from "dofek/providers/strong-csv";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { lookupExerciseMuscleGroups } from "../../../../src/exercise-metadata.ts";
+import type { EstimatedOneRepMaxEntry } from "../contracts/strength-exercise-history.ts";
 import { BaseRepository } from "../lib/base-repository.ts";
 import { ChartRange } from "../lib/chart-range.ts";
 import type { RangeDays } from "../lib/date-window.ts";
@@ -53,16 +54,6 @@ export class VolumeWeek {
   }
 }
 
-export interface OneRepMaxEntryRow {
-  date: string;
-  estimatedMax: number;
-  actualWeight: number;
-  actualReps: number;
-  sourceSetId: string;
-  provider: string;
-  fatigueMarker: "Failure";
-}
-
 export type EstimatedMaxTrendDirection = "increasing" | "decreasing" | "stable";
 
 export interface EstimatedMaxTrendEvidence {
@@ -76,9 +67,9 @@ export interface EstimatedMaxTrendEvidence {
 /** An exercise with estimated 1RM history over time. */
 export class EstimatedOneRepMax {
   readonly #identity: StrengthExerciseIdentity;
-  readonly #history: OneRepMaxEntryRow[];
+  readonly #history: EstimatedOneRepMaxEntry[];
 
-  constructor(identity: StrengthExerciseIdentity, history: OneRepMaxEntryRow[]) {
+  constructor(identity: StrengthExerciseIdentity, history: EstimatedOneRepMaxEntry[]) {
     this.#identity = identity;
     this.#history = history;
   }
@@ -521,6 +512,7 @@ export class StrengthRepository extends BaseRepository {
         WHERE a.user_id = ${this.userId}
           AND a.canonical_type = 'strength'
           ${rangeFilter}
+          AND a.started_at <= CURRENT_TIMESTAMP
           ${this.timestampAccessPredicate(sql`a.started_at`)}
           AND EXISTS (
             SELECT 1
@@ -538,7 +530,7 @@ export class StrengthRepository extends BaseRepository {
       string,
       {
         identity: { exerciseName: string; equipment: string | null };
-        workouts: Map<string, OneRepMaxEntryRow>;
+        workouts: Map<string, EstimatedOneRepMaxEntry>;
       }
     >();
     for (const set of consolidateSets(rows).sets) {
@@ -550,7 +542,7 @@ export class StrengthRepository extends BaseRepository {
         continue;
       const exercise = exercises.get(source.exercise_id) ?? {
         identity: { exerciseName: source.exercise_name, equipment: source.equipment },
-        workouts: new Map<string, OneRepMaxEntryRow>(),
+        workouts: new Map<string, EstimatedOneRepMaxEntry>(),
       };
       const current = exercise.workouts.get(source.activity_id);
       if (

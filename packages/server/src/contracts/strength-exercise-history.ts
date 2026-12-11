@@ -27,6 +27,11 @@ export const exerciseOrderEvidenceSchema = z.object({
 });
 export type ExerciseOrderEvidence = z.infer<typeof exerciseOrderEvidenceSchema>;
 
+export const recordedStrengthWeightSchema = z.object({
+  value: z.number().positive(),
+  unit: z.enum(["kg", "lbs"]),
+});
+
 export const estimatedOneRepMaxEntrySchema = z.object({
   date: dateStringSchema,
   estimatedMax: z.number(),
@@ -35,7 +40,9 @@ export const estimatedOneRepMaxEntrySchema = z.object({
   sourceSetId: z.string(),
   provider: z.string(),
   fatigueMarker: z.literal("Failure"),
+  recordedWeight: recordedStrengthWeightSchema.optional(),
 });
+export type EstimatedOneRepMaxEntry = z.infer<typeof estimatedOneRepMaxEntrySchema>;
 
 export const estimatedMaxTrendEvidenceSchema = z.object({
   direction: z.enum(["increasing", "decreasing", "stable"]),

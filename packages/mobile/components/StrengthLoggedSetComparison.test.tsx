@@ -4,7 +4,7 @@ import { UnitConverter } from "@dofek/format/units";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { StrengthLoggedSetComparison } from "./StrengthLoggedSetComparison";
-import { loggedSetFixture } from "./strength-logged-set-fixture";
+import { loggedSetFixture, loggedSetTrendFixture } from "./strength-logged-set-fixture";
 import {
   flatBenchmarkRow,
   repImprovementRow,
@@ -12,12 +12,44 @@ import {
 } from "./training-progression-fixture";
 
 afterEach(cleanup);
+
+it("shows the selected exercise's strength trend without filtering it by reps", () => {
+  render(
+    <StrengthLoggedSetComparison
+      data={loggedSetTrendFixture}
+      units={new UnitConverter("metric")}
+    />,
+  );
+  expect(screen.getByText(/102.0 kg estimated · 85.0 kg × 6 reps/)).toBeTruthy();
+  openRecordedSessions();
+  fireEvent.click(screen.getByRole("button", { name: "8 reps" }));
+  expect(screen.getByText(/102.0 kg estimated · 85.0 kg × 6 reps/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Bench press · Dumbbell" }));
+  expect(screen.queryByText(/102.0 kg estimated/)).toBeNull();
+  expect(screen.getByText(/A strength trend needs three workouts/)).toBeTruthy();
+});
+
+it("retains the paired sessions and estimates during a range refresh", () => {
+  render(
+    <StrengthLoggedSetComparison
+      data={loggedSetTrendFixture}
+      loading
+      units={new UnitConverter("metric")}
+    />,
+  );
+  expect(screen.getByText(/102.0 kg estimated · 85.0 kg × 6 reps/)).toBeTruthy();
+  expect(screen.getByText("Recorded sessions (4)")).toBeTruthy();
+});
+const openRecordedSessions = () => {
+  fireEvent.click(screen.getByRole("button", { name: "Recorded sessions (4)" }));
+};
 it("renders exact rep evidence and missing sessions", () => {
   render(
     <StrengthLoggedSetComparison data={loggedSetFixture} units={new UnitConverter("metric")} />,
   );
   expect(screen.getByText("12")).toBeTruthy();
   expect(screen.getByText("Across 4 recorded sessions")).toBeTruthy();
+  openRecordedSessions();
   expect(screen.getByText("No 6-rep set")).toBeTruthy();
   expect(screen.getAllByText(/80/).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/85/).length).toBeGreaterThan(0);
@@ -36,6 +68,7 @@ it("selects other reps and equipment and falls back when options disappear", () 
   const { rerender } = render(
     <StrengthLoggedSetComparison data={loggedSetFixture} units={new UnitConverter("metric")} />,
   );
+  openRecordedSessions();
   fireEvent.click(screen.getByRole("button", { name: "8 reps" }));
   expect(screen.getAllByText("Heaviest set of 8 reps")[0]).toBeTruthy();
   expect(screen.getByText(/Nov 12.*One recorded date/)).toBeTruthy();
@@ -79,6 +112,7 @@ it("includes the year in recorded dates", () => {
   render(
     <StrengthLoggedSetComparison data={loggedSetFixture} units={new UnitConverter("metric")} />,
   );
+  openRecordedSessions();
   expect(screen.getAllByText(/2026/).length).toBeGreaterThan(0);
 });
 
@@ -87,6 +121,7 @@ it("visibly marks the active exercise and rep choices", () => {
     <StrengthLoggedSetComparison data={loggedSetFixture} units={new UnitConverter("metric")} />,
   );
   expect(screen.getByText("Sets and performance").getAttribute("role")).toBe("header");
+  openRecordedSessions();
   const barbell = screen.getByRole("button", { name: "Bench press · Barbell" });
   const dumbbell = screen.getByRole("button", { name: "Bench press · Dumbbell" });
   expect(barbell.style.borderColor).not.toBe(dumbbell.style.borderColor);
@@ -102,6 +137,7 @@ it("preserves server calendar dates in sessions and comparison endpoints", () =>
   render(
     <StrengthLoggedSetComparison data={loggedSetFixture} units={new UnitConverter("metric")} />,
   );
+  openRecordedSessions();
   expect(screen.getByText("Nov 3, 2026 to Nov 20, 2026")).toBeTruthy();
   expect(screen.getByText("Nov 3, 2026 · 3 logged sets")).toBeTruthy();
   expect(screen.getByText("Nov 12, 2026 · 2 logged sets")).toBeTruthy();
@@ -182,4 +218,20 @@ it("keeps the comparison usable when no progression rows match", () => {
   );
   expect(screen.queryByLabelText("Training status: Ready to progress")).toBeNull();
   expect(screen.getByText("12")).toBeTruthy();
+});
+
+it("defaults Recorded sessions closed and expands on press", () => {
+  render(
+    <StrengthLoggedSetComparison data={loggedSetFixture} units={new UnitConverter("metric")} />,
+  );
+  const disclosure = screen.getByRole("button", { name: "Recorded sessions (4)" });
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("button", { name: "8 reps" })).toBeNull();
+  expect(screen.queryByText("No 6-rep set")).toBeNull();
+  fireEvent.click(disclosure);
+  expect(
+    screen.getByRole("button", { name: "Recorded sessions (4)" }).getAttribute("aria-expanded"),
+  ).toBe("true");
+  expect(screen.getByRole("button", { name: "8 reps" })).toBeTruthy();
+  expect(screen.getByText("No 6-rep set")).toBeTruthy();
 });

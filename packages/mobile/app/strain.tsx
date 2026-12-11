@@ -29,7 +29,6 @@ import { CyclingPowerProfile } from "../components/CyclingPowerProfile";
 import { CyclingDecouplingChart } from "../components/charts/CyclingDecouplingChart";
 import { VerticalAscentChart } from "../components/charts/VerticalAscentChart";
 import { DaySelector } from "../components/DaySelector";
-import { EstimatedStrengthCard } from "../components/EstimatedStrengthCard";
 import { InsightsFindingsFeed } from "../components/InsightsFindingsFeed";
 import { ProcessingStatusWidget } from "../components/ProcessingStatusWidget";
 import { ProgressiveOverloadCards } from "../components/ProgressiveOverloadCards";
@@ -37,6 +36,7 @@ import { getQueryErrorMessage, QueryStatePanel } from "../components/QueryStateP
 import { RouteComparisonCard } from "../components/RouteComparisonCard";
 import { RunningTrainingCard } from "../components/RunningTrainingCard";
 import { SportVolumeChart } from "../components/SportVolumeChart";
+import { StrengthExerciseOrder } from "../components/StrengthExerciseOrder";
 import { StrengthLoggedSetComparison } from "../components/StrengthLoggedSetComparison";
 import { TrainingChartEmptyState } from "../components/TrainingChartEmptyState";
 import { TrainingDistributionCards } from "../components/TrainingDistributionCards";
@@ -509,7 +509,7 @@ export function TrainingAnalysis({
           ) : null}
           <StrengthLoggedSetComparison
             data={loggedSetsQuery.data}
-            loading={loggedSetsQuery.isLoading}
+            loading={loggedSetsQuery.isPending}
             error={loggedSetsQuery.error}
             units={units}
             progressionRows={strengthProgressionQuery.data}
@@ -523,9 +523,9 @@ export function TrainingAnalysis({
           {strengthVolumeQuery.data ? (
             <TrainingVolumeChart sport="strength" data={strengthVolumeQuery.data} />
           ) : null}
-          <EstimatedStrengthCard
+          <StrengthExerciseOrder
             rows={strengthHistoryQuery.data ?? []}
-            loading={strengthHistoryQuery.isLoading}
+            loading={strengthHistoryQuery.isPending}
             error={strengthHistoryQuery.error?.message ?? null}
           />
         </>

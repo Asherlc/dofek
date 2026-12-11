@@ -1,4 +1,4 @@
-import type { LoggedSetComparison } from "dofek-server/types";
+import type { LoggedSetComparison, StrengthExerciseHistoryRow } from "dofek-server/types";
 
 const set = (weightKg: number, reps = 6) => ({
   weightKg,
@@ -64,4 +64,35 @@ export const loggedSetFixture: LoggedSetComparison = {
     summary: "Supervised failure sets in trained men; bench-press and squat strength were tested.",
     url: "https://pmc.ncbi.nlm.nih.gov/articles/pmid/30153194/",
   },
+};
+
+export const estimatedStrengthFixture = {
+  exerciseName: "Bench press",
+  equipment: "Barbell",
+  history: [
+    { date: "2026-11-03", actualWeight: 80, actualReps: 6, estimatedMax: 96 },
+    { date: "2026-11-12", actualWeight: 70, actualReps: 8, estimatedMax: 88.6 },
+    { date: "2026-11-20", actualWeight: 85, actualReps: 6, estimatedMax: 102 },
+  ].map((point) => ({
+    ...point,
+    sourceSetId: point.date,
+    provider: "strong-csv",
+    fatigueMarker: "Failure",
+  })),
+  trend: {
+    direction: "increasing",
+    summary: "Estimated strength increased.",
+    changeMagnitudeKg: 6,
+    firstDate: "2026-11-03",
+    latestDate: "2026-11-20",
+  },
+} satisfies NonNullable<StrengthExerciseHistoryRow["estimatedStrength"]>;
+
+export const loggedSetTrendFixture = {
+  ...loggedSetFixture,
+  exercises: loggedSetFixture.exercises.map((exercise) =>
+    exercise.exerciseId === "bench"
+      ? { ...exercise, estimatedStrength: estimatedStrengthFixture }
+      : exercise,
+  ),
 };

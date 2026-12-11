@@ -1,7 +1,7 @@
 import { UnitConverter } from "@dofek/format/units";
 import type { Meta, StoryObj } from "@storybook/react-native";
 import { StrengthLoggedSetComparison } from "./StrengthLoggedSetComparison";
-import { loggedSetFixture } from "./strength-logged-set-fixture";
+import { loggedSetFixture, loggedSetTrendFixture } from "./strength-logged-set-fixture";
 
 const meta = {
   title: "Training/StrengthLoggedSetComparison",
@@ -10,7 +10,8 @@ const meta = {
 } satisfies Meta<typeof StrengthLoggedSetComparison>;
 export default meta;
 type Story = StoryObj<typeof meta>;
-export const Default: Story = {};
+export const Default: Story = { args: { data: loggedSetTrendFixture } };
+export const EstimateUnavailable: Story = {};
 export const Loading: Story = { args: { data: undefined, loading: true } };
 export const Empty: Story = { args: { data: { ...loggedSetFixture, exercises: [] } } };
 export const QueryError: Story = {

@@ -1,6 +1,5 @@
-import { formatDateMedium, formatDateShort } from "@dofek/format/format";
-import { formatMeasurementText, UnitConverter } from "@dofek/format/units";
-import { TRAINING_TERMINOLOGY } from "@dofek/training/terminology";
+import { formatDateMedium } from "@dofek/format/format";
+import { UnitConverter } from "@dofek/format/units";
 import {
   isSameStrengthExercise,
   type StrengthExerciseIdentity,
@@ -9,10 +8,7 @@ import {
 } from "@dofek/training/training";
 import type { StrengthExerciseHistoryRow } from "dofek-server/types";
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
-import { dofekAxis, dofekGrid, dofekSeries, dofekTooltip, seriesColor } from "../lib/chartTheme.ts";
-import { useUnitConverter } from "../lib/unitContext.ts";
-import { DofekChart } from "./DofekChart.tsx";
-import { MethodExplanation } from "./MethodExplanation.tsx";
+import { QueryStatePanel } from "./QueryStatePanel.tsx";
 
 const SOURCE_WEIGHT_LABELS = {
   KG: new UnitConverter("metric").weightLabel,
@@ -23,13 +19,12 @@ const ACSM_POSITION_STAND_URL = "https://pmc.ncbi.nlm.nih.gov/articles/PMC129658
 type ExerciseOrderEvidence = NonNullable<StrengthExerciseHistoryRow["exerciseOrder"]>;
 type ExerciseOrderSession = ExerciseOrderEvidence["baseline"];
 
-interface EstimatedMaxChartProps {
+interface StrengthExerciseOrderProps {
   exercises: StrengthExerciseHistoryRow[];
   loading?: boolean;
 }
 
-export function EstimatedMaxChart({ exercises, loading }: EstimatedMaxChartProps) {
-  const units = useUnitConverter();
+export function StrengthExerciseOrder({ exercises: history, loading }: StrengthExerciseOrderProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selectedIdentity, setSelectedIdentity] = useState<StrengthExerciseIdentity | null>(null);
@@ -41,6 +36,7 @@ export function EstimatedMaxChart({ exercises, loading }: EstimatedMaxChartProps
     if (open) searchRef.current?.focus();
   }, [open]);
 
+  const exercises = history.filter((exercise) => exercise.exerciseOrder !== null);
   const exerciseLabels = strengthExerciseDisplayLabels(exercises);
   const labelFor = (index: number) =>
     exerciseLabels[index]?.label ?? exercises[index]?.exerciseName ?? "";
@@ -51,64 +47,11 @@ export function EstimatedMaxChart({ exercises, loading }: EstimatedMaxChartProps
   const selectedRowIndex = selectedIndex === -1 ? 0 : selectedIndex;
   const selected = exercises[selectedRowIndex];
   const selectedLabel = selected ? labelFor(selectedRowIndex) : null;
-  const estimate = selected?.estimatedStrength ?? null;
 
   const normalizedQuery = query.trim().toLowerCase();
   const matchingIndexes = exercises
     .map((_, index) => index)
     .filter((index) => labelFor(index).toLowerCase().includes(normalizedQuery));
-
-  const series = estimate
-    ? [
-        {
-          ...dofekSeries.line(
-            selectedLabel ?? estimate.exerciseName,
-            estimate.history.map((historyEntry) => [
-              historyEntry.date,
-              units.convertWeight(historyEntry.estimatedMax),
-            ]),
-            {
-              color: seriesColor(selectedRowIndex),
-              smooth: false,
-              symbol: "circle",
-              symbolSize: 5,
-            },
-          ),
-          smooth: 0.3,
-          connectNulls: true,
-        },
-      ]
-    : [];
-
-  const option = {
-    grid: dofekGrid("single", { top: 24, bottom: 48, left: 50 }),
-    tooltip: dofekTooltip({
-      trigger: "item",
-      formatter: ({ dataIndex }: { dataIndex: number }) => {
-        const point = estimate?.history[dataIndex];
-        if (!point) return "";
-        const estimateText = formatMeasurementText(units.formatWeight(point.estimatedMax));
-        const loadText = formatMeasurementText(units.formatWeight(point.actualWeight));
-        return [
-          formatDateShort(point.date),
-          `Estimated single-rep strength · ${estimateText}`,
-          `Recorded set · ${loadText} × ${point.actualReps}`,
-          `Strong set tag · ${point.fatigueMarker}`,
-        ].join("<br/>");
-      },
-    }),
-    xAxis: dofekAxis.time({
-      axisLabel: {
-        hideOverlap: true,
-        showMinLabel: true,
-        showMaxLabel: true,
-      },
-    }),
-    yAxis: dofekAxis.value({
-      name: `${TRAINING_TERMINOLOGY.estimatedOneRepMax.plainLabel} (${units.weightLabel})`,
-    }),
-    series,
-  };
 
   function closeSelector() {
     setOpen(false);
@@ -203,32 +146,13 @@ export function EstimatedMaxChart({ exercises, loading }: EstimatedMaxChartProps
           evidence={selected.exerciseOrder}
         />
       ) : null}
-      {estimate ? (
-        <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-          <p className="text-xs text-muted" aria-live="polite">
-            <span>{estimate.trend.summary}</span>{" "}
-            <span className="font-mono tabular-nums text-foreground">
-              {formatMeasurementText(units.formatWeight(estimate.trend.changeMagnitudeKg))}
-            </span>
-          </p>
-          <p className="text-xs text-dim tabular-nums">
-            {formatDateShort(estimate.trend.firstDate)} –{" "}
-            {formatDateShort(estimate.trend.latestDate)}
-          </p>
-        </div>
+      {exercises.length === 0 ? (
+        loading ? (
+          <QueryStatePanel variant="loading" height={72} contextLabel="Exercise order" />
+        ) : (
+          <QueryStatePanel message="No exercise order evidence in this period" />
+        )
       ) : null}
-      <DofekChart
-        option={option}
-        loading={loading}
-        empty={!estimate}
-        emptyMessage="A trend needs three workouts with qualifying sets and recorded fatigue."
-        height={280}
-      />
-      <MethodExplanation
-        className="mt-2"
-        technicalName={TRAINING_TERMINOLOGY.estimatedOneRepMax.technicalName}
-        lines={[TRAINING_TERMINOLOGY.estimatedOneRepMax.details]}
-      />
     </div>
   );
 }

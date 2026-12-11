@@ -2,53 +2,23 @@
 
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { StrengthExerciseHistoryRow } from "dofek-server/types";
-import { describe, expect, it, vi } from "vitest";
-
-vi.mock("../lib/units", () => ({
-  useUnitConverter: () => ({
-    convertWeight: (value: number) => value,
-    weightLabel: "kg",
-    formatWeight: (value: number) => ({ value, unit: "kg" }),
-  }),
-}));
-
-import { EstimatedStrengthCard } from "./EstimatedStrengthCard";
+import { describe, expect, it } from "vitest";
+import { StrengthExerciseOrder } from "./StrengthExerciseOrder";
 
 const squat: StrengthExerciseHistoryRow = {
   exerciseName: "Barbell Back Squat",
   equipment: null,
-  estimatedStrength: {
-    exerciseName: "Barbell Back Squat",
-    equipment: null,
-    history: [
-      {
-        date: "2026-05-01",
-        estimatedMax: 118,
-        actualWeight: 100,
-        actualReps: 5,
-        sourceSetId: "00000000-0000-4000-8000-000000000001",
-        provider: "strong-csv",
-        fatigueMarker: "Failure" as const,
-      },
-      {
-        date: "2026-07-01",
-        estimatedMax: 128,
-        actualWeight: 110,
-        actualReps: 5,
-        sourceSetId: "00000000-0000-4000-8000-000000000001",
-        provider: "strong-csv",
-        fatigueMarker: "Failure" as const,
-      },
-    ],
-    trend: {
-      direction: "increasing",
-      summary: "Estimated max increased from first to latest estimate.",
-      changeMagnitudeKg: 10,
-      firstDate: "2026-05-01",
-      latestDate: "2026-07-01",
+  estimatedStrength: null,
+  exerciseOrder: {
+    source: "Crimpd",
+    baseline: {
+      activityId: "33333333-3333-4333-8333-333333333333",
+      date: "2026-05-01",
+      position: 2,
+      sets: [{ position: 1, resistance: 100, unit: "KG", reps: 5 }],
     },
+    earlier: null,
   },
-  exerciseOrder: null,
 };
 
 const pullUp: StrengthExerciseHistoryRow = {
@@ -78,9 +48,9 @@ const pullUp: StrengthExerciseHistoryRow = {
   },
 };
 
-function renderCard(props: Partial<Parameters<typeof EstimatedStrengthCard>[0]> = {}) {
+function renderCard(props: Partial<Parameters<typeof StrengthExerciseOrder>[0]> = {}) {
   return render(
-    <EstimatedStrengthCard rows={[squat, pullUp]} loading={false} error={null} {...props} />,
+    <StrengthExerciseOrder rows={[squat, pullUp]} loading={false} error={null} {...props} />,
   );
 }
 
@@ -88,7 +58,7 @@ function selectorTrigger() {
   return screen.getByRole("button", { name: /^Exercise/ });
 }
 
-describe("EstimatedStrengthCard", () => {
+describe("StrengthExerciseOrder", () => {
   it("opens a labelled exercise selector with search and selects a lift", () => {
     renderCard();
 
@@ -105,13 +75,9 @@ describe("EstimatedStrengthCard", () => {
     expect(selectorTrigger().textContent).toContain("Weighted Pull Up");
   });
 
-  it("shows an accurate empty chart state for an order-only lift", () => {
-    renderCard();
-
-    fireEvent.click(selectorTrigger());
-    fireEvent.click(screen.getByRole("button", { name: "Weighted Pull Up" }));
-
-    expect(screen.getByText("No estimated max for this lift")).toBeTruthy();
+  it("shows when there is no exercise order evidence in the selected period", () => {
+    renderCard({ rows: [{ ...squat, exerciseOrder: null }] });
+    expect(screen.getByText("No exercise order evidence in this period")).toBeTruthy();
   });
 
   it("keeps the keep-first advice inside the priority condition", () => {
@@ -152,13 +118,13 @@ describe("EstimatedStrengthCard", () => {
     renderCard({ error: "Network unavailable" });
 
     expect(screen.getByRole("alert").textContent).toContain("Refresh failed: Network unavailable");
-    expect(screen.getByText(/Barbell Back Squat/)).toBeTruthy();
+    expect(selectorTrigger().textContent).toContain("Barbell Back Squat");
   });
 
   it("shows the error without history when there is no loaded data", () => {
     renderCard({ rows: [], error: "Network unavailable" });
 
     expect(screen.getByRole("alert").textContent).toContain("Network unavailable");
-    expect(screen.queryByText("No estimated max data")).toBeNull();
+    expect(screen.queryByText("No exercise order evidence in this period")).toBeNull();
   });
 });

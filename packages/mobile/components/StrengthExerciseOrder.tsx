@@ -1,5 +1,5 @@
-import { formatDateMedium, formatDateShort } from "@dofek/format/format";
-import { formatMeasurementText, UnitConverter } from "@dofek/format/units";
+import { formatDateMedium } from "@dofek/format/format";
+import { UnitConverter } from "@dofek/format/units";
 import {
   isSameStrengthExercise,
   type StrengthExerciseIdentity,
@@ -9,10 +9,8 @@ import {
 import type { StrengthExerciseHistoryRow } from "dofek-server/types";
 import { useState } from "react";
 import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { useUnitConverter } from "../lib/units";
 import { colors } from "../theme";
-import { AccessibleChart } from "./AccessibleChart";
-import { SparkLine } from "./charts/SparkLine";
+import { QueryStatePanel } from "./QueryStatePanel";
 
 const SOURCE_WEIGHT_LABELS = {
   KG: new UnitConverter("metric").weightLabel,
@@ -23,18 +21,22 @@ const ACSM_POSITION_STAND_URL = "https://pmc.ncbi.nlm.nih.gov/articles/PMC129658
 type ExerciseOrderEvidence = NonNullable<StrengthExerciseHistoryRow["exerciseOrder"]>;
 type ExerciseOrderSession = ExerciseOrderEvidence["baseline"];
 
-interface EstimatedStrengthCardProps {
+interface StrengthExerciseOrderProps {
   rows: StrengthExerciseHistoryRow[];
   loading: boolean;
   error: string | null;
 }
 
-export function EstimatedStrengthCard({ rows, loading, error }: EstimatedStrengthCardProps) {
-  const units = useUnitConverter();
+export function StrengthExerciseOrder({
+  rows: history,
+  loading,
+  error,
+}: StrengthExerciseOrderProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selectedIdentity, setSelectedIdentity] = useState<StrengthExerciseIdentity | null>(null);
 
+  const rows = history.filter((exercise) => exercise.exerciseOrder !== null);
   const labels = strengthExerciseDisplayLabels(rows);
   const labelFor = (index: number) => labels[index]?.label ?? rows[index]?.exerciseName ?? "";
   const selectedIndex = selectedIdentity
@@ -43,20 +45,11 @@ export function EstimatedStrengthCard({ rows, loading, error }: EstimatedStrengt
   const selectedRowIndex = selectedIndex === -1 ? 0 : selectedIndex;
   const selected = rows[selectedRowIndex];
   const selectedLabel = selected ? labelFor(selectedRowIndex) : null;
-  const estimate = selected?.estimatedStrength ?? null;
 
   const normalizedQuery = query.trim().toLowerCase();
   const matchingIndexes = rows
     .map((_, index) => index)
     .filter((index) => labelFor(index).toLowerCase().includes(normalizedQuery));
-
-  const chartRows = (estimate?.history ?? []).map((entry) => ({
-    label: formatDateShort(entry.date),
-    value: `${units.convertWeight(entry.estimatedMax).toFixed(1)} ${units.weightLabel}`,
-  }));
-  const chartValues = (estimate?.history ?? []).map((entry) =>
-    units.convertWeight(entry.estimatedMax),
-  );
 
   function selectRow(index: number) {
     const row = rows[index];
@@ -68,7 +61,9 @@ export function EstimatedStrengthCard({ rows, loading, error }: EstimatedStrengt
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>Estimated single-rep strength</Text>
+      <Text accessibilityRole="header" style={styles.title}>
+        Exercise order
+      </Text>
       {error ? (
         <Text accessibilityRole="alert" style={styles.error}>
           {rows.length > 0 ? `Showing last loaded data. Refresh failed: ${error}` : error}
@@ -139,29 +134,13 @@ export function EstimatedStrengthCard({ rows, loading, error }: EstimatedStrengt
           evidence={selected.exerciseOrder}
         />
       ) : null}
-      {estimate ? (
-        <>
-          <Text style={styles.muted}>
-            {estimate.trend.summary}{" "}
-            {formatMeasurementText(units.formatWeight(estimate.trend.changeMagnitudeKg))}
-          </Text>
-          <AccessibleChart
-            title="Estimated single-rep strength"
-            summary={`${estimate.exerciseName} estimated max`}
-            rows={chartRows}
-          >
-            <SparkLine data={chartValues} height={120} color={colors.accent} />
-          </AccessibleChart>
-        </>
-      ) : rows.length === 0 ? (
-        error ? null : (
-          <Text style={styles.muted}>
-            {loading ? "Loading estimated max…" : "No estimated max data"}
-          </Text>
+      {rows.length === 0 && !error ? (
+        loading ? (
+          <QueryStatePanel variant="loading" minHeight={72} />
+        ) : (
+          <QueryStatePanel variant="empty" message="No exercise order evidence in this period" />
         )
-      ) : (
-        <Text style={styles.muted}>No estimated max for this lift</Text>
-      )}
+      ) : null}
     </View>
   );
 }

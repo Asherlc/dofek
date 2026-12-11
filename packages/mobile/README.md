@@ -41,6 +41,7 @@ see the [removal scope](../../docs/superpowers/specs/2026-11-03-remove-daily-sco
   synchronization from iPhone and Apple Watch sensors.
 - **Mobile Dashboard**: Simplified mobile-first health and recovery tracking with SVG-based charts (`react-native-svg`).
 - **Nutrition history**: Read-only nutrition history, totals, source resolution, and analytics.
+- **Sets and performance** shows the selected exercise and equipment's estimated single-rep strength trend. The server returns the trend alongside the recorded sessions for the selected period. Tap a chart point or its accessible data row to see the logged load and reps. The **Recorded sessions** disclosure starts closed and contains the rep-count comparison and source details. [Strength comparison](components/StrengthLoggedSetComparison.tsx) · [Estimate eligibility](../server/src/repositories/strength-set-estimate.ts).
 
 The [Sleep route](app/sleep.tsx) lets users browse stages by sleep date independently
 of the trend range and starts on the latest date returned by the server.
@@ -58,7 +59,7 @@ Overview highlights overnight readings and body-trend changes. Tap **View
 comparison** to see the two body-trend periods and measurement counts.
 [Findings API](../server/README.md#current-insights-findings)
 
-- **Strength exercise order.** The Training Strength section shows the estimated strength card with the same selected range and searchable exercise selector as web. It uses the shared `strength.exerciseHistory` contract and renders the same Crimpd order evidence and recorded-unit set table. The disclosure links the ACSM position stand. Sources: [estimated strength card](components/EstimatedStrengthCard.tsx), [server contract](../server/src/contracts/strength-exercise-history.ts), [Crimpd set export](https://crimpd.com/docs/data-export/#setscsv), [ACSM position stand](https://pmc.ncbi.nlm.nih.gov/articles/PMC12965823/#T6).
+- **Exercise order** uses the same selected range and searchable exercise selector as web. It renders the Crimpd order evidence and recorded-unit set table from `strength.exerciseHistory`. The disclosure links the ACSM position stand. [Exercise order component](components/StrengthExerciseOrder.tsx) · [Server contract](../server/src/contracts/strength-exercise-history.ts) · [Crimpd set export](https://crimpd.com/docs/data-export/#setscsv) · [ACSM position stand](https://pmc.ncbi.nlm.nih.gov/articles/PMC12965823/#T6).
 
 ## Manual HealthKit Sync
 

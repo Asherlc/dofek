@@ -1,14 +1,19 @@
 import { createHash } from "node:crypto";
-import { strengthExerciseIdentityKey } from "@dofek/training/training";
+import { loggedStrengthExerciseIdentity } from "@dofek/training/training";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { LoggedSetComparison, LoggedSetExercise } from "../contracts/logged-set-comparison.ts";
+import {
+  type EstimatedOneRepMaxEntry,
+  recordedStrengthWeightSchema,
+} from "../contracts/strength-exercise-history.ts";
 import type { TrainingProgressionStrengthRow } from "../contracts/training-progression-strength.ts";
 import { BaseRepository } from "../lib/base-repository.ts";
 import { ChartRange } from "../lib/chart-range.ts";
 import type { RangeDays } from "../lib/date-window.ts";
 import { dateStringSchema, executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import { selectStrengthProgressionEvidence } from "./strength-progression-evidence.ts";
+import { EstimatedOneRepMax } from "./strength-repository.ts";
 import {
   type ConsolidatedSet,
   consolidatedStrengthQualityFlags,
@@ -54,31 +59,15 @@ const cursorSchema = z
   .strict();
 
 type Row = z.infer<typeof rowSchema>;
+type WorkoutEstimate = { entry: EstimatedOneRepMaxEntry; startedAt: number };
 
 function loggedExerciseIdentity(row: Row) {
-  const name = row.exercise_name.trim().replace(/\s+/g, " ");
-  const equipment = row.equipment?.trim().replace(/\s+/g, " ") || null;
-  const normalizedEquipment = equipment?.toLowerCase() ?? null;
-  const delimiter = " - ";
-  const suffixStart = name.lastIndexOf(delimiter);
-  const baseName =
-    suffixStart >= 0 &&
-    name.slice(suffixStart + delimiter.length).toLowerCase() === normalizedEquipment
-      ? name.slice(0, suffixStart)
-      : name;
-  const exerciseName =
-    normalizedEquipment === "dumbbell" && baseName.toLowerCase() === "bench fly"
-      ? "Chest Fly"
-      : baseName;
   return {
-    key: strengthExerciseIdentityKey({
-      exerciseName: exerciseName.toLowerCase(),
-      equipment: normalizedEquipment,
+    ...loggedStrengthExerciseIdentity({
+      exerciseName: row.exercise_name,
+      equipment: row.equipment,
     }),
     exerciseId: row.exercise_id,
-    exerciseName,
-    equipment: normalizedEquipment === "dumbbell" ? "Dumbbell" : equipment,
-    plainName: exerciseName === name,
   };
 }
 
@@ -292,10 +281,12 @@ export class StrengthProgressionRepository extends BaseRepository {
       AND a.started_at <= CURRENT_TIMESTAMP`);
     const exercises = new Map<string, LoggedSetExercise>();
     const sessions = new Map<string, LoggedSetExercise["sessions"][number]>();
+    const estimateWorkouts = new Map<string, Map<string, WorkoutEstimate>>();
     for (const set of consolidateSets(groupLoggedSetRows(rows)).sets) {
-      if (volumeResult(set, consolidatedStrengthQualityFlags(set)).status !== "available") continue;
       const row = set.row;
       if (row.reps === null || row.weight_kg === null) continue;
+      const flags = consolidatedStrengthQualityFlags(set);
+      if (volumeResult(set, flags).status !== "available") continue;
       const key = row.exercise_id;
       let exercise = exercises.get(key);
       if (!exercise) {
@@ -328,6 +319,34 @@ export class StrengthProgressionRepository extends BaseRepository {
       session.loggedSets++;
       const providers = unique(set.sourceRows.map((source) => source.set_provider));
       session.sourceProviders = unique([...session.sourceProviders, ...providers]);
+      const { source, value } = estimateConsolidatedStrengthSet(set, flags);
+      if (source !== null) {
+        const workouts = estimateWorkouts.get(key) ?? new Map<string, WorkoutEstimate>();
+        const current = workouts.get(session.activityId);
+        if (
+          !current ||
+          value > current.entry.estimatedMax ||
+          (value === current.entry.estimatedMax && source.set_id < current.entry.sourceSetId)
+        ) {
+          workouts.set(session.activityId, {
+            startedAt: Date.parse(row.activity_started_at),
+            entry: {
+              date: session.date,
+              estimatedMax: value,
+              actualWeight: row.weight_kg,
+              actualReps: row.reps,
+              sourceSetId: source.set_id,
+              provider: source.set_provider,
+              fatigueMarker: "Failure",
+              recordedWeight: recordedStrengthWeightSchema.parse({
+                value: source.raw.weight,
+                unit: source.raw.reportedWeightUnit,
+              }),
+            },
+          });
+        }
+        estimateWorkouts.set(key, workouts);
+      }
       const evidence = {
         reps: row.reps,
         weightKg: row.weight_kg,
@@ -378,6 +397,21 @@ export class StrengthProgressionRepository extends BaseRepository {
           };
         })
         .sort((a, b) => b.observedDates - a.observedDates || a.reps - b.reps);
+      const workouts = estimateWorkouts.get(exercise.exerciseId);
+      if (workouts && workouts.size >= 3) {
+        const history = [...workouts.entries()]
+          .sort(
+            ([leftId, left], [rightId, right]) =>
+              left.entry.date.localeCompare(right.entry.date) ||
+              left.startedAt - right.startedAt ||
+              leftId.localeCompare(rightId),
+          )
+          .map(([, { entry }]) => ({ ...entry, estimatedMax: round(entry.estimatedMax, 1) }));
+        exercise.estimatedStrength = new EstimatedOneRepMax(
+          { exerciseName: exercise.exerciseName, equipment: exercise.equipment },
+          history,
+        ).toDetail();
+      }
     }
     return {
       exercises: [...exercises.values()].sort(

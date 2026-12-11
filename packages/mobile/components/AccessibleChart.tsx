@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { colors } from "../theme";
 
 export interface AccessibleChartRow {
+  key?: string;
   label: string;
   value: string;
   onPress?: () => void;
@@ -47,7 +48,7 @@ export function AccessibleChart({ title, summary, rows, children }: AccessibleCh
                 const Row = row.onPress ? Pressable : View;
                 return (
                   <Row
-                    key={`${row.label}-${row.value}`}
+                    key={row.key ?? `${row.label}-${row.value}`}
                     accessible
                     accessibilityRole={row.onPress ? "button" : undefined}
                     onPress={row.onPress}

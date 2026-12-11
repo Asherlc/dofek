@@ -1,6 +1,7 @@
 import { strengthExerciseIdentityKey } from "@dofek/training/training";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StrengthExerciseOrderRepository } from "../repositories/strength-exercise-order-repository.ts";
+import { StrengthProgressionRepository } from "../repositories/strength-progression-repository.ts";
 import { EstimatedOneRepMax, StrengthRepository } from "../repositories/strength-repository.ts";
 import { createTestCallerFactory, makeMockSensorStore } from "./test-helpers.ts";
 
@@ -70,6 +71,48 @@ describe("strengthRouter", () => {
     });
   });
 
+  it("returns grouped strength estimates with logged sessions using the current cache version", async () => {
+    const exerciseId = "00000000-0000-4000-8000-000000000001";
+    const estimatedStrength = new EstimatedOneRepMax(
+      { exerciseName: "Bench Press", equipment: "Barbell" },
+      [1, 2, 3].map((day) => ({
+        date: `2026-05-0${day}`,
+        estimatedMax: 52.9,
+        actualWeight: 45.359,
+        actualReps: 5,
+        sourceSetId: `set-${day}`,
+        provider: "strong-csv",
+        fatigueMarker: "Failure",
+        recordedWeight: { value: 100, unit: "lbs" },
+      })),
+    ).toDetail();
+    const data = {
+      exercises: [
+        {
+          exerciseId,
+          exerciseName: "Bench Press",
+          equipment: "Barbell",
+          totalLoggedSets: 3,
+          comparisons: [],
+          sessions: [],
+          estimatedStrength,
+        },
+      ],
+      research: { summary: "Recorded set evidence", url: "https://example.com/study" },
+    };
+    const load = vi.spyOn(StrengthProgressionRepository.prototype, "listLoggedSetComparison");
+    try {
+      load.mockResolvedValue(data);
+      await expect(makeCaller().loggedSetComparison({ days: 90 })).resolves.toEqual(data);
+      expect(load).toHaveBeenCalledWith(90);
+      expect(cachedQueryOptions).toContainEqual(
+        expect.objectContaining({ maxAge: 3_600_000, keyVersion: "logged-set-comparison-v3" }),
+      );
+    } finally {
+      load.mockRestore();
+    }
+  });
+
   describe("estimatedOneRepMax", () => {
     it("uses the fatigue-qualified estimate cache key", async () => {
       await makeCaller([]).estimatedOneRepMax({ days: 90 });
@@ -123,9 +166,25 @@ describe("strengthRouter", () => {
             },
           ],
           [
+            strengthExerciseIdentityKey({ exerciseName: "Pull Up", equipment: "Cable" }),
+            {
+              exerciseName: "Pull Up",
+              equipment: "Cable",
+              evidence: { source: "Crimpd", baseline: orderSession, earlier: null },
+            },
+          ],
+          [
             strengthExerciseIdentityKey({ exerciseName: "Pull Up", equipment: null }),
             {
               exerciseName: "Pull Up",
+              equipment: null,
+              evidence: { source: "Crimpd", baseline: orderSession, earlier: null },
+            },
+          ],
+          [
+            strengthExerciseIdentityKey({ exerciseName: "Dip", equipment: null }),
+            {
+              exerciseName: "Dip",
               equipment: null,
               evidence: { source: "Crimpd", baseline: orderSession, earlier: null },
             },
@@ -158,8 +217,20 @@ describe("strengthRouter", () => {
           exerciseOrder: null,
         },
         {
+          exerciseName: "Dip",
+          equipment: null,
+          estimatedStrength: null,
+          exerciseOrder: { source: "Crimpd", baseline: orderSession, earlier: null },
+        },
+        {
           exerciseName: "Pull Up",
           equipment: null,
+          estimatedStrength: null,
+          exerciseOrder: { source: "Crimpd", baseline: orderSession, earlier: null },
+        },
+        {
+          exerciseName: "Pull Up",
+          equipment: "Cable",
           estimatedStrength: null,
           exerciseOrder: { source: "Crimpd", baseline: orderSession, earlier: null },
         },

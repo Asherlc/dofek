@@ -1,9 +1,9 @@
 import { keepPreviousData } from "@tanstack/react-query";
 import { createLazyFileRoute } from "@tanstack/react-router";
-import { EstimatedMaxChart } from "../../components/EstimatedMaxChart.tsx";
 import { MuscleGroupVolumeChart } from "../../components/MuscleGroupVolumeChart.tsx";
 import { ProgressiveOverloadCards } from "../../components/ProgressiveOverloadCards.tsx";
 import { QueryStatePanel } from "../../components/QueryStatePanel.tsx";
+import { StrengthExerciseOrder } from "../../components/StrengthExerciseOrder.tsx";
 import { StrengthLoggedSetComparison } from "../../components/StrengthLoggedSetComparison";
 import { StrengthVolumeChart } from "../../components/StrengthVolumeChart.tsx";
 import { selectedRangeQueryInput } from "../../lib/timeRange.ts";
@@ -29,10 +29,10 @@ function StrengthTab() {
     selectedRangeQueryInput(days),
     TRAINING_SLOW_QUERY_OPTIONS,
   );
-  const exerciseHistory = trpc.strength.exerciseHistory.useQuery(
-    selectedRangeQueryInput(days),
-    TRAINING_SLOW_QUERY_OPTIONS,
-  );
+  const exerciseHistory = trpc.strength.exerciseHistory.useQuery(selectedRangeQueryInput(days), {
+    ...TRAINING_SLOW_QUERY_OPTIONS,
+    placeholderData: keepPreviousData,
+  });
   const muscleVolume = trpc.strength.muscleGroupVolume.useQuery(
     selectedRangeQueryInput(days),
     TRAINING_SLOW_QUERY_OPTIONS,
@@ -50,7 +50,7 @@ function StrengthTab() {
       ) : null}
       <StrengthLoggedSetComparison
         data={loggedSets.data}
-        loading={loggedSets.isLoading}
+        loading={loggedSets.isPending}
         error={loggedSets.error}
         progressionRows={progression.data}
       />
@@ -66,7 +66,7 @@ function StrengthTab() {
           )}
         </Section>
 
-        <Section title="Estimated single-rep strength">
+        <Section title="Exercise order">
           {exerciseHistory.error && !exerciseHistory.data ? (
             <QueryStatePanel error={exerciseHistory.error} />
           ) : (
@@ -76,9 +76,9 @@ function StrengthTab() {
                   Showing last loaded data. Refresh failed: {exerciseHistory.error.message}
                 </p>
               ) : null}
-              <EstimatedMaxChart
+              <StrengthExerciseOrder
                 exercises={exerciseHistory.data ?? []}
-                loading={exerciseHistory.isLoading}
+                loading={exerciseHistory.isPending}
               />
             </>
           )}
