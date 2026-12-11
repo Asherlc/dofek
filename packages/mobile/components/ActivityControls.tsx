@@ -1,8 +1,10 @@
 import { ACTIVITY_AGENDA_RANGES, type ActivityAgendaPreset } from "@dofek/format/activity-agenda";
+import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { formatActivityTypeLabel } from "@dofek/training/training";
 import { useEffect, useState } from "react";
 import { AccessibilityInfo, Platform, Text, TouchableOpacity, View } from "react-native";
 import { styles } from "./activities.styles";
+import { QueryStatePanel } from "./QueryStatePanel";
 
 const ALL_ACTIVITY_TYPES = "all";
 
@@ -17,6 +19,11 @@ export interface ActivityControlsProps {
   deletePending: boolean;
   mergePending: boolean;
   mergeEligible: boolean;
+  mergePreview?: { sourceName: string; activityType: string } | null;
+  mergePreviewChecking?: boolean;
+  mergePreviewError?: unknown;
+  mergePreviewRetrying?: boolean;
+  isYogaStretchingPair?: boolean;
   mixedTypes: boolean;
   onActivityTypeChange: (activityType: string) => void;
   onPresetChange: (preset: ActivityAgendaPreset) => void;
@@ -24,6 +31,7 @@ export interface ActivityControlsProps {
   onCancelSelection: () => void;
   onDeleteSelected: () => void;
   onMergeSelected: () => void;
+  onRetryMergePreview?: () => void;
 }
 
 export function ActivityControls({
@@ -37,6 +45,11 @@ export function ActivityControls({
   deletePending,
   mergePending,
   mergeEligible,
+  mergePreview,
+  mergePreviewChecking,
+  mergePreviewError,
+  mergePreviewRetrying,
+  isYogaStretchingPair,
   mixedTypes,
   onActivityTypeChange,
   onPresetChange,
@@ -44,6 +57,7 @@ export function ActivityControls({
   onCancelSelection,
   onDeleteSelected,
   onMergeSelected,
+  onRetryMergePreview,
 }: ActivityControlsProps) {
   const selectedCountLabel = `${selectedCount} ${
     selectedCount === 1 ? "activity" : "activities"
@@ -82,63 +96,89 @@ export function ActivityControls({
         <Text style={styles.selectionGuidance}>Choose activities to merge or delete.</Text>
       ) : null}
       {selectMode ? (
-        <View style={styles.bulkActionRow}>
-          <Text style={styles.selectedCount} accessibilityLiveRegion="polite">
-            {selectedCountLabel}
-          </Text>
-          <TouchableOpacity
-            style={[
-              styles.deleteSelectionButton,
-              !mergeEligible || mergePending ? styles.disabledAction : null,
-            ]}
-            onPress={onMergeSelected}
-            disabled={!mergeEligible || mergePending}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel="Merge selected activities"
-            accessibilityState={{ busy: mergePending, disabled: !mergeEligible || mergePending }}
-          >
-            <Text style={styles.deleteSelectionButtonText}>
-              {mergePending ? "Merging..." : "Merge"}
+        <>
+          <View style={styles.bulkActionRow}>
+            <Text style={styles.selectedCount} accessibilityLiveRegion="polite">
+              {selectedCountLabel}
             </Text>
-          </TouchableOpacity>
-          {mixedTypes ? (
-            <Text style={styles.selectionGuidance}>Select activities of one type to merge.</Text>
+            <TouchableOpacity
+              style={[
+                styles.deleteSelectionButton,
+                !mergeEligible || mergePending || mergePreviewChecking || mergePreviewError
+                  ? styles.disabledAction
+                  : null,
+              ]}
+              onPress={onMergeSelected}
+              disabled={
+                !mergeEligible || mergePending || mergePreviewChecking || !!mergePreviewError
+              }
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Merge selected activities"
+              accessibilityState={{
+                busy: mergePending,
+                disabled:
+                  !mergeEligible || mergePending || mergePreviewChecking || !!mergePreviewError,
+              }}
+            >
+              <Text style={styles.deleteSelectionButtonText}>
+                {mergePending ? "Merging..." : "Merge"}
+              </Text>
+            </TouchableOpacity>
+            {mergePreviewChecking ? (
+              <Text style={styles.selectionGuidance}>
+                Checking whether these activities can be merged…
+              </Text>
+            ) : isYogaStretchingPair && mergePreview === null ? (
+              <Text style={styles.selectionGuidance}>These activities could not be merged.</Text>
+            ) : mixedTypes && !isYogaStretchingPair ? (
+              <Text style={styles.selectionGuidance}>Select activities of one type to merge.</Text>
+            ) : null}
+            <TouchableOpacity
+              style={[
+                styles.deleteSelectionButton,
+                selectedCount === 0 ? styles.disabledAction : null,
+              ]}
+              onPress={onDeleteSelected}
+              disabled={selectedCount === 0 || deletePending}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Delete selected activities"
+              accessibilityState={{
+                busy: deletePending,
+                disabled: selectedCount === 0 || deletePending,
+              }}
+            >
+              <Text style={styles.deleteSelectionButtonText}>
+                {deletePending ? "Deleting..." : "Delete"}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.cancelSelectionButton}
+              onPress={onCancelSelection}
+              disabled={deletePending || mergePending}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Cancel activity selection"
+              accessibilityState={{
+                busy: deletePending || mergePending,
+                disabled: deletePending || mergePending,
+              }}
+            >
+              <Text style={styles.cancelSelectionButtonText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+          {mergePreviewError ? (
+            <QueryStatePanel
+              variant="error"
+              message={userFacingErrorMessage(mergePreviewError)}
+              minHeight={72}
+              onRetry={onRetryMergePreview}
+              retryLabel="Retry merge preview"
+              retrying={mergePreviewRetrying}
+            />
           ) : null}
-          <TouchableOpacity
-            style={[
-              styles.deleteSelectionButton,
-              selectedCount === 0 ? styles.disabledAction : null,
-            ]}
-            onPress={onDeleteSelected}
-            disabled={selectedCount === 0 || deletePending}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel="Delete selected activities"
-            accessibilityState={{
-              busy: deletePending,
-              disabled: selectedCount === 0 || deletePending,
-            }}
-          >
-            <Text style={styles.deleteSelectionButtonText}>
-              {deletePending ? "Deleting..." : "Delete"}
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.cancelSelectionButton}
-            onPress={onCancelSelection}
-            disabled={deletePending || mergePending}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel="Cancel activity selection"
-            accessibilityState={{
-              busy: deletePending || mergePending,
-              disabled: deletePending || mergePending,
-            }}
-          >
-            <Text style={styles.cancelSelectionButtonText}>Cancel</Text>
-          </TouchableOpacity>
-        </View>
+        </>
       ) : null}
       <View style={styles.filterRow}>
         {!searching ? (

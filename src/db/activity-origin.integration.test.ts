@@ -352,56 +352,97 @@ describe("PostgreSQL provenance-only origin", () => {
     await context.db.execute(
       sql`INSERT INTO fitness.provider(id,name) VALUES ('garmin','Garmin'),('apple_health','Apple Health'),('strava','Strava') ON CONFLICT(id) DO NOTHING`,
     );
-    await context.db.execute(
-      sql`INSERT INTO fitness.provider_priority(provider_id,priority) VALUES ('garmin',0),('apple_health',10) ON CONFLICT(provider_id) DO UPDATE SET priority=excluded.priority`,
-    );
-    await context.db.execute(
-      sql`INSERT INTO fitness.activity_group(id,user_id) VALUES (${groupId},${TEST_USER_ID})`,
-    );
-    await context.db.execute(sql`INSERT INTO fitness.activity(id,group_id,user_id,provider_id,external_id,canonical_type,provider_type,started_at,ended_at,name,source_name,raw) VALUES
-      (${originalId},${groupId},${TEST_USER_ID},'garmin','origin-invariance','cycling','cycling','2026-10-01T10:00:00Z','2026-10-01T11:00:00Z','Original title','Garmin Edge 530','{"stable":true}'),
-      (${copyId},${groupId},${TEST_USER_ID},'apple_health','copy-invariance','cycling','cycling','2026-10-01T10:00:00Z','2026-10-01T11:00:00Z','Edited title','Garmin','{"sourceBundle":"com.strava.strava"}')`);
-    const read = async () => {
-      const rows = z
-        .array(z.record(z.string(), z.unknown()))
-        .parse(await context.db.execute(sql`SELECT * FROM fitness.v_activity WHERE id=${groupId}`));
-      if (!rows[0]) throw new Error("Missing group");
-      return rows[0];
-    };
-    const fields = (row: Record<string, unknown>) =>
-      Object.fromEntries(
-        Object.entries(row).filter(
-          ([key]) =>
-            !new Set([
-              "primary_activity_id",
-              "primary_canonical_type",
-              "primary_provider_id",
-              "primary_source_name",
-              "origin_candidate_member_ids",
-              "origin_evidence",
-              "name",
-              "raw",
-            ]).has(key),
+    const priorProviderPriorities = z
+      .array(z.object({ provider_id: z.string(), priority: z.number() }))
+      .parse(
+        await context.db.execute(
+          sql`SELECT provider_id, priority FROM fitness.provider_priority WHERE provider_id IN ('garmin','apple_health')`,
         ),
       );
-    const before = await read();
-    expect(before.primary_activity_id).toBeNull();
-    expect(before.primary_canonical_type).toBeNull();
-    expect(before.name).toBe("Original title");
-    await context.db.execute(sql`UPDATE fitness.activity SET raw='{}' WHERE id=${copyId}`);
-    const after = await read();
-    expect(after.primary_activity_id).toBe(originalId);
-    expect(after.name).toBe("Original title");
-    expect(after.primary_canonical_type).toBe("cycling");
-    expect(fields(after)).toEqual(fields(before));
-    expect(before.raw).toMatchObject({ sourceBundle: "com.strava.strava", stable: true });
-    expect(after.raw).toEqual({ stable: true });
-    await context.db.execute(sql`INSERT INTO fitness.provider_field_priority(provider_id,field_key,priority) VALUES
+    const priorFieldPriorities = z
+      .array(z.object({ provider_id: z.string(), field_key: z.string(), priority: z.number() }))
+      .parse(
+        await context.db.execute(
+          sql`SELECT provider_id, field_key, priority FROM fitness.provider_field_priority WHERE provider_id IN ('garmin','apple_health')`,
+        ),
+      );
+    try {
+      await context.db.execute(
+        sql`INSERT INTO fitness.provider_priority(provider_id,priority) VALUES ('garmin',0),('apple_health',10) ON CONFLICT(provider_id) DO UPDATE SET priority=excluded.priority`,
+      );
+      await context.db.execute(
+        sql`INSERT INTO fitness.activity_group(id,user_id) VALUES (${groupId},${TEST_USER_ID})`,
+      );
+      await context.db.execute(sql`INSERT INTO fitness.activity(id,group_id,user_id,provider_id,external_id,canonical_type,provider_type,started_at,ended_at,name,source_name,raw) VALUES
+      (${originalId},${groupId},${TEST_USER_ID},'garmin','origin-invariance','cycling','cycling','2026-10-01T10:00:00Z','2026-10-01T11:00:00Z','Original title','Garmin Edge 530','{"stable":true}'),
+      (${copyId},${groupId},${TEST_USER_ID},'apple_health','copy-invariance','cycling','cycling','2026-10-01T10:00:00Z','2026-10-01T11:00:00Z','Edited title','Garmin','{"sourceBundle":"com.strava.strava"}')`);
+      const read = async () => {
+        const rows = z
+          .array(z.record(z.string(), z.unknown()))
+          .parse(
+            await context.db.execute(sql`SELECT * FROM fitness.v_activity WHERE id=${groupId}`),
+          );
+        if (!rows[0]) throw new Error("Missing group");
+        return rows[0];
+      };
+      const fields = (row: Record<string, unknown>) =>
+        Object.fromEntries(
+          Object.entries(row).filter(
+            ([key]) =>
+              !new Set([
+                "primary_activity_id",
+                "primary_canonical_type",
+                "primary_provider_id",
+                "primary_source_name",
+                "origin_candidate_member_ids",
+                "origin_evidence",
+                "name",
+                "raw",
+              ]).has(key),
+          ),
+        );
+      const before = await read();
+      expect(before.primary_activity_id).toBeNull();
+      expect(before.primary_canonical_type).toBeNull();
+      expect(before.name).toBe("Original title");
+      await context.db.execute(sql`UPDATE fitness.activity SET raw='{}' WHERE id=${copyId}`);
+      const after = await read();
+      expect(after.primary_activity_id).toBe(originalId);
+      expect(after.name).toBe("Original title");
+      expect(after.primary_canonical_type).toBe("cycling");
+      expect(fields(after)).toEqual(fields(before));
+      expect(before.raw).toMatchObject({ sourceBundle: "com.strava.strava", stable: true });
+      expect(after.raw).toEqual({ stable: true });
+      await context.db.execute(sql`INSERT INTO fitness.provider_field_priority(provider_id,field_key,priority) VALUES
       ('apple_health','activity.name',0),('garmin','activity.name',100)
       ON CONFLICT(provider_id,field_key) DO UPDATE SET priority=excluded.priority`);
-    const preferredField = await read();
-    expect(preferredField.name).toBe("Original title");
-    expect(preferredField.primary_activity_id).toBe(originalId);
+      const preferredField = await read();
+      expect(preferredField.name).toBe("Original title");
+      expect(preferredField.primary_activity_id).toBe(originalId);
+    } finally {
+      for (const row of priorProviderPriorities) {
+        await context.db.execute(
+          sql`UPDATE fitness.provider_priority SET priority=${row.priority} WHERE provider_id=${row.provider_id}`,
+        );
+      }
+      for (const providerId of ["garmin", "apple_health"]) {
+        if (!priorProviderPriorities.some((row) => row.provider_id === providerId)) {
+          await context.db.execute(
+            sql`DELETE FROM fitness.provider_priority WHERE provider_id=${providerId}`,
+          );
+        }
+      }
+      await context.db.execute(
+        sql`DELETE FROM fitness.provider_field_priority WHERE provider_id IN ('garmin','apple_health')`,
+      );
+      for (const row of priorFieldPriorities) {
+        await context.db.execute(
+          sql`INSERT INTO fitness.provider_field_priority(provider_id,field_key,priority) VALUES (${row.provider_id},${row.field_key},${row.priority})`,
+        );
+      }
+      await context.db.execute(sql`DELETE FROM fitness.activity WHERE group_id=${groupId}`);
+      await context.db.execute(sql`DELETE FROM fitness.activity_group WHERE id=${groupId}`);
+    }
   });
 
   it("projects the inferred recording origin only when the pair explains group bounds", async () => {
@@ -409,6 +450,7 @@ describe("PostgreSQL provenance-only origin", () => {
     const importedId = "00000000-0000-4000-8000-000000000701";
     const originalId = "00000000-0000-4000-8000-000000000702";
     const copyId = "00000000-0000-4000-8000-000000000703";
+    const followUpId = "00000000-0000-4000-8000-000000000704";
     const expandedGroupId = "00000000-0000-4000-8000-000000000800";
     const expandedImportedId = "00000000-0000-4000-8000-000000000801";
     const expandedOriginalId = "00000000-0000-4000-8000-000000000802";
@@ -521,6 +563,93 @@ describe("PostgreSQL provenance-only origin", () => {
           ],
         },
       ]);
+      // A follow-up same-type merge inside the pair bounds keeps the pair
+      // matching the aggregate bounds, so inference still applies until the
+      // explicit manual merge decision is stored.
+      await context.db.execute(sql`INSERT INTO fitness.activity(id,group_id,user_id,provider_id,external_id,canonical_type,provider_type,modality,started_at,ended_at,name,source_name,timezone,start_utc_offset_minutes,end_utc_offset_minutes,local_time_source,raw) VALUES
+        (${followUpId},${groupId},${TEST_USER_ID},'synthetic-extra','inferred-follow-up','stretching','stretching','functional','2026-10-05T08:06:10Z','2026-10-05T08:06:30Z','Follow-up Stretch',null,'UTC',0,0,'home_zone_fallback','{}')`);
+      expect(await executeWithSchema(context.db, groupRowSchema, groupSelect(groupId))).toEqual([
+        {
+          canonical_type: "stretching",
+          modality: "functional",
+          started_epoch: epoch("2026-10-05T08:00:00Z"),
+          ended_epoch: epoch("2026-10-05T08:06:00Z"),
+          timezone: "America/New_York",
+          start_utc_offset_minutes: -240,
+          end_utc_offset_minutes: -240,
+          local_time_source: "provider_timezone",
+          canonical_id: importedId,
+          member_activity_ids: [importedId, originalId, copyId, followUpId],
+        },
+      ]);
+      await context.db.execute(
+        sql`UPDATE fitness.activity_group SET manual_merge_canonical_type='stretching' WHERE id=${groupId}`,
+      );
+      expect(await executeWithSchema(context.db, groupRowSchema, groupSelect(groupId))).toEqual([
+        {
+          canonical_type: "stretching",
+          modality: "mixed",
+          started_epoch: epoch("2026-10-05T08:00:00Z"),
+          ended_epoch: epoch("2026-10-05T08:07:10Z"),
+          timezone: "Europe/London",
+          start_utc_offset_minutes: 60,
+          end_utc_offset_minutes: 60,
+          local_time_source: "device_timezone",
+          canonical_id: importedId,
+          member_activity_ids: [importedId, originalId, copyId, followUpId],
+        },
+      ]);
+      expect(
+        await executeWithSchema(
+          context.db,
+          z.object({
+            inferred_recording_activity_id: z.string().nullable(),
+            inferred_imported_activity_id: z.string().nullable(),
+            inferred_recording_app_match: z.string().nullable(),
+          }),
+          sql`SELECT inferred_recording_activity_id::text AS inferred_recording_activity_id,
+            inferred_imported_activity_id::text AS inferred_imported_activity_id,
+            inferred_recording_app_match
+            FROM fitness.v_activity_group WHERE id=${groupId}`,
+        ),
+      ).toEqual([
+        {
+          inferred_recording_activity_id: null,
+          inferred_imported_activity_id: null,
+          inferred_recording_app_match: null,
+        },
+      ]);
+      expect(
+        await executeWithSchema(
+          context.db,
+          z.object({
+            primary_activity_id: z.string().nullable(),
+            primary_provider_id: z.string().nullable(),
+            primary_source_name: z.string().nullable(),
+            primary_canonical_type: z.string().nullable(),
+            name: z.string(),
+            representative_activity_id: z.string(),
+            origin_candidate_member_ids: z.array(z.string()),
+            origin_evidence: z.array(z.record(z.string(), z.string())),
+          }),
+          sql`SELECT primary_activity_id::text AS primary_activity_id,
+            primary_provider_id, primary_source_name, primary_canonical_type, name,
+            representative_activity_id::text AS representative_activity_id,
+            origin_candidate_member_ids::text[] AS origin_candidate_member_ids, origin_evidence
+            FROM fitness.v_activity WHERE id=${groupId}`,
+        ),
+      ).toEqual([
+        {
+          primary_activity_id: null,
+          primary_provider_id: null,
+          primary_source_name: null,
+          primary_canonical_type: null,
+          name: "Synthetic Recorder - Morning Flow",
+          representative_activity_id: importedId,
+          origin_candidate_member_ids: [importedId, originalId, copyId, followUpId],
+          origin_evidence: [],
+        },
+      ]);
       expect(
         await executeWithSchema(context.db, groupRowSchema, groupSelect(expandedGroupId)),
       ).toEqual([
@@ -559,11 +688,12 @@ describe("PostgreSQL provenance-only origin", () => {
         sql`SELECT inferred_recording_activity_id::text AS inferred_recording_activity_id,
           inferred_imported_activity_id::text AS inferred_imported_activity_id,
           inferred_recording_app_match FROM fitness.v_activity_group WHERE id=${targetGroupId}`;
+      // The manual merge decision stored above suppresses the inferred origin.
       expect(await executeWithSchema(context.db, inferredSchema, inferredSelect(groupId))).toEqual([
         {
-          inferred_recording_activity_id: originalId,
-          inferred_imported_activity_id: importedId,
-          inferred_recording_app_match: "synthetic recorder",
+          inferred_recording_activity_id: null,
+          inferred_imported_activity_id: null,
+          inferred_recording_app_match: null,
         },
       ]);
       expect(

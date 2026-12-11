@@ -267,7 +267,7 @@ export default function ActivitiesScreen() {
     },
   });
   const mergeActivities = trpc.activity.merge.useMutation({
-    onSuccess: async () => {
+    onSuccess: async (data) => {
       await trpcUtils.calendar.weekListV2.invalidate();
       await trpcUtils.calendar.searchActivities.invalidate();
       await trpcUtils.activityLocation.search.invalidate();
@@ -280,23 +280,23 @@ export default function ActivitiesScreen() {
       await trpcUtils.insights.findings.invalidate();
       setSelectedActivities(new Map());
       setSelectMode(false);
+      if (data?.analyticsJobId === null) {
+        const groupId = data.groupId;
+        Alert.alert(
+          "Activities merged",
+          "Activities merged. We couldn’t confirm the analytics refresh. Open the merged activity and choose Recompute to rebuild its analytics.",
+          [
+            { text: "Cancel", style: "cancel" },
+            {
+              text: "Recompute",
+              onPress: () => router.push(`/activity/${groupId}`),
+            },
+          ],
+        );
+      }
     },
     onError: (error) => Alert.alert("Unable to merge activities", error.message),
   });
-  const { refreshing, onRefresh } = useRefresh({
-    invalidate: () =>
-      Promise.all([
-        trpcUtils.calendar.weekListV2.invalidate(),
-        trpcUtils.calendar.searchActivities.invalidate(),
-        trpcUtils.activityLocation.search.invalidate(),
-        trpcUtils.calendar.activityOverview.invalidate(),
-        trpcUtils.calendar.calendarData.invalidate(),
-        trpcUtils.calendar.upcomingWorkouts.invalidate(),
-        trpcUtils.activity.list.invalidate(),
-        trpcUtils.processing.status.invalidate(),
-      ]).then(() => undefined),
-  });
-
   // Memoized on the stable query payloads so viewability state updates do
   // not recreate agendaDays (and therefore listRows) on every render.
   const completedDays = useMemo(
@@ -408,7 +408,66 @@ export default function ActivitiesScreen() {
   }, [query.data, query.isPlaceholderData]);
   const selectedCount = selectedActivityIds.size;
   const selectedTypes = new Set(selectedActivities.values());
-  const mergeEligible = selectedCount >= 2 && selectedTypes.size === 1;
+  const isYogaStretchingPair =
+    selectedCount === 2 &&
+    selectedTypes.size === 2 &&
+    selectedTypes.has("yoga") &&
+    selectedTypes.has("stretching");
+  const mergePreviewQuery = trpc.activity.mergePreview.useQuery(
+    { ids: [...selectedActivityIds] },
+    { enabled: isYogaStretchingPair },
+  );
+  const mergePreview = mergePreviewQuery.data;
+  const isSameTypeMerge = selectedCount >= 2 && selectedTypes.size === 1;
+  const isMixedPreviewMerge =
+    isYogaStretchingPair &&
+    mergePreview != null &&
+    !mergePreviewQuery.isLoading &&
+    !mergePreviewQuery.isError &&
+    !mergePreviewQuery.isFetching &&
+    !mergePreviewQuery.isPlaceholderData &&
+    selectedActivityIds.has(mergePreview.originalGroupId);
+  const mergeEligible = isSameTypeMerge || isMixedPreviewMerge;
+  const mergePreviewForControls = isMixedPreviewMerge
+    ? mergePreview
+    : isYogaStretchingPair &&
+        mergePreview === null &&
+        !mergePreviewQuery.isError &&
+        !mergePreviewQuery.isPlaceholderData
+      ? null
+      : undefined;
+  const mergePreviewChecking =
+    isYogaStretchingPair &&
+    (mergePreviewQuery.isLoading ||
+      (mergePreviewQuery.isFetching && !mergePreviewQuery.isError) ||
+      (mergePreviewQuery.isPlaceholderData && !mergePreviewQuery.isError) ||
+      (mergePreview === undefined && !mergePreviewQuery.isError));
+  const latestMergePreview = useRef<{
+    ids: string[];
+    preview: typeof mergePreview;
+    isMixedPreviewMerge: boolean;
+  }>({ ids: [], preview: undefined, isMixedPreviewMerge: false });
+  useEffect(() => {
+    latestMergePreview.current = {
+      ids: [...selectedActivityIds],
+      preview: mergePreview,
+      isMixedPreviewMerge,
+    };
+  }, [isMixedPreviewMerge, mergePreview, selectedActivityIds]);
+  const { refreshing, onRefresh } = useRefresh({
+    invalidate: () =>
+      Promise.all([
+        trpcUtils.calendar.weekListV2.invalidate(),
+        trpcUtils.calendar.searchActivities.invalidate(),
+        trpcUtils.activityLocation.search.invalidate(),
+        trpcUtils.calendar.activityOverview.invalidate(),
+        trpcUtils.calendar.calendarData.invalidate(),
+        trpcUtils.calendar.upcomingWorkouts.invalidate(),
+        trpcUtils.activity.list.invalidate(),
+        trpcUtils.processing.status.invalidate(),
+        ...(isYogaStretchingPair ? [trpcUtils.activity.mergePreview.invalidate()] : []),
+      ]).then(() => undefined),
+  });
   const toggleSelectedActivity = (activityId: string, activityType: string) => {
     setSelectedActivities((current) => {
       const next = new Map(current);
@@ -465,14 +524,48 @@ export default function ActivitiesScreen() {
   };
   const confirmMerge = () => {
     if (!mergeEligible) return;
-    Alert.alert(
-      "Merge Activities",
-      "Combine the selected activities into one activity spanning their times? Original provider records remain.",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Merge", onPress: () => mergeActivities.mutate({ ids: [...selectedActivityIds] }) },
-      ],
-    );
+    const ids = [...selectedActivityIds];
+    const preview =
+      !isSameTypeMerge &&
+      isMixedPreviewMerge &&
+      mergePreview &&
+      selectedActivityIds.has(mergePreview.originalGroupId)
+        ? mergePreview
+        : null;
+    if (!isSameTypeMerge && !preview) return;
+    const confirmLabel = preview
+      ? `Keep ${preview.sourceName} · ${formatActivityTypeLabel(preview.activityType)}`
+      : "Merge";
+    const message = preview
+      ? `Keep ${preview.sourceName} · ${formatActivityTypeLabel(preview.activityType)} and its recorded time. Both source records will remain.`
+      : "Combine the selected activities into one activity spanning their times? Original provider records remain.";
+    Alert.alert("Merge Activities", message, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: confirmLabel,
+        onPress: () => {
+          if (!preview) {
+            mergeActivities.mutate({ ids });
+            return;
+          }
+          const latest = latestMergePreview.current;
+          const previewUnchanged =
+            latest.isMixedPreviewMerge &&
+            latest.preview?.originalActivityId === preview.originalActivityId &&
+            latest.preview?.originalGroupId === preview.originalGroupId &&
+            latest.ids.length === ids.length &&
+            latest.ids.every((id) => ids.includes(id));
+          if (!previewUnchanged) {
+            Alert.alert(
+              "Merge Activities",
+              "The merge preview has changed. Reopen Merge to continue.",
+            );
+            return;
+          }
+          mergeActivities.mutate({ ids, originalActivityId: preview.originalActivityId });
+        },
+      },
+    ]);
   };
 
   const searchingLoadingOnly = searching && listQuery.isLoading && !hasListData;
@@ -667,6 +760,11 @@ export default function ActivitiesScreen() {
             deletePending={bulkDelete.isPending}
             mergePending={mergeActivities.isPending}
             mergeEligible={mergeEligible}
+            mergePreview={mergePreviewForControls}
+            mergePreviewChecking={mergePreviewChecking}
+            mergePreviewError={isYogaStretchingPair ? mergePreviewQuery.error : null}
+            mergePreviewRetrying={mergePreviewQuery.isFetching}
+            isYogaStretchingPair={isYogaStretchingPair}
             mixedTypes={selectedTypes.size > 1}
             onActivityTypeChange={updateActivityType}
             onPresetChange={updatePreset}
@@ -674,6 +772,7 @@ export default function ActivitiesScreen() {
             onCancelSelection={cancelSelection}
             onDeleteSelected={confirmBulkDelete}
             onMergeSelected={confirmMerge}
+            onRetryMergePreview={() => void mergePreviewQuery.refetch()}
           />
         </>
       ) : upcomingAgenda.sports.length > 0 ? (

@@ -84,6 +84,48 @@ async function scheduleActivityRestoreAnalyticsRefresh(
   }
 }
 
+async function scheduleActivityMergeAnalyticsRefresh(
+  userId: string,
+  activityIds: string[],
+): Promise<string | null> {
+  let followUpTimedOut = false;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timeoutId = setTimeout(() => {
+      followUpTimedOut = true;
+      reject(new Error("Activity merge analytics refresh scheduling timed out after 5000ms"));
+    }, 5_000);
+  });
+  try {
+    try {
+      return await Promise.race([
+        (async () => {
+          await invalidateActivityListCaches(userId);
+          if (followUpTimedOut) return null;
+          return enqueueActivityRecomputeAnalyticsRefresh(userId, activityIds);
+        })(),
+        timeout,
+      ]);
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  } catch (error) {
+    const { captureException } = await import("@sentry/node");
+    captureException(error, {
+      tags: { phase: "activity-merge-analytics-enqueue" },
+      extra: { userId, activityCount: activityIds.length },
+    });
+    return null;
+  }
+}
+
+const activityMergePreviewSchema = z.object({
+  originalGroupId: z.guid(),
+  originalActivityId: z.guid(),
+  sourceName: z.string(),
+  activityType: z.string(),
+});
+
 const activityAnalyticsJobStatusSchema = z.object({
   status: z.enum(["pending", "completed", "failed"]),
   error: z.string().nullable(),
@@ -577,14 +619,49 @@ export const activityRouter = router({
       }
     }),
 
+  mergePreview: protectedProcedure
+    .input(
+      z.object({
+        ids: z
+          .array(z.guid().transform((id) => id.toLowerCase()))
+          .min(2)
+          .max(MAX_BULK_DELETE_ACTIVITY_IDS)
+          .refine((ids) => new Set(ids).size === ids.length, "Activity IDs must be unique"),
+      }),
+    )
+    .output(activityMergePreviewSchema.nullable())
+    .query(async ({ ctx, input }) => {
+      try {
+        const repo = new ActivityRepository(ctx.db, ctx.userId, ctx.timezone, ctx.accessWindow);
+        return await repo.findMergePreview(input.ids);
+      } catch (error) {
+        if (isRelationMissingError(error)) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              "Activity data is unavailable because the activity view is missing. Run migrations and retry.",
+          });
+        }
+        throw error;
+      }
+    }),
+
   merge: protectedProcedure
     .input(
       z.object({
         ids: z
-          .array(z.guid())
+          .array(z.guid().transform((id) => id.toLowerCase()))
           .min(2)
           .max(MAX_BULK_DELETE_ACTIVITY_IDS)
           .refine((ids) => new Set(ids).size === ids.length, "Activity IDs must be unique"),
+        originalActivityId: z.guid().optional(),
+      }),
+    )
+    .output(
+      z.object({
+        success: z.literal(true),
+        groupId: z.guid(),
+        analyticsJobId: z.string().nullable(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -599,14 +676,13 @@ export const activityRouter = router({
               ctx.timezone,
               ctx.accessWindow,
             );
-            return repo.mergeActivities(input.ids);
+            return repo.mergeActivities(input.ids, input.originalActivityId);
           },
         );
-        await enqueueActivityRecomputeAnalyticsRefresh(ctx.userId, [
+        const analyticsJobId = await scheduleActivityMergeAnalyticsRefresh(ctx.userId, [
           ...new Set([...merged.memberActivityIds, ...merged.affectedGroupIds]),
         ]);
-        await invalidateActivityListCaches(ctx.userId);
-        return { success: true, groupId: merged.groupId };
+        return { success: true, groupId: merged.groupId, analyticsJobId };
       } catch (error) {
         if (isRelationMissingError(error)) {
           throw new TRPCError({

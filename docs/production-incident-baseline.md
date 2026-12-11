@@ -42635,6 +42635,39 @@ mutation score to 100%. Both real migration tests passed.
   All 125 focused page, card, and icon tests passed. The Paseo browser tab
   required sign-in, so the rendered card was not inspected directly.
 
+## 2026-12-11 (UTC) — Activity merge PR failed spelling and mutation checks
+
+- **Impact and evidence.** PR #3668 was blocked in CI. The spell check
+  reported `Unknown word (GOWOD)`. `Run Stryker` reported
+  `Final mutation score 63.24 under breaking threshold 75` for the
+  activity repository and `Final mutation score 0.00 under breaking
+  threshold 75` for the activity router. The aggregate gates propagated
+  these failures. [Spell check](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739011025)
+  · [Repository mutation job](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739977883)
+  · [Router mutation job](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739977831)
+- **Root cause.** The spelling dictionary lacked the recording app name.
+  Merge preview had integration coverage, while the mutation runner
+  selects unit tests. The repository unit tests also missed several
+  preview and persistence branches.
+- **Fix and validation.** Registered GOWOD and added unit tests for preview
+  validation and errors, original group selection, and the stored fields
+  after a merge. The same changed-line mutation commands passed locally
+  at 98.53% for the repository and 100% for the router. CSpell, 148 focused
+  tests, sandbox lint, and workspace typechecks passed.
+- **Follow-up.** After the review fixes, GitHub Spell Check rejected
+  `uppercased` in a UUID regression test title. Replaced it with `uppercase`
+  and reran Spell Check before pushing. [Spell check](https://github.com/Asherlc/dofek/actions/runs/48833773873/job/150156021364)
+- From 20:08 to 20:12 UTC, seven server jobs for PR #3668 stopped during
+  image setup. Requests to Docker Hub's token endpoint returned HTTP 500 or
+  504 responses or timed out while runners resolved ClickHouse, Oxia,
+  BuildKit, TimescaleDB, and Redis images. This blocked the merge checks
+  before those jobs reached their tests. The same image references later
+  resolved from the workspace, and Docker reported its registry operational.
+  The next GitHub run checks access from a fresh runner.
+  [CI run and BookKeeper setup artifact](https://github.com/Asherlc/dofek/actions/runs/48865355708)
+  · [PeerDB image setup](https://github.com/Asherlc/dofek/actions/runs/48865355708/job/150267670088)
+  · [Docker status](https://www.dockerstatus.com/).
+
 ## 2026-12-11 (UTC) — Activity sensor-sample timeout after classification rollout
 
 - **Impact and evidence.** The first cycle recorded 13 failed datasets after

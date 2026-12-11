@@ -5,6 +5,7 @@ import {
 } from "@dofek/format/activity-agenda";
 import { formatActivityTypeLabel } from "@dofek/training/training";
 import { useId } from "react";
+import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
 
 const ALL_ACTIVITY_TYPES = "all";
 
@@ -24,6 +25,11 @@ export interface ActivityControlsProps {
   selectedVisibleCount: number;
   mergeEligible: boolean;
   mergePending: boolean;
+  mergePreview?: { sourceName: string; activityType: string } | null;
+  mergePreviewChecking?: boolean;
+  mergePreviewError?: unknown;
+  mergePreviewRetrying?: boolean;
+  isYogaStretchingPair?: boolean;
   mixedTypes: boolean;
   deletePending: boolean;
   restorePending: boolean;
@@ -34,6 +40,7 @@ export interface ActivityControlsProps {
   onCancelSelection: () => void;
   onDeleteSelected: () => void;
   onMergeSelected: () => void;
+  onRetryMergePreview?: () => void;
   onRestoreSelected: () => void;
   onConfirmDelete: () => void;
   onConfirmMerge: () => void;
@@ -56,6 +63,11 @@ export function ActivityControls({
   selectedVisibleCount,
   mergeEligible,
   mergePending,
+  mergePreview,
+  mergePreviewChecking,
+  mergePreviewError,
+  mergePreviewRetrying,
+  isYogaStretchingPair,
   mixedTypes,
   deletePending,
   restorePending,
@@ -66,6 +78,7 @@ export function ActivityControls({
   onCancelSelection,
   onDeleteSelected,
   onMergeSelected,
+  onRetryMergePreview,
   onRestoreSelected,
   onConfirmDelete,
   onConfirmMerge,
@@ -87,99 +100,142 @@ export function ActivityControls({
         </p>
       ) : null}
       {selectMode ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <output
-            aria-live="polite"
-            aria-atomic="true"
-            className="text-xs text-subtle tabular-nums"
-          >
-            {selectedCountLabel}
-          </output>
-          {confirmDelete ? (
-            <>
-              <span className="text-xs text-muted">
-                Delete selected activities? This cannot be undone.
-              </span>
-              <button
-                type="button"
-                onClick={onConfirmDelete}
-                disabled={deletePending || selectedVisibleCount === 0}
-                className="px-3 py-1.5 text-xs rounded bg-red-600 text-white hover:bg-red-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
-              >
-                {deletePending ? "Deleting..." : "Confirm Delete"}
-              </button>
-            </>
-          ) : confirmRestore ? (
-            <>
-              <span className="text-xs text-muted">
-                Restore selected hidden activities? They will reappear in your activity log.
-              </span>
-              <button
-                type="button"
-                onClick={onConfirmRestore}
-                disabled={restorePending || selectedHiddenCount === 0}
-                className="px-3 py-1.5 text-xs rounded bg-accent text-on-accent hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
-              >
-                {restorePending ? "Restoring..." : "Confirm Restore"}
-              </button>
-            </>
-          ) : confirmMerge ? (
-            <>
-              <span className="text-xs text-muted">
-                Merge selected activities into one activity spanning their times? Original provider
-                records remain.
-              </span>
-              <button
-                type="button"
-                onClick={onConfirmMerge}
-                disabled={mergePending || !mergeEligible}
-                className="px-3 py-1.5 text-xs rounded bg-accent text-on-accent disabled:opacity-50"
-              >
-                {mergePending ? "Merging..." : "Confirm Merge"}
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={onMergeSelected}
-                disabled={!mergeEligible || mergePending}
-                title={mixedTypes ? "Selected activities must have the same type" : undefined}
-                className="px-3 py-1.5 text-xs rounded bg-accent text-on-accent disabled:opacity-50"
-              >
-                Merge
-              </button>
-              {mixedTypes ? (
-                <span className="text-xs text-muted">Select activities of one type to merge.</span>
-              ) : null}
-              {showHidden ? (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <output
+              aria-live="polite"
+              aria-atomic="true"
+              className="text-xs text-subtle tabular-nums"
+            >
+              {selectedCountLabel}
+            </output>
+            {confirmDelete ? (
+              <>
+                <span className="text-xs text-muted">
+                  Delete selected activities? This cannot be undone.
+                </span>
                 <button
                   type="button"
-                  onClick={onRestoreSelected}
+                  onClick={onConfirmDelete}
+                  disabled={deletePending || selectedVisibleCount === 0}
+                  className="px-3 py-1.5 text-xs rounded bg-red-600 text-white hover:bg-red-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                >
+                  {deletePending ? "Deleting..." : "Confirm Delete"}
+                </button>
+              </>
+            ) : confirmRestore ? (
+              <>
+                <span className="text-xs text-muted">
+                  Restore selected hidden activities? They will reappear in your activity log.
+                </span>
+                <button
+                  type="button"
+                  onClick={onConfirmRestore}
                   disabled={restorePending || selectedHiddenCount === 0}
                   className="px-3 py-1.5 text-xs rounded bg-accent text-on-accent hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
-                  Restore
+                  {restorePending ? "Restoring..." : "Confirm Restore"}
                 </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={onDeleteSelected}
-                disabled={deletePending || selectedVisibleCount === 0}
-                className="px-3 py-1.5 text-xs rounded bg-red-600 text-white hover:bg-red-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
-              >
-                Delete
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={onCancelSelection}
-            disabled={deletePending || restorePending || mergePending}
-            className="px-3 py-1.5 text-xs rounded bg-accent/10 text-foreground hover:bg-surface-hover disabled:opacity-50 transition-colors cursor-pointer"
-          >
-            Cancel
-          </button>
+              </>
+            ) : confirmMerge ? (
+              <>
+                <span className="text-xs text-muted">
+                  {mergePreview
+                    ? `Keep ${mergePreview.sourceName} · ${formatActivityTypeLabel(mergePreview.activityType)} and its recorded time. Both source records will remain.`
+                    : "Merge selected activities into one activity spanning their times? Original provider records remain."}
+                </span>
+                <button
+                  type="button"
+                  onClick={onConfirmMerge}
+                  disabled={
+                    mergePending || !mergeEligible || mergePreviewChecking || !!mergePreviewError
+                  }
+                  className="px-3 py-1.5 text-xs rounded bg-accent text-on-accent disabled:opacity-50"
+                >
+                  {mergePending ? "Merging..." : "Confirm Merge"}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onMergeSelected}
+                  disabled={
+                    !mergeEligible || mergePending || mergePreviewChecking || !!mergePreviewError
+                  }
+                  title={
+                    mixedTypes && !isYogaStretchingPair
+                      ? "Selected activities must have the same type"
+                      : undefined
+                  }
+                  className="px-3 py-1.5 text-xs rounded bg-accent text-on-accent disabled:opacity-50"
+                >
+                  Merge
+                </button>
+                {mixedTypes && !isYogaStretchingPair ? (
+                  <span className="text-xs text-muted">
+                    Select activities of one type to merge.
+                  </span>
+                ) : null}
+                {showHidden ? (
+                  <button
+                    type="button"
+                    onClick={onRestoreSelected}
+                    disabled={restorePending || selectedHiddenCount === 0}
+                    className="px-3 py-1.5 text-xs rounded bg-accent text-on-accent hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    Restore
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={onDeleteSelected}
+                  disabled={deletePending || selectedVisibleCount === 0}
+                  className="px-3 py-1.5 text-xs rounded bg-red-600 text-white hover:bg-red-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                >
+                  Delete
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={onCancelSelection}
+              disabled={deletePending || restorePending || mergePending}
+              className="px-3 py-1.5 text-xs rounded bg-accent/10 text-foreground hover:bg-surface-hover disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+          {!confirmDelete && !confirmRestore && !confirmMerge ? (
+            mergePreviewChecking ? (
+              <>
+                <p aria-hidden="true" className="text-xs text-muted">
+                  Checking whether these activities can be merged…
+                </p>
+                <QueryStatePanel
+                  variant="loading"
+                  height={44}
+                  message="Checking whether these activities can be merged…"
+                />
+              </>
+            ) : mergePreviewError ? (
+              <QueryStatePanel
+                contextLabel="Merge preview"
+                error={mergePreviewError}
+                height={72}
+                onRetry={onRetryMergePreview}
+                retrying={mergePreviewRetrying}
+              />
+            ) : isYogaStretchingPair && mergePreview === null ? (
+              <div role="status">
+                <QueryStatePanel
+                  variant="empty"
+                  height={72}
+                  message="These activities could not be merged."
+                />
+              </div>
+            ) : null
+          ) : null}
         </div>
       ) : null}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">

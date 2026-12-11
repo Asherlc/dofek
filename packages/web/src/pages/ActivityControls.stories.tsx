@@ -52,3 +52,38 @@ export const SelectionMode: Story = {
     mergeEligible: true,
   },
 };
+
+export const YogaStretchingChecking: Story = {
+  args: {
+    selectMode: true,
+    selectedCount: 2,
+    selectedVisibleCount: 2,
+    isYogaStretchingPair: true,
+    mergePreviewChecking: true,
+    mixedTypes: true,
+  },
+};
+
+export const YogaStretchingNoMatch: Story = {
+  args: {
+    selectMode: true,
+    selectedCount: 2,
+    selectedVisibleCount: 2,
+    isYogaStretchingPair: true,
+    mergePreview: null,
+    mixedTypes: true,
+  },
+};
+
+export const YogaStretchingConfirmMatch: Story = {
+  args: {
+    selectMode: true,
+    confirmMerge: true,
+    selectedCount: 2,
+    selectedVisibleCount: 2,
+    mergeEligible: true,
+    isYogaStretchingPair: true,
+    mergePreview: { sourceName: "GOWOD", activityType: "stretching" },
+    mixedTypes: true,
+  },
+};

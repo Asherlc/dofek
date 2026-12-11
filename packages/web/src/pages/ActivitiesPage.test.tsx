@@ -89,6 +89,8 @@ let overviewOptions:
   | undefined;
 let bulkDeleteMutate: CallableVitestMock;
 let mergeMutate: CallableVitestMock;
+let mockMergeResult: { success: true; groupId: string; analyticsJobId: string | null } | undefined;
+let mergePreviewQuery: CallableVitestMock;
 let restoreProviderAbsentMutate: CallableVitestMock;
 let invalidateWeekList: CallableVitestMock;
 let invalidateActivityOverview: CallableVitestMock;
@@ -248,9 +250,16 @@ vi.mock("../lib/trpc.ts", () => ({
       images: {
         useQuery: (input: unknown, options: unknown) => mockImagesUseQuery(input, options),
       },
+      mergePreview: {
+        useQuery: (input: unknown, options: unknown) => mergePreviewQuery(input, options),
+      },
       merge: {
-        useMutation: (options?: { onSuccess?: () => Promise<void> | void }) => ({
-          mutate: mergeMutate.mockImplementation(async () => options?.onSuccess?.()),
+        useMutation: (options?: {
+          onSuccess?: (
+            data: { success: true; groupId: string; analyticsJobId: string | null } | undefined,
+          ) => Promise<void> | void;
+        }) => ({
+          mutate: mergeMutate.mockImplementation(async () => options?.onSuccess?.(mockMergeResult)),
           isPending: false,
           error: null,
         }),
@@ -523,6 +532,14 @@ describe("ActivitiesPage", () => {
     invalidateUpcoming = vi.fn();
     bulkDeleteMutate = vi.fn();
     mergeMutate = vi.fn();
+    mockMergeResult = undefined;
+    mergePreviewQuery = vi.fn();
+    mergePreviewQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
     restoreProviderAbsentMutate = vi.fn();
     invalidateWeekList = vi.fn();
     invalidateActivityOverview = vi.fn();
@@ -1421,6 +1438,13 @@ describe("ActivitiesPage", () => {
     fireEvent.click(screen.getByText("Trainer Ride"));
     fireEvent.click(screen.getByText("Second Ride"));
     fireEvent.click(screen.getByText("Merge"));
+    expect(
+      screen.getByText(
+        "Merge selected activities into one activity spanning their times? Original provider records remain.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/and its recorded time/)).toBeNull();
+    expect(screen.queryByText(/Keep GOWOD/)).toBeNull();
     expect(mergeMutate).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Confirm Merge"));
     await waitFor(() => {
@@ -1431,6 +1455,69 @@ describe("ActivitiesPage", () => {
       expect(invalidateActivityList).toHaveBeenCalled();
       expect(invalidateFindings).toHaveBeenCalled();
     });
+  });
+
+  it("shows a recompute notice when a merge succeeds without starting analytics refresh", async () => {
+    mockMergeResult = { success: true, groupId: "merged-activity-1", analyticsJobId: null };
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [activity(), activity({ id: "activity-2", name: "Second Ride" })],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Trainer Ride"));
+    fireEvent.click(screen.getByText("Second Ride"));
+    fireEvent.click(screen.getByText("Merge"));
+    fireEvent.click(screen.getByText("Confirm Merge"));
+    await waitFor(() => {
+      expect(mergeMutate).toHaveBeenCalledWith({ ids: ["activity-1", "activity-2"] });
+      expect(invalidateActivityList).toHaveBeenCalled();
+    });
+    const notice = await screen.findByText(
+      /Activities merged\. We couldn’t confirm the analytics refresh\./,
+    );
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(screen.getByRole("link", { name: "merged activity" })).toHaveAttribute(
+      "href",
+      "/activity/merged-activity-1",
+    );
+  });
+
+  it("shows no analytics notice when a merge starts its analytics refresh", async () => {
+    mockMergeResult = {
+      success: true,
+      groupId: "merged-activity-1",
+      analyticsJobId: "merge-job-1",
+    };
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [activity(), activity({ id: "activity-2", name: "Second Ride" })],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Trainer Ride"));
+    fireEvent.click(screen.getByText("Second Ride"));
+    fireEvent.click(screen.getByText("Merge"));
+    fireEvent.click(screen.getByText("Confirm Merge"));
+    await waitFor(() => {
+      expect(mergeMutate).toHaveBeenCalledWith({ ids: ["activity-1", "activity-2"] });
+      expect(invalidateActivityList).toHaveBeenCalled();
+    });
+    expect(screen.queryByText(/We couldn’t confirm the analytics refresh/)).toBeNull();
   });
 
   it("disables merge for a single or mixed-type selection", () => {
@@ -1457,6 +1544,513 @@ describe("ActivitiesPage", () => {
     fireEvent.click(screen.getByText("Run"));
     expect(screen.getByText("Select activities of one type to merge.")).toBeDefined();
     expect(merge).toBeDisabled();
+  });
+
+  it("enables merge for a Yoga/Stretching pair with a positive preview match", async () => {
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [
+            activity({ id: "yoga-1", name: "Yoga Session", activityType: "yoga" }),
+            activity({ id: "stretch-1", name: "Stretching", activityType: "stretching" }),
+          ],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    mergePreviewQuery.mockReturnValue({
+      data: {
+        originalGroupId: "yoga-1",
+        originalActivityId: "yoga-member-1",
+        sourceName: "GOWOD",
+        activityType: "stretching",
+      },
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Yoga Session"));
+    fireEvent.click(screen.getByText("Stretching"));
+    expect(mergePreviewQuery).toHaveBeenCalledWith(
+      { ids: ["yoga-1", "stretch-1"] },
+      expect.objectContaining({ enabled: true }),
+    );
+    const merge = screen.getByRole("button", { name: "Merge" });
+    expect(merge).not.toBeDisabled();
+    fireEvent.click(merge);
+    expect(
+      screen.getByText(
+        "Keep GOWOD · Stretching and its recorded time. Both source records will remain.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/spanning their times/)).toBeNull();
+    fireEvent.click(screen.getByText("Confirm Merge"));
+    await waitFor(() => {
+      expect(mergeMutate).toHaveBeenCalledWith({
+        ids: ["yoga-1", "stretch-1"],
+        originalActivityId: "yoga-member-1",
+      });
+    });
+  });
+
+  it("dismisses the merge confirmation when the preview refreshes to a different original after opening", async () => {
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [
+            activity({ id: "yoga-1", name: "Yoga Session", activityType: "yoga" }),
+            activity({ id: "stretch-1", name: "Stretching", activityType: "stretching" }),
+          ],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    mergePreviewQuery.mockReturnValue({
+      data: {
+        originalGroupId: "yoga-1",
+        originalActivityId: "yoga-member-1",
+        sourceName: "GOWOD",
+        activityType: "stretching",
+      },
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    const { rerender } = render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Yoga Session"));
+    fireEvent.click(screen.getByText("Stretching"));
+    fireEvent.click(screen.getByText("Merge"));
+    expect(
+      screen.getByText(
+        "Keep GOWOD · Stretching and its recorded time. Both source records will remain.",
+      ),
+    ).toBeDefined();
+
+    mergePreviewQuery.mockReturnValue({
+      data: {
+        originalGroupId: "stretch-1",
+        originalActivityId: "stretch-member-1",
+        sourceName: "Other App",
+        activityType: "yoga",
+      },
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    rerender(<ActivitiesPage />);
+
+    expect(screen.queryByText(/Keep GOWOD/)).toBeNull();
+    expect(screen.queryByText(/Keep Other App/)).toBeNull();
+    expect(screen.queryByText("Confirm Merge")).toBeNull();
+    expect(mergeMutate).not.toHaveBeenCalled();
+    const merge = screen.getByRole("button", { name: "Merge" });
+    expect(merge).not.toBeDisabled();
+
+    fireEvent.click(merge);
+    expect(
+      screen.getByText(
+        "Keep Other App · Yoga and its recorded time. Both source records will remain.",
+      ),
+    ).toBeDefined();
+    fireEvent.click(screen.getByText("Confirm Merge"));
+    await waitFor(() => {
+      expect(mergeMutate).toHaveBeenCalledWith({
+        ids: ["yoga-1", "stretch-1"],
+        originalActivityId: "stretch-member-1",
+      });
+    });
+  });
+
+  it("disables merge for a Yoga/Stretching pair with no preview match", () => {
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [
+            activity({ id: "yoga-1", name: "Yoga Session", activityType: "yoga" }),
+            activity({ id: "stretch-1", name: "Stretching", activityType: "stretching" }),
+          ],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    mergePreviewQuery.mockReturnValue({
+      data: null,
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Yoga Session"));
+    fireEvent.click(screen.getByText("Stretching"));
+    const merge = screen.getByRole("button", { name: "Merge" });
+    expect(merge).toBeDisabled();
+    const emptyPanel = screen.getByTestId("query-state-empty");
+    expect(emptyPanel).toHaveTextContent("These activities could not be merged.");
+    expect(emptyPanel.closest('[role="status"]')).not.toBeNull();
+  });
+
+  it("shows error state when merge preview query fails", () => {
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [
+            activity({ id: "yoga-1", name: "Yoga Session", activityType: "yoga" }),
+            activity({ id: "stretch-1", name: "Stretching", activityType: "stretching" }),
+          ],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    mergePreviewQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: new Error("Preview failed"),
+    });
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Yoga Session"));
+    fireEvent.click(screen.getByText("Stretching"));
+    const merge = screen.getByRole("button", { name: "Merge" });
+    expect(merge).toBeDisabled();
+    expect(screen.getByText("Preview failed")).toBeDefined();
+    expect(screen.getByTestId("query-state-error")).toHaveTextContent("Preview failed");
+  });
+
+  it("disables merge when a Yoga/Stretching preview errors with stale positive data", () => {
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [
+            activity({ id: "yoga-1", name: "Yoga Session", activityType: "yoga" }),
+            activity({ id: "stretch-1", name: "Stretching", activityType: "stretching" }),
+          ],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    mergePreviewQuery.mockReturnValue({
+      data: {
+        originalGroupId: "yoga-1",
+        originalActivityId: "yoga-member-1",
+        sourceName: "GOWOD",
+        activityType: "stretching",
+      },
+      isLoading: false,
+      isError: true,
+      isPlaceholderData: false,
+      error: new Error("Preview failed"),
+    });
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Yoga Session"));
+    fireEvent.click(screen.getByText("Stretching"));
+    expect(screen.getByRole("button", { name: "Merge" })).toBeDisabled();
+    expect(screen.getByText("Preview failed")).toBeDefined();
+    expect(screen.queryByText("Confirm Merge")).toBeNull();
+    expect(mergeMutate).not.toHaveBeenCalled();
+  });
+
+  it("disables merge while a Yoga/Stretching preview is placeholder data", () => {
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [
+            activity({ id: "yoga-1", name: "Yoga Session", activityType: "yoga" }),
+            activity({ id: "stretch-1", name: "Stretching", activityType: "stretching" }),
+          ],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    mergePreviewQuery.mockReturnValue({
+      data: {
+        originalGroupId: "yoga-1",
+        originalActivityId: "yoga-member-1",
+        sourceName: "GOWOD",
+        activityType: "stretching",
+      },
+      isLoading: false,
+      isError: false,
+      isPlaceholderData: true,
+      error: null,
+    });
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Yoga Session"));
+    fireEvent.click(screen.getByText("Stretching"));
+    expect(screen.getByRole("button", { name: "Merge" })).toBeDisabled();
+    expect(screen.getByTestId("query-state-loading")).toBeDefined();
+    expect(
+      screen.getByRole("status", { name: /Checking whether these activities can be merged/ }),
+    ).toBeDefined();
+    const checkingTexts = screen.getAllByText(/Checking whether these activities can be merged/);
+    expect(checkingTexts).toHaveLength(2);
+    expect(checkingTexts.some((element) => element.getAttribute("aria-hidden") === "true")).toBe(
+      true,
+    );
+    expect(screen.queryByText("Confirm Merge")).toBeNull();
+    expect(mergeMutate).not.toHaveBeenCalled();
+  });
+
+  it("disables merge when the previewed original is not in the current selection", () => {
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [
+            activity({ id: "yoga-1", name: "Yoga Session", activityType: "yoga" }),
+            activity({ id: "stretch-1", name: "Stretching", activityType: "stretching" }),
+          ],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    mergePreviewQuery.mockReturnValue({
+      data: {
+        originalGroupId: "group-9",
+        originalActivityId: "yoga-1",
+        sourceName: "GOWOD",
+        activityType: "stretching",
+      },
+      isLoading: false,
+      isError: false,
+      isPlaceholderData: false,
+      error: null,
+    });
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Yoga Session"));
+    fireEvent.click(screen.getByText("Stretching"));
+    expect(screen.getByRole("button", { name: "Merge" })).toBeDisabled();
+    expect(screen.queryByText("Confirm Merge")).toBeNull();
+    expect(mergeMutate).not.toHaveBeenCalled();
+  });
+
+  it("dismisses merge confirmation while a cached Yoga/Stretching preview refreshes", () => {
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [
+            activity({ id: "yoga-1", name: "Yoga Session", activityType: "yoga" }),
+            activity({ id: "stretch-1", name: "Stretching", activityType: "stretching" }),
+          ],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    const preview = {
+      originalGroupId: "yoga-1",
+      originalActivityId: "yoga-member-1",
+      sourceName: "GOWOD",
+      activityType: "stretching",
+    };
+    mergePreviewQuery.mockReturnValue({
+      data: preview,
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      error: null,
+    });
+    const { rerender } = render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Yoga Session"));
+    fireEvent.click(screen.getByText("Stretching"));
+    fireEvent.click(screen.getByText("Merge"));
+    expect(screen.getByText(/Keep GOWOD/)).toBeDefined();
+
+    mergePreviewQuery.mockReturnValue({
+      data: preview,
+      isLoading: false,
+      isError: false,
+      isFetching: true,
+      error: null,
+    });
+    rerender(<ActivitiesPage />);
+
+    expect(screen.queryByText(/Keep GOWOD/)).toBeNull();
+    expect(screen.queryByText("Confirm Merge")).toBeNull();
+    expect(mergeMutate).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Merge" })).toBeDisabled();
+    expect(screen.getByTestId("query-state-loading")).toBeDefined();
+    expect(
+      screen.getByRole("status", { name: /Checking whether these activities can be merged/ }),
+    ).toBeDefined();
+
+    mergePreviewQuery.mockReturnValue({
+      data: preview,
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      error: null,
+    });
+    rerender(<ActivitiesPage />);
+    expect(screen.getByRole("button", { name: "Merge" })).not.toBeDisabled();
+  });
+
+  it("retries a failed Yoga/Stretching preview", () => {
+    const refetch = vi.fn();
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [
+            activity({ id: "yoga-1", name: "Yoga Session", activityType: "yoga" }),
+            activity({ id: "stretch-1", name: "Stretching", activityType: "stretching" }),
+          ],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    mergePreviewQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      isFetching: false,
+      error: new Error("Preview failed"),
+      refetch,
+    });
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Yoga Session"));
+    fireEvent.click(screen.getByText("Stretching"));
+    expect(screen.getByRole("button", { name: "Merge" })).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Preview failed");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(refetch).toHaveBeenCalledOnce();
+  });
+
+  it("disables merge preview retry while a refetch is in flight", () => {
+    const refetch = vi.fn();
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [
+            activity({ id: "yoga-1", name: "Yoga Session", activityType: "yoga" }),
+            activity({ id: "stretch-1", name: "Stretching", activityType: "stretching" }),
+          ],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    mergePreviewQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      isFetching: true,
+      error: new Error("Preview failed"),
+      refetch,
+    });
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Yoga Session"));
+    fireEvent.click(screen.getByText("Stretching"));
+    expect(screen.getByRole("button", { name: "Merge" })).toBeDisabled();
+    expect(screen.getByTestId("query-state-error")).toHaveTextContent("Preview failed");
+    const retry = screen.getByRole("button", { name: "Retrying..." });
+    expect(retry).toBeDisabled();
+    fireEvent.click(retry);
+    expect(refetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the delete confirmation when the selection changes", () => {
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [
+            activity(),
+            activity({ id: "activity-2", name: "Second Ride" }),
+            activity({ id: "activity-3", name: "Third Ride" }),
+          ],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Trainer Ride"));
+    fireEvent.click(screen.getByText("Second Ride"));
+    fireEvent.click(screen.getByText("Delete"));
+    expect(screen.getByText("Confirm Delete")).toBeDefined();
+    fireEvent.click(screen.getByText("Third Ride"));
+    expect(screen.getByText("Confirm Delete")).toBeDefined();
+    expect(bulkDeleteMutate).not.toHaveBeenCalled();
+  });
+
+  it("discards confirmation when selection changes after preview", async () => {
+    mockQuery = {
+      data: [
+        {
+          date: "2026-03-18",
+          activities: [
+            activity({ id: "yoga-1", name: "Yoga Session", activityType: "yoga" }),
+            activity({ id: "stretch-1", name: "Stretching", activityType: "stretching" }),
+            activity({ id: "yoga-2", name: "Yoga 2", activityType: "yoga" }),
+          ],
+        },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    mergePreviewQuery.mockReturnValue({
+      data: {
+        originalGroupId: "yoga-1",
+        originalActivityId: "yoga-member-1",
+        sourceName: "GOWOD",
+        activityType: "stretching",
+      },
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Select activities" }));
+    fireEvent.click(screen.getByText("Yoga Session"));
+    fireEvent.click(screen.getByText("Stretching"));
+    fireEvent.click(screen.getByText("Merge"));
+    expect(screen.getByText(/Keep GOWOD/)).toBeDefined();
+    // Change selection by adding another activity
+    fireEvent.click(screen.getByText("Yoga 2"));
+    // Confirmation should be discarded
+    expect(screen.queryByText(/Keep GOWOD/)).toBeNull();
+    expect(screen.queryByText("Confirm Merge")).toBeNull();
+    expect(mergeMutate).not.toHaveBeenCalled();
   });
 
   it("hides deleted activities immediately after delete confirmation", async () => {

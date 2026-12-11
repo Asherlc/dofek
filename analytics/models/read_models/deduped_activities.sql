@@ -34,7 +34,9 @@ group_classification AS (
         id,
         user_id,
         canonical_type,
-        modality
+        modality,
+        confirmed_recording_activity_id,
+        manual_merge_canonical_type AS manual_type
     FROM {{ source('activity_catalog', 'activity_group_type') }}
     {% if activity_refresh_scoped %}
     WHERE user_id = toUUID('{{ var("activity_refresh_user_id") }}')
@@ -512,8 +514,12 @@ merged AS (
 
 current_deduped_activities AS (
     WITH
+        group_classification.confirmed_recording_activity_id IS NOT null
+            AND has(merged.active_member_activity_ids, group_classification.confirmed_recording_activity_id) AS has_confirmed_origin,
         inferred_recording_origin.recording_activity_id IS NOT null AS has_inferred_origin,
+        has_confirmed_origin OR has_inferred_origin AS has_primary_origin,
         coalesce(
+            if(has_confirmed_origin, group_classification.confirmed_recording_activity_id, CAST(null, 'Nullable(UUID)')),
             inferred_recording_origin.recording_activity_id,
             activity_origins.primary_activity_id
         ) AS resolved_primary_activity_id
@@ -525,8 +531,8 @@ current_deduped_activities AS (
         group_classification.canonical_type AS canonical_type,
         merged.provider_type AS provider_type,
         group_classification.modality AS modality,
-        if(has_inferred_origin, primary_member.started_at, merged.started_at) AS started_at,
-        if(has_inferred_origin, primary_member.ended_at, merged.ended_at) AS ended_at,
+        if(has_primary_origin, primary_member.started_at, merged.started_at) AS started_at,
+        if(has_primary_origin, primary_member.ended_at, merged.ended_at) AS ended_at,
         merged.source_name AS source_name,
         if(
             resolved_primary_activity_id IS NOT null,
@@ -535,7 +541,7 @@ current_deduped_activities AS (
         ) AS name,
         merged.notes AS notes,
         if(
-            has_inferred_origin,
+            has_primary_origin,
             if(
                 primary_member.local_time_source = 'unknown',
                 CAST(null, 'Nullable(String)'),
@@ -543,10 +549,10 @@ current_deduped_activities AS (
             ),
             merged.timezone
         ) AS timezone,
-        if(has_inferred_origin, primary_member.start_utc_offset_minutes, merged.start_utc_offset_minutes) AS start_utc_offset_minutes,
-        if(has_inferred_origin, primary_member.end_utc_offset_minutes, merged.end_utc_offset_minutes) AS end_utc_offset_minutes,
+        if(has_primary_origin, primary_member.start_utc_offset_minutes, merged.start_utc_offset_minutes) AS start_utc_offset_minutes,
+        if(has_primary_origin, primary_member.end_utc_offset_minutes, merged.end_utc_offset_minutes) AS end_utc_offset_minutes,
         coalesce(
-            nullIf(if(has_inferred_origin, primary_member.local_time_source, merged.local_time_source), ''),
+            nullIf(if(has_primary_origin, primary_member.local_time_source, merged.local_time_source), ''),
             'unknown'
         ) AS local_time_source,
         merged.raw AS raw,
@@ -557,12 +563,23 @@ current_deduped_activities AS (
         merged.member_activity_ids AS member_activity_ids,
         merged.active_member_activity_ids AS active_member_activity_ids,
         merged.id AS representative_activity_id,
-        if(has_inferred_origin, primary_member.provider_id, activity_origins.primary_provider_id) AS primary_provider_id,
-        if(has_inferred_origin, primary_member.source_name, activity_origins.primary_source_name) AS primary_source_name,
-        primary_member.canonical_type AS primary_canonical_type,
-        if(has_inferred_origin, [inferred_recording_origin.recording_activity_id], activity_origins.origin_candidate_member_ids) AS origin_candidate_member_ids,
+        if(has_primary_origin, primary_member.provider_id, activity_origins.primary_provider_id) AS primary_provider_id,
         if(
-            has_inferred_origin,
+            has_primary_origin,
+            coalesce(
+                nullIf(trim(BOTH ' ' FROM primary_member.source_name), ''),
+                nullIf(trim(BOTH ' ' FROM JSONExtractString(primary_member.raw, 'sourceName')), '')
+            ),
+            activity_origins.primary_source_name
+        ) AS primary_source_name,
+        primary_member.canonical_type AS primary_canonical_type,
+        if(
+            has_confirmed_origin,
+            [group_classification.confirmed_recording_activity_id],
+            if(has_inferred_origin, [inferred_recording_origin.recording_activity_id], activity_origins.origin_candidate_member_ids)
+        ) AS origin_candidate_member_ids,
+        if(
+            has_inferred_origin AND NOT has_confirmed_origin,
             arrayConcat(
                 activity_origins.origin_evidence,
                 [
@@ -590,6 +607,7 @@ current_deduped_activities AS (
         AND inferred_recording_origin.user_id = merged.user_id
         AND inferred_recording_origin.pair_started_at = merged.started_at
         AND inferred_recording_origin.pair_ended_at = merged.ended_at
+        AND manual_type IS null
     LEFT JOIN {{ ref('activity_source_records') }} AS primary_member FINAL
         ON primary_member.activity_id = resolved_primary_activity_id
         AND primary_member.group_id = merged.group_id

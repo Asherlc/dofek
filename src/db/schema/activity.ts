@@ -133,6 +133,14 @@ export const activityGroup = fitness.table(
       .$defaultFn(resolveImplicitUserId)
       .references(() => userProfile.id),
     anchorActivityId: uuid("anchor_activity_id"),
+    // No FK: a reverse FK to activity would cycle with activity_user_group_fk
+    // and the account-erasure planner rejects FK cycles. Serving views
+    // validate the stored ID is a live member and ignore it otherwise.
+    confirmedRecordingActivityId: uuid("confirmed_recording_activity_id"),
+    // Classification persisted by a manual span merge that carried a confirmed
+    // original or a prior manual classification; outranks the representative
+    // fallback in the serving views. Null for ordinary groups.
+    manualMergeCanonicalType: canonicalActivityTypeEnum("manual_merge_canonical_type"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     manualMerge: boolean("manual_merge").notNull().default(false),
   },

@@ -39,11 +39,12 @@ describe("listAccountErasurePostgresIdentifierPages", () => {
     // Static SQL admission policy; the companion real-PG suite executes the
     // ownership, UNION deduplication and keyset behavior against seeded rows.
     expect(queries.map((query) => query.params)).toEqual([
-      [...Array(6).fill(userId), 500],
-      [...Array(6).fill(userId), id(499), 500],
+      [...Array(7).fill(userId), 500],
+      [...Array(7).fill(userId), id(499), 500],
       [userId, 500],
       [userId, 500],
     ]);
+    expect(queries[0]?.sql).toContain("confirmed_recording_activity_id");
     expect(queries[0]?.sql).toContain("fitness.activity_group_alias");
     expect(queries[1]?.sql).toContain("WHERE id>");
     expect(queries[0]?.sql).not.toContain("WHERE id>");

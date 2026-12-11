@@ -209,9 +209,9 @@ export async function seedProductionLifecycleSliceFixture(
     `CREATE DATABASE ${database}`,
     createActivityGroupTypeSql(database),
     `INSERT INTO ${database}.activity_group_type VALUES
-      ('${productionSliceGroupId}', '${userId}', 'cycling', NULL),
-      ('${productionRestoreGroupId}', '${userId}', 'cycling', NULL),
-      ('${productionProvenanceGroupId}', '${userId}', 'cycling', NULL)`,
+      ('${productionSliceGroupId}', '${userId}', 'cycling', NULL, NULL, NULL),
+      ('${productionRestoreGroupId}', '${userId}', 'cycling', NULL, NULL, NULL),
+      ('${productionProvenanceGroupId}', '${userId}', 'cycling', NULL, NULL, NULL)`,
     buildPostgresFitnessProviderFieldPriorityRawTableStatement().replaceAll(
       "postgres_fitness.",
       `${database}.`,

@@ -14,7 +14,20 @@ existing field-priority title selection. The
 [ClickHouse model](../analytics/models/read_models/deduped_activities.sql) apply
 the same rule.
 
-The group type and modality come from `fitness.v_activity_group`. The analytics
+A user-confirmed cross-type merge stores its original recording in
+`activity_group.confirmed_recording_activity_id`; `fitness.v_activity_group`
+projects it only while that member is still an active member of the group, and
+the `activity_group_type` bridge (migration
+`0139_confirmed_recording_activity_id`) carries it to ClickHouse. When the
+confirmed member is in the group's active members, `deduped_activities` uses it
+ahead of the inferred recording origin for canonical time, local-time context,
+name, and primary source; otherwise it falls back to the existing inference.
+A same-type merge after an active confirmed recording stores
+`manual_merge_canonical_type` to retain the chosen classification. While that
+decision is set, both read models serve the full group span. An active
+confirmed recording still takes precedence. The bridge carries the manual
+type to ClickHouse. The group type and modality come from
+`fitness.v_activity_group`. The analytics
 build reads those values through the `activity_catalog.activity_group_type`
 source and publishes them in `analytics.deduped_activities`. Detail, history,
 sport filters, and analytics use the resolved group type. Sensor selection uses
@@ -66,11 +79,11 @@ to turn that URL into PostgreSQL table-engine arguments.
    return immediately. The prior attempt already completed the exchange and
    the staged name now holds the retained old definition.
 3. Create the replacement as `postgres_fitness.activity_group_type_next` in
-   the same Atomic database. Keep the four source columns and point the
+   the same Atomic database. Keep the live source columns and point the
    PostgreSQL engine at `fitness.v_activity_group` through the new connection.
    Set its table `COMMENT` to the migration's marker. Verify that its shape
    matches the live source and that a bounded read returns the expected
-   owner-scoped rows. A failed precheck leaves the live table in place. After
+   owner-scoped rows. A failed validation leaves the live table in place. After
    verification, exchange the table names atomically.
 
    ```sql
@@ -89,11 +102,37 @@ to turn that URL into PostgreSQL table-engine arguments.
    `fitness.v_activity_group` for the same owner and group ID.
 5. After the scoped build succeeds, remove the retired definition with a
    committed cleanup migration. Retire the old login after its other
-   consumers have moved. If the scoped analytics verification fails after
+   consumers have moved. For a generic credential rotation that keeps the
+   same column shape, if the scoped analytics verification fails after
    the exchange and before cleanup, restore the old runtime `DATABASE_URL`
    and deploy a compensating migration. Use its own marker and the same
    retry guard to exchange the live table with the retained old definition.
    Repeat the scoped build.
+
+   Migration [`0139_confirmed_recording_activity_id`](../src/db/clickhouse-migrations/0139_confirmed_recording_activity_id.ts)
+   is additive: it exchanges the six-column staged bridge into place and
+   leaves the retired four-column definition staged as
+   `postgres_fitness.activity_group_type_next`. Do not drop that retained
+   definition in 0139 or on a marker retry; remove it only in a later
+   committed cleanup migration after the step 4 known-group scoped analytics
+   verification passes.
+
+   An additive 0139 rollback must not reuse that generic rotation path on
+   its own. The current `deduped_activities` model selects
+   `confirmed_recording_activity_id` and `manual_merge_canonical_type`
+   unconditionally, so a compensating exchange that restores the four-column
+   bridge leaves the current analytics writer incompatible. Keep analytics
+   stopped after the exchange. Before resuming analytics or repeating the
+   scoped verification in step 4, deploy a compatible analytics writer
+   through the [deployment procedure](../deploy/README.md#deployment). Use a
+   revision from before 0139 that includes the 0138 `sensor_replay_at`
+   behavior — for example, the verified main revision immediately after
+   #3673. Image rollback does not undo already-applied Postgres or
+   ClickHouse schemas, so retain them, especially `sensor_replay_at`.
+   Scoped verification can proceed only after that compatible writer is
+   deployed. Do not remove the retained definition during the compensating
+   exchange or the writer rollback; cleanup remains gated on successful
+   known-group scoped verification and a later committed cleanup migration.
 
 ## Required Shape
 

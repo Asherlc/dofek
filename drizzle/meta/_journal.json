@@ -1422,6 +1422,20 @@
       "when": 1795281538234,
       "tag": "0202_activity_imu_reconciliation_outbox",
       "breakpoints": true
+    },
+    {
+      "idx": 203,
+      "version": "7",
+      "when": 1795281538235,
+      "tag": "0203_confirmed_recording_activity",
+      "breakpoints": true
+    },
+    {
+      "idx": 204,
+      "version": "7",
+      "when": 1795281538236,
+      "tag": "0204_confirmed_recording_origin_view",
+      "breakpoints": true
     }
   ]
 }

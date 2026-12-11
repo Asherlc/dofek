@@ -50,12 +50,15 @@ export const activityMocks: {
     | undefined;
   bulkDeleteMutateAsync: CallableVitestMock;
   mergeMutateAsync: CallableVitestMock;
+  mergePreviewQuery: CallableVitestMock;
   mockMergeShouldFail: boolean;
+  mockMergeResult: { success: true; groupId: string; analyticsJobId: string | null };
   invalidateWeekList: CallableVitestMock;
   invalidateActivityOverview: CallableVitestMock;
   invalidateUpcoming: CallableVitestMock;
   invalidateCalendarData: CallableVitestMock;
   invalidateActivityList: CallableVitestMock;
+  invalidateMergePreview: CallableVitestMock;
   resetTrainingProgressionStrength: CallableVitestMock;
   resetTrainingProgressionCycling: CallableVitestMock;
   invalidateDataHealth: CallableVitestMock;
@@ -92,12 +95,19 @@ export const activityMocks: {
   overviewOptions: undefined,
   bulkDeleteMutateAsync: vi.fn(),
   mergeMutateAsync: vi.fn(),
+  mergePreviewQuery: vi.fn(),
   mockMergeShouldFail: false,
+  mockMergeResult: {
+    success: true,
+    groupId: "merged-activity-1",
+    analyticsJobId: "merge-job-1",
+  },
   invalidateWeekList: vi.fn(),
   invalidateActivityOverview: vi.fn(),
   invalidateUpcoming: vi.fn(),
   invalidateCalendarData: vi.fn(),
   invalidateActivityList: vi.fn(),
+  invalidateMergePreview: vi.fn(),
   resetTrainingProgressionStrength: vi.fn(),
   resetTrainingProgressionCycling: vi.fn(),
   invalidateDataHealth: vi.fn(),
@@ -263,14 +273,22 @@ vi.mock("../../lib/trpc", () => ({
     },
     activity: {
       images: { useQuery: mockImagesQuery },
+      mergePreview: {
+        useQuery: (input: unknown, options: unknown) =>
+          activityMocks.mergePreviewQuery(input, options),
+      },
       merge: {
         useMutation: (options?: {
-          onSuccess?: () => Promise<void> | void;
+          onSuccess?: (data: {
+            success: true;
+            groupId: string;
+            analyticsJobId: string | null;
+          }) => Promise<void> | void;
           onError?: (error: Error) => void;
         }) => ({
           mutate: activityMocks.mergeMutateAsync.mockImplementation(async () => {
             if (activityMocks.mockMergeShouldFail) options?.onError?.(new Error("Merge failed"));
-            else await options?.onSuccess?.();
+            else await options?.onSuccess?.(activityMocks.mockMergeResult);
           }),
           isPending: false,
           error: null,
@@ -322,9 +340,13 @@ vi.mock("../../lib/trpc", () => ({
       },
       activity: {
         list: { invalidate: activityMocks.invalidateActivityList },
+        mergePreview: { invalidate: activityMocks.invalidateMergePreview },
       },
       processing: {
         status: { invalidate: activityMocks.invalidateDataHealth },
+      },
+      insights: {
+        findings: { invalidate: vi.fn() },
       },
     }),
   },
@@ -403,10 +425,23 @@ beforeEach(() => {
   activityMocks.bulkDeleteMutateAsync = vi.fn();
   activityMocks.mergeMutateAsync = vi.fn();
   activityMocks.mockMergeShouldFail = false;
+  activityMocks.mockMergeResult = {
+    success: true,
+    groupId: "merged-activity-1",
+    analyticsJobId: "merge-job-1",
+  };
+  activityMocks.mergePreviewQuery = vi.fn();
+  activityMocks.mergePreviewQuery.mockReturnValue({
+    data: undefined,
+    isLoading: false,
+    isError: false,
+    error: null,
+  });
   activityMocks.invalidateWeekList = vi.fn();
   activityMocks.invalidateActivityOverview = vi.fn();
   activityMocks.invalidateCalendarData = vi.fn();
   activityMocks.invalidateActivityList = vi.fn();
+  activityMocks.invalidateMergePreview = vi.fn();
   activityMocks.resetTrainingProgressionStrength = vi.fn();
   activityMocks.resetTrainingProgressionCycling = vi.fn();
   activityMocks.mockDataHealthQuery = { data: undefined, isLoading: false, error: null };

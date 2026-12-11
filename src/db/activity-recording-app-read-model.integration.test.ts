@@ -41,7 +41,7 @@ describe("deduped_activities recording-app read model", () => {
     });
     await activeClient.command({
       query: `INSERT INTO ${targetSchema}.activity_group_type VALUES
-        ('${groupId}', '${testUserId}', 'pilates', NULL)`,
+        ('${groupId}', '${testUserId}', 'pilates', NULL, NULL, NULL)`,
     });
     await activeClient.command({
       query: `TRUNCATE TABLE ${targetSchema}.activity_source_records`,
@@ -52,6 +52,7 @@ describe("deduped_activities recording-app read model", () => {
     const importedId = "00000000-0000-0000-0000-000000000502";
     const copyId = "00000000-0000-0000-0000-000000000503";
     const unrelatedId = "00000000-0000-0000-0000-000000000504";
+    const followUpId = "00000000-0000-0000-0000-000000000505";
     interface SyntheticMember {
       canonicalType: string;
       endOffsetMinutes: number;
@@ -259,6 +260,103 @@ describe("deduped_activities recording-app read model", () => {
       origin_evidence: [],
     });
 
+    // Shift the imported pair by 73 seconds: that fails the 80% inferred
+    // overlap threshold (287s of 360s), so the cases below exercise the
+    // confirmed-original path rather than inference. The other cases keep
+    // the 70-second shift, which still infers. No timing-guard assertions:
+    // the threshold arithmetic is owned by the dbt model.
+    await activeClient.command({
+      query: `ALTER TABLE ${targetSchema}.activity_source_records
+        UPDATE started_at = toDateTime64('2026-07-05 08:01:13', 6, 'UTC'),
+          ended_at = toDateTime64('2026-07-05 08:07:13', 6, 'UTC')
+        WHERE activity_id IN ('${importedId}', '${copyId}')
+        SETTINGS mutations_sync = 2`,
+    });
+
+    // A user-confirmed original takes precedence even when the merged pair
+    // bounds no longer match (the unrelated member widened them), but it does
+    // not manufacture recording_app_match evidence. Clearing the stored
+    // source_name also exercises the raw sourceName fallback for
+    // primary_source_name, matching the Postgres serving view.
+    await activeClient.command({
+      query: `ALTER TABLE ${targetSchema}.activity_source_records
+        UPDATE source_name = '' WHERE activity_id = '${recordingId}'
+        SETTINGS mutations_sync = 2`,
+    });
+    await activeClient.command({
+      query: `TRUNCATE TABLE ${targetSchema}.activity_group_type`,
+    });
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.activity_group_type VALUES
+        ('${groupId}', '${testUserId}', 'pilates', NULL, toUUID('${recordingId}'), NULL)`,
+    });
+    expect(await readProjected()).toEqual({
+      activity_id: groupId,
+      primary_activity_id: recordingId,
+      representative_activity_id: importedId,
+      provider_id: "synthetic-import",
+      canonical_type: "pilates",
+      provider_type: "yoga",
+      modality: null,
+      started_at: "2026-07-05 08:00:00.000000",
+      ended_at: "2026-07-05 08:06:00.000000",
+      name: "Morning Stretch",
+      timezone: "America/Los_Angeles",
+      start_utc_offset_minutes: -480,
+      end_utc_offset_minutes: -420,
+      local_time_source: "provider_timezone",
+      primary_provider_id: "synthetic-recorder",
+      primary_source_name: "Synthetic Recorder",
+      primary_canonical_type: "stretching",
+      source_providers: [
+        "synthetic-copy-provider",
+        "synthetic-import",
+        "synthetic-recorder",
+        "synthetic-runner",
+      ],
+      member_activity_ids: [recordingId, importedId, copyId, unrelatedId],
+      origin_candidate_member_ids: [recordingId],
+      origin_evidence: [],
+    });
+
+    // A confirmed ID that is not a current active member falls back to the
+    // unresolved merged presentation (and to inference when it matches).
+    await activeClient.command({
+      query: `TRUNCATE TABLE ${targetSchema}.activity_group_type`,
+    });
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.activity_group_type VALUES
+        ('${groupId}', '${testUserId}', 'pilates', NULL, toUUID('00000000-0000-0000-0000-000000000999'), NULL)`,
+    });
+    expect(await readProjected()).toEqual({
+      activity_id: groupId,
+      primary_activity_id: null,
+      representative_activity_id: importedId,
+      provider_id: "synthetic-import",
+      canonical_type: "pilates",
+      provider_type: "yoga",
+      modality: null,
+      started_at: "2026-07-05 07:55:00.000000",
+      ended_at: "2026-07-05 08:07:13.000000",
+      name: "Synthetic Recorder - Morning Flow",
+      timezone: "UTC",
+      start_utc_offset_minutes: 0,
+      end_utc_offset_minutes: 0,
+      local_time_source: "provider_timezone",
+      primary_provider_id: null,
+      primary_source_name: null,
+      primary_canonical_type: null,
+      source_providers: [
+        "synthetic-copy-provider",
+        "synthetic-import",
+        "synthetic-recorder",
+        "synthetic-runner",
+      ],
+      member_activity_ids: [recordingId, importedId, copyId, unrelatedId],
+      origin_candidate_member_ids: [recordingId, importedId, copyId, unrelatedId],
+      origin_evidence: [],
+    });
+
     const recordingMember = (raw: string): SyntheticMember => ({
       id: recordingId,
       providerId: "synthetic-recorder",
@@ -331,7 +429,7 @@ describe("deduped_activities recording-app read model", () => {
       ),
       importedMember("Synthetic Recorder - Deactivation"),
     ]);
-    expect(await readProjected()).toEqual({
+    const inferredWithInvalidPointer = {
       activity_id: groupId,
       primary_activity_id: recordingId,
       representative_activity_id: importedId,
@@ -360,6 +458,77 @@ describe("deduped_activities recording-app read model", () => {
           value: "synthetic recorder",
         },
       ],
+    };
+    expect(await readProjected()).toEqual(inferredWithInvalidPointer);
+
+    // The bridge above was left holding an invalid confirmed pointer; make
+    // the fallback explicit by installing a fresh invalid pointer and
+    // re-asserting that valid inference still resolves the recorder.
+    await activeClient.command({
+      query: `TRUNCATE TABLE ${targetSchema}.activity_group_type`,
+    });
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.activity_group_type VALUES
+        ('${groupId}', '${testUserId}', 'pilates', NULL, toUUID('00000000-0000-0000-0000-000000000998'), NULL)`,
+    });
+    expect(await readProjected()).toEqual(inferredWithInvalidPointer);
+
+    // An explicit same-type manual merge preserves the full group span even
+    // though the inferred pair still matches the aggregate bounds.
+    await insertMembers([
+      {
+        id: followUpId,
+        providerId: "synthetic-extra",
+        externalId: "synthetic-extra-workout",
+        canonicalType: "stretching",
+        modality: "mind_body",
+        startedAt: "2026-07-05 08:06:10",
+        endedAt: "2026-07-05 08:06:30",
+        sourceName: null,
+        name: "Follow-up Stretch",
+        timezone: "UTC",
+        startOffsetMinutes: 0,
+        endOffsetMinutes: 0,
+        raw: "{}",
+        priority: 50,
+      },
+    ]);
+    await activeClient.command({
+      query: `TRUNCATE TABLE ${targetSchema}.activity_group_type`,
+    });
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.activity_group_type VALUES
+        ('${groupId}', '${testUserId}', 'stretching', 'mind_body', NULL, 'stretching')`,
+    });
+    expect(await readProjected()).toEqual({
+      activity_id: groupId,
+      primary_activity_id: null,
+      representative_activity_id: importedId,
+      provider_id: "synthetic-import",
+      canonical_type: "stretching",
+      provider_type: "yoga",
+      modality: "mind_body",
+      started_at: "2026-07-05 08:00:00.000000",
+      ended_at: "2026-07-05 08:07:10.000000",
+      name: "Synthetic Recorder - Deactivation",
+      timezone: "UTC",
+      start_utc_offset_minutes: 0,
+      end_utc_offset_minutes: 0,
+      local_time_source: "provider_timezone",
+      primary_provider_id: null,
+      primary_source_name: null,
+      primary_canonical_type: null,
+      source_providers: ["synthetic-extra", "synthetic-import", "synthetic-recorder"],
+      member_activity_ids: [recordingId, importedId, followUpId],
+      origin_candidate_member_ids: [recordingId, importedId, followUpId],
+      origin_evidence: [],
+    });
+    await activeClient.command({
+      query: `TRUNCATE TABLE ${targetSchema}.activity_group_type`,
+    });
+    await activeClient.command({
+      query: `INSERT INTO ${targetSchema}.activity_group_type VALUES
+        ('${groupId}', '${testUserId}', 'pilates', NULL, NULL, NULL)`,
     });
 
     // An empty delimited title payload carries neither a label prefix nor
