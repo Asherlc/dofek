@@ -42142,10 +42142,18 @@ Local qualification and CI are separate from production throughput acceptance. T
   provider-side cause remains unknown. At 17:25:50 UTC, a read-only
   `ListObjectsV2` from the same worker container returned HTTP 200 on the first
   attempt for the same bucket and prefix. Listing recovered without operator
-  intervention. The next cleanup pass runs on the existing 15-minute schedule.
-  Its completion was unverified.
+  intervention. At 17:52:24.212 UTC, Axiom recorded a scheduled
+  `ListObjectsV2` from the same worker for the same bucket and prefix that
+  returned HTTP 200. Completion of the 17:37 UTC pass and any specific orphan
+  deletions remain unverified.
   [Cloudflare status history](https://www.cloudflarestatus.com/history)
+  · [Axiom recovery trace](https://app.axiom.co/asherlc-9e63/query?initForm=%7B%22apl%22%3A%22%5B%27dofek-traces%27%5D%20%7C%20where%20trace_id%20%3D%3D%20%27d99c73f4bbea10a04a5a424f3e61e7a0%27%20%7C%20project%20_time%2C%20name%2C%20%5B%27attributes.http.response.status_code%27%5D%2C%20%5B%27attributes.aws.s3.bucket%27%5D%2C%20%5B%27attributes.url.query%27%5D%22%2C%22queryOptions%22%3A%7B%22quickRange%22%3A%227d%22%7D%7D)
   · [Upload recovery runbook](file-upload-architecture.md#recovery-and-cleanup).
+- **Reporting.** PR #3629 moved confirmed terminal R2 HTTP 5xx errors from
+  Sentry to the `external.http.server_errors` metric after SDK retries. The
+  worker continues to log failures and run on its 15-minute schedule.
+  [Reporting change](https://github.com/Asherlc/dofek/pull/3629)
+  · [Verified production deployment](https://github.com/Asherlc/dofek/actions/runs/48696580761).
 - **Follow-up.** If the failure recurs, capture the R2 response request ID and
   repeat the same read-only bucket and prefix listing from the worker. Sentry's
   HTTP breadcrumbs identified the operation and retry count, while the generic
