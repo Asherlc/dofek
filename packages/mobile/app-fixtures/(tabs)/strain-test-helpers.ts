@@ -183,7 +183,7 @@ export const neutralWorkloadTrainingData = {
     context: {
       label: "Recent-to-baseline workload ratio",
       description:
-        "Compares load from the latest 7 days with an equivalent 7-day baseline from the latest 28 days.",
+        "Compares load from the latest 5 days with an equivalent 5-day baseline from the latest 20 days.",
       recentDays: 5,
       baselineDays: 20,
     },

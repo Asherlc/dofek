@@ -610,7 +610,7 @@ describe("StrainScreen", () => {
     expect(screen.getByText("20-day baseline load")).toBeTruthy();
     expect(
       screen.getByText(
-        "Compares load from the latest 7 days with an equivalent 7-day baseline from the latest 28 days.",
+        "Compares load from the latest 5 days with an equivalent 5-day baseline from the latest 20 days.",
       ),
     ).toBeTruthy();
     expect(screen.getByText("4.00")).toBeTruthy();
