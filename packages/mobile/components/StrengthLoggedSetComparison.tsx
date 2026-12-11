@@ -2,7 +2,7 @@ import { formatDateMedium } from "@dofek/format/format";
 import { formatMeasurementText, type UnitConverter } from "@dofek/format/units";
 import { providerLabel } from "@dofek/providers/providers";
 import { Ionicons } from "@expo/vector-icons";
-import type { LoggedSetComparison } from "dofek-server/types";
+import type { CachedLoggedSetComparison } from "dofek-server/types";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
@@ -22,7 +22,7 @@ export function StrengthLoggedSetComparison({
   units,
   progressionRows,
 }: {
-  data?: LoggedSetComparison;
+  data?: CachedLoggedSetComparison;
   loading?: boolean;
   error?: { message: string } | null;
   units: UnitConverter;
@@ -45,6 +45,7 @@ export function StrengthLoggedSetComparison({
     : undefined;
   const comparison =
     exercise?.comparisons.find((item) => item.reps === reps) ?? exercise?.comparisons[0];
+  const repLabel = (value: number) => (value === 1 ? "1 rep" : `${value} reps`);
   const weight = (value: number) => formatMeasurementText(units.formatWeight(value));
   return (
     <View style={styles.card}>
@@ -110,7 +111,7 @@ export function StrengthLoggedSetComparison({
                   ]}
                 >
                   <Text style={[styles.text, item === comparison && styles.selectedText]}>
-                    {item.reps} reps
+                    {repLabel(item.reps)}
                   </Text>
                 </Pressable>
               ))}
@@ -148,7 +149,7 @@ export function StrengthLoggedSetComparison({
               {comparison ? (
                 <View style={styles.choices}>
                   <View style={styles.summary}>
-                    <Text style={styles.text}>Heaviest set of {comparison.reps} reps</Text>
+                    <Text style={styles.text}>Heaviest set of {repLabel(comparison.reps)}</Text>
                     <Text style={styles.value}>
                       {weight(comparison.first.weightKg)}
                       {comparison.latest ? ` → ${weight(comparison.latest.weightKg)}` : ""}

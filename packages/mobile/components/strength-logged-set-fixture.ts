@@ -1,4 +1,4 @@
-import type { LoggedSetComparison } from "dofek-server/types";
+import type { CachedLoggedSetComparison, LoggedSetComparison } from "dofek-server/types";
 
 const heaviestSet = (weightKg: number, reps: number, setId: string) => ({
   weightKg,
@@ -22,7 +22,11 @@ const dumbbellOnly = {
   date: "2026-11-12",
 };
 
-export const loggedSetHistoryFixture = [bench6First, bench6Middle, bench6Latest];
+export const loggedSetHistoryFixture = [
+  { date: bench6First.date, weightKg: bench6First.weightKg },
+  { date: bench6Middle.date, weightKg: bench6Middle.weightKg },
+  { date: bench6Latest.date, weightKg: bench6Latest.weightKg },
+];
 
 const sessions = [
   {
@@ -76,7 +80,7 @@ export const loggedSetFixture: LoggedSetComparison = {
           observedDates: 1,
           first: bench8Only,
           latest: null,
-          history: [bench8Only],
+          history: [{ date: bench8Only.date, weightKg: bench8Only.weightKg }],
         },
       ],
     },
@@ -100,7 +104,7 @@ export const loggedSetFixture: LoggedSetComparison = {
           observedDates: 1,
           first: dumbbellOnly,
           latest: null,
-          history: [dumbbellOnly],
+          history: [{ date: dumbbellOnly.date, weightKg: dumbbellOnly.weightKg }],
         },
       ],
     },
@@ -111,7 +115,7 @@ export const loggedSetFixture: LoggedSetComparison = {
   },
 };
 
-export const legacyLoggedSetFixture: LoggedSetComparison = {
+export const legacyLoggedSetFixture: CachedLoggedSetComparison = {
   ...loggedSetFixture,
   exercises: loggedSetFixture.exercises.map((exercise) => ({
     ...exercise,

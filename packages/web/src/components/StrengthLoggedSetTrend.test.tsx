@@ -27,6 +27,23 @@ it("shows the heaviest logged set for the selected reps, latest by default", () 
   expect(screen.getByRole("status")).toHaveTextContent("Nov 20, 2026 · 85.0 kg × 6 reps");
 });
 
+it("plots UTC-midnight numeric timestamps", () => {
+  render(<StrengthLoggedSetTrend history={loggedSetHistoryFixture} reps={6} />);
+  const series = captured.props?.option.series;
+  const data = Array.isArray(series) ? series[0]?.data : undefined;
+  expect(data).toEqual([
+    [Date.parse("2026-11-03"), 80],
+    [Date.parse("2026-11-07"), 82.5],
+    [Date.parse("2026-11-20"), 85],
+  ]);
+});
+
+it("uses singular rep wording for one rep", () => {
+  render(<StrengthLoggedSetTrend history={loggedSetHistoryFixture} reps={1} />);
+  expect(screen.getByRole("status")).toHaveTextContent("Nov 20, 2026 · 85.0 kg × 1 rep");
+  expect(screen.getByRole("status").textContent).not.toContain("1 reps");
+});
+
 it("formats the logged load with the shared weight formatter", () => {
   const point = loggedSetHistoryFixture[0];
   if (!point) throw new Error("Expected a logged set");

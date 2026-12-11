@@ -41,6 +41,41 @@ it("falls back to first and latest logged sets for legacy cached responses", () 
   );
   expect(screen.getByText("Heaviest 6-rep set by date (kg)")).toBeTruthy();
   expect(screen.getByText("Nov 20, 2026 · 85.0 kg × 6 reps")).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("button", { name: "View Heaviest 6-rep set by date (kg) data" }),
+  );
+  expect(screen.getByRole("button", { name: /Nov 3, 2026: 80.0 kg × 6 reps/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Nov 20, 2026: 85.0 kg × 6 reps/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Nov 7, 2026/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /82.5 kg/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Nov 3, 2026: 80.0 kg × 6 reps/ }));
+  expect(screen.getByText("Nov 3, 2026 · 80.0 kg × 6 reps")).toBeTruthy();
+});
+
+it("uses singular rep wording in the rep control for one rep", () => {
+  const base = loggedSetFixture.exercises[0]?.comparisons[0];
+  if (!base) throw new Error("Expected a comparison fixture");
+  render(
+    <StrengthLoggedSetComparison
+      data={{
+        ...loggedSetFixture,
+        exercises: loggedSetFixture.exercises.map((exercise, index) =>
+          index === 0
+            ? {
+                ...exercise,
+                comparisons: [
+                  { ...base, reps: 1 },
+                  { ...base, reps: 2 },
+                ],
+              }
+            : exercise,
+        ),
+      }}
+      units={new UnitConverter("metric")}
+    />,
+  );
+  expect(screen.getByRole("button", { name: "1 rep" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "2 reps" })).toBeTruthy();
 });
 
 it("retains the paired sessions and trend during a range refresh", () => {

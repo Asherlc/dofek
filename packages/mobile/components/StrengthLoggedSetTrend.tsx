@@ -7,9 +7,8 @@ import Svg, { Circle, Line, Polyline, Text as SvgText } from "react-native-svg";
 import { colors } from "../theme";
 import { AccessibleChart } from "./AccessibleChart";
 
-type LoggedSetPoint = NonNullable<
-  LoggedSetComparison["exercises"][number]["comparisons"][number]["history"]
->[number];
+type LoggedSetPoint =
+  LoggedSetComparison["exercises"][number]["comparisons"][number]["history"][number];
 const padding = { top: 14, right: 14, bottom: 26, left: 48 };
 const height = 160;
 const dateOptions = { timeZone: "UTC" };
@@ -24,7 +23,7 @@ export function StrengthLoggedSetTrend({
   units: UnitConverter;
 }) {
   const [width, setWidth] = useState(0);
-  const [selectedId, setSelectedId] = useState<string>();
+  const [selectedDate, setSelectedDate] = useState<string>();
   const title = `Heaviest ${reps}-rep set by date (${units.weightLabel})`;
   const points = history.map((point) => ({
     ...point,
@@ -35,10 +34,10 @@ export function StrengthLoggedSetTrend({
   const first = points[0];
   const latest = points.at(-1);
   if (!first || !latest) return null;
-  const selected = points.find((point) => point.setId === selectedId) ?? latest;
+  const selected = points.find((point) => point.date === selectedDate) ?? latest;
 
   const detail = (point: LoggedSetPoint) =>
-    `${formatMeasurementText(units.formatWeight(point.weightKg))} × ${point.reps} reps`;
+    `${formatMeasurementText(units.formatWeight(point.weightKg))} × ${reps === 1 ? "1 rep" : `${reps} reps`}`;
   const plottedWeights = points.map((point) => point.weight);
   const minimum = Math.min(...plottedWeights);
   const maximum = Math.max(...plottedWeights);
@@ -66,10 +65,10 @@ export function StrengthLoggedSetTrend({
         title={title}
         summary="Heaviest logged set by date."
         rows={points.map((point) => ({
-          key: point.setId,
+          key: point.date,
           label: point.label,
           value: detail(point),
-          onPress: () => setSelectedId(point.setId),
+          onPress: () => setSelectedDate(point.date),
         }))}
       >
         <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={styles.plot}>
@@ -102,12 +101,12 @@ export function StrengthLoggedSetTrend({
               />
               {points.map((point) => (
                 <Circle
-                  key={point.setId}
+                  key={point.date}
                   cx={horizontal(point.timestamp)}
                   cy={vertical(point.weight)}
-                  r={point.setId === selected.setId ? 6 : 4}
+                  r={point.date === selected.date ? 6 : 4}
                   fill={colors.accent}
-                  onPress={() => setSelectedId(point.setId)}
+                  onPress={() => setSelectedDate(point.date)}
                 />
               ))}
               {[...new Set([first.date, latest.date])].map((date) => (

@@ -1,7 +1,7 @@
 import { formatDateMedium } from "@dofek/format/format";
 import { formatMeasurementText } from "@dofek/format/units";
 import { providerLabel } from "@dofek/providers/providers";
-import type { LoggedSetComparison } from "dofek-server/types";
+import type { CachedLoggedSetComparison } from "dofek-server/types";
 import { useState } from "react";
 import {
   type StrengthProgressionRow,
@@ -19,7 +19,7 @@ export function StrengthLoggedSetComparison({
   error,
   progressionRows,
 }: {
-  data?: LoggedSetComparison;
+  data?: CachedLoggedSetComparison;
   loading?: boolean;
   error?: { message: string } | null;
   progressionRows?: StrengthProgressionRow[];
@@ -41,6 +41,7 @@ export function StrengthLoggedSetComparison({
     : undefined;
   const comparison =
     exercise?.comparisons.find((item) => item.reps === reps) ?? exercise?.comparisons[0];
+  const repLabel = (value: number) => (value === 1 ? "1 rep" : `${value} reps`);
   const weight = (value: number) => formatMeasurementText(units.formatWeight(value));
   return (
     <section className="card p-4 space-y-4">
@@ -103,7 +104,7 @@ export function StrengthLoggedSetComparison({
             >
               {exercise.comparisons.map((item) => (
                 <option key={item.reps} value={item.reps}>
-                  {item.reps} reps
+                  {repLabel(item.reps)}
                 </option>
               ))}
             </select>
@@ -127,7 +128,7 @@ export function StrengthLoggedSetComparison({
             <div className="mt-4 space-y-4">
               {comparison ? (
                 <div className="rounded-lg bg-surface p-3">
-                  <p>Heaviest set of {comparison.reps} reps</p>
+                  <p>Heaviest set of {repLabel(comparison.reps)}</p>
                   <strong className="text-2xl">
                     {weight(comparison.first.weightKg)}
                     {comparison.latest ? ` → ${weight(comparison.latest.weightKg)}` : ""}
@@ -150,7 +151,7 @@ export function StrengthLoggedSetComparison({
                       </th>
                       <th scope="col">Logged sets</th>
                       <th scope="col">
-                        Heaviest set{comparison ? ` of ${comparison.reps} reps` : ""}
+                        Heaviest set{comparison ? ` of ${repLabel(comparison.reps)}` : ""}
                       </th>
                       <th scope="col">Source</th>
                     </tr>

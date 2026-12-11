@@ -7,9 +7,8 @@ import { useUnitConverter } from "../lib/unitContext.ts";
 import { ChartContainer } from "./ChartContainer.tsx";
 import { DofekChart } from "./DofekChart.tsx";
 
-type LoggedSetPoint = NonNullable<
-  LoggedSetComparison["exercises"][number]["comparisons"][number]["history"]
->[number];
+type LoggedSetPoint =
+  LoggedSetComparison["exercises"][number]["comparisons"][number]["history"][number];
 
 export function StrengthLoggedSetTrend({
   history,
@@ -19,17 +18,17 @@ export function StrengthLoggedSetTrend({
   reps: number;
 }) {
   const units = useUnitConverter();
-  const [selectedId, setSelectedId] = useState<string>();
+  const [selectedDate, setSelectedDate] = useState<string>();
   const title = `Heaviest ${reps}-rep set by date (${units.weightLabel})`;
   const points = history.map((point) => ({
     ...point,
     label: formatDateMedium(point.date, { timeZone: "UTC" }),
   }));
-  const selected = points.find((point) => point.setId === selectedId) ?? points.at(-1);
+  const selected = points.find((point) => point.date === selectedDate) ?? points.at(-1);
   if (!selected) return null;
 
   const detail = (point: LoggedSetPoint) =>
-    `${formatMeasurementText(units.formatWeight(point.weightKg))} × ${point.reps} reps`;
+    `${formatMeasurementText(units.formatWeight(point.weightKg))} × ${reps === 1 ? "1 rep" : `${reps} reps`}`;
   const option = {
     useUTC: true,
     grid: dofekGrid("single", { top: 16, left: 52, bottom: 28 }),
@@ -45,7 +44,7 @@ export function StrengthLoggedSetTrend({
     series: [
       dofekSeries.line(
         title,
-        points.map((point) => [point.date, units.convertWeight(point.weightKg)]),
+        points.map((point) => [Date.parse(point.date), units.convertWeight(point.weightKg)]),
         { color: seriesColor(0), smooth: false, symbol: "circle", symbolSize: 7 },
       ),
     ],
@@ -66,7 +65,7 @@ export function StrengthLoggedSetTrend({
             click: (event) => {
               const point =
                 typeof event.dataIndex === "number" ? points[event.dataIndex] : undefined;
-              if (point) setSelectedId(point.setId);
+              if (point) setSelectedDate(point.date);
             },
           }}
           dataDisclosure={
@@ -76,12 +75,12 @@ export function StrengthLoggedSetTrend({
               </summary>
               <ul>
                 {points.map((point) => (
-                  <li key={point.setId}>
+                  <li key={point.date}>
                     <button
                       type="button"
-                      aria-pressed={point.setId === selected.setId}
+                      aria-pressed={point.date === selected.date}
                       className="min-h-11 text-left aria-pressed:font-semibold"
-                      onClick={() => setSelectedId(point.setId)}
+                      onClick={() => setSelectedDate(point.date)}
                     >
                       {point.label} · {detail(point)}
                     </button>

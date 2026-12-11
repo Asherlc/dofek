@@ -421,10 +421,10 @@ quality checks, excluding warm-ups, rests, missing values, and ambiguous or conf
 The [comparison repository](src/repositories/strength-progression-repository.ts) groups confirmed
 exercise aliases before consolidating mirrored sets. It matches explicitly recorded equipment and
 preserves movement qualifiers such as seated. Session and set evidence retain provider attribution,
-and first/latest comparisons require distinct local dates. Each comparison also returns `history`.
-The history field contains the heaviest set on each local date, in chronological order. For cached
-responses that lack history, clients use the first and latest observations. The
-response includes context from the
+and first/latest comparisons require distinct local dates. Each live comparison includes a
+required `history` with the date and weight of the heaviest set on each local date, in
+chronological order. For cached snapshots that lack history, clients use the first and latest
+observations. The response includes context from the
 [Schoenfeld et al. trial](https://pmc.ncbi.nlm.nih.gov/articles/pmid/30153194/), which used supervised
 sets to failure and tested squat and bench-press strength, without prescribing set targets or
 inferring personal causation.

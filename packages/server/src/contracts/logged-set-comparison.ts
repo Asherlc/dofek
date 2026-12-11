@@ -11,6 +11,7 @@ const endpointSchema = heaviestSetSchema.extend({
   activityId: z.string().uuid(),
   date: z.string().date(),
 });
+const chartPointSchema = endpointSchema.pick({ date: true, weightKg: true });
 const exerciseSchema = z.object({
   exerciseId: z.string().uuid(),
   exerciseIds: z.array(z.string().uuid()).optional(),
@@ -33,9 +34,7 @@ const exerciseSchema = z.object({
       observedDates: z.number().int().positive(),
       first: endpointSchema,
       latest: endpointSchema.nullable(),
-      // Optional for cached responses written before daily history was returned;
-      // new server responses always populate it.
-      history: z.array(endpointSchema).optional(),
+      history: z.array(chartPointSchema),
     }),
   ),
 });
@@ -45,3 +44,15 @@ export const loggedSetComparisonSchema = z.object({
 });
 export type LoggedSetExercise = z.infer<typeof exerciseSchema>;
 export type LoggedSetComparison = z.infer<typeof loggedSetComparisonSchema>;
+
+type LiveComparison = LoggedSetComparison["exercises"][number]["comparisons"][number];
+type CachedComparison = Omit<LiveComparison, "history"> & Partial<Pick<LiveComparison, "history">>;
+
+/**
+ * Client input shape for snapshots cached before daily history was returned.
+ * History is optional here so old snapshots can fall back to first/latest;
+ * the live server contract above always requires it.
+ */
+export type CachedLoggedSetComparison = Omit<LoggedSetComparison, "exercises"> & {
+  exercises: Array<Omit<LoggedSetExercise, "comparisons"> & { comparisons: CachedComparison[] }>;
+};

@@ -19,6 +19,18 @@ it("shows the heaviest logged set for the selected reps, latest by default", () 
   expect(screen.getByText("Nov 20, 2026 · 85.0 kg × 6 reps")).toBeTruthy();
 });
 
+it("uses singular rep wording for one rep", () => {
+  render(
+    <StrengthLoggedSetTrend
+      history={loggedSetHistoryFixture}
+      reps={1}
+      units={new UnitConverter("metric")}
+    />,
+  );
+  expect(screen.getByText("Nov 20, 2026 · 85.0 kg × 1 rep")).toBeTruthy();
+  expect(screen.getByText("Heaviest 1-rep set by date (kg)")).toBeTruthy();
+});
+
 it("formats the logged load with the shared weight formatter", () => {
   const point = loggedSetHistoryFixture[0];
   if (!point) throw new Error("Expected a logged set");

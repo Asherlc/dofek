@@ -1,7 +1,9 @@
 /** @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
+import type { DofekChart } from "./DofekChart.tsx";
 import { StrengthLoggedSetComparison } from "./StrengthLoggedSetComparison.tsx";
 import { legacyLoggedSetFixture, loggedSetFixture } from "./strength-logged-set-fixture.ts";
 import {
@@ -10,7 +12,9 @@ import {
   repImprovementWithoutBadge,
 } from "./training-progression-fixture.ts";
 
-vi.mock("./DofekChart.tsx", () => ({ DofekChart: () => null }));
+vi.mock("./DofekChart.tsx", () => ({
+  DofekChart: (props: ComponentProps<typeof DofekChart>) => props.dataDisclosure,
+}));
 
 afterEach(cleanup);
 
@@ -41,11 +45,36 @@ it("falls back to first and latest logged sets for legacy cached responses", () 
   render(<StrengthLoggedSetComparison data={legacyLoggedSetFixture} />);
   expect(screen.getByText("Heaviest 6-rep set by date (kg)")).toBeTruthy();
   expect(screen.getByRole("status")).toHaveTextContent("Nov 20, 2026 · 85.0 kg × 6 reps");
+  fireEvent.click(screen.getByText("View chart data"));
+  expect(screen.getByRole("button", { name: /Nov 3, 2026 · 80.0 kg × 6 reps/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Nov 20, 2026 · 85.0 kg × 6 reps/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Nov 3, 2026 · 80.0 kg × 6 reps/ }));
+  expect(screen.getByRole("status")).toHaveTextContent("Nov 3, 2026 · 80.0 kg × 6 reps");
+});
+
+it("uses singular rep wording in the rep control for one rep", () => {
+  const base = loggedSetFixture.exercises[0]?.comparisons[0];
+  if (!base) throw new Error("Expected a comparison fixture");
+  const oneRep = { ...base, reps: 1 };
+  const twoReps = { ...base, reps: 2 };
+  render(
+    <StrengthLoggedSetComparison
+      data={{
+        ...loggedSetFixture,
+        exercises: loggedSetFixture.exercises.map((exercise, index) =>
+          index === 0 ? { ...exercise, comparisons: [oneRep, twoReps] } : exercise,
+        ),
+      }}
+    />,
+  );
+  expect(screen.getByRole("combobox", { name: "Rep count" })).toBeTruthy();
+  expect(screen.getByRole("option", { name: "1 rep" })).toBeTruthy();
+  expect(screen.getByRole("option", { name: "2 reps" })).toBeTruthy();
 });
 
 it("retains the paired sessions and trend during a range refresh", () => {
   render(<StrengthLoggedSetComparison data={loggedSetFixture} loading />);
-  expect(screen.getByText(/Nov 20, 2026 · 85.0 kg × 6 reps/)).toBeTruthy();
+  expect(screen.getByRole("status")).toHaveTextContent("Nov 20, 2026 · 85.0 kg × 6 reps");
   expect(screen.getByText("Recorded sessions (4)")).toBeTruthy();
 });
 it("renders exact rep evidence and missing sessions", () => {
