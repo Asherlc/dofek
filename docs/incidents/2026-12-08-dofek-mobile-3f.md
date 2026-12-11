@@ -29,7 +29,7 @@ disk-write diagnostics from builds `1796830132` and `1796927307` carried
 `app_hang_timeline`, confirming delivery of the context to Sentry. Neither
 contains an accessibility notification. On recurrence, correlate timestamped
 device accessibility events with the MetricKit reporting window.
-[Hang search](https://east-bay-software.sentry.io/explore/discover/homepage/?dataset=errors&queryDataset=error-events&query=mechanism%3A%5BAppHang%2Cmx_hang_diagnostic%5D&project=4511073386627073&field=timestamp&field=issue&field=mechanism&field=dist&field=device&sort=-timestamp&statsPeriod=90d&yAxis=count%28%29)
+[Hang search](https://east-bay-software.sentry.io/explore/discover/homepage/?dataset=errors&queryDataset=error-events&query=mechanism%3A%5BAppHang%2Cmx_hang_diagnostic%5D&project=4511073386627073&field=timestamp&field=issue&field=mechanism&field=dist&field=device&sort=-timestamp&start=2026-09-12T00%3A00%3A00Z&end=2026-12-11T00%3A00%3A00Z&yAxis=count%28%29)
 · [PR #3634](https://github.com/Asherlc/dofek/pull/3634)
 · [Build 1796830132 diagnostic](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2Q/events/2ce497ef332d414caf6164eede185191/)
 · [Build 1796927307 diagnostic](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2Q/events/a9418342cc4e40c4b5df8becee281853/).
