@@ -420,13 +420,17 @@ describe("PostgreSQL provenance-only origin", () => {
       expect(preferredField.name).toBe("Original title");
       expect(preferredField.primary_activity_id).toBe(originalId);
     } finally {
-      await context.db.execute(
-        sql`DELETE FROM fitness.provider_priority WHERE provider_id IN ('garmin','apple_health')`,
-      );
       for (const row of priorProviderPriorities) {
         await context.db.execute(
-          sql`INSERT INTO fitness.provider_priority(provider_id,priority) VALUES (${row.provider_id},${row.priority})`,
+          sql`UPDATE fitness.provider_priority SET priority=${row.priority} WHERE provider_id=${row.provider_id}`,
         );
+      }
+      for (const providerId of ["garmin", "apple_health"]) {
+        if (!priorProviderPriorities.some((row) => row.provider_id === providerId)) {
+          await context.db.execute(
+            sql`DELETE FROM fitness.provider_priority WHERE provider_id=${providerId}`,
+          );
+        }
       }
       await context.db.execute(
         sql`DELETE FROM fitness.provider_field_priority WHERE provider_id IN ('garmin','apple_health')`,

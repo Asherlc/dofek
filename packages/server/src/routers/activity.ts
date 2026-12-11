@@ -88,8 +88,27 @@ async function scheduleActivityMergeAnalyticsRefresh(
   userId: string,
   activityIds: string[],
 ): Promise<string | null> {
+  let followUpTimedOut = false;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timeoutId = setTimeout(() => {
+      followUpTimedOut = true;
+      reject(new Error("Activity merge analytics refresh scheduling timed out after 5000ms"));
+    }, 5_000);
+  });
   try {
-    return await enqueueActivityRecomputeAnalyticsRefresh(userId, activityIds);
+    try {
+      return await Promise.race([
+        (async () => {
+          await invalidateActivityListCaches(userId);
+          if (followUpTimedOut) return null;
+          return enqueueActivityRecomputeAnalyticsRefresh(userId, activityIds);
+        })(),
+        timeout,
+      ]);
+    } finally {
+      clearTimeout(timeoutId);
+    }
   } catch (error) {
     const { captureException } = await import("@sentry/node");
     captureException(error, {
@@ -660,7 +679,6 @@ export const activityRouter = router({
             return repo.mergeActivities(input.ids, input.originalActivityId);
           },
         );
-        await invalidateActivityListCaches(ctx.userId);
         const analyticsJobId = await scheduleActivityMergeAnalyticsRefresh(ctx.userId, [
           ...new Set([...merged.memberActivityIds, ...merged.affectedGroupIds]),
         ]);

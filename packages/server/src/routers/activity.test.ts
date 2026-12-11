@@ -1367,11 +1367,18 @@ describe("activityRouter", () => {
         .mockResolvedValue([]);
       const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
 
-      await expect(caller.merge({ ids: groupIds })).resolves.toEqual({
-        success: true,
-        groupId: groupIds[0],
-        analyticsJobId: "merge-job-1",
-      });
+      vi.useFakeTimers();
+      try {
+        await expect(caller.merge({ ids: groupIds })).resolves.toEqual({
+          success: true,
+          groupId: groupIds[0],
+          analyticsJobId: "merge-job-1",
+        });
+
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
 
       expect(mockEnqueueActivityRecomputeAnalyticsRefresh).toHaveBeenCalledWith("user-1", [
         "member-a",
@@ -1444,6 +1451,153 @@ describe("activityRouter", () => {
         tags: { phase: "activity-merge-analytics-enqueue" },
         extra: { userId: "user-1", activityCount: 4 },
       });
+    });
+
+    it("returns the committed merge with null analyticsJobId when cache invalidation does not settle within five seconds", async () => {
+      const Sentry = await import("@sentry/node");
+      vi.mocked(Sentry.captureException).mockClear();
+      mockEnqueueActivityRecomputeAnalyticsRefresh.mockClear();
+      vi.useFakeTimers();
+      try {
+        let releaseInvalidation!: () => void;
+        vi.mocked(queryCache.invalidateByPrefix).mockClear();
+        vi.mocked(queryCache.invalidateByPrefix).mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              releaseInvalidation = () => resolve();
+            }),
+        );
+        const groupIds = [
+          "00000000-0000-0000-0000-000000000001",
+          "00000000-0000-0000-0000-000000000002",
+        ];
+        const execute = vi
+          .fn()
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce(
+            groupIds.map((id) => ({
+              id,
+              canonical_type: "cycling",
+              started_at: "2026-09-20T08:00:00Z",
+            })),
+          )
+          .mockResolvedValueOnce(
+            groupIds.map(() => ({
+              confirmed_recording_activity_id: null,
+              manual_merge_canonical_type: null,
+            })),
+          )
+          .mockResolvedValueOnce([{ id: "member-a" }, { id: "member-b" }])
+          .mockResolvedValue([]);
+        const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+        let mergeResult:
+          | { analyticsJobId: string | null; groupId: string; success: true }
+          | undefined;
+        void caller.merge({ ids: groupIds }).then((result) => {
+          mergeResult = result;
+        });
+
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        expect(mergeResult).toEqual({
+          success: true,
+          groupId: groupIds[0],
+          analyticsJobId: null,
+        });
+        expect(mockEnqueueActivityRecomputeAnalyticsRefresh).not.toHaveBeenCalled();
+        expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+        expect(Sentry.captureException).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: "Activity merge analytics refresh scheduling timed out after 5000ms",
+          }),
+          {
+            tags: { phase: "activity-merge-analytics-enqueue" },
+            extra: { userId: "user-1", activityCount: 4 },
+          },
+        );
+
+        releaseInvalidation();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(mockEnqueueActivityRecomputeAnalyticsRefresh).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("returns the committed merge with null analyticsJobId when analytics enqueue does not settle within five seconds", async () => {
+      const Sentry = await import("@sentry/node");
+      vi.mocked(Sentry.captureException).mockClear();
+      mockEnqueueActivityRecomputeAnalyticsRefresh.mockClear();
+      mockEnqueueActivityRecomputeAnalyticsRefresh.mockImplementationOnce(
+        () => new Promise<string>(() => {}),
+      );
+      vi.mocked(queryCache.invalidateByPrefix).mockClear();
+      vi.useFakeTimers();
+      try {
+        const groupIds = [
+          "00000000-0000-0000-0000-000000000001",
+          "00000000-0000-0000-0000-000000000002",
+        ];
+        const execute = vi
+          .fn()
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce(
+            groupIds.map((id) => ({
+              id,
+              canonical_type: "cycling",
+              started_at: "2026-09-20T08:00:00Z",
+            })),
+          )
+          .mockResolvedValueOnce(
+            groupIds.map(() => ({
+              confirmed_recording_activity_id: null,
+              manual_merge_canonical_type: null,
+            })),
+          )
+          .mockResolvedValueOnce([{ id: "member-a" }, { id: "member-b" }])
+          .mockResolvedValue([]);
+        const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+        let mergeResult:
+          | { analyticsJobId: string | null; groupId: string; success: true }
+          | undefined;
+        void caller.merge({ ids: groupIds }).then((result) => {
+          mergeResult = result;
+        });
+
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        expect(mergeResult).toEqual({
+          success: true,
+          groupId: groupIds[0],
+          analyticsJobId: null,
+        });
+        expect(queryCache.invalidateByPrefix).toHaveBeenCalledWith("user-1:activity.");
+        expect(mockEnqueueActivityRecomputeAnalyticsRefresh).toHaveBeenCalledWith("user-1", [
+          "member-a",
+          "member-b",
+          ...groupIds,
+        ]);
+        expect(
+          vi.mocked(queryCache.invalidateByPrefix).mock.invocationCallOrder[0] ??
+            Number.POSITIVE_INFINITY,
+        ).toBeLessThan(
+          mockEnqueueActivityRecomputeAnalyticsRefresh.mock.invocationCallOrder[0] ??
+            Number.NEGATIVE_INFINITY,
+        );
+        expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+        expect(Sentry.captureException).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: "Activity merge analytics refresh scheduling timed out after 5000ms",
+          }),
+          {
+            tags: { phase: "activity-merge-analytics-enqueue" },
+            extra: { userId: "user-1", activityCount: 4 },
+          },
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("merge rejects when the analytics job ID violates the output contract", async () => {

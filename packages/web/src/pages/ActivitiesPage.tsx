@@ -640,7 +640,7 @@ export function ActivitiesPage() {
                 ) : null}
                 {!futureOnly && mergeAnalyticsGroupId ? (
                   <p role="status" className="text-sm text-muted">
-                    Activities merged. Analytics refresh couldn't start. Open the{" "}
+                    Activities merged. We couldn’t confirm the analytics refresh. Open the{" "}
                     <Link
                       to="/activity/$id"
                       params={{ id: mergeAnalyticsGroupId }}

@@ -6,6 +6,7 @@ vi.mock("@sentry/node", () => ({
 }));
 
 const mockWaitForPeerDbActivityDeletes = vi.fn().mockResolvedValue(undefined);
+const mockWaitForPeerDbActivityMembership = vi.fn().mockResolvedValue(undefined);
 const mockWaitForPeerDbActivityRestores = vi.fn().mockResolvedValue(undefined);
 const mockRunActivityReadModelBuild = vi.fn().mockResolvedValue(undefined);
 const mockWaitForPeerDbProviderDeletes = vi.fn().mockResolvedValue(undefined);
@@ -24,6 +25,8 @@ vi.mock("../logger.ts", () => ({
 
 vi.mock("../analytics/activity-read-model-build.ts", () => ({
   waitForPeerDbActivityDeletes: (...args: unknown[]) => mockWaitForPeerDbActivityDeletes(...args),
+  waitForPeerDbActivityMembership: (...args: unknown[]) =>
+    mockWaitForPeerDbActivityMembership(...args),
   waitForPeerDbActivityRestores: (...args: unknown[]) => mockWaitForPeerDbActivityRestores(...args),
   waitForPeerDbProviderDeletes: (...args: unknown[]) => mockWaitForPeerDbProviderDeletes(...args),
 }));
@@ -95,10 +98,12 @@ function createProviderDeleteAnalyticsJob() {
 describe("processActivityDeleteAnalyticsJob", () => {
   beforeEach(() => {
     mockWaitForPeerDbActivityDeletes.mockClear();
+    mockWaitForPeerDbActivityMembership.mockClear();
     mockRunActivityReadModelBuild.mockClear();
     mockInvalidateByPrefix.mockClear();
     mockClose.mockClear();
     mockWaitForPeerDbActivityDeletes.mockResolvedValue(undefined);
+    mockWaitForPeerDbActivityMembership.mockResolvedValue(undefined);
     mockWaitForPeerDbActivityRestores.mockClear();
     mockWaitForPeerDbActivityRestores.mockResolvedValue(undefined);
     mockRunActivityReadModelBuild.mockResolvedValue(undefined);
@@ -149,27 +154,43 @@ describe("processActivityDeleteAnalyticsJob", () => {
     expect(mockInvalidateByPrefix).not.toHaveBeenCalled();
   });
 
-  it.each(["activity-delete-analytics-refresh", "activity-restore-analytics-refresh"] as const)(
-    "skips %s rebuilding when erasure starts during the CDC wait",
-    async (type) => {
-      const wait =
-        type === "activity-delete-analytics-refresh"
-          ? mockWaitForPeerDbActivityDeletes
-          : mockWaitForPeerDbActivityRestores;
-      wait.mockImplementationOnce(async () => {
-        mockAccountErasureAllowsQueuedUserWork.mockResolvedValue(false);
-      });
-      const job = createActivityAnalyticsJob(type);
-      await processActivityDeleteAnalyticsJob(job, fakeDb, workLockPool);
-      expect(wait).toHaveBeenCalledOnce();
-      expect(mockRunActivityReadModelBuild).not.toHaveBeenCalled();
-      expect(mockInvalidateByPrefix).not.toHaveBeenCalled();
-      expect(job.updateProgress.mock.calls.map(([progress]) => progress.percentage)).toEqual([
-        0, 20,
-      ]);
-      expect(mockClose).toHaveBeenCalledOnce();
-    },
-  );
+  it.each([
+    "activity-delete-analytics-refresh",
+    "activity-restore-analytics-refresh",
+    "activity-recompute-analytics-refresh",
+  ] as const)("skips %s rebuilding when erasure starts during the CDC wait", async (type) => {
+    const wait =
+      type === "activity-delete-analytics-refresh"
+        ? mockWaitForPeerDbActivityDeletes
+        : type === "activity-restore-analytics-refresh"
+          ? mockWaitForPeerDbActivityRestores
+          : mockWaitForPeerDbActivityMembership;
+    wait.mockImplementationOnce(async () => {
+      mockAccountErasureAllowsQueuedUserWork.mockResolvedValue(false);
+    });
+    const job = createActivityAnalyticsJob(type);
+    await processActivityDeleteAnalyticsJob(job, fakeDb, workLockPool);
+    expect(wait).toHaveBeenCalledOnce();
+    expect(mockRunActivityReadModelBuild).not.toHaveBeenCalled();
+    expect(mockInvalidateByPrefix).not.toHaveBeenCalled();
+    expect(job.updateProgress.mock.calls.map(([progress]) => progress.percentage)).toEqual([0, 20]);
+    expect(mockClose).toHaveBeenCalledOnce();
+  });
+
+  it("skips the recompute membership wait when erasure starts before the wait", async () => {
+    mockAccountErasureAllowsQueuedUserWork.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const job = createActivityAnalyticsJob("activity-recompute-analytics-refresh", [
+      "00000000-0000-0000-0000-000000000003",
+    ]);
+
+    await processActivityDeleteAnalyticsJob(job, fakeDb, workLockPool);
+
+    expect(mockWaitForPeerDbActivityMembership).not.toHaveBeenCalled();
+    expect(mockRunActivityReadModelBuild).not.toHaveBeenCalled();
+    expect(mockInvalidateByPrefix).not.toHaveBeenCalled();
+    expect(mockClose).toHaveBeenCalledOnce();
+    expect(job.updateProgress.mock.calls.map(([progress]) => progress.percentage)).toEqual([0]);
+  });
 
   it("waits only for Postgres CDC because metric-stream deletion is already acknowledged", async () => {
     const job = createProviderDeleteAnalyticsJob();
@@ -233,7 +254,7 @@ describe("processActivityDeleteAnalyticsJob", () => {
     expect(mockClose).toHaveBeenCalledOnce();
   });
 
-  it("rebuilds read models for recompute without waiting for PeerDB delete or restore state", async () => {
+  it("waits for mirror membership before rebuilding read models for recompute", async () => {
     await processActivityDeleteAnalyticsJob(
       createActivityAnalyticsJob("activity-recompute-analytics-refresh", [
         "00000000-0000-0000-0000-000000000003",
@@ -242,8 +263,46 @@ describe("processActivityDeleteAnalyticsJob", () => {
       workLockPool,
     );
 
+    expect(mockWaitForPeerDbActivityMembership).toHaveBeenCalledWith(
+      expect.anything(),
+      fakeDb,
+      "user-1",
+      ["00000000-0000-0000-0000-000000000003"],
+    );
     expect(mockWaitForPeerDbActivityDeletes).not.toHaveBeenCalled();
     expect(mockWaitForPeerDbActivityRestores).not.toHaveBeenCalled();
+    expect(mockRunActivityReadModelBuild).toHaveBeenCalledOnce();
+    expect(mockInvalidateByPrefix).toHaveBeenCalledWith("user-1:");
+    expect(mockClose).toHaveBeenCalledOnce();
+  });
+
+  it("defers the recompute rebuild while mirror membership is stale", async () => {
+    let releaseWait = () => {};
+    const pendingWait = new Promise<void>((resolve) => {
+      releaseWait = resolve;
+    });
+    let enteredWait = () => {};
+    const waitEntered = new Promise<void>((resolve) => {
+      enteredWait = resolve;
+    });
+    mockWaitForPeerDbActivityMembership.mockImplementationOnce(async () => {
+      enteredWait();
+      await pendingWait;
+    });
+    const job = createActivityAnalyticsJob("activity-recompute-analytics-refresh", [
+      "00000000-0000-0000-0000-000000000003",
+    ]);
+
+    const processing = processActivityDeleteAnalyticsJob(job, fakeDb, workLockPool);
+    await waitEntered;
+
+    expect(sharedLockHeld).toBe(false);
+    expect(mockRunActivityReadModelBuild).not.toHaveBeenCalled();
+    expect(mockInvalidateByPrefix).not.toHaveBeenCalled();
+
+    releaseWait();
+    await processing;
+
     expect(mockRunActivityReadModelBuild).toHaveBeenCalledOnce();
     expect(mockInvalidateByPrefix).toHaveBeenCalledWith("user-1:");
     expect(mockClose).toHaveBeenCalledOnce();
@@ -311,6 +370,10 @@ describe("processActivityDeleteAnalyticsJob", () => {
     expect(job.updateProgress).toHaveBeenCalledWith({
       percentage: 0,
       message: "Starting activity analytics refresh...",
+    });
+    expect(job.updateProgress).toHaveBeenCalledWith({
+      percentage: 20,
+      message: "Waiting for activity changes to reach analytics...",
     });
     expect(job.updateProgress).toHaveBeenCalledWith({
       percentage: 60,

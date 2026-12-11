@@ -7,6 +7,7 @@ import {
   countActivePeerDbProviderRows,
   countProviderAbsentPeerDbActivities,
   waitForPeerDbActivityDeletes,
+  waitForPeerDbActivityMembership,
   waitForPeerDbActivityRestores,
   waitForPeerDbProviderDeletes,
 } from "./activity-read-model-build.ts";
@@ -260,6 +261,249 @@ describe("activity-read-model-build", () => {
       }),
     ).rejects.toThrow("Timed out waiting for PeerDB");
     expect(query).not.toHaveBeenCalled();
+  });
+
+  const membershipUserId = "10000000-0000-4000-8000-000000000001";
+  const membershipActivityId = "20000000-0000-4000-8000-000000000001";
+  const membershipGroupId = "30000000-0000-4000-8000-000000000001";
+  const membershipFormerGroupId = "30000000-0000-4000-8000-000000000002";
+  const membershipGroupOnlyId = "30000000-0000-4000-8000-000000000001";
+
+  function createMembershipClient(chRowsByPoll: unknown[][]) {
+    const query = vi.fn();
+    for (const rows of chRowsByPoll) {
+      query.mockResolvedValueOnce({ json: vi.fn().mockResolvedValue(rows) });
+    }
+    return { query, client: createMockClickHouseClient(query) };
+  }
+
+  it("resolves membership immediately when live CH rows exactly match owned live PG rows", async () => {
+    const execute = vi
+      .fn()
+      .mockResolvedValue([{ id: membershipActivityId, group_id: membershipGroupId }]);
+    const { query, client } = createMembershipClient([
+      [{ id: membershipActivityId, group_id: membershipGroupId }],
+    ]);
+
+    await expect(
+      waitForPeerDbActivityMembership(
+        client,
+        { execute },
+        membershipUserId,
+        [membershipActivityId, membershipActivityId, membershipGroupId],
+        { pollIntervalMs: 0, timeoutMs: 1_000 },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledWith(
+      expect.objectContaining({
+        format: "JSONEachRow",
+        query_params: {
+          userId: membershipUserId,
+          activityIds: [membershipActivityId, membershipGroupId],
+        },
+      }),
+    );
+    expect(query.mock.calls[0]?.[0].query).toContain("postgres_fitness.activity FINAL");
+    expect(query.mock.calls[0]?.[0].query).toContain("_peerdb_is_deleted = 0");
+    expect(query.mock.calls[0]?.[0].query).toContain("user_id = {userId:UUID}");
+    expect(query.mock.calls[0]?.[0].query).toContain("id IN {activityIds:Array(UUID)}");
+    expect(query.mock.calls[0]?.[0].query).not.toContain("toString(id)");
+  });
+
+  it("does not query either database for membership when no activity ids are provided", async () => {
+    const execute = vi.fn();
+    const query = vi.fn();
+    const client = createMockClickHouseClient(query);
+
+    await expect(
+      waitForPeerDbActivityMembership(client, { execute }, membershipUserId, []),
+    ).resolves.toBeUndefined();
+    expect(execute).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it("defers membership readiness while the mirror still shows the former group", async () => {
+    const execute = vi
+      .fn()
+      .mockResolvedValue([{ id: membershipActivityId, group_id: membershipGroupId }]);
+    const { query, client } = createMembershipClient([
+      [{ id: membershipActivityId, group_id: membershipFormerGroupId }],
+      [{ id: membershipActivityId, group_id: membershipGroupId }],
+    ]);
+
+    await expect(
+      waitForPeerDbActivityMembership(
+        client,
+        { execute },
+        membershipUserId,
+        [membershipActivityId],
+        { pollIntervalMs: 0, timeoutMs: 1_000 },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it("follows a superseding PG assignment instead of waiting for the original group", async () => {
+    const execute = vi
+      .fn()
+      .mockResolvedValueOnce([{ id: membershipActivityId, group_id: membershipFormerGroupId }])
+      .mockResolvedValue([{ id: membershipActivityId, group_id: membershipGroupId }]);
+    const { client } = createMembershipClient([
+      [{ id: membershipActivityId, group_id: membershipGroupId }],
+      [{ id: membershipActivityId, group_id: membershipGroupId }],
+    ]);
+
+    await expect(
+      waitForPeerDbActivityMembership(
+        client,
+        { execute },
+        membershipUserId,
+        [membershipActivityId],
+        { pollIntervalMs: 0, timeoutMs: 1_000 },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for a stale live mirror row with no live PG row to disappear", async () => {
+    const execute = vi.fn().mockResolvedValue([]);
+    const { client } = createMembershipClient([
+      [{ id: membershipGroupOnlyId, group_id: membershipGroupOnlyId }],
+      [],
+    ]);
+
+    await expect(
+      waitForPeerDbActivityMembership(
+        client,
+        { execute },
+        membershipUserId,
+        [membershipGroupOnlyId],
+        { pollIntervalMs: 0, timeoutMs: 1_000 },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it("resolves when neither PG nor the mirror has a live row for a group-only identifier", async () => {
+    const execute = vi.fn().mockResolvedValue([]);
+    const { client } = createMembershipClient([[]]);
+
+    await expect(
+      waitForPeerDbActivityMembership(
+        client,
+        { execute },
+        membershipUserId,
+        [membershipGroupOnlyId],
+        { pollIntervalMs: 0, timeoutMs: 1_000 },
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it("times out when mirror membership never matches current PG membership", async () => {
+    const execute = vi
+      .fn()
+      .mockResolvedValue([{ id: membershipActivityId, group_id: membershipGroupId }]);
+    const query = vi.fn().mockResolvedValue({
+      json: vi
+        .fn()
+        .mockResolvedValue([{ id: membershipActivityId, group_id: membershipFormerGroupId }]),
+    });
+    const client = createMockClickHouseClient(query);
+
+    await expect(
+      waitForPeerDbActivityMembership(
+        client,
+        { execute },
+        membershipUserId,
+        [membershipActivityId],
+        { pollIntervalMs: 0, timeoutMs: 1 },
+      ),
+    ).rejects.toThrow("Timed out waiting for PeerDB to reflect activity membership");
+  });
+
+  it("rejects malformed ClickHouse membership rows instead of treating them as ready", async () => {
+    const execute = vi
+      .fn()
+      .mockResolvedValue([{ id: membershipActivityId, group_id: membershipGroupId }]);
+    const { client } = createMembershipClient([[{ id: 42, group_id: membershipGroupId }]]);
+
+    await expect(
+      waitForPeerDbActivityMembership(
+        client,
+        { execute },
+        membershipUserId,
+        [membershipActivityId],
+        { pollIntervalMs: 0, timeoutMs: 1_000 },
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("distinguishes a null mirror group from a zero-UUID group", async () => {
+    const zeroUuid = "00000000-0000-0000-0000-000000000000";
+    const execute = vi.fn().mockResolvedValue([{ id: membershipActivityId, group_id: zeroUuid }]);
+    const { client } = createMembershipClient([
+      [{ id: membershipActivityId, group_id: null }],
+      [{ id: membershipActivityId, group_id: zeroUuid }],
+    ]);
+
+    await expect(
+      waitForPeerDbActivityMembership(
+        client,
+        { execute },
+        membershipUserId,
+        [membershipActivityId],
+        { pollIntervalMs: 0, timeoutMs: 1_000 },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it("treats a null or zero-UUID mirror group as absent rather than matching PG", async () => {
+    const execute = vi
+      .fn()
+      .mockResolvedValue([{ id: membershipActivityId, group_id: membershipGroupId }]);
+    const { client } = createMembershipClient([
+      [{ id: membershipActivityId, group_id: null }],
+      [{ id: membershipActivityId, group_id: "00000000-0000-0000-0000-000000000000" }],
+      [{ id: membershipActivityId, group_id: membershipGroupId }],
+    ]);
+
+    await expect(
+      waitForPeerDbActivityMembership(
+        client,
+        { execute },
+        membershipUserId,
+        [membershipActivityId],
+        { pollIntervalMs: 0, timeoutMs: 1_000 },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(execute).toHaveBeenCalledTimes(3);
+  });
+
+  it("accepts PostgreSQL UUIDs with non-RFC variant bits from PG and the mirror", async () => {
+    const nonRfcActivityId = "20000000-0000-0000-0000-000000000001";
+    const nonRfcGroupId = "30000000-0000-0000-0000-000000000001";
+    const execute = vi.fn().mockResolvedValue([{ id: nonRfcActivityId, group_id: nonRfcGroupId }]);
+    const { client } = createMembershipClient([
+      [{ id: nonRfcActivityId, group_id: nonRfcGroupId }],
+    ]);
+
+    await expect(
+      waitForPeerDbActivityMembership(client, { execute }, membershipUserId, [nonRfcActivityId], {
+        pollIntervalMs: 0,
+        timeoutMs: 1_000,
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(execute).toHaveBeenCalledTimes(1);
   });
 
   it("waits for the configured interval before polling provider PeerDB deletes again", async () => {

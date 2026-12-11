@@ -1481,7 +1481,7 @@ describe("ActivitiesPage", () => {
       expect(invalidateActivityList).toHaveBeenCalled();
     });
     const notice = await screen.findByText(
-      /Activities merged\. Analytics refresh couldn't start\./,
+      /Activities merged\. We couldn’t confirm the analytics refresh\./,
     );
     expect(notice.getAttribute("role")).toBe("status");
     expect(screen.getByRole("link", { name: "merged activity" })).toHaveAttribute(
@@ -1517,7 +1517,7 @@ describe("ActivitiesPage", () => {
       expect(mergeMutate).toHaveBeenCalledWith({ ids: ["activity-1", "activity-2"] });
       expect(invalidateActivityList).toHaveBeenCalled();
     });
-    expect(screen.queryByText(/Analytics refresh couldn't start/)).toBeNull();
+    expect(screen.queryByText(/We couldn’t confirm the analytics refresh/)).toBeNull();
   });
 
   it("disables merge for a single or mixed-type selection", () => {

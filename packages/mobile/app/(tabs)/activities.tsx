@@ -284,7 +284,7 @@ export default function ActivitiesScreen() {
         const groupId = data.groupId;
         Alert.alert(
           "Activities merged",
-          "Activities merged. Analytics refresh couldn't start. Open the merged activity and choose Recompute to rebuild its analytics.",
+          "Activities merged. We couldn’t confirm the analytics refresh. Open the merged activity and choose Recompute to rebuild its analytics.",
           [
             { text: "Cancel", style: "cancel" },
             {

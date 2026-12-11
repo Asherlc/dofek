@@ -926,7 +926,7 @@ describe("ActivitiesScreen", () => {
     const [title, message, buttons] = alerts[1];
     expect(title).toBe("Activities merged");
     expect(message).toBe(
-      "Activities merged. Analytics refresh couldn't start. Open the merged activity and choose Recompute to rebuild its analytics.",
+      "Activities merged. We couldn’t confirm the analytics refresh. Open the merged activity and choose Recompute to rebuild its analytics.",
     );
     expect(buttons?.find((button) => button.text === "Cancel")?.style).toBe("cancel");
     buttons?.find((button) => button.text === "Recompute")?.onPress?.();
