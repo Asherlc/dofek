@@ -1467,7 +1467,7 @@ describe("activityRouter", () => {
       expect(execute).not.toHaveBeenCalled();
     });
 
-    it("merge accepts uppercased distinct activity IDs and queries with lowercase IDs", async () => {
+    it("merge accepts uppercase distinct activity IDs and queries with lowercase IDs", async () => {
       const groupIds = [
         "00000000-0000-4000-8000-00000000000a",
         "00000000-0000-4000-8000-00000000000b",
