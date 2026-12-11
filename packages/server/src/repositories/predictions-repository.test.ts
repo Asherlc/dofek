@@ -1509,7 +1509,13 @@ describe("PredictionsRepository predict pipeline mapping", () => {
     });
     let sensorCallIndex = 0;
     const sensorQuery = vi.fn().mockImplementation((_schema, query: string) => {
-      if (query.includes("spo2_sample_daily")) return Promise.resolve([]);
+      // The daily-metrics sensor overlay returns [] without consuming a
+      // sequential slot. Its query text differs by range: the legacy two-scan
+      // shape selects from `spo2_sample_daily` (and
+      // `temperature_sample_daily`), while the 90-day one-scan shape selects
+      // from `sample_daily`. Match the shared `sample_daily` substring so
+      // both shapes short-circuit.
+      if (query.includes("sample_daily")) return Promise.resolve([]);
       const result = sensorCallResults[sensorCallIndex] ?? [];
       sensorCallIndex++;
       return Promise.resolve(result);
