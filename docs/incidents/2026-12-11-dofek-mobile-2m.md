@@ -3,12 +3,12 @@
 [Sentry][issue] recorded 75 native `NSURLErrorDomain -1001` events across 11
 releases for one user, from 2026-11-15 22:42:07.836564 UTC through
 2026-12-11 01:04:46.588 UTC. On build `1.2.3324 (1796927307)`, release
-`ac69bfd8c`, 23 timeouts affected 20 distinct WHOOP reservations. Joining the
-validated retirement attempts to origin logs confirmed that Redpanda accepted
-all 4,708 source samples and the app retired every reservation 32–136 seconds
-after the timed-out attempts. Downstream chart visibility and recovery for the
-full historical cohort remain unverified. [Sentry trace][cohort] ·
-[Native attempt and retirement logs][attempts]
+`ac69bfd8c`, 23 timeouts affected 20 distinct WHOOP reservations. For those 20
+sampled reservations, matching native and origin logs confirmed that Redpanda
+accepted all 4,708 source samples and that the app retired all 20 reservations
+32–136 seconds after the timed-out attempts. Downstream chart visibility and
+recovery for the full historical cohort remain unverified.
+[Sentry trace][cohort] · [Native attempt and retirement logs][attempts]
 
 ## Where the attempts failed
 
@@ -31,8 +31,9 @@ The other 14 attempts had no matching origin receipt. Nine reported zero
 request body bytes in URLSession metrics, including all three timeouts at
 01:04:46.550–01:04:46.588 UTC. Origin health probes responded during that burst.
 Request-level edge evidence is missing, so the interruption remains unlocated.
-The same three reservations then reported [2K connection losses][connection-loss]
-before publishing at 01:07:01.828–01:07:02.020 UTC and retiring on the phone.
+The same three reservations then reported connection losses tracked in
+[Sentry issue DOFEK-MOBILE-2K][connection-loss] before publishing at
+01:07:01.828–01:07:02.020 UTC and retiring on the phone.
 [Latest timeout][latest] · [Origin recovery][origin-recovery] ·
 [Native retirement][retirement]
 
