@@ -1,152 +1,200 @@
 ---
 name: diagnose-cdc
-description: "Diagnose PeerDB Postgres-to-ClickHouse CDC health (replication slot status, mirror row counts vs Postgres source, and dbt read-model freshness) for the three Dofek flows: dofek_metric_stream_analytics, dofek_fitness_raw_analytics, dofek_provider_inventory_raw_analytics. Use when the web shows partial/empty data for recent activities, when read models look stale, or after a large migration."
+description: "Use when PeerDB Postgres-to-ClickHouse CDC or ClickHouse-backed analytics look stale, partial, or wrong-owner, including processing markers that match while inventory rows, provider totals, or caches disagree. Covers the three flows in mirror-contracts.ts, per-flow marker, business-ID, latest-version, and tombstone comparison, plus separate Kafka metric-stream and backup-restore evidence. Read-only diagnosis only; recovery follows the linked runbooks."
 ---
 
 # Diagnose CDC
 
-Use this skill when activity pages, dashboards, or any ClickHouse-backed view show empty or stale data for rows that exist in Postgres. The most common cause is a broken PeerDB CDC flow, not the read-model SQL.
+Use this skill to record read-only evidence and identify the layer where
+Postgres, the PeerDB mirror, the derived read models, and the caches diverge.
+Recovery is owned by the linked runbooks and the canonical production deploy;
+this skill does not drop slots, resync mirrors, truncate destinations,
+direct-insert rows, reset offsets, or run ad-hoc builds.
 
-## Signals that point here
+## Resolve the active flows first
 
-- A specific activity page (e.g. `/activity/<id>`) loads `activity.byId` but `activity.stream`, `activity.hrZones`, `activity.powerZones` return empty / all-null aggregates.
-- "No heart rate zone data" / missing Performance / missing Route Map for a recent activity that has data on the provider side (Strava, Garmin, WHOOP).
-- Dashboards that read from `analytics.v_activity`, `analytics.activity_summary`, `analytics.deduped_sensor`, `analytics.deduped_location` show stale or missing rows.
-- The deploy that introduced the regression involved a large migration / backfill that churned WAL.
+Do not trust a remembered flow list. Derive the mirrors, marker destinations,
+and expected slots from
+[`mirror-contracts.ts`](../../../src/db/peerdb/mirror-contracts.ts) and
+[`clickhouse-cdc-health.ts`](../../../src/db/clickhouse-cdc-health.ts) at
+diagnosis time. The health check expects one logical replication slot per
+contract, named `peerflow_slot_<flow>`.
 
-## 1) Check Postgres replication slot health
+| PeerDB flow | Expected slot | Marker destination in ClickHouse |
+| --- | --- | --- |
+| `dofek_fitness_raw_analytics` | `peerflow_slot_dofek_fitness_raw_analytics` | `postgres_fitness.processing_flow_marker` |
+| `dofek_provider_inventory_raw_analytics` | `peerflow_slot_dofek_provider_inventory_raw_analytics` | `postgres_fitness.processing_flow_marker_provider_inventory` |
+| `dofek_sensor_priority_raw_analytics` | `peerflow_slot_dofek_sensor_priority_raw_analytics` | `postgres_fitness.processing_flow_marker_sensor_priority` |
 
-Lost slots are the most common failure mode. WAL files are gone, so the slot can never recover on its own.
+The canonical table mappings and exclusions live in the contracts file; read
+the entries for the affected flow there instead of maintaining a second copy
+here. Both the fitness and inventory mirrors copy the shared Postgres marker
+table, so the destination table matters: a marker row seen in another flow's
+destination does not prove this flow crossed its fence. See the exact-marker
+queries in the
+[processing-status runbook diagnosis](../../../docs/processing-status-runbook.md#diagnosis).
+
+## Separate paths that are not PeerDB CDC
+
+- **Kafka metric stream.** `metric_stream` is not stored in Postgres and is
+  not a PeerDB mirror. Sensor samples travel Redpanda/Kafka to
+  `ingest.metric_stream` in ClickHouse and to the R2 archive. There is no
+  metric-stream PeerDB flow or slot to check, recreate, or recover here; the
+  [CDC health runbook metric-stream section](../../../docs/clickhouse-cdc-health-runbook.md#metric-stream-freshness)
+  states the same boundary. Prove this path with its own signals in the
+  [metric-stream freshness checks](../../../docs/metric-stream-redpanda-r2-runbook.md#freshness-checks):
+  committed consumer-group offsets against the topic head, oldest record age,
+  newest R2 archive object, newest `ingest.metric_stream.recorded_at`, and
+  the dependent published models and cache visibility, each checked
+  separately. Record age is not committed lag, and committed lag is not
+  serving freshness.
+- **Database backup and restore.** Backup freshness and the last successful
+  isolated restore are separate evidence from live CDC health. A fresh R2
+  snapshot does not prove the backup restores, and a restorable backup does
+  not prove CDC is current. Use the
+  [recovery contract](../../../docs/database-backup-recovery-runbook.md#recovery-contract)
+  and [restore proof](../../../docs/database-backup-recovery-runbook.md#prove-the-backup-can-restore)
+  sections; never test a restore against production.
+
+## Triage order
+
+Work layer by layer and stop at the first divergence. Do not use a later
+signal to overrule an earlier missing row.
+
+### 1. Confirm the Postgres source
+
+Check that the source rows exist in Postgres for the affected operation,
+user, provider, or business IDs, using the source tables named in the
+contracts file. If the source is not current, this is an ingest or provider
+sync problem, not CDC.
+
+### 2. Check PeerDB catalog evidence, not flow status alone
+
+Run the bounded check locally with production secrets, or read the
+`cdc-health` service result it records every five minutes:
 
 ```bash
-ssh dofek-server 'docker exec $(docker ps --format "{{.Names}}" | grep -E "dofek[_-]db" | head -1) bash -lc "psql -U \$POSTGRES_USER -d \$POSTGRES_DB -c \"SELECT slot_name, active, wal_status, restart_lsn, confirmed_flush_lsn FROM pg_replication_slots ORDER BY slot_name;\""'
+pnpm check:clickhouse-cdc
 ```
 
-Healthy looks like `active = t`, `wal_status = 'reserved'`, non-null `restart_lsn`. Broken looks like `active = f`, `wal_status IN ('lost', 'unreserved')`, empty `restart_lsn`.
+The check behind
+[`check-clickhouse-cdc.ts`](../../../scripts/check-clickhouse-cdc.ts) fails on
+a normalization cursor that stays pending after a newer synced batch, a
+missing, lost, or inactive required slot, retained WAL at or above 32 GiB,
+and stale `_peerdb_synced_at` on checked mirrors; it warns at or above
+16 GiB retained WAL. See the
+[CDC health runbook triage](../../../docs/clickhouse-cdc-health-runbook.md#triage)
+for the read-only slot and `peerdb_stats.cdc_batches` queries and for the
+monitor state file that distinguishes a failing check from a stopped
+monitor. `flows.status` saying a mirror is running does not prove
+normalization caught up, and a present slot is supporting evidence only; it
+does not prove the exact operation marker arrived or that business rows are
+correct.
 
-For repeat slot-loss incidents, also capture the WAL budget and lag:
+### 3. Check per-flow marker parity
 
-```bash
-ssh dofek-server 'docker exec $(docker ps --format "{{.Names}}" | grep -E "^dofek_db" | head -1) bash -lc "psql -U \$POSTGRES_USER -d \$POSTGRES_DB -P pager=off -c \"SHOW max_slot_wal_keep_size; SELECT slot_name, active, wal_status, safe_wal_size, pg_size_pretty(safe_wal_size) AS safe_wal_size_pretty, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)) AS retained_lag FROM pg_replication_slots ORDER BY slot_name;\""' 
-```
+For the affected operation, compare the Postgres
+`fitness.processing_flow_marker` row with a non-deleted row in the marker
+destination assigned to that flow, matching operation, dataset, batch, and
+source watermark. A stale row, an unrelated maximum timestamp, or another
+flow's marker cannot satisfy this check. Matching markers prove only that
+the flow crossed that fence; they do not prove the business rows, provider
+totals, or caches for that operation are correct.
 
-If `retained_lag` exceeds `max_slot_wal_keep_size`, the lost slot is explained by a PeerDB outage or write burst outlasting the configured WAL budget. Treat that as a recurring durability problem, not just a mirror-resync task.
+### 4. Compare business IDs, latest versions, and tombstones
 
-The three Dofek slots:
+Counts and `max(_peerdb_synced_at)` are coarse supporting evidence only.
+For each affected mirror table, compare the actual rows between Postgres and
+the ClickHouse destination, scoped to the affected business IDs or
+user/provider:
 
-- `peerflow_slot_dofek_metric_stream_analytics` — feeds `postgres_fitness.metric_stream`.
-- `peerflow_slot_dofek_fitness_raw_analytics` — feeds `postgres_fitness.activity`, plus the rest of `fitness.*` mirror tables.
-- `peerflow_slot_dofek_provider_inventory_raw_analytics` — feeds `postgres_fitness.provider_inventory_*` mirrors.
+- the business ID sets (`id` present on each side);
+- for the same ID, the `user_id` and `provider_id` carried on the latest
+  version row, where latest means the greatest `_peerdb_version`, following
+  the `ORDER BY _peerdb_version DESC LIMIT 1 BY id` pattern used for the
+  inventory tables in
+  [`provider_stats.sql`](../../../analytics/models/read_models/provider_stats.sql);
+- the per-ID latest `_peerdb_version` and `_peerdb_synced_at` values;
+- the deletion marker `_peerdb_is_deleted` on that latest ClickHouse row,
+  distinguished from a row that is simply absent.
 
-## 2) Check PeerDB worker logs for the actual error
+When an owner change is suspected, scope the ClickHouse comparison by
+business ID. Filtering the latest-version pick by the current
+`user_id`/`provider_id` can hide the prior owner's row entirely.
 
-```bash
-ssh dofek-server 'docker logs $(docker ps --format "{{.Names}}" | grep peerdb-flow-worker | head -1) --since 24h 2>&1 | grep -iE "error|SQLSTATE" | tail -30'
-```
+### 5. For inventory, also compare provider totals and caches
 
-Look for `SQLSTATE 55000` ("can no longer access replication slot") — confirms the slot is lost. Other PeerDB-specific errors (peer connection failures, ClickHouse insert errors, schema drift) point to different remediation paths.
-
-## 3) Compare row counts: Postgres source vs ClickHouse mirror
-
-For each suspected mirror table:
-
-```bash
-# Postgres (source of truth)
-ssh dofek-server 'docker exec $(docker ps --format "{{.Names}}" | grep -E "dofek[_-]db" | head -1) bash -lc "psql -U \$POSTGRES_USER -d \$POSTGRES_DB -c \"SELECT count(*), max(started_at) FROM fitness.activity;\""'
-
-# ClickHouse mirror
-ssh dofek-server "docker exec \$(docker ps --format '{{.Names}}' | grep -E 'dofek_clickhouse' | head -1) clickhouse-client -q \"SELECT count(), toString(max(_peerdb_synced_at)) FROM postgres_fitness.activity FINAL WHERE _peerdb_is_deleted = 0\""
-```
-
-If `max(_peerdb_synced_at)` is hours/days behind `max(started_at)` from Postgres, CDC is stalled or stopped for that flow. Run the same comparison for `fitness.metric_stream` ↔ `postgres_fitness.metric_stream` and any other affected mirror.
-
-## 4) Check whether ClickHouse read models are catching up
-
-Some read models are normal ClickHouse views, while expensive derived tables are
-incremental dbt models populated by the `analytics-worker` service. First check
-the worker logs:
-
-```bash
-ssh dofek-server 'docker service logs --tail 100 dofek_analytics-worker'
-```
-
-Then inspect the dbt-owned target tables directly:
+Apply step 4 to each of the three provider-inventory sources,
+`fitness.food_entry`, `fitness.health_event`, and `fitness.clinical_record`,
+mirrored to the same-named `postgres_fitness` tables. Even when the
+inventory flow marker matches, verify the derived totals:
 
 ```sql
--- ClickHouse
-SELECT max(refreshed_at) FROM analytics.deduped_sensor;
-SELECT max(refreshed_at) FROM analytics.resting_heart_rate_sleep_window;
+SELECT
+  state.user_id,
+  state.provider_id,
+  state.changed_at,
+  stats.refreshed_at
+FROM
+(
+  SELECT user_id, provider_id, max(changed_at) AS changed_at
+  FROM analytics.provider_change_state
+  GROUP BY user_id, provider_id
+) AS state
+LEFT JOIN analytics.provider_stats AS stats FINAL
+  ON stats.user_id = state.user_id
+  AND stats.provider_id = state.provider_id
+WHERE stats.refreshed_at IS NULL
+  OR state.changed_at > stats.refreshed_at
+SETTINGS join_use_nulls = 1
 ```
 
-If these timestamps are current but rows are missing, the upstream mirror or raw
-source data is the problem. If timestamps are stale, debug `analytics-worker`
-and run `dbt build --project-dir analytics --profiles-dir analytics --select
-sensor_scalar_sample deduped_sensor resting_heart_rate_sleep_window` from a
-configured app container.
+Check the affected pairs against this outstanding list; other keys may
+remain in flight, and a listed pair with no `provider_stats` target needs
+investigation rather than being read as caught up. `provider_stats` exposes
+`refreshed_at`, not a `changed_at` column, so compare the state's
+`max(changed_at)` with `refreshed_at` as above. This is the verification
+query from the
+[inventory provider-change repair section](../../../docs/clickhouse-read-model-deploy-runbook.md#inventory-provider-change-repair-migration-0141);
+follow that section for the repair itself. After the totals catch up,
+confirm the affected caches recomputed through the operation's
+`cache_refresh` stage events in the
+[processing-status diagnosis](../../../docs/processing-status-runbook.md#diagnosis)
+instead of assuming a fresh total is already visible.
 
-The relevant read models:
+### 6. Branch to Kafka only for metric-stream symptoms
 
-- `analytics.v_activity` — reads `postgres_fitness.activity`, `provider_priority`, `device_priority`.
-- `analytics.v_activity_members` — reads `analytics.v_activity`.
-- `analytics.sensor_scalar_sample` — dbt microbatch staging table over scalar `postgres_fitness.metric_stream`, event-timed by `recorded_at`.
-- `analytics.deduped_sensor` — dbt microbatch table over `analytics.sensor_scalar_sample`, event-timed by `recorded_at`.
-- `analytics.deduped_location` — same, location channel only.
-- `analytics.activity_summary` — aggregates the above per `activity_id`.
-- `analytics.resting_heart_rate_sleep_window` — dbt incremental table for resting heart rate.
+If the activity row is present through PeerDB but sensor aggregates are
+empty, treat that as the separate Kafka path above, not as a fourth PeerDB
+flow. Likewise, check the dependent dbt models' `refreshed_at` values and
+the analytics stage events before concluding the mirror is at fault. Do not
+run an ad-hoc build from this skill; bounded refreshes run through the
+analytics worker and the procedures in the linked runbooks.
 
-Because every read model `INNER JOIN`s `v_activity_members`, a missing row in `postgres_fitness.activity` cascades to empty results in all of them, even if `postgres_fitness.metric_stream` has the samples.
+## What each signal does not prove
 
-## 5) Decide between slot recreate vs full mirror resync
+- A running flow status does not prove normalization is caught up.
+- An active slot does not prove the exact marker arrived.
+- A matching marker does not prove business IDs, latest `user_id`/
+  `provider_id`, tombstones, provider totals, or caches are correct.
+- Current `max(_peerdb_synced_at)` does not prove the latest version of any
+  individual ID is present or carries the right owner.
+- A caught-up Kafka committed offset does not prove serving rows, published
+  models, or caches are current; record age, archive freshness, serving
+  freshness, and cache visibility stay separate checks.
+- A fresh backup snapshot does not prove an isolated restore succeeds.
 
-- **`wal_status = 'lost'`**: no recovery option from Postgres side. The slot must be dropped and recreated. Whether that requires a full ClickHouse mirror resnapshot depends on data volume and how stale the mirror is.
-- **`wal_status = 'unreserved'`** (slot still has retention room but is inactive): the slot may recover on its own once PeerDB reconnects — try restarting `dofek_peerdb-flow-worker` first.
-- **PeerDB peer errors** (network, auth, schema drift): no slot recreate needed; fix the underlying connectivity / schema issue and restart the flow.
+## Record and escalate
 
-## 6) Remediation (lost slot)
+Record, per affected flow, the slot evidence, PeerDB catalog and
+normalization cursors, marker parity result, business-ID/latest-version/
+tombstone differences, outstanding `provider_change_state` pairs, Kafka
+signals where relevant, read-model `refreshed_at` values, and the first
+fatal log line from the relevant service. Append the incident to
+[`production-incident-baseline.md`](../../../docs/production-incident-baseline.md)
+with symptoms, evidence, root cause or unresolved status, and follow-up.
 
-This is destructive on the PeerDB side — confirm with the user before running.
-
-For each broken flow:
-
-1. Drop the broken slot in Postgres:
-
-   ```sql
-   SELECT pg_drop_replication_slot('peerflow_slot_dofek_<flow_name>');
-   ```
-
-2. In the PeerDB UI / API, "Resync" the corresponding mirror. This will:
-   - Create a fresh logical replication slot.
-   - Take an initial snapshot of the source tables into the ClickHouse mirror.
-   - Resume CDC from the new slot's start LSN.
-
-3. For the `metric_stream` flow specifically, prefer the bounded catch-up script
-   before a full `metric_stream` resnapshot when the missing range is known:
-
-   ```bash
-   pnpm catch-up:metric-stream -- --start <utc-start> --end <utc-end> --execute
-   ```
-
-   This direct-inserts non-IMU `fitness.metric_stream` rows into
-   `postgres_fitness.metric_stream` for an explicit half-open window and skips
-   ids already present in ClickHouse. It repairs recent analytics input but does
-   not recreate the lost PeerDB slot; the mirror still needs a fresh slot.
-
-4. Verify the mirrors fill in (`count(*)` matches Postgres within tolerance) and that `analytics.v_activity` / `analytics.deduped_sensor` repopulate within ~1 refresh interval.
-
-## 7) Prevent the next occurrence
-
-- Production currently caps each slot at `max_slot_wal_keep_size=64GB`.
-  Investigate before increasing it again; unlimited (`-1`) requires reliable
-  disk monitoring and slot-lag alerting.
-- Keep the `cdc-health` service running so `pg_replication_slots.wal_status IN
-  ('lost', 'unreserved')`, inactive slots, stale mirrors, and high retained-WAL
-  thresholds are continuously surfaced to logs/Sentry.
-- Add a heartbeat that compares Postgres `fitness.activity` row count to `postgres_fitness.activity FINAL` row count and alarms if they diverge.
-- Record the incident in `docs/production-incident-baseline.md` with timestamps, evidence, root cause, and follow-up actions.
-
-If this is not the first lost-slot incident, do not stop at recreating the mirror. Record the observed `max_slot_wal_keep_size`, slot lag, and the first PeerDB fatal line, then propose one of:
-
-- Increase the bounded WAL budget if the host disk budget can absorb it.
-- Set `max_slot_wal_keep_size=-1` only if disk monitoring and slot-lag alerting are already reliable enough to prevent filling the data volume.
-- Replace or supplement PeerDB for high-volume `metric_stream` with a bounded direct backfill/catch-up path that can restore recent rows without relying on an old logical slot.
-- Add a scheduled CDC health check/alert using `scripts/check-clickhouse-cdc.ts` or an equivalent monitor, because dashboard correctness depends on this mirror freshness.
+State the layer where the evidence diverges, then hand recovery to the
+linked runbook and canonical deploy procedure. If the evidence does not
+isolate a layer, report that and the missing check rather than recreating
+mirrors, forcing refreshes, or guessing a cause.

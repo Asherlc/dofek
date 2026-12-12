@@ -543,6 +543,7 @@
     "ispopulated",
     "plpgsql",
     "PEXPIRE",
+    "PREWHERE",
     "PSETEX",
     "PTTL",
     "relname",

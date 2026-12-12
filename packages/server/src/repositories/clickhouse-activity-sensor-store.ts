@@ -17,6 +17,7 @@ import {
   type ActivityMetricSourceSelection,
 } from "../contracts/activity-metric-sources.ts";
 import {
+  clickHouseRecordedDateLowerBound,
   clickHouseToIntervalDayLowerBound,
   type RangeDays,
   rangeDaysParams,
@@ -139,7 +140,7 @@ function activitySensorCurveSamplesSql(
             AND deduped_samples.is_deleted = 0
             AND deduped_samples.recorded_at >= activity.started_at
             AND deduped_samples.recorded_at <= coalesce(activity.ended_at, activity.started_at + INTERVAL 12 HOUR)
-            ${days !== null ? "AND deduped_samples.recorded_date >= toDate(now() - toIntervalDay({days:UInt32}))" : ""}
+            ${clickHouseRecordedDateLowerBound(days, "deduped_samples.recorded_date")}
   `;
 }
 

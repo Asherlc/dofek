@@ -615,6 +615,51 @@ turn the daily model into a warning-only step. dbt's incremental model contract
 keeps the serving transformation bounded and stateful:
 [dbt incremental models](https://docs.getdbt.com/docs/build/incremental-models).
 
+## Inventory provider-change repair (migration 0141)
+
+Migration [`0141_inventory_provider_changes`](../src/db/clickhouse-migrations/0141_inventory_provider_changes.ts)
+is schema-only: it installs the prior-owner views for `food_entry`,
+`health_event`, and `clinical_record` into `analytics.provider_change_state`
+and performs no historical backfill. Keys whose owner changed before 0141 —
+including ids whose only later row is a zero-user tombstone — are repaired
+explicitly with [`repair-inventory-provider-changes.sql`](../scripts/repair-inventory-provider-changes.sql).
+
+Run the repair only after 0141 has deployed and the new readers are live.
+Preview the affected keys read-only by wrapping the repair's distinct-key
+SELECT in an outer count (`SELECT count() FROM (...) AS changed_keys`), then
+use an authorized ClickHouse client to submit the SQL file once while
+sequencing it with publication and erasure work so no reader publishes from
+partially repaired state. Rerunning the file re-adds the same keys and
+advances their `changed_at` values even though the keys themselves are
+unchanged.
+
+Check the previewed pairs against the following list of outstanding keys. Other keys may remain in flight. A previewed pair with no target needs investigation.
+
+```sql
+SELECT
+  state.user_id,
+  state.provider_id,
+  state.changed_at,
+  stats.refreshed_at
+FROM
+(
+  SELECT user_id, provider_id, max(changed_at) AS changed_at
+  FROM analytics.provider_change_state
+  GROUP BY user_id, provider_id
+) AS state
+LEFT JOIN analytics.provider_stats AS stats FINAL
+  ON stats.user_id = state.user_id
+  AND stats.provider_id = state.provider_id
+WHERE stats.refreshed_at IS NULL
+  OR state.changed_at > stats.refreshed_at
+SETTINGS join_use_nulls = 1
+```
+
+Require that none of the previewed keys is outstanding in that list before
+considering the repair complete. Verify the original keys are deleted or corrected and that
+affected caches recomputed. Do not delete raw rows or reset offsets to
+force the repair.
+
 ## Overview oxygen and temperature cutover
 
 `daily_health_sensor` replaces request-time raw-event decoding for oxygen and

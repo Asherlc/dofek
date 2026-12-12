@@ -5,6 +5,7 @@ import { z } from "zod";
 import {
   clickHouseDateRangePredicate,
   clickHouseRangeLowerBound,
+  clickHouseRecordedDateLowerBound,
   clickHouseToIntervalDayLowerBound,
   currentDateRangePredicate,
   dateWindowEnd,
@@ -193,9 +194,16 @@ describe("range lower-bound predicates", () => {
     );
   });
 
+  it("builds ClickHouse recorded-date predicates for finite ranges", () => {
+    expect(clickHouseRecordedDateLowerBound(90, "deduped_samples.recorded_date")).toBe(
+      "AND deduped_samples.recorded_date >= toDate(now() - toIntervalDay({days:UInt32}))",
+    );
+  });
+
   it("omits ClickHouse predicates for unbounded ranges", () => {
     expect(clickHouseRangeLowerBound(null, "activity.started_at")).toBe("");
     expect(clickHouseToIntervalDayLowerBound(null, "activity.started_at")).toBe("");
+    expect(clickHouseRecordedDateLowerBound(null, "deduped_samples.recorded_date")).toBe("");
   });
 
   it("builds ClickHouse selected-date predicates for finite ranges and omits them for unbounded ranges", () => {
