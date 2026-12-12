@@ -35,7 +35,9 @@
   refresh for the affected pairs. Check raw erasure separately.
 - **Terraform discovery.** The automatic Terraform discovery timed out at
   07:33 UTC in [run 48947293850](https://github.com/Asherlc/dofek/actions/runs/48947293850)
-  and remains unresolved. A separate web release
+  and remains unresolved. Local Terraform 1.16.6 HCP discovery also timed
+  out at TCP before TLS, and the local role rollout remains blocked. A
+  separate web release
   [48945945147](https://github.com/Asherlc/dofek/actions/runs/48945945147)
   was verified by 08:10 UTC. Check discovery from the affected runner before
   the next infrastructure release.
@@ -47,9 +49,24 @@
   not allowed.” The production identity requires the main branch and an
   approved workflow on main. Pull request builds cannot authenticate under
   that policy. This blocked CI verification. No production availability
-  impact was established. Retain the restriction and verify both jobs after
-  integrating the isolated preview builds from
-  [PR 3702](https://github.com/Asherlc/dofek/pull/3702).
+  impact was established. Retain the restriction. The trusted build
+  isolation from [PR 3702](https://github.com/Asherlc/dofek/pull/3702) on
+  `9f4368b69` subsequently passed Metro and both Storybook jobs in
+  [run 49008677816](https://github.com/Asherlc/dofek/actions/runs/49008677816),
+  with the existing OIDC restriction intact.
+- **iOS CI verification blocker.** At 18:27 UTC the hosted macOS
+  [iOS job](https://github.com/Asherlc/dofek/actions/runs/49008677816/job/150743160393)
+  stopped in **Install CocoaPods dependencies**, running
+  `cd packages/mobile/ios && pod install`. The first fatal line was
+  `[!] CDN: trunk Repo update failed - 21 error(s)`. ReachabilitySwift
+  specs on `cdn.jsdelivr.net` reported “Couldn't resolve host name”, and
+  the log shows CocoaPods adding trunk even after restoring Pods. The
+  [watchOS job](https://github.com/Asherlc/dofek/actions/runs/49008677816/job/150743160520)
+  had the same exact failure at 18:37 UTC. Independently, the exact podspec
+  URL returned HTTP 200 locally.
+  Verification was blocked and no production impact was established. The
+  runner DNS cause remains unresolved. Verify the hosted `pod install`.
+  No bypass was used.
 
 ## 2026-12-11 (UTC) — Overview nutrition read was slow
 
