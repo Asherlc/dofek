@@ -43023,6 +43023,23 @@ mutation score to 100%. Both real migration tests passed.
   uncached procedure durations with standalone HTTP requests using the
   [loading runbook](performance/loading-performance-runbook.md).
 
+## 2026-12-12 — Historical infrastructure artifacts in version control
+
+The deployment audit found saved Terraform plans and a state backup in public
+Git history. Saved operational files had been committed without a tracked-file
+gate. Credential exposure is confirmed. Unauthorized use and user impact are
+unknown. Removed saved artifacts and obsolete encrypted configuration on the
+remediation branch. CI now rejects these files. An offline comparison with
+verified historical snapshots confirmed that some credentials remained in
+use. GitHub acknowledged revocation requests. Production OIDC access was
+restricted at the issuer. Two main CI runs authenticated after the change.
+New telemetry credentials were provisioned. Confirm issuer-side retirement,
+verify the first rollout, rotate remaining credentials and audit access logs.
+Treat earlier configuration encrypted with a compromised key as exposed.
+Deleting files from the branch leaves historical copies accessible. Coordinate
+any history cleanup separately after rotation. See GitHub's
+[sensitive data remediation guidance](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository).
+
 ## 2026-12-11 (Pacific, 2026-12-12 UTC) — First-release latency and repeated discovery failure
 
 - **Latency.** At 01:17–01:18 UTC the first release `f3fbe6ea1` produced five
@@ -43048,16 +43065,3 @@ mutation score to 100%. Both real migration tests passed.
   both web replicas and the worker matched `8486478805` by digest and source,
   with no stack attempt. We marked only `8487607758` inactive
   (`auto_inactive=false`, verified 01:55:59Z).
-
-## 2026-12-12 — Historical infrastructure artifacts in version control
-
-The deployment audit found saved Terraform plans and a state backup in public
-Git history. Saved operational files had been committed without a tracked-file
-gate. Credential exposure is confirmed. Unauthorized use and user impact are
-unknown. Removed four tracked files on the remediation branch and added a CI
-check. GitHub acknowledged a revocation request. Confirm issuer-side retirement,
-rotate affected historical credentials and audit access logs. Treat older
-encrypted configuration as exposed wherever its decryption key was compromised.
-Deleting files from the branch leaves historical copies accessible. Coordinate
-any history cleanup separately after rotation. See GitHub's
-[sensitive data remediation guidance](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository).

@@ -407,7 +407,20 @@ Required app, database, ClickHouse, PeerDB, export, and mobile pipeline keys are
 listed in the deploy steps and mobile CI sections below. Missing required keys
 must fail the workflow before rollout.
 
-CI credentials also come directly from Infisical through
+Swarm uses the [GitHub job token for registry login](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+Keep the app and OTA packages linked to this repository with Actions read
+access. Check both private image pulls during the release. If a node needs
+to pull images after the [job token expires](https://docs.github.com/en/actions/concepts/security/github_token),
+use the canonical release workflow to refresh registry authorization.
+
+Keep the server and Expo [Axiom tokens](https://axiom.co/docs/restapi/endpoints/createToken)
+separate. Grant the mobile token ingest only on the log dataset. The server
+needs ingest on logs, traces and host metrics plus dataset metadata access
+for retention verification. Confirm ingestion and retention after release
+before retiring the previous token. Existing mobile binaries need a compatible
+OTA update or new build to receive the new telemetry configuration.
+
+Other CI credentials come directly from Infisical through
 [the shared OIDC action](../.github/actions/load-infisical-secrets/action.yml),
 which masks each selected value before exporting it to subsequent steps.
 Each consuming job and its reusable-workflow callers require

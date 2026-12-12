@@ -83,8 +83,12 @@ that command. Never evaluate PR config, scripts or dependencies in these jobs.
 The close handler runs from the base branch and uses the event's PR number.
 See GitHub's [workflow event security guidance](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run).
 
-Restrict the production [Infisical OIDC identity](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)
-at the issuer to repository ID `1177459554`, repository `Asherlc/dofek` and
-ref `refs/heads/main`. Job permissions alone cannot enforce this boundary.
-Separate any non-main automation from this identity before relying on it.
+The production [Infisical OIDC identity](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)
+requires repository ID `1177459554`, repository `Asherlc/dofek`, ref
+`refs/heads/main` and an approved [workflow_ref](https://docs.github.com/en/actions/reference/security/oidc).
+The allowed entry points are `ci`, `build-docker`, `deploy-web`, `deploy-terraform`,
+`version-npm`, `release-swift-packages`, `database-backup-freshness`,
+`publish-previews` and `cleanup-pr-r2` under `.github/workflows/` on main.
+Review the issuer policy before renaming one. Comment-triggered automation
+requires its own identity with access only to its own keys.
 The OCI workflow has its own identity and additional workflow and event restrictions.

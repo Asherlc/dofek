@@ -23,12 +23,12 @@ jobs:
       - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Reject tracked Terraform plan/state files
+      - name: Reject tracked Terraform plan/state/tfvars files
         run: |
           set -euo pipefail
-          tracked_terraform_artifacts="$(git ls-files -- '*.tfstate' '*.tfstate.*' '*.tfplan' 'tfplan*' '*/tfplan*')"
+          tracked_terraform_artifacts="$(git ls-files -- '*.tfstate' '*.tfstate.*' '*.tfplan' 'tfplan*' '*/tfplan*' '*.tfvars.sops')"
           if [ -n "$tracked_terraform_artifacts" ]; then
-            echo "::error::Tracked Terraform plan/state files are forbidden"
+            echo "::error::Tracked Terraform plan/state/tfvars files are forbidden"
             exit 1
           fi
 
