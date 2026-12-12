@@ -5,7 +5,7 @@ const MAX_ACCOUNT_ERASURE_BACKUP_RETENTION_DAYS = 21;
 const MAX_BACKUP_LIST_PAGES = 10_000;
 const MAX_DELETE_BATCH_SIZE = 1_000;
 const DATABASUS_BACKUP_KEY =
-  /^Health-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?:\.metadata)?(?:\.part\d{6}|\.parts)?$/;
+  /^Health-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(\.metadata(?:\.part\d{6}|\.parts)?|\.part\d{6}|\.parts)?$/;
 const MANUAL_BACKUP_KEY =
   /^manual\/health-pre-metric-stream-drop-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z\.dump$/;
 
@@ -76,8 +76,39 @@ function parseUtcTimestamp(key: string, groups: readonly string[]): Date {
   return timestamp;
 }
 
+export interface ManagedDatabaseBackupKey {
+  baseKey: string;
+  kind: "companion" | "metadata" | "payload";
+  startedAt: Date;
+}
+
+/**
+ * Parse a Databasus managed snapshot object key. Returns undefined for keys
+ * that are not managed snapshot members; a managed key with a
+ * calendar-invalid embedded timestamp throws, matching retention's strict
+ * handling. The base payload has no suffix, the exact `.metadata` companion
+ * is metadata, and every other member (chunk/manifest variants) is a
+ * companion that never satisfies payload or metadata completeness.
+ */
+export function parseManagedDatabaseBackupKey(key: string): ManagedDatabaseBackupKey | undefined {
+  const match = DATABASUS_BACKUP_KEY.exec(key);
+  if (!match) {
+    return undefined;
+  }
+  const suffix = match[7] ?? "";
+  return {
+    baseKey: key.slice(0, key.length - suffix.length),
+    kind: suffix === "" ? "payload" : suffix === ".metadata" ? "metadata" : "companion",
+    startedAt: parseUtcTimestamp(key, match.slice(1, 7)),
+  };
+}
+
 function databaseBackupStartedAt(key: string): Date {
-  const match = DATABASUS_BACKUP_KEY.exec(key) ?? MANUAL_BACKUP_KEY.exec(key);
+  const managed = parseManagedDatabaseBackupKey(key);
+  if (managed) {
+    return managed.startedAt;
+  }
+  const match = MANUAL_BACKUP_KEY.exec(key);
   if (!match) {
     throw new Error(`Unknown database backup object key: ${key}`);
   }

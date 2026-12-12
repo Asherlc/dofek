@@ -9,7 +9,12 @@ Production is healthy only when all of these conditions hold:
 
 - The `dofek_databasus` Swarm service has one desired replica and one running
   task.
-- The newest object in `dofek-db-backups` is less than 24 hours old.
+- Every snapshot tied at the most recent embedded `startedAt` in
+  `dofek-db-backups` is complete — a nonempty payload object plus its matching
+  nonempty `.metadata` companion — and each such latest snapshot's `startedAt`
+  and payload `LastModified` are strictly newer than 24 hours ago, with no
+  future snapshot or `LastModified` timestamp on its managed objects. Metadata
+  `LastModified` does not determine freshness.
 - A real restore verification has succeeded after a backup-system incident or
   configuration change.
 
@@ -33,9 +38,30 @@ Run the same check locally with Infisical-provided R2 credentials:
 pnpm tsx scripts/with-env.ts -- pnpm check:database-backup-freshness
 ```
 
-The command lists every page in `dofek-db-backups`, validates each returned
-timestamp, and fails when the bucket is empty or the newest object is at least
-24 hours old. R2 implements the S3 `ListObjectsV2` operation, including
+The command lists every page in `dofek-db-backups` and groups objects by
+Databasus snapshot key (`Health-YYYYMMDD-HHmmss-<uuid>`, named from the UTC
+snapshot start:
+<https://github.com/databasus/databasus/blob/v3.32.1/backend/internal/features/backups/backups/core/model.go#L50-L58>).
+Newest-snapshot selection groups by that embedded start time. As an
+additional integrity check, every managed snapshot object must carry a
+valid, non-future `LastModified` timestamp. Freshness requires each snapshot
+tied at the newest `startedAt` to be complete (nonempty payload plus matching
+nonempty `.metadata` companion) and to have both its `startedAt` and its
+payload `LastModified` strictly newer than 24 hours ago; metadata
+`LastModified` is not a freshness indicator. The check fails closed when the
+bucket has no snapshots, when a snapshot key carries a malformed calendar
+timestamp, when a managed object has a future snapshot or `LastModified`
+timestamp or a missing/malformed `LastModified`, when any tied newest
+snapshot is incomplete, or when any latest snapshot started at least 24 hours
+ago or has a payload `LastModified` at least 24 hours old. A `.metadata` file,
+a `manual/...dump` operator snapshot, or any other stray object is never
+accepted as a payload.
+Databasus uploads through S3 multipart upload and completes to the single
+snapshot object
+(<https://github.com/databasus/databasus/blob/v3.32.1/backend/internal/features/storages/models/s3/model.go>),
+so `.partNNNNNN` chunk objects and the `.parts` manifest count as companions
+of the same snapshot but do not by themselves satisfy payload or metadata
+completeness. R2 implements the S3 `ListObjectsV2` operation, including
 continuation tokens:
 <https://developers.cloudflare.com/r2/api/s3/api/#implemented-object-level-operations>.
 The AWS SDK returns at most 1,000 objects per request, so the continuation loop
