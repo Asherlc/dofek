@@ -386,7 +386,9 @@ recording_app_candidates AS (
   WHERE matched.recording_app_match IS NOT null
 ),
 
-inferred_recording_origin AS (
+-- Materialize so the recording-app matches are computed once instead of being
+-- re-evaluated for every activity group that joins to this CTE.
+inferred_recording_origin AS MATERIALIZED (
   SELECT
     candidates.group_id,
     candidates.recording_activity_id,
