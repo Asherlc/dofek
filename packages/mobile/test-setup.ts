@@ -805,6 +805,7 @@ vi.mock("expo-updates", () => ({
 // ── WHOOP BLE native module mock ───────────────────────────────────
 vi.mock("./modules/whoop-ble", () => ({
   configureUpload: vi.fn().mockResolvedValue(undefined),
+  logWhoopUploadAuth: vi.fn(),
   addCaptureErrorListener: vi.fn(() => ({ remove: vi.fn() })),
   flushUploads: vi.fn().mockResolvedValue(undefined),
   disableUploads: vi.fn().mockResolvedValue(undefined),

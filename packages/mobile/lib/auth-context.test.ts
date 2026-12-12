@@ -1,7 +1,7 @@
 import { onlineManager } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { AppState } from "react-native";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { useAuth } from "./auth-context";
 import { defaultUser, importAuthApis, waitForAuthLoaded, wrapper } from "./auth-context.test-setup";
 
@@ -1066,5 +1066,150 @@ describe("auth-context", () => {
       mockGetSavedSessionUser.mockReset().mockResolvedValue(null);
       mockSaveSessionUser.mockReset().mockResolvedValue();
     }
+  });
+
+  describe("whoop upload auth telemetry", () => {
+    const uuidPattern =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    let mockLogWhoopUploadAuth: Mock<typeof import("../modules/whoop-ble")["logWhoopUploadAuth"]>;
+
+    beforeEach(async () => {
+      vi.clearAllMocks();
+      AppState.currentState = "active";
+      mockGetSavedSessionUser.mockResolvedValue(null);
+      const whoopBle = await import("../modules/whoop-ble");
+      mockLogWhoopUploadAuth = vi.mocked(whoopBle.logWhoopUploadAuth);
+      mockLogWhoopUploadAuth.mockClear();
+    });
+
+    it("emits restored_cached then verified with the same per-credential diagnostic ID", async () => {
+      const { getSessionToken, fetchCurrentUser } = await importAuthApis();
+      vi.mocked(getSessionToken).mockResolvedValue("token-1");
+      mockGetSavedSessionUser.mockResolvedValue(defaultUser);
+      vi.mocked(fetchCurrentUser).mockResolvedValue(defaultUser);
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+
+      await waitFor(() => {
+        expect(mockLogWhoopUploadAuth).toHaveBeenCalledWith("verified", expect.any(String));
+      });
+      const diagnosticId = result.current.whoopUploadDiagnosticId;
+      expect(diagnosticId).toMatch(uuidPattern);
+      expect(mockLogWhoopUploadAuth.mock.calls).toEqual([
+        ["restored_cached", diagnosticId],
+        ["verified", diagnosticId],
+      ]);
+    });
+
+    it("emits rejected and clears the diagnostic ID when the server rejects the restored token", async () => {
+      const { getSessionToken, fetchCurrentUser } = await importAuthApis();
+      vi.mocked(getSessionToken).mockResolvedValue("token-1");
+      vi.mocked(fetchCurrentUser).mockResolvedValue(null);
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+
+      await waitFor(() => {
+        expect(result.current.isLoading).toBe(false);
+      });
+      expect(mockLogWhoopUploadAuth).toHaveBeenCalledWith(
+        "rejected",
+        expect.stringMatching(uuidPattern),
+      );
+      expect(mockLogWhoopUploadAuth).not.toHaveBeenCalledWith("verified", expect.anything());
+      expect(result.current.whoopUploadDiagnosticId).toBeNull();
+    });
+
+    it("keeps the diagnostic ID for the same token and rotates it only on token change", async () => {
+      const { getSessionToken, fetchCurrentUser } = await importAuthApis();
+      vi.mocked(getSessionToken).mockResolvedValue("token-1");
+      vi.mocked(fetchCurrentUser).mockResolvedValue(defaultUser);
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => {
+        expect(mockLogWhoopUploadAuth).toHaveBeenCalledWith("verified", expect.any(String));
+      });
+      const firstDiagnosticId = result.current.whoopUploadDiagnosticId;
+      expect(firstDiagnosticId).toMatch(uuidPattern);
+
+      await act(async () => result.current.onLoginSuccess("token-1"));
+      expect(result.current.whoopUploadDiagnosticId).toBe(firstDiagnosticId);
+
+      await act(async () => result.current.onLoginSuccess("token-2"));
+      const rotatedDiagnosticId = result.current.whoopUploadDiagnosticId;
+      expect(rotatedDiagnosticId).toMatch(uuidPattern);
+      expect(rotatedDiagnosticId).not.toBe(firstDiagnosticId);
+      expect(mockLogWhoopUploadAuth).toHaveBeenLastCalledWith("verified", rotatedDiagnosticId);
+    });
+
+    it("emits logout with the current diagnostic ID before clearing it", async () => {
+      const { getSessionToken, fetchCurrentUser, logout: authLogout } = await importAuthApis();
+      vi.mocked(getSessionToken).mockResolvedValue("token-1");
+      vi.mocked(fetchCurrentUser).mockResolvedValue(defaultUser);
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => {
+        expect(mockLogWhoopUploadAuth).toHaveBeenCalledWith("verified", expect.any(String));
+      });
+      const diagnosticId = result.current.whoopUploadDiagnosticId;
+      mockLogWhoopUploadAuth.mockClear();
+      vi.mocked(authLogout).mockClear();
+
+      await act(async () => result.current.logout());
+
+      expect(mockLogWhoopUploadAuth).toHaveBeenCalledWith("logout", diagnosticId);
+      expect(vi.mocked(authLogout).mock.invocationCallOrder[0]).toBeGreaterThan(
+        mockLogWhoopUploadAuth.mock.invocationCallOrder[0] ?? 0,
+      );
+      expect(result.current.whoopUploadDiagnosticId).toBeNull();
+      expect(result.current.sessionToken).toBeNull();
+    });
+
+    it("emits logout before clearing the session token when no token is active", async () => {
+      const { clearSessionToken } = await importAuthApis();
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => {
+        expect(result.current.isLoading).toBe(false);
+      });
+      mockLogWhoopUploadAuth.mockClear();
+      vi.mocked(clearSessionToken).mockClear();
+
+      await act(async () => result.current.logout());
+
+      expect(mockLogWhoopUploadAuth).toHaveBeenCalledWith("logout", null);
+      expect(vi.mocked(clearSessionToken).mock.invocationCallOrder[0]).toBeGreaterThan(
+        mockLogWhoopUploadAuth.mock.invocationCallOrder[0] ?? 0,
+      );
+    });
+
+    it("does not emit verified for a stale restore superseded by a fresh login", async () => {
+      const { getSessionToken, fetchCurrentUser } = await importAuthApis();
+      vi.mocked(getSessionToken).mockResolvedValue("stale-token");
+      let resolveStaleFetch: ((user: typeof defaultUser) => void) | undefined;
+      vi.mocked(fetchCurrentUser).mockImplementationOnce(
+        () =>
+          new Promise<typeof defaultUser>((resolve) => {
+            resolveStaleFetch = resolve;
+          }),
+      );
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => {
+        expect(fetchCurrentUser).toHaveBeenCalled();
+      });
+
+      vi.mocked(fetchCurrentUser).mockResolvedValue(defaultUser);
+      await act(async () => result.current.onLoginSuccess("fresh-token"));
+      const freshDiagnosticId = result.current.whoopUploadDiagnosticId;
+      expect(freshDiagnosticId).toMatch(uuidPattern);
+
+      resolveStaleFetch?.(defaultUser);
+      await act(async () => undefined);
+
+      const verifiedCalls = mockLogWhoopUploadAuth.mock.calls.filter(
+        ([event]) => event === "verified",
+      );
+      expect(verifiedCalls).toEqual([["verified", freshDiagnosticId]]);
+    });
   });
 });

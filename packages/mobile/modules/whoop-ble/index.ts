@@ -447,6 +447,18 @@ export interface WhoopUploadContext {
   serverURL: string;
   token: string;
   headers: Record<string, string>;
+  /** Random per-credential diagnostic ID for upload-auth telemetry; never sent to the server. */
+  diagnosticId?: string;
+}
+
+export type WhoopUploadAuthEvent = "restored_cached" | "verified" | "rejected" | "logout";
+
+/** Record privacy-safe upload-auth lifecycle evidence through the native Sentry log channel. */
+export function logWhoopUploadAuth(
+  event: WhoopUploadAuthEvent,
+  diagnosticId?: string | null,
+): void {
+  WhoopBleModule.logWhoopUploadAuth(event, diagnosticId ?? null);
 }
 
 /** Configure account-bound native delivery before starting capture. */
