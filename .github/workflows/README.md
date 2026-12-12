@@ -28,6 +28,34 @@ These are labels, not folders or hidden workflows.
 - **Reusable / …**: check, build, reporting and deployment helpers. Their
   individual job names remain stable; start with CI or Release / Production.
 
+## Workflow identities
+
+The production [Infisical OIDC identity](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)
+requires repository ID `1177459554`, repository `Asherlc/dofek`, ref
+`refs/heads/main` and an approved [workflow_ref](https://docs.github.com/en/actions/reference/security/oidc).
+The allowed entry points are `ci`, `build-docker`, `deploy-web`, `deploy-terraform`,
+`version-npm`, `release-swift-packages`, `database-backup-freshness`,
+`publish-previews` and `cleanup-pr-r2` under `.github/workflows/` on main.
+Review the issuer policy before renaming one. Comment-triggered automation
+requires its own identity with access only to its own keys.
+The OCI workflow has its own identity and additional workflow and event restrictions.
+
+### OpenCode comment automation
+
+Owners and collaborators can use `/oc` or `/opencode` in an issue or pull
+request conversation. [Automation / OpenCode](opencode.yml) runs on new
+[conversation comments](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#issue_comment)
+on the default branch. GitHub runs [inline review events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_review_comment)
+against a PR merge ref, so inline comments cannot trigger this job.
+
+The [Infisical OIDC identity](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)
+requires this repository and its ID, `issue_comment`, `refs/heads/main` and
+the exact `opencode.yml` workflow ref on main. It has viewer access only to
+Dofek OpenCode. Keep `OPENCODE_API_KEY` as the project's only secret, in the
+root of `prod`. After changing the identity or workflow, verify an authorized
+conversation command reaches the OpenCode step and an ordinary comment
+skips the job.
+
 ## Exact source and artifact handoff
 
 The iOS CI archive, signed release archive, and TestFlight export use
@@ -82,29 +110,3 @@ only substitutes the export because the pinned eoas publisher always invokes
 that command. Never evaluate PR config, scripts or dependencies in these jobs.
 The close handler runs from the base branch and uses the event's PR number.
 See GitHub's [workflow event security guidance](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run).
-
-The production [Infisical OIDC identity](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)
-requires repository ID `1177459554`, repository `Asherlc/dofek`, ref
-`refs/heads/main` and an approved [workflow_ref](https://docs.github.com/en/actions/reference/security/oidc).
-The allowed entry points are `ci`, `build-docker`, `deploy-web`, `deploy-terraform`,
-`version-npm`, `release-swift-packages`, `database-backup-freshness`,
-`publish-previews` and `cleanup-pr-r2` under `.github/workflows/` on main.
-Review the issuer policy before renaming one. Comment-triggered automation
-requires its own identity with access only to its own keys.
-The OCI workflow has its own identity and additional workflow and event restrictions.
-
-### OpenCode comment automation
-
-Owners and collaborators can use `/oc` or `/opencode` in an issue or pull
-request conversation. [Automation / OpenCode](opencode.yml) runs on new
-[conversation comments](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#issue_comment)
-on the default branch. GitHub runs [inline review events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_review_comment)
-against a PR merge ref, so inline comments cannot trigger this job.
-
-The [Infisical OIDC identity](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)
-requires this repository and its ID, `issue_comment`, `refs/heads/main` and
-the exact `opencode.yml` workflow ref on main. It has viewer access only to
-Dofek OpenCode. Keep `OPENCODE_API_KEY` as the project's only secret, in the
-root of `prod`. After changing the identity or workflow, verify an authorized
-conversation command reaches the OpenCode step and an ordinary comment
-skips the job.

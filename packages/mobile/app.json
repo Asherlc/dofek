@@ -142,6 +142,11 @@
               {
                 "name": "ExpoSleepWidget",
                 "path": "../modules/sleep-widget/ios"
+              },
+              {
+                "name": "ReachabilitySwift",
+                "git": "https://github.com/ashleymills/Reachability.swift.git",
+                "commit": "21d1dc412cfecbe6e34f1f4c4eb88d3f912654a6"
               }
             ]
           }

@@ -43023,6 +43023,23 @@ mutation score to 100%. Both real migration tests passed.
   uncached procedure durations with standalone HTTP requests using the
   [loading runbook](performance/loading-performance-runbook.md).
 
+## 2026-12-12 — iOS CI failed during ReachabilitySwift resolution
+
+The [iOS Native Build](https://github.com/Asherlc/dofek/actions/runs/49006720946/job/150736496810)
+blocked the mobile and overall CI gates before compilation. There was no
+production rollout. During `cd packages/mobile/ios && pod install`, CocoaPods
+reported `[!] CDN: trunk Repo update failed - 21 error(s):`. All 21 failures
+were DNS errors resolving `cdn.jsdelivr.net` for ReachabilitySwift podspecs.
+The cause of the runner's DNS failure remains unknown.
+
+Expo Updates declares ReachabilitySwift without a source, so a cold
+[CocoaPods resolver](https://github.com/CocoaPods/Core/blob/1.16.2/lib/cocoapods-core/cdn_source.rb#L107-L142)
+requested every missing version. The [Expo configuration](../packages/mobile/app.json)
+now selects the [5.2.4 source commit](https://github.com/ashleymills/Reachability.swift/commit/21d1dc412cfecbe6e34f1f4c4eb88d3f912654a6).
+A clean prebuild and empty CocoaPods cache resolved that commit without
+fetching ReachabilitySwift specs from the CDN. GitHub access is still required.
+Recheck the source pin when upgrading Expo Updates.
+
 ## 2026-12-12 — Historical infrastructure artifacts in version control
 
 The deployment audit found saved Terraform plans and a state backup in public
