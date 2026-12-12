@@ -42853,6 +42853,41 @@ mutation score to 100%. Both real migration tests passed.
   conclusively failed before publication. DOFEK-SERVER-83 remains unresolved
   while the remaining metric-stream receipts are pending.
 
+## 2026-12-11 (UTC) — Ghost Sessions detail read scanned wide source payloads twice
+
+- **Impact.** At 02:09:30 UTC, the Activity Detail batch took 13.474 s and
+  the Ghost Sessions procedure took 13.463 s. The panel stayed pending while
+  its database call spent 0.593 s in the application queue and 12.754 s
+  executing over HTTP. Six sampled calls took 5.98–19.32 s over five days.
+- **Cause.** The matching ClickHouse text log showed two reads of all 255
+  source-table marks across eight parts. The GPS projection read three marks.
+  CPU samples show string decompression and filtering, and the raw metadata
+  column held 224.6 MB compressed (1.85 GB uncompressed). The query evaluated
+  its members subquery twice. The user and group filters could not use the
+  table's activity ID sorting key to prune those reads.
+- **Fix.** The track evidence query uses FINAL to find member IDs from narrow
+  columns, then uses those IDs on the payload read. It applies the original
+  eligibility filters, signatures, marker checks, and erasure checks and
+  shares the scoped member result across both consumers. The two source
+  reads share a snapshot under the deployed ClickHouse default.
+  [Materialized WITH expressions](https://clickhouse.com/docs/reference/statements/select/with#materialized-common-table-expressions)
+  · [Snapshot behavior](https://clickhouse.com/blog/clickhouse-release-25-06#single-snapshot-for-select)
+- **Validation.** On the pinned local engine, the new regression failed at
+  69,397,473 bytes against a 16 MiB budget. It passes with the final query,
+  which read 776,096 bytes on an equivalent fixture. The larger synthetic
+  comparison with 17,823 unrelated rows measured 3,587 ms for the old query
+  and 68 ms for the combined prototype. The synthetic fixture used one
+  merged part and different payload compression. Focused integration tests
+  passed for the selected activity, comparisons, consent, history limits,
+  stale evidence, and erasure.
+  [Query-log counters](https://clickhouse.com/docs/reference/system-tables/query_log)
+- **Release and follow-up.** The sample predates the live 67974997a web
+  release, which still uses the same read. Axiom saw zero Ghost Sessions
+  requests from 18:04 to 23:26 UTC. Production impact remains to be measured
+  after rollout. Correlate a new Axiom span with the database text log by
+  query ID and compare execution time and marks read.
+  [ClickHouse text log](https://clickhouse.com/docs/reference/system-tables/text_log)
+
 ## 2026-12-11 (UTC) — Slow activity and sensor reads after the latency release
 
 - Between 18:09 and 21:43 UTC on server revision `67974997a`, Axiom recorded

@@ -72,7 +72,7 @@ export async function readGhostTrackEvidence(query: EvidenceQuery, keys: Evidenc
       WHERE lower(hex(SHA256(toString({userId:UUID})))) NOT IN (
         SELECT user_hash FROM ${ACCOUNT_ERASURE_FENCE_TABLE} FINAL
       )
-    ), ${ghostTrackInputVersionsSql("owned_keys")}, checked_members AS MATERIALIZED (
+    ), ${ghostTrackInputVersionsSql("owned_keys", { narrowMemberDiscovery: true })}, checked_members AS MATERIALIZED (
       SELECT assumeNotNull(user_id) AS user_id, assumeNotNull(activity_id) AS activity_id,
         arrayJoin(eligible_member_ids) AS member_activity_id FROM members
     ), ${ghostLocationMemberMarkersSql("checked_members")}, checked_index AS (
