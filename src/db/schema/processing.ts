@@ -133,6 +133,17 @@ export const processingStageEvent = fitness.table(
       table.datasetKey,
       table.sequence.desc(),
     ),
+    // Supports latest-summary discovery for the append-only stage ledger:
+    // one row per (stage, operation, dataset) via DISTINCT ON ordered by sequence.
+    index("processing_stage_event_stage_summary_idx")
+      .on(
+        table.stage,
+        table.operationId,
+        table.datasetKey,
+        table.sequence.desc().nullsLast(),
+        table.status,
+      )
+      .where(sql`${table.modelName} IS NULL AND ${table.stage} IN ('analytics', 'cache_refresh')`),
     check(
       "processing_stage_event_stage_valid",
       sql`${table.stage} IN ('ingest', 'canonical_commit', 'cdc', 'analytics', 'cache_refresh')`,

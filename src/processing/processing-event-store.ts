@@ -363,28 +363,48 @@ function mapOperationDataset(
   return { operationId: row.operation_id, datasetKey: row.dataset_key };
 }
 
+const latestAnalyticsCte = sql`latest_analytics AS (
+  SELECT DISTINCT ON (event.operation_id, event.dataset_key)
+    event.operation_id,
+    event.dataset_key,
+    event.status
+  FROM fitness.processing_stage_event event
+  WHERE event.stage = 'analytics'
+    AND event.model_name IS NULL
+  ORDER BY event.operation_id, event.dataset_key, event.sequence DESC NULLS LAST
+)`;
+
 export async function listProcessingDatasetsAwaitingAnalytics(
   database: SchemaExecutionDatabase,
 ): Promise<ProcessingOperationDataset[]> {
   const rows = await executeWithSchema(
     database,
     operationDatasetRowSchema,
-    sql`SELECT DISTINCT output.operation_id, output.dataset_key
-        FROM fitness.processing_operation_output output
+    sql`WITH ${latestAnalyticsCte},
+        candidates AS MATERIALIZED (
+          SELECT DISTINCT output.operation_id, output.dataset_key
+          FROM fitness.processing_operation_output output
+          LEFT JOIN latest_analytics latest
+            ON latest.operation_id = output.operation_id
+              AND latest.dataset_key = output.dataset_key
+          WHERE coalesce(latest.status, '') NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')
+        )
+        SELECT candidate.operation_id, candidate.dataset_key
+        FROM candidates candidate
         WHERE (
           SELECT ingest.status
           FROM fitness.processing_stage_event ingest
-          WHERE ingest.operation_id = output.operation_id
+          WHERE ingest.operation_id = candidate.operation_id
             AND ingest.stage = 'ingest'
-            AND (ingest.dataset_key IS NULL OR ingest.dataset_key = output.dataset_key)
+            AND (ingest.dataset_key IS NULL OR ingest.dataset_key = candidate.dataset_key)
           ORDER BY ingest.sequence DESC
           LIMIT 1
         ) = 'succeeded'
           AND NOT EXISTS (
             SELECT 1
             FROM fitness.processing_operation_output required_output
-            WHERE required_output.operation_id = output.operation_id
-              AND required_output.dataset_key = output.dataset_key
+            WHERE required_output.operation_id = candidate.operation_id
+              AND required_output.dataset_key = candidate.dataset_key
               AND coalesce((
                 SELECT cdc.status
                 FROM fitness.processing_stage_event cdc
@@ -396,17 +416,7 @@ export async function listProcessingDatasetsAwaitingAnalytics(
                 LIMIT 1
               ), '') NOT IN ('succeeded', 'skipped')
           )
-          AND coalesce((
-            SELECT analytics.status
-            FROM fitness.processing_stage_event analytics
-            WHERE analytics.operation_id = output.operation_id
-              AND analytics.dataset_key = output.dataset_key
-              AND analytics.stage = 'analytics'
-              AND analytics.model_name IS NULL
-            ORDER BY analytics.sequence DESC
-            LIMIT 1
-          ), '') NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')
-        ORDER BY output.operation_id, output.dataset_key`,
+        ORDER BY candidate.operation_id, candidate.dataset_key`,
   );
   return rows.map(mapOperationDataset);
 }
@@ -417,31 +427,35 @@ export async function listProcessingDatasetsAwaitingCacheRefresh(
   const rows = await executeWithSchema(
     database,
     cacheRefreshTargetRowSchema,
-    sql`SELECT DISTINCT output.operation_id, output.dataset_key, operation.user_id
-        FROM fitness.processing_operation_output output
-        INNER JOIN fitness.processing_operation operation ON operation.id = output.operation_id
-        WHERE operation.user_id IS NOT NULL
-          AND (
-          SELECT analytics.status
-          FROM fitness.processing_stage_event analytics
-          WHERE analytics.operation_id = output.operation_id
-            AND analytics.dataset_key = output.dataset_key
-            AND analytics.stage = 'analytics'
-            AND analytics.model_name IS NULL
-          ORDER BY analytics.sequence DESC
-          LIMIT 1
-        ) IN ('succeeded', 'skipped')
-          AND coalesce((
-            SELECT cache_refresh.status
-            FROM fitness.processing_stage_event cache_refresh
-            WHERE cache_refresh.operation_id = output.operation_id
-              AND cache_refresh.dataset_key = output.dataset_key
-              AND cache_refresh.stage = 'cache_refresh'
-              AND cache_refresh.model_name IS NULL
-            ORDER BY cache_refresh.sequence DESC
-            LIMIT 1
-          ), '') NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')
-        ORDER BY output.operation_id, output.dataset_key`,
+    sql`WITH ${latestAnalyticsCte},
+        latest_cache_refresh AS (
+          SELECT DISTINCT ON (event.operation_id, event.dataset_key)
+            event.operation_id,
+            event.dataset_key,
+            event.status
+          FROM fitness.processing_stage_event event
+          WHERE event.stage = 'cache_refresh'
+            AND event.model_name IS NULL
+          ORDER BY event.operation_id, event.dataset_key, event.sequence DESC NULLS LAST
+        ),
+        pending AS MATERIALIZED (
+          SELECT a.operation_id, a.dataset_key
+          FROM latest_analytics a
+          LEFT JOIN latest_cache_refresh c USING (operation_id, dataset_key)
+          WHERE a.status IN ('succeeded', 'skipped')
+            AND coalesce(c.status, '') NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')
+        )
+        SELECT p.operation_id, p.dataset_key, o.user_id
+        FROM pending p
+        JOIN fitness.processing_operation o ON o.id = p.operation_id
+        WHERE o.user_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1
+            FROM fitness.processing_operation_output output
+            WHERE output.operation_id = p.operation_id
+              AND output.dataset_key = p.dataset_key
+          )
+        ORDER BY p.operation_id, p.dataset_key`,
   );
   return rows.map((row) => ({ ...mapOperationDataset(row), userId: row.user_id }));
 }

@@ -422,4 +422,233 @@ describe("processing event store (integration)", () => {
       userId,
     });
   });
+
+  it("treats the latest analytics and cache summaries as authoritative across retries and reopens", async () => {
+    const operation = await createOperation();
+    await recordProcessingOutput(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      outputPath: "relational",
+    });
+    const append = (
+      stage: "ingest" | "cdc" | "analytics" | "cache_refresh",
+      status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped",
+      extra: { outputPath?: "relational" | "metric_stream" } = {},
+    ) =>
+      appendProcessingStageEvent(testContext.db, {
+        operationId: operation.id,
+        datasetKey: "activity",
+        stage,
+        status,
+        ...extra,
+        idempotencyKey: `${stage}-${status}-${randomUUID()}`,
+      });
+    await append("ingest", "succeeded");
+    await append("cdc", "succeeded", { outputPath: "relational" });
+
+    await append("analytics", "skipped");
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).not.toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+
+    // A newer queued summary reopens the dataset for another analytics attempt.
+    await append("analytics", "queued");
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+
+    await append("analytics", "succeeded");
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).not.toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+      userId,
+    });
+
+    await append("cache_refresh", "succeeded");
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).not.toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+      userId,
+    });
+
+    // A newer running cache summary reopens the dataset for cache refresh again.
+    await append("cache_refresh", "running");
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+      userId,
+    });
+  });
+
+  it("accepts a global null-dataset ingest until a newer dataset ingest supersedes it", async () => {
+    const operation = await createOperation();
+    await recordProcessingOutput(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      outputPath: "relational",
+    });
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      stage: "ingest",
+      status: "succeeded",
+      idempotencyKey: `global-ingest-${randomUUID()}`,
+    });
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "cdc",
+      status: "succeeded",
+      outputPath: "relational",
+      idempotencyKey: `global-cdc-${randomUUID()}`,
+    });
+
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "ingest",
+      status: "failed",
+      idempotencyKey: `dataset-ingest-${randomUUID()}`,
+    });
+
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).not.toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+  });
+
+  it("waits for every output path cdc to succeed before selecting a dataset for analytics", async () => {
+    const operation = await createOperation();
+    await recordProcessingOutput(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      outputPath: "relational",
+    });
+    await recordProcessingOutput(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      outputPath: "metric_stream",
+    });
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "ingest",
+      status: "succeeded",
+      idempotencyKey: `extra-path-ingest-${randomUUID()}`,
+    });
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "cdc",
+      status: "succeeded",
+      outputPath: "relational",
+      idempotencyKey: `extra-path-cdc-relational-${randomUUID()}`,
+    });
+
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).not.toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "cdc",
+      status: "succeeded",
+      outputPath: "metric_stream",
+      idempotencyKey: `extra-path-cdc-metric-${randomUUID()}`,
+    });
+
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+  });
+
+  it("ignores per-model analytics and cache statuses when selecting summary candidates", async () => {
+    const operation = await createOperation();
+    await recordProcessingOutput(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      outputPath: "relational",
+    });
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "ingest",
+      status: "succeeded",
+      idempotencyKey: `per-model-ingest-${randomUUID()}`,
+    });
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "cdc",
+      status: "succeeded",
+      outputPath: "relational",
+      idempotencyKey: `per-model-cdc-${randomUUID()}`,
+    });
+
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "analytics",
+      status: "succeeded",
+      modelName: "some-model",
+      idempotencyKey: `per-model-analytics-${randomUUID()}`,
+    });
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "analytics",
+      status: "succeeded",
+      idempotencyKey: `summary-analytics-${randomUUID()}`,
+    });
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+      userId,
+    });
+
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "cache_refresh",
+      status: "succeeded",
+      modelName: "some-model",
+      idempotencyKey: `per-model-cache-${randomUUID()}`,
+    });
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+      userId,
+    });
+
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "cache_refresh",
+      status: "succeeded",
+      idempotencyKey: `summary-cache-${randomUUID()}`,
+    });
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).not.toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+      userId,
+    });
+  });
 });

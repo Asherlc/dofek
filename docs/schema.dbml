@@ -2087,6 +2087,7 @@ table fitness.processing_stage_event {
     (operation_id, sequence) [name: 'processing_stage_event_operation_sequence_idx']
     (operation_id, stage, dataset_key, output_path, model_name, sequence) [name: 'processing_stage_event_latest_idx']
     (dataset_key, sequence) [name: 'processing_stage_event_dataset_sequence_idx']
+    (stage, operation_id, dataset_key, sequence, status) [name: 'processing_stage_event_stage_summary_idx']
 
 
 

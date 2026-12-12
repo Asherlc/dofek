@@ -1450,6 +1450,13 @@
       "when": 1797036369584,
       "tag": "0206_inferred_origin_group_bounds",
       "breakpoints": true
+    },
+    {
+      "idx": 207,
+      "version": "7",
+      "when": 1797036369585,
+      "tag": "0207_processing_stage_summary_idx",
+      "breakpoints": true
     }
   ]
 }
