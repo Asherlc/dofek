@@ -25,3 +25,4 @@ export const SingleObservation: Story = {
     },
   },
 };
+export const Imperial: Story = { args: { units: new UnitConverter("imperial") } };
