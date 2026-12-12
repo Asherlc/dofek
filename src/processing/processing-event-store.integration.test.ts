@@ -406,6 +406,7 @@ describe("processing event store (integration)", () => {
     expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).not.toContainEqual({
       operationId: operation.id,
       datasetKey: "activity",
+      userId,
     });
 
     await appendProcessingStageEvent(testContext.db, {
@@ -421,6 +422,38 @@ describe("processing event store (integration)", () => {
       datasetKey: "activity",
       userId,
     });
+  });
+
+  it("requires a matching processing output before awaiting cache refresh", async () => {
+    const operation = await createOperation();
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "analytics",
+      status: "succeeded",
+      idempotencyKey: `analytics-without-output-${randomUUID()}`,
+    });
+    const target = { operationId: operation.id, datasetKey: "activity" as const, userId };
+
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).not.toContainEqual(
+      target,
+    );
+
+    await recordProcessingOutput(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "hiking",
+      outputPath: "relational",
+    });
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).not.toContainEqual(
+      target,
+    );
+
+    await recordProcessingOutput(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      outputPath: "relational",
+    });
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).toContainEqual(target);
   });
 
   it("treats the latest analytics and cache summaries as authoritative across retries and reopens", async () => {

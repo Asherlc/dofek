@@ -1,5 +1,45 @@
 # Production Incident Baseline
 
+## 2026-12-12 (UTC) — Analytics worker blocked the live sink and provider inventory counts diverged
+
+- **Impact and evidence.** The analytics worker blocked the live ClickHouse sink.
+  The live sink committed offset stayed at 311664712 from 15:29 to 15:36 UTC and
+  lag reached 958241 at 15:32. The Axiom batch finished at 15:37:12 after 548.14s.
+  At 16:36 UTC `pg_blocking_pids` again showed a 506s advisory wait behind
+  analytics. The broker caught up at 16:41:05 UTC at offset 312726044.
+  [Freshness checks](metric-stream-redpanda-r2-runbook.md#freshness-checks)
+- **Cause.** Source query discovery took 89.3s and `deduped_activities` spanned
+  about 321M sensor rows. The evidence does not attribute every second of the
+  batch or the later advisory wait to one query. This was a visibility delay.
+  No data loss was established.
+- **Local change and follow-up.** Local discovery, scope and grouping changes
+  address the source query path. They have not been deployed. After release,
+  monitor live sink lag and advisory waits during analytics runs and verify
+  the committed offset advances to the topic head.
+  [Metric stream runbook](metric-stream-redpanda-r2-runbook.md#freshness-checks)
+- **Provider inventory discrepancy.** At 16:22 UTC production PostgreSQL held
+  613 food entries and 772 health events while ClickHouse held 614 and 1029
+  active FINAL rows. The difference was 1 food and 257 health tombstones.
+  Each tombstone carried a zero UUID and an empty provider and shared an id
+  with a real row under another sorting key. Confirmed extra counts appeared
+  in three served `provider_stats` pairs. The latest version by id matched
+  the PostgreSQL digest. New readers that select the latest version by id
+  were tested locally. None of the three pairs was dirty at 16:29 UTC.
+  No production mutation was made.
+- **Provider change state and remaining work.** The materialized views in
+  [0059_provider_change_state.ts](../src/db/clickhouse-migrations/0059_provider_change_state.ts)
+  key changes by the incoming user and provider. A correction to a new sorting
+  key does not dirty the old key. ClickHouse documents this replacement risk
+  in its [PostgreSQL to ClickHouse modeling guidance](https://clickhouse.com/blog/postgres-to-clickhouse-data-modeling-tips-v2).
+  After deployment, invalidate the old keys and run a verified targeted
+  refresh for the affected pairs. Check raw erasure separately.
+- **Terraform discovery.** The automatic Terraform discovery timed out at
+  07:33 UTC in [run 48947293850](https://github.com/Asherlc/dofek/actions/runs/48947293850)
+  and remains unresolved. A separate web release
+  [48945945147](https://github.com/Asherlc/dofek/actions/runs/48945945147)
+  was verified by 08:10 UTC. Check discovery from the affected runner before
+  the next infrastructure release.
+
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength requests still built source links for every group
 
 - **Impact.** At 06:04 UTC the median of three Axiom connector requests each was 605 ms for Trends, 869 ms for activity search
