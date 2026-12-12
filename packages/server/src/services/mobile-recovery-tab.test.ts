@@ -493,6 +493,17 @@ describe("loadMobileRecoveryTab", () => {
       latest_skin_temp: 33.4,
     });
     expect(predictionSpy).toHaveBeenCalledWith(90, "2026-03-28", 75.5);
+
+    const refreshNote =
+      "Sensor readings refresh every 15 minutes. After a large sync, changes and deletions can take several cycles to appear.";
+    const spo2Status = result.healthStatus.find((status) => status.metric === "spo2");
+    const skinTemperatureStatus = result.healthStatus.find(
+      (status) => status.metric === "skin_temperature",
+    );
+    const stepsStatus = result.healthStatus.find((status) => status.metric === "steps");
+    expect(spo2Status?.explanation).toContain(refreshNote);
+    expect(skinTemperatureStatus?.explanation).toContain(refreshNote);
+    expect(stepsStatus?.explanation).not.toContain(refreshNote);
   });
 
   describe("mutation killers", () => {
