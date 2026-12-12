@@ -504,6 +504,36 @@
   [Sensor-records router](../packages/server/src/routers/whoop-ble-sync.ts) ·
   [Background uploader](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift)
 
+- **December 12 follow-up (IMU stream).** At 12:32 UTC on native release
+  `a00dfce47`, HTTP 200 was returned but the phone reported
+  `NSURLErrorNetworkConnectionLost` (-1005), leaving the motion upload queued.
+  Sentry and Axiom correlation confirmed the server published the same reservation
+  twice. The phone validated the retry and retired the reservation 37 seconds
+  later.
+  [December 12 motion-upload evidence](incidents/2026-12-12-whoop-motion-upload-evidence.md)
+
+  The Dec 10–12 instrumented IMU cohort has 45 connection-loss attempts across
+  34 reservations. All 34 had matched broker publication and mobile retirement.
+  Seven had repeat publication. 42 attempts recorded zero response-body bytes.
+  Three HTTP 200 attempts each recorded 44 transferred response-body bytes with
+  no response-end timestamp. Those three matched completed origin responses and
+  the same byte count on successful retries.
+
+  Apple's transferred response-body byte metric includes framing and encoding.
+  Apple's transaction metrics state that the response-end timestamp is absent
+  when the transaction aspect did not complete. The byte count alone cannot
+  establish that the app received complete JSON. The current IMU handler returns
+  only the inserted count. PR #3691's identity-bearing receipt applies to
+  `sensorRecords`. This establishes recovery and repeat broker work in the
+  cohort. It leaves the trigger, decoded first-response content, and downstream
+  duplicate visibility unresolved. It supports keeping the existing durable
+  retry. A targeted change needs evidence of a complete matching response
+  delivered to the uploader or an independently proven retry defect, plus a
+  failing motion-specific regression.
+  [Apple's transferred response-body byte metric](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics/countofresponsebodybytesreceived) · [Apple's transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics) ·
+  [Independent upload streams and retention](whoop-ble-protocol.md#independent-upload-streams-and-retention) ·
+  [PR #3691](https://github.com/Asherlc/dofek/pull/3691)
+
 ## 2026-12-07 — StoreKit subscription failure reported twice
 
 - **Impact.** One production subscription attempt by one user failed at 15:13:49
