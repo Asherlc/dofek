@@ -1,5 +1,21 @@
 # Production Incident Baseline
 
+## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength latency fell and HCP blocked releases
+
+- **Deployment and evidence.** PR #3693 [job](https://github.com/Asherlc/dofek/actions/runs/48917762027/job/150455878160) receipt
+  8488419730 verified 03:10 UTC on source 386218351. Axiom controlled read at
+  02:57 UTC showed search_activities 927ms and get_strength_progression 7756ms.
+  Coverage spent 2.6s in 1957 recording origin aggregates.
+- **Fix and validation.** Narrow prior and coverage reads with distinct member
+  equality keep current names. Verify live after release. Five mean executions
+  based on only two comparable PG probes per query fell from 719–1447ms to 102–246ms.
+- **Release risk.** Automatic release jobs [150468881597](https://github.com/Asherlc/dofek/actions/runs/48921722203/job/150468881597) and
+  [150470966316](https://github.com/Asherlc/dofek/actions/runs/48924141112/job/150470966316) failed in HCP discovery. `terraform init -lock-timeout=5m`
+  failed with "Failed to request discovery document" after four HCP GET attempts
+  hit the context deadline. Neither reached the stack. Live specs, replicas, and
+  worker match 8488419730. Stale receipts 8488890874 and 8488964062 are inactive
+  with auto_inactive=false. Unresolved connectivity can block future releases.
+
 ## 2026-12-11 (UTC) — iOS provider detail waits for record counts
 
 - **Impact.** At 19:16:45 UTC an iOS provider detail request took 2.805 seconds. On

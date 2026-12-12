@@ -1157,4 +1157,29 @@ describe("StrengthProgressionRepository", () => {
     expect(text).toContain("2026-10-01");
     expect(text).toContain("2026-11-01");
   });
+
+  it("narrows history and coverage to group equality joins while detail keeps full rows", async () => {
+    const db = executeDb([]);
+    const repository = new StrengthProgressionRepository(db, baseRow.activity_id, "UTC", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-06-01",
+      endDateExclusive: "2026-08-01",
+    });
+    await repository.listRange(input);
+    const [detail, prior, coverage] = db.execute.mock.calls.map(([query]) => queryText(query));
+
+    expect(detail).toContain("fitness.v_activity");
+    expect(detail).toContain("a.name AS activity_name");
+    expect(detail).toContain("DESC");
+    expect(prior).toContain("fitness.v_activity_group");
+    expect(prior).toContain("ASC");
+    expect(prior).not.toContain("a.name AS activity_name");
+    expect(coverage).toContain("fitness.v_activity_group");
+    for (const text of [prior, coverage]) {
+      expect(text).toContain("SELECT DISTINCT unnest(a.member_activity_ids)");
+      expect(text).toContain("strength.activity_id = member.activity_id");
+    }
+  });
 });

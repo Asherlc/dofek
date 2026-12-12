@@ -228,10 +228,16 @@ export class StrengthProgressionRepository extends BaseRepository {
     END`;
   }
 
+  #strengthMemberJoin() {
+    return sql`CROSS JOIN LATERAL (
+        SELECT DISTINCT unnest(a.member_activity_ids) AS activity_id
+      ) AS member
+      JOIN fitness.strength_set AS strength ON strength.activity_id = member.activity_id`;
+  }
+
   #fromCanonicalActivities(view: SQL, localDate: SQL, predicate: SQL) {
     return sql`FROM ${view} AS a
-          JOIN fitness.strength_set AS strength
-            ON strength.activity_id = ANY(a.member_activity_ids)
+          ${this.#strengthMemberJoin()}
           JOIN fitness.activity AS source_activity ON source_activity.id = strength.activity_id
           JOIN fitness.exercise AS exercise ON exercise.id = strength.exercise_id
           WHERE a.user_id = ${this.userId}::uuid
@@ -240,12 +246,12 @@ export class StrengthProgressionRepository extends BaseRepository {
             AND ${predicate}`;
   }
 
-  #readRows(predicate: SQL, prior = false) {
+  #readRows(predicate: SQL) {
     const localDate = this.#localDateSql();
     return executeWithSchema(
       this.db,
       rowSchema,
-      sql`${prior ? sql`/* strength_progression_prior */` : sql``} SELECT
+      sql`SELECT
             a.id::text AS activity_id,
             a.name AS activity_name,
             a.started_at::text AS activity_started_at,
@@ -278,17 +284,17 @@ export class StrengthProgressionRepository extends BaseRepository {
             strength.notes,
             strength.raw
           ${this.#fromCanonicalActivities(sql`fitness.v_activity`, localDate, predicate)}
-          ORDER BY a.started_at ${prior ? sql`ASC` : sql`DESC`}, a.id, strength.exercise_index, strength.set_index,
+          ORDER BY a.started_at DESC, a.id, strength.exercise_index, strength.set_index,
             strength.created_at, strength.id`,
     );
   }
 
-  #readSummaryRows(predicate: SQL) {
+  #readSummaryRows(predicate: SQL, prior = false) {
     const localDate = this.#localDateSql();
     return executeWithSchema(
       this.db,
       summaryRowSchema,
-      sql`SELECT
+      sql`${prior ? sql`/* strength_progression_prior */` : sql``} SELECT
             a.id::text AS activity_id,
             a.started_at::text AS activity_started_at,
             (${localDate})::text AS session_date,
@@ -309,7 +315,7 @@ export class StrengthProgressionRepository extends BaseRepository {
             strength.notes,
             strength.raw
           ${this.#fromCanonicalActivities(sql`fitness.v_activity_group`, localDate, predicate)}
-          ORDER BY a.started_at DESC, a.id, strength.exercise_index, strength.set_index,
+          ORDER BY a.started_at ${prior ? sql`ASC` : sql`DESC`}, a.id, strength.exercise_index, strength.set_index,
             strength.created_at, strength.id`,
     );
   }
@@ -491,7 +497,7 @@ export class StrengthProgressionRepository extends BaseRepository {
     const rows = await this.#readRows(
       sql`${localDate} BETWEEN ${input.startDate}::date AND ${input.endDate}::date AND ${providerPredicate} AND ${exercisePredicate}`,
     );
-    const priorRows = await this.#readRows(
+    const priorRows = await this.#readSummaryRows(
       sql`${localDate} < ${input.startDate}::date AND ${providerPredicate} AND ${exercisePredicate}`,
       true,
     );
@@ -500,9 +506,8 @@ export class StrengthProgressionRepository extends BaseRepository {
       this.db,
       coverageRowSchema,
       sql`SELECT MIN(${localDate})::text AS first_observed_date
-          FROM fitness.v_activity AS a
-          JOIN fitness.strength_set AS strength
-            ON strength.activity_id = ANY(a.member_activity_ids)
+          FROM fitness.v_activity_group AS a
+          ${this.#strengthMemberJoin()}
           JOIN fitness.activity AS source_activity ON source_activity.id = strength.activity_id
           WHERE a.user_id = ${this.userId}::uuid
             ${this.dateAccessPredicate(localDate)}
