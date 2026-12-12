@@ -16,6 +16,9 @@ permissions:
   contents: read
 
 env:
+  # Validation builds use no publication identity or production telemetry.
+  EXPO_APP_ID: ci-mobile
+  EXPO_PUBLIC_SENTRY_DSN: https://public@example.invalid/1
   RCT_REACT_NATIVE_MAVEN_MIRROR_ENABLED: "false"
 
 jobs:
@@ -27,26 +30,25 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.commit_sha || github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-node-pnpm
-      - uses: ./.github/actions/load-infisical-secrets
-        with:
-          keys: |
-            EXPO_APP_ID
-            EXPO_PUBLIC_SENTRY_DSN
-            EXPO_PUBLIC_OTEL_ENDPOINT
-            EXPO_PUBLIC_OTEL_HEADERS
       - name: Verify dependencies match Expo SDK
         env:
           EXPO_OFFLINE: "1"
         run: cd packages/mobile && pnpm expo install --check
       - name: Export iOS bundle
-        run: cd packages/mobile && pnpm expo export --platform ios --clear
+        working-directory: packages/mobile
+        env:
+          RELEASE_CHANNEL: staging
+          PREVIEW_CHANNEL: pr-${{ github.event.number }}
+        run: |
+          pnpm expo export --platform ios --dump-sourcemap --clear
+          ./node_modules/.bin/expo-updates runtimeversion:resolve --platform ios --workflow managed |
+            jq -er '.runtimeVersion | strings | select(length > 0)' > dist/preview-runtime.txt
       - name: Validate OTA export path
         run: cd packages/mobile && pnpm expo export --output-dir /tmp/ota-export-validate --platform ios
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -63,7 +65,6 @@ jobs:
     runs-on: xcode-27
     permissions:
       contents: read
-      id-token: write
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       DERIVED_DATA_PATH: ${{ github.workspace }}/DerivedData
@@ -75,13 +76,6 @@ jobs:
       - uses: ./.github/actions/setup-node-pnpm
       - name: Test native Apple diagnostic privacy
         run: pnpm tsx scripts/test-apple-auth-diagnostics.ts
-      - uses: ./.github/actions/load-infisical-secrets
-        with:
-          keys: |
-            EXPO_APP_ID
-            EXPO_PUBLIC_SENTRY_DSN
-            EXPO_PUBLIC_OTEL_ENDPOINT
-            EXPO_PUBLIC_OTEL_HEADERS
       - uses: ./.github/actions/setup-ccache
         with:
           cache-key-prefix: ccache-ios
@@ -191,7 +185,6 @@ jobs:
     runs-on: xcode-27
     permissions:
       contents: read
-      id-token: write
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -200,11 +193,6 @@ jobs:
           ref: ${{ inputs.commit_sha || github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-node-pnpm
-      - uses: ./.github/actions/load-infisical-secrets
-        with:
-          keys: |
-            EXPO_APP_ID
-            EXPO_PUBLIC_SENTRY_DSN
       - uses: ./.github/actions/setup-ccache
         with:
           cache-key-prefix: ccache-watchos
