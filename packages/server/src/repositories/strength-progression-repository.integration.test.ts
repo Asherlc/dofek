@@ -19,7 +19,12 @@ function collectPlanNodes(value: unknown, nodes: Record<string, unknown>[]): voi
   }
 }
 
-function countExpensiveSourceAggregateNodes(plan: unknown): number {
+const sourceAggregateRegex = /array_agg\(DISTINCT[^)]*provider_id|jsonb_agg[\s\S]*memberActivityId/;
+
+// Only v_activity builds the origin_group JSON containing BoardseshSessionId.
+const originMarkerRegex = /BoardseshSessionId/;
+
+function countExecutedPlanNodes(plan: unknown, regex: RegExp): number {
   const nodes: Record<string, unknown>[] = [];
   collectPlanNodes(plan, nodes);
   return nodes.filter((node) => {
@@ -27,10 +32,7 @@ function countExpensiveSourceAggregateNodes(plan: unknown): number {
     const output = node["Output"];
     if (typeof loops !== "number" || loops <= 0 || !Array.isArray(output)) return false;
     const text = output.filter((part): part is string => typeof part === "string").join(" ");
-    return (
-      /array_agg\(DISTINCT[^)]*provider_id/.test(text) ||
-      /jsonb_agg[\s\S]*memberActivityId/.test(text)
-    );
+    return regex.test(text);
   }).length;
 }
 
@@ -619,7 +621,7 @@ describe("StrengthProgressionRepository database semantics", () => {
     expect(summaryResult.exercises.length).toBeGreaterThan(0);
     expect(analyzedPlans.length).toBeGreaterThan(0);
     const comparisonAggregateNodes = analyzedPlans.reduce(
-      (sum, plan) => sum + countExpensiveSourceAggregateNodes(plan),
+      (sum, plan) => sum + countExecutedPlanNodes(plan, sourceAggregateRegex),
       0,
     );
 
@@ -627,15 +629,16 @@ describe("StrengthProgressionRepository database semantics", () => {
     await new StrengthProgressionRepository(capturingDb, userId, "UTC").getStrengthProgression();
     expect(analyzedPlans.length).toBeGreaterThan(0);
     const evidenceAggregateNodes = analyzedPlans.reduce(
-      (sum, plan) => sum + countExpensiveSourceAggregateNodes(plan),
+      (sum, plan) => sum + countExecutedPlanNodes(plan, sourceAggregateRegex),
       0,
     );
 
     expect([comparisonAggregateNodes, evidenceAggregateNodes]).toEqual([0, 0]);
 
-    // Verify detail read (listRange) returns origin title, not group title
+    // Resolve the original session title only for the displayed range.
+    analyzedPlans.length = 0;
     const detailResult = await new StrengthProgressionRepository(
-      context.db,
+      capturingDb,
       userId,
       "UTC",
     ).listRange({
@@ -646,6 +649,11 @@ describe("StrengthProgressionRepository database semantics", () => {
       cursor: null,
       limit: 100,
     });
+    expect(analyzedPlans).toHaveLength(3);
+    const [detailPlan, historyPlan, coveragePlan] = analyzedPlans;
+    expect(countExecutedPlanNodes(detailPlan, originMarkerRegex)).toBeGreaterThan(0);
+    expect(countExecutedPlanNodes(historyPlan, originMarkerRegex)).toBe(0);
+    expect(countExecutedPlanNodes(coveragePlan, originMarkerRegex)).toBe(0);
     const session = detailResult.sessions.find((s) => s.activity_id === strongIdFinal);
     expect(session?.name).toBe("Native strength title");
   });
