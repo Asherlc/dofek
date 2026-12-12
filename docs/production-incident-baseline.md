@@ -43048,3 +43048,17 @@ mutation score to 100%. Both real migration tests passed.
   both web replicas and the worker matched `8486478805` by digest and source,
   with no stack attempt. We marked only `8487607758` inactive
   (`auto_inactive=false`, verified 01:55:59Z).
+
+## 2026-12-11 UTC — Slow session check during a mobile Settings load
+
+One successful Settings request took 749 ms. The PostgreSQL session query
+round trip took 499.6 ms after a 0.135 ms connection checkout. Of 5,166 sampled
+session lookups from December 11 00:00 through December 12 12:00 UTC, only
+this one exceeded 100 ms. The cause remains unknown. The trace established
+no connection to the later database connection shortage.
+
+The [session lookup timings](axiom-observability-runbook.md#session-lookup-timing)
+measure database and Node.js time within each traced lookup. Local tests
+distinguished a held table lock from a blocked event loop. After release,
+check the next slow trace for the same pattern. A specific database wait or
+server pause still needs independent confirmation.

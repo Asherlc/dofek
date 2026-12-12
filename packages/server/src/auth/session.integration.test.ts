@@ -4,6 +4,7 @@ import { setupTestDatabase, type TestContext } from "../../../../src/db/test-hel
 import { createSession, deleteSession, validateSession } from "./session.ts";
 
 const TEST_USER_ID = "00000000-0000-0000-0000-000000000001";
+const SECOND_TEST_USER_ID = "00000000-0000-0000-0000-000000000002";
 
 describe("Auth session (integration)", () => {
   let ctx: TestContext;
@@ -62,6 +63,31 @@ describe("Auth session (integration)", () => {
     it("returns null for a non-existent session", async () => {
       const result = await validateSession(ctx.db, "nonexistent-session-token");
       expect(result).toBeNull();
+    });
+
+    it("isolates concurrent sessions per user and revoking one leaves the other valid", async () => {
+      await ctx.db.execute(
+        sql`INSERT INTO fitness.user_profile (id, name)
+            VALUES (${SECOND_TEST_USER_ID}, 'Second Test User')
+            ON CONFLICT (id) DO NOTHING`,
+      );
+      const first = await createSession(ctx.db, TEST_USER_ID);
+      const second = await createSession(ctx.db, SECOND_TEST_USER_ID);
+
+      const [firstResult, secondResult] = await Promise.all([
+        validateSession(ctx.db, first.sessionId),
+        validateSession(ctx.db, second.sessionId),
+      ]);
+
+      expect(firstResult?.userId).toBe(TEST_USER_ID);
+      expect(secondResult?.userId).toBe(SECOND_TEST_USER_ID);
+      expect(firstResult?.authenticatedAt).toBeInstanceOf(Date);
+      expect(secondResult?.authenticatedAt).toBeInstanceOf(Date);
+
+      await deleteSession(ctx.db, second.sessionId);
+
+      await expect(validateSession(ctx.db, second.sessionId)).resolves.toBeNull();
+      expect((await validateSession(ctx.db, first.sessionId))?.userId).toBe(TEST_USER_ID);
     });
 
     it("returns null for an expired session", async () => {

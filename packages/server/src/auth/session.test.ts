@@ -1,21 +1,75 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { performance } from "node:perf_hooks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const otelMocks = vi.hoisted(() => ({
+  getActiveSpan: vi.fn(),
+}));
+
+vi.mock("@opentelemetry/api", () => ({
+  trace: {
+    getActiveSpan: otelMocks.getActiveSpan,
+  },
+}));
+
 import { createSession, deleteSession, validateSession } from "./session.ts";
 
 const mockExecute = vi.fn();
+const AUTHENTICATED_AT = new Date("2026-07-26T12:00:00.000Z");
 
-function createMockDb() {
-  return { execute: mockExecute };
+function validRow(userId = "user-abc", beforeStatementMs = 12.5, statementElapsedMs = 3.25) {
+  return {
+    user_id: userId,
+    created_at: AUTHENTICATED_AT,
+    before_statement_ms: beforeStatementMs,
+    statement_elapsed_ms: statementElapsedMs,
+  };
 }
 
-type MockDb = ReturnType<typeof createMockDb>;
+function createSpan(recording = true) {
+  return {
+    isRecording: vi.fn(() => recording),
+    setAttribute: vi.fn<(key: string, value: number) => void>(),
+  };
+}
+
+type FakeSpan = ReturnType<typeof createSpan>;
+
+const RUNTIME_KEYS = [
+  "session.event_loop.active_ms",
+  "session.event_loop.max_tick_lateness_ms",
+  "session.lookup.duration_ms",
+];
+
+const SUCCESS_KEYS = [
+  ...RUNTIME_KEYS,
+  "session.db.statement_elapsed_ms",
+  "session.db.before_statement_ms",
+];
+
+function attrs(span: FakeSpan, keys: string[]) {
+  const attributes = new Map(span.setAttribute.mock.calls);
+  expect([...attributes.keys()].sort()).toEqual([...keys].sort());
+  for (const value of attributes.values()) {
+    expect(Number.isFinite(value)).toBe(true);
+    expect(value).toBeGreaterThanOrEqual(0);
+  }
+  return attributes;
+}
 
 describe("session", () => {
-  let mockDb: MockDb;
+  let mockDb: { execute: typeof mockExecute };
 
   beforeEach(() => {
     vi.clearAllMocks();
+    otelMocks.getActiveSpan.mockReset();
+    otelMocks.getActiveSpan.mockReturnValue(undefined);
     mockExecute.mockResolvedValue([]);
-    mockDb = createMockDb();
+    mockDb = { execute: mockExecute };
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   describe("createSession", () => {
@@ -47,30 +101,149 @@ describe("session", () => {
   });
 
   describe("validateSession", () => {
-    it("returns userId when session is valid", async () => {
-      const authenticatedAt = new Date("2026-07-26T12:00:00.000Z");
-      mockExecute.mockResolvedValue([{ user_id: "user-abc", created_at: authenticatedAt }]);
+    it("returns the exact session and records numeric database timings", async () => {
+      const span = createSpan();
+      otelMocks.getActiveSpan.mockReturnValue(span);
+      mockExecute.mockResolvedValue([validRow()]);
 
-      const result = await validateSession(mockDb, "session-token");
-
-      expect(result).toEqual({ authenticatedAt, userId: "user-abc" });
+      await expect(validateSession(mockDb, "session-token")).resolves.toEqual({
+        authenticatedAt: AUTHENTICATED_AT,
+        userId: "user-abc",
+      });
       expect(mockExecute).toHaveBeenCalledTimes(1);
+      const attributes = attrs(span, SUCCESS_KEYS);
+      expect(attributes.get("session.db.before_statement_ms")).toBe(12.5);
+      expect(attributes.get("session.db.statement_elapsed_ms")).toBe(3.25);
     });
 
-    it("returns null when no matching session exists", async () => {
-      mockExecute.mockResolvedValue([]);
+    it("clamps negative database elapsed values to zero", async () => {
+      const span = createSpan();
+      otelMocks.getActiveSpan.mockReturnValue(span);
+      mockExecute.mockResolvedValue([validRow("user-abc", -4, -0.5)]);
 
-      const result = await validateSession(mockDb, "nonexistent");
+      await validateSession(mockDb, "session-token");
 
-      expect(result).toBeNull();
+      const attributes = attrs(span, SUCCESS_KEYS);
+      expect(attributes.get("session.db.before_statement_ms")).toBe(0);
+      expect(attributes.get("session.db.statement_elapsed_ms")).toBe(0);
     });
 
-    it("returns null when result set is empty", async () => {
+    it("reports event-loop active time in milliseconds", async () => {
+      const span = createSpan();
+      otelMocks.getActiveSpan.mockReturnValue(span);
+      vi.spyOn(performance, "eventLoopUtilization").mockImplementation((previous) =>
+        previous
+          ? { active: 37.5, idle: 62.5, utilization: 0.375 }
+          : { active: 10, idle: 90, utilization: 0.1 },
+      );
+      mockExecute.mockResolvedValue([validRow()]);
+
+      await validateSession(mockDb, "session-token");
+
+      expect(attrs(span, SUCCESS_KEYS).get("session.event_loop.active_ms")).toBe(37.5);
+    });
+
+    it.each([
+      [1090, 85],
+      [1140, 115],
+    ])(
+      "measures interval tick and final-gap lateness with controlled monotonic time (tick at %i)",
+      async (tickAt, expectedLateness) => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        let now = 1_000;
+        vi.spyOn(performance, "now").mockImplementation(() => now);
+        const span = createSpan();
+        otelMocks.getActiveSpan.mockReturnValue(span);
+        const rows = Promise.withResolvers<ReturnType<typeof validRow>[]>();
+        mockExecute.mockImplementation(() => rows.promise);
+
+        const validation = validateSession(mockDb, "session-token");
+        now = tickAt;
+        vi.advanceTimersByTime(25);
+        now = 1_200;
+        rows.resolve([validRow()]);
+        await validation;
+
+        const attributes = attrs(span, SUCCESS_KEYS);
+        expect(attributes.get("session.lookup.duration_ms")).toBe(200);
+        expect(attributes.get("session.event_loop.max_tick_lateness_ms")).toBe(expectedLateness);
+        expect(vi.getTimerCount()).toBe(0);
+      },
+    );
+
+    it("scopes timing attributes to each concurrent caller's span", async () => {
+      const spanA = createSpan();
+      const spanB = createSpan();
+      otelMocks.getActiveSpan.mockReturnValueOnce(spanA).mockReturnValueOnce(spanB);
+      const rowsA = Promise.withResolvers<ReturnType<typeof validRow>[]>();
+      const rowsB = Promise.withResolvers<ReturnType<typeof validRow>[]>();
+      mockExecute.mockImplementationOnce(() => rowsA.promise);
+      mockExecute.mockImplementationOnce(() => rowsB.promise);
+
+      const promiseA = validateSession(mockDb, "token-a");
+      const promiseB = validateSession(mockDb, "token-b");
+      rowsB.resolve([validRow("user-b", 9.25, 1.25)]);
+      rowsA.resolve([validRow("user-a", 12.5, 3.25)]);
+
+      await expect(promiseA).resolves.toEqual({
+        authenticatedAt: AUTHENTICATED_AT,
+        userId: "user-a",
+      });
+      await expect(promiseB).resolves.toEqual({
+        authenticatedAt: AUTHENTICATED_AT,
+        userId: "user-b",
+      });
+      const attributesA = attrs(spanA, SUCCESS_KEYS);
+      const attributesB = attrs(spanB, SUCCESS_KEYS);
+      expect(attributesA.get("session.db.before_statement_ms")).toBe(12.5);
+      expect(attributesA.get("session.db.statement_elapsed_ms")).toBe(3.25);
+      expect(attributesB.get("session.db.before_statement_ms")).toBe(9.25);
+      expect(attributesB.get("session.db.statement_elapsed_ms")).toBe(1.25);
+    });
+
+    it("records runtime timing, clears its interval, and propagates database failures", async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const span = createSpan();
+      otelMocks.getActiveSpan.mockReturnValue(span);
+      const rows = Promise.withResolvers<ReturnType<typeof validRow>[]>();
+      mockExecute.mockImplementation(() => rows.promise);
+      const failure = new Error("connection failed");
+
+      const validation = validateSession(mockDb, "session-token");
+      const assertion = expect(validation).rejects.toBe(failure);
+      rows.reject(failure);
+      await assertion;
+
+      attrs(span, RUNTIME_KEYS);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("records only runtime timing for a missing session", async () => {
+      const span = createSpan();
+      otelMocks.getActiveSpan.mockReturnValue(span);
       mockExecute.mockResolvedValue([]);
 
-      const result = await validateSession(mockDb, "bad-session");
+      await expect(validateSession(mockDb, "nonexistent")).resolves.toBeNull();
+      attrs(span, RUNTIME_KEYS);
+    });
 
-      expect(result).toBeNull();
+    it("starts no interval and sets no attributes without a recording span", async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      mockExecute.mockResolvedValue([validRow()]);
+
+      const validationWithoutSpan = validateSession(mockDb, "session-token");
+      expect(vi.getTimerCount()).toBe(0);
+      await validationWithoutSpan;
+      expect(vi.getTimerCount()).toBe(0);
+
+      const span = createSpan(false);
+      otelMocks.getActiveSpan.mockReturnValue(span);
+      const nonRecordingValidation = validateSession(mockDb, "session-token");
+      expect(vi.getTimerCount()).toBe(0);
+      await nonRecordingValidation;
+
+      expect(span.setAttribute).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 
