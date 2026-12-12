@@ -1,5 +1,24 @@
 # Production Incident Baseline
 
+## 2026-12-11 (UTC) — Overview nutrition read was slow
+
+- **Impact and attribution.** At 17:26 UTC, the Overview nutrition read took about
+  6 seconds. Other PostgreSQL reads were also slow in the same minute, so the
+  evidence supports a transient broad slowdown but does not establish how much
+  of the delay came from nutrition resolution alone.
+- **Fix.** The [0207 migration](../drizzle/0207_nutrition_resolution_work.sql)
+  rewrites the three canonical nutrition views. It collects each day's source
+  provenance in the existing resolution group, counts effective nutrients for
+  the single input entry, and constrains the canonical nutrient join by owner,
+  while preserving resolution decisions, provenance, and nullable totals.
+- **Validation.** In a same-session synthetic PostgreSQL comparison for a
+  90-day read with 32 owned rows and 4,000 other-account rows, median execution
+  fell from 403 ms to 25 ms with identical results. The
+  [focused regression test](../packages/server/src/repositories/insights-nutrition.integration.test.ts)
+  bounds repeated processing of unrelated rows without a timing assertion.
+- **Remaining risk.** Query plans for all-history reads can vary, and production
+  follow-up is pending.
+
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength requests still built source links for every group
 
 - **Impact.** At 06:04 UTC the median of three Axiom connector requests each was 605 ms for Trends, 869 ms for activity search
@@ -18,6 +37,31 @@
   and [TestFlight upload](https://github.com/Asherlc/dofek/actions/runs/48934566002/job/150504683499) succeeded.
   The cause of the overrun remains unresolved. Compare build phase durations and cache hits across these two jobs
   before the next iOS release to investigate the risk of another missed build.
+
+## 2026-12-12 (UTC) — WHOOP uploads rejected after earlier success
+
+- **Impact.** The server rejected three WHOOP uploads with HTTP 401 after
+  earlier uploads had succeeded. The affected batches remained pending in the
+  on-device queue.
+- **Cause and disposition.** The original root cause and the final
+  disposition of the rejected batches are unknown. No retry or authentication
+  behavior was changed for this incident, and no production rollout of a fix
+  is claimed.
+- **Diagnostics added.** Server session rejection now records a finite reason
+  (`missing`, `expired`, or `unrecognized_or_revoked`) on rejected WHOOP
+  uploads, and the mobile app emits privacy-safe `whoop_upload_auth` lifecycle
+  and upload events so a recurrence can be diagnosed. See
+  [Diagnosing WHOOP upload authentication rejections](whoop-ble-protocol.md#diagnosing-whoop-upload-authentication-rejections).
+- **Follow-up.** Check whether WHOOP upload 401 rejections recur. If they do,
+  use the new telemetry to determine whether the submitted credential was
+  current or superseded, when it was last verified, and why the server
+  classified the session.
+- **Separate CI failure.** Hosted CI for this correction failed at a sign-in
+  step before any app build or preview started, so it provides no evidence
+  about the WHOOP 401 handling. The workflow change uses test-only settings
+  for validation and trusted preview publication from main after a successful
+  same-repository CI run. Hosted verification of that publication path is
+  still pending.
 
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Slow Strength history lookup and blocked HCP releases
 
@@ -517,6 +561,36 @@ server pause still needs independent confirmation.
   without a valid matching receipt still retry and can republish.
   [Sensor-records router](../packages/server/src/routers/whoop-ble-sync.ts) ·
   [Background uploader](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift)
+
+- **December 12 follow-up (IMU stream).** At 12:32 UTC on native release
+  `a00dfce47`, HTTP 200 was returned but the phone reported
+  `NSURLErrorNetworkConnectionLost` (-1005), leaving the motion upload queued.
+  Sentry and Axiom correlation confirmed the server published the same reservation
+  twice. The phone validated the retry and retired the reservation 37 seconds
+  later.
+  [December 12 motion-upload evidence](incidents/2026-12-12-whoop-motion-upload-evidence.md)
+
+  The Dec 10–12 instrumented IMU cohort has 45 connection-loss attempts across
+  34 reservations. All 34 had matched broker publication and mobile retirement.
+  Seven had repeat publication. 42 attempts recorded zero response-body bytes.
+  Three HTTP 200 attempts each recorded 44 transferred response-body bytes with
+  no response-end timestamp. Those three matched completed origin responses and
+  the same byte count on successful retries.
+
+  Apple's transferred response-body byte metric includes framing and encoding.
+  Apple's transaction metrics state that the response-end timestamp is absent
+  when the transaction aspect did not complete. The byte count alone cannot
+  establish that the app received complete JSON. The current IMU handler returns
+  only the inserted count. PR #3691's identity-bearing receipt applies to
+  `sensorRecords`. This establishes recovery and repeat broker work in the
+  cohort. It leaves the trigger, decoded first-response content, and downstream
+  duplicate visibility unresolved. It supports keeping the existing durable
+  retry. A targeted change needs evidence of a complete matching response
+  delivered to the uploader or an independently proven retry defect, plus a
+  failing motion-specific regression.
+  [Apple's transferred response-body byte metric](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics/countofresponsebodybytesreceived) · [Apple's transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics) ·
+  [Independent upload streams and retention](whoop-ble-protocol.md#independent-upload-streams-and-retention) ·
+  [PR #3691](https://github.com/Asherlc/dofek/pull/3691)
 
 ## 2026-12-07 — StoreKit subscription failure reported twice
 
@@ -43062,3 +43136,28 @@ mutation score to 100%. Both real migration tests passed.
   both web replicas and the worker matched `8486478805` by digest and source,
   with no stack attempt. We marked only `8487607758` inactive
   (`auto_inactive=false`, verified 01:55:59Z).
+
+## 2026-12-12 (UTC) — Idle web connections during a worker burst
+
+- **Impact.** PostgreSQL refused ten connections between 04:00:19 and
+  04:00:54 UTC at the 40-connection ceiling. Release `386218351` reported
+  two failures. Image outbox selection failed at 04:00:19 (DOFEK-SERVER-8X)
+  and the queued work deletion check failed at 04:00:29 (DOFEK-SERVER-8Y).
+- **Evidence.** The [Axiom pool gauges](axiom-observability-runbook.md#postgresql-pool-gauges)
+  showed one web instance with ten connections, all idle at 04:00:03, and
+  the other with eight, seven idle at 04:00:17. The worker's main pool grew
+  from two connections at 03:59:58 to seven at 04:00:28. The same two web
+  instances and one worker reported across the window. We observed no
+  rollout overlap.
+- **Cause and fix.** Keeping idle web connections open for five minutes
+  contributed to the shortage during the worker burst. The [web pool](../src/db/index.ts)
+  now releases connections after ten idle seconds and still allows ten
+  parallel clients. The [driver](https://node-postgres.com/apis/pool)
+  applies this timeout to clients returned to the pool.
+- **Validation and follow-up.** With a local PostgreSQL role limited to 18
+  connections, 17 idle web clients and one checked-out client prevented
+  the worker from connecting (SQLSTATE `53300`). After the change all 17
+  idle clients disconnected, the checked-out client could still query,
+  and the worker connected. Production validation is pending. Ownership
+  of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
+  during the next peak and compare them with the pool gauges.

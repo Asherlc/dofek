@@ -11,7 +11,7 @@ vi.mock("@opentelemetry/api", () => ({
   },
 }));
 
-import { createSession, deleteSession, validateSession } from "./session.ts";
+import { createSession, deleteSession, lookupSession, validateSession } from "./session.ts";
 
 const mockExecute = vi.fn();
 const AUTHENTICATED_AT = new Date("2026-07-26T12:00:00.000Z");
@@ -20,6 +20,7 @@ function validRow(userId = "user-abc", beforeStatementMs = 12.5, statementElapse
   return {
     user_id: userId,
     created_at: AUTHENTICATED_AT,
+    not_expired: true,
     before_statement_ms: beforeStatementMs,
     statement_elapsed_ms: statementElapsedMs,
   };
@@ -40,7 +41,7 @@ const RUNTIME_KEYS = [
   "session.lookup.duration_ms",
 ];
 
-const SUCCESS_KEYS = [
+const MATCHED_ROW_KEYS = [
   ...RUNTIME_KEYS,
   "session.db.statement_elapsed_ms",
   "session.db.before_statement_ms",
@@ -111,7 +112,7 @@ describe("session", () => {
         userId: "user-abc",
       });
       expect(mockExecute).toHaveBeenCalledTimes(1);
-      const attributes = attrs(span, SUCCESS_KEYS);
+      const attributes = attrs(span, MATCHED_ROW_KEYS);
       expect(attributes.get("session.db.before_statement_ms")).toBe(12.5);
       expect(attributes.get("session.db.statement_elapsed_ms")).toBe(3.25);
     });
@@ -123,7 +124,7 @@ describe("session", () => {
 
       await validateSession(mockDb, "session-token");
 
-      const attributes = attrs(span, SUCCESS_KEYS);
+      const attributes = attrs(span, MATCHED_ROW_KEYS);
       expect(attributes.get("session.db.before_statement_ms")).toBe(0);
       expect(attributes.get("session.db.statement_elapsed_ms")).toBe(0);
     });
@@ -140,7 +141,7 @@ describe("session", () => {
 
       await validateSession(mockDb, "session-token");
 
-      expect(attrs(span, SUCCESS_KEYS).get("session.event_loop.active_ms")).toBe(37.5);
+      expect(attrs(span, MATCHED_ROW_KEYS).get("session.event_loop.active_ms")).toBe(37.5);
     });
 
     it.each([
@@ -164,7 +165,7 @@ describe("session", () => {
         rows.resolve([validRow()]);
         await validation;
 
-        const attributes = attrs(span, SUCCESS_KEYS);
+        const attributes = attrs(span, MATCHED_ROW_KEYS);
         expect(attributes.get("session.lookup.duration_ms")).toBe(200);
         expect(attributes.get("session.event_loop.max_tick_lateness_ms")).toBe(expectedLateness);
         expect(vi.getTimerCount()).toBe(0);
@@ -193,8 +194,8 @@ describe("session", () => {
         authenticatedAt: AUTHENTICATED_AT,
         userId: "user-b",
       });
-      const attributesA = attrs(spanA, SUCCESS_KEYS);
-      const attributesB = attrs(spanB, SUCCESS_KEYS);
+      const attributesA = attrs(spanA, MATCHED_ROW_KEYS);
+      const attributesB = attrs(spanB, MATCHED_ROW_KEYS);
       expect(attributesA.get("session.db.before_statement_ms")).toBe(12.5);
       expect(attributesA.get("session.db.statement_elapsed_ms")).toBe(3.25);
       expect(attributesB.get("session.db.before_statement_ms")).toBe(9.25);
@@ -244,6 +245,80 @@ describe("session", () => {
 
       expect(span.setAttribute).not.toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("returns null when no matching session exists", async () => {
+      mockExecute.mockResolvedValue([]);
+
+      const result = await validateSession(mockDb, "nonexistent");
+
+      expect(result).toBeNull();
+    });
+
+    it("returns null when result set is empty", async () => {
+      mockExecute.mockResolvedValue([]);
+
+      const result = await validateSession(mockDb, "bad-session");
+
+      expect(result).toBeNull();
+    });
+
+    it("returns null when Postgres reports the row as expired", async () => {
+      const span = createSpan();
+      otelMocks.getActiveSpan.mockReturnValue(span);
+      mockExecute.mockResolvedValue([{ ...validRow(), not_expired: false }]);
+
+      const result = await validateSession(mockDb, "expired-session");
+
+      expect(result).toBeNull();
+      expect(mockExecute).toHaveBeenCalledTimes(1);
+      attrs(span, MATCHED_ROW_KEYS);
+    });
+  });
+
+  describe("lookupSession", () => {
+    it("returns a valid lookup for a non-expired row with one query", async () => {
+      const span = createSpan();
+      otelMocks.getActiveSpan.mockReturnValue(span);
+      mockExecute.mockResolvedValue([validRow()]);
+
+      const result = await lookupSession(mockDb, "session-token");
+
+      expect(result).toEqual({
+        kind: "valid",
+        authenticatedAt: AUTHENTICATED_AT,
+        userId: "user-abc",
+      });
+      expect(mockExecute).toHaveBeenCalledTimes(1);
+      const attributes = attrs(span, MATCHED_ROW_KEYS);
+      expect(attributes.get("session.db.before_statement_ms")).toBe(12.5);
+      expect(attributes.get("session.db.statement_elapsed_ms")).toBe(3.25);
+    });
+
+    it("discriminates an expired row without exposing its userId", async () => {
+      const span = createSpan();
+      otelMocks.getActiveSpan.mockReturnValue(span);
+      mockExecute.mockResolvedValue([{ ...validRow(), not_expired: false }]);
+
+      const result = await lookupSession(mockDb, "expired-session");
+
+      expect(result).toEqual({ kind: "rejected", reason: "expired" });
+      expect(mockExecute).toHaveBeenCalledTimes(1);
+      const attributes = attrs(span, MATCHED_ROW_KEYS);
+      expect(attributes.get("session.db.before_statement_ms")).toBe(12.5);
+      expect(attributes.get("session.db.statement_elapsed_ms")).toBe(3.25);
+    });
+
+    it("reports a missing row as unrecognized_or_revoked with one query", async () => {
+      const span = createSpan();
+      otelMocks.getActiveSpan.mockReturnValue(span);
+      mockExecute.mockResolvedValue([]);
+
+      const result = await lookupSession(mockDb, "deleted-or-unknown-session");
+
+      expect(result).toEqual({ kind: "rejected", reason: "unrecognized_or_revoked" });
+      expect(mockExecute).toHaveBeenCalledTimes(1);
+      attrs(span, RUNTIME_KEYS);
     });
   });
 

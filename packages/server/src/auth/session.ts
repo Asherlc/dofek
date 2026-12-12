@@ -23,6 +23,7 @@ export interface SessionInfo {
 const sessionRowSchema = z.object({
   before_statement_ms: z.number(),
   created_at: timestampStringSchema,
+  not_expired: z.boolean(),
   statement_elapsed_ms: z.number(),
   user_id: z.string(),
 });
@@ -54,6 +55,20 @@ function startSessionTiming(span: Span): () => void {
   };
 }
 
+/**
+ * Finite reasons a presented session was rejected. `missing` means no session was presented;
+ * revocation deletes rows, so an unknown or revoked session is `unrecognized_or_revoked`.
+ */
+export const sessionRejectionReasons = ["missing", "expired", "unrecognized_or_revoked"] as const;
+
+/** Finite reason a presented session was rejected. */
+export type SessionRejectionReason = (typeof sessionRejectionReasons)[number];
+
+/** Discriminated result of the single session lookup underlying {@link validateSession}. */
+export type SessionLookup =
+  | { authenticatedAt?: Date; kind: "valid"; userId: string }
+  | { kind: "rejected"; reason: Exclude<SessionRejectionReason, "missing"> };
+
 /** Create a new session for a user. Returns the session token and expiry. */
 export async function createSession(
   db: Pick<Database, "execute">,
@@ -70,11 +85,16 @@ export async function createSession(
   return { sessionId, userId, expiresAt };
 }
 
-/** Validate a session token. Returns userId if valid and not expired, null otherwise. */
-export async function validateSession(
+/**
+ * Look up a presented session token with one indexed query. Postgres evaluates
+ * `expires_at > NOW()`, so a present-but-expired row is discriminated from a
+ * missing row; revocation deletes rows, so a missing row is reported as
+ * `unrecognized_or_revoked` rather than claiming the token was never issued.
+ */
+export async function lookupSession(
   db: Pick<Database, "execute">,
   sessionId: string,
-): Promise<{ authenticatedAt?: Date; userId: string } | null> {
+): Promise<SessionLookup> {
   const span = trace.getActiveSpan();
   const recordingSpan = span?.isRecording() ? span : undefined;
   const recordTiming = recordingSpan ? startSessionTiming(recordingSpan) : undefined;
@@ -84,18 +104,18 @@ export async function validateSession(
     const rows = await executeWithSchema(
       db,
       sessionRowSchema,
-      sql`SELECT user_id, created_at,
+      sql`SELECT user_id, created_at, (expires_at > NOW()) AS not_expired,
           (EXTRACT(EPOCH FROM statement_timestamp() - transaction_timestamp()) * 1000)::double precision
             AS before_statement_ms,
           (EXTRACT(EPOCH FROM clock_timestamp() - statement_timestamp()) * 1000)::double precision
             AS statement_elapsed_ms
         FROM fitness.session
-        WHERE id = ${sessionId} AND expires_at > NOW()
+        WHERE id = ${sessionId}
         LIMIT 1`,
     );
 
     const row = rows[0];
-    if (!row) return null;
+    if (!row) return { kind: "rejected", reason: "unrecognized_or_revoked" };
     if (recordingSpan !== undefined) {
       recordingSpan.setAttribute(
         "session.db.before_statement_ms",
@@ -106,10 +126,21 @@ export async function validateSession(
         Math.max(0, row.statement_elapsed_ms),
       );
     }
-    return { authenticatedAt: new Date(row.created_at), userId: row.user_id };
+    if (!row.not_expired) return { kind: "rejected", reason: "expired" };
+    return { authenticatedAt: new Date(row.created_at), kind: "valid", userId: row.user_id };
   } finally {
     recordTiming?.();
   }
+}
+
+/** Validate a session token. Returns userId if valid and not expired, null otherwise. */
+export async function validateSession(
+  db: Pick<Database, "execute">,
+  sessionId: string,
+): Promise<{ authenticatedAt?: Date; userId: string } | null> {
+  const lookup = await lookupSession(db, sessionId);
+  if (lookup.kind !== "valid") return null;
+  return { authenticatedAt: lookup.authenticatedAt, userId: lookup.userId };
 }
 
 /** Delete a session (logout). */

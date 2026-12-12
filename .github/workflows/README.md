@@ -69,3 +69,16 @@ explains the **Run workflow** button and CLI invocation.
 
 Historical and GitHub-managed workflow entries are left intact; this change
 does not delete run history or change repository settings.
+
+### Preview trust boundary
+
+[CI](ci.yml) builds pull request artifacts without publication credentials.
+[Publish previews](publish-previews.yml) runs on the default branch after a successful
+same-repository PR run. It checks the current PR head and base and downloads the
+named artifacts by run ID. Storybook copies static files to the PR prefix.
+Mobile uses the trusted Expo config and an existing CI export. A different
+native fingerprint requires a compatible preview client. The package runner
+only substitutes the export because the pinned eoas publisher always invokes
+that command. Never evaluate PR config, scripts or dependencies in these jobs.
+The close handler runs from the base branch and uses the event's PR number.
+See GitHub's [workflow event security guidance](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run).

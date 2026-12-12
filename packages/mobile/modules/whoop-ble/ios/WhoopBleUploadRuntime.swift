@@ -8,6 +8,14 @@ import os
 enum WhoopBleUploadRuntime {
     static let sessionIdentifier = "app.dofek.whoop-ble.upload.v1"
     static let uploadAttemptLogOperation = "whoop_upload_attempt"
+    static let uploadAuthLogOperation = "whoop_upload_auth"
+    static let uploadAuthLogAttributes: Set<String> = [
+        "operation", "event", "diagnosticId", "batchIdentity", "uploadAttemptId",
+        "credentialDisposition", "streamDisposition", "configurationDisposition",
+        "sentry.release", "sentry.environment", "sentry.sdk.name",
+        "sentry.sdk.version"
+    ]
+    private static let uploadAuthEvents: Set<String> = ["restored_cached", "verified", "rejected", "logout"]
     private static let bootstrap = WhoopBleUploadBootstrap(makeUploader: { try makeUploader() }, reportError: reportNativeError)
 
     static func shared() throws -> WhoopBleBackgroundUploader {
@@ -46,7 +54,8 @@ enum WhoopBleUploadRuntime {
             directory: base.appendingPathComponent("bodies", isDirectory: true),
             transport: WhoopURLSessionTransport(), reportError: reportNativeError,
             reportUploadOutcome: reportNativeUploadOutcome,
-            writeIntervalBegin: WhoopQueueWriteMetrics.begin
+            writeIntervalBegin: WhoopQueueWriteMetrics.begin,
+            reportUploadAuthLog: reportUploadAuthLog
         )
     }
 
@@ -78,6 +87,48 @@ enum WhoopBleUploadRuntime {
         breadcrumb.data = outcome.sentryData
         SentrySDK.addBreadcrumb(breadcrumb)
         reportConnectionLossMetrics(outcome)
+    }
+
+    /// Builds the lifecycle log for a JS auth event, or nil for an unknown
+    /// event or a malformed diagnostic ID. Pure and synchronous so the
+    /// bridge seam can be verified without a Sentry backend.
+    static func makeLifecycleLog(event: String, diagnosticId: String?) -> WhoopUploadAuthLog? {
+        guard uploadAuthEvents.contains(event) else { return nil }
+        if let diagnosticId, WhoopUploadAuthLog.validatedDiagnosticId(diagnosticId) == nil { return nil }
+        return WhoopUploadAuthLog(event: event, diagnosticId: diagnosticId)
+    }
+
+    /// Synchronous Expo bridge seam for JS auth-lifecycle evidence. Unknown
+    /// events and malformed diagnostic IDs are dropped, never fatal.
+    static func logWhoopUploadAuth(event: String, diagnosticId: String?) {
+        guard let log = makeLifecycleLog(event: event, diagnosticId: diagnosticId) else { return }
+        reportUploadAuthLog(log)
+    }
+
+    private static func reportUploadAuthLog(_ log: WhoopUploadAuthLog) {
+        var attributes: [String: SentryAttribute] = [
+            "operation": .init(string: uploadAuthLogOperation),
+            "event": .init(string: log.event)
+        ]
+        if let diagnosticId = log.diagnosticId {
+            attributes["diagnosticId"] = .init(string: diagnosticId)
+        }
+        if let batchIdentity = log.batchIdentity {
+            attributes["batchIdentity"] = .init(string: batchIdentity)
+        }
+        if let uploadAttemptId = log.uploadAttemptId {
+            attributes["uploadAttemptId"] = .init(string: uploadAttemptId)
+        }
+        if let credentialDisposition = log.credentialDisposition {
+            attributes["credentialDisposition"] = .init(string: credentialDisposition)
+        }
+        if let streamDisposition = log.streamDisposition {
+            attributes["streamDisposition"] = .init(string: streamDisposition)
+        }
+        if let configurationDisposition = log.configurationDisposition {
+            attributes["configurationDisposition"] = .init(string: configurationDisposition)
+        }
+        SentrySDK.logger.info("WHOOP upload auth", attributes: attributes)
     }
 
     private static func reportConnectionLossMetrics(_ outcome: WhoopUploadOutcome) {
@@ -185,8 +236,9 @@ extension WhoopBleModule {
         options.beforeSendLog = { log in
             let operation = log.attributes["operation"]?.value as? String
             let isUploadAttempt = operation == WhoopBleUploadRuntime.uploadAttemptLogOperation
+            let isUploadAuth = operation == WhoopBleUploadRuntime.uploadAuthLogOperation
             let accountAttributes = ["user.id", "user.name", "user.email"]
-            if operation == "disableUploads" || isUploadAttempt {
+            if operation == "disableUploads" || isUploadAttempt || isUploadAuth {
                 for key in accountAttributes {
                     log.attributes.removeValue(forKey: key)
                 }
@@ -198,10 +250,17 @@ extension WhoopBleModule {
             } else {
                 filtered = log
             }
-            if isUploadAttempt {
+            if isUploadAttempt || isUploadAuth {
                 for key in accountAttributes {
                     filtered.attributes.removeValue(forKey: key)
                 }
+            }
+            if isUploadAuth {
+                filtered.attributes = filtered.attributes.filter {
+                    WhoopBleUploadRuntime.uploadAuthLogAttributes.contains($0.key)
+                }
+                filtered.traceId = SentryId()
+                filtered.spanId = nil
             }
             if operation == WhoopQueueWriteMetrics.operation {
                 filtered.attributes = filtered.attributes.filter { WhoopQueueWriteMetrics.logAttributes.contains($0.key) }

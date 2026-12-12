@@ -1,0 +1,258 @@
+{
+  "version": 1,
+  "title": "Strength · Bench press trends",
+  "kind": "prototype",
+  "description": "Explore estimated 1RM and load by rep count using the same 12 weeks of sample bench press sets.",
+  "artboards": [
+    {
+      "id": "bench-press",
+      "title": "Est. 1RM",
+      "file": "bench-press.html",
+      "width": 880,
+      "x": 0,
+      "y": 0,
+      "group": "W12",
+      "height": 670
+    },
+    {
+      "id": "reps-week-12",
+      "title": "Rep loads",
+      "file": "reps-week-12.html",
+      "width": 880,
+      "x": 1000,
+      "y": 0,
+      "group": "W12",
+      "height": 590
+    },
+    {
+      "id": "estimate-week-12",
+      "title": "Hover 12",
+      "file": "estimate-week-12.html",
+      "width": 880,
+      "x": 2000,
+      "y": 0,
+      "group": "W12",
+      "height": 670
+    },
+    {
+      "id": "estimate-week-11",
+      "title": "Est. 1RM",
+      "file": "estimate-week-11.html",
+      "width": 880,
+      "x": 0,
+      "y": 830,
+      "group": "W11",
+      "height": 670
+    },
+    {
+      "id": "reps-week-11",
+      "title": "Rep loads",
+      "file": "reps-week-11.html",
+      "width": 880,
+      "x": 1000,
+      "y": 830,
+      "group": "W11",
+      "height": 590
+    },
+    {
+      "id": "estimate-week-10",
+      "title": "Est. 1RM",
+      "file": "estimate-week-10.html",
+      "width": 880,
+      "x": 0,
+      "y": 1660,
+      "group": "W10",
+      "height": 670
+    },
+    {
+      "id": "reps-week-10",
+      "title": "Rep loads",
+      "file": "reps-week-10.html",
+      "width": 880,
+      "x": 1000,
+      "y": 1660,
+      "group": "W10",
+      "height": 590
+    },
+    {
+      "id": "estimate-week-9",
+      "title": "Est. 1RM",
+      "file": "estimate-week-9.html",
+      "width": 880,
+      "x": 0,
+      "y": 2490,
+      "group": "W9",
+      "height": 670
+    },
+    {
+      "id": "reps-week-9",
+      "title": "Rep loads",
+      "file": "reps-week-9.html",
+      "width": 880,
+      "x": 1000,
+      "y": 2490,
+      "group": "W9",
+      "height": 590
+    },
+    {
+      "id": "estimate-week-8",
+      "title": "Est. 1RM",
+      "file": "estimate-week-8.html",
+      "width": 880,
+      "x": 0,
+      "y": 3320,
+      "group": "W8",
+      "height": 670
+    },
+    {
+      "id": "reps-week-8",
+      "title": "Rep loads",
+      "file": "reps-week-8.html",
+      "width": 880,
+      "x": 1000,
+      "y": 3320,
+      "group": "W8",
+      "height": 590
+    },
+    {
+      "id": "estimate-week-7",
+      "title": "Est. 1RM",
+      "file": "estimate-week-7.html",
+      "width": 880,
+      "x": 0,
+      "y": 4150,
+      "group": "W7",
+      "height": 670
+    },
+    {
+      "id": "reps-week-7",
+      "title": "Rep loads",
+      "file": "reps-week-7.html",
+      "width": 880,
+      "x": 1000,
+      "y": 4150,
+      "group": "W7",
+      "height": 590
+    },
+    {
+      "id": "estimate-week-6",
+      "title": "Est. 1RM",
+      "file": "estimate-week-6.html",
+      "width": 880,
+      "x": 0,
+      "y": 4980,
+      "group": "W6",
+      "height": 670
+    },
+    {
+      "id": "reps-week-6",
+      "title": "Rep loads",
+      "file": "reps-week-6.html",
+      "width": 880,
+      "x": 1000,
+      "y": 4980,
+      "group": "W6",
+      "height": 590
+    },
+    {
+      "id": "estimate-week-5",
+      "title": "Est. 1RM",
+      "file": "estimate-week-5.html",
+      "width": 880,
+      "x": 0,
+      "y": 5810,
+      "group": "W5",
+      "height": 670
+    },
+    {
+      "id": "reps-week-5",
+      "title": "Rep loads",
+      "file": "reps-week-5.html",
+      "width": 880,
+      "x": 1000,
+      "y": 5810,
+      "group": "W5",
+      "height": 590
+    },
+    {
+      "id": "estimate-week-4",
+      "title": "Est. 1RM",
+      "file": "estimate-week-4.html",
+      "width": 880,
+      "x": 0,
+      "y": 6640,
+      "group": "W4",
+      "height": 670
+    },
+    {
+      "id": "reps-week-4",
+      "title": "Rep loads",
+      "file": "reps-week-4.html",
+      "width": 880,
+      "x": 1000,
+      "y": 6640,
+      "group": "W4",
+      "height": 590
+    },
+    {
+      "id": "estimate-week-3",
+      "title": "Est. 1RM",
+      "file": "estimate-week-3.html",
+      "width": 880,
+      "x": 0,
+      "y": 7470,
+      "group": "W3",
+      "height": 670
+    },
+    {
+      "id": "reps-week-3",
+      "title": "Rep loads",
+      "file": "reps-week-3.html",
+      "width": 880,
+      "x": 1000,
+      "y": 7470,
+      "group": "W3",
+      "height": 590
+    },
+    {
+      "id": "estimate-week-2",
+      "title": "Est. 1RM",
+      "file": "estimate-week-2.html",
+      "width": 880,
+      "x": 0,
+      "y": 8300,
+      "group": "W2",
+      "height": 670
+    },
+    {
+      "id": "reps-week-2",
+      "title": "Rep loads",
+      "file": "reps-week-2.html",
+      "width": 880,
+      "x": 1000,
+      "y": 8300,
+      "group": "W2",
+      "height": 590
+    },
+    {
+      "id": "estimate-week-1",
+      "title": "Est. 1RM",
+      "file": "estimate-week-1.html",
+      "width": 880,
+      "x": 0,
+      "y": 9130,
+      "group": "W1",
+      "height": 670
+    },
+    {
+      "id": "reps-week-1",
+      "title": "Rep loads",
+      "file": "reps-week-1.html",
+      "width": 880,
+      "x": 1000,
+      "y": 9130,
+      "group": "W1",
+      "height": 590
+    }
+  ]
+}

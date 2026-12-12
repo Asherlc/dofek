@@ -47,6 +47,7 @@ describe("session", () => {
         {
           before_statement_ms: 1,
           created_at: createdAt,
+          not_expired: true,
           statement_elapsed_ms: 2,
           user_id: "user-123",
         },

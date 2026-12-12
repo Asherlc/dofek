@@ -41,7 +41,7 @@ see the [removal scope](../../docs/superpowers/specs/2026-11-03-remove-daily-sco
   synchronization from iPhone and Apple Watch sensors.
 - **Mobile Dashboard**: Simplified mobile-first health and recovery tracking with SVG-based charts (`react-native-svg`).
 - **Nutrition history**: Read-only nutrition history, totals, source resolution, and analytics.
-- **Sets and performance** charts the heaviest logged set on each date for the selected exercise, equipment, and rep count. Pick a rep count to update the chart and recorded sessions. A trend needs observations on two dates. Tap a chart point or its accessible data row to see its date and logged load. [Strength comparison](components/StrengthLoggedSetComparison.tsx) · [Logged trend](components/StrengthLoggedSetTrend.tsx).
+- **Sets and performance** defaults to server-supplied estimated 1RM trends (session estimates, 3-session average, recent/highest/latest stats) with a Load by rep count view showing every rep count's heaviest set on actual dates. Recorded sessions list all heaviest sets per session. Cached responses without `estimateTrend` fall back to loads from first/latest endpoints. [Strength comparison](components/StrengthLoggedSetComparison.tsx) · [Logged trend](components/StrengthLoggedSetTrend.tsx).
 
 The [Sleep route](app/sleep.tsx) lets users browse stages by sleep date independently
 of the trend range and starts on the latest date returned by the server.
@@ -879,10 +879,10 @@ Use a dedicated write-only ingest token for mobile OTEL headers if the collector
 
 Workflow key requirements:
 
-- `.github/workflows/build-mobile.yml`: `EXPO_PUBLIC_SENTRY_DSN`, `EXPO_PUBLIC_OTEL_ENDPOINT`, `EXPO_PUBLIC_OTEL_HEADERS`
+- Mobile validation uses a fixture app ID and a non-routable Sentry DSN. PR bundles have no production telemetry credentials.
 - `.github/workflows/deploy-ios.yml`: `SENTRY_AUTH_TOKEN`, `EXPO_PUBLIC_SENTRY_DSN`, `EXPO_PUBLIC_OTEL_ENDPOINT`, `EXPO_PUBLIC_OTEL_HEADERS`
 - `.github/workflows/deploy-ota.yml`: `EXPO_TOKEN`, `SENTRY_AUTH_TOKEN`, `EXPO_PUBLIC_SENTRY_DSN`, `EXPO_PUBLIC_OTEL_ENDPOINT`, `EXPO_PUBLIC_OTEL_HEADERS`
-- `.github/workflows/mobile-preview-ota.yml`: `EXPO_APP_ID`, `EXPO_TOKEN`, `EXPO_PUBLIC_SENTRY_DSN`, `EXPO_PUBLIC_OTEL_ENDPOINT`, `EXPO_PUBLIC_OTEL_HEADERS`
+- `.github/workflows/mobile-preview-ota.yml`: `EXPO_APP_ID`, `EXPO_TOKEN`, `EXPO_PUBLIC_SENTRY_DSN`
 
 Source-map and release correlation:
 

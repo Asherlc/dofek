@@ -75,6 +75,42 @@ function loggedExerciseIdentity(row: SummaryRow) {
   };
 }
 
+// Unlike the failure-tagged strength benchmark, this describes logged performance at
+// comparable effort. A single already records the load for one repetition.
+function loggedEstimateTrend(sessions: LoggedSetExercise["sessions"]) {
+  const estimate = ({
+    weightKg,
+    reps,
+  }: LoggedSetExercise["sessions"][number]["heaviestSets"][number]) =>
+    reps === 1 ? weightKg : weightKg * (1 + reps / 30);
+  const estimates = sessions.map(({ activityId, date, heaviestSets }) => {
+    const best = heaviestSets.reduce((previous, set) =>
+      estimate(set) > estimate(previous) ? set : previous,
+    );
+    return {
+      activityId,
+      date,
+      weightKg: best.weightKg,
+      reps: best.reps,
+      estimateKg: estimate(best),
+    };
+  });
+  return {
+    highestKg: Math.max(...estimates.map((point) => point.estimateKg)),
+    points: estimates.map((point, index) => {
+      const previous = estimates[index - 1];
+      const earlier = estimates[index - 2];
+      return {
+        ...point,
+        averageKg:
+          previous && earlier
+            ? (earlier.estimateKg + previous.estimateKg + point.estimateKg) / 3
+            : null,
+      };
+    }),
+  };
+}
+
 function groupLoggedSetRows(rows: SummaryRow[]) {
   type ExerciseGroup = {
     display: ReturnType<typeof loggedExerciseIdentity>;
@@ -343,6 +379,7 @@ export class StrengthProgressionRepository extends BaseRepository {
       AND a.started_at <= CURRENT_TIMESTAMP`);
     const exercises = new Map<string, LoggedSetExercise>();
     const sessions = new Map<string, LoggedSetExercise["sessions"][number]>();
+    const startedAt = new Map<string, number>();
     const estimateWorkouts = new Map<string, Map<string, WorkoutEstimate>>();
     for (const set of consolidateSets(groupLoggedSetRows(rows)).sets) {
       const row = set.row;
@@ -375,6 +412,7 @@ export class StrengthProgressionRepository extends BaseRepository {
           heaviestSets: [],
         };
         exercise.sessions.push(session);
+        startedAt.set(session.activityId, Date.parse(row.activity_started_at));
         sessions.set(sessionKey, session);
       }
       exercise.totalLoggedSets++;
@@ -427,7 +465,10 @@ export class StrengthProgressionRepository extends BaseRepository {
     }
     for (const exercise of exercises.values()) {
       exercise.sessions.sort(
-        (a, b) => a.date.localeCompare(b.date) || a.activityId.localeCompare(b.activityId),
+        (left, right) =>
+          left.date.localeCompare(right.date) ||
+          (startedAt.get(left.activityId) ?? 0) - (startedAt.get(right.activityId) ?? 0) ||
+          left.activityId.localeCompare(right.activityId),
       );
       const byReps = new Map<
         number,
@@ -440,12 +481,16 @@ export class StrengthProgressionRepository extends BaseRepository {
           byReps.set(set.reps, dates);
           const endpoint = { ...set, activityId: session.activityId, date: session.date };
           const current = dates.get(session.date);
-          // Sessions are ordered by activity ID within each date; keep the first equal load.
-          if (!current || endpoint.weightKg > current.weightKg) {
+          if (
+            !current ||
+            endpoint.weightKg > current.weightKg ||
+            (endpoint.weightKg === current.weightKg && endpoint.activityId < current.activityId)
+          ) {
             dates.set(session.date, endpoint);
           }
         }
       }
+      exercise.estimateTrend = loggedEstimateTrend(exercise.sessions);
       exercise.comparisons = [...byReps]
         .map(([reps, dates]) => {
           const observations = [...dates.values()].sort((a, b) => a.date.localeCompare(b.date));

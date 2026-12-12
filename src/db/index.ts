@@ -98,7 +98,8 @@ export function createDatabase(connectionString: string): Database {
   const client = new Pool({
     connectionString,
     max: 10, // must exceed parallel query fan-out in mobile-dashboard endpoints
-    idleTimeoutMillis: 300_000, // 5 min — long-running export jobs need connections to survive between queries
+    // Return idle web connections between bursts so background jobs can connect.
+    idleTimeoutMillis: process.env.PGAPPNAME === "dofek-web" ? 10_000 : 300_000,
     connectionTimeoutMillis: 10_000,
     maxLifetimeSeconds: 600, // 10 min — recycle connections to avoid stale server-side state
     keepAlive: true, // TCP keep-alive detects dead connections from network/server drops

@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
-import { createSession, deleteSession, validateSession } from "./session.ts";
+import { createSession, deleteSession, lookupSession, validateSession } from "./session.ts";
 
 const TEST_USER_ID = "00000000-0000-0000-0000-000000000001";
 const SECOND_TEST_USER_ID = "00000000-0000-0000-0000-000000000002";
@@ -100,6 +100,61 @@ describe("Auth session (integration)", () => {
 
       const result = await validateSession(ctx.db, expiredSessionId);
       expect(result).toBeNull();
+    });
+  });
+
+  describe("lookupSession", () => {
+    it("returns a valid lookup for a non-expired session", async () => {
+      const session = await createSession(ctx.db, TEST_USER_ID);
+
+      const result = await lookupSession(ctx.db, session.sessionId);
+
+      expect(result.kind).toBe("valid");
+      if (result.kind === "valid") {
+        expect(result.userId).toBe(TEST_USER_ID);
+        expect(result.authenticatedAt).toBeInstanceOf(Date);
+      }
+    });
+
+    it("discriminates a session expired by Postgres time, not the JS clock", async () => {
+      const postgresExpiredSessionId = `pg-expired-session-${Date.now().toString(16)}`;
+      await ctx.db.execute(
+        sql`INSERT INTO fitness.session (id, user_id, expires_at)
+            VALUES (${postgresExpiredSessionId}, ${TEST_USER_ID}, NOW() - INTERVAL '1 minute')`,
+      );
+
+      const result = await lookupSession(ctx.db, postgresExpiredSessionId);
+
+      expect(result).toEqual({ kind: "rejected", reason: "expired" });
+      await expect(validateSession(ctx.db, postgresExpiredSessionId)).resolves.toBeNull();
+    });
+
+    it("accepts a session expiring in the Postgres future", async () => {
+      const postgresValidSessionId = `pg-valid-session-${Date.now().toString(16)}`;
+      await ctx.db.execute(
+        sql`INSERT INTO fitness.session (id, user_id, expires_at)
+            VALUES (${postgresValidSessionId}, ${TEST_USER_ID}, NOW() + INTERVAL '1 hour')`,
+      );
+
+      const result = await lookupSession(ctx.db, postgresValidSessionId);
+
+      expect(result.kind).toBe("valid");
+    });
+
+    it("returns unrecognized_or_revoked for a never-created session", async () => {
+      const result = await lookupSession(ctx.db, "never-created-session-token");
+
+      expect(result).toEqual({ kind: "rejected", reason: "unrecognized_or_revoked" });
+    });
+
+    it("returns unrecognized_or_revoked after the row is deleted (revocation)", async () => {
+      const session = await createSession(ctx.db, TEST_USER_ID);
+      await deleteSession(ctx.db, session.sessionId);
+
+      const result = await lookupSession(ctx.db, session.sessionId);
+
+      expect(result).toEqual({ kind: "rejected", reason: "unrecognized_or_revoked" });
+      await expect(validateSession(ctx.db, session.sessionId)).resolves.toBeNull();
     });
   });
 

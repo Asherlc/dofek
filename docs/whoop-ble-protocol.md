@@ -833,6 +833,71 @@ record requests that reach it. Traefik access logs cover server errors.
 [Traefik access log configuration](../deploy/docker-compose.yml) ·
 [Apple URLSession transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics).
 
+#### Diagnosing WHOOP upload authentication rejections
+
+For HTTP 401 WHOOP upload rejections, filter Sentry Logs on
+`operation:whoop_upload_auth` and read the `event` attribute. These events
+carry no credential values, URLs, or sample payloads:
+
+| Event | Source | Meaning |
+| --- | --- | --- |
+| `restored_cached` | JavaScript | A restored token had a cached user at startup. It does not prove server acceptance. |
+| `verified` | JavaScript | The server accepted the current token on login or recheck. |
+| `rejected` | JavaScript | The server rejected the current token on login or recheck. |
+| `logout` | JavaScript | Logout is beginning, just before native session clearing. |
+| `configured` | Native uploader | The uploader accepted a token; `configurationDisposition` is `first`, `same`, or `changed` versus the previous token value. |
+| `unauthorized` | Native uploader | A validated 401 for this batch; `credentialDisposition` is `current`, `superseded`, or `unknown`, and `streamDisposition` is `blocked` or `retrying`. |
+| `retry_submitted` | Native uploader | A tracked batch was accepted by the transport for another attempt. |
+| `retired` | Native uploader | A tracked batch received a validated server acknowledgment and its reservation was removed. This also covers a restored upload acknowledged before the first reconciliation snapshot completes. |
+| `purged` | Native uploader | Logout or account erasure removed this reservation locally after the store purge succeeded. |
+| `account_rotated` | Native uploader | An account/server binding change removed this reservation locally after the binding change succeeded. |
+
+Joins are anonymous: `diagnosticId` is a random per-credential UUID from
+JavaScript ([auth context](../packages/mobile/lib/auth-context.tsx),
+[session helper](../packages/mobile/lib/whoop-upload-session.ts)) that rotates
+on token change, clears on logout, and is not persisted — a new process mints
+a new one even for the same token. `batchIdentity` is the durable reservation
+identity across restarts; `uploadAttemptId` joins one in-process attempt to
+the server logs above. The native allowlist and attribute mapping live in
+[WhoopBleUploadRuntime.swift](../packages/mobile/modules/whoop-ble/ios/WhoopBleUploadRuntime.swift)
+and [WhoopUploadAuthLog.swift](../packages/mobile/modules/whoop-ble/ios/WhoopUploadAuthLog.swift).
+Last verification is the latest `verified` timestamp for the matching
+`diagnosticId` — never `restored_cached`, which requires a cached user.
+`configured` with `configurationDisposition=changed` and a new `diagnosticId`
+marks a token change; `same` is the same token reconfigured.
+
+For `unauthorized`, `current` means the batch was submitted under the
+configuration current when the 401 arrived. `superseded` means it was
+submitted under an earlier uploader configuration — which may be the same
+token reconfigured — and carries that submission's `diagnosticId`. `unknown`
+means this process has no submission record (for example, a task restored
+after a restart) and carries no `diagnosticId`.
+
+`purged` and `account_rotated` are local removals attributed to the previous
+credential's `diagnosticId`; a local purge establishes neither server
+acceptance nor non-acceptance of the batch. `retired` requires a validated
+acknowledgment and carries the submitting `diagnosticId` when known.
+`retry_submitted` and `retired` are emitted only for tracked batches — those
+receiving a 401 in this process, plus those pending at the first queue
+reconciliation — so normal successful traffic stays quiet. A restored upload
+acknowledged before that first reconciliation snapshot completes also emits
+`retired`, without attributing it to the currently configured credential.
+Tracking is in-process only and trimmed as reservations leave the pending set.
+
+On the server, a rejected WHOOP upload log may carry `sessionRejectionReason`
+on a sent 401 with an upload attempt ID
+([session.ts](../packages/server/src/auth/session.ts),
+[whoop-upload-encoding.ts](../packages/server/src/routes/whoop-upload-encoding.ts)):
+
+- `missing`: no session was presented.
+- `expired`: a session row exists but its expiry has passed.
+- `unrecognized_or_revoked`: no session row exists. Revocation deletes rows,
+  so revoked and never-issued sessions are indistinguishable.
+
+Only builds emitting these events produce them. Missing events for an
+earlier incident that predates this telemetry are inconclusive: they cannot
+attribute that incident or establish its batches' final disposition.
+
 ### Verify six-axis motion on fresh recordings
 
 Record UTC intervals for a workout, a phone lock, and a real Bluetooth
