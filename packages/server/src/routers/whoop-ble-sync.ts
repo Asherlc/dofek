@@ -75,7 +75,12 @@ export const whoopBleSyncRouter = router({
     .query(({ ctx }) => new WhoopSensorRepository(ctx.sensorStore, ctx.userId).snapshot()),
   pushSensorRecords: protectedProcedure
     .input(sensorRecordsInput)
-    .output(z.object({ inserted: z.number().int().nonnegative() }))
+    .output(
+      z.object({
+        inserted: z.number().int().nonnegative(),
+        receipt: z.object({ batchId: z.uuid(), bufferInstanceId: z.uuid() }).optional(),
+      }),
+    )
     .mutation(async ({ ctx, input }) => {
       if (input.samples.some((sample) => Date.parse(sample.timestamp) > Date.now() + 5 * 60_000)) {
         throw new TRPCError({
@@ -103,7 +108,17 @@ export const whoopBleSyncRouter = router({
         await repository.ensureProvider();
         const inserted = await repository.insertSensorRecords(input.deviceId, input.samples);
         telemetry.published(inserted);
-        return { inserted };
+        const receipt =
+          inserted > 0 &&
+          inserted === input.samples.length &&
+          input.telemetry?.batchId &&
+          input.telemetry.bufferInstanceId
+            ? {
+                batchId: input.telemetry.batchId,
+                bufferInstanceId: input.telemetry.bufferInstanceId,
+              }
+            : undefined;
+        return receipt ? { inserted, receipt } : { inserted };
       } catch (error) {
         telemetry.failed(error);
         throw error;

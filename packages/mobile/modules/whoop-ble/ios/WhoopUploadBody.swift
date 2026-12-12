@@ -29,4 +29,10 @@ enum WhoopUploadBody {
         }
         return (file, isGzip)
     }
+
+    static func existingCleanupFiles(in directory: URL, identity: String) -> [URL] {
+        ["json", "gz"]
+            .map { directory.appendingPathComponent(identity + "." + $0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
 }
