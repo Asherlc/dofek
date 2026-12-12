@@ -1,5 +1,24 @@
 # Production Incident Baseline
 
+## 2026-12-11 (UTC) — Overview nutrition read was slow
+
+- **Impact and attribution.** At 17:26 UTC, the Overview nutrition read took about
+  6 seconds. Other PostgreSQL reads were also slow in the same minute, so the
+  evidence supports a transient broad slowdown but does not establish how much
+  of the delay came from nutrition resolution alone.
+- **Fix.** The [0207 migration](../drizzle/0207_nutrition_resolution_work.sql)
+  rewrites the three canonical nutrition views. It collects each day's source
+  provenance in the existing resolution group, counts effective nutrients for
+  the single input entry, and constrains the canonical nutrient join by owner,
+  while preserving resolution decisions, provenance, and nullable totals.
+- **Validation.** In a same-session synthetic PostgreSQL comparison for a
+  90-day read with 32 owned rows and 4,000 other-account rows, median execution
+  fell from 403 ms to 25 ms with identical results. The
+  [focused regression test](../packages/server/src/repositories/insights-nutrition.integration.test.ts)
+  bounds repeated processing of unrelated rows without a timing assertion.
+- **Remaining risk.** Query plans for all-history reads can vary, and production
+  follow-up is pending.
+
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength requests still built source links for every group
 
 - **Impact.** At 06:04 UTC the median of three Axiom connector requests each was 605 ms for Trends, 869 ms for activity search
