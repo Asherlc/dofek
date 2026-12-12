@@ -1,10 +1,13 @@
 import { randomBytes } from "node:crypto";
+import { performance } from "node:perf_hooks";
+import { type Span, trace } from "@opentelemetry/api";
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 
 const SESSION_DURATION_DAYS = 30;
+const EVENT_LOOP_SAMPLE_INTERVAL_MS = 25;
 
 /** Generate a cryptographically random session token (64 hex chars). */
 function generateSessionToken(): string {
@@ -18,10 +21,39 @@ export interface SessionInfo {
 }
 
 const sessionRowSchema = z.object({
+  before_statement_ms: z.number(),
   created_at: timestampStringSchema,
   not_expired: z.boolean(),
+  statement_elapsed_ms: z.number(),
   user_id: z.string(),
 });
+
+function startSessionTiming(span: Span): () => void {
+  const startedAt = performance.now();
+  const eventLoopStart = performance.eventLoopUtilization();
+  let lastTickAt = startedAt;
+  let maxTickLatenessMs = 0;
+  const sample = () => {
+    const now = performance.now();
+    maxTickLatenessMs = Math.max(
+      maxTickLatenessMs,
+      now - lastTickAt - EVENT_LOOP_SAMPLE_INTERVAL_MS,
+    );
+    lastTickAt = now;
+  };
+  const interval = setInterval(sample, EVENT_LOOP_SAMPLE_INTERVAL_MS);
+  interval.unref();
+  return () => {
+    clearInterval(interval);
+    sample();
+    span.setAttribute("session.lookup.duration_ms", performance.now() - startedAt);
+    span.setAttribute(
+      "session.event_loop.active_ms",
+      performance.eventLoopUtilization(eventLoopStart).active,
+    );
+    span.setAttribute("session.event_loop.max_tick_lateness_ms", maxTickLatenessMs);
+  };
+}
 
 /**
  * Finite reasons a presented session was rejected. `missing` means no session was presented;
@@ -63,19 +95,42 @@ export async function lookupSession(
   db: Pick<Database, "execute">,
   sessionId: string,
 ): Promise<SessionLookup> {
-  const rows = await executeWithSchema(
-    db,
-    sessionRowSchema,
-    sql`SELECT user_id, created_at, (expires_at > NOW()) AS not_expired
+  const span = trace.getActiveSpan();
+  const recordingSpan = span?.isRecording() ? span : undefined;
+  const recordTiming = recordingSpan ? startSessionTiming(recordingSpan) : undefined;
+
+  try {
+    // Pre-Execute time can include lock waits for the autocommit lookup.
+    const rows = await executeWithSchema(
+      db,
+      sessionRowSchema,
+      sql`SELECT user_id, created_at, (expires_at > NOW()) AS not_expired,
+          (EXTRACT(EPOCH FROM statement_timestamp() - transaction_timestamp()) * 1000)::double precision
+            AS before_statement_ms,
+          (EXTRACT(EPOCH FROM clock_timestamp() - statement_timestamp()) * 1000)::double precision
+            AS statement_elapsed_ms
         FROM fitness.session
         WHERE id = ${sessionId}
         LIMIT 1`,
-  );
+    );
 
-  const row = rows[0];
-  if (!row) return { kind: "rejected", reason: "unrecognized_or_revoked" };
-  if (!row.not_expired) return { kind: "rejected", reason: "expired" };
-  return { authenticatedAt: new Date(row.created_at), kind: "valid", userId: row.user_id };
+    const row = rows[0];
+    if (!row) return { kind: "rejected", reason: "unrecognized_or_revoked" };
+    if (recordingSpan !== undefined) {
+      recordingSpan.setAttribute(
+        "session.db.before_statement_ms",
+        Math.max(0, row.before_statement_ms),
+      );
+      recordingSpan.setAttribute(
+        "session.db.statement_elapsed_ms",
+        Math.max(0, row.statement_elapsed_ms),
+      );
+    }
+    if (!row.not_expired) return { kind: "rejected", reason: "expired" };
+    return { authenticatedAt: new Date(row.created_at), kind: "valid", userId: row.user_id };
+  } finally {
+    recordTiming?.();
+  }
 }
 
 /** Validate a session token. Returns userId if valid and not expired, null otherwise. */

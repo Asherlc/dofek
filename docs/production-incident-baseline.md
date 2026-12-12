@@ -213,6 +213,20 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   the same count query's wait and execution time, and dashboard queue wait.
   [Loading performance runbook](performance/loading-performance-runbook.md).
 
+## 2026-12-11 UTC — Slow session check during a mobile Settings load
+
+One successful Settings request took 749 ms. The PostgreSQL session query
+round trip took 499.6 ms after a 0.135 ms connection checkout. Of 5,166 sampled
+session lookups from December 11 00:00 through December 12 12:00 UTC, only
+this one exceeded 100 ms. The cause remains unknown. The trace established
+no connection to the later database connection shortage.
+
+The [session lookup timings](axiom-observability-runbook.md#session-lookup-timing)
+measure database and Node.js time within each traced lookup. Local tests
+distinguished a held table lock from a blocked event loop. After release,
+check the next slow trace for the same pattern. A specific database wait or
+server pause still needs independent confirmation.
+
 ## 2026-12-11 (UTC) — Daily pace curve timed out in ClickHouse
 
 - **Impact and evidence.** The production Running page request started at
