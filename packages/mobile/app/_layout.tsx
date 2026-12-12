@@ -130,22 +130,25 @@ function WhoopBleSyncManager({
   userId,
   token,
   serverURL,
+  diagnosticId,
 }: {
   userId: string;
   token: string;
   serverURL: string;
+  diagnosticId: string | null;
 }) {
   const context = useMemo(
     () => ({
       userId,
       token,
       serverURL,
+      ...(diagnosticId ? { diagnosticId } : {}),
       headers: {
         ...getVersionHeaders(),
         "x-timezone": Intl.DateTimeFormat().resolvedOptions().timeZone,
       },
     }),
-    [userId, token, serverURL],
+    [userId, token, serverURL, diagnosticId],
   );
   useWhoopBleSync(context, whoopDeps);
   return null;
@@ -210,6 +213,7 @@ function AuthGate() {
     serverUrl,
     isLoading,
     sessionToken,
+    whoopUploadDiagnosticId,
     bootstrapError,
     logout,
     retryBootstrap,
@@ -675,7 +679,12 @@ function AuthGate() {
             backgroundSyncReady &&
             userId &&
             sessionToken && (
-              <WhoopBleSyncManager userId={userId} token={sessionToken} serverURL={serverUrl} />
+              <WhoopBleSyncManager
+                userId={userId}
+                token={sessionToken}
+                serverURL={serverUrl}
+                diagnosticId={whoopUploadDiagnosticId}
+              />
             )}
           {backgroundSyncReady && <BleHeartRateSyncManager trpcClient={trpcClient} />}
           <Stack screenOptions={rootStackScreenOptions}>

@@ -106,6 +106,31 @@
   The cause of the overrun remains unresolved. Compare build phase durations and cache hits across these two jobs
   before the next iOS release to investigate the risk of another missed build.
 
+## 2026-12-12 (UTC) — WHOOP uploads rejected after earlier success
+
+- **Impact.** The server rejected three WHOOP uploads with HTTP 401 after
+  earlier uploads had succeeded. The affected batches remained pending in the
+  on-device queue.
+- **Cause and disposition.** The original root cause and the final
+  disposition of the rejected batches are unknown. No retry or authentication
+  behavior was changed for this incident, and no production rollout of a fix
+  is claimed.
+- **Diagnostics added.** Server session rejection now records a finite reason
+  (`missing`, `expired`, or `unrecognized_or_revoked`) on rejected WHOOP
+  uploads, and the mobile app emits privacy-safe `whoop_upload_auth` lifecycle
+  and upload events so a recurrence can be diagnosed. See
+  [Diagnosing WHOOP upload authentication rejections](whoop-ble-protocol.md#diagnosing-whoop-upload-authentication-rejections).
+- **Follow-up.** Check whether WHOOP upload 401 rejections recur. If they do,
+  use the new telemetry to determine whether the submitted credential was
+  current or superseded, when it was last verified, and why the server
+  classified the session.
+- **Separate CI failure.** Hosted CI for this correction failed at a sign-in
+  step before any app build or preview started, so it provides no evidence
+  about the WHOOP 401 handling. The workflow change uses test-only settings
+  for validation and trusted preview publication from main after a successful
+  same-repository CI run. Hosted verification of that publication path is
+  still pending.
+
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Slow Strength history lookup and blocked HCP releases
 
 - **Deployment and evidence.** PR #3693 [job](https://github.com/Asherlc/dofek/actions/runs/48917762027/job/150455878160) receipt

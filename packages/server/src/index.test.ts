@@ -30,7 +30,11 @@ const mockCreateExpressMiddleware = vi.fn(
     createContext: (input: {
       req: { headers: Record<string, string | string[] | undefined> };
       res: { locals: Record<string, unknown> };
-    }) => Promise<{ metricStreamPublisher?: unknown; uploadAttemptId?: string }>;
+    }) => Promise<{
+      metricStreamPublisher?: unknown;
+      uploadAttemptId?: string;
+      userId?: string | null;
+    }>;
     onError?: (input: { error: TRPCError; path?: string }) => void;
   }) => express.Router(),
 );
@@ -163,6 +167,8 @@ vi.mock("../auth/admin.ts", () => ({
 vi.mock("./auth/cookies.ts", () => ({ getSessionIdFromRequest: vi.fn() }));
 vi.mock("./auth/session.ts", () => ({
   validateSession: vi.fn(() => (_req: unknown, _res: unknown, next: () => void) => next()),
+  lookupSession: vi.fn(),
+  sessionRejectionReasons: ["missing", "expired", "unrecognized_or_revoked"],
 }));
 vi.mock("./billing/access-window-repository.ts", () => ({ getAccessWindowForUser: vi.fn() }));
 vi.mock("../lib/metrics.ts", () => ({
@@ -208,7 +214,7 @@ vi.mock("./routes/app-store-webhook.ts", () => ({
 vi.mock("./routes/webhooks.ts", () => ({ createWebhookRouter: mockCreateWebhookRouter }));
 
 import { getSessionIdFromRequest } from "./auth/cookies.ts";
-import { validateSession } from "./auth/session.ts";
+import { lookupSession, validateSession } from "./auth/session.ts";
 import { getAccessWindowForUser } from "./billing/access-window-repository.ts";
 import { BillingProfileNotFoundError } from "./repositories/billing-repository.ts";
 import { makeMockSensorStore } from "./routers/test-helpers.ts";
@@ -779,10 +785,10 @@ describe("main", () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
     vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
-    vi.mocked(validateSession).mockResolvedValue({
-      sessionId: "session-id",
+    vi.mocked(lookupSession).mockResolvedValue({
+      kind: "valid",
       userId: "user-1",
-      expiresAt: new Date("2026-07-28T00:00:00.000Z"),
+      authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
     });
     createApp(fakeDb, makeMockSensorStore());
     const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
@@ -799,10 +805,10 @@ describe("main", () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
     vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
-    vi.mocked(validateSession).mockResolvedValue({
-      sessionId: "session-id",
+    vi.mocked(lookupSession).mockResolvedValue({
+      kind: "valid",
       userId: "user-1",
-      expiresAt: new Date("2026-07-28T00:00:00.000Z"),
+      authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
     });
     createApp(fakeDb, makeMockSensorStore());
     const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
@@ -846,14 +852,98 @@ describe("main", () => {
     expect(context?.uploadAttemptId).toBeUndefined();
   });
 
+  it.each([
+    ["missing", undefined, undefined],
+    ["expired", "session-id", { kind: "rejected", reason: "expired" }],
+    [
+      "unrecognized_or_revoked",
+      "deleted-session-id",
+      { kind: "rejected", reason: "unrecognized_or_revoked" },
+    ],
+  ] as const)(
+    "records sessionRejectionReason %s in response locals with an upload attempt and no session",
+    async (sessionRejectionReason, sessionId, lookupResult) => {
+      const { createDatabaseFromEnv } = await import("dofek/db");
+      vi.mocked(getSessionIdFromRequest).mockReturnValue(sessionId);
+      if (lookupResult !== undefined) {
+        vi.mocked(lookupSession).mockResolvedValue(lookupResult);
+      }
+      createApp(createDatabaseFromEnv(), makeMockSensorStore());
+      const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
+      const locals: Record<string, unknown> = {
+        uploadAttemptId: "5469db30-09c7-4121-91de-65e8adfbe2a0",
+      };
+      const res = { locals };
+
+      const context = await middlewareOptions?.createContext({
+        req: { headers: {} },
+        res,
+      });
+
+      expect(context?.userId).toBeNull();
+      expect(context).not.toHaveProperty("sessionRejectionReason");
+      expect(res.locals.sessionRejectionReason).toBe(sessionRejectionReason);
+      expect(getAccessWindowForUser).not.toHaveBeenCalled();
+      if (sessionId !== undefined) {
+        expect(lookupSession).toHaveBeenCalledExactlyOnceWith(expect.anything(), sessionId);
+      } else {
+        expect(lookupSession).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("leaves sessionRejectionReason unset in locals when a rejected request has no upload attempt ID", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
+    vi.mocked(lookupSession).mockResolvedValue({ kind: "rejected", reason: "expired" });
+    createApp(createDatabaseFromEnv(), makeMockSensorStore());
+    const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
+    const locals: Record<string, unknown> = {};
+    const res = { locals };
+
+    const context = await middlewareOptions?.createContext({
+      req: { headers: {} },
+      res,
+    });
+
+    expect(context?.userId).toBeNull();
+    expect(context).not.toHaveProperty("sessionRejectionReason");
+    expect(res.locals).not.toHaveProperty("sessionRejectionReason");
+  });
+
+  it("leaves sessionRejectionReason unset for a valid session in context creation", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
+    vi.mocked(lookupSession).mockResolvedValue({
+      kind: "valid",
+      userId: "user-1",
+      authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
+    });
+    createApp(createDatabaseFromEnv(), makeMockSensorStore());
+    const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
+    const locals: Record<string, unknown> = {};
+    const res = { locals };
+
+    const context = await middlewareOptions?.createContext({
+      req: { headers: {} },
+      res,
+    });
+
+    expect(context?.userId).toBe("user-1");
+    expect(context).not.toHaveProperty("sessionRejectionReason");
+    expect(res.locals).not.toHaveProperty("sessionRejectionReason");
+    expect(lookupSession).toHaveBeenCalledExactlyOnceWith(expect.anything(), "session-id");
+    expect(vi.mocked(validateSession)).not.toHaveBeenCalled();
+  });
+
   it("maps a missing authenticated profile to NOT_FOUND during context creation", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
     vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
-    vi.mocked(validateSession).mockResolvedValue({
-      sessionId: "session-id",
+    vi.mocked(lookupSession).mockResolvedValue({
+      kind: "valid",
       userId: "missing-user",
-      expiresAt: new Date("2026-07-28T00:00:00.000Z"),
+      authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
     });
     vi.mocked(getAccessWindowForUser).mockRejectedValue(new BillingProfileNotFoundError());
     createApp(fakeDb, makeMockSensorStore());
@@ -871,10 +961,10 @@ describe("main", () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
     vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
-    vi.mocked(validateSession).mockResolvedValue({
-      sessionId: "session-id",
+    vi.mocked(lookupSession).mockResolvedValue({
+      kind: "valid",
       userId: "user-1",
-      expiresAt: new Date("2026-07-28T00:00:00.000Z"),
+      authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
     });
     createApp(fakeDb, makeMockSensorStore());
     const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
