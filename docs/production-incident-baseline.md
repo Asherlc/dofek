@@ -39,6 +39,17 @@
   [48945945147](https://github.com/Asherlc/dofek/actions/runs/48945945147)
   was verified by 08:10 UTC. Check discovery from the affected runner before
   the next infrastructure release.
+- **CI verification blocker for PR 3703.** At 17:48–17:49 UTC on Dec 12, the
+  [Metro](https://github.com/Asherlc/dofek/actions/runs/49004266676/job/150733078458)
+  and [Storybook](https://github.com/Asherlc/dofek/actions/runs/49004266676/job/150733819319)
+  jobs stopped in the shared `load-infisical-secrets` action. The first fatal
+  error came from `infisical login` with HTTP 401 “Access denied: OIDC claim
+  not allowed.” The production identity requires the main branch and an
+  approved workflow on main. Pull request builds cannot authenticate under
+  that policy. This blocked CI verification. No production availability
+  impact was established. Retain the restriction and verify both jobs after
+  integrating the isolated preview builds from
+  [PR 3702](https://github.com/Asherlc/dofek/pull/3702).
 
 ## 2026-12-11 (UTC) — Overview nutrition read was slow
 
