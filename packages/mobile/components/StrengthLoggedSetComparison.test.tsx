@@ -13,69 +13,65 @@ import {
 
 afterEach(cleanup);
 
-it("shows the logged trend for the selected reps above Recorded sessions", () => {
+const openRecordedSessions = () => {
+  fireEvent.click(screen.getByRole("button", { name: "Recorded sessions (4)" }));
+};
+
+it("defaults to Estimated 1RM above Recorded sessions and switches tabs", () => {
   render(
     <StrengthLoggedSetComparison data={loggedSetFixture} units={new UnitConverter("metric")} />,
   );
-  expect(screen.getByText("Heaviest 6-rep set by date (kg)")).toBeTruthy();
-  expect(screen.getByText("Nov 20, 2026 · 85.0 kg × 6 reps")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "8 reps" }));
-  expect(screen.queryByText("Nov 20, 2026 · 85.0 kg × 6 reps")).toBeNull();
-  expect(
-    screen.getByText("Log another 8-rep set for this exercise on a different day to see a trend."),
-  ).toBeTruthy();
+  expect(screen.getByText("Estimated one-rep maximum (1RM) (kg)")).toBeTruthy();
+  expect(screen.getByText("96.6 kg")).toBeTruthy();
+  expect(screen.queryByText(/102\.0 kg estimated 1RM/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Load by rep count" }));
+  expect(screen.queryByText("Estimated one-rep maximum (1RM) (kg)")).toBeNull();
+  expect(screen.getByText("Heaviest logged set by rep count (kg)")).toBeTruthy();
+  expect(screen.getByText("Nov 20, 2026 · 85.0 kg × 6 reps · 75.0 kg × 8 reps")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Estimated 1RM" }));
+  expect(screen.getByText("Estimated one-rep maximum (1RM) (kg)")).toBeTruthy();
   openRecordedSessions();
-  expect(screen.getByText("Heaviest set of 8 reps")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Bench press · Dumbbell" }));
-  expect(
-    screen.getByText("Log another 6-rep set for this exercise on a different day to see a trend."),
-  ).toBeTruthy();
+  expect(screen.getByText("85.0 kg × 6 reps, 75.0 kg × 8 reps")).toBeTruthy();
 });
 
-it("falls back to first and latest logged sets for legacy cached responses", () => {
+it("falls back to loads with first and latest points for legacy cached responses", () => {
   render(
     <StrengthLoggedSetComparison
       data={legacyLoggedSetFixture}
       units={new UnitConverter("metric")}
     />,
   );
-  expect(screen.getByText("Heaviest 6-rep set by date (kg)")).toBeTruthy();
-  expect(screen.getByText("Nov 20, 2026 · 85.0 kg × 6 reps")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Estimated 1RM" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Load by rep count" })).toBeNull();
+  expect(screen.getByText("Heaviest logged set by rep count (kg)")).toBeTruthy();
+  expect(screen.getByText("Nov 20, 2026 · 85.0 kg × 6 reps · 75.0 kg × 8 reps")).toBeTruthy();
   fireEvent.click(
-    screen.getByRole("button", { name: "View Heaviest 6-rep set by date (kg) data" }),
+    screen.getByRole("button", { name: "View Heaviest logged set by rep count (kg) data" }),
   );
-  expect(screen.getByRole("button", { name: /Nov 3, 2026: 80.0 kg × 6 reps/ })).toBeTruthy();
-  expect(screen.getByRole("button", { name: /Nov 20, 2026: 85.0 kg × 6 reps/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Nov 3, 2026: 80.0 kg × 6 reps" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Nov 7, 2026/ })).toBeNull();
-  expect(screen.queryByRole("button", { name: /82.5 kg/ })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: /Nov 3, 2026: 80.0 kg × 6 reps/ }));
+  expect(screen.queryByRole("button", { name: /82\.5 kg/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Nov 3, 2026: 80.0 kg × 6 reps" }));
   expect(screen.getByText("Nov 3, 2026 · 80.0 kg × 6 reps")).toBeTruthy();
 });
 
-it("uses singular rep wording in the rep control for one rep", () => {
-  const base = loggedSetFixture.exercises[0]?.comparisons[0];
-  if (!base) throw new Error("Expected a comparison fixture");
-  render(
+it("shows loads when a refresh drops estimateTrend and estimate when it returns", () => {
+  const { rerender } = render(
+    <StrengthLoggedSetComparison data={loggedSetFixture} units={new UnitConverter("metric")} />,
+  );
+  expect(screen.getByText("Estimated one-rep maximum (1RM) (kg)")).toBeTruthy();
+  rerender(
     <StrengthLoggedSetComparison
-      data={{
-        ...loggedSetFixture,
-        exercises: loggedSetFixture.exercises.map((exercise, index) =>
-          index === 0
-            ? {
-                ...exercise,
-                comparisons: [
-                  { ...base, reps: 1 },
-                  { ...base, reps: 2 },
-                ],
-              }
-            : exercise,
-        ),
-      }}
+      data={legacyLoggedSetFixture}
       units={new UnitConverter("metric")}
     />,
   );
-  expect(screen.getByRole("button", { name: "1 rep" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "2 reps" })).toBeTruthy();
+  expect(screen.queryByText("Estimated one-rep maximum (1RM) (kg)")).toBeNull();
+  expect(screen.getByText("Heaviest logged set by rep count (kg)")).toBeTruthy();
+  rerender(
+    <StrengthLoggedSetComparison data={loggedSetFixture} units={new UnitConverter("metric")} />,
+  );
+  expect(screen.getByText("Estimated one-rep maximum (1RM) (kg)")).toBeTruthy();
 });
 
 it("retains the paired sessions and trend during a range refresh", () => {
@@ -86,23 +82,20 @@ it("retains the paired sessions and trend during a range refresh", () => {
       units={new UnitConverter("metric")}
     />,
   );
-  expect(screen.getByText(/Nov 20, 2026 · 85.0 kg × 6 reps/)).toBeTruthy();
+  expect(screen.getByText("Estimated one-rep maximum (1RM) (kg)")).toBeTruthy();
   expect(screen.getByText("Recorded sessions (4)")).toBeTruthy();
 });
-const openRecordedSessions = () => {
-  fireEvent.click(screen.getByRole("button", { name: "Recorded sessions (4)" }));
-};
-it("renders exact rep evidence and missing sessions", () => {
+
+it("renders exact counts and all heaviest sets per recorded session", () => {
   render(
     <StrengthLoggedSetComparison data={loggedSetFixture} units={new UnitConverter("metric")} />,
   );
-  expect(screen.getByText("12")).toBeTruthy();
-  expect(screen.getByText("Across 4 recorded sessions")).toBeTruthy();
+  expect(screen.getByText("12 logged sets across 4 recorded sessions")).toBeTruthy();
   openRecordedSessions();
-  expect(screen.getByText("No 6-rep set")).toBeTruthy();
-  expect(screen.getAllByText(/80/).length).toBeGreaterThan(0);
-  expect(screen.getAllByText(/85/).length).toBeGreaterThan(0);
+  expect(screen.getByText("70.0 kg × 8 reps")).toBeTruthy();
+  expect(screen.getByText("85.0 kg × 6 reps, 75.0 kg × 8 reps")).toBeTruthy();
 });
+
 it("shows error independently", () => {
   render(
     <StrengthLoggedSetComparison
@@ -113,24 +106,31 @@ it("shows error independently", () => {
   expect(screen.getByText("Unavailable")).toBeTruthy();
 });
 
-it("selects other reps and equipment and falls back when options disappear", () => {
+it("keeps the selected view across equipment changes and handles disappearing options", () => {
   const { rerender } = render(
     <StrengthLoggedSetComparison data={loggedSetFixture} units={new UnitConverter("metric")} />,
   );
-  openRecordedSessions();
-  fireEvent.click(screen.getByRole("button", { name: "8 reps" }));
-  expect(screen.getAllByText("Heaviest set of 8 reps")[0]).toBeTruthy();
-  expect(screen.getByText(/Nov 12.*One recorded date/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Load by rep count" }));
+  expect(screen.getByText("Heaviest logged set by rep count (kg)")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Bench press · Dumbbell" }));
-  expect(screen.getAllByText(/20[.,]?0?\s*kg/).length).toBeGreaterThan(0);
+  expect(screen.getByText("Heaviest logged set by rep count (kg)")).toBeTruthy();
+  expect(screen.getByText("1 logged set across 1 recorded session")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Estimated 1RM" }));
+  expect(screen.getByText("Estimated one-rep maximum (1RM) (kg)")).toBeTruthy();
+  expect(screen.getAllByText("—").length).toBeGreaterThan(0);
+  fireEvent.click(screen.getByRole("button", { name: "Recorded sessions (1)" }));
+  expect(screen.getByText("20.0 kg × 6 reps")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Bench press · Barbell" }));
+  expect(screen.getByText("Estimated one-rep maximum (1RM) (kg)")).toBeTruthy();
   rerender(
     <StrengthLoggedSetComparison
       data={{ ...loggedSetFixture, exercises: loggedSetFixture.exercises.slice(0, 1) }}
       units={new UnitConverter("metric")}
     />,
   );
-  expect(screen.getByText("12")).toBeTruthy();
+  expect(screen.getByText("12 logged sets across 4 recorded sessions")).toBeTruthy();
 });
+
 it("distinguishes loading and empty", () => {
   const { rerender } = render(
     <StrengthLoggedSetComparison loading units={new UnitConverter("metric")} />,
@@ -153,7 +153,7 @@ it("retains cached observations during loading and errors", () => {
       units={new UnitConverter("metric")}
     />,
   );
-  expect(screen.getByText("12")).toBeTruthy();
+  expect(screen.getByText("12 logged sets across 4 recorded sessions")).toBeTruthy();
   expect(screen.getByText("Refresh failed")).toBeTruthy();
 });
 
@@ -165,29 +165,28 @@ it("includes the year in recorded dates", () => {
   expect(screen.getAllByText(/2026/).length).toBeGreaterThan(0);
 });
 
-it("visibly marks the active exercise and rep choices", () => {
+it("visibly marks the active exercise and view choices", () => {
   render(
     <StrengthLoggedSetComparison data={loggedSetFixture} units={new UnitConverter("metric")} />,
   );
   expect(screen.getByText("Sets and performance").getAttribute("role")).toBe("header");
-  openRecordedSessions();
   const barbell = screen.getByRole("button", { name: "Bench press · Barbell" });
   const dumbbell = screen.getByRole("button", { name: "Bench press · Dumbbell" });
   expect(barbell.style.borderColor).not.toBe(dumbbell.style.borderColor);
-  const six = screen.getByRole("button", { name: "6 reps" });
-  const eight = screen.getByRole("button", { name: "8 reps" });
-  expect(six.style.borderColor).not.toBe(eight.style.borderColor);
-  fireEvent.click(eight);
-  expect(eight.style.borderColor).toBe(barbell.style.borderColor);
-  expect(six.style.borderColor).toBe(dumbbell.style.borderColor);
+  const estimate = screen.getByRole("button", { name: "Estimated 1RM" });
+  const loads = screen.getByRole("button", { name: "Load by rep count" });
+  expect(estimate.style.borderColor).not.toBe(loads.style.borderColor);
+  fireEvent.click(loads);
+  expect(loads.style.borderColor).toBe(barbell.style.borderColor);
+  expect(estimate.style.borderColor).toBe(dumbbell.style.borderColor);
 });
 
-it("preserves server calendar dates in sessions and comparison endpoints", () => {
+it("preserves server calendar dates in sessions and the latest estimate", () => {
   render(
     <StrengthLoggedSetComparison data={loggedSetFixture} units={new UnitConverter("metric")} />,
   );
+  expect(screen.getByText("Latest estimate (Nov 20, 2026)")).toBeTruthy();
   openRecordedSessions();
-  expect(screen.getByText("Nov 3, 2026 to Nov 20, 2026")).toBeTruthy();
   expect(screen.getByText("Nov 3, 2026 · 3 logged sets")).toBeTruthy();
   expect(screen.getByText("Nov 12, 2026 · 2 logged sets")).toBeTruthy();
 });
@@ -266,7 +265,7 @@ it("keeps the comparison usable when no progression rows match", () => {
     />,
   );
   expect(screen.queryByLabelText("Training status: Ready to progress")).toBeNull();
-  expect(screen.getByText("12")).toBeTruthy();
+  expect(screen.getByText("12 logged sets across 4 recorded sessions")).toBeTruthy();
 });
 
 it("defaults Recorded sessions closed and expands on press", () => {
@@ -275,12 +274,11 @@ it("defaults Recorded sessions closed and expands on press", () => {
   );
   const disclosure = screen.getByRole("button", { name: "Recorded sessions (4)" });
   expect(disclosure.getAttribute("aria-expanded")).toBe("false");
-  expect(screen.getByRole("button", { name: "8 reps" })).toBeTruthy();
-  expect(screen.queryByText("No 6-rep set")).toBeNull();
+  expect(screen.getByRole("button", { name: "Estimated 1RM" })).toBeTruthy();
+  expect(screen.queryByText("70.0 kg × 8 reps")).toBeNull();
   fireEvent.click(disclosure);
   expect(
     screen.getByRole("button", { name: "Recorded sessions (4)" }).getAttribute("aria-expanded"),
   ).toBe("true");
-  expect(screen.getByRole("button", { name: "8 reps" })).toBeTruthy();
-  expect(screen.getByText("No 6-rep set")).toBeTruthy();
+  expect(screen.getByText("70.0 kg × 8 reps")).toBeTruthy();
 });
