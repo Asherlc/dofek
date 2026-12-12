@@ -37,6 +37,12 @@
   use the new telemetry to determine whether the submitted credential was
   current or superseded, when it was last verified, and why the server
   classified the session.
+- **Separate CI failure.** Hosted CI for this correction failed at a sign-in
+  step before any app build or preview started, so it provides no evidence
+  about the WHOOP 401 handling. The workflow change uses test-only settings
+  for validation and trusted preview publication from main after a successful
+  same-repository CI run. Hosted verification of that publication path is
+  still pending.
 
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Slow Strength history lookup and blocked HCP releases
 
