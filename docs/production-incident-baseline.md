@@ -42897,3 +42897,29 @@ mutation score to 100%. Both real migration tests passed.
   monitoring analytics coverage before activating consumers and compare
   uncached procedure durations with standalone HTTP requests using the
   [loading runbook](performance/loading-performance-runbook.md).
+
+## 2026-12-11 (Pacific, 2026-12-12 UTC) — First-release latency and repeated discovery failure
+
+- **Latency.** At 01:17–01:18 UTC the first release `f3fbe6ea1` produced five
+  standalone Findings requests in Axiom at 2,814–12,235 ms. Trace
+  `937ac59496a7124e9c6b2cf2cec40e6e` recorded a maximum `clickhouse.queue_wait`
+  of 12,094 ms. Postgres activity queries took 5–11 s during the same burst.
+  [PR #3693](https://github.com/Asherlc/dofek/pull/3693) merged as `386218351`
+  with rollout pending.
+- **Coverage.** The production check found no missing or dirty receipt days and
+  confirmed all 175 measured days matched exact versions. Counts and sums had
+  zero mismatches across 347 source groups. A read-only 90-day proposed overlay
+  took 27 ms for SQL only. Scheduled corrections can lag several 15-minute
+  cycles, so check Axiom again after release.
+- **Recurrence.** The HCP discovery failure recurred on release `69f35f1fb`
+  when `terraform init -lock-timeout=5m` reported "Failed to request discovery
+  document" for the `app.terraform.io` GET after four attempts hit a context
+  deadline. The stack and finalizer were skipped and the underlying
+  connectivity remains unresolved.
+  [Failed release attempt](https://github.com/Asherlc/dofek/actions/runs/48912861134/job/150432991861)
+- **Publication.** The next server target
+  [failed](https://github.com/Asherlc/dofek/actions/runs/48915639980/job/150441853947)
+  with "unresolved server publication `8487607758` (PENDING)". Service specs,
+  both web replicas and the worker matched `8486478805` by digest and source,
+  with no stack attempt. We marked only `8487607758` inactive
+  (`auto_inactive=false`, verified 01:55:59Z).
