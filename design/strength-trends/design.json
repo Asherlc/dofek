@@ -2,7 +2,7 @@
   "version": 1,
   "title": "Strength · Bench press trends",
   "kind": "prototype",
-  "description": "Explore estimated 1RM, load by rep count, and training blocks using the same 12 weeks of sample bench press sets.",
+  "description": "Explore estimated 1RM and load by rep count using the same 12 weeks of sample bench press sets.",
   "artboards": [
     {
       "id": "bench-press",
@@ -25,24 +25,14 @@
       "height": 590
     },
     {
-      "id": "blocks-weeks-9-12",
-      "title": "Blocks 9–12",
-      "file": "blocks-weeks-9-12.html",
+      "id": "estimate-week-12",
+      "title": "Hover 12",
+      "file": "estimate-week-12.html",
       "width": 880,
       "x": 2000,
       "y": 0,
       "group": "W12",
-      "height": 560
-    },
-    {
-      "id": "blocks-weeks-5-8",
-      "title": "Blocks 5–8",
-      "file": "blocks-weeks-5-8.html",
-      "width": 880,
-      "x": 3000,
-      "y": 0,
-      "group": "W12",
-      "height": 560
+      "height": 670
     },
     {
       "id": "estimate-week-11",

@@ -1,6 +1,5 @@
 const initialView = document.body.dataset.view || 'estimate';
 const initialWeek = Number(document.body.dataset.week || 12);
-const initialBlock = Number(document.body.dataset.block || 8);
 document.body.insertAdjacentHTML('afterbegin', `<main>
   <header data-dc-id="exercise">
     <div><h1 data-dc-id="exercise-title">Barbell bench press</h1><p class="muted">12 weeks · Load in lb</p></div>
@@ -9,7 +8,6 @@ document.body.insertAdjacentHTML('afterbegin', `<main>
   <nav data-dc-id="views" class="tabs" aria-label="Strength views">
     <button data-dc-id="view-estimate" data-view="estimate" aria-pressed="true">Estimated 1RM</button>
     <button data-dc-id="view-reps" data-view="reps" aria-pressed="false">Load by rep count</button>
-    <button data-dc-id="view-blocks" data-view="blocks" aria-pressed="false">Training blocks</button>
   </nav>
   <section data-dc-id="strength" class="panel" id="panel" aria-label="Strength chart"></section>
 </main>`);
@@ -32,9 +30,10 @@ const weeks = [
   const repCounts = [3, 5, 8];
   const panel = document.getElementById('panel');
   let view = initialView;
-  let block = initialBlock;
   let selected = Math.min(weeks.length - 1, Math.max(0, initialWeek - 1));
+  let tooltipVisible = document.body.dataset.preview !== undefined;
   let observer;
+  let escapeHandler;
 
   function legend(items) {
     return `<div class="legend" data-dc-id="${view}-legend">${items.map(([label, color]) =>
@@ -43,38 +42,8 @@ const weeks = [
 
   function render() {
     observer?.disconnect();
-
-    if (view === 'blocks') {
-      const bestInBlock = (start, reps) => Math.max(...weeks.slice(start, start + 4)
-        .flatMap(sets => sets.filter(set => set[0] === reps).map(set => set[1])));
-      const earlierColor = '#94a3b8';
-      const laterColor = colors[0];
-      const row = reps => {
-        const earlier = bestInBlock(0, reps);
-        const later = bestInBlock(block, reps);
-        const bar = (load, top, color) =>
-          `<div class="bar" style="top:${top}px;width:${100 * load / 250}%;background:${color}">${load} lb</div>`;
-        return `<div class="block-row" data-dc-id="block-${reps}"><strong>${reps} reps</strong>
-          <div class="track" aria-label="${earlier} lb earlier, ${later} lb later">
-            ${bar(earlier, 1, earlierColor)}${bar(later, 20, laterColor)}
-          </div><span class="delta">${later >= earlier ? '+' : '−'}${Math.abs(later - earlier)} lb</span></div>`;
-      };
-      panel.innerHTML = `<h2 data-dc-id="${view}-heading">Best logged sets by training block</h2>
-        <p class="sub" data-dc-id="${view}-sub">Compare your best recorded load at each rep count over two four-week blocks.</p>
-        <div class="tabs" aria-label="Compare weeks">
-          <button data-dc-id="block-4" data-block="4" aria-pressed="${block === 4}">Compare weeks 5–8</button>
-          <button data-dc-id="block-8" data-block="8" aria-pressed="${block === 8}">Compare weeks 9–12</button>
-        </div>
-        ${legend([['Weeks 1–4', earlierColor], [block === 4 ? 'Weeks 5–8' : 'Weeks 9–12', laterColor]])}
-        ${repCounts.map(row).join('')}
-        <p class="note" data-dc-id="${view}-note">Best for seeing which rep counts improved between blocks.</p>`;
-      panel.querySelectorAll('[data-block]').forEach(button => button.onclick = () => {
-        block = Number(button.dataset.block);
-        render();
-        panel.querySelector(`[data-block="${block}"]`).focus();
-      });
-      return;
-    }
+    if (escapeHandler) document.removeEventListener('keydown', escapeHandler);
+    escapeHandler = undefined;
 
     const isEstimate = view === 'estimate';
     panel.innerHTML = isEstimate
@@ -87,20 +56,19 @@ const weeks = [
         </div>
         ${legend([['Session estimate', colors[0]], ['3-session average', colors[1]]])}`
       : `<h2 data-dc-id="${view}-heading">Heaviest logged set by rep count</h2>
-        <p class="sub" data-dc-id="${view}-sub">See how much weight you actually lifted at 3, 5, and 8 reps.</p>
         ${legend(repCounts.map((reps, i) => [`${reps} reps`, colors[i]]))}`;
-    panel.insertAdjacentHTML('beforeend', `<canvas data-dc-id="${view}-chart" tabindex="0" aria-label="${isEstimate ? 'Estimated 1RM chart in pounds. Use the left and right arrow keys to inspect weeks.' : 'Weekly strength chart. Use the left and right arrow keys to inspect weeks.'}"></canvas>
-      <div class="detail" data-dc-id="${view}-detail" role="status"></div>
-      <p class="note" data-dc-id="${view}-note">${isEstimate
-        ? 'Estimates assume similar effort across sets. Select a week to see the logged set behind its estimate.'
-        : 'Each dot is an observed set. Select a week to see what you logged.'}</p>`);
+    panel.insertAdjacentHTML('beforeend', isEstimate
+      ? `<div class="chart-wrap"><canvas data-dc-id="${view}-chart" tabindex="0" aria-label="Estimated 1RM chart in pounds. Use the left and right arrow keys to inspect weeks."></canvas><div class="detail tooltip" data-dc-id="${view}-detail" role="status" hidden></div></div>
+        <p class="note" data-dc-id="${view}-note">Estimates assume similar effort across sets. Select a week to see the logged set behind its estimate.</p>`
+      : `<canvas data-dc-id="${view}-chart" tabindex="0" aria-label="Weekly strength chart. Use the left and right arrow keys to inspect weeks."></canvas>
+        <div class="detail" data-dc-id="${view}-detail" role="status"></div>`);
 
     const canvas = panel.querySelector('canvas');
     const detail = panel.querySelector('.detail');
     const series = isEstimate ? [estimated, trailingAverage] : repCounts.map(reps =>
       weeks.map(sets => sets.find(set => set[0] === reps)?.[1] ?? null));
     const ink = getComputedStyle(panel).color;
-    const axis = getComputedStyle(panel.querySelector('.sub')).color;
+    const axis = getComputedStyle(document.querySelector('.muted')).color;
     const min = isEstimate ? 210 : 160;
     const max = isEstimate ? 250 : 240;
     const step = isEstimate ? 10 : 20;
@@ -127,12 +95,14 @@ const weeks = [
       }
       ctx.textAlign = 'center';
       [0, 3, 7, 11].forEach(i => ctx.fillText(`Wk ${i + 1}`, x(i), height - 8));
-      ctx.globalAlpha = .35;
-      ctx.strokeStyle = ink;
-      ctx.setLineDash([3, 4]);
-      ctx.beginPath(); ctx.moveTo(x(selected), top); ctx.lineTo(x(selected), height - bottom); ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.globalAlpha = 1;
+      if (!(isEstimate && !tooltipVisible)) {
+        ctx.globalAlpha = .35;
+        ctx.strokeStyle = ink;
+        ctx.setLineDash([3, 4]);
+        ctx.beginPath(); ctx.moveTo(x(selected), top); ctx.lineTo(x(selected), height - bottom); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+      }
       series.forEach((values, index) => {
         const points = values.flatMap((value, i) => value === null ? [] : [[i, value]]);
         ctx.strokeStyle = ctx.fillStyle = colors[index];
@@ -142,27 +112,81 @@ const weeks = [
           point === 0 ? ctx.moveTo(x(i), y(value)) : ctx.lineTo(x(i), y(value)));
         ctx.stroke();
         points.forEach(([i, value]) => {
-          ctx.beginPath(); ctx.arc(x(i), y(value), i === selected ? 5 : 3, 0, Math.PI * 2); ctx.fill();
+          const showHighlight = !(isEstimate && !tooltipVisible) && i === selected;
+          ctx.beginPath(); ctx.arc(x(i), y(value), showHighlight ? 5 : 3, 0, Math.PI * 2); ctx.fill();
         });
       });
       const setText = ([reps, load]) => `${load} lb × ${reps}`;
       detail.textContent = isEstimate
         ? `Week ${selected + 1} · ${estimated[selected]} lb estimated 1RM · Logged ${setText(best[selected])}`
         : `Week ${selected + 1} · ${weeks[selected].map(setText).join(' and ')}`;
+      if (isEstimate) {
+        detail.hidden = !tooltipVisible;
+        if (tooltipVisible) {
+          const tooltipWidth = detail.offsetWidth;
+          const tooltipHeight = detail.offsetHeight;
+          const pointX = x(selected);
+          const pointY = y(estimated[selected]);
+          detail.style.left = `${Math.min(Math.max(pointX, tooltipWidth / 2 + 4), Math.max(tooltipWidth / 2 + 4, width - tooltipWidth / 2 - 4))}px`;
+          const tooltipTop = pointY - tooltipHeight - 10 >= 2 ? pointY - tooltipHeight - 10 : pointY + 10;
+          detail.style.top = `${Math.min(Math.max(tooltipTop, 2), Math.max(2, height - tooltipHeight - 2))}px`;
+        }
+      }
     }
 
-    canvas.onclick = event => {
+    const weekAtX = clientX => {
       const bounds = canvas.getBoundingClientRect();
-      const fraction = (event.clientX - bounds.left - left) / (bounds.width - left - right);
-      selected = Math.min(weeks.length - 1, Math.max(0, Math.round(fraction * (weeks.length - 1))));
+      const fraction = (clientX - bounds.left - left) / (bounds.width - left - right);
+      return Math.min(weeks.length - 1, Math.max(0, Math.round(fraction * (weeks.length - 1))));
+    };
+    canvas.onclick = event => {
+      selected = weekAtX(event.clientX);
+      if (isEstimate) tooltipVisible = true;
+      draw();
+    };
+    canvas.onmousemove = event => {
+      if (!isEstimate) return;
+      const week = weekAtX(event.clientX);
+      if (tooltipVisible && week === selected) return;
+      selected = week;
+      tooltipVisible = true;
+      draw();
+    };
+    canvas.onmouseleave = () => {
+      if (!isEstimate) return;
+      tooltipVisible = false;
+      draw();
+    };
+    canvas.onfocus = () => {
+      if (!isEstimate) return;
+      tooltipVisible = true;
+      draw();
+    };
+    canvas.onblur = () => {
+      if (!isEstimate) return;
+      tooltipVisible = false;
       draw();
     };
     canvas.onkeydown = event => {
+      if (event.key === 'Escape' && isEstimate) {
+        tooltipVisible = false;
+        draw();
+        return;
+      }
       if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
       event.preventDefault();
       selected = Math.min(weeks.length - 1, Math.max(0, selected + (event.key === 'ArrowRight' ? 1 : -1)));
+      if (isEstimate) tooltipVisible = true;
       draw();
     };
+    if (isEstimate) {
+      escapeHandler = event => {
+        if (event.key !== 'Escape' || !tooltipVisible) return;
+        tooltipVisible = false;
+        draw();
+      };
+      document.addEventListener('keydown', escapeHandler);
+    }
     observer = new ResizeObserver(draw);
     observer.observe(canvas);
     draw();
@@ -170,6 +194,7 @@ const weeks = [
 
   document.querySelectorAll('button[data-view]').forEach(button => button.onclick = () => {
     view = button.dataset.view;
+    tooltipVisible = false;
     document.querySelectorAll('button[data-view]').forEach(item =>
       item.setAttribute('aria-pressed', String(item === button)));
     render();
