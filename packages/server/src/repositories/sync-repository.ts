@@ -8,6 +8,7 @@ import { desc, eq, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { buildPostgresFilterConditionsMapped } from "../lib/field-filters.ts";
 import { executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import type { ActivitySensorQueryOptions } from "./activity-sensor-types.ts";
 
 // ---------------------------------------------------------------------------
 // Zod row schemas
@@ -173,6 +174,7 @@ interface ProviderStatsClickHouseStore {
     schema: TSchema,
     query: string,
     params?: Record<string, unknown>,
+    options?: ActivitySensorQueryOptions,
   ): Promise<z.infer<TSchema>[]>;
 }
 
@@ -601,6 +603,7 @@ export class SyncRepository {
         ORDER BY provider_id
       `,
       { userId: this.#userId },
+      { priority: "dashboard" },
     );
     return rows;
   }

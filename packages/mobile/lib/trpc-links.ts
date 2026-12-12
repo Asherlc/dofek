@@ -47,6 +47,7 @@ export function createMobileTrpcLinks(
             operation.path === "recovery.workloadRatio" ||
             operation.path === "insights.findings" ||
             operation.path === "activitySensorRotation.timelinePage" ||
+            operation.path === "sync.providerStats" ||
             operation.path === "calendar.weekListV2")),
       true: individualLink,
       false: batchLink,

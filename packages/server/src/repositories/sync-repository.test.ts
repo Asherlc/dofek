@@ -583,6 +583,7 @@ describe("SyncRepository", () => {
         expect.anything(),
         expect.stringContaining("FROM analytics.provider_stats FINAL"),
         { userId: "user-1" },
+        { priority: "dashboard" },
       );
       expect(querySql).toEqual(expect.stringContaining("user_id = {userId:UUID}"));
       expect(querySql).toEqual(expect.stringContaining("is_deleted = 0"));
