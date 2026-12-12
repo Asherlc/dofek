@@ -27,9 +27,12 @@ function isLocalhost(host: string): boolean {
   );
 }
 
-function resolvePeerDbPassword(): string {
+function resolvePeerDbPassword(databaseUrl: string): string {
+  if (!isLocalhost(new URL(databaseUrl).hostname)) {
+    return requireEnvironmentVariable("PEERDB_SQL_PASSWORD");
+  }
   const dedicatedPassword =
-    process.env.PEERDB_CDC_PASSWORD?.trim() || process.env.PEERDB_PASSWORD?.trim();
+    process.env.PEERDB_CDC_PASSWORD?.trim() || process.env.PEERDB_SQL_PASSWORD?.trim();
   if (dedicatedPassword) {
     return dedicatedPassword;
   }
@@ -67,7 +70,7 @@ function buildPeerDbUrl(databaseUrl: string): string {
   const peerDbUrl = new URL("postgres://peerdb@peerdb/peerdb");
   peerDbUrl.hostname = resolvePeerDbHost(databaseUrl);
   peerDbUrl.port = String(resolvePeerDbPort());
-  peerDbUrl.password = resolvePeerDbPassword();
+  peerDbUrl.password = resolvePeerDbPassword(databaseUrl);
   return peerDbUrl.toString();
 }
 

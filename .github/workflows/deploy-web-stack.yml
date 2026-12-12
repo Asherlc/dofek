@@ -195,13 +195,28 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+      # Use the workflow revision for pre-apply drain even when a manual
+      # release selects an app image that predates the drain step. Keep the
+      # sparse checkout inside the workspace so tsx can resolve node_modules.
+      - name: Check out trusted host pin and migration controls
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/wait-migration-quiescence.ts
+            .github/actions/setup-ssh-host/action.yml
+            .github/actions/load-infisical-secrets/action.yml
+          sparse-checkout-cone-mode: false
+          path: control-checkout
+
       - name: Load credentials through Infisical OIDC
-        uses: ./.github/actions/load-infisical-secrets
+        uses: ./control-checkout/.github/actions/load-infisical-secrets
         with:
           keys: DEPLOY_SSH_KEY,GHCR_TOKEN,SENTRY_AUTH_TOKEN
 
       - name: Setup SSH
-        uses: ./.github/actions/setup-ssh-host
+        uses: ./control-checkout/.github/actions/setup-ssh-host
         with:
           host: ${{ inputs.server_host != '' && inputs.server_host || vars.ORACLE_SERVER_HOST }}
           private_key: ${{ env.DEPLOY_SSH_KEY }}
@@ -838,17 +853,6 @@ jobs:
             ' < "$exporter_path"
           rm -f "$exporter_path"
 
-      # Use the workflow revision for pre-apply drain even when a manual
-      # release selects an app image that predates the drain step. Keep the
-      # sparse checkout inside the workspace so tsx can resolve node_modules.
-      - name: Checkout control migration quiescence script
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-          sparse-checkout: scripts/wait-migration-quiescence.ts
-          sparse-checkout-cone-mode: false
-          path: control-checkout
 
       - name: Drain Fly provider sync before database migrations
         if: steps.fly_runner.outcome == 'success'
@@ -1195,6 +1199,32 @@ jobs:
             sleep 5
           done
 
+      - name: Reconcile the persistent PeerDB catalog login
+        run: |
+          set -euo pipefail
+          catalog=$(docker ps -q --filter "label=com.docker.swarm.service.name=${STACK_NAME}_peerdb-catalog" --filter status=running)
+          [[ "$catalog" =~ ^[a-f0-9]+$ ]] || { echo "::error::Expected one running catalog task"; exit 1; }
+          sed -n 's/^PEERDB_CATALOG_PASSWORD=//p' "$INFISICAL_ENV_FILE" | docker exec -i "$catalog" sh -euc '
+            IFS= read -r desired
+            if [ -z "$desired" ] || [ "$desired" != "$POSTGRES_PASSWORD" ]; then
+              echo "Catalog task has not adopted PEERDB_CATALOG_PASSWORD" >&2
+              exit 1
+            fi
+            verify_login() {
+              PGPASSWORD="$POSTGRES_PASSWORD" psql -Xw -h peerdb-catalog -U postgres -d postgres -c "SELECT 1" >/dev/null
+            }
+            if ! error=$(verify_login 2>&1); then
+              case "$error" in
+                *"password authentication failed"*) ;;
+                *) echo "$error" >&2; exit 1 ;;
+              esac
+              # Existing data directories ignore the initialization password.
+              printf "%s\n%s\n" "$POSTGRES_PASSWORD" "$POSTGRES_PASSWORD" |
+                psql -Xw -U postgres -d postgres -v ON_ERROR_STOP=1 -c "\password postgres"
+              verify_login
+            fi
+          '
+
       - name: Migrate PeerDB flow catalog
         run: |
           migration_image=$(docker service inspect "${STACK_NAME}_peerdb-flow-api" \
@@ -1203,22 +1233,27 @@ jobs:
             echo "::error::PeerDB Flow API must use an immutable image with a valid SHA-256 digest"
             exit 1
           fi
+          PEERDB_CATALOG_PASSWORD=$(sed -n 's/^PEERDB_CATALOG_PASSWORD=//p' "$INFISICAL_ENV_FILE")
+          export PEERDB_CATALOG_PASSWORD
+          : "${PEERDB_CATALOG_PASSWORD:?PEERDB_CATALOG_PASSWORD is required}"
           docker run --rm --network "${STACK_NAME}_default" \
-            --env-file <(grep '^POSTGRES_PASSWORD=' "$DATABASE_OPERATIONS_ENV_FILE") \
+            --env PEERDB_CATALOG_PASSWORD \
             --env PEERDB_CATALOG_HOST=peerdb-catalog \
             --env PEERDB_CATALOG_PORT=5432 \
             --env PEERDB_CATALOG_USER=postgres \
             --env PEERDB_CATALOG_DATABASE=postgres \
-            --entrypoint sh "$migration_image" \
-            -euc 'export PEERDB_CATALOG_PASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"; exec /home/peerdb/peer-flow migrate'
+            --entrypoint /home/peerdb/peer-flow "$migration_image" migrate
 
       - name: Wait for PeerDB before migrations
         run: |
+          PEERDB_SQL_PASSWORD=$(sed -n 's/^PEERDB_SQL_PASSWORD=//p' "$CDC_OPERATIONS_ENV_FILE")
+          export PEERDB_SQL_PASSWORD
+          : "${PEERDB_SQL_PASSWORD:?PEERDB_SQL_PASSWORD is required}"
           for attempt in $(seq 1 36); do
             peerdb_output=$(timeout 15s docker run --rm --network "${STACK_NAME}_default" \
-              --env-file "$DATABASE_OPERATIONS_ENV_FILE" \
+              --env PEERDB_SQL_PASSWORD \
               postgres:18-alpine sh -euc \
-              "PGPASSWORD=\"\$POSTGRES_PASSWORD\" \
+              "PGPASSWORD=\"\$PEERDB_SQL_PASSWORD\" \
               psql --host=peerdb --port=9900 --username=peerdb --dbname=peerdb --no-align --tuples-only --quiet \
               --command \"SELECT 1;\"" 2>&1 || true)
             peerdb_state="$(printf '%s\n' "$peerdb_output" | tail -n 1 | tr -d '[:space:]')"
@@ -1540,11 +1575,14 @@ jobs:
 
       - name: Wait for PeerDB
         run: |
+          PEERDB_SQL_PASSWORD=$(sed -n 's/^PEERDB_SQL_PASSWORD=//p' "$CDC_OPERATIONS_ENV_FILE")
+          export PEERDB_SQL_PASSWORD
+          : "${PEERDB_SQL_PASSWORD:?PEERDB_SQL_PASSWORD is required}"
           for attempt in $(seq 1 36); do
             peerdb_output=$(timeout 15s docker run --rm --network "${STACK_NAME}_default" \
-              --env-file "$DATABASE_OPERATIONS_ENV_FILE" \
+              --env PEERDB_SQL_PASSWORD \
               postgres:18-alpine sh -euc \
-              "PGPASSWORD=\"\$POSTGRES_PASSWORD\" \
+              "PGPASSWORD=\"\$PEERDB_SQL_PASSWORD\" \
               psql --host=peerdb --port=9900 --username=peerdb --dbname=peerdb --no-align --tuples-only --quiet \
               --command \"SELECT 1;\"" 2>&1 || true)
             peerdb_state="$(printf '%s\n' "$peerdb_output" | tail -n 1 | tr -d '[:space:]')"

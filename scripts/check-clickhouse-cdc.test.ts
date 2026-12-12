@@ -58,7 +58,7 @@ const trackedEnvVars = [
   "PEERDB_CDC_HOST",
   "PEERDB_CDC_PASSWORD",
   "PEERDB_CDC_PORT",
-  "PEERDB_PASSWORD",
+  "PEERDB_SQL_PASSWORD",
   "POSTGRES_PASSWORD",
   "SENTRY_DSN",
   "SENTRY_DSN_unencrypted",
@@ -73,7 +73,7 @@ describe("check-clickhouse-cdc", () => {
     PEERDB_CDC_HOST: undefined,
     PEERDB_CDC_PASSWORD: undefined,
     PEERDB_CDC_PORT: undefined,
-    PEERDB_PASSWORD: undefined,
+    PEERDB_SQL_PASSWORD: undefined,
     POSTGRES_PASSWORD: undefined,
     SENTRY_DSN: undefined,
     SENTRY_DSN_unencrypted: undefined,
@@ -128,7 +128,7 @@ describe("check-clickhouse-cdc", () => {
   it("passes PeerDB catalog state into the health check and records evidence on failure", async () => {
     process.env.CLICKHOUSE_URL = "http://default:clickhouse-password@clickhouse:8123";
     process.env.DATABASE_URL = "postgres://health:postgres-password@db:5432/health";
-    process.env.POSTGRES_PASSWORD = "peerdb-password";
+    process.env.PEERDB_SQL_PASSWORD = "peerdb-password";
     process.env.PEERDB_CDC_HOST = "peerdb";
     process.env.PEERDB_CDC_PORT = "9900";
     process.env.SENTRY_DSN = "dsn";

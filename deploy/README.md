@@ -303,6 +303,44 @@ ssh dofek-server 'docker system df'
 
 If direct SSH fails with `Permission denied`, verify you are using the matching host alias and user (`ubuntu` for production OCI) or pass `-i ~/.ssh/id_ed25519_infisical` explicitly.
 
+#### Production SSH host verification
+
+The [SSH action](../.github/actions/setup-ssh-host/action.yml) pins the production Ed25519 host key.
+Obtain a replacement **public** key through the authenticated OCI console of the new instance.
+Verify its fingerprint independently with a second operator before updating the action.
+Review and land that change before deploying. A mismatched host must fail
+[OpenSSH strict checking](https://man.openbsd.org/ssh_config#StrictHostKeyChecking).
+Never enroll a key learned solely from the deployment connection.
+
+#### Infrastructure and application releases
+
+[Terraform](../.github/workflows/deploy-terraform.yml) runs from main. Manual plans
+and applies use the triggering main SHA. A server release can select its validated
+first-parent ancestor for the deploy tree. Credential loaders and the SSH pin come
+from the workflow revision.
+
+The first release requires a successful apply. Subsequent routine releases reuse
+the latest successful `terraform-apply` [deployment record](https://docs.github.com/en/rest/deployments/deployments)
+only when the root Terraform files, lockfile, input files, workflow, server address,
+Cloudflare account and Expo app ID match. Use **Operations / Terraform** on main
+for drift checks, credential rotations or an explicit apply. If a new root module
+reads additional files or external inputs, include them in the comparison.
+A failed prerequisite can release its own pending server record. Once apply starts,
+inspect the latest Terraform and Swarm state before recovery.
+
+#### PeerDB credentials
+
+Provision independent random hex values for `PEERDB_CATALOG_PASSWORD`,
+`PEERDB_SQL_PASSWORD` and `PEERDB_STAGE_S3_SECRET_ACCESS_KEY` in production Infisical.
+Keep them distinct from `POSTGRES_PASSWORD`. The [stack workflow](../.github/workflows/deploy-web-stack.yml)
+checks the catalog task's configured password and verifies TCP authentication.
+For an existing volume with a stale login, it uses the local PostgreSQL socket and
+[psql password command](https://www.postgresql.org/docs/current/app-psql.html#APP-PSQL-META-COMMAND-PASSWORD)
+before migration and verifies TCP again. On failure, stop and inspect the catalog
+task and volume. Never reinitialize the catalog to change a password.
+Require successful SQL readiness, CDC verification and the staging lifecycle job
+before treating the rotation as complete.
+
 ### Release Unit (Important)
 
 - A web deploy is a **single swarm stack release**, not separate app/ML rollouts.

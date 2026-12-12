@@ -228,6 +228,7 @@ describe("PeerDB ClickHouse CDC setup", () => {
   const originalTemplatePath = process.env.PEERDB_CDC_SQL_TEMPLATE_PATH;
 
   beforeEach(() => {
+    vi.stubEnv("PEERDB_SQL_PASSWORD", "peerdb fixture");
     peerDbClientMocks.Client.mockReset().mockImplementation(function peerDbClientConstructor() {
       return peerDbClientMocks;
     });
@@ -258,6 +259,7 @@ describe("PeerDB ClickHouse CDC setup", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     if (originalDatabaseUrl === undefined) {
       delete process.env.DATABASE_URL;
@@ -1347,7 +1349,7 @@ describe("PeerDB ClickHouse CDC setup", () => {
       "clickhouse.example:8123",
       "",
     );
-    process.env.POSTGRES_PASSWORD = "peerdb fixture";
+    process.env.POSTGRES_PASSWORD = "unrelated application credential";
 
     await setupClickHouseCdcFromEnv();
 
@@ -1889,10 +1891,10 @@ describe("PeerDB ClickHouse CDC setup", () => {
       "clickhouse.example:8123",
       "",
     );
-    delete process.env.POSTGRES_PASSWORD;
+    vi.stubEnv("PEERDB_SQL_PASSWORD", undefined);
 
     await expect(setupClickHouseCdcFromEnv()).rejects.toThrow(
-      "POSTGRES_PASSWORD environment variable is required",
+      "PEERDB_SQL_PASSWORD environment variable is required",
     );
     expect(peerDbClientMocks.Client).not.toHaveBeenCalled();
   });

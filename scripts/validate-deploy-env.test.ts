@@ -26,6 +26,10 @@ function validEnvironment(): Record<string, string> {
     OTA_PUBLIC_KEY_B64: "ota-public-key",
     POSTHOG_PERSONAL_API_KEY: "posthog-token",
     POSTHOG_PROJECT_ID: "12345",
+    POSTGRES_PASSWORD: "application",
+    PEERDB_CATALOG_PASSWORD: "catalog",
+    PEERDB_SQL_PASSWORD: "peerdb",
+    PEERDB_STAGE_S3_SECRET_ACCESS_KEY: "object-store",
     R2_ACCESS_KEY_ID: "r2-access",
     R2_ENDPOINT: "https://example.r2.cloudflarestorage.com",
     R2_SECRET_ACCESS_KEY: "r2-secret",
@@ -38,6 +42,16 @@ function validEnvironment(): Record<string, string> {
 }
 
 describe("validateDeployEnvironment", () => {
+  it.each(["PEERDB_CATALOG_PASSWORD", "PEERDB_SQL_PASSWORD", "PEERDB_STAGE_S3_SECRET_ACCESS_KEY"])(
+    "rejects missing or reused %s",
+    (name) => {
+      const environment = validEnvironment();
+      delete environment[name];
+      expect(() => validateDeployEnvironment(environment)).toThrow(name);
+      environment[name] = "application";
+      expect(() => validateDeployEnvironment(environment)).toThrow("distinct");
+    },
+  );
   it("accepts every required value and the production account-erasure parser", () => {
     expect(() => validateDeployEnvironment(validEnvironment())).not.toThrow();
   });

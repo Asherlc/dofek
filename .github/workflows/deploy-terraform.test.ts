@@ -1,0 +1,96 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { workflowStep } from "./deploy-publication.test-helpers.ts";
+
+const workflow = ".github/workflows/deploy-terraform.yml";
+
+it("accepts only the trusted main revision or its first-parent history before loading credentials", () => {
+  const script = workflowStep(workflow, "terraform", "source");
+  const cwd = mkdtempSync(join(tmpdir(), "terraform-source-"));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  try {
+    git("init", "--initial-branch=main");
+    git("config", "user.name", "Terraform test");
+    git("config", "user.email", "terraform@example.test");
+    mkdirSync(join(cwd, "deploy"));
+    const main = join(cwd, "deploy/main.tf");
+    writeFileSync(main, "# approved");
+    git("add", "deploy");
+    git("commit", "-m", "approved");
+    const base = git("rev-parse", "HEAD");
+    const side = git("commit-tree", "HEAD^{tree}", "-p", base, "-m", "side");
+    writeFileSync(main, "# current");
+    git("commit", "-am", "current");
+    const head = git("rev-parse", "HEAD");
+    const check = (source: string, ref = "refs/heads/main") =>
+      spawnSync("bash", ["-ec", script], {
+        cwd,
+        env: { ...process.env, GITHUB_REF: ref, GITHUB_SHA: head, SOURCE_SHA: source },
+      }).status;
+    for (const input of [side, "main", "--help", head.slice(0, 7)]) {
+      expect(check(input)).not.toBe(0);
+      expect(git("rev-parse", "HEAD")).toBe(head);
+    }
+    expect(check(head, "refs/heads/topic")).not.toBe(0);
+    expect(check(head)).toBe(0);
+    expect(check(base)).toBe(0);
+    expect(git("rev-parse", "HEAD")).toBe(head);
+    expect(readFileSync(main, "utf8")).toBe("# approved");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it("requires a successful matching Terraform deployment to skip a routine apply", () => {
+  const script = workflowStep(workflow, "terraform", "selection");
+  const cwd = mkdtempSync(join(tmpdir(), "terraform-select-"));
+  const output = join(cwd, "output");
+  try {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
+    git("init");
+    mkdirSync(join(cwd, "deploy"));
+    const track = (path: string, text: string) => {
+      writeFileSync(join(cwd, path), text);
+      git("add", path);
+    };
+    track("deploy/main.tf", "# original");
+    const check = (previous: string, status: string, host = "192.0.2.1") => {
+      writeFileSync(output, "");
+      const result = spawnSync("bash", ["-ec", script], {
+        cwd,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GITHUB_OUTPUT: output,
+          SERVER_DEPLOYMENT_ID: "101",
+          SOURCE_SHA: "HEAD",
+          EXPO_APP_ID: "app",
+          CLOUDFLARE_ACCOUNT_ID: "account",
+          ORACLE_SERVER_HOST: host,
+          PREVIOUS_DIGEST: previous,
+          PREVIOUS_STATUS: status,
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return readFileSync(output, "utf8");
+    };
+    const first = check("", "");
+    expect(first).toContain("apply=true");
+    const digest = /^digest=([a-f0-9]{64})$/m.exec(first)?.[1];
+    if (!digest) throw new Error("Missing infrastructure digest");
+    expect(check(digest, "success")).toContain("apply=false");
+    expect(check(digest, "success", "192.0.2.2")).toContain("apply=true");
+    expect(check("a".repeat(64), "success")).toContain("apply=true");
+    expect(check(digest, "pending")).toContain("apply=true");
+    track("deploy/docker-compose.yml", "services: {}");
+    expect(check(digest, "success")).toContain("apply=false");
+    track("deploy/main.tf", "# changed");
+    expect(check(digest, "success")).toContain("apply=true");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

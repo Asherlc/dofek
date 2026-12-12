@@ -164,6 +164,7 @@ jobs:
       contents: read
       actions: read
       id-token: write
+      deployments: write
     if: inputs.target == 'infra'
     uses: ./.github/workflows/deploy-terraform.yml
     with:

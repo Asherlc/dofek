@@ -376,7 +376,9 @@ function resolvePeerDbPort(): number {
 function buildRuntimeConfig(): RuntimeConfig {
   const databaseUrl = new URL(requireEnv("DATABASE_URL"));
   const clickHouseUrl = parseClickHouseUrl(requireEnv("CLICKHOUSE_URL"));
-  const postgresCredential = requireEnv("POSTGRES_PASSWORD");
+  const peerDbCredential = requireEnv(
+    isLocalhost(databaseUrl.hostname) ? "POSTGRES_PASSWORD" : "PEERDB_SQL_PASSWORD",
+  );
   const postgresDatabase = requireUrlComponent(
     databaseUrl.pathname.replace(/^\//, ""),
     "database name",
@@ -390,14 +392,14 @@ function buildRuntimeConfig(): RuntimeConfig {
   );
   const peerDbFlowApi = buildPeerDbFlowApiConfig(
     databaseUrl.hostname,
-    postgresCredential,
+    peerDbCredential,
     resolveTemplatePort("PEERDB_UI_PORT", 3001),
   );
 
   return {
     peerDbFlowApiAuthorization: peerDbFlowApi.authorization,
     peerDbFlowApiUrl: peerDbFlowApi.url,
-    peerDbUrl: buildDefaultPeerDbUrl(postgresCredential, resolvePeerDbHost(), resolvePeerDbPort()),
+    peerDbUrl: buildDefaultPeerDbUrl(peerDbCredential, resolvePeerDbHost(), resolvePeerDbPort()),
     templatePath: process.env.PEERDB_CDC_SQL_TEMPLATE_PATH ?? "src/db/peerdb/metric-stream-cdc.sql",
     templateValues: {
       clickHouseCredential: decodeURIComponent(clickHouseUrl.password),
