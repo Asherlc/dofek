@@ -70,6 +70,7 @@ interface ActivityFixtureOptions {
   version?: number;
   deleted?: number;
   canonicalType?: string;
+  providerType?: string | null;
   members?: string[];
 }
 
@@ -86,6 +87,7 @@ export async function insertPerformanceActivities(
       user_id: activityPerformanceUserId,
       activity_id: activityPerformanceId(index),
       canonical_type: options.canonicalType ?? "running",
+      provider_type: options.providerType ?? null,
       started_at: options.startedAt ?? "2026-09-01 12:00:00",
       ended_at: options.endedAt === undefined ? "2026-09-01 13:00:00" : options.endedAt,
       member_activity_ids: options.members ?? [activityPerformanceId(index + 1000)],
