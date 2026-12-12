@@ -510,10 +510,11 @@
   Sentry and Axiom correlation confirmed the server published the same reservation
   twice. The phone validated the retry and retired the reservation 37 seconds
   later.
+  [December 12 motion-upload evidence](incidents/2026-12-12-whoop-motion-upload-evidence.md)
 
-  The Dec 10–12 instrumented IMU cohort has 46 connection-loss attempts across
+  The Dec 10–12 instrumented IMU cohort has 45 connection-loss attempts across
   34 reservations. All 34 had matched broker publication and mobile retirement.
-  Seven had repeat publication. 43 attempts recorded zero response-body bytes.
+  Seven had repeat publication. 42 attempts recorded zero response-body bytes.
   Three HTTP 200 attempts each recorded 44 transferred response-body bytes with
   no response-end timestamp. Those three matched completed origin responses and
   the same byte count on successful retries.
