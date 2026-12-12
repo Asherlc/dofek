@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "title": "Strength · Bench press trends",
+  "kind": "prototype",
+  "description": "Explore estimated strength, load by rep count, and training blocks using the same 12 weeks of sample bench press sets.",
+  "artboards": [
+    {
+      "id": "bench-press",
+      "title": "Barbell bench press · Interactive views",
+      "file": "bench-press.html",
+      "width": 880
+    }
+  ]
+}
