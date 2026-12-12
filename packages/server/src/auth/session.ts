@@ -19,9 +19,23 @@ export interface SessionInfo {
 
 const sessionRowSchema = z.object({
   created_at: timestampStringSchema,
+  not_expired: z.boolean(),
   user_id: z.string(),
-  is_valid: z.boolean(),
 });
+
+/**
+ * Finite reasons a presented session was rejected. `missing` means no session was presented;
+ * revocation deletes rows, so an unknown or revoked session is `unrecognized_or_revoked`.
+ */
+export const sessionRejectionReasons = ["missing", "expired", "unrecognized_or_revoked"] as const;
+
+/** Finite reason a presented session was rejected. */
+export type SessionRejectionReason = (typeof sessionRejectionReasons)[number];
+
+/** Discriminated result of the single session lookup underlying {@link validateSession}. */
+export type SessionLookup =
+  | { authenticatedAt?: Date; kind: "valid"; userId: string }
+  | { kind: "rejected"; reason: Exclude<SessionRejectionReason, "missing"> };
 
 /** Create a new session for a user. Returns the session token and expiry. */
 export async function createSession(
@@ -39,39 +53,29 @@ export async function createSession(
   return { sessionId, userId, expiresAt };
 }
 
-export type SessionRejectionReason = "expired" | "unknown_or_revoked";
-
-/** Rejection reason for a request with no usable credential (server-internal only). */
-export type SessionAuthRejectionReason = "missing_credential" | SessionRejectionReason;
-
 /**
- * Validate a session token in a single query, reporting why a present-but-unusable
- * credential was rejected. Deleted and never-existing sessions are
- * indistinguishable: both return `unknown_or_revoked`. `missing_credential` is
- * derived by callers that never had a credential to look up.
+ * Look up a presented session token with one indexed query. Postgres evaluates
+ * `expires_at > NOW()`, so a present-but-expired row is discriminated from a
+ * missing row; revocation deletes rows, so a missing row is reported as
+ * `unrecognized_or_revoked` rather than claiming the token was never issued.
  */
-export async function validateSessionWithReason(
+export async function lookupSession(
   db: Pick<Database, "execute">,
   sessionId: string,
-): Promise<{
-  session: { authenticatedAt?: Date; userId: string } | null;
-  reason: SessionRejectionReason | null;
-}> {
+): Promise<SessionLookup> {
   const rows = await executeWithSchema(
     db,
     sessionRowSchema,
-    sql`SELECT user_id, created_at, (expires_at > NOW()) AS is_valid FROM fitness.session
+    sql`SELECT user_id, created_at, (expires_at > NOW()) AS not_expired
+        FROM fitness.session
         WHERE id = ${sessionId}
         LIMIT 1`,
   );
 
   const row = rows[0];
-  if (!row) return { session: null, reason: "unknown_or_revoked" };
-  if (!row.is_valid) return { session: null, reason: "expired" };
-  return {
-    session: { authenticatedAt: new Date(row.created_at), userId: row.user_id },
-    reason: null,
-  };
+  if (!row) return { kind: "rejected", reason: "unrecognized_or_revoked" };
+  if (!row.not_expired) return { kind: "rejected", reason: "expired" };
+  return { authenticatedAt: new Date(row.created_at), kind: "valid", userId: row.user_id };
 }
 
 /** Validate a session token. Returns userId if valid and not expired, null otherwise. */
@@ -79,8 +83,9 @@ export async function validateSession(
   db: Pick<Database, "execute">,
   sessionId: string,
 ): Promise<{ authenticatedAt?: Date; userId: string } | null> {
-  const { session } = await validateSessionWithReason(db, sessionId);
-  return session;
+  const lookup = await lookupSession(db, sessionId);
+  if (lookup.kind !== "valid") return null;
+  return { authenticatedAt: lookup.authenticatedAt, userId: lookup.userId };
 }
 
 /** Delete a session (logout). */

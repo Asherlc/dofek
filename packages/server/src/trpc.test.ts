@@ -621,7 +621,7 @@ describe("HealthKit auth rejection telemetry", () => {
 
   it("mints a distinct rejection id for each rejection", async () => {
     const overrides: Partial<Context> = {
-      healthKitAuthRejectionReason: "unknown_or_revoked",
+      healthKitAuthRejectionReason: "unrecognized_or_revoked",
       healthKitAuthSessionSource: "bearer",
     };
 

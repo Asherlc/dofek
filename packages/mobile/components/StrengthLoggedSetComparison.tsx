@@ -29,7 +29,7 @@ export function StrengthLoggedSetComparison({
   progressionRows?: StrengthProgressionRow[];
 }) {
   const [exerciseKey, setExerciseKey] = useState<string | null>(null);
-  const [reps, setReps] = useState<number | null>(null);
+  const [view, setView] = useState<"estimate" | "loads">("estimate");
   const [sessionsExpanded, setSessionsExpanded] = useState(false);
   const exercise =
     data?.exercises.find(
@@ -43,8 +43,14 @@ export function StrengthLoggedSetComparison({
           row.exerciseId === exercise.exerciseId || exercise.exerciseIds?.includes(row.exerciseId),
       )
     : undefined;
-  const comparison =
-    exercise?.comparisons.find((item) => item.reps === reps) ?? exercise?.comparisons[0];
+  const effectiveView = exercise?.estimateTrend ? view : "loads";
+  const histories =
+    exercise?.comparisons.map((comparison) => ({
+      reps: comparison.reps,
+      points:
+        comparison.history ??
+        (comparison.latest ? [comparison.first, comparison.latest] : [comparison.first]),
+    })) ?? [];
   const repLabel = (value: number) => (value === 1 ? "1 rep" : `${value} reps`);
   const weight = (value: number) => formatMeasurementText(units.formatWeight(value));
   return (
@@ -68,10 +74,7 @@ export function StrengthLoggedSetComparison({
                 key={item.exerciseId}
                 accessibilityRole="button"
                 accessibilityState={{ selected: item === exercise }}
-                onPress={() => {
-                  setExerciseKey(item.exerciseId);
-                  setReps(null);
-                }}
+                onPress={() => setExerciseKey(item.exerciseId)}
                 style={[styles.button, styles.option, item === exercise && styles.selectedOption]}
               >
                 <Text style={[styles.text, item === exercise && styles.selectedText]}>
@@ -89,47 +92,50 @@ export function StrengthLoggedSetComparison({
               details={<StrengthProgressionEvidence row={progressionRow} units={units} />}
             />
           ) : null}
-          <View style={styles.choices}>
-            <View style={styles.summary}>
-              <Text style={styles.text}>Logged sets with load and reps</Text>
-              <Text style={styles.value}>{exercise.totalLoggedSets}</Text>
-              <Text style={styles.meta}>Across {exercise.sessions.length} recorded sessions</Text>
-            </View>
-          </View>
-          {exercise.comparisons.length > 1 ? (
+          <Text style={styles.meta}>
+            {exercise.totalLoggedSets} logged {exercise.totalLoggedSets === 1 ? "set" : "sets"}{" "}
+            across {exercise.sessions.length} recorded{" "}
+            {exercise.sessions.length === 1 ? "session" : "sessions"}
+          </Text>
+          {exercise.estimateTrend ? (
             <View style={styles.choices}>
-              {exercise.comparisons.map((item) => (
-                <Pressable
-                  key={item.reps}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: item === comparison }}
-                  onPress={() => setReps(item.reps)}
-                  style={[
-                    styles.button,
-                    styles.option,
-                    item === comparison && styles.selectedOption,
-                  ]}
-                >
-                  <Text style={[styles.text, item === comparison && styles.selectedText]}>
-                    {repLabel(item.reps)}
-                  </Text>
-                </Pressable>
-              ))}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: effectiveView === "estimate" }}
+                onPress={() => setView("estimate")}
+                style={[
+                  styles.button,
+                  styles.option,
+                  effectiveView === "estimate" && styles.selectedOption,
+                ]}
+              >
+                <Text style={[styles.text, effectiveView === "estimate" && styles.selectedText]}>
+                  Estimated 1RM
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: effectiveView === "loads" }}
+                onPress={() => setView("loads")}
+                style={[
+                  styles.button,
+                  styles.option,
+                  effectiveView === "loads" && styles.selectedOption,
+                ]}
+              >
+                <Text style={[styles.text, effectiveView === "loads" && styles.selectedText]}>
+                  Load by rep count
+                </Text>
+              </Pressable>
             </View>
           ) : null}
-          {comparison?.latest ? (
-            <StrengthLoggedSetTrend
-              history={comparison.history ?? [comparison.first, comparison.latest]}
-              reps={comparison.reps}
-              key={`${exercise.exerciseId}:${comparison.reps}`}
-              units={units}
-            />
-          ) : comparison ? (
-            <Text style={styles.meta}>
-              Log another {comparison.reps}-rep set for this exercise on a different day to see a
-              trend.
-            </Text>
-          ) : null}
+          <StrengthLoggedSetTrend
+            view={effectiveView}
+            estimateTrend={exercise.estimateTrend}
+            histories={histories}
+            key={`${exercise.exerciseId}:${effectiveView}`}
+            units={units}
+          />
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: sessionsExpanded }}
@@ -144,50 +150,26 @@ export function StrengthLoggedSetComparison({
               accessible={false}
             />
           </Pressable>
-          {sessionsExpanded ? (
-            <>
-              {comparison ? (
-                <View style={styles.choices}>
-                  <View style={styles.summary}>
-                    <Text style={styles.text}>Heaviest set of {repLabel(comparison.reps)}</Text>
-                    <Text style={styles.value}>
-                      {weight(comparison.first.weightKg)}
-                      {comparison.latest ? ` → ${weight(comparison.latest.weightKg)}` : ""}
-                    </Text>
-                    <Text style={styles.meta}>
-                      {formatDateMedium(comparison.first.date, { timeZone: "UTC" })}
-                      {comparison.latest
-                        ? ` to ${formatDateMedium(comparison.latest.date, { timeZone: "UTC" })}`
-                        : " · One recorded date"}
-                    </Text>
-                  </View>
+          {sessionsExpanded
+            ? exercise.sessions.map((session) => (
+                <View key={session.activityId} style={styles.row}>
+                  <Text style={styles.text}>
+                    {formatDateMedium(session.date, { timeZone: "UTC" })} · {session.loggedSets}{" "}
+                    logged {session.loggedSets === 1 ? "set" : "sets"}
+                  </Text>
+                  <Text style={styles.text}>
+                    {session.heaviestSets.length > 0
+                      ? session.heaviestSets
+                          .map((set) => `${weight(set.weightKg)} × ${repLabel(set.reps)}`)
+                          .join(", ")
+                      : "—"}
+                  </Text>
+                  <Text style={styles.meta}>
+                    {session.sourceProviders.map(providerLabel).join(", ")}
+                  </Text>
                 </View>
-              ) : null}
-              {exercise.sessions.map((session) => {
-                const observed = session.heaviestSets.find(
-                  (item) => item.reps === comparison?.reps,
-                );
-                return (
-                  <View key={session.activityId} style={styles.row}>
-                    <Text style={styles.text}>
-                      {formatDateMedium(session.date, { timeZone: "UTC" })} · {session.loggedSets}{" "}
-                      logged sets
-                    </Text>
-                    <Text style={styles.text}>
-                      {observed
-                        ? weight(observed.weightKg)
-                        : comparison
-                          ? `No ${comparison.reps}-rep set`
-                          : "No comparable rep observation"}
-                    </Text>
-                    <Text style={styles.meta}>
-                      {session.sourceProviders.map(providerLabel).join(", ")}
-                    </Text>
-                  </View>
-                );
-              })}
-            </>
-          ) : null}
+              ))
+            : null}
         </>
       ) : null}
     </View>
@@ -198,9 +180,7 @@ const styles = StyleSheet.create({
   title: { fontSize: 18, fontWeight: "600", color: colors.text },
   text: { color: colors.text, fontSize: 14 },
   meta: { color: colors.textSecondary, fontSize: 12 },
-  value: { color: colors.text, fontSize: 22, fontWeight: "600" },
   choices: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
-  summary: { flex: 1, minWidth: 130, gap: 4 },
   button: { minHeight: 44, justifyContent: "center" },
   option: {
     paddingHorizontal: 12,

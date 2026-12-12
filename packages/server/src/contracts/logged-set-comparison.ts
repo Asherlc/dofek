@@ -18,6 +18,19 @@ const exerciseSchema = z.object({
   exerciseName: z.string(),
   equipment: z.string().nullable(),
   estimatedStrength: estimatedOneRepMaxRowSchema.optional(),
+  estimateTrend: z
+    .object({
+      highestKg: z.number().positive(),
+      points: z
+        .array(
+          endpointSchema.omit({ setId: true, sourceProviders: true }).extend({
+            estimateKg: z.number().positive(),
+            averageKg: z.number().positive().nullable(),
+          }),
+        )
+        .min(1),
+    })
+    .optional(),
   totalLoggedSets: z.number().int().nonnegative(),
   sessions: z.array(
     z.object({

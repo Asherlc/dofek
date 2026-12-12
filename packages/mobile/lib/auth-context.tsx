@@ -1,5 +1,6 @@
 import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { onlineManager } from "@tanstack/react-query";
+import { randomUUID } from "expo-crypto";
 import {
   createContext,
   type ReactNode,
@@ -42,6 +43,7 @@ import {
 } from "./sleep-widget";
 import { finishStartupPhase, startStartupPhase } from "./startup-telemetry";
 import { captureException, identifyUser, logger, resetUser } from "./telemetry";
+import { logWhoopUploadAuth } from "./whoop-upload-session";
 
 const SLEEP_WIDGET_CLEAR_ALERT_TITLE = "Unable to clear Sleep widget";
 const SLEEP_WIDGET_CLEAR_ALERT_MESSAGE =
@@ -78,6 +80,8 @@ interface AuthState {
   isCurrentSessionOwner: (nonce: string | null) => boolean;
   /** The session token (for passing to tRPC). */
   sessionToken: string | null;
+  /** Random per-credential ID correlating WHOOP upload-auth telemetry; never sent to the server. */
+  whoopUploadDiagnosticId: string | null;
   /** Called after successful OAuth — stores the session token and fetches the user. */
   onLoginSuccess: (token: string) => Promise<void>;
   /** Stable HealthKit auth-rejection tracker bound to the sync client by the root. */
@@ -107,10 +111,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const sessionTokenRef = useRef<string | null>(null);
   const userRef = useRef<AuthUser | null>(null);
   const sessionVerificationStatusRef = useRef<MobileSessionVerificationStatus>("signedOut");
+  const [whoopUploadDiagnosticId, setWhoopUploadDiagnosticId] = useState<string | null>(null);
+  const whoopUploadDiagnosticIdRef = useRef<string | null>(null);
 
   const updateSessionToken = useCallback((token: string | null) => {
+    const previousToken = sessionTokenRef.current;
     sessionTokenRef.current = token;
     setSessionToken(token);
+    if (token === null) {
+      whoopUploadDiagnosticIdRef.current = null;
+      setWhoopUploadDiagnosticId(null);
+    } else if (token !== previousToken) {
+      const diagnosticId = randomUUID();
+      whoopUploadDiagnosticIdRef.current = diagnosticId;
+      setWhoopUploadDiagnosticId(diagnosticId);
+    }
   }, []);
 
   const updateUser = useCallback((nextUser: AuthUser | null) => {
@@ -256,6 +271,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         updateSessionOwnerNonce(sessionOwnerNonce);
         restoreSleepWidgetWriter(sessionOwnerNonce);
         updateUser(savedUser);
+        logWhoopUploadAuth("restored_cached", whoopUploadDiagnosticIdRef.current);
         setBootstrapError(null);
         setIsLoading(false);
         // Local collection and navigation must not wait for the network request below.
@@ -274,10 +290,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         restoreSleepWidgetWriter(sessionOwnerNonce);
         updateUser(currentUser);
         setVerificationStatus("verified");
+        logWhoopUploadAuth("verified", whoopUploadDiagnosticIdRef.current);
         setBootstrapError(null);
         startupOutcome = "authenticated";
       } else {
         setVerificationStatus("rejected");
+        logWhoopUploadAuth("rejected", whoopUploadDiagnosticIdRef.current);
         updateUser(null);
         updateSessionToken(null);
         updateSessionOwnerNonce(null);
@@ -449,6 +467,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // File already removed above; keep the writer retired and publish the generic signed-out marker.
           writeSleepWidgetSignedOutMarker();
         }
+        logWhoopUploadAuth(
+          currentUser ? "verified" : "rejected",
+          whoopUploadDiagnosticIdRef.current,
+        );
         updateUser(currentUser);
         setVerificationStatus(currentUser ? "verified" : "rejected");
         setBootstrapError(null);
@@ -579,6 +601,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Start token/network cleanup before awaiting local storage work so a later rejection
     // cannot skip secure session removal. Attach telemetry immediately so preparation or
     // cache delays cannot leave a retirement rejection unhandled.
+    logWhoopUploadAuth("logout", whoopUploadDiagnosticIdRef.current);
     const logoutOperation = (token ? authLogout(SERVER_URL, token) : clearSessionToken()).catch(
       (error: unknown) => {
         captureException(error, { source: "logout", retiredLifetime: true });
@@ -610,6 +633,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isAccountErasureCleanupLeaseCurrent,
       isCurrentSessionOwner,
       sessionToken,
+      whoopUploadDiagnosticId,
       onLoginSuccess,
       healthKitAuthRejectionTracker,
       logout,
@@ -622,6 +646,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       accountErasureCleanupInProgress,
       accountSessionOwnerNonce,
       sessionToken,
+      whoopUploadDiagnosticId,
       onLoginSuccess,
       beginAccountErasureCleanup,
       beginAccountErasureCleanupForNonce,

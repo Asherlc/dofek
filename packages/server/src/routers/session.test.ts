@@ -43,7 +43,7 @@ describe("session", () => {
   describe("validateSession", () => {
     it("returns userId when session is valid", async () => {
       const createdAt = new Date("2026-07-27T12:34:56.000Z");
-      const db = createMockDb([{ created_at: createdAt, user_id: "user-123", is_valid: true }]);
+      const db = createMockDb([{ created_at: createdAt, user_id: "user-123", not_expired: true }]);
 
       const result = await validateSession(db, "valid-session-id");
 

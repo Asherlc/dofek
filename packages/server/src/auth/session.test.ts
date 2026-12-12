@@ -1,10 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  createSession,
-  deleteSession,
-  validateSession,
-  validateSessionWithReason,
-} from "./session.ts";
+import { createSession, deleteSession, lookupSession, validateSession } from "./session.ts";
 
 const mockExecute = vi.fn();
 
@@ -55,7 +50,7 @@ describe("session", () => {
     it("returns userId when session is valid", async () => {
       const authenticatedAt = new Date("2026-07-26T12:00:00.000Z");
       mockExecute.mockResolvedValue([
-        { user_id: "user-abc", created_at: authenticatedAt, is_valid: true },
+        { user_id: "user-abc", created_at: authenticatedAt, not_expired: true },
       ]);
 
       const result = await validateSession(mockDb, "session-token");
@@ -79,57 +74,66 @@ describe("session", () => {
 
       expect(result).toBeNull();
     });
+
+    it("returns null when Postgres reports the row as expired", async () => {
+      mockExecute.mockResolvedValue([
+        {
+          user_id: "user-abc",
+          created_at: new Date("2026-07-26T12:00:00.000Z"),
+          not_expired: false,
+        },
+      ]);
+
+      const result = await validateSession(mockDb, "expired-session");
+
+      expect(result).toBeNull();
+      expect(mockExecute).toHaveBeenCalledTimes(1);
+    });
   });
 
-  describe("validateSessionWithReason", () => {
-    it("returns session and no reason when valid", async () => {
+  describe("lookupSession", () => {
+    it("returns a valid lookup for a non-expired row with one query", async () => {
       const authenticatedAt = new Date("2026-07-26T12:00:00.000Z");
       mockExecute.mockResolvedValue([
-        { user_id: "user-abc", created_at: authenticatedAt, is_valid: true },
+        { user_id: "user-abc", created_at: authenticatedAt, not_expired: true },
       ]);
 
-      const result = await validateSessionWithReason(mockDb, "valid-session");
+      const result = await lookupSession(mockDb, "session-token");
 
-      expect(result).toEqual({
-        session: { authenticatedAt, userId: "user-abc" },
-        reason: null,
-      });
+      expect(result).toEqual({ kind: "valid", authenticatedAt, userId: "user-abc" });
       expect(mockExecute).toHaveBeenCalledTimes(1);
     });
 
-    it("returns expired reason when session exists but is expired", async () => {
-      const authenticatedAt = new Date("2026-07-26T12:00:00.000Z");
+    it("discriminates an expired row without exposing its userId", async () => {
       mockExecute.mockResolvedValue([
-        { user_id: "user-abc", created_at: authenticatedAt, is_valid: false },
+        {
+          user_id: "user-abc",
+          created_at: new Date("2026-07-26T12:00:00.000Z"),
+          not_expired: false,
+        },
       ]);
 
-      const result = await validateSessionWithReason(mockDb, "expired-session");
+      const result = await lookupSession(mockDb, "expired-session");
 
-      expect(result).toEqual({
-        session: null,
-        reason: "expired",
-      });
+      expect(result).toEqual({ kind: "rejected", reason: "expired" });
       expect(mockExecute).toHaveBeenCalledTimes(1);
     });
 
-    it("returns unknown_or_revoked reason when session does not exist", async () => {
+    it("reports a missing row as unrecognized_or_revoked with one query", async () => {
       mockExecute.mockResolvedValue([]);
 
-      const result = await validateSessionWithReason(mockDb, "nonexistent-session");
+      const result = await lookupSession(mockDb, "deleted-or-unknown-session");
 
-      expect(result).toEqual({
-        session: null,
-        reason: "unknown_or_revoked",
-      });
+      expect(result).toEqual({ kind: "rejected", reason: "unrecognized_or_revoked" });
       expect(mockExecute).toHaveBeenCalledTimes(1);
     });
 
-    it("fails closed when the row is malformed (missing is_valid)", async () => {
+    it("fails closed when the row is malformed (missing not_expired)", async () => {
       mockExecute.mockResolvedValue([
         { user_id: "user-abc", created_at: new Date("2026-07-26T12:00:00.000Z") },
       ]);
 
-      await expect(validateSessionWithReason(mockDb, "session-token")).rejects.toThrow();
+      await expect(lookupSession(mockDb, "session-token")).rejects.toThrow();
     });
   });
 

@@ -11,7 +11,7 @@ import type { AccountErasureRestoreLedger } from "../../../src/account-erasure/r
 import type { MetricStreamEventPublisher } from "../../../src/metric-stream/publisher.ts";
 import type { SessionSource } from "./auth/cookies.ts";
 import { InvalidCredentialsError } from "./auth/password-credential.ts";
-import type { SessionAuthRejectionReason } from "./auth/session.ts";
+import type { SessionRejectionReason } from "./auth/session.ts";
 import type { AccessWindow } from "./billing/entitlement.ts";
 import {
   cacheHitsTotal,
@@ -45,7 +45,7 @@ export interface Context {
   /** Internal cache warmer mode: recompute and overwrite without reading the current value. */
   cacheMode?: "refresh";
   /** Server-internal reason a credential was rejected; never sent to clients. */
-  healthKitAuthRejectionReason?: SessionAuthRejectionReason | null;
+  healthKitAuthRejectionReason?: SessionRejectionReason;
   /** Server-internal source of the presented credential; never sent to clients. */
   healthKitAuthSessionSource?: SessionSource;
 }
@@ -79,6 +79,15 @@ const HEALTHKIT_AUTH_REJECTION_PROCEDURES = new Set([
   "healthKitSync.pushSleepSamples",
 ]);
 
+const HEALTHKIT_AUTH_REJECTION_REASON_BY_SESSION_REJECTION: Record<
+  SessionRejectionReason,
+  "expired" | "missing_credential" | "unknown_or_revoked"
+> = {
+  expired: "expired",
+  missing: "missing_credential",
+  unrecognized_or_revoked: "unknown_or_revoked",
+};
+
 const trpc = initTRPC.context<Context>().create({
   errorFormatter({ error, shape, path, ctx }) {
     const rejectionReason = ctx?.healthKitAuthRejectionReason;
@@ -96,7 +105,8 @@ const trpc = initTRPC.context<Context>().create({
         event: "healthkit_auth_rejected",
         healthKitRejectionId,
         procedure: path,
-        healthKitAuthRejectionReason: rejectionReason,
+        healthKitAuthRejectionReason:
+          HEALTHKIT_AUTH_REJECTION_REASON_BY_SESSION_REJECTION[rejectionReason],
         healthKitAuthSessionSource: sessionSource,
       });
       return { ...shape, data: { ...shape.data, healthKitRejectionId } };

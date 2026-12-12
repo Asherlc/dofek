@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 
+import { UnitContext } from "../lib/unitContext.ts";
 import { StrengthLoggedSetComparison } from "./StrengthLoggedSetComparison.tsx";
 import { legacyLoggedSetFixture, loggedSetFixture } from "./strength-logged-set-fixture.ts";
 
@@ -24,4 +25,13 @@ export const SingleObservation: Story = {
       exercises: loggedSetFixture.exercises.slice(1),
     },
   },
+};
+export const Imperial: Story = {
+  decorators: [
+    (Story) => (
+      <UnitContext.Provider value={{ unitSystem: "imperial", setUnitSystem: () => {} }}>
+        <Story />
+      </UnitContext.Provider>
+    ),
+  ],
 };
