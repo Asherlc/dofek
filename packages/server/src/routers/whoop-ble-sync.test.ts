@@ -289,12 +289,89 @@ describe("whoopBleSyncRouter", () => {
       expect(getPublishedRows(metricStreamPublisher)).toEqual([]);
     });
 
+    it("returns a receipt echoing complete telemetry only after broker publication", async () => {
+      let acknowledge!: () => void;
+      const acknowledgment = new Promise<void>((resolve) => {
+        acknowledge = resolve;
+      });
+      metricStreamPublisher.publishRows.mockImplementation(async (rows) => {
+        await acknowledgment;
+        return rows.map((_, index) => ({ id: `event-${index}` }));
+      });
+      const telemetry = {
+        batchId: "2f68d814-1f9a-4d98-83a0-1a22aef2a166",
+        bufferInstanceId: "c30c3b57-3f52-4e2a-9a9e-c2f4b2a3d0e5",
+      };
+      let settled = false;
+      const upload = whoopBleSyncRouter
+        .createCaller(ctx)
+        .pushSensorRecords({ deviceId: "strap-a", samples: [sample], telemetry })
+        .then((result) => {
+          settled = true;
+          return result;
+        });
+      await vi.waitFor(() => expect(metricStreamPublisher.publishRows).toHaveBeenCalled());
+      expect(settled).toBe(false);
+      acknowledge();
+      await expect(upload).resolves.toEqual({ inserted: 1, receipt: telemetry });
+    });
+
+    it("omits the receipt for an empty sensorRecords request", async () => {
+      const result = await whoopBleSyncRouter.createCaller(ctx).pushSensorRecords({
+        deviceId: "strap-a",
+        samples: [],
+        telemetry: {
+          batchId: "2f68d814-1f9a-4d98-83a0-1a22aef2a166",
+          bufferInstanceId: "c30c3b57-3f52-4e2a-9a9e-c2f4b2a3d0e5",
+        },
+      });
+      expect(result).toEqual({ inserted: 0 });
+      expect(result).not.toHaveProperty("receipt");
+    });
+
+    it("omits the receipt when publication reports fewer events than submitted samples", async () => {
+      metricStreamPublisher.publishRows.mockImplementation(async () => [{ id: "event-0" }]);
+      const result = await whoopBleSyncRouter.createCaller(ctx).pushSensorRecords({
+        deviceId: "strap-a",
+        samples: [sample, { ...sample, captureId: "1087b7ac-fc32-4c29-8b31-72e366dc974e" }],
+        telemetry: {
+          batchId: "2f68d814-1f9a-4d98-83a0-1a22aef2a166",
+          bufferInstanceId: "c30c3b57-3f52-4e2a-9a9e-c2f4b2a3d0e5",
+        },
+      });
+      expect(result).toEqual({ inserted: 1 });
+      expect(result).not.toHaveProperty("receipt");
+    });
+
+    it("preserves the legacy response shape without complete telemetry", async () => {
+      const caller = whoopBleSyncRouter.createCaller(ctx);
+      const batchOnly = await caller.pushSensorRecords({
+        deviceId: "strap-a",
+        samples: [sample],
+        telemetry: { batchId: "2f68d814-1f9a-4d98-83a0-1a22aef2a166" },
+      });
+      expect(batchOnly).toEqual({ inserted: 1 });
+      expect(batchOnly).not.toHaveProperty("receipt");
+
+      const noTelemetry = await caller.pushSensorRecords({
+        deviceId: "strap-a",
+        samples: [sample],
+      });
+      expect(noTelemetry).toEqual({ inserted: 1 });
+      expect(noTelemetry).not.toHaveProperty("receipt");
+    });
+
     it("propagates publication failure so the native queue retains its reservation", async () => {
       metricStreamPublisher.publishRows.mockRejectedValue(new Error("Broker unavailable"));
       await expect(
-        whoopBleSyncRouter
-          .createCaller(ctx)
-          .pushSensorRecords({ deviceId: "strap-a", samples: [sample] }),
+        whoopBleSyncRouter.createCaller(ctx).pushSensorRecords({
+          deviceId: "strap-a",
+          samples: [sample],
+          telemetry: {
+            batchId: "2f68d814-1f9a-4d98-83a0-1a22aef2a166",
+            bufferInstanceId: "c30c3b57-3f52-4e2a-9a9e-c2f4b2a3d0e5",
+          },
+        }),
       ).rejects.toThrow("Broker unavailable");
       expect(captureException).toHaveBeenCalled();
     });

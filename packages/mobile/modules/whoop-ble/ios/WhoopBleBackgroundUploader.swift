@@ -367,8 +367,7 @@ final class WhoopBleBackgroundUploader: NSObject {
             outcome?.connectionLossRecoveryDuration = metrics.finishReservation(identity, stream: batch.stream, retired: retired)
             let failedAttemptId = metrics.removeFailedUploadAttempt(identity)
             if retired, outcome?.uploadAttempt != nil { outcome?.recoveredFromUploadAttemptId = failedAttemptId }
-            let bodyFiles = ["json", "gz"].map { directory.appendingPathComponent(identity + "." + $0) }
-            for file in bodyFiles where FileManager.default.fileExists(atPath: file.path) {
+            for file in WhoopUploadBody.existingCleanupFiles(in: directory, identity: identity) {
                 do { try removeBodyFile(file) } catch {
                     outcome?.stage = "outbox_retired_cleanup_failed"
                     cleanupError = error
@@ -389,6 +388,7 @@ final class WhoopBleBackgroundUploader: NSObject {
             if let outcome { reportOutcome(outcome) }
             record(cleanupError, outcome: outcome)
         }
+        if let error = outcome?.acknowledgedTransportError(error) { reportError(error) }
     }
 
     private func record(_ error: Error, outcome: WhoopUploadOutcome? = nil, reportToSentry: Bool = true) {
@@ -427,13 +427,12 @@ private extension WhoopBleBackgroundUploader {
         outcome: inout WhoopUploadOutcome?,
         nextPartial: inout Bool?
     ) throws -> Bool {
-        if let error = response.error { throw error }
-        let validatedResponseOrigin: String?
-        if let responseOrigin = response.originString {
-            validatedResponseOrigin = try? WhoopUploadResponse.validatedOrigin(responseOrigin)
-        } else {
-            validatedResponseOrigin = nil
+        let validatedResponseOrigin = response.originString.flatMap {
+            try? WhoopUploadResponse.validatedOrigin($0)
         }
+        if let error = response.error,
+           !response.acceptsSensorRecordsReceipt(
+               for: batch, validatedOrigin: validatedResponseOrigin) { throw error }
         guard validatedResponseOrigin == batch.binding.serverURL else {
             outcome?.stage = "response_origin_rejected"
             outcome?.responseOriginValidated = false
@@ -466,7 +465,7 @@ private extension WhoopBleBackgroundUploader {
             }
             throw WhoopUploadError(message: "WHOOP \(batch.stream.rawValue) upload returned HTTP \(response.status ?? 0)")
         }
-        guard response.hasValidAcknowledgment else {
+        guard response.error != nil || response.hasValidAcknowledgment else {
             outcome?.stage = "acknowledgment_invalid"
             blocked.insert(batch.stream)
             throw WhoopUploadError(message: "WHOOP upload returned an invalid acknowledgment")

@@ -109,6 +109,14 @@ struct WhoopUploadOutcome {
         return networkError.domain == NSURLErrorDomain && networkError.code == NSURLErrorNetworkConnectionLost
     }
 
+    /// A validated acknowledgment carried by a lost-connection completion is
+    /// reported with its final outcome, but must not replace `lastError`: a
+    /// retirement/cleanup failure recorded there is more important.
+    func acknowledgedTransportError(_ error: Error?) -> Error? {
+        guard let error, acknowledgmentValidated else { return nil }
+        return WhoopUploadTelemetry.adding(sentryData, to: error)
+    }
+
     var isValidatedHttp5xxRejection: Bool {
         responseOriginValidated == true && stage == "http_status_rejected" &&
             statusCode.map { (500..<600).contains($0) } == true
@@ -144,7 +152,8 @@ struct WhoopUploadOutcome {
     }
 
     var attemptLogData: [String: Any]? {
-        guard let uploadAttempt, reportsFailedUploadAttempt || recoveredFromUploadAttemptId != nil else { return nil }
+        guard let uploadAttempt, reportsFailedUploadAttempt || recoveredFromUploadAttemptId != nil ||
+            (transportConnectionLost && acknowledgmentValidated && outboxState == "retired") else { return nil }
         var data = sentryData
         let transaction = uploadAttempt.timing?.transaction
         data["taskCreatedAtMs"] = uploadAttempt.timing?.taskCreatedAtMs
