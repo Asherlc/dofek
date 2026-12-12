@@ -19,6 +19,7 @@ const UPSTREAM_MODELS = [
   "activity_source_records",
   "activity_duplicate_matches",
   "activity_duplicate_groups",
+  "activity_member_sensor_counts",
   "deduped_activities",
   "deduped_activity_members",
   "activity_effort_identity",

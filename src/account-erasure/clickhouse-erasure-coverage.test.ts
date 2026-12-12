@@ -28,6 +28,26 @@ const schemaDriftCases = [
     [["member_activity_ids", "Array(String)"]],
     "member_activity_ids has type Array(String)",
   ],
+  [
+    "active member activity ids string array",
+    [["active_member_activity_ids", "Array(String)"]],
+    "active_member_activity_ids has type Array(String)",
+  ],
+  [
+    "active member activity ids scalar",
+    [["active_member_activity_ids", "UUID"]],
+    "active_member_activity_ids has type UUID",
+  ],
+  [
+    "sensor member activity string",
+    [["sensor_member_activity_id", "String"]],
+    "sensor_member_activity_id has type String",
+  ],
+  [
+    "sensor member activity array",
+    [["sensor_member_activity_id", "Array(UUID)"]],
+    "sensor_member_activity_id has type Array(UUID)",
+  ],
   ["group_id", [["group_id", "Array(UUID)"]], "group_id has type Array(UUID)"],
   ["string group array", [["group_id", "Array(String)"]], "group_id has type Array(String)"],
   ["numeric group", [["group_id", "UInt64"]], "group_id has type UInt64"],
@@ -897,6 +917,121 @@ describe("ClickHouse erasure shared system contracts", () => {
   });
 });
 
+describe("ClickHouse erasure activity group type remote adapters", () => {
+  const columns0137 = [
+    ["id", "UUID"],
+    ["user_id", "UUID"],
+    ["canonical_type", "String"],
+    ["modality", "Nullable(String)"],
+  ] as const satisfies readonly ColumnDefinition[];
+  const columns0139 = [
+    ...columns0137,
+    ["confirmed_recording_activity_id", "Nullable(UUID)"],
+    ["manual_merge_canonical_type", "Nullable(String)"],
+  ] as const satisfies readonly ColumnDefinition[];
+
+  function remoteAdapter(
+    database: string,
+    name: string,
+    columns: readonly ColumnDefinition[],
+    engine = "PostgreSQL",
+  ) {
+    return physicalTable(database, name, columns, { engine });
+  }
+
+  function appendColumn(
+    columns: readonly ColumnDefinition[],
+    column: ColumnDefinition,
+  ): ColumnDefinition[] {
+    return [...columns, column];
+  }
+
+  function omitColumn(columns: readonly ColumnDefinition[], name: string): ColumnDefinition[] {
+    return columns.filter(([columnName]) => columnName !== name);
+  }
+
+  it.each([
+    ["0137 live adapter", "activity_group_type", columns0137],
+    ["0139 live adapter", "activity_group_type", columns0139],
+    ["0137 next adapter", "activity_group_type_next", columns0137],
+    ["0139 next adapter", "activity_group_type_next", columns0139],
+  ] as const)(
+    "accepts validated %s as a non-local PostgreSQL remote reader",
+    async (_label, name, columns) => {
+      await expect(
+        coverage.inspectClickHouseAccountErasureCoverage(
+          client([remoteAdapter("postgres_fitness", name, columns)]),
+        ),
+      ).resolves.toEqual([]);
+    },
+  );
+
+  it("accepts exchanged live 0139 and retained next 0137 adapters together", async () => {
+    await expect(
+      coverage.inspectClickHouseAccountErasureCoverage(
+        client([
+          remoteAdapter("postgres_fitness", "activity_group_type", columns0139),
+          remoteAdapter("postgres_fitness", "activity_group_type_next", columns0137),
+        ]),
+      ),
+    ).resolves.toEqual([]);
+  });
+
+  it.each([
+    ["wrong database", remoteAdapter("analytics", "activity_group_type", columns0137)],
+    [
+      "wrong table name",
+      remoteAdapter("postgres_fitness", "activity_group_type_other", columns0139),
+    ],
+    [
+      "wrong engine",
+      remoteAdapter("postgres_fitness", "activity_group_type", columns0137, "Memory"),
+    ],
+  ] as const)("rejects activity group type adapters with %s", async (_label, adapter) => {
+    await expect(
+      coverage.inspectClickHouseAccountErasureCoverage(client([adapter])),
+    ).rejects.toThrow("Unsupported ClickHouse physical storage engine");
+  });
+
+  it.each([
+    ["extra unknown column on the 0137 contract", appendColumn(columns0137, ["note", "String"])],
+    ["extra unknown column on the 0139 contract", appendColumn(columns0139, ["note", "String"])],
+    ["missing modality on the 0137 contract", omitColumn(columns0137, "modality")],
+    [
+      "missing manual merge type on the 0139 contract",
+      omitColumn(columns0139, "manual_merge_canonical_type"),
+    ],
+    [
+      "only the confirmed recording column of the 0139 extension",
+      appendColumn(columns0137, ["confirmed_recording_activity_id", "Nullable(UUID)"]),
+    ],
+    [
+      "only the manual merge type column of the 0139 extension",
+      appendColumn(columns0137, ["manual_merge_canonical_type", "Nullable(String)"]),
+    ],
+    [
+      "wrong confirmed recording activity type",
+      appendColumn(omitColumn(columns0139, "confirmed_recording_activity_id"), [
+        "confirmed_recording_activity_id",
+        "String",
+      ]),
+    ],
+    [
+      "wrong manual merge canonical type",
+      appendColumn(omitColumn(columns0139, "manual_merge_canonical_type"), [
+        "manual_merge_canonical_type",
+        "String",
+      ]),
+    ],
+  ] as const)("rejects activity group type adapters with %s", async (_label, columns) => {
+    await expect(
+      coverage.inspectClickHouseAccountErasureCoverage(
+        client([remoteAdapter("postgres_fitness", "activity_group_type", columns)]),
+      ),
+    ).rejects.toThrow("column contract");
+  });
+});
+
 describe("ClickHouse erasure fence tables", () => {
   it("accepts exact ingest account erasure fence contracts without classifying them as personal data", async () => {
     const userFence = sharedSystemTable(ACCOUNT_ERASURE_FENCE_TABLE, [
@@ -1141,6 +1276,9 @@ const identifierCatalogCases = [
   ["linked_activity_id", "UUID", "activityIds"],
   ["member_activity_id", "UUID", "activityIds"],
   ["member_activity_ids", "Array(UUID)", "activityIds"],
+  ["active_member_activity_ids", "Array(UUID)", "activityIds"],
+  ["sensor_member_activity_id", "UUID", "activityIds"],
+  ["sensor_member_activity_id", "Nullable(UUID)", "activityIds"],
   ["primary_activity_id", "UUID", "activityIds"],
   ["representative_activity_id", "UUID", "activityIds"],
   ["origin_candidate_member_ids", "Array(UUID)", "activityIds"],

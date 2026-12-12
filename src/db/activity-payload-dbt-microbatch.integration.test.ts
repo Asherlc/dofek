@@ -700,7 +700,7 @@ describe("activity payload dbt batch reconciliation", () => {
     await activityPayloadTest.runDbtBatch(
       database,
       artifactDirectory,
-      ["deduped_activities"],
+      ["activity_member_sensor_counts", "deduped_activities"],
       "2026-09-07",
       "2026-09-08",
     );
@@ -762,7 +762,7 @@ describe("activity payload dbt batch reconciliation", () => {
     await activityPayloadTest.runDbtBatch(
       database,
       artifactDirectory,
-      ["deduped_activities", "activity_stream_points"],
+      ["activity_member_sensor_counts", "deduped_activities", "activity_stream_points"],
       "2026-09-07",
       "2026-09-08",
     );
@@ -823,7 +823,7 @@ describe("activity payload dbt batch reconciliation", () => {
     await activityPayloadTest.runDbtBatch(
       database,
       artifactDirectory,
-      ["deduped_activities", "activity_stream_points"],
+      ["activity_member_sensor_counts", "deduped_activities", "activity_stream_points"],
       "2026-09-07",
       "2026-09-08",
     );
@@ -839,14 +839,14 @@ describe("activity payload dbt batch reconciliation", () => {
 
     await client.command({
       query: `INSERT INTO ${database}.deduped_sensor
-        (user_id, recorded_at, channel, source_activity_id, refresh_version, is_deleted) VALUES
-        ('${userId}', toDateTime64('2026-09-07 10:30:00', 9, 'UTC'), 'heart_rate',
+        (user_id, recorded_date, recorded_at, channel, source_activity_id, refresh_version, is_deleted) VALUES
+        ('${userId}', toDate('2026-09-07'), toDateTime64('2026-09-07 10:30:00', 9, 'UTC'), 'heart_rate',
          '${productionSliceMemberId}', 1, 0)`,
     });
     await activityPayloadTest.runDbtBatch(
       database,
       artifactDirectory,
-      ["deduped_activities", "activity_stream_points"],
+      ["activity_member_sensor_counts", "deduped_activities", "activity_stream_points"],
       "2026-09-07",
       "2026-09-08",
     );
@@ -876,7 +876,7 @@ describe("activity payload dbt batch reconciliation", () => {
     await activityPayloadTest.runDbtBatch(
       database,
       artifactDirectory,
-      ["deduped_activities", "activity_stream_points"],
+      ["activity_member_sensor_counts", "deduped_activities", "activity_stream_points"],
       "2026-09-07",
       "2026-09-08",
     );
@@ -910,7 +910,7 @@ describe("activity payload dbt batch reconciliation", () => {
     await activityPayloadTest.runDbtBatch(
       database,
       artifactDirectory,
-      ["deduped_activities", "activity_stream_points"],
+      ["activity_member_sensor_counts", "deduped_activities", "activity_stream_points"],
       "2026-09-07",
       "2026-09-08",
     );
@@ -941,7 +941,7 @@ describe("activity payload dbt batch reconciliation", () => {
     await activityPayloadTest.runDbtBatch(
       database,
       artifactDirectory,
-      ["deduped_activities", "activity_stream_points"],
+      ["activity_member_sensor_counts", "deduped_activities", "activity_stream_points"],
       "2026-09-07",
       "2026-09-08",
     );
@@ -983,7 +983,7 @@ describe("activity payload dbt batch reconciliation", () => {
     await activityPayloadTest.runDbtBatch(
       database,
       artifactDirectory,
-      ["deduped_activities"],
+      ["activity_member_sensor_counts", "deduped_activities"],
       "2026-09-07",
       "2026-09-08",
       [productionSliceMemberId],

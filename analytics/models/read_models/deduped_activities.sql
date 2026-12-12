@@ -257,22 +257,12 @@ final_groups AS (
 
 sensor_bearing_members AS (
     SELECT
-        samples.user_id AS user_id,
-        ranked.activity_id AS activity_id,
-        count() AS sensor_sample_count,
-        countIf(samples.channel = 'altitude') > 0 AS has_elevation
-    FROM {{ ref('deduped_sensor') }} AS samples FINAL
-    INNER JOIN ranked
-        ON ranked.user_id = samples.user_id
-        AND ranked.activity_id = samples.source_activity_id
-    WHERE samples.is_deleted = 0
-        AND coalesce(ranked.provider_type, '') != 'climbing_log'
-        AND samples.recorded_at >= ranked.started_at
-        AND samples.recorded_at <= greatest(
-            coalesce(ranked.ended_at, ranked.started_at + INTERVAL 12 HOUR),
-            ranked.started_at
-        )
-    GROUP BY samples.user_id, ranked.activity_id
+        user_id,
+        activity_id,
+        sensor_sample_count,
+        has_elevation
+    FROM {{ ref('activity_member_sensor_counts') }} FINAL
+    WHERE is_deleted = 0
 ),
 
 absent_group_members AS (

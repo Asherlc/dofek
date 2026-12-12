@@ -46,14 +46,24 @@ describe("dbt merged activity field priorities", () => {
     });
   };
 
-  const renderModel = (file: string, incremental: boolean): string =>
-    renderDbtModelSql(readModelSql(file), {
+  const renderModel = (file: string, incremental: boolean): string => {
+    const countsSql =
+      file === "deduped_activities.sql"
+        ? renderDbtModelSql(readModelSql("activity_member_sensor_counts.sql"), {
+            isIncremental: false,
+            activityRefreshScoped: false,
+          })
+            .replaceAll("{{ this }}", `${database}.activity_member_sensor_counts`)
+            .replace(/\{\{ ref\('([^']+)'\) \}\}/g, `${database}.$1`)
+        : "";
+    return renderDbtModelSql(readModelSql(file), {
       isIncremental: incremental,
       activityRefreshScoped: false,
     })
       .replaceAll("{{ initial_lookback_days }}", "120")
       .replaceAll("{{ this }}", `${database}.${file.replace(".sql", "")}`)
       .replace(/\{\{ ref\('([^']+)'\) \}\}/g, `${database}.$1`)
+      .replace(`${database}.activity_member_sensor_counts FINAL`, () => `(${countsSql})`)
       .replaceAll("{{ source('postgres_fitness', 'activity') }}", `${database}.activity`)
       .replaceAll(
         "{{ source('activity_catalog', 'activity_group_type') }}",
@@ -64,6 +74,7 @@ describe("dbt merged activity field priorities", () => {
         `${database}.provider_field_priority`,
       )
       .concat("\nSETTINGS join_use_nulls = 1, enable_materialized_cte = 1, max_threads = 1");
+  };
 
   const insertGroupType = async (id: string, canonicalType: string): Promise<void> => {
     await client.insert({
@@ -167,7 +178,7 @@ describe("dbt merged activity field priorities", () => {
     await client.command({
       query: `CREATE TABLE ${database}.deduped_sensor (
       user_id UUID, source_activity_id Nullable(UUID), channel String,
-      recorded_at DateTime64(9, 'UTC'), is_deleted UInt8, refresh_version UInt64)
+      recorded_at DateTime64(9, 'UTC'), recorded_date Date DEFAULT toDate(recorded_at), is_deleted UInt8, refresh_version UInt64)
       ENGINE = ReplacingMergeTree(refresh_version)
       ORDER BY (user_id, recorded_at, channel)`,
     });

@@ -369,7 +369,12 @@ describe("stable activity group payload union", () => {
         format: "JSONEachRow",
       });
       expect(await rawBefore.json()).toHaveLength(1);
-      const models = ["activity_source_records", "deduped_activities", "deduped_activity_members"];
+      const models = [
+        "activity_source_records",
+        "activity_member_sensor_counts",
+        "deduped_activities",
+        "deduped_activity_members",
+      ];
       const initialBuild = await runDbtBatch(
         database,
         artifactDirectory,
@@ -682,6 +687,17 @@ function renderModel(
   incremental: boolean,
   scopedActivityIds?: readonly string[],
 ): string {
+  const countsSql =
+    file === "deduped_activities.sql"
+      ? renderDbtModelSql(readModelSql("activity_member_sensor_counts.sql"), {
+          isIncremental: false,
+          activityRefreshScoped: scopedActivityIds != null,
+          activityRefreshIds: scopedActivityIds,
+        })
+          .replaceAll('{{ var("activity_refresh_user_id") }}', userId)
+          .replaceAll("{{ this }}", `${database}.activity_member_sensor_counts`)
+          .replace(/\{\{ ref\('([^']+)'\) \}\}/g, `${database}.$1`)
+      : "";
   return renderDbtModelSql(readModelSql(file), {
     isIncremental: incremental,
     activityRefreshScoped: scopedActivityIds != null,
@@ -693,6 +709,7 @@ function renderModel(
     .replaceAll('{{ var("activity_refresh_user_id") }}', userId)
     .replaceAll("{{ this }}", `${database}.${file.replace(".sql", "")}`)
     .replace(/\{\{ ref\('([^']+)'\) \}\}/g, `${database}.$1`)
+    .replace(`${database}.activity_member_sensor_counts FINAL`, () => `(${countsSql})`)
     .replaceAll("{{ source('postgres_fitness', 'activity') }}", `${database}.source_activity`)
     .replaceAll(
       "{{ source('activity_catalog', 'activity_group_type') }}",
@@ -789,7 +806,7 @@ function createDedupedActivityMembersSql(database: string): string {
 
 function createDedupedSensorSql(database: string): string {
   return `CREATE TABLE ${database}.deduped_sensor (
-    user_id UUID, recorded_at DateTime64(9, 'UTC'), recorded_date Date, channel String,
+    user_id UUID, recorded_at DateTime64(9, 'UTC'), recorded_date Date DEFAULT toDate(recorded_at), channel String,
     scalar Nullable(Float64), provider_id Nullable(String), member_activity_id Nullable(UUID),
     device_id Nullable(String), source_external_id Nullable(String), source_type Nullable(String),
     measurement_kind LowCardinality(String), source_metric_stream_id Nullable(UUID),

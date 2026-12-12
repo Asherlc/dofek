@@ -19,8 +19,6 @@ export const testUserId = "00000000-0000-0000-0000-000000000303";
 export const priorOnlyGroupId = "00000000-0000-0000-0000-000000000404";
 
 export const dedupedActivitiesWorkReuseSampleCount = 8192;
-export const dedupedActivitiesWorkReuseReadRowsLimit =
-  dedupedActivitiesWorkReuseSampleCount * 1.5 + 1024;
 
 export function requireClickHouseUrl(): string {
   const url = process.env.CLICKHOUSE_URL?.trim();
@@ -57,6 +55,14 @@ export function renderDedupedActivitiesSelectSql(
   scopedIds?: string[],
   isIncremental = true,
 ): string {
+  const countsSql = renderDbtModelSql(readModelSql("activity_member_sensor_counts.sql"), {
+    isIncremental: false,
+    activityRefreshScoped: scopedIds !== undefined,
+    activityRefreshIds: scopedIds,
+  })
+    .replaceAll('{{ var("activity_refresh_user_id") }}', testUserId)
+    .replace(/{{ ref\('activity_source_records'\) }}/g, `${targetSchema}.activity_source_records`)
+    .replace(/{{ ref\('deduped_sensor'\) }}/g, `${targetSchema}.deduped_sensor`);
   return renderDbtModelSql(readModelSql("deduped_activities.sql"), {
     isIncremental,
     activityRefreshScoped: scopedIds !== undefined,
@@ -65,6 +71,7 @@ export function renderDedupedActivitiesSelectSql(
     .replaceAll('{{ var("activity_refresh_user_id") }}', testUserId)
     .replace(/{{ ref\('activity_source_records'\) }}/g, `${targetSchema}.activity_source_records`)
     .replace(/{{ ref\('deduped_sensor'\) }}/g, `${targetSchema}.deduped_sensor`)
+    .replace(/{{ ref\('activity_member_sensor_counts'\) }} FINAL/g, () => `(${countsSql})`)
     .replace(
       /{{ ref\('activity_duplicate_groups'\) }}/g,
       `${targetSchema}.activity_duplicate_groups`,
@@ -175,6 +182,26 @@ export async function seedDedupedActivitiesWorkReuseFixture(
       (user_id, provider_id, recorded_at, channel)
       VALUES ('${testUserId}', 'peloton', toDateTime64('2026-07-05 16:05:00', 6, 'UTC'), 'heart_rate')`,
   });
+  // Seed the real counts model (global, unscoped) before the dense mutation so the
+  // append run exercises the incremental dirty-signature path, not a fresh build.
+  const seedArtifactDirectory = join(
+    tmpdir(),
+    `deduped-activities-work-seed-${randomBytes(6).toString("hex")}`,
+  );
+  try {
+    await runDbtBatch(
+      targetSchema,
+      seedArtifactDirectory,
+      ["activity_member_sensor_counts"],
+      "2026-07-05",
+      "2026-07-06",
+      undefined,
+      undefined,
+      testUserId,
+    );
+  } finally {
+    await rm(seedArtifactDirectory, { recursive: true, force: true });
+  }
   await client.command({
     query: `INSERT INTO ${targetSchema}.deduped_activities
       ${renderDedupedActivitiesSelectSql(targetSchema)}`,
@@ -214,10 +241,10 @@ export async function runDedupedActivitiesWorkReuseDbtAppend(
 }> {
   await client.command({
     query: `INSERT INTO ${targetSchema}.deduped_sensor
-      (user_id, provider_id, recorded_at, channel)
+      (user_id, provider_id, recorded_at, channel, refresh_version)
       SELECT '${testUserId}', 'whoop',
         toDateTime64('2026-07-05 16:00:00', 6, 'UTC') + toIntervalMicrosecond(number * 439000),
-        'heart_rate'
+        'heart_rate', 2
       FROM numbers(${dedupedActivitiesWorkReuseSampleCount})`,
   });
   const sampleResult = await client.query({
@@ -256,7 +283,7 @@ export async function runDedupedActivitiesWorkReuseDbtAppend(
     await runDbtBatch(
       targetSchema,
       artifactDirectory,
-      ["deduped_activities"],
+      ["activity_member_sensor_counts", "deduped_activities"],
       "2026-07-05",
       "2026-07-06",
       scoped ? [groupId, priorOnlyGroupId] : undefined,
@@ -431,7 +458,7 @@ async function seedTablesAndMembership(
   });
   await client.command({
     query: `CREATE TABLE ${database}.deduped_sensor (
-    user_id UUID, provider_id String, recorded_at DateTime64(6, 'UTC'), channel String,
+    user_id UUID, provider_id String, recorded_at DateTime64(6, 'UTC'), recorded_date Date DEFAULT toDate(recorded_at), channel String,
     source_activity_id Nullable(UUID) DEFAULT if(provider_id = 'peloton', toUUID('${activityId}'), toUUID('${linkedActivityId}')),
     is_deleted UInt8 DEFAULT 0, refresh_version UInt64 DEFAULT 1
   ) ENGINE = ReplacingMergeTree(refresh_version) ORDER BY (user_id, channel, recorded_at)`,

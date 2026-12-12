@@ -91,7 +91,7 @@ describe("activity sensor sample append reconciliation", () => {
     await runDbtBatch(
       database,
       artifactDirectory,
-      ["deduped_activities", "activity_sensor_sample"],
+      ["activity_member_sensor_counts", "deduped_activities", "activity_sensor_sample"],
       "2026-07-05",
       "2026-07-06",
     );
@@ -116,7 +116,7 @@ describe("activity sensor sample append reconciliation", () => {
     await runDbtBatch(
       database,
       artifactDirectory,
-      ["deduped_activities"],
+      ["activity_member_sensor_counts", "deduped_activities"],
       "2026-07-05",
       "2026-07-06",
     );
@@ -155,7 +155,7 @@ describe("activity sensor sample append reconciliation", () => {
     await runDbtBatch(
       database,
       artifactDirectory,
-      ["deduped_activities", "activity_sensor_sample"],
+      ["activity_member_sensor_counts", "deduped_activities", "activity_sensor_sample"],
       replayDay,
       replayEnd,
     );
