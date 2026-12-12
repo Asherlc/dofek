@@ -127,6 +127,14 @@ describe("session", () => {
       expect(result).toEqual({ kind: "rejected", reason: "unrecognized_or_revoked" });
       expect(mockExecute).toHaveBeenCalledTimes(1);
     });
+
+    it("fails closed when the row is malformed (missing not_expired)", async () => {
+      mockExecute.mockResolvedValue([
+        { user_id: "user-abc", created_at: new Date("2026-07-26T12:00:00.000Z") },
+      ]);
+
+      await expect(lookupSession(mockDb, "session-token")).rejects.toThrow();
+    });
   });
 
   describe("deleteSession", () => {

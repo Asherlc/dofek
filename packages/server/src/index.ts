@@ -40,7 +40,7 @@ import { reconcileAccountErasureRestoreIntents } from "../../../src/account-eras
 import type { MetricStreamEventPublisher } from "../../../src/metric-stream/publisher.ts";
 import { getDefaultMetricStreamEventPublisher } from "../../../src/metric-stream/redpanda-producer.ts";
 import { isAdmin } from "./auth/admin.ts";
-import { getSessionIdFromRequest } from "./auth/cookies.ts";
+import { getSessionCredentialFromRequest, getSessionIdFromRequest } from "./auth/cookies.ts";
 import { lookupSession, validateSession } from "./auth/session.ts";
 import { getAccessWindowForUser } from "./billing/access-window-repository.ts";
 import { httpRequestDuration, registry } from "./lib/metrics.ts";
@@ -411,7 +411,8 @@ function setupRoutes(
     createExpressMiddleware({
       router: appRouter,
       createContext: async ({ req, res }): Promise<Context> => {
-        const sessionId = getSessionIdFromRequest(req);
+        const { sessionId, source: healthKitAuthSessionSource } =
+          getSessionCredentialFromRequest(req);
         const lookup = sessionId ? await lookupSession(db, sessionId) : null;
         const session = lookup?.kind === "valid" ? lookup : null;
         const uploadAttemptId: unknown = res.locals.uploadAttemptId;
@@ -452,6 +453,8 @@ function setupRoutes(
           assetsVersion,
           uploadAttemptId: typeof uploadAttemptId === "string" ? uploadAttemptId : undefined,
           accessWindow,
+          healthKitAuthRejectionReason: sessionRejectionReason,
+          healthKitAuthSessionSource,
         };
       },
       onError: ({ path, error }) => {

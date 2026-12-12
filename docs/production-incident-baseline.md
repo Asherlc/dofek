@@ -162,6 +162,19 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   Before the next infrastructure release check Terraform discovery connectivity from the affected runner.
   Verify the next automatic deployment receipt before treating releases as restored.
 
+## 2026-12-12 (UTC) — Apple Health sync rejections lacked linked diagnostics
+
+- **Evidence.** The server rejected two Apple Health uploads and two attempts
+  to write sync history within a few seconds.
+- **Impact.** Sync may have been delayed. The logs cannot establish whether
+  any data was lost or a valid sign-in stopped working.
+- **Cause unresolved.** The logs lack a way to match the server's reason for
+  each rejection to the phone's sign-in state at the time.
+- **Follow-up.** PR #3704 adds a random reference for each rejection and
+  preserves the existing sign-in checks. After release, use the
+  [Axiom runbook](axiom-observability-runbook.md#healthkit-auth-rejection-correlation)
+  to check the next rejection and look for later success on the same account.
+
 ## 2026-12-11 (UTC) — iOS provider detail waits for record counts
 
 - **Impact.** At 19:16:45 UTC an iOS provider detail request took 2.805 seconds. On

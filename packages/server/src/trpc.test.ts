@@ -1,17 +1,20 @@
 import { signInToKaya } from "@dofek/kaya-client";
 import { signInToZepp, ZEPP_REGISTRATION_REDIRECT_URI } from "@dofek/zepp-client";
+import type { AnyRouter } from "@trpc/server";
 import { TRPCError } from "@trpc/server";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { queryCache } from "dofek/lib/cache";
 import { captureException } from "dofek/lib/error-reporting";
 import { ProviderInvalidCredentialsError } from "dofek/providers/auth-errors";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { InvalidCredentialsError } from "./auth/password-credential.ts";
+import { logger } from "./logger.ts";
 import {
   CacheTTL,
   type Context,
   cachedProtectedQuery,
+  protectedProcedure,
   publicProcedure,
   requestCacheKey,
   requestCacheTtl,
@@ -19,6 +22,9 @@ import {
 } from "./trpc.ts";
 
 vi.mock("dofek/lib/error-reporting", () => ({ captureException: vi.fn() }));
+vi.mock("./logger.ts", () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
 
 const safeInternalErrorMessage =
   "We couldn't complete this request. Please try again. If the problem continues, contact support.";
@@ -514,5 +520,175 @@ describe("schema-aware cached queries", () => {
       { count: 5 },
       CacheTTL.SHORT,
     );
+  });
+});
+
+describe("HealthKit auth rejection telemetry", () => {
+  function expectUuidV4(value: unknown) {
+    expect(z.uuid({ version: "v4" }).safeParse(value).success).toBe(true);
+  }
+  const HEALTHKIT_PROCEDURES = [
+    "healthKitSync.recordSync",
+    "healthKitSync.deleteQuantitySamples",
+    "healthKitSync.pushRunningStepSamples",
+    "healthKitSync.pushQuantitySamples",
+    "healthKitSync.pushWorkouts",
+    "healthKitSync.pushWorkoutRoutes",
+    "healthKitSync.pushSleepSamples",
+  ] as const;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function healthKitRejectionRouter() {
+    const unreachable = () => protectedProcedure.query(() => "unreachable");
+    return router({
+      healthKitSync: router({
+        recordSync: unreachable(),
+        deleteQuantitySamples: unreachable(),
+        pushRunningStepSamples: unreachable(),
+        pushQuantitySamples: unreachable(),
+        pushWorkouts: unreachable(),
+        pushWorkoutRoutes: unreachable(),
+        pushSleepSamples: unreachable(),
+        probe: unreachable(),
+      }),
+      healthKitSyncEvil: router({
+        pushQuantitySamples: unreachable(),
+      }),
+      settings: router({
+        get: unreachable(),
+      }),
+    });
+  }
+
+  async function requestProcedure(
+    path: string,
+    overrides: Partial<Context> = {},
+    testRouter: AnyRouter = healthKitRejectionRouter(),
+  ) {
+    const response = await fetchRequestHandler({
+      endpoint: "/api/trpc",
+      req: new Request(`http://localhost/api/trpc/${path}`),
+      router: testRouter,
+      createContext: () =>
+        testContext({
+          userId: null,
+          timezone: "UTC",
+          db: {},
+          sensorStore: {},
+          ...overrides,
+        }),
+    });
+    const text = await response.text();
+    return { status: response.status, text, body: JSON.parse(text) };
+  }
+
+  function healthKitRejectionLogs() {
+    return vi
+      .mocked(logger.info)
+      .mock.calls.filter(([message]) => message === "healthkit_auth_rejected");
+  }
+
+  it.each(HEALTHKIT_PROCEDURES)(
+    "adds a rejection id and exact structured log for %s",
+    async (path) => {
+      const result = await requestProcedure(path, {
+        healthKitAuthRejectionReason: "expired",
+        healthKitAuthSessionSource: "cookie",
+      });
+
+      expect(result.status).toBe(401);
+      expect(result.body.error.data.code).toBe("UNAUTHORIZED");
+      const rejectionId = result.body.error.data.healthKitRejectionId;
+      expectUuidV4(rejectionId);
+      expect(result.body.error.data.healthKitAuthRejectionReason).toBeUndefined();
+      expect(result.body.error.data.healthKitAuthSessionSource).toBeUndefined();
+      expect(result.text).not.toContain("expired");
+
+      const logs = healthKitRejectionLogs();
+      expect(logs).toHaveLength(1);
+      expect(logs[0]?.[1]).toEqual({
+        event: "healthkit_auth_rejected",
+        healthKitRejectionId: rejectionId,
+        procedure: path,
+        healthKitAuthRejectionReason: "expired",
+        healthKitAuthSessionSource: "cookie",
+      });
+    },
+  );
+
+  it("mints a distinct rejection id for each rejection", async () => {
+    const overrides: Partial<Context> = {
+      healthKitAuthRejectionReason: "unrecognized_or_revoked",
+      healthKitAuthSessionSource: "bearer",
+    };
+
+    const first = await requestProcedure("healthKitSync.pushQuantitySamples", overrides);
+    const second = await requestProcedure("healthKitSync.pushQuantitySamples", overrides);
+
+    const firstId = first.body.error.data.healthKitRejectionId;
+    const secondId = second.body.error.data.healthKitRejectionId;
+    expectUuidV4(firstId);
+    expectUuidV4(secondId);
+    expect(secondId).not.toBe(firstId);
+    expect(
+      healthKitRejectionLogs().map(([, attributes]) => attributes.healthKitRejectionId),
+    ).toEqual([firstId, secondId]);
+  });
+
+  it("stays silent when the context has no rejection reason or is authenticated", async () => {
+    const missingReason = await requestProcedure("healthKitSync.recordSync", {
+      healthKitAuthSessionSource: "none",
+    });
+    expect(missingReason.status).toBe(401);
+    expect(missingReason.body.error.data.healthKitRejectionId).toBeUndefined();
+
+    const authenticated = await requestProcedure("healthKitSync.recordSync", {
+      userId: "user-1",
+      healthKitAuthRejectionReason: "expired",
+      healthKitAuthSessionSource: "cookie",
+    });
+    expect(authenticated.status).toBe(200);
+    expect(healthKitRejectionLogs()).toHaveLength(0);
+  });
+
+  it.each(["settings.get", "healthKitSyncEvil.pushQuantitySamples", "healthKitSync.probe"])(
+    "stays silent for non-allowlisted UNAUTHORIZED procedure %s",
+    async (path) => {
+      const result = await requestProcedure(path, {
+        healthKitAuthRejectionReason: "expired",
+        healthKitAuthSessionSource: "cookie",
+      });
+
+      expect(result.status).toBe(401);
+      expect(result.body.error.data.code).toBe("UNAUTHORIZED");
+      expect(result.body.error.data.healthKitRejectionId).toBeUndefined();
+      expect(healthKitRejectionLogs()).toHaveLength(0);
+    },
+  );
+
+  it("stays silent for allowlisted procedures rejected with a non-UNAUTHORIZED code", async () => {
+    const forbiddenRouter = router({
+      healthKitSync: router({
+        pushQuantitySamples: publicProcedure.query(() => {
+          throw new TRPCError({ code: "FORBIDDEN", message: "Not allowed" });
+        }),
+      }),
+    });
+
+    const result = await requestProcedure(
+      "healthKitSync.pushQuantitySamples",
+      {
+        healthKitAuthRejectionReason: "expired",
+        healthKitAuthSessionSource: "cookie",
+      },
+      forbiddenRouter,
+    );
+
+    expect(result.body.error.data.code).toBe("FORBIDDEN");
+    expect(result.body.error.data.healthKitRejectionId).toBeUndefined();
+    expect(healthKitRejectionLogs()).toHaveLength(0);
   });
 });

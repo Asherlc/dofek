@@ -164,7 +164,10 @@ vi.mock("../router.ts", () => ({ appRouter: {} }));
 vi.mock("../auth/admin.ts", () => ({
   isAdmin: vi.fn(() => (_req: unknown, _res: unknown, next: () => void) => next()),
 }));
-vi.mock("./auth/cookies.ts", () => ({ getSessionIdFromRequest: vi.fn() }));
+vi.mock("./auth/cookies.ts", () => ({
+  getSessionCredentialFromRequest: vi.fn(() => ({ sessionId: undefined, source: "none" })),
+  getSessionIdFromRequest: vi.fn(),
+}));
 vi.mock("./auth/session.ts", () => ({
   validateSession: vi.fn(() => (_req: unknown, _res: unknown, next: () => void) => next()),
   lookupSession: vi.fn(),
@@ -213,7 +216,7 @@ vi.mock("./routes/app-store-webhook.ts", () => ({
 }));
 vi.mock("./routes/webhooks.ts", () => ({ createWebhookRouter: mockCreateWebhookRouter }));
 
-import { getSessionIdFromRequest } from "./auth/cookies.ts";
+import { getSessionCredentialFromRequest } from "./auth/cookies.ts";
 import { lookupSession, validateSession } from "./auth/session.ts";
 import { getAccessWindowForUser } from "./billing/access-window-repository.ts";
 import { BillingProfileNotFoundError } from "./repositories/billing-repository.ts";
@@ -580,6 +583,29 @@ describe("createApp", () => {
     });
   });
 
+  it("sets missing credential HealthKit rejection context without session validation", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const fakeDb = createDatabaseFromEnv();
+    createApp(fakeDb, makeMockSensorStore());
+    const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
+    vi.mocked(getSessionCredentialFromRequest).mockReturnValueOnce({
+      sessionId: undefined,
+      source: "none",
+    });
+
+    const context = await middlewareOptions?.createContext({
+      req: { headers: {} },
+      res: { locals: {} },
+    });
+
+    expect(context).toMatchObject({
+      userId: null,
+      healthKitAuthRejectionReason: "missing",
+      healthKitAuthSessionSource: "none",
+    });
+    expect(lookupSession).not.toHaveBeenCalled();
+  });
+
   it("returns ready when Postgres, ClickHouse, and queues are reachable", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
@@ -784,7 +810,10 @@ describe("main", () => {
   it("passes the request timezone to access-window resolution", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
-    vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
+    vi.mocked(getSessionCredentialFromRequest).mockReturnValue({
+      sessionId: "session-id",
+      source: "bearer",
+    });
     vi.mocked(lookupSession).mockResolvedValue({
       kind: "valid",
       userId: "user-1",
@@ -804,7 +833,10 @@ describe("main", () => {
   it("uses UTC for access-window resolution when the timezone header is absent", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
-    vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
+    vi.mocked(getSessionCredentialFromRequest).mockReturnValue({
+      sessionId: "session-id",
+      source: "bearer",
+    });
     vi.mocked(lookupSession).mockResolvedValue({
       kind: "valid",
       userId: "user-1",
@@ -864,7 +896,10 @@ describe("main", () => {
     "records sessionRejectionReason %s in response locals with an upload attempt and no session",
     async (sessionRejectionReason, sessionId, lookupResult) => {
       const { createDatabaseFromEnv } = await import("dofek/db");
-      vi.mocked(getSessionIdFromRequest).mockReturnValue(sessionId);
+      vi.mocked(getSessionCredentialFromRequest).mockReturnValue({
+        sessionId,
+        source: sessionId === undefined ? "none" : "bearer",
+      });
       if (lookupResult !== undefined) {
         vi.mocked(lookupSession).mockResolvedValue(lookupResult);
       }
@@ -894,7 +929,10 @@ describe("main", () => {
 
   it("leaves sessionRejectionReason unset in locals when a rejected request has no upload attempt ID", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
-    vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
+    vi.mocked(getSessionCredentialFromRequest).mockReturnValue({
+      sessionId: "session-id",
+      source: "bearer",
+    });
     vi.mocked(lookupSession).mockResolvedValue({ kind: "rejected", reason: "expired" });
     createApp(createDatabaseFromEnv(), makeMockSensorStore());
     const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
@@ -913,7 +951,10 @@ describe("main", () => {
 
   it("leaves sessionRejectionReason unset for a valid session in context creation", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
-    vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
+    vi.mocked(getSessionCredentialFromRequest).mockReturnValue({
+      sessionId: "session-id",
+      source: "bearer",
+    });
     vi.mocked(lookupSession).mockResolvedValue({
       kind: "valid",
       userId: "user-1",
@@ -939,7 +980,10 @@ describe("main", () => {
   it("maps a missing authenticated profile to NOT_FOUND during context creation", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
-    vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
+    vi.mocked(getSessionCredentialFromRequest).mockReturnValue({
+      sessionId: "session-id",
+      source: "bearer",
+    });
     vi.mocked(lookupSession).mockResolvedValue({
       kind: "valid",
       userId: "missing-user",
@@ -960,7 +1004,10 @@ describe("main", () => {
   it("rejects an invalid request timezone before access-window resolution", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
-    vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
+    vi.mocked(getSessionCredentialFromRequest).mockReturnValue({
+      sessionId: "session-id",
+      source: "bearer",
+    });
     vi.mocked(lookupSession).mockResolvedValue({
       kind: "valid",
       userId: "user-1",
