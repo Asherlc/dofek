@@ -153,6 +153,67 @@ metric_stream_counts AS (
     GROUP BY user_id, provider_id
 ),
 
+current_food_entries AS MATERIALIZED (
+    SELECT
+        user_id,
+        provider_id,
+        date,
+        _peerdb_is_deleted
+    FROM {{ source('postgres_fitness', 'food_entry') }} FINAL
+    WHERE id IN (
+        SELECT id
+        FROM {{ source('postgres_fitness', 'food_entry') }}
+        WHERE (user_id, provider_id) IN (
+            SELECT
+                user_id,
+                provider_id
+            FROM providers
+        )
+    )
+    ORDER BY _peerdb_version DESC
+    LIMIT 1 BY id
+),
+
+current_health_events AS MATERIALIZED (
+    SELECT
+        user_id,
+        provider_id,
+        _peerdb_is_deleted
+    FROM {{ source('postgres_fitness', 'health_event') }} FINAL
+    WHERE id IN (
+        SELECT id
+        FROM {{ source('postgres_fitness', 'health_event') }}
+        WHERE (user_id, provider_id) IN (
+            SELECT
+                user_id,
+                provider_id
+            FROM providers
+        )
+    )
+    ORDER BY _peerdb_version DESC
+    LIMIT 1 BY id
+),
+
+current_clinical_records AS MATERIALIZED (
+    SELECT
+        user_id,
+        provider_id,
+        _peerdb_is_deleted
+    FROM {{ source('postgres_fitness', 'clinical_record') }} FINAL
+    WHERE id IN (
+        SELECT id
+        FROM {{ source('postgres_fitness', 'clinical_record') }}
+        WHERE (user_id, provider_id) IN (
+            SELECT
+                user_id,
+                provider_id
+            FROM providers
+        )
+    )
+    ORDER BY _peerdb_version DESC
+    LIMIT 1 BY id
+),
+
 current_providers AS (
     SELECT DISTINCT
         user_id,
@@ -249,7 +310,7 @@ current_providers AS (
     SELECT DISTINCT
         user_id,
         provider_id
-    FROM {{ source('postgres_fitness', 'food_entry') }} FINAL
+    FROM current_food_entries
     WHERE _peerdb_is_deleted = 0
         AND (user_id, provider_id) IN (
             SELECT
@@ -263,7 +324,7 @@ current_providers AS (
     SELECT DISTINCT
         user_id,
         provider_id
-    FROM {{ source('postgres_fitness', 'health_event') }} FINAL
+    FROM current_health_events
     WHERE _peerdb_is_deleted = 0
         AND (user_id, provider_id) IN (
             SELECT
@@ -277,7 +338,7 @@ current_providers AS (
     SELECT DISTINCT
         user_id,
         provider_id
-    FROM {{ source('postgres_fitness', 'clinical_record') }} FINAL
+    FROM current_clinical_records
     WHERE _peerdb_is_deleted = 0
         AND (user_id, provider_id) IN (
             SELECT
@@ -376,7 +437,7 @@ food_entry_counts AS (
         user_id,
         provider_id,
         count() AS count
-    FROM {{ source('postgres_fitness', 'food_entry') }} FINAL
+    FROM current_food_entries
     WHERE _peerdb_is_deleted = 0
         AND (user_id, provider_id) IN (
             SELECT
@@ -392,7 +453,7 @@ health_event_counts AS (
         user_id,
         provider_id,
         count() AS count
-    FROM {{ source('postgres_fitness', 'health_event') }} FINAL
+    FROM current_health_events
     WHERE _peerdb_is_deleted = 0
         AND (user_id, provider_id) IN (
             SELECT
@@ -408,7 +469,7 @@ nutrition_daily_counts AS (
         user_id,
         provider_id,
         uniqExact(date) AS count
-    FROM {{ source('postgres_fitness', 'food_entry') }} FINAL
+    FROM current_food_entries
     WHERE _peerdb_is_deleted = 0
         AND (user_id, provider_id) IN (
             SELECT
@@ -424,7 +485,7 @@ clinical_record_counts AS (
         user_id,
         provider_id,
         count() AS count
-    FROM {{ source('postgres_fitness', 'clinical_record') }} FINAL
+    FROM current_clinical_records
     WHERE _peerdb_is_deleted = 0
         AND (user_id, provider_id) IN (
             SELECT

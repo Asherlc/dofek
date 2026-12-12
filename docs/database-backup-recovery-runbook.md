@@ -9,10 +9,11 @@ Production is healthy only when all of these conditions hold:
 
 - The `dofek_databasus` Swarm service has one desired replica and one running
   task.
-- The newest Databasus backup attempt in `dofek-db-backups` is a complete,
-  nonempty payload and matching `.metadata` pair, and its embedded snapshot
-  timestamp and both objects' `LastModified` timestamps are valid, not in the
-  future, and less than 24 hours old.
+- Every snapshot tied at the most recent embedded `startedAt` in
+  `dofek-db-backups` is complete — a nonempty payload object plus its matching
+  nonempty `.metadata` companion. The snapshot start and both objects'
+  `LastModified` times must be less than 24 hours old. No managed object can
+  have a future snapshot start or modification time.
 - A real restore verification has succeeded after a backup-system incident or
   configuration change.
 
@@ -28,14 +29,12 @@ can be delayed during periods of high Actions load, so the production deploy
 workflow runs the same check after every successful full-stack rollout:
 <https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule>.
 
-The [scheduled job](../.github/workflows/database-backup-freshness.yml) wraps
-the check in a [Sentry cron monitor](https://docs.sentry.io/platforms/javascript/guides/node/crons/)
-called `database-backup-freshness`. Verify the first successful check-in after
-rollout and confirm the production alert route. An explicit failure should
-raise an issue immediately. An 18-hour interval plus 30 minutes of grace
-allows for delayed runs while leaving time before the 24-hour limit. A missed
-check-in means the scheduled probe needs investigation. Independently check
-the latest backup and follow the restore drill below.
+The [scheduled job](../.github/workflows/database-backup-freshness.yml) uses
+the [Sentry cron monitor](https://docs.sentry.io/platforms/javascript/guides/node/crons/)
+`database-backup-freshness`. Verify the first check-in and alert route after
+rollout. Investigate explicit failures immediately. An 18-hour interval plus
+30 minutes of grace allows for delayed runs. If a check-in is missed, check
+the latest backup independently and follow the restore drill below.
 
 ## Freshness Check
 
@@ -45,17 +44,25 @@ Run the same check locally with Infisical-provided R2 credentials:
 pnpm tsx scripts/with-env.ts -- pnpm check:database-backup-freshness
 ```
 
-The command lists every page in `dofek-db-backups`, validates each returned
-key and timestamp, and matches each Databasus payload object
-(`Health-YYYYMMDD-HHMMSS-<uuid>`) with the object of the same key plus
-`.metadata` across pages. It fails when the bucket is empty, no complete pair
-exists, the newest attempt is incomplete or has an empty or invalid payload
-or metadata object, or the newest attempt's embedded snapshot timestamp or
-either object's `LastModified` timestamp is invalid, in the future, or at
-least 24 hours old. An incomplete newest attempt fails even when an older
-complete pair is still fresh, so a failed current backup is not masked.
-Checker errors and its success line do not print object keys. R2 implements
-the S3 `ListObjectsV2` operation, including continuation tokens:
+The command lists every page in `dofek-db-backups` and groups objects by
+Databasus snapshot key (`Health-YYYYMMDD-HHmmss-<uuid>`, named from the UTC
+snapshot start:
+<https://github.com/databasus/databasus/blob/v3.32.1/backend/internal/features/backups/backups/core/model.go#L50-L58>).
+The checker samples the clock once after the final page so objects written
+during pagination can be evaluated against the same reference time. It rejects
+missing snapshots, invalid calendar dates, missing or invalid modification
+times, and future timestamps. It checks every snapshot tied for the newest
+start against the recovery contract above and omits object keys from logs.
+A `.metadata` file,
+a `manual/...dump` operator snapshot, or any other stray object is never
+accepted as a payload.
+Databasus uploads through S3 multipart upload and completes to the single
+snapshot object
+(<https://github.com/databasus/databasus/blob/v3.32.1/backend/internal/features/storages/models/s3/model.go>),
+so `.partNNNNNN` chunk objects and the `.parts` manifest count as companions
+of the same snapshot but do not by themselves satisfy payload or metadata
+completeness. R2 implements the S3 `ListObjectsV2` operation, including
+continuation tokens:
 <https://developers.cloudflare.com/r2/api/s3/api/#implemented-object-level-operations>.
 The AWS SDK returns at most 1,000 objects per request, so the continuation loop
 is required even when the bucket is currently small:

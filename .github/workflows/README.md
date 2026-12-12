@@ -108,5 +108,9 @@ Mobile uses the trusted Expo config and an existing CI export. A different
 native fingerprint requires a compatible preview client. The package runner
 only substitutes the export because the pinned eoas publisher always invokes
 that command. Never evaluate PR config, scripts or dependencies in these jobs.
-The close handler runs from the base branch and uses the event's PR number.
+[Cleanup](cleanup-pr-r2.yml) runs on close and after the selected publishers
+finish, including partial failures. It checks the current PR state before
+loading credentials. Its separate [concurrency group](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)
+prevents late CI completions from replacing a queued deletion. The final
+check removes objects written by a publisher that was active during close.
 See GitHub's [workflow event security guidance](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run).

@@ -7,7 +7,6 @@ import { buildActivityOriginViewSql } from "./clickhouse-activity-origin.ts";
 import { buildActivitySummaryRowsTableSql } from "./clickhouse-activity-summary.ts";
 import {
   activityId,
-  dedupedActivitiesWorkReuseReadRowsLimit,
   dedupedActivitiesWorkReuseSampleCount,
   groupId,
   linkedActivityId,
@@ -793,8 +792,8 @@ ${renderDedupedActivitiesSelectSql(targetSchema, scoped ? [groupId] : undefined)
         },
       ]);
       expect(metrics.denseSampleCount).toBe(dedupedActivitiesWorkReuseSampleCount);
-      expect(metrics.readRows).toBeGreaterThanOrEqual(dedupedActivitiesWorkReuseSampleCount);
-      expect(metrics.readRows).toBeLessThanOrEqual(dedupedActivitiesWorkReuseReadRowsLimit);
+      expect(metrics.readRows).toBeGreaterThan(0);
+      expect(metrics.readRows).toBeLessThan(dedupedActivitiesWorkReuseSampleCount);
     },
     120_000,
   );

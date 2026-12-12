@@ -129,6 +129,8 @@ describe("check-clickhouse-cdc", () => {
     process.env.CLICKHOUSE_URL = "http://default:clickhouse-password@clickhouse:8123";
     process.env.DATABASE_URL = "postgres://health:postgres-password@db:5432/health";
     process.env.PEERDB_SQL_PASSWORD = "peerdb-password";
+    process.env.PEERDB_CDC_PASSWORD = "ignored-dedicated-password";
+    process.env.POSTGRES_PASSWORD = "ignored-postgres-password";
     process.env.PEERDB_CDC_HOST = "peerdb";
     process.env.PEERDB_CDC_PORT = "9900";
     process.env.SENTRY_DSN = "dsn";
@@ -180,6 +182,8 @@ describe("check-clickhouse-cdc", () => {
     process.env.CLICKHOUSE_URL = "http://default:clickhouse-password@clickhouse:8123";
     process.env.DATABASE_URL = "postgres://health:postgres-password@[::1]:5432/health";
     process.env.PEERDB_CDC_PASSWORD = "peerdb-dedicated-password";
+    process.env.PEERDB_SQL_PASSWORD = "peerdb-password";
+    process.env.POSTGRES_PASSWORD = "postgres-password";
     process.env.PEERDB_CDC_PORT = "9900";
 
     const consoleLog = vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -194,5 +198,42 @@ describe("check-clickhouse-cdc", () => {
     expect(consoleLog).toHaveBeenCalledWith(
       "[clickhouse-cdc-health] ok: checked 0 slots and 1 mirror",
     );
+  });
+
+  it("uses POSTGRES_PASSWORD for localhost when the dedicated password is blank even if PEERDB_SQL_PASSWORD is present", async () => {
+    process.env.CLICKHOUSE_URL = "http://default:clickhouse-password@clickhouse:8123";
+    process.env.DATABASE_URL = "postgres://health:postgres-password@[::1]:5432/health";
+    process.env.PEERDB_CDC_PASSWORD = "  ";
+    process.env.PEERDB_SQL_PASSWORD = "peerdb-password";
+    process.env.POSTGRES_PASSWORD = "local-postgres-password";
+    process.env.PEERDB_CDC_PORT = "9900";
+
+    await expect(main()).resolves.toBeUndefined();
+
+    expect(pgClientInstances.map((client) => client.connectionString)).toEqual([
+      "postgres://health:postgres-password@[::1]:5432/health",
+      "postgres://peerdb:local-postgres-password@127.0.0.1:9900/peerdb",
+    ]);
+    expect(process.exit).toHaveBeenCalledWith(0);
+  });
+
+  it("requires POSTGRES_PASSWORD for localhost even if PEERDB_SQL_PASSWORD is present", async () => {
+    process.env.CLICKHOUSE_URL = "http://default:clickhouse-password@clickhouse:8123";
+    process.env.DATABASE_URL = "postgres://health:postgres-password@localhost:5432/health";
+    process.env.PEERDB_SQL_PASSWORD = "peerdb-password";
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    await expect(main()).resolves.toBeUndefined();
+
+    expect(pgClientInstances.map((client) => client.connectionString)).toEqual([
+      "postgres://health:postgres-password@localhost:5432/health",
+    ]);
+    expect(mockedSentryCaptureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "POSTGRES_PASSWORD is required" }),
+    );
+    expect(consoleError).toHaveBeenCalledWith(
+      "[clickhouse-cdc-health] Error: POSTGRES_PASSWORD is required",
+    );
+    expect(process.exit).toHaveBeenCalledWith(1);
   });
 });

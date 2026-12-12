@@ -40,8 +40,8 @@ import { reconcileAccountErasureRestoreIntents } from "../../../src/account-eras
 import type { MetricStreamEventPublisher } from "../../../src/metric-stream/publisher.ts";
 import { getDefaultMetricStreamEventPublisher } from "../../../src/metric-stream/redpanda-producer.ts";
 import { isAdmin } from "./auth/admin.ts";
-import { getSessionIdFromRequest } from "./auth/cookies.ts";
-import { validateSession } from "./auth/session.ts";
+import { getSessionCredentialFromRequest, getSessionIdFromRequest } from "./auth/cookies.ts";
+import { lookupSession, validateSession } from "./auth/session.ts";
 import { getAccessWindowForUser } from "./billing/access-window-repository.ts";
 import { httpRequestDuration, registry } from "./lib/metrics.ts";
 import { checkReadiness } from "./lib/readiness.ts";
@@ -411,8 +411,16 @@ function setupRoutes(
     createExpressMiddleware({
       router: appRouter,
       createContext: async ({ req, res }): Promise<Context> => {
-        const sessionId = getSessionIdFromRequest(req);
-        const session = sessionId ? await validateSession(db, sessionId) : null;
+        const { sessionId, source: healthKitAuthSessionSource } =
+          getSessionCredentialFromRequest(req);
+        const lookup = sessionId ? await lookupSession(db, sessionId) : null;
+        const session = lookup?.kind === "valid" ? lookup : null;
+        const uploadAttemptId: unknown = res.locals.uploadAttemptId;
+        const sessionRejectionReason =
+          lookup === null ? "missing" : lookup.kind === "rejected" ? lookup.reason : undefined;
+        if (sessionRejectionReason !== undefined && typeof uploadAttemptId === "string") {
+          res.locals.sessionRejectionReason = sessionRejectionReason;
+        }
         const timezoneResult = requestTimezoneSchema.safeParse(
           getSingleHeaderValue(req.headers["x-timezone"]),
         );
@@ -422,7 +430,6 @@ function setupRoutes(
         const timezone = timezoneResult.data;
         const appVersion = getSingleHeaderValue(req.headers["x-app-version"]);
         const assetsVersion = getSingleHeaderValue(req.headers["x-assets-version"]);
-        const uploadAttemptId: unknown = res.locals.uploadAttemptId;
         let accessWindow: Context["accessWindow"];
         try {
           accessWindow = session
@@ -446,6 +453,8 @@ function setupRoutes(
           assetsVersion,
           uploadAttemptId: typeof uploadAttemptId === "string" ? uploadAttemptId : undefined,
           accessWindow,
+          healthKitAuthRejectionReason: sessionRejectionReason,
+          healthKitAuthSessionSource,
         };
       },
       onError: ({ path, error }) => {

@@ -76,18 +76,28 @@ export function getLinkUserCookie(req: Request): string | undefined {
 
 // ── Session from request (cookie or Authorization header) ──
 
-/** Extract session ID from the session cookie or Authorization: Bearer header. */
-export function getSessionIdFromRequest(req: Request): string | undefined {
+export type SessionSource = "cookie" | "bearer" | "none";
+
+/** Session credential from the request, preferring the cookie over the Bearer header. */
+export function getSessionCredentialFromRequest(req: Request): {
+  sessionId: string | undefined;
+  source: SessionSource;
+} {
   const cookieSession = getSessionCookie(req);
-  if (cookieSession) return cookieSession;
+  if (cookieSession) return { sessionId: cookieSession, source: "cookie" };
 
   const authHeader = req.headers?.authorization;
   if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
     const token = authHeader.slice(7);
-    if (token.length > 0) return token;
+    if (token.length > 0) return { sessionId: token, source: "bearer" };
   }
 
-  return undefined;
+  return { sessionId: undefined, source: "none" };
+}
+
+/** Extract session ID from the session cookie or Authorization: Bearer header. */
+export function getSessionIdFromRequest(req: Request): string | undefined {
+  return getSessionCredentialFromRequest(req).sessionId;
 }
 
 // ── Mobile redirect scheme cookie ──

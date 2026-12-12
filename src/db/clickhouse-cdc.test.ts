@@ -1540,6 +1540,30 @@ describe("PeerDB ClickHouse CDC setup", () => {
     });
   });
 
+  it("authenticates bracketed IPv6 localhost PeerDB flow API status requests", async () => {
+    configureFlowApiEnvironment("[::1]");
+    configureExistingFitnessMirrorQuery();
+    const fetchMock = vi.fn(async () =>
+      peerDbStatusResponse("STATUS_RUNNING", canonicalMappingsFor("dofek_fitness_raw_analytics")),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await setupClickHouseCdcFromEnv();
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:3001/api/v1/mirrors/status", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Basic ${Buffer.from(":peerdb fixture").toString("base64")}`,
+      },
+      body: JSON.stringify({
+        flowJobName: "dofek_fitness_raw_analytics",
+        includeFlowInfo: true,
+      }),
+    });
+  });
+
   it("surfaces a PeerDB flow API HTTP response body", async () => {
     configureFlowApiEnvironment("postgres.example");
     configureExistingFitnessMirrorQuery();

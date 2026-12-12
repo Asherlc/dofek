@@ -85,14 +85,17 @@ jobs:
         if: env.SERVER_DEPLOYMENT_ID != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          VERIFY_PENDING_SERVER: &verify-pending-server |
+            repo="repos/$GITHUB_REPOSITORY/deployments"
+            [[ "$SERVER_DEPLOYMENT_ID" =~ ^[1-9][0-9]*$ ]]
+            gh api "$repo/$SERVER_DEPLOYMENT_ID" | jq -e --arg sha "$SOURCE_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --argjson id "$SERVER_DEPLOYMENT_ID" \
+              '.task == "server-stack-publish" and .environment == "server-production" and .sha == $sha and .payload.source_sha == $sha and .payload.run_id == $run and .payload.run_attempt == $attempt and .id == $id' >/dev/null
+            status=$(gh api "$repo/$SERVER_DEPLOYMENT_ID/statuses?per_page=1" --jq '.[0].state')
+            [ "$status" = pending ]
         run: |
           set -euo pipefail
+          bash -euo pipefail -c "$VERIFY_PENDING_SERVER"
           repo="repos/$GITHUB_REPOSITORY/deployments"
-          [[ "$SERVER_DEPLOYMENT_ID" =~ ^[1-9][0-9]*$ ]]
-          gh api "$repo/$SERVER_DEPLOYMENT_ID" | jq -e --arg sha "$SOURCE_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
-            '.task == "server-stack-publish" and .environment == "server-production" and .sha == $sha and .payload.source_sha == $sha and .payload.run_id == $run and .payload.run_attempt == $attempt' >/dev/null
-          [ "$(gh api "$repo/$SERVER_DEPLOYMENT_ID/statuses?per_page=1" --jq '.[0].state')" = pending ]
-          echo "verified=true" >> "$GITHUB_OUTPUT"
           prior=$(gh api "$repo?environment=terraform&task=terraform-apply&per_page=1" | jq -ec 'if type == "array" then .[0] // {} else error("Invalid deployment history") end')
           if [ "$prior" != '{}' ]; then
             id=$(jq -er '.id | numbers' <<<"$prior")
@@ -221,13 +224,14 @@ jobs:
           esac
 
       - name: Release this attempt's pending server record only before apply
-        if: failure() && steps.prior.outputs.verified == 'true' && steps.execute.outputs.started != 'true'
+        if: failure() && env.SERVER_DEPLOYMENT_ID != '' && steps.execute.outputs.started != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          VERIFY_PENDING_SERVER: *verify-pending-server
         run: |
           set -euo pipefail
+          bash -euo pipefail -c "$VERIFY_PENDING_SERVER"
           statuses="repos/$GITHUB_REPOSITORY/deployments/$SERVER_DEPLOYMENT_ID/statuses"
-          [ "$(gh api "$statuses?per_page=1" --jq '.[0].state')" = pending ]
           gh api --method POST "$statuses" -f state=inactive -F auto_inactive=false \
             -f description='Terraform prerequisite failed before apply or stack publication' \
             -f log_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" --silent

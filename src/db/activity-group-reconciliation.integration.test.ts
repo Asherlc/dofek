@@ -1617,4 +1617,73 @@ describe("transactional activity group reconciliation", () => {
     expect(await membership(imported.id)).toEqual([{ group_id: recording.groupId }]);
     await expectSeparate(otherRecording, otherImport);
   });
+
+  it("keeps disjoint nested intervals with their outer interval and isolates a touching interval across unchanged re-runs", async () => {
+    const outer = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T11:00:00Z",
+      "2026-09-01T07:00:00Z",
+    );
+    const nestedEarly = await activity(
+      "group-test-b",
+      "2026-09-01T08:10:00Z",
+      "2026-09-01T08:20:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const nestedLate = await activity(
+      "group-test-b",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T09:30:00Z",
+      "2026-09-01T09:01:00Z",
+    );
+    const touching = await activity(
+      "group-test-b",
+      "2026-09-01T11:00:00Z",
+      "2026-09-01T11:30:00Z",
+      "2026-09-01T09:02:00Z",
+    );
+    const expectedGroupById = new Map([
+      [outer.id, outer.groupId],
+      [nestedEarly.id, outer.groupId],
+      [nestedLate.id, outer.groupId],
+      [touching.id, touching.groupId],
+    ]);
+    const expectStableMembership = async () => {
+      for (const [id, groupId] of expectedGroupById) {
+        expect(await membership(id)).toEqual([{ group_id: groupId }]);
+      }
+    };
+    const groupRows = () =>
+      executeWithSchema(
+        context.db,
+        z.object({
+          id: z.guid(),
+          user_id: z.guid(),
+          anchor_activity_id: z.guid().nullable(),
+          manual_merge: z.boolean(),
+          confirmed_recording_activity_id: z.guid().nullable(),
+          manual_merge_canonical_type: z.string().nullable(),
+        }),
+        sql`SELECT id, user_id, anchor_activity_id, manual_merge,
+          confirmed_recording_activity_id, manual_merge_canonical_type
+          FROM fitness.activity_group WHERE user_id = ${userId} ORDER BY id`,
+      );
+
+    await reconcile();
+    await expectStableMembership();
+    const aliasesAfterFirstRun = await aliases();
+    expect(aliasesAfterFirstRun).toEqual(
+      [
+        { alias_id: nestedEarly.groupId, group_id: outer.groupId, reason: "merge" },
+        { alias_id: nestedLate.groupId, group_id: outer.groupId, reason: "merge" },
+      ].sort((left, right) => left.alias_id.localeCompare(right.alias_id)),
+    );
+    const groupsAfterFirstRun = await groupRows();
+
+    await reconcile();
+    await expectStableMembership();
+    expect(await aliases()).toEqual(aliasesAfterFirstRun);
+    expect(await groupRows()).toEqual(groupsAfterFirstRun);
+  });
 });

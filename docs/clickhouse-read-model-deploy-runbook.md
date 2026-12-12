@@ -615,6 +615,78 @@ turn the daily model into a warning-only step. dbt's incremental model contract
 keeps the serving transformation bounded and stateful:
 [dbt incremental models](https://docs.getdbt.com/docs/build/incremental-models).
 
+## Inventory provider-change repair (migration 0141)
+
+Migration [`0141_inventory_provider_changes`](../src/db/clickhouse-migrations/0141_inventory_provider_changes.ts)
+is schema-only: it installs the prior-owner views for `food_entry`,
+`health_event`, and `clinical_record` into `analytics.provider_change_state`
+and performs no historical backfill. Keys whose owner changed before 0141 —
+including ids whose only later row is a zero-user tombstone — are repaired
+explicitly with [`repair-inventory-provider-changes.sql`](../scripts/repair-inventory-provider-changes.sql).
+
+Before creating the views, the migration adds a
+[Bloom filter skipping index](https://clickhouse.com/docs/optimize/skipping-indexes)
+on `id` in each inventory table. The `inventory_id_bloom` index uses
+granularity 1 and a target false positive rate of 0.001. A false positive
+costs an extra read. Existing parts remain unindexed until rewritten.
+
+Run the repair only after 0141 has deployed and the new readers are live.
+Preview the affected keys read-only by running the repair distinct-key
+SELECT. Retain the distinct `(user_id, provider_id)` pairs privately plus
+their count. Use the retained pairs for completion checks. The count alone
+is not enough.
+
+The distinct-key selection considers all versions per id. Its per-id
+`HAVING` counts distinct owner pairs across every version and excludes the
+zero user from the selected pairs. A zero-user tombstone can therefore mark
+an id as changed-owner.
+
+Run both the preview and the repair with an authorized ClickHouse client.
+Set `max_threads=1`, `max_memory_usage=400000000` and
+`max_execution_time=12` for both queries. Stop on any error or resource
+limit.
+
+Submit the SQL file once while sequencing it with publication and erasure
+work. No reader should publish from partially repaired state. Rerunning the
+file re-adds the same keys and advances their `changed_at` values. The keys
+themselves stay unchanged.
+
+Check the retained pairs against the following list of outstanding keys. Other keys may remain in flight. A retained pair with no target needs investigation.
+
+```sql
+SELECT
+  state.user_id,
+  state.provider_id,
+  state.changed_at,
+  stats.refreshed_at
+FROM
+(
+  SELECT user_id, provider_id, max(changed_at) AS changed_at
+  FROM analytics.provider_change_state
+  GROUP BY user_id, provider_id
+) AS state
+LEFT JOIN analytics.provider_stats AS stats FINAL
+  ON stats.user_id = state.user_id
+  AND stats.provider_id = state.provider_id
+WHERE stats.refreshed_at IS NULL
+  OR state.changed_at > stats.refreshed_at
+SETTINGS join_use_nulls = 1
+```
+
+Require that none of the retained pairs is outstanding in that list before
+considering the repair complete. Absence from the outstanding list alone
+does not prove the provider totals are correct. Totals published before
+0141 can be wrong without being outstanding. Verify the historical repair
+completed for the retained pairs. Verify the corrected totals were
+published. Verify the original keys are deleted or corrected.
+
+Cache evidence must come after the corrected publication. Accept a
+successful post-publication warmer event. Direct observation of the
+corrected cache entry also counts when no new operation ran. An earlier
+recompute cannot count. It may reflect the wrong totals.
+
+Do not delete raw rows or reset offsets to force the repair.
+
 ## Overview oxygen and temperature cutover
 
 `daily_health_sensor` replaces request-time raw-event decoding for oxygen and

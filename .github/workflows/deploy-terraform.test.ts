@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { parse } from "yaml";
 import { workflowStep } from "./deploy-publication.test-helpers.ts";
 
 const workflow = ".github/workflows/deploy-terraform.yml";
@@ -93,4 +94,68 @@ it("requires a successful matching Terraform deployment to skip a routine apply"
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+it("re-verifies server receipt ownership before releasing it after a failed prior read", () => {
+  const steps = parse(readFileSync(workflow, "utf8")).jobs.terraform.steps;
+  const priorStep = steps.find((candidate: { id?: string }) => candidate.id === "prior");
+  const releaseStep = steps.find((candidate: { name?: string }) =>
+    candidate.name?.startsWith("Release this attempt"),
+  );
+  if (!priorStep?.run || !releaseStep?.run) throw new Error("Missing receipt verification steps");
+
+  const sourceSha = "a".repeat(40);
+  const receipt = (overrides: Record<string, string> = {}, id = 101) =>
+    JSON.stringify({
+      id,
+      task: "server-stack-publish",
+      environment: "server-production",
+      sha: sourceSha,
+      payload: { source_sha: sourceSha, run_id: "123", run_attempt: "1", ...overrides },
+    });
+  const runStep = (step: typeof priorStep, state: string, data = receipt()) =>
+    spawnSync(
+      "bash",
+      [
+        "-euo",
+        "pipefail",
+        "-c",
+        `gh() { case "$*" in *"--method POST"*) echo "$*" ;; *"statuses?"*) [ "$STATE" != unavailable ] || return 1; echo "$STATE" ;; *) echo "$RECEIPT" ;; esac; }; export -f gh;\n${step.run}`,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          ...step.env,
+          GH_TOKEN: "fixture",
+          GITHUB_REPOSITORY: "org/repo",
+          GITHUB_RUN_ID: "123",
+          GITHUB_RUN_ATTEMPT: "1",
+          GITHUB_SERVER_URL: "https://github.com",
+          GITHUB_OUTPUT: "/dev/null",
+          SOURCE_SHA: sourceSha,
+          SERVER_DEPLOYMENT_ID: "101",
+          STATE: state,
+          RECEIPT: data,
+        },
+      },
+    );
+
+  // The prior read fails when its status GET fails; release re-verifies fresh.
+  expect(runStep(priorStep, "unavailable").status).not.toBe(0);
+  const released = runStep(releaseStep, "pending");
+  expect(released.status, released.stderr).toBe(0);
+  expect(released.stdout).toContain("state=inactive");
+  for (const result of [
+    runStep(releaseStep, "pending", receipt({ run_id: "999" })),
+    runStep(releaseStep, "pending", receipt({}, 102)),
+    runStep(releaseStep, "success"),
+  ]) {
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).not.toContain("state=inactive");
+  }
+  expect(releaseStep.if).toContain("failure()");
+  expect(releaseStep.if).toContain("env.SERVER_DEPLOYMENT_ID != ''");
+  expect(releaseStep.if).toContain("steps.execute.outputs.started != 'true'");
+  expect(releaseStep.if).not.toContain("steps.prior.outputs.verified");
 });

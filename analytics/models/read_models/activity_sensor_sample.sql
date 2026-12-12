@@ -127,7 +127,7 @@ activity_replay_keys AS MATERIALIZED (
 batch_samples AS {% if replay_canonical_changes %}MATERIALIZED {% endif %}(
     SELECT
         sensor_batch_samples.*,
-        CAST(NULL AS Nullable(UUID)) AS replay_activity_id
+        CAST(NULL, 'Nullable(UUID)') AS replay_activity_id
     FROM sensor_batch_samples
     {% if replay_canonical_changes %}
     UNION ALL
@@ -149,14 +149,24 @@ batch_samples AS {% if replay_canonical_changes %}MATERIALIZED {% endif %}(
 -- next eligible candidate captured at the same timestamp. Candidates use the
 -- same ranking as deduped_sensor and are resolved per group below.
 batch_sample_keys AS (
-    SELECT user_id, channel, recorded_date, recorded_at FROM batch_samples
+    SELECT
+        user_id,
+        channel,
+        recorded_date,
+        recorded_at
+    FROM batch_samples
 ),
 
 fallback_candidate_ids AS (
     SELECT id
     FROM {{ ref('sensor_scalar_sample').render() }}
     WHERE (user_id, channel, recorded_date, recorded_at) IN (
-        SELECT user_id, channel, recorded_date, recorded_at FROM batch_sample_keys
+        SELECT
+            user_id,
+            channel,
+            recorded_date,
+            recorded_at
+        FROM batch_sample_keys
     )
 ),
 
@@ -166,42 +176,47 @@ fallback_source AS (
         SELECT samples.*
         FROM {{ ref('sensor_scalar_sample').render() }} AS samples
         WHERE samples.id IN (SELECT id FROM fallback_candidate_ids)
-        ORDER BY _peerdb_version DESC
-        LIMIT 1 BY id
+        ORDER BY samples._peerdb_version DESC
+        LIMIT 1 BY samples.id
     ) AS current_samples
     WHERE (current_samples.user_id, current_samples.channel,
         current_samples.recorded_date, current_samples.recorded_at) IN (
-        SELECT user_id, channel, recorded_date, recorded_at FROM batch_sample_keys
+        SELECT
+            user_id,
+            channel,
+            recorded_date,
+            recorded_at
+        FROM batch_sample_keys
     )
 ),
 
 fallback_candidates AS {% if replay_canonical_changes %}MATERIALIZED {% endif %}(
     SELECT
-        samples.user_id AS user_id,
-        samples.recorded_date AS recorded_date,
-        samples.recorded_at AS recorded_at,
-        samples.channel AS channel,
+        user_id,
+        recorded_date,
+        recorded_at,
+        channel,
         arraySort(
             candidate -> (candidate.10, candidate.2, candidate.11, candidate.8),
             groupArrayIf(
                 tuple(
-                    samples.scalar,
-                    samples.provider_id,
-                    samples.member_activity_id,
-                    samples.device_id,
-                    samples.source_external_id,
-                    samples.source_type,
-                    samples.measurement_kind,
-                    samples.id,
-                    samples.activity_id,
-                    samples.provider_priority,
-                    samples.channel = 'heart_rate' AND samples.measurement_kind = 'estimated'
+                    scalar,
+                    provider_id,
+                    member_activity_id,
+                    device_id,
+                    source_external_id,
+                    source_type,
+                    measurement_kind,
+                    id,
+                    activity_id,
+                    provider_priority,
+                    channel = 'heart_rate' AND measurement_kind = 'estimated'
                 ),
-                samples._peerdb_is_deleted = 0
+                _peerdb_is_deleted = 0
             )
         ) AS candidates
-    FROM fallback_source AS samples
-    GROUP BY samples.user_id, samples.recorded_date, samples.recorded_at, samples.channel
+    FROM fallback_source
+    GROUP BY user_id, recorded_date, recorded_at, channel
 ),
 
 resolved_samples AS (
@@ -222,21 +237,21 @@ resolved_samples AS (
         samples.is_deleted AS is_deleted,
         greatest(
             {% if replay_canonical_changes %}
-            if(samples.replay_activity_id IS NOT null, activity_days.sensor_replay_at, samples.refreshed_at),
+            if(samples.replay_activity_id IS NOT NULL, activity_days.sensor_replay_at, samples.refreshed_at),
             {% endif %}
             samples.refreshed_at,
             activity_days.source_synced_at
         ) AS source_refreshed_at,
-        samples.source_activity_id IS null
+        samples.source_activity_id IS NULL
             OR has(activity_days.active_member_activity_ids, assumeNotNull(samples.source_activity_id))
             AS winner_eligible,
         arrayExists(
-            candidate -> candidate.9 IS null
+            candidate -> candidate.9 IS NULL
                 OR has(activity_days.active_member_activity_ids, assumeNotNull(candidate.9)),
             fallback.candidates
         ) AS has_fallback,
         arrayFirst(
-            candidate -> candidate.9 IS null
+            candidate -> candidate.9 IS NULL
                 OR has(activity_days.active_member_activity_ids, assumeNotNull(candidate.9)),
             fallback.candidates
         ) AS fallback_sample
@@ -256,7 +271,7 @@ resolved_samples AS (
         AND (
             samples.replay_activity_id = activity_days.activity_id
             OR (
-                samples.replay_activity_id IS null
+                samples.replay_activity_id IS NULL
                 AND (samples.user_id, activity_days.activity_id, samples.channel, samples.recorded_date, samples.recorded_at) NOT IN (
                     SELECT user_id, activity_id, channel, recorded_date, recorded_at FROM activity_replay_keys
                 )
@@ -320,18 +335,17 @@ activity_samples AS (
 
 {% if is_incremental() %}
 existing_activity_samples AS (
-    SELECT
+    SELECT existing_samples.*
         {% if replay_canonical_changes %}
-        if(
+        , if(
             (existing_samples.user_id, existing_samples.activity_id, existing_samples.channel,
                 existing_samples.recorded_date, existing_samples.recorded_at) IN (
                 SELECT user_id, activity_id, channel, recorded_date, recorded_at FROM activity_replay_keys
             ),
             toNullable(existing_samples.activity_id),
-            CAST(NULL AS Nullable(UUID))
-        ) AS replay_activity_id,
+            CAST(NULL, 'Nullable(UUID)')
+        ) AS replay_activity_id
         {% endif %}
-        existing_samples.*
     FROM {{ this }} AS existing_samples
     WHERE (existing_samples.user_id, existing_samples.channel, existing_samples.recorded_date, existing_samples.recorded_at) IN (
         SELECT
@@ -342,7 +356,7 @@ existing_activity_samples AS (
         FROM sensor_batch_samples
     )
         {% if replay_canonical_changes %}
-        OR replay_activity_id IS NOT null
+        OR replay_activity_id IS NOT NULL
         {% endif %}
     ORDER BY existing_samples.refresh_version DESC
     LIMIT 1 BY
@@ -395,13 +409,13 @@ stale_activity_samples AS (
           OR samples.recorded_at < activity_group_state.started_at
           OR samples.recorded_at > activity_group_state.effective_ended_at
           OR (
-              samples.source_activity_id IS NOT null
+              samples.source_activity_id IS NOT NULL
               AND NOT has(
                   activity_group_state.active_member_activity_ids,
                   assumeNotNull(samples.source_activity_id)
               )
               AND NOT arrayExists(
-                  candidate -> candidate.9 IS null
+                  candidate -> candidate.9 IS NULL
                       OR has(
                           activity_group_state.active_member_activity_ids,
                           assumeNotNull(candidate.9)
@@ -442,7 +456,7 @@ LEFT JOIN activity_replay_keys AS published
     AND published.channel = activity_samples.channel
     AND published.recorded_date = activity_samples.recorded_date
     AND published.recorded_at = activity_samples.recorded_at
-WHERE published.activity_id IS null OR NOT isNotDistinctFrom(
+WHERE published.activity_id IS NULL OR NOT isNotDistinctFrom(
     tuple(
         activity_samples.scalar,
         activity_samples.provider_id,

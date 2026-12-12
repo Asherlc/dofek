@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import * as Sentry from "@sentry/node";
 import { Client } from "pg";
 import { createClickHouseClientFromEnv } from "../src/db/clickhouse.ts";
@@ -31,8 +32,7 @@ function resolvePeerDbPassword(databaseUrl: string): string {
   if (!isLocalhost(new URL(databaseUrl).hostname)) {
     return requireEnvironmentVariable("PEERDB_SQL_PASSWORD");
   }
-  const dedicatedPassword =
-    process.env.PEERDB_CDC_PASSWORD?.trim() || process.env.PEERDB_SQL_PASSWORD?.trim();
+  const dedicatedPassword = process.env.PEERDB_CDC_PASSWORD?.trim();
   if (dedicatedPassword) {
     return dedicatedPassword;
   }
@@ -137,8 +137,7 @@ export async function main(): Promise<void> {
 }
 
 const isDirectExecution =
-  typeof process.argv[1] === "string" &&
-  import.meta.url.endsWith(process.argv[1].replace(/.*\//, ""));
+  typeof process.argv[1] === "string" && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isDirectExecution) {
   void main();

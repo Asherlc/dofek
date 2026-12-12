@@ -44,7 +44,12 @@ export function runDeployImageFixture({
   writeFileSync(callsPath, "");
   writeFileSync(dockerHostPath, "");
   const dotenvPath = join(directory, "deploy.env");
-  writeFileSync(dotenvPath, "APP_IMAGE=wrong:mutable\nWEB_ENV_FILE=wrong.env\n");
+  writeFileSync(
+    dotenvPath,
+    `APP_IMAGE=wrong:mutable\nWEB_ENV_FILE=wrong.env\nPOSTGRES_PASSWORD=${environment.POSTGRES_PASSWORD ?? "fixture-postgres-password"}\nPEERDB_CATALOG_PASSWORD=${environment.PEERDB_CATALOG_PASSWORD ?? "fixture-catalog-password"}\n`,
+  );
+  const catalogPollPath = join(directory, "catalog-poll");
+  writeFileSync(catalogPollPath, "0");
   const dockerPath = join(directory, "docker");
   writeFileSync(
     dockerPath,
@@ -67,22 +72,36 @@ export function runDeployImageFixture({
       "  if (args.includes('{{json .Config.Labels}}')) console.log(JSON.stringify({'org.opencontainers.image.revision': release}));",
       "  else console.log(args.includes('{{json .Config.Env}}') ? JSON.stringify(['SENTRY_RELEASE=' + release]) : 'SENTRY_RELEASE=' + release);",
       "} else if (command === 'service ls') { console.log(process.env.FIXTURE_DESIRED ? 'dofek_web' : '');",
-      "} else if (command === 'service inspect') { console.log(args.includes('{{.Spec.Mode.Replicated.Replicas}}') ? process.env.FIXTURE_REPLICAS : process.env.FIXTURE_DESIRED);",
-      "} else if (command === 'service ps') { console.log(JSON.parse(process.env.FIXTURE_TASK_IMAGES).map((_, i) => 'task' + i).join('\\n'));",
+      "} else if (command === 'service inspect') {",
+      "  if (args[2].endsWith('peerdb-catalog')) {",
+      '    if (args.includes(\'{{json .Spec.TaskTemplate}}\')) console.log(process.env.FIXTURE_CATALOG_DESIRED_SPEC || \'{"ContainerSpec":{"Image":"fixture-catalog"}}\');',
+      "    else console.log(process.env.FIXTURE_CATALOG_UPDATE_STATE || '');",
+      "  } else console.log(args.includes('{{.Spec.Mode.Replicated.Replicas}}') ? process.env.FIXTURE_REPLICAS : process.env.FIXTURE_DESIRED);",
+      "} else if (command === 'service ps') {",
+      "  if (args[2].endsWith('peerdb-catalog') && args.includes('{{.ID}}|{{.CurrentState}}')) {",
+      "    const count = Number(fs.readFileSync(process.env.FIXTURE_CATALOG_POLL, 'utf8')) + 1;",
+      "    fs.writeFileSync(process.env.FIXTURE_CATALOG_POLL, String(count));",
+      "    console.log(process.env.FIXTURE_CATALOG_STALE_FIRST === '1' && count === 1 ? 'stale-task|Running 1 minute ago' : (process.env.FIXTURE_CATALOG_TASK_LINE || 'good-task|Running 1 minute ago'));",
+      "  } else console.log(JSON.parse(process.env.FIXTURE_TASK_IMAGES).map((_, i) => 'task' + i).join('\\n'));",
       "} else if (command === 'inspect --type') {",
-      "  if (args[5] !== '{\"image\":{{json .Spec.ContainerSpec.Image}},\"state\":{{json .Status.State}}}') { console.error('Task inspection must request only image and state'); process.exit(2); }",
-      "  console.log(JSON.stringify({image: JSON.parse(process.env.FIXTURE_TASK_IMAGES)[Number(args[3].slice(4))], state: process.env.FIXTURE_TASK_STATE}));",
+      '  if (args[5] === \'{{json .Spec}}\') console.log(args[3] === \'stale-task\' ? \'{"ContainerSpec":{"Image":"stale"}}\' : (process.env.FIXTURE_CATALOG_DESIRED_SPEC || \'{"ContainerSpec":{"Image":"fixture-catalog"}}\'));',
+      "  else if (args[5] === '{{.Status.ContainerStatus.ContainerID}}') console.log(process.env.FIXTURE_CATALOG_CONTAINER_ID || 'e'.repeat(64));",
+      '  else if (args[5] === \'{"image":{{json .Spec.ContainerSpec.Image}},"state":{{json .Status.State}}}\') console.log(JSON.stringify({image: JSON.parse(process.env.FIXTURE_TASK_IMAGES)[Number(args[3].slice(4))], state: process.env.FIXTURE_TASK_STATE}));',
+      "  else { console.error('Unexpected task inspection format'); process.exit(2); }",
       "} else if (args[0] === 'run' && args.includes('pg_isready')) { process.exit(0);",
       "} else if (command === 'stack config') {",
       "  const web = {image: process.env.APP_IMAGE, env_file: [process.env.WEB_ENV_FILE], environment: {PASSWORD: 'fixture$token'}};",
       "  const services = {web, clickhouse: {image: 'fixture-clickhouse'}, worker: {deploy: {replicas: 0}}};",
-      "  const image = args.includes('deploy/stack.cdc-quiesce.yml') && process.env.FIXTURE_QUIESCED_CATALOG_IMAGE || process.env.FIXTURE_CATALOG_IMAGE;",
-      "  if (image) services['peerdb-catalog'] = {image};",
+      "  const quiesced = args.includes('deploy/stack.cdc-quiesce.yml');",
+      "  const image = quiesced && process.env.FIXTURE_QUIESCED_CATALOG_IMAGE || process.env.FIXTURE_CATALOG_IMAGE;",
+      "  const catalogPassword = quiesced && process.env.FIXTURE_QUIESCED_CATALOG_PASSWORD !== undefined ? process.env.FIXTURE_QUIESCED_CATALOG_PASSWORD : (process.env.FIXTURE_CATALOG_PASSWORD ?? process.env.PEERDB_CATALOG_PASSWORD ?? 'fixture-catalog-password');",
+      "  if (image) services['peerdb-catalog'] = {image, environment: {POSTGRES_PASSWORD: catalogPassword}};",
       "  console.log(JSON.stringify({version: '3.8', services}));",
       "} else if (command === 'stack deploy') {",
       "  console.log('DEPLOY_IMAGE=' + process.env.APP_IMAGE);",
       "  console.log('WEB_ENV_FILE=' + process.env.WEB_ENV_FILE);",
       "  if (args.includes('-')) console.log('STACK_CONFIG=' + JSON.stringify(fs.readFileSync(0, 'utf8')));",
+      "} else if (args[0] === 'exec') { fs.readFileSync(0, 'utf8');",
       "} else { console.error('Unexpected Docker invocation: ' + args.join(' ')); process.exit(2); }",
     ].join("\n"),
   );
@@ -119,6 +138,7 @@ esac
         FIXTURE_TASK_IMAGES: JSON.stringify(taskImages),
         FIXTURE_TASK_STATE: taskState,
         FIXTURE_REPLICAS: String(desiredReplicas),
+        FIXTURE_CATALOG_POLL: catalogPollPath,
         RUNNER_TEMP: directory,
         INFISICAL_ENV_FILE: dotenvPath,
         WEB_PRE_MIGRATION_ENV_FILE: "old-web.env",

@@ -51,6 +51,12 @@ function getRuntimeContext(): Record<string, string> {
 
 function correlateContext(data: Record<string, unknown> = {}): Record<string, unknown> {
   const context = { ...data, ...getRuntimeContext() };
+  if (data.anonymous === true) {
+    delete context.userId;
+    delete context.route;
+    delete context.runtimeId;
+    return context;
+  }
   if (currentTelemetryUserId && data.retiredLifetime !== true) {
     context.userId = currentTelemetryUserId;
   } else {
@@ -354,7 +360,8 @@ function emitLog(
   const logData =
     typeof data?.route === "string"
       ? { ...data, route: normalizeTelemetryRoute(data.route) }
-      : data?.retiredLifetime !== true &&
+      : data?.anonymous !== true &&
+          data?.retiredLifetime !== true &&
           currentTelemetryRoute &&
           (data === undefined || !("route" in data))
         ? { ...data, route: currentTelemetryRoute }

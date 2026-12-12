@@ -269,7 +269,7 @@ export async function bootstrapActivityIntegrityIdentityModels(): Promise<void> 
         "--threads",
         "1",
         "--select",
-        "activity_source_records activity_duplicate_matches activity_duplicate_groups deduped_activities deduped_activity_members",
+        "activity_source_records activity_duplicate_matches activity_duplicate_groups activity_member_sensor_counts deduped_activities deduped_activity_members",
       ],
       {
         env: {

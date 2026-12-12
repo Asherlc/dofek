@@ -128,16 +128,36 @@ or mismatched devices. On rebuilt hosts the Docker service also
 and verifies its UUID and filesystem type before starting. An absent volume
 leaves the host accessible for recovery with Docker stopped.
 
-Before recreating the host, restore a backup containing that exact
-filesystem:
+If the original volume is healthy, retain its Terraform binding. If it was
+lost, an authorized OCI administrator must adopt the restore **before** host
+bootstrap. The [attachment](compute.tf) uses the managed volume's OCID.
 
-1. Restore the backup to a block volume and attach it to the new instance
-   (Terraform manages the attachment via `oci_core_volume_attachment.data`).
-2. Verify with `blkid` that the attached device already shows the expected
-   UUID and `TYPE=ext4` before applying Terraform.
-3. If the UUID or type differs, stop. Do not reformat or relabel the restored
-   volume, and do not change `data_filesystem_uuid` to match a mismatched
-   volume; restore the correct backup or volume instead.
+1. Pause competing Terraform runs and preserve the private backend's current
+   state version. Record the instance, volume and attachment OCIDs in OCI and
+   compare them with `terraform state show 'oci_core_volume.data[0]'` and
+   `terraform state show 'oci_core_volume_attachment.data[0]'`. Stop if the
+   original could still be live.
+2. [Restore the backup](https://docs.oracle.com/en-us/iaas/Content/Block/Tasks/create-restore-to-new-volume-bv-volume-backup.htm)
+   in the configured compartment and availability domain. On an isolated
+   recovery host, use `blkid` to verify the whole device has the expected UUID
+   and type ext4. Detach it before continuing. Never attach both copies to one
+   host. On mismatch, stop and recover the correct backup. Never format,
+   relabel or change the expected UUID to accept a different filesystem.
+3. Use this root's initialized production backend and the same protected
+   variables as the plan. Only for stale bindings whose objects are confirmed
+   gone, [remove the binding](https://developer.hashicorp.com/terraform/cli/commands/state/rm)
+   with `terraform state rm 'oci_core_volume_attachment.data[0]'` first,
+   then `terraform state rm 'oci_core_volume.data[0]'` as needed. Skip absent
+   addresses. This bypasses the protection of `prevent_destroy` for the
+   forgotten object. Keep locking enabled.
+4. [Import](https://developer.hashicorp.com/terraform/cli/commands/import)
+   the [restored volume](https://docs.oracle.com/en-us/iaas/tools/terraform-provider-oci/latest/docs/r/core_volume.html#import)
+   with `terraform import -var-file="$tfvars_path" 'oci_core_volume.data[0]' "$restored_volume_ocid"`.
+   Confirm the imported ID with `terraform state show`. Review a fresh plan.
+   Require the attachment to use that exact OCID on the intended host, with
+   no volume creation, replacement or destruction. Stop on any unexpected
+   change. After an approved rebuild, verify the mounted UUID and type at
+   `/mnt/dofek-data` and Docker health before resuming releases.
 
 Increasing `data_volume_size_gb` expands the OCI block device only; the
 existing ext4 filesystem is not grown by cloud-init. Back up the volume,

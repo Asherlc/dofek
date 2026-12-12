@@ -334,7 +334,10 @@ function resolveTemplatePortFromSourceHost(
 function isLocalhost(host: string): boolean {
   const normalizedHost = host.toLowerCase();
   return (
-    normalizedHost === "localhost" || normalizedHost === "127.0.0.1" || normalizedHost === "::1"
+    normalizedHost === "localhost" ||
+    normalizedHost === "127.0.0.1" ||
+    normalizedHost === "::1" ||
+    normalizedHost === "[::1]"
   );
 }
 

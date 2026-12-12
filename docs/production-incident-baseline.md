@@ -1,5 +1,107 @@
 # Production Incident Baseline
 
+2026-12-12 18:12:46 UTC. [Terraform Apply](https://github.com/Asherlc/dofek/actions/runs/49008206224/job/150741532020)
+failed with first fatal "Failed to request discovery document" while getting
+https://app.terraform.io/.well-known/terraform.json after 4 attempts. The stack
+job was skipped and the underlying connectivity cause remains unresolved.
+Pending server receipt 8499735804 for b0692204f blocked later release admission
+including [45cae50fe](https://github.com/Asherlc/dofek/actions/runs/49030479423/job/150813067838),
+so users stayed on the prior server. At 21:56 UTC the original run was verified
+terminal and both web replicas and the worker were running healthy on successful
+receipt 8491840533 (8691ee9bb), with no failed candidate live. Only the never-live
+receipt 8499735804 was marked inactive using the
+[publication recovery runbook](../deploy/README.md#publication-recovery), and all
+118 records were rechecked with none unresolved. HCP reachability remains open
+before infrastructure releases. The data PR had no infrastructure diff from the
+live release, and the canonical web-stack is available if HCP is unavailable.
+
+## 2026-12-12 (UTC) — Analytics worker blocked the live sink and provider inventory counts diverged
+
+- **Impact and evidence.** The analytics worker blocked the live ClickHouse sink.
+  The live sink committed offset stayed at 311664712 from 15:29 to 15:36 UTC and
+  lag reached 958241 at 15:32. The Axiom batch finished at 15:37:12 after 548.14s.
+  At 16:36 UTC `pg_blocking_pids` again showed a 506s advisory wait behind
+  analytics. The broker caught up at 16:41:05 UTC at offset 312726044.
+  [Freshness checks](metric-stream-redpanda-r2-runbook.md#freshness-checks)
+- **Cause.** Source query discovery took 89.3s and `deduped_activities` spanned
+  about 321M sensor rows. The evidence does not attribute every second of the
+  batch or the later advisory wait to one query. This was a visibility delay.
+  No data loss was established.
+- **Local change and follow-up.** Local discovery, scope and grouping changes
+  address the source query path. They have not been deployed. After release,
+  monitor live sink lag and advisory waits during analytics runs and verify
+  the committed offset advances to the topic head.
+  [Metric stream runbook](metric-stream-redpanda-r2-runbook.md#freshness-checks)
+- **Provider inventory discrepancy.** At 16:22 UTC production PostgreSQL held
+  613 food entries and 772 health events while ClickHouse held 614 and 1029
+  active FINAL rows. The difference was 1 food and 257 health tombstones.
+  Each tombstone carried a zero UUID and an empty provider and shared an id
+  with a real row under another sorting key. Confirmed extra counts appeared
+  in three served `provider_stats` pairs. The latest version by id matched
+  the PostgreSQL digest. New readers that select the latest version by id
+  were tested locally. None of the three pairs was dirty at 16:29 UTC.
+  No production mutation was made.
+- **Provider change state and remaining work.** The materialized views in
+  [0059_provider_change_state.ts](../src/db/clickhouse-migrations/0059_provider_change_state.ts)
+  key changes by the incoming user and provider. A correction to a new sorting
+  key does not dirty the old key. ClickHouse documents this replacement risk
+  in its [PostgreSQL to ClickHouse modeling guidance](https://clickhouse.com/blog/postgres-to-clickhouse-data-modeling-tips-v2).
+  After deployment, invalidate the old keys and run a verified targeted
+  refresh for the affected pairs. Check raw erasure separately.
+- **Terraform discovery.** The automatic Terraform discovery timed out at
+  07:33 UTC in [run 48947293850](https://github.com/Asherlc/dofek/actions/runs/48947293850)
+  and remains unresolved. Local Terraform 1.16.6 HCP discovery also timed
+  out at TCP before TLS, and the local role rollout remains blocked. A
+  separate web release
+  [48945945147](https://github.com/Asherlc/dofek/actions/runs/48945945147)
+  was verified by 08:10 UTC. Check discovery from the affected runner before
+  the next infrastructure release.
+- **CI verification blocker for PR 3703.** At 17:48–17:49 UTC on Dec 12, the
+  [Metro](https://github.com/Asherlc/dofek/actions/runs/49004266676/job/150733078458)
+  and [Storybook](https://github.com/Asherlc/dofek/actions/runs/49004266676/job/150733819319)
+  jobs stopped in the shared `load-infisical-secrets` action. The first fatal
+  error came from `infisical login` with HTTP 401 “Access denied: OIDC claim
+  not allowed.” The production identity requires the main branch and an
+  approved workflow on main. Pull request builds cannot authenticate under
+  that policy. This blocked CI verification. No production availability
+  impact was established. Retain the restriction. The trusted build
+  isolation from [PR 3702](https://github.com/Asherlc/dofek/pull/3702) on
+  `9f4368b69` subsequently passed Metro and both Storybook jobs in
+  [run 49008677816](https://github.com/Asherlc/dofek/actions/runs/49008677816),
+  with the existing OIDC restriction intact.
+- **iOS CI verification blocker.** At 18:27 UTC the hosted macOS
+  [iOS job](https://github.com/Asherlc/dofek/actions/runs/49008677816/job/150743160393)
+  stopped in **Install CocoaPods dependencies**, running
+  `cd packages/mobile/ios && pod install`. The first fatal line was
+  `[!] CDN: trunk Repo update failed - 21 error(s)`. ReachabilitySwift
+  specs on `cdn.jsdelivr.net` reported “Couldn't resolve host name”, and
+  the log shows CocoaPods adding trunk even after restoring Pods. The
+  [watchOS job](https://github.com/Asherlc/dofek/actions/runs/49008677816/job/150743160520)
+  had the same exact failure at 18:37 UTC. Independently, the exact podspec
+  URL returned HTTP 200 locally.
+  Verification was blocked and no production impact was established. The
+  runner DNS cause remains unresolved. Verify the hosted `pod install`.
+  No bypass was used.
+
+## 2026-12-11 (UTC) — Overview nutrition read was slow
+
+- **Impact and attribution.** At 17:26 UTC, the Overview nutrition read took about
+  6 seconds. Other PostgreSQL reads were also slow in the same minute, so the
+  evidence supports a transient broad slowdown but does not establish how much
+  of the delay came from nutrition resolution alone.
+- **Fix.** The [0207 migration](../drizzle/0207_nutrition_resolution_work.sql)
+  rewrites the three canonical nutrition views. It collects each day's source
+  provenance in the existing resolution group, counts effective nutrients for
+  the single input entry, and constrains the canonical nutrient join by owner,
+  while preserving resolution decisions, provenance, and nullable totals.
+- **Validation.** In a same-session synthetic PostgreSQL comparison for a
+  90-day read with 32 owned rows and 4,000 other-account rows, median execution
+  fell from 403 ms to 25 ms with identical results. The
+  [focused regression test](../packages/server/src/repositories/insights-nutrition.integration.test.ts)
+  bounds repeated processing of unrelated rows without a timing assertion.
+- **Remaining risk.** Query plans for all-history reads can vary, and production
+  follow-up is pending.
+
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength requests still built source links for every group
 
 - **Impact.** At 06:04 UTC the median of three Axiom connector requests each was 605 ms for Trends, 869 ms for activity search
@@ -19,6 +121,31 @@
   The cause of the overrun remains unresolved. Compare build phase durations and cache hits across these two jobs
   before the next iOS release to investigate the risk of another missed build.
 
+## 2026-12-12 (UTC) — WHOOP uploads rejected after earlier success
+
+- **Impact.** The server rejected three WHOOP uploads with HTTP 401 after
+  earlier uploads had succeeded. The affected batches remained pending in the
+  on-device queue.
+- **Cause and disposition.** The original root cause and the final
+  disposition of the rejected batches are unknown. No retry or authentication
+  behavior was changed for this incident, and no production rollout of a fix
+  is claimed.
+- **Diagnostics added.** Server session rejection now records a finite reason
+  (`missing`, `expired`, or `unrecognized_or_revoked`) on rejected WHOOP
+  uploads, and the mobile app emits privacy-safe `whoop_upload_auth` lifecycle
+  and upload events so a recurrence can be diagnosed. See
+  [Diagnosing WHOOP upload authentication rejections](whoop-ble-protocol.md#diagnosing-whoop-upload-authentication-rejections).
+- **Follow-up.** Check whether WHOOP upload 401 rejections recur. If they do,
+  use the new telemetry to determine whether the submitted credential was
+  current or superseded, when it was last verified, and why the server
+  classified the session.
+- **Separate CI failure.** Hosted CI for this correction failed at a sign-in
+  step before any app build or preview started, so it provides no evidence
+  about the WHOOP 401 handling. The workflow change uses test-only settings
+  for validation and trusted preview publication from main after a successful
+  same-repository CI run. Hosted verification of that publication path is
+  still pending.
+
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Slow Strength history lookup and blocked HCP releases
 
 - **Deployment and evidence.** PR #3693 [job](https://github.com/Asherlc/dofek/actions/runs/48917762027/job/150455878160) receipt
@@ -34,6 +161,19 @@
   Live specs, replicas, and worker match 8488419730. Stale receipts 8488890874 and 8488964062 are inactive with auto_inactive=false.
   Before the next infrastructure release check Terraform discovery connectivity from the affected runner.
   Verify the next automatic deployment receipt before treating releases as restored.
+
+## 2026-12-12 (UTC) — Apple Health sync rejections lacked linked diagnostics
+
+- **Evidence.** The server rejected two Apple Health uploads and two attempts
+  to write sync history within a few seconds.
+- **Impact.** Sync may have been delayed. The logs cannot establish whether
+  any data was lost or a valid sign-in stopped working.
+- **Cause unresolved.** The logs lack a way to match the server's reason for
+  each rejection to the phone's sign-in state at the time.
+- **Follow-up.** PR #3704 adds a random reference for each rejection and
+  preserves the existing sign-in checks. After release, use the
+  [Axiom runbook](axiom-observability-runbook.md#healthkit-auth-rejection-correlation)
+  to check the next rejection and look for later success on the same account.
 
 ## 2026-12-11 (UTC) — iOS provider detail waits for record counts
 
@@ -503,6 +643,36 @@
   without a valid matching receipt still retry and can republish.
   [Sensor-records router](../packages/server/src/routers/whoop-ble-sync.ts) ·
   [Background uploader](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift)
+
+- **December 12 follow-up (IMU stream).** At 12:32 UTC on native release
+  `a00dfce47`, HTTP 200 was returned but the phone reported
+  `NSURLErrorNetworkConnectionLost` (-1005), leaving the motion upload queued.
+  Sentry and Axiom correlation confirmed the server published the same reservation
+  twice. The phone validated the retry and retired the reservation 37 seconds
+  later.
+  [December 12 motion-upload evidence](incidents/2026-12-12-whoop-motion-upload-evidence.md)
+
+  The Dec 10–12 instrumented IMU cohort has 45 connection-loss attempts across
+  34 reservations. All 34 had matched broker publication and mobile retirement.
+  Seven had repeat publication. 42 attempts recorded zero response-body bytes.
+  Three HTTP 200 attempts each recorded 44 transferred response-body bytes with
+  no response-end timestamp. Those three matched completed origin responses and
+  the same byte count on successful retries.
+
+  Apple's transferred response-body byte metric includes framing and encoding.
+  Apple's transaction metrics state that the response-end timestamp is absent
+  when the transaction aspect did not complete. The byte count alone cannot
+  establish that the app received complete JSON. The current IMU handler returns
+  only the inserted count. PR #3691's identity-bearing receipt applies to
+  `sensorRecords`. This establishes recovery and repeat broker work in the
+  cohort. It leaves the trigger, decoded first-response content, and downstream
+  duplicate visibility unresolved. It supports keeping the existing durable
+  retry. A targeted change needs evidence of a complete matching response
+  delivered to the uploader or an independently proven retry defect, plus a
+  failing motion-specific regression.
+  [Apple's transferred response-body byte metric](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics/countofresponsebodybytesreceived) · [Apple's transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics) ·
+  [Independent upload streams and retention](whoop-ble-protocol.md#independent-upload-streams-and-retention) ·
+  [PR #3691](https://github.com/Asherlc/dofek/pull/3691)
 
 ## 2026-12-07 — StoreKit subscription failure reported twice
 
@@ -43023,6 +43193,25 @@ mutation score to 100%. Both real migration tests passed.
   uncached procedure durations with standalone HTTP requests using the
   [loading runbook](performance/loading-performance-runbook.md).
 
+## 2026-12-12 (UTC) — HCP Terraform discovery blocked the server release
+
+- **Impact.** The automatic release for `3d96bacbb` stopped before the stack
+  update. Existing services were left in place.
+- **Evidence.** At 23:12 UTC the [Terraform job](https://github.com/Asherlc/dofek/actions/runs/49038553339/job/150839719546)
+  ran `terraform init -lock-timeout=5m`. Its first error was “Failed to request
+  discovery document” after four attempts to reach
+  `https://app.terraform.io/.well-known/terraform.json` timed out before
+  response headers. A read-only workstation request also timed out.
+- **Cause.** [HashiCorp](https://status.hashicorp.com/) reported suspending HCP
+  Terraform during its [security investigation](https://discuss.hashicorp.com/t/78844).
+  The timeout alone cannot establish customer data exposure.
+- **Mitigation and follow-up.** The release owner checked the live revision
+  and initiated a [stack-only release](https://github.com/Asherlc/dofek/actions/runs/49038905969)
+  for an unchanged infrastructure root. Keep infrastructure changes blocked
+  until service recovery, check for tenant notifications and review a fresh
+  plan against the authoritative state. Reconcile any pending deployment
+  against its originating attempt and live services before another release.
+
 ## 2026-12-12 — iOS CI failed during ReachabilitySwift resolution
 
 The [iOS Native Build](https://github.com/Asherlc/dofek/actions/runs/49006720946/job/150736496810)
@@ -43082,3 +43271,28 @@ any history cleanup separately after rotation. See GitHub's
   both web replicas and the worker matched `8486478805` by digest and source,
   with no stack attempt. We marked only `8487607758` inactive
   (`auto_inactive=false`, verified 01:55:59Z).
+
+## 2026-12-12 (UTC) — Idle web connections during a worker burst
+
+- **Impact.** PostgreSQL refused ten connections between 04:00:19 and
+  04:00:54 UTC at the 40-connection ceiling. Release `386218351` reported
+  two failures. Image outbox selection failed at 04:00:19 (DOFEK-SERVER-8X)
+  and the queued work deletion check failed at 04:00:29 (DOFEK-SERVER-8Y).
+- **Evidence.** The [Axiom pool gauges](axiom-observability-runbook.md#postgresql-pool-gauges)
+  showed one web instance with ten connections, all idle at 04:00:03, and
+  the other with eight, seven idle at 04:00:17. The worker's main pool grew
+  from two connections at 03:59:58 to seven at 04:00:28. The same two web
+  instances and one worker reported across the window. We observed no
+  rollout overlap.
+- **Cause and fix.** Keeping idle web connections open for five minutes
+  contributed to the shortage during the worker burst. The [web pool](../src/db/index.ts)
+  now releases connections after ten idle seconds and still allows ten
+  parallel clients. The [driver](https://node-postgres.com/apis/pool)
+  applies this timeout to clients returned to the pool.
+- **Validation and follow-up.** With a local PostgreSQL role limited to 18
+  connections, 17 idle web clients and one checked-out client prevented
+  the worker from connecting (SQLSTATE `53300`). After the change all 17
+  idle clients disconnected, the checked-out client could still query,
+  and the worker connected. Production validation is pending. Ownership
+  of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
+  during the next peak and compare them with the pool gauges.

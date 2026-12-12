@@ -3,14 +3,40 @@ name: Maintenance / PR artifacts
 on:
   pull_request_target:
     types: [closed]
+  workflow_call:
 
 concurrency:
-  group: previews-${{ github.event.number }}
+  group: preview-cleanup-${{ github.event.number || github.event.workflow_run.pull_requests[0].number }}
   cancel-in-progress: false
 
 jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    name: Verify closed pull request
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      ready: ${{ steps.verify.outputs.ready }}
+    steps:
+      - name: Verify the current pull request is closed
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.number || github.event.workflow_run.pull_requests[0].number }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
+            | jq -r --argjson number "$PR_NUMBER" --arg repo "$GITHUB_REPOSITORY" \
+              '"ready=\(.state == "closed" and .base.ref == "main" and .number == $number and .head.repo.full_name == $repo)"' >> "$GITHUB_OUTPUT"
+
   cleanup:
-    if: github.ref == 'refs/heads/main' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: verify
+    if: needs.verify.outputs.ready == 'true'
     name: Delete PR Preview Objects
     runs-on: ubuntu-latest
     permissions:
@@ -18,14 +44,12 @@ jobs:
       id-token: write
     steps:
       - name: Check out the cleanup action
-        if: github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Load credentials through Infisical OIDC
-        if: github.event.pull_request.head.repo.full_name == github.repository
         uses: ./.github/actions/load-infisical-secrets
         with:
           keys: EXPO_APP_ID,R2_ACCESS_KEY_ID,R2_SECRET_ACCESS_KEY
@@ -38,12 +62,6 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ env.R2_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
-
-          if [ "${{ github.event.pull_request.head.repo.full_name }}" != "${{ github.repository }}" ]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping R2 cleanup for forked PR."
-            exit 0
-          fi
 
           missing=()
           [ -n "${R2_ENDPOINT:-}" ] || missing+=("R2_ENDPOINT")
@@ -60,7 +78,7 @@ jobs:
       - name: Delete Storybook preview objects
         if: steps.ready.outputs.ready == 'true'
         env:
-          PR_NUMBER: ${{ github.event.number }}
+          PR_NUMBER: ${{ github.event.number || github.event.workflow_run.pull_requests[0].number }}
           R2_ENDPOINT: https://8e5b2f62ffe8ebdd48e725d325a6d51e.r2.cloudflarestorage.com
           AWS_ACCESS_KEY_ID: ${{ env.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ env.R2_SECRET_ACCESS_KEY }}
@@ -75,7 +93,7 @@ jobs:
       - name: Delete mobile preview OTA objects
         if: steps.ready.outputs.ready == 'true'
         env:
-          PR_NUMBER: ${{ github.event.number }}
+          PR_NUMBER: ${{ github.event.number || github.event.workflow_run.pull_requests[0].number }}
           R2_ENDPOINT: https://8e5b2f62ffe8ebdd48e725d325a6d51e.r2.cloudflarestorage.com
           AWS_ACCESS_KEY_ID: ${{ env.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ env.R2_SECRET_ACCESS_KEY }}

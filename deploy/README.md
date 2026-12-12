@@ -325,15 +325,20 @@ only when the root Terraform files, lockfile, input files, workflow, server addr
 Cloudflare account and Expo app ID match. Use **Operations / Terraform** on main
 for drift checks, credential rotations or an explicit apply. If a new root module
 reads additional files or external inputs, include them in the comparison.
-A failed prerequisite can release its own pending server record. Once apply starts,
-inspect the latest Terraform and Swarm state before recovery.
+A failed prerequisite independently rechecks the pending server record against
+the source, task, environment, run and attempt before marking it inactive.
+If GitHub cannot confirm ownership or pending status, the record stays in
+place. Once apply starts, inspect Terraform and Swarm state before recovery.
 
 #### PeerDB credentials
 
 Provision independent random hex values for `PEERDB_CATALOG_PASSWORD`,
 `PEERDB_SQL_PASSWORD` and `PEERDB_STAGE_S3_SECRET_ACCESS_KEY` in production Infisical.
 Keep them distinct from `POSTGRES_PASSWORD`. The [stack workflow](../.github/workflows/deploy-web-stack.yml)
-checks the catalog task's configured password and verifies TCP authentication.
+rejects an older manifest that uses the application password for the catalog
+before draining publishers. It checks both rendered stacks. After deployment,
+it waits for one running catalog task matching the desired service specification,
+then checks that container's configured password and verifies TCP authentication.
 For an existing volume with a stale login, it uses the local PostgreSQL socket and
 [psql password command](https://www.postgresql.org/docs/current/app-psql.html#APP-PSQL-META-COMMAND-PASSWORD)
 before migration and verifies TCP again. On failure, stop and inspect the catalog

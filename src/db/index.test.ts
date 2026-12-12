@@ -103,20 +103,32 @@ describe("db/index", () => {
       });
     });
 
-    it("creates a pool with the given connection string", async () => {
-      const { createDatabase } = await import("./index.ts");
-      createDatabase("postgres://localhost:5432/test");
+    it.each([
+      { service: undefined, idleTimeoutMillis: 300_000 },
+      { service: "dofek-worker", idleTimeoutMillis: 300_000 },
+      { service: "dofek-web", idleTimeoutMillis: 10_000 },
+    ])(
+      "creates a pool with the given connection string (service: $service)",
+      async ({ service, idleTimeoutMillis }) => {
+        vi.stubEnv("PGAPPNAME", service);
+        try {
+          const { createDatabase } = await import("./index.ts");
+          createDatabase("postgres://localhost:5432/test");
 
-      expect(mockPool).toHaveBeenCalledWith({
-        connectionString: "postgres://localhost:5432/test",
-        max: 10,
-        idleTimeoutMillis: 300_000,
-        connectionTimeoutMillis: 10_000,
-        maxLifetimeSeconds: 600,
-        keepAlive: true,
-        keepAliveInitialDelayMillis: 60_000,
-      });
-    });
+          expect(mockPool).toHaveBeenCalledWith({
+            connectionString: "postgres://localhost:5432/test",
+            max: 10,
+            idleTimeoutMillis,
+            connectionTimeoutMillis: 10_000,
+            maxLifetimeSeconds: 600,
+            keepAlive: true,
+            keepAliveInitialDelayMillis: 60_000,
+          });
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      },
+    );
 
     it("creates a drizzle instance with the pool and schema", async () => {
       const { createDatabase } = await import("./index.ts");

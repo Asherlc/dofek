@@ -254,8 +254,10 @@ public class WhoopBleModule: Module {
                     self.stopManagedHistory()
                     self.historyObserver.reset()
                 }
+                let diagnosticId = context["diagnosticId"] as? String
                 let bindingChanged = try self.uploader.configure(
-                    userId: userId, serverURL: serverURL, token: token, headers: headers
+                    userId: userId, serverURL: serverURL, token: token, headers: headers,
+                    diagnosticId: diagnosticId
                 )
                 if bindingChanged { self.dropRetainedHistorySummaries() }
                 self.connectionManager.syncOnBleQueue {
@@ -268,6 +270,10 @@ public class WhoopBleModule: Module {
                 throw error
             }
         }.runOnQueue(self.moduleQueue)
+
+        Function("logWhoopUploadAuth") { (event: String, diagnosticId: String?) in
+            WhoopBleUploadRuntime.logWhoopUploadAuth(event: event, diagnosticId: diagnosticId)
+        }
 
         AsyncFunction("flushUploads") {
             do { try self.uploader.flush() } catch {

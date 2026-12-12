@@ -1,5 +1,6 @@
 import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { onlineManager } from "@tanstack/react-query";
+import { randomUUID } from "expo-crypto";
 import {
   createContext,
   type ReactNode,
@@ -25,6 +26,12 @@ import {
   saveSessionToken,
   saveSessionUser,
 } from "./auth-session";
+import {
+  createHealthKitAuthRejectionTracker,
+  type HealthKitAuthRejectionTracker,
+  type MobileSessionSnapshot,
+  type MobileSessionVerificationStatus,
+} from "./health-kit-auth-rejection";
 import { removeMobileQueryCache } from "./mobile-query-persistence";
 import { isSecureStoreAccessibilityError } from "./secure-store-access";
 import { SERVER_URL } from "./server";
@@ -35,7 +42,8 @@ import {
   writeSleepWidgetSignedOutMarker,
 } from "./sleep-widget";
 import { finishStartupPhase, startStartupPhase } from "./startup-telemetry";
-import { captureException, identifyUser, resetUser } from "./telemetry";
+import { captureException, identifyUser, logger, resetUser } from "./telemetry";
+import { logWhoopUploadAuth } from "./whoop-upload-session";
 
 const SLEEP_WIDGET_CLEAR_ALERT_TITLE = "Unable to clear Sleep widget";
 const SLEEP_WIDGET_CLEAR_ALERT_MESSAGE =
@@ -72,8 +80,12 @@ interface AuthState {
   isCurrentSessionOwner: (nonce: string | null) => boolean;
   /** The session token (for passing to tRPC). */
   sessionToken: string | null;
+  /** Random per-credential ID correlating WHOOP upload-auth telemetry; never sent to the server. */
+  whoopUploadDiagnosticId: string | null;
   /** Called after successful OAuth — stores the session token and fetches the user. */
   onLoginSuccess: (token: string) => Promise<void>;
+  /** Stable HealthKit auth-rejection tracker bound to the sync client by the root. */
+  healthKitAuthRejectionTracker: HealthKitAuthRejectionTracker;
   /** Log out and clear session. */
   logout: () => Promise<void>;
   /** Retry auth bootstrap after a transient restore failure. */
@@ -98,10 +110,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const sessionOwnerNonceRef = useRef<string | null>(null);
   const sessionTokenRef = useRef<string | null>(null);
   const userRef = useRef<AuthUser | null>(null);
+  const sessionVerificationStatusRef = useRef<MobileSessionVerificationStatus>("signedOut");
+  const [whoopUploadDiagnosticId, setWhoopUploadDiagnosticId] = useState<string | null>(null);
+  const whoopUploadDiagnosticIdRef = useRef<string | null>(null);
 
   const updateSessionToken = useCallback((token: string | null) => {
+    const previousToken = sessionTokenRef.current;
     sessionTokenRef.current = token;
     setSessionToken(token);
+    if (token === null) {
+      whoopUploadDiagnosticIdRef.current = null;
+      setWhoopUploadDiagnosticId(null);
+    } else if (token !== previousToken) {
+      const diagnosticId = randomUUID();
+      whoopUploadDiagnosticIdRef.current = diagnosticId;
+      setWhoopUploadDiagnosticId(diagnosticId);
+    }
   }, []);
 
   const updateUser = useCallback((nextUser: AuthUser | null) => {
@@ -118,6 +142,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     sessionOwnerNonceRef.current = nonce;
     setAccountSessionOwnerNonce(nonce);
   }, []);
+
+  const getSessionSnapshot = useCallback((): MobileSessionSnapshot => {
+    const token = sessionTokenRef.current;
+    const currentUser = userRef.current;
+    let status = sessionVerificationStatusRef.current;
+    if (!token && !currentUser) {
+      if (status !== "rejected" && status !== "verificationUnavailable") {
+        status = "signedOut";
+      }
+    } else if (currentUser && !token) {
+      status = "verificationUnavailable";
+    } else if (status === "verified" && !currentUser) {
+      status = "pendingVerification";
+    }
+    return {
+      status,
+      userId: currentUser?.id ?? null,
+      sessionToken: token,
+      sessionOwnerNonce: sessionOwnerNonceRef.current,
+    };
+  }, []);
+
+  const healthKitAuthRejectionTracker = useMemo(
+    () =>
+      createHealthKitAuthRejectionTracker({
+        getSessionSnapshot,
+        log: (event, attributes) => logger.info("health-kit-auth", event, attributes),
+      }),
+    [getSessionSnapshot],
+  );
+
+  const setVerificationStatus = useCallback(
+    (status: MobileSessionVerificationStatus) => {
+      sessionVerificationStatusRef.current = status;
+      healthKitAuthRejectionTracker.observeSessionSnapshot();
+    },
+    [healthKitAuthRejectionTracker],
+  );
 
   /**
    * Confirmed missing/revoked auth: retire first so late publishes cannot land, then remove the
@@ -154,6 +216,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // so defer auth restore until the user brings the app to the foreground.
           deferBootstrap = true;
           bootstrapRetryPendingRef.current = true;
+          // Notify signedOut while the outgoing account is still current, then clear.
+          setVerificationStatus("signedOut");
           updateUser(null);
           updateSessionToken(null);
           updateSessionOwnerNonce(null);
@@ -164,6 +228,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
 
+        // Notify signedOut while the outgoing account is still current, then clear.
+        setVerificationStatus("signedOut");
         updateUser(null);
         updateSessionToken(null);
         updateSessionOwnerNonce(null);
@@ -195,6 +261,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await saveSessionToken(token);
       if (!isCurrentRestore()) return;
       updateSessionToken(token);
+      setVerificationStatus("pendingVerification");
 
       const savedUser = await getSavedSessionUser(token);
       if (!isCurrentRestore()) return;
@@ -204,6 +271,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         updateSessionOwnerNonce(sessionOwnerNonce);
         restoreSleepWidgetWriter(sessionOwnerNonce);
         updateUser(savedUser);
+        logWhoopUploadAuth("restored_cached", whoopUploadDiagnosticIdRef.current);
         setBootstrapError(null);
         setIsLoading(false);
         // Local collection and navigation must not wait for the network request below.
@@ -221,9 +289,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         updateSessionOwnerNonce(sessionOwnerNonce);
         restoreSleepWidgetWriter(sessionOwnerNonce);
         updateUser(currentUser);
+        setVerificationStatus("verified");
+        logWhoopUploadAuth("verified", whoopUploadDiagnosticIdRef.current);
         setBootstrapError(null);
         startupOutcome = "authenticated";
       } else {
+        setVerificationStatus("rejected");
+        logWhoopUploadAuth("rejected", whoopUploadDiagnosticIdRef.current);
         updateUser(null);
         updateSessionToken(null);
         updateSessionOwnerNonce(null);
@@ -264,6 +336,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // so defer auth restore until the user brings the app to the foreground.
         deferBootstrap = true;
         bootstrapRetryPendingRef.current = true;
+        // Notify signedOut while the outgoing account is still current, then clear.
+        setVerificationStatus("signedOut");
         updateUser(null);
         updateSessionToken(null);
         updateSessionOwnerNonce(null);
@@ -274,6 +348,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       captureException(error, { source: "auth-state-restore" });
+      if (sessionTokenRef.current || userRef.current) {
+        setVerificationStatus("verificationUnavailable");
+      }
       if (!userRef.current) {
         bootstrapRetryPendingRef.current = true;
         updateUser(null);
@@ -293,7 +370,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setIsLoading(false);
       }
     }
-  }, [clearSleepWidgetForAuthTransition, updateSessionOwnerNonce, updateSessionToken, updateUser]);
+  }, [
+    clearSleepWidgetForAuthTransition,
+    setVerificationStatus,
+    updateSessionOwnerNonce,
+    updateSessionToken,
+    updateUser,
+  ]);
 
   // On mount, restore auth state from secure storage.
   useEffect(() => {
@@ -355,6 +438,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           );
         }
         updateSessionToken(token);
+        setVerificationStatus("pendingVerification");
 
         const currentUser = await fetchCurrentUser(SERVER_URL, token);
         if (activeCleanupLeaseRef.current || sessionGenerationRef.current !== loginGeneration) {
@@ -383,7 +467,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // File already removed above; keep the writer retired and publish the generic signed-out marker.
           writeSleepWidgetSignedOutMarker();
         }
+        logWhoopUploadAuth(
+          currentUser ? "verified" : "rejected",
+          whoopUploadDiagnosticIdRef.current,
+        );
         updateUser(currentUser);
+        setVerificationStatus(currentUser ? "verified" : "rejected");
         setBootstrapError(null);
       } finally {
         if (interactiveAdoptionGenerationRef.current === loginGeneration) {
@@ -391,7 +480,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [updateSessionOwnerNonce, updateSessionToken, updateUser],
+    [setVerificationStatus, updateSessionOwnerNonce, updateSessionToken, updateUser],
   );
 
   const startAccountErasureCleanup = useCallback(
@@ -418,13 +507,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (clearCurrentAuth) {
         // Stop widget publishes; owned purge removes the App Group file early in cleanup.
         retireSleepWidgetWriter();
+        // Notify signedOut while the outgoing account is still current, then clear.
+        setVerificationStatus("signedOut");
         updateSessionToken(null);
         updateUser(null);
       }
       setBootstrapError(null);
       return cleanupLease;
     },
-    [updateSessionToken, updateUser],
+    [setVerificationStatus, updateSessionToken, updateUser],
   );
 
   const beginAccountErasureCleanup = useCallback(
@@ -482,12 +573,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     sessionGenerationRef.current += 1;
     bootstrapRetryPendingRef.current = false;
     finishStartupPhase("authentication", "skipped");
+    // Notify signedOut while the outgoing account is still current, then clear.
+    setVerificationStatus("signedOut");
     updateSessionToken(null);
     updateSessionOwnerNonce(null);
     retireSleepWidgetWriter();
     updateUser(null);
     setBootstrapError(null);
-  }, [updateSessionOwnerNonce, updateSessionToken, updateUser]);
+  }, [setVerificationStatus, updateSessionOwnerNonce, updateSessionToken, updateUser]);
 
   const logout = useCallback(async () => {
     const currentUserId = user?.id;
@@ -508,6 +601,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Start token/network cleanup before awaiting local storage work so a later rejection
     // cannot skip secure session removal. Attach telemetry immediately so preparation or
     // cache delays cannot leave a retirement rejection unhandled.
+    logWhoopUploadAuth("logout", whoopUploadDiagnosticIdRef.current);
     const logoutOperation = (token ? authLogout(SERVER_URL, token) : clearSessionToken()).catch(
       (error: unknown) => {
         captureException(error, { source: "logout", retiredLifetime: true });
@@ -539,7 +633,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isAccountErasureCleanupLeaseCurrent,
       isCurrentSessionOwner,
       sessionToken,
+      whoopUploadDiagnosticId,
       onLoginSuccess,
+      healthKitAuthRejectionTracker,
       logout,
       retryBootstrap,
     }),
@@ -550,12 +646,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       accountErasureCleanupInProgress,
       accountSessionOwnerNonce,
       sessionToken,
+      whoopUploadDiagnosticId,
       onLoginSuccess,
       beginAccountErasureCleanup,
       beginAccountErasureCleanupForNonce,
       finishAccountErasureCleanup,
       isAccountErasureCleanupLeaseCurrent,
       isCurrentSessionOwner,
+      healthKitAuthRejectionTracker,
       logout,
       retryBootstrap,
     ],

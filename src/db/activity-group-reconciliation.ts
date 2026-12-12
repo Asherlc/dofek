@@ -84,6 +84,14 @@ export async function reconcileActivityGroups(
               a.source_name, a.raw,
               b.source_name, b.name, b.raw
             ) IS NOT NULL
+    ), prior_bounds AS (
+      SELECT id, provider_id, canonical_type, started_at, ended_at,
+        max(ended_at) OVER (ORDER BY started_at, id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior_end
+      FROM active WHERE provider_type <> 'climbing_log'
+    ), overlapping AS (
+      SELECT *, count(*) FILTER (WHERE prior_end IS NULL OR started_at >= prior_end)
+        OVER (ORDER BY started_at, id) AS cluster
+      FROM prior_bounds
     ), pair_metrics AS (
       SELECT a.id AS activity_id, b.id AS overlapping_activity_id,
         a.provider_id AS provider_a, b.provider_id AS provider_b,
@@ -92,9 +100,8 @@ export async function reconcileActivityGroups(
         EXTRACT(EPOCH FROM (GREATEST(a.ended_at, b.ended_at) - LEAST(a.started_at, b.started_at))) AS union_seconds,
         LEAST(EXTRACT(EPOCH FROM (a.ended_at - a.started_at)),
           EXTRACT(EPOCH FROM (b.ended_at - b.started_at))) AS shorter_duration_seconds
-      FROM active a JOIN active b ON a.id < b.id
+      FROM overlapping a JOIN overlapping b ON a.cluster = b.cluster AND a.id < b.id
         AND a.started_at < b.ended_at AND a.ended_at > b.started_at
-        AND a.provider_type <> 'climbing_log' AND b.provider_type <> 'climbing_log'
     ), matching_pairs AS (
       SELECT activity_id, overlapping_activity_id
       FROM pair_metrics
@@ -207,7 +214,7 @@ export async function reconcileActivityGroups(
       )
     ) {
       await transaction.execute(
-        sql`UPDATE fitness.activity_group SET manual_merge = true WHERE id = ${groupId}::uuid`,
+        sql`UPDATE fitness.activity_group SET manual_merge = true WHERE id = ${groupId}::uuid AND manual_merge IS DISTINCT FROM true`,
       );
     }
     if (component.memberIds.every((id) => originalGroups.get(id) === groupId)) continue;

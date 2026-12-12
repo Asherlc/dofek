@@ -424,7 +424,12 @@ preserves movement qualifiers such as seated. Session and set evidence retain pr
 and first/latest comparisons require distinct local dates. Each live comparison includes a
 required `history` with the date and weight of the heaviest set on each local date, in
 chronological order. For cached snapshots that lack history, clients use the first and latest
-observations. The response includes context from the
+observations. The logged-set `estimateTrend` takes each workout’s highest estimate across rep
+counts. It uses the actual load for a single and the Epley estimate (load × (1 + reps / 30))
+for multiple reps. It returns the logged set, a trailing average starting at workout three
+and the highest estimate in range. Estimates assume similar effort. The separate
+`estimatedStrength` benchmark still requires qualifying sets with a recorded failure tag.
+The response includes context from the
 [Schoenfeld et al. trial](https://pmc.ncbi.nlm.nih.gov/articles/pmid/30153194/), which used supervised
 sets to failure and tested squat and bench-press strength, without prescribing set targets or
 inferring personal causation.

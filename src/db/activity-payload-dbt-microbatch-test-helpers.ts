@@ -847,7 +847,7 @@ export function createDedupedSensorSql(database: string): string {
   return `CREATE TABLE ${database}.deduped_sensor (
     user_id UUID,
     recorded_at DateTime64(9, 'UTC'),
-    recorded_date Date,
+    recorded_date Date DEFAULT toDate(recorded_at),
     channel String,
     scalar Nullable(Float64),
     provider_id Nullable(String),

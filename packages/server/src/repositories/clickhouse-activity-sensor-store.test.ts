@@ -502,6 +502,9 @@ describe("ClickHouseActivitySensorStore", () => {
     );
     expect(queryText).toContain("analytics.deduped_activities");
     expect(queryText).toContain("activity.activity_id AS activity_id");
+    expect(queryText).toContain(
+      "deduped_samples.recorded_date >= toDate(now() - toIntervalDay({days:UInt32}))",
+    );
     expect(queryText).not.toContain("analytics.v_activity");
   });
 
@@ -523,6 +526,8 @@ describe("ClickHouseActivitySensorStore", () => {
       expect(options?.query).toContain(
         "activity.started_at < parseDateTime64BestEffort({accessEndDateExclusive:String}",
       );
+      expect(options?.query).toContain("analytics.deduped_sensor AS deduped_samples FINAL");
+      expect(options?.query).toContain("activity.recorded_date = deduped_samples.recorded_date");
       expect(options?.query_params).toMatchObject({
         accessStartDate: "2026-04-10",
         accessEndDateExclusive: "2026-04-17",
@@ -539,6 +544,9 @@ describe("ClickHouseActivitySensorStore", () => {
     const queryOptions = query.mock.calls[0]?.[0];
     expect(queryOptions?.query).not.toContain(
       "activity.started_at > now() - toIntervalDay({days:UInt32})",
+    );
+    expect(queryOptions?.query).not.toContain(
+      "deduped_samples.recorded_date >= toDate(now() - toIntervalDay({days:UInt32}))",
     );
     expect(queryOptions?.query_params).not.toHaveProperty("days");
   });
@@ -566,6 +574,9 @@ describe("ClickHouseActivitySensorStore", () => {
     expect(queryOptions?.query).toContain(
       "activity.started_at > now() - toIntervalDay({days:UInt32})",
     );
+    expect(queryOptions?.query).toContain(
+      "deduped_samples.recorded_date >= toDate(now() - toIntervalDay({days:UInt32}))",
+    );
     expect(queryOptions?.query_params).toMatchObject({ days: 30, userId: window.userId });
   });
 
@@ -577,6 +588,9 @@ describe("ClickHouseActivitySensorStore", () => {
     const queryOptions = query.mock.calls[0]?.[0];
     expect(queryOptions?.query).not.toContain(
       "activity.started_at > now() - toIntervalDay({days:UInt32})",
+    );
+    expect(queryOptions?.query).not.toContain(
+      "deduped_samples.recorded_date >= toDate(now() - toIntervalDay({days:UInt32}))",
     );
     expect(queryOptions?.query_params).not.toHaveProperty("days");
   });

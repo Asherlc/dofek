@@ -57,7 +57,14 @@ docker() {
 `;
   return spawnSync("bash", ["-e", "-o", "pipefail", "-c", `${dockerFixture}\n${runScript}`], {
     encoding: "utf8",
-    env: { ...process.env, STACK_NAME: "dofek", FIXTURE_CLICKHOUSE_CHANGE: change },
+    env: {
+      ...process.env,
+      STACK_NAME: "dofek",
+      FIXTURE_CLICKHOUSE_CHANGE: change,
+      TASK_SPEC_FILTER:
+        webStackSteps().find((step) => step.name === "Wait for ClickHouse")?.env
+          ?.TASK_SPEC_FILTER ?? "",
+    },
   });
 }
 
@@ -88,7 +95,7 @@ export async function runPipedashVerificationFixture(
       http.get(`${base}/redirected`, ({ request }) => respond(request, 200)),
     ]),
   );
-  server.listen({ onUnhandledRequest: "error" });
+  server.listen({ onUnhandledFrame: "error" });
   try {
     await runInNewContext(script, {
       require: (module: string) => {
@@ -691,7 +698,7 @@ export function webStackSteps() {
       if: z.string().optional(),
       uses: z.string().optional(),
       env: z.record(z.string(), z.string()).optional(),
-      with: z.record(z.unknown()).optional(),
+      with: z.record(z.string(), z.unknown()).optional(),
       run: z.string().optional(),
     })),
   }) }) }).parse(parse(workflowText)).jobs["web-stack"].steps;

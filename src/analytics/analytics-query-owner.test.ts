@@ -14,14 +14,22 @@ import {
   analyticsDeliveryGroupIntentId,
 } from "./analytics-delivery-group.ts";
 import { analyticsDeliveryGroupFixture } from "./analytics-delivery-group-test-helpers.ts";
-import { withAnalyticsQueryOwner } from "./analytics-query-owner.ts";
+import {
+  ANALYTICS_PUBLICATION_RESOURCE,
+  withAnalyticsQueryOwner,
+} from "./analytics-query-owner.ts";
 import { completedExecResult } from "./test-helpers.ts";
 
+const loggerInfo = vi.hoisted(() => vi.fn());
+vi.mock("../logger.ts", () => ({
+  logger: { info: loggerInfo, error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+}));
 vi.mock("../lib/error-reporting.ts", () => ({ captureException: vi.fn() }));
 const database = createDatabase("postgres://unit:unit@localhost/unit");
 afterAll(async () => database.$client.end());
 afterEach(() => {
   vi.mocked(captureException).mockClear();
+  loggerInfo.mockClear();
   vi.restoreAllMocks();
 });
 
@@ -880,5 +888,65 @@ describe("analytics query owner serial registration and release boundaries", () 
       ),
     ).rejects.toMatchObject({ code: "241" });
     expect(context.sourceGroupClears).toEqual([]);
+  });
+});
+
+describe("analytics query owner advisory lock timing", () => {
+  it("logs advisory wait and hold once after session release for the publication resource", async () => {
+    const context = fixture();
+    vi.spyOn(performance, "now")
+      .mockReturnValueOnce(1_000)
+      .mockReturnValueOnce(1_250)
+      .mockReturnValueOnce(2_000);
+
+    await withAnalyticsQueryOwner(
+      database,
+      context.client,
+      { resourceId: ANALYTICS_PUBLICATION_RESOURCE, intentId: context.input.intentId },
+      async () => undefined,
+    );
+
+    expect(context.release).toHaveBeenCalledOnce();
+    expect(loggerInfo).toHaveBeenCalledOnce();
+    expect(loggerInfo).toHaveBeenCalledWith("analytics_query_owner.advisory_lock_timing", {
+      advisory_lock_wait_ms: 250,
+      advisory_lock_hold_ms: 750,
+    });
+    expect(loggerInfo.mock.invocationCallOrder[0]).toBeGreaterThan(
+      context.release.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    );
+  });
+
+  it("logs advisory wait and null hold after session release when lock acquisition fails", async () => {
+    const context = fixture({ failLock: true });
+    vi.spyOn(performance, "now").mockReturnValueOnce(1_000).mockReturnValueOnce(1_400);
+
+    await expect(
+      withAnalyticsQueryOwner(
+        database,
+        context.client,
+        { resourceId: ANALYTICS_PUBLICATION_RESOURCE, intentId: context.input.intentId },
+        async () => undefined,
+      ),
+    ).rejects.toThrow(/advisory lock unavailable/i);
+
+    expect(context.release).toHaveBeenCalledWith(true);
+    expect(loggerInfo).toHaveBeenCalledOnce();
+    expect(loggerInfo).toHaveBeenCalledWith("analytics_query_owner.advisory_lock_timing", {
+      advisory_lock_wait_ms: 400,
+      advisory_lock_hold_ms: null,
+    });
+    expect(loggerInfo.mock.invocationCallOrder[0]).toBeGreaterThan(
+      context.release.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    );
+  });
+
+  it("does not log advisory lock timing for other resources", async () => {
+    const context = fixture();
+
+    await withAnalyticsQueryOwner(database, context.client, context.input, async () => undefined);
+
+    expect(context.release).toHaveBeenCalledWith(false);
+    expect(loggerInfo).not.toHaveBeenCalled();
   });
 });

@@ -47,24 +47,31 @@ runcmd:
         iptables-save > /etc/iptables/rules.v4
       fi
 
-  # --- Install Docker CE ---
-  - install -m 0755 -d /etc/apt/keyrings
-  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-  - chmod a+r /etc/apt/keyrings/docker.asc
-  - echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) stable" > /etc/apt/sources.list.d/docker.list
-  - apt-get update
-  - apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-
-  # --- Let the ubuntu user drive Docker without sudo ---
-  # OCI Ubuntu disables root SSH, so CI deploys connect as ubuntu over the
-  # remote Docker context. The user must be in the docker group to reach
-  # /var/run/docker.sock.
-  - usermod -aG docker ubuntu
-
   # --- App directory ---
   - mkdir -p /opt/dofek
 
 %{ if data_volume_enabled ~}
+  # Mask Docker before stopping (socket first) so socket activation
+  # cannot restart it against the unmounted data path.
+  - |
+      systemctl mask docker.service docker.socket || exit 1
+      for _UNIT in docker.socket docker.service; do
+        if systemctl is-active "$_UNIT" >/dev/null 2>&1; then
+          systemctl stop "$_UNIT" || exit 1
+        fi
+      done
+
+  # Mount gate: swarm may resume only once the expected filesystem is mounted.
+  - |
+      install -d /etc/systemd/system/docker.service.d || exit 1
+      cat > /etc/systemd/system/docker.service.d/data.conf <<'UNIT' || exit 1
+      [Unit]
+      RequiresMountsFor=/mnt/dofek-data
+      [Service]
+      ExecStartPre=/usr/bin/findmnt -rn --mountpoint /mnt/dofek-data --source UUID=${data_filesystem_uuid} --types ext4
+      UNIT
+      systemctl daemon-reload || exit 1
+
   # --- Mount the preformatted data volume at /mnt/dofek-data ---
   # Wait for a whole-disk device with the expected ext4 filesystem UUID.
   # Refuse blank, mismatched, duplicate, mounted, partition, or root devices;
@@ -139,17 +146,6 @@ runcmd:
         echo "ERROR: mounted /mnt/dofek-data UUID '$MOUNTED_UUID' does not match expected $EXPECTED_UUID" >&2
         exit 1
       fi
-  # Keep the host accessible for recovery even if the volume is absent.
-  # Swarm may only resume once the expected filesystem is mounted.
-  - |
-      install -d /etc/systemd/system/docker.service.d || exit 1
-      cat > /etc/systemd/system/docker.service.d/data.conf <<'UNIT' || exit 1
-      [Unit]
-      RequiresMountsFor=/mnt/dofek-data
-      [Service]
-      ExecStartPre=/usr/bin/findmnt -rn --mountpoint /mnt/dofek-data --source UUID=${data_filesystem_uuid} --types ext4
-      UNIT
-      systemctl daemon-reload || exit 1
 %{ endif ~}
   # Create every bind-mount source the stack expects under /mnt/dofek-data.
   # The deploy's "Validate host bind mount paths" step fails fast if any are
@@ -161,7 +157,7 @@ runcmd:
         echo "ERROR: Kafka requires /mnt/dofek-data on the mounted data volume" >&2
         exit 1
       fi
-      mkdir -p /mnt/dofek-data/postgres /mnt/dofek-data/clickhouse /mnt/dofek-data/redpanda /mnt/dofek-data/redis /mnt/dofek-data/databasus /mnt/dofek-data/cloudbeaver /mnt/dofek-data/peerdb-catalog /mnt/dofek-data/peerdb-minio /mnt/dofek-data/kafka-broker/data
+      mkdir -p /mnt/dofek-data/postgres /mnt/dofek-data/clickhouse /mnt/dofek-data/redpanda /mnt/dofek-data/redis /mnt/dofek-data/databasus /mnt/dofek-data/cloudbeaver /mnt/dofek-data/peerdb-catalog /mnt/dofek-data/peerdb-minio /mnt/dofek-data/kafka-broker/data || exit 1
 
   # The timescaledb-ha (Postgres) image runs as uid/gid 1000 and cannot chown
   # its own data directory, so it hangs/fails on a root-owned bind mount with
@@ -169,10 +165,28 @@ runcmd:
   # the data dir to 1000:1000. Kafka's appuser also uses 1000:1000. Other services either
   # run as root and self-chown (clickhouse, redis, peerdb-catalog) or are scaled
   # to zero by stack.oracle.yml.
-  - chown 1000:1000 /mnt/dofek-data/postgres /mnt/dofek-data/kafka-broker/data
+  - chown 1000:1000 /mnt/dofek-data/postgres /mnt/dofek-data/kafka-broker/data || exit 1
+
+%{ if data_volume_enabled ~}
+  - systemctl unmask docker.service docker.socket || exit 1
+%{ endif ~}
+
+  # --- Install Docker CE (after mount/bind setup and unmask) ---
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  - chmod a+r /etc/apt/keyrings/docker.asc
+  - echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) stable" > /etc/apt/sources.list.d/docker.list
+  - apt-get update
+  - apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+  # --- Let the ubuntu user drive Docker without sudo ---
+  # OCI Ubuntu disables root SSH, so CI deploys connect as ubuntu over the
+  # remote Docker context. The user must be in the docker group to reach
+  # /var/run/docker.sock.
+  - usermod -aG docker ubuntu
 
   # --- Restart Docker to pick up daemon.json log settings ---
-  - systemctl restart docker
+  - systemctl restart docker || exit 1
 
   # --- Initialize a single-node swarm (idempotent) ---
   - |

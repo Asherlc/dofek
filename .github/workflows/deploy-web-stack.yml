@@ -150,9 +150,18 @@ jobs:
         const config = parse(input, { prettyErrors: false });
         const [operation, service = "web"] = process.argv.slice(1);
         if (!config?.services?.[service]) throw new Error(`Resolved stack config is missing services.${service}`);
-        if (operation === "image") {
+        if (operation === "image" || operation === "catalog") {
           const image = config.services[service].image;
           if (typeof image !== "string" || !image) throw new Error(`Resolved stack config is missing services.${service}.image`);
+          if (operation === "catalog") {
+            const rendered = config.services[service].environment?.POSTGRES_PASSWORD;
+            const catalogPassword = process.env.PEERDB_CATALOG_PASSWORD;
+            const postgresPassword = process.env.POSTGRES_PASSWORD;
+            if (typeof rendered !== "string" || !rendered || !catalogPassword || !postgresPassword ||
+                rendered !== catalogPassword || catalogPassword === postgresPassword) {
+              throw new Error("Resolved stack config PeerDB catalog password must match PEERDB_CATALOG_PASSWORD and differ from POSTGRES_PASSWORD");
+            }
+          }
           process.stdout.write(image);
         } else {
           if (operation === "only") config.services = { [service]: config.services[service] };
@@ -728,7 +737,7 @@ jobs:
 
           validate_catalog_image() {
             local rendered_catalog_image
-            rendered_catalog_image="$(node --input-type=module -e "$STACK_SERVICE_FILTER" image peerdb-catalog)" || return 1
+            rendered_catalog_image="$(node "$RUNNER_TEMP/run-with-dotenv-env.mjs" node --input-type=module -e "$STACK_SERVICE_FILTER" catalog peerdb-catalog)" || return 1
             if [ "$rendered_catalog_image" != "$base_catalog_image" ]; then
               echo "::error::Rendered PeerDB catalog image must match the literal reference in deploy/docker-compose.yml" >&2
               return 1
@@ -1073,17 +1082,19 @@ jobs:
           done
 
       - name: Wait for ClickHouse
+        env:
+          TASK_SPEC_FILTER: &task-spec-filter |
+            del(.Runtime)
+            | if .RestartPolicy == {Condition:"any", Delay:5000000000, MaxAttempts:0}
+              then del(.RestartPolicy) else . end
+            | if .ContainerSpec.StopGracePeriod == 10000000000
+              then del(.ContainerSpec.StopGracePeriod) else . end
+            | if .ContainerSpec.DNSConfig == {} then del(.ContainerSpec.DNSConfig) else . end
         run: |
+          set -euo pipefail
           hash_task_spec() {
             # The task API omits service defaults and lifecycle policy fields.
-            jq -ceS '
-              del(.Runtime)
-              | if .RestartPolicy == {Condition:"any", Delay:5000000000, MaxAttempts:0}
-                then del(.RestartPolicy) else . end
-              | if .ContainerSpec.StopGracePeriod == 10000000000
-                then del(.ContainerSpec.StopGracePeriod) else . end
-              | if .ContainerSpec.DNSConfig == {} then del(.ContainerSpec.DNSConfig) else . end
-            ' | sha256sum
+            jq -ceS "$TASK_SPEC_FILTER" | sha256sum
           }
 
           clickhouse_service="${STACK_NAME}_clickhouse"
@@ -1183,28 +1194,64 @@ jobs:
           done
 
       - name: Wait for PeerDB catalog
+        id: peerdb_catalog_wait
         env:
           PEERDB_CATALOG_IMAGE: ${{ steps.pull_images.outputs.peerdb_catalog_image }}
+          TASK_SPEC_FILTER: *task-spec-filter
         run: |
+          set -euo pipefail
+          hash_task_spec() {
+            jq -ceS "$TASK_SPEC_FILTER" | sha256sum
+          }
+
           catalog_image="${PEERDB_CATALOG_IMAGE:?PEERDB_CATALOG_IMAGE is required}"
+          catalog_service="${STACK_NAME}_peerdb-catalog"
           for attempt in $(seq 1 36); do
-            if timeout 15s docker run --rm --network "${STACK_NAME}_default" \
-              "$catalog_image" pg_isready --host=peerdb-catalog --username=postgres --dbname=postgres --quiet; then
-              break
+            update_state="$(docker service inspect "$catalog_service" \
+              --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}')"
+            case "$update_state" in
+              rollback_*|paused)
+                docker service ps "$catalog_service" --no-trunc
+                echo "::error::PeerDB catalog stack update failed: $update_state"
+                exit 1
+                ;;
+            esac
+            task="$(docker service ps "$catalog_service" --no-trunc --filter desired-state=running \
+              --format '{{.ID}}|{{.CurrentState}}')"
+            if [[ "$task" == *"|Running "* && "$task" != *$'\n'* ]] && {
+              [ -z "$update_state" ] || [ "$update_state" = "completed" ]
+            }; then
+              desired_spec="$(docker service inspect "$catalog_service" \
+                --format '{{json .Spec.TaskTemplate}}' | hash_task_spec)"
+              running_spec="$(docker inspect --type task "${task%%|*}" \
+                --format '{{json .Spec}}' | hash_task_spec)"
+              if [ "$running_spec" = "$desired_spec" ]; then
+                container_id="$(docker inspect --type task "${task%%|*}" \
+                  --format '{{.Status.ContainerStatus.ContainerID}}')"
+                if [[ "$container_id" =~ ^[a-f0-9]{64}$ ]] && timeout 15s docker run --rm --network "${STACK_NAME}_default" \
+                  "$catalog_image" pg_isready --host=peerdb-catalog --username=postgres --dbname=postgres --quiet; then
+                  echo "peerdb_catalog_container=$container_id" >> "$GITHUB_OUTPUT"
+                  echo "PeerDB catalog is reachable after its stack update."
+                  break
+                fi
+              fi
             fi
             if [ "$attempt" -eq 36 ]; then
-              echo "::error::PeerDB catalog did not become reachable within 180s"
+              docker service ps "$catalog_service" --no-trunc
+              echo "::error::The requested PeerDB catalog task did not converge and become reachable within 180s"
               exit 1
             fi
+            echo "PeerDB catalog readiness attempt ${attempt}/36: retrying in 5s..."
             sleep 5
           done
 
       - name: Reconcile the persistent PeerDB catalog login
+        env:
+          PEERDB_CATALOG_CONTAINER: ${{ steps.peerdb_catalog_wait.outputs.peerdb_catalog_container }}
         run: |
           set -euo pipefail
-          catalog=$(docker ps -q --filter "label=com.docker.swarm.service.name=${STACK_NAME}_peerdb-catalog" --filter status=running)
-          [[ "$catalog" =~ ^[a-f0-9]+$ ]] || { echo "::error::Expected one running catalog task"; exit 1; }
-          sed -n 's/^PEERDB_CATALOG_PASSWORD=//p' "$INFISICAL_ENV_FILE" | docker exec -i "$catalog" sh -euc '
+          [[ "$PEERDB_CATALOG_CONTAINER" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::Expected one running catalog task"; exit 1; }
+          sed -n 's/^PEERDB_CATALOG_PASSWORD=//p' "$INFISICAL_ENV_FILE" | docker exec -i "$PEERDB_CATALOG_CONTAINER" sh -euc '
             IFS= read -r desired
             if [ -z "$desired" ] || [ "$desired" != "$POSTGRES_PASSWORD" ]; then
               echo "Catalog task has not adopted PEERDB_CATALOG_PASSWORD" >&2

@@ -3,12 +3,23 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type ClickHouseClient, createClickHouseClientFromEnv } from "../db/clickhouse.ts";
 import { createTestBarrier, setupTestDatabase, type TestContext } from "../db/test-helpers.ts";
-import { waitForPeerDbActivityMembership } from "./activity-read-model-build.ts";
+import {
+  countActivePeerDbProviderRows,
+  waitForPeerDbActivityMembership,
+} from "./activity-read-model-build.ts";
 
 describe("waitForPeerDbActivityMembership against Postgres and ClickHouse", () => {
   let context: TestContext;
   const real = createClickHouseClientFromEnv();
   const database = `activity_membership_${randomUUID().replaceAll("-", "")}`;
+  const providerTables = [
+    "activity",
+    "daily_metrics",
+    "sleep_session",
+    "food_entry",
+    "health_event",
+    "clinical_record",
+  ] as const;
   const rewrite = (query: string) => query.replaceAll("postgres_fitness.", `${database}.`);
   const insert = real.insert;
   if (!insert) throw new Error("Test client requires insert support");
@@ -26,11 +37,28 @@ describe("waitForPeerDbActivityMembership against Postgres and ClickHouse", () =
     await real.command({ query: `CREATE DATABASE ${database}` });
     await baseClient.command({
       query: `CREATE TABLE postgres_fitness.activity
-        (id UUID, user_id UUID, group_id Nullable(UUID), _peerdb_is_deleted UInt8,
+        (id UUID, user_id UUID, provider_id String DEFAULT '', group_id Nullable(UUID), _peerdb_is_deleted UInt8,
          _peerdb_version UInt64, provider_absent_at Nullable(DateTime64(6, 'UTC')),
          deleted_at Nullable(DateTime64(6, 'UTC')))
         ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id`,
     });
+    await baseClient.command({
+      query: `CREATE TABLE postgres_fitness.daily_metrics
+        (user_id UUID, provider_id String, _peerdb_is_deleted UInt8, _peerdb_version UInt64)
+        ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY (user_id, provider_id)`,
+    });
+    await baseClient.command({
+      query: `CREATE TABLE postgres_fitness.sleep_session
+        (user_id UUID, provider_id String, _peerdb_is_deleted UInt8, _peerdb_version UInt64)
+        ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY (user_id, provider_id)`,
+    });
+    for (const table of ["food_entry", "health_event", "clinical_record"] as const) {
+      await baseClient.command({
+        query: `CREATE TABLE postgres_fitness.${table}
+          (id UUID, user_id UUID, provider_id String, _peerdb_is_deleted UInt8, _peerdb_version UInt64)
+          ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY (user_id, provider_id, id)`,
+      });
+    }
   }, 120_000);
 
   afterAll(async () => {
@@ -40,7 +68,9 @@ describe("waitForPeerDbActivityMembership against Postgres and ClickHouse", () =
   });
 
   beforeEach(async () => {
-    await real.command({ query: `TRUNCATE TABLE ${database}.activity` });
+    for (const table of providerTables) {
+      await real.command({ query: `TRUNCATE TABLE ${database}.${table}` });
+    }
   });
 
   async function createUser(): Promise<string> {
@@ -78,6 +108,14 @@ describe("waitForPeerDbActivityMembership against Postgres and ClickHouse", () =
           deleted_at: null,
         },
       ],
+    });
+  }
+
+  async function insertProviderRow(table: string, values: Record<string, unknown>) {
+    await baseClient.insert({
+      table: `postgres_fitness.${table}`,
+      format: "JSONEachRow",
+      values: [values],
     });
   }
 
@@ -225,5 +263,69 @@ describe("waitForPeerDbActivityMembership against Postgres and ClickHouse", () =
         timeoutMs: 150,
       }),
     ).rejects.toThrow("Timed out waiting for PeerDB to reflect activity membership");
+  });
+
+  it("counts active provider rows across every branch after tombstones and reassignments", async () => {
+    const userId = await createUser();
+    const otherUserId = await createUser();
+    const zeroUserId = "00000000-0000-0000-0000-000000000000";
+    const providerId = "test_provider";
+    const otherProviderId = "other_provider";
+    const liveRow = {
+      _peerdb_is_deleted: 0,
+      _peerdb_version: 1,
+      provider_id: providerId,
+      user_id: userId,
+    };
+
+    await insertProviderRow("activity", {
+      ...liveRow,
+      deleted_at: null,
+      group_id: null,
+      id: randomUUID(),
+      provider_absent_at: null,
+    });
+    await insertProviderRow("daily_metrics", { ...liveRow });
+    await insertProviderRow("sleep_session", { ...liveRow });
+
+    const tombstonedFoodEntryId = randomUUID();
+    await insertProviderRow("food_entry", { ...liveRow, id: tombstonedFoodEntryId });
+    await insertProviderRow("food_entry", {
+      _peerdb_is_deleted: 1,
+      _peerdb_version: 2,
+      id: tombstonedFoodEntryId,
+      provider_id: "",
+      user_id: zeroUserId,
+    });
+    await insertProviderRow("food_entry", { ...liveRow, id: randomUUID() });
+
+    const reassignedHealthEventId = randomUUID();
+    await insertProviderRow("health_event", {
+      ...liveRow,
+      id: reassignedHealthEventId,
+      provider_id: otherProviderId,
+      user_id: otherUserId,
+    });
+    await insertProviderRow("health_event", {
+      ...liveRow,
+      _peerdb_version: 2,
+      id: reassignedHealthEventId,
+    });
+
+    const transferredOutClinicalRecordId = randomUUID();
+    await insertProviderRow("clinical_record", { ...liveRow, id: transferredOutClinicalRecordId });
+    await insertProviderRow("clinical_record", {
+      ...liveRow,
+      _peerdb_version: 2,
+      id: transferredOutClinicalRecordId,
+      provider_id: otherProviderId,
+      user_id: otherUserId,
+    });
+    await insertProviderRow("clinical_record", { ...liveRow, id: randomUUID() });
+
+    await expect(countActivePeerDbProviderRows(baseClient, userId, providerId)).resolves.toBe(6);
+    await expect(
+      countActivePeerDbProviderRows(baseClient, otherUserId, otherProviderId),
+    ).resolves.toBe(1);
   });
 });
