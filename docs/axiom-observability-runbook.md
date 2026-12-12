@@ -142,6 +142,69 @@ Instructions entry under [Sysdiagnose for iOS/iPadOS](https://developer.apple.co
 Use [Feedback Assistant](https://developer.apple.com/feedback-assistant/) to submit
 the capture to Apple. See the [incident record](production-incident-baseline.md#2026-12-07--storekit-subscription-failure-reported-twice).
 
+## HealthKit auth rejection correlation
+
+For an allowlisted `healthKitSync.*` procedure rejected as `UNAUTHORIZED`,
+the server creates a `healthKitRejectionId` UUIDv4.
+The server returns the ID in tRPC error data.
+The server logs `healthkit_auth_rejected` with the procedure.
+The log includes `healthKitAuthRejectionReason` with values
+`missing_credential`, `expired`, and `unknown_or_revoked`.
+The log includes `healthKitAuthSessionSource` with values `cookie`,
+`bearer`, and `none`.
+The reason and source stay in the server log.
+[server telemetry boundary](../packages/server/src/trpc.ts)
+
+The mobile client reads the ID from error data at the HealthKit sync
+boundary.
+The client logs `healthkit_auth_rejected` in the `health-kit-auth` category.
+The log carries the operation, `durationMs`, `dispatchSignInStatus`, and
+`settlementSignInStatus`.
+The telemetry layer marks each mobile correlation event as anonymous.
+The tracker stores the latest rejection per operation in memory.
+Pending state covers the current account and session.
+A restart clears pending state.
+An account change clears pending state.
+Matching account and session checks gate outcome attribution and recovery.
+The next verification outcome logs `healthkit_auth_pending_outcome`.
+A successful retry of the same operation logs `healthkit_auth_recovered`
+with `pendingAgeMs`.
+Upload procedures and `recordSync` keep separate pending entries.
+A recovered event proves success for that operation after the rejection.
+The event scope is that operation.
+`pendingVerification` means saved-login verification is running.
+`verificationUnavailable` means verification ended in error.
+The saved session stays available for a later retry.
+`verified` means verification confirmed the session.
+`rejected` means verification returned the session as unauthenticated.
+`signedOut` means sign-out cleared the session.
+`superseded` marks a replaced session client or settlement under a
+different account or session lifetime.
+[mobile rejection tracker](../packages/mobile/lib/health-kit-auth-rejection.ts)
+
+Query by `healthKitRejectionId` in `attributes.custom` to join the mobile
+and server records for one rejection.
+Log metadata uses map access.
+[map property access](https://axiom.co/docs/apl/data-types/map-fields#access-properties-of-nested-maps)
+
+```apl
+['dofek-logs']
+| where _time > ago(1d)
+| where tostring(['attributes.custom']['healthKitRejectionId']) == '<rejection-uuid>'
+| project _time, service = ['service.name'],
+    event = tostring(['attributes.custom']['event']),
+    procedure = tostring(['attributes.custom']['procedure']),
+    operation = tostring(['attributes.custom']['operation']),
+    dispatch_sign_in_status = tostring(['attributes.custom']['dispatchSignInStatus']),
+    settlement_sign_in_status = tostring(['attributes.custom']['settlementSignInStatus']),
+    duration_ms = todouble(['attributes.custom']['durationMs']),
+    pending_age_ms = todouble(['attributes.custom']['pendingAgeMs']),
+    reason = tostring(['attributes.custom']['healthKitAuthRejectionReason']),
+    source = tostring(['attributes.custom']['healthKitAuthSessionSource']),
+    outcome = tostring(['attributes.custom']['outcome'])
+| sort by _time asc
+```
+
 ## Production latency dashboard
 
 In Axiom, open **Dofek Production Latency** to rank provider sync attempts,

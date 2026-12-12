@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { reconcileActivityGroups } from "../../../../src/db/activity-group-reconciliation.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import {
@@ -8,8 +10,9 @@ import {
   type MetricStreamRowInput,
 } from "../../../../src/metric-stream/events.ts";
 import type { MetricStreamEventPublisher } from "../../../../src/metric-stream/publisher.ts";
-import { createSession } from "../auth/session.ts";
+import { createSession, deleteSession } from "../auth/session.ts";
 import { createApp } from "../index.ts";
+import { logger } from "../logger.ts";
 import { makeMockSensorStore } from "./test-helpers.ts";
 
 const WORKOUT_SYNC_WINDOW = {
@@ -1153,5 +1156,111 @@ describe("HealthKit sync router", () => {
       );
       expect(rows.length).toBe(1);
     });
+  });
+
+  describe("authentication rejection telemetry", () => {
+    const TEST_USER_ID = "00000000-0000-0000-0000-000000000001";
+
+    async function insertExpiredSession(): Promise<string> {
+      const sessionId = randomUUID();
+      await testCtx.db.execute(
+        sql`INSERT INTO fitness.session (id, user_id, expires_at)
+            VALUES (${sessionId}, ${TEST_USER_ID}, ${new Date("2020-01-01").toISOString()})`,
+      );
+      return sessionId;
+    }
+
+    async function mutateWithHeaders(
+      path: string,
+      headers: Record<string, string>,
+      input: Record<string, unknown> = { samples: [] },
+    ) {
+      const res = await fetch(`${baseUrl}/api/trpc/${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(input),
+      });
+      return { status: res.status, body: await res.json() };
+    }
+
+    function rejectionLogCalls(infoSpy: ReturnType<typeof vi.spyOn<typeof logger, "info">>) {
+      return infoSpy.mock.calls.filter(([message]) => message === "healthkit_auth_rejected");
+    }
+
+    async function expectUnauthorizedRejection(
+      headers: Record<string, string>,
+      expected: { reason: string; sessionSource: string },
+    ) {
+      const infoSpy = vi.spyOn(logger, "info");
+      try {
+        const { status, body } = await mutateWithHeaders(
+          "healthKitSync.pushQuantitySamples",
+          headers,
+        );
+
+        expect(status).toBe(401);
+        expect(body.error.data.code).toBe("UNAUTHORIZED");
+        const rejectionId = body.error.data.healthKitRejectionId;
+        expect(z.uuidv4().safeParse(rejectionId).success).toBe(true);
+        expect(body.error.data.healthKitAuthRejectionReason).toBeUndefined();
+        expect(body.error.data.healthKitAuthSessionSource).toBeUndefined();
+        expect(JSON.stringify(body)).not.toContain(expected.reason);
+
+        const logs = rejectionLogCalls(infoSpy);
+        expect(logs).toHaveLength(1);
+        expect(logs[0]?.[1]).toEqual({
+          event: "healthkit_auth_rejected",
+          healthKitRejectionId: rejectionId,
+          procedure: "healthKitSync.pushQuantitySamples",
+          healthKitAuthRejectionReason: expected.reason,
+          healthKitAuthSessionSource: expected.sessionSource,
+        });
+        return rejectionId;
+      } finally {
+        infoSpy.mockRestore();
+      }
+    }
+
+    it.each([
+      {
+        name: "expired cookie session",
+        makeHeaders: async () => ({ Cookie: `session=${await insertExpiredSession()}` }),
+        reason: "expired",
+        sessionSource: "cookie",
+      },
+      {
+        name: "expired bearer session",
+        makeHeaders: async () => ({ Authorization: `Bearer ${await insertExpiredSession()}` }),
+        reason: "expired",
+        sessionSource: "bearer",
+      },
+      {
+        name: "deleted session",
+        makeHeaders: async () => {
+          const session = await createSession(testCtx.db, TEST_USER_ID);
+          await deleteSession(testCtx.db, session.sessionId);
+          return { Cookie: `session=${session.sessionId}` };
+        },
+        reason: "unknown_or_revoked",
+        sessionSource: "cookie",
+      },
+      {
+        name: "unknown session",
+        makeHeaders: async () => ({ Cookie: `session=${randomUUID()}` }),
+        reason: "unknown_or_revoked",
+        sessionSource: "cookie",
+      },
+      {
+        name: "missing credential",
+        makeHeaders: async () => ({}),
+        reason: "missing_credential",
+        sessionSource: "none",
+      },
+    ])(
+      "returns a rejection id and logs $reason for $name",
+      async ({ makeHeaders, reason, sessionSource }) => {
+        await expectUnauthorizedRejection(await makeHeaders(), { reason, sessionSource });
+      },
+    );
   });
 });

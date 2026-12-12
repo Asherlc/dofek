@@ -1,4 +1,5 @@
 // cspell:ignore overcommittracker
+import { randomUUID } from "node:crypto";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
 import { initTRPC, TRPCError } from "@trpc/server";
 import { middlewareMarker } from "@trpc/server/unstable-core-do-not-import";
@@ -8,7 +9,9 @@ import { captureException } from "dofek/lib/error-reporting";
 import { ZodError, type ZodType } from "zod";
 import type { AccountErasureRestoreLedger } from "../../../src/account-erasure/restore-ledger.ts";
 import type { MetricStreamEventPublisher } from "../../../src/metric-stream/publisher.ts";
+import type { SessionSource } from "./auth/cookies.ts";
 import { InvalidCredentialsError } from "./auth/password-credential.ts";
+import type { SessionAuthRejectionReason } from "./auth/session.ts";
 import type { AccessWindow } from "./billing/entitlement.ts";
 import {
   cacheHitsTotal,
@@ -41,6 +44,10 @@ export interface Context {
   accessWindow?: AccessWindow;
   /** Internal cache warmer mode: recompute and overwrite without reading the current value. */
   cacheMode?: "refresh";
+  /** Server-internal reason a credential was rejected; never sent to clients. */
+  healthKitAuthRejectionReason?: SessionAuthRejectionReason | null;
+  /** Server-internal source of the presented credential; never sent to clients. */
+  healthKitAuthSessionSource?: SessionSource;
 }
 
 /** Context after auth middleware — userId is guaranteed non-null. */
@@ -62,8 +69,38 @@ function shouldSanitizeInternalError(error: TRPCError): boolean {
   return error.message === error.code || error.message === error.cause?.message;
 }
 
+const HEALTHKIT_AUTH_REJECTION_PROCEDURES = new Set([
+  "healthKitSync.recordSync",
+  "healthKitSync.deleteQuantitySamples",
+  "healthKitSync.pushRunningStepSamples",
+  "healthKitSync.pushQuantitySamples",
+  "healthKitSync.pushWorkouts",
+  "healthKitSync.pushWorkoutRoutes",
+  "healthKitSync.pushSleepSamples",
+]);
+
 const trpc = initTRPC.context<Context>().create({
-  errorFormatter({ error, shape }) {
+  errorFormatter({ error, shape, path, ctx }) {
+    const rejectionReason = ctx?.healthKitAuthRejectionReason;
+    const sessionSource = ctx?.healthKitAuthSessionSource;
+    if (
+      error.code === "UNAUTHORIZED" &&
+      path !== undefined &&
+      HEALTHKIT_AUTH_REJECTION_PROCEDURES.has(path) &&
+      ctx?.userId === null &&
+      rejectionReason &&
+      sessionSource
+    ) {
+      const healthKitRejectionId = randomUUID();
+      logger.info("healthkit_auth_rejected", {
+        event: "healthkit_auth_rejected",
+        healthKitRejectionId,
+        procedure: path,
+        healthKitAuthRejectionReason: rejectionReason,
+        healthKitAuthSessionSource: sessionSource,
+      });
+      return { ...shape, data: { ...shape.data, healthKitRejectionId } };
+    }
     if (error.code === "BAD_REQUEST" && error.cause instanceof InvalidCredentialsError) {
       return { ...shape, data: { ...shape.data, handledFailure: "invalid_credentials" as const } };
     }

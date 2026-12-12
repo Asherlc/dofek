@@ -683,6 +683,31 @@ describe("ios telemetry", () => {
     });
   });
 
+  it("suppresses account, route, and runtime attribution for anonymous records", async () => {
+    process.env.EXPO_PUBLIC_SENTRY_DSN = "https://key@sentry.example/789";
+    process.env.EXPO_PUBLIC_OTEL_ENDPOINT = "https://api.axiom.co/v1/logs";
+    const mod = await import("./telemetry");
+    mod.initTelemetry();
+    mod.identifyUser({ id: "first-account", email: null, name: "First User" });
+    mod.setTelemetryRoute("/settings");
+
+    mod.logger.info("health-kit-auth", "healthkit_auth_rejected", {
+      event: "healthkit_auth_rejected",
+      healthKitRejectionId: "550e8400-e29b-41d4-a716-446655440000",
+      anonymous: true,
+    });
+
+    const attributes = mocks.mockEmit.mock.lastCall?.[0].attributes;
+    expect(attributes).not.toHaveProperty("userId");
+    expect(attributes).not.toHaveProperty("route");
+    expect(attributes).not.toHaveProperty("runtimeId");
+    expect(attributes).toMatchObject({
+      event: "healthkit_auth_rejected",
+      healthKitRejectionId: "550e8400-e29b-41d4-a716-446655440000",
+      anonymous: true,
+    });
+  });
+
   it("reports retired lifetime failures anonymously without borrowing the next account's identity or route", async () => {
     process.env.EXPO_PUBLIC_SENTRY_DSN = "https://key@sentry.example/789";
     process.env.EXPO_PUBLIC_OTEL_ENDPOINT = "https://api.axiom.co/v1/logs";

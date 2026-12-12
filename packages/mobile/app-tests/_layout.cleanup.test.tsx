@@ -108,25 +108,37 @@ interface MockAuthStateValue {
   retryBootstrap: () => Promise<void>;
 }
 
-const { mockAuthState, mockLogout, mockRetryBootstrap } = vi.hoisted(() => {
-  const logout = vi.fn(async () => undefined);
-  const retryBootstrap = vi.fn(async () => undefined);
-  const ownerNonce = "11111111-1111-4111-8111-111111111111";
-  const authState: { value: MockAuthStateValue } = {
-    value: {
-      accountSessionOwnerNonce: ownerNonce,
-      isCurrentSessionOwner: (nonce) => nonce !== null && nonce === ownerNonce,
-      user: { id: "user-1" },
-      serverUrl: "https://dofek.test",
-      isLoading: false,
-      sessionToken: "session-token",
-      bootstrapError: null,
-      logout,
-      retryBootstrap,
-    },
-  };
-  return { mockAuthState: authState, mockLogout: logout, mockRetryBootstrap: retryBootstrap };
-});
+const { mockAuthState, mockLogout, mockRetryBootstrap, mockHealthKitAuthRejectionTracker } =
+  vi.hoisted(() => {
+    const logout = vi.fn(async () => undefined);
+    const retryBootstrap = vi.fn(async () => undefined);
+    const ownerNonce = "11111111-1111-4111-8111-111111111111";
+    const authState: { value: MockAuthStateValue } = {
+      value: {
+        accountSessionOwnerNonce: ownerNonce,
+        isCurrentSessionOwner: (nonce) => nonce !== null && nonce === ownerNonce,
+        user: { id: "user-1" },
+        serverUrl: "https://dofek.test",
+        isLoading: false,
+        sessionToken: "session-token",
+        bootstrapError: null,
+        logout,
+        retryBootstrap,
+      },
+    };
+    const healthKitAuthRejectionTracker = {
+      wrap: vi.fn(async <T,>(_operation: string, run: () => Promise<T>, _clientIdentity: unknown) =>
+        run(),
+      ),
+      observeSessionSnapshot: vi.fn(),
+    };
+    return {
+      mockAuthState: authState,
+      mockLogout: logout,
+      mockRetryBootstrap: retryBootstrap,
+      mockHealthKitAuthRejectionTracker: healthKitAuthRejectionTracker,
+    };
+  });
 const { mockPreventAutoHideAsync, mockHideAsync } = vi.hoisted(() => ({
   mockPreventAutoHideAsync: vi.fn(() => Promise.resolve()),
   mockHideAsync: vi.fn(() => Promise.resolve()),
@@ -176,6 +188,7 @@ vi.mock("../lib/auth-context", () => ({
   useAuth: () => ({
     isCurrentSessionOwner: (nonce: string | null) =>
       nonce !== null && nonce === mockAuthState.value.accountSessionOwnerNonce,
+    healthKitAuthRejectionTracker: mockHealthKitAuthRejectionTracker,
     ...mockAuthState.value,
   }),
 }));
@@ -554,6 +567,54 @@ describe("RootLayout background cleanup", () => {
     expect(
       mockManualSyncControllers.slice(1).every((controller) => controller.userId === "user-2"),
     ).toBe(true);
+    rendered.unmount();
+  });
+
+  it("binds the HealthKit client to its captured session so a replaced client's late call is superseded", async () => {
+    const RootLayout = await importRootLayout();
+    const rendered = render(<RootLayout />);
+    await waitFor(() => expect(mockInitBackgroundHealthKitSync).toHaveBeenCalledOnce());
+    const previousClient = mockInitBackgroundHealthKitSync.mock.calls[0]?.[0];
+    const rejectionError = Object.assign(new Error("Unauthorized"), {
+      data: { code: "UNAUTHORIZED", healthKitRejectionId: "550e8400-e29b-41d4-a716-446655440000" },
+    });
+    mockCreateClient.mock.results[0]?.value.healthKitSync.pushWorkouts.mutate.mockRejectedValue(
+      rejectionError,
+    );
+
+    mockAuthState.value = {
+      ...mockAuthState.value,
+      user: { id: "user-2" },
+      sessionToken: "session-token-2",
+      accountSessionOwnerNonce: "22222222-2222-4222-8222-222222222222",
+    };
+    await act(async () => rendered.rerender(<RootLayout />));
+    await waitFor(() => expect(mockInitBackgroundHealthKitSync).toHaveBeenCalledTimes(2));
+    const currentClient = mockInitBackgroundHealthKitSync.mock.calls[1]?.[0];
+
+    await expect(previousClient.healthKitSync.pushWorkouts.mutate({})).rejects.toBe(rejectionError);
+    // The previous client passes its captured (now stale) identity; the
+    // tracker, not _layout, decides it is superseded at dispatch.
+    expect(mockHealthKitAuthRejectionTracker.wrap).toHaveBeenCalledWith(
+      "pushWorkouts",
+      expect.any(Function),
+      expect.objectContaining({
+        userId: "user-1",
+        sessionToken: "session-token",
+        sessionOwnerNonce: "11111111-1111-4111-8111-111111111111",
+      }),
+    );
+
+    await currentClient.healthKitSync.pushWorkouts.mutate({});
+    expect(mockHealthKitAuthRejectionTracker.wrap).toHaveBeenLastCalledWith(
+      "pushWorkouts",
+      expect.any(Function),
+      expect.objectContaining({
+        userId: "user-2",
+        sessionToken: "session-token-2",
+        sessionOwnerNonce: "22222222-2222-4222-8222-222222222222",
+      }),
+    );
     rendered.unmount();
   });
 

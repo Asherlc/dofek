@@ -160,9 +160,13 @@ vi.mock("../router.ts", () => ({ appRouter: {} }));
 vi.mock("../auth/admin.ts", () => ({
   isAdmin: vi.fn(() => (_req: unknown, _res: unknown, next: () => void) => next()),
 }));
-vi.mock("./auth/cookies.ts", () => ({ getSessionIdFromRequest: vi.fn() }));
+vi.mock("./auth/cookies.ts", () => ({
+  getSessionCredentialFromRequest: vi.fn(() => ({ sessionId: undefined, source: "none" })),
+  getSessionIdFromRequest: vi.fn(),
+}));
 vi.mock("./auth/session.ts", () => ({
   validateSession: vi.fn(() => (_req: unknown, _res: unknown, next: () => void) => next()),
+  validateSessionWithReason: vi.fn(async () => ({ session: null, reason: "missing_credential" })),
 }));
 vi.mock("./billing/access-window-repository.ts", () => ({ getAccessWindowForUser: vi.fn() }));
 vi.mock("../lib/metrics.ts", () => ({
@@ -207,8 +211,8 @@ vi.mock("./routes/app-store-webhook.ts", () => ({
 }));
 vi.mock("./routes/webhooks.ts", () => ({ createWebhookRouter: mockCreateWebhookRouter }));
 
-import { getSessionIdFromRequest } from "./auth/cookies.ts";
-import { validateSession } from "./auth/session.ts";
+import { getSessionCredentialFromRequest } from "./auth/cookies.ts";
+import { validateSessionWithReason } from "./auth/session.ts";
 import { getAccessWindowForUser } from "./billing/access-window-repository.ts";
 import { BillingProfileNotFoundError } from "./repositories/billing-repository.ts";
 import { makeMockSensorStore } from "./routers/test-helpers.ts";
@@ -778,11 +782,16 @@ describe("main", () => {
   it("passes the request timezone to access-window resolution", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
-    vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
-    vi.mocked(validateSession).mockResolvedValue({
+    vi.mocked(getSessionCredentialFromRequest).mockReturnValue({
       sessionId: "session-id",
-      userId: "user-1",
-      expiresAt: new Date("2026-07-28T00:00:00.000Z"),
+      source: "bearer",
+    });
+    vi.mocked(validateSessionWithReason).mockResolvedValue({
+      session: {
+        userId: "user-1",
+        authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
+      },
+      reason: null,
     });
     createApp(fakeDb, makeMockSensorStore());
     const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
@@ -798,11 +807,16 @@ describe("main", () => {
   it("uses UTC for access-window resolution when the timezone header is absent", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
-    vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
-    vi.mocked(validateSession).mockResolvedValue({
+    vi.mocked(getSessionCredentialFromRequest).mockReturnValue({
       sessionId: "session-id",
-      userId: "user-1",
-      expiresAt: new Date("2026-07-28T00:00:00.000Z"),
+      source: "bearer",
+    });
+    vi.mocked(validateSessionWithReason).mockResolvedValue({
+      session: {
+        userId: "user-1",
+        authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
+      },
+      reason: null,
     });
     createApp(fakeDb, makeMockSensorStore());
     const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
@@ -849,11 +863,16 @@ describe("main", () => {
   it("maps a missing authenticated profile to NOT_FOUND during context creation", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
-    vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
-    vi.mocked(validateSession).mockResolvedValue({
+    vi.mocked(getSessionCredentialFromRequest).mockReturnValue({
       sessionId: "session-id",
-      userId: "missing-user",
-      expiresAt: new Date("2026-07-28T00:00:00.000Z"),
+      source: "bearer",
+    });
+    vi.mocked(validateSessionWithReason).mockResolvedValue({
+      session: {
+        userId: "missing-user",
+        authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
+      },
+      reason: null,
     });
     vi.mocked(getAccessWindowForUser).mockRejectedValue(new BillingProfileNotFoundError());
     createApp(fakeDb, makeMockSensorStore());
@@ -870,11 +889,16 @@ describe("main", () => {
   it("rejects an invalid request timezone before access-window resolution", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
-    vi.mocked(getSessionIdFromRequest).mockReturnValue("session-id");
-    vi.mocked(validateSession).mockResolvedValue({
+    vi.mocked(getSessionCredentialFromRequest).mockReturnValue({
       sessionId: "session-id",
-      userId: "user-1",
-      expiresAt: new Date("2026-07-28T00:00:00.000Z"),
+      source: "bearer",
+    });
+    vi.mocked(validateSessionWithReason).mockResolvedValue({
+      session: {
+        userId: "user-1",
+        authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
+      },
+      reason: null,
     });
     createApp(fakeDb, makeMockSensorStore());
     const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];

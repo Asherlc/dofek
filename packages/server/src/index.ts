@@ -40,8 +40,8 @@ import { reconcileAccountErasureRestoreIntents } from "../../../src/account-eras
 import type { MetricStreamEventPublisher } from "../../../src/metric-stream/publisher.ts";
 import { getDefaultMetricStreamEventPublisher } from "../../../src/metric-stream/redpanda-producer.ts";
 import { isAdmin } from "./auth/admin.ts";
-import { getSessionIdFromRequest } from "./auth/cookies.ts";
-import { validateSession } from "./auth/session.ts";
+import { getSessionCredentialFromRequest, getSessionIdFromRequest } from "./auth/cookies.ts";
+import { validateSession, validateSessionWithReason } from "./auth/session.ts";
 import { getAccessWindowForUser } from "./billing/access-window-repository.ts";
 import { httpRequestDuration, registry } from "./lib/metrics.ts";
 import { checkReadiness } from "./lib/readiness.ts";
@@ -411,8 +411,13 @@ function setupRoutes(
     createExpressMiddleware({
       router: appRouter,
       createContext: async ({ req, res }): Promise<Context> => {
-        const sessionId = getSessionIdFromRequest(req);
-        const session = sessionId ? await validateSession(db, sessionId) : null;
+        const { sessionId, source: healthKitAuthSessionSource } =
+          getSessionCredentialFromRequest(req);
+        const validated = sessionId
+          ? await validateSessionWithReason(db, sessionId)
+          : { session: null, reason: "missing_credential" as const };
+        const session = validated.session;
+        const healthKitAuthRejectionReason = session ? null : validated.reason;
         const timezoneResult = requestTimezoneSchema.safeParse(
           getSingleHeaderValue(req.headers["x-timezone"]),
         );
@@ -446,6 +451,8 @@ function setupRoutes(
           assetsVersion,
           uploadAttemptId: typeof uploadAttemptId === "string" ? uploadAttemptId : undefined,
           accessWindow,
+          healthKitAuthRejectionReason,
+          healthKitAuthSessionSource,
         };
       },
       onError: ({ path, error }) => {

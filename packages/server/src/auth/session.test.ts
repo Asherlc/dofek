@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createSession, deleteSession, validateSession } from "./session.ts";
+import {
+  createSession,
+  deleteSession,
+  validateSession,
+  validateSessionWithReason,
+} from "./session.ts";
 
 const mockExecute = vi.fn();
 
@@ -49,7 +54,9 @@ describe("session", () => {
   describe("validateSession", () => {
     it("returns userId when session is valid", async () => {
       const authenticatedAt = new Date("2026-07-26T12:00:00.000Z");
-      mockExecute.mockResolvedValue([{ user_id: "user-abc", created_at: authenticatedAt }]);
+      mockExecute.mockResolvedValue([
+        { user_id: "user-abc", created_at: authenticatedAt, is_valid: true },
+      ]);
 
       const result = await validateSession(mockDb, "session-token");
 
@@ -71,6 +78,58 @@ describe("session", () => {
       const result = await validateSession(mockDb, "bad-session");
 
       expect(result).toBeNull();
+    });
+  });
+
+  describe("validateSessionWithReason", () => {
+    it("returns session and no reason when valid", async () => {
+      const authenticatedAt = new Date("2026-07-26T12:00:00.000Z");
+      mockExecute.mockResolvedValue([
+        { user_id: "user-abc", created_at: authenticatedAt, is_valid: true },
+      ]);
+
+      const result = await validateSessionWithReason(mockDb, "valid-session");
+
+      expect(result).toEqual({
+        session: { authenticatedAt, userId: "user-abc" },
+        reason: null,
+      });
+      expect(mockExecute).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns expired reason when session exists but is expired", async () => {
+      const authenticatedAt = new Date("2026-07-26T12:00:00.000Z");
+      mockExecute.mockResolvedValue([
+        { user_id: "user-abc", created_at: authenticatedAt, is_valid: false },
+      ]);
+
+      const result = await validateSessionWithReason(mockDb, "expired-session");
+
+      expect(result).toEqual({
+        session: null,
+        reason: "expired",
+      });
+      expect(mockExecute).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns unknown_or_revoked reason when session does not exist", async () => {
+      mockExecute.mockResolvedValue([]);
+
+      const result = await validateSessionWithReason(mockDb, "nonexistent-session");
+
+      expect(result).toEqual({
+        session: null,
+        reason: "unknown_or_revoked",
+      });
+      expect(mockExecute).toHaveBeenCalledTimes(1);
+    });
+
+    it("fails closed when the row is malformed (missing is_valid)", async () => {
+      mockExecute.mockResolvedValue([
+        { user_id: "user-abc", created_at: new Date("2026-07-26T12:00:00.000Z") },
+      ]);
+
+      await expect(validateSessionWithReason(mockDb, "session-token")).rejects.toThrow();
     });
   });
 

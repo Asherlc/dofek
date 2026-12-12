@@ -41,6 +41,7 @@ import {
   teardownBackgroundWatchInertialMeasurementUnitSync,
 } from "../lib/background-watch-inertial-measurement-unit-sync";
 import { retryWhoopBleConnection, syncWhoopBle } from "../lib/background-whoop-ble-sync";
+import type { HealthKitSyncOperation } from "../lib/health-kit-auth-rejection";
 import { HealthKitManualSyncController } from "../lib/health-kit-manual-sync";
 import { HealthKitManualSyncProvider } from "../lib/health-kit-manual-sync-context";
 import type { SyncTrpcClient } from "../lib/health-kit-sync-types";
@@ -211,6 +212,7 @@ function AuthGate() {
     isLoading,
     sessionToken,
     bootstrapError,
+    healthKitAuthRejectionTracker,
     logout,
     retryBootstrap,
   } = useAuth();
@@ -307,30 +309,60 @@ function AuthGate() {
     return registerSleepWidgetPublisher({ queryClient }).dispose;
   }, [queryClient]);
 
-  const healthKitSyncClient: SyncTrpcClient = useMemo(
-    () => ({
+  const healthKitSyncClient: SyncTrpcClient = useMemo(() => {
+    // Bound to the render values at client creation: the tracker compares
+    // this identity against the live refs at dispatch, so a call through a
+    // client captured for a previous session is superseded and can neither
+    // record nor recover another session's rejection.
+    const track = <T,>(operation: HealthKitSyncOperation, run: () => Promise<T>): Promise<T> =>
+      healthKitAuthRejectionTracker.wrap(operation, run, {
+        userId: userId ?? null,
+        sessionToken,
+        sessionOwnerNonce: accountSessionOwnerNonce,
+      });
+    return {
       healthKitSync: {
-        recordSync: { mutate: (input) => trpcClient.healthKitSync.recordSync.mutate(input) },
+        recordSync: {
+          mutate: (input) =>
+            track("recordSync", () => trpcClient.healthKitSync.recordSync.mutate(input)),
+        },
         deleteQuantitySamples: {
-          mutate: (input) => trpcClient.healthKitSync.deleteQuantitySamples.mutate(input),
+          mutate: (input) =>
+            track("deleteQuantitySamples", () =>
+              trpcClient.healthKitSync.deleteQuantitySamples.mutate(input),
+            ),
         },
         pushQuantitySamples: {
-          mutate: (input) => trpcClient.healthKitSync.pushQuantitySamples.mutate(input),
+          mutate: (input) =>
+            track("pushQuantitySamples", () =>
+              trpcClient.healthKitSync.pushQuantitySamples.mutate(input),
+            ),
         },
         pushRunningStepSamples: {
-          mutate: (input) => trpcClient.healthKitSync.pushRunningStepSamples.mutate(input),
+          mutate: (input) =>
+            track("pushRunningStepSamples", () =>
+              trpcClient.healthKitSync.pushRunningStepSamples.mutate(input),
+            ),
         },
-        pushWorkouts: { mutate: (input) => trpcClient.healthKitSync.pushWorkouts.mutate(input) },
+        pushWorkouts: {
+          mutate: (input) =>
+            track("pushWorkouts", () => trpcClient.healthKitSync.pushWorkouts.mutate(input)),
+        },
         pushWorkoutRoutes: {
-          mutate: (input) => trpcClient.healthKitSync.pushWorkoutRoutes.mutate(input),
+          mutate: (input) =>
+            track("pushWorkoutRoutes", () =>
+              trpcClient.healthKitSync.pushWorkoutRoutes.mutate(input),
+            ),
         },
         pushSleepSamples: {
-          mutate: (input) => trpcClient.healthKitSync.pushSleepSamples.mutate(input),
+          mutate: (input) =>
+            track("pushSleepSamples", () =>
+              trpcClient.healthKitSync.pushSleepSamples.mutate(input),
+            ),
         },
       },
-    }),
-    [trpcClient],
-  );
+    };
+  }, [trpcClient, healthKitAuthRejectionTracker, sessionToken, userId, accountSessionOwnerNonce]);
 
   const appStoreBillingService = useMemo(
     () => new AppStoreBillingService({ queryClient, trpcClient }),
