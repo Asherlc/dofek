@@ -184,10 +184,16 @@ function CyclingContent({
             title="Fitness, Fatigue & Form"
             subtitle="42-day fitness (blue), 7-day fatigue (purple), form = fitness − fatigue"
           >
+            {performance.error && performance.data != null ? (
+              <div className="mb-4">
+                <QueryStatePanel contextLabel="Cycling performance" error={performance.error} />
+              </div>
+            ) : null}
             <PmcChart
               data={performance.data?.pmc.data ?? []}
               model={performance.data?.pmc.model}
               availability={performance.data?.availability?.pmc}
+              trainingLoadWarning={performance.data?.pmc.trainingLoadWarning}
               loading={performance.isLoading}
             />
           </Section>

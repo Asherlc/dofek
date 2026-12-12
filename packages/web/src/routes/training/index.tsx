@@ -58,15 +58,19 @@ export function TrainingOverview() {
       </Section>
 
       <Section title="Fitness / Fatigue / Form">
-        {pmcData.error ? (
+        {pmcData.error && pmcData.data == null ? (
           <QueryStatePanel error={pmcData.error} />
         ) : (
-          <PmcChart
-            data={pmcData.data?.data ?? []}
-            model={pmcData.data?.model ?? null}
-            availability={pmcData.data?.availability}
-            loading={pmcData.isLoading}
-          />
+          <>
+            {pmcData.error ? <QueryStatePanel error={pmcData.error} /> : null}
+            <PmcChart
+              data={pmcData.data?.data ?? []}
+              model={pmcData.data?.model ?? null}
+              availability={pmcData.data?.availability}
+              trainingLoadWarning={pmcData.data?.trainingLoadWarning}
+              loading={pmcData.isLoading}
+            />
+          </>
         )}
       </Section>
 

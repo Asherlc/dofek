@@ -38,6 +38,9 @@ import {
   mockHrZonesState,
   mockLocationMapInvalidate,
   mockNarrowQueryCalls,
+  mockPmcChartInvalidate,
+  mockPmcChartQuery,
+  mockPmcChartState,
   mockPolarizationInvalidate,
   mockPolarizationState,
   mockProcessingStatusInvalidate,
@@ -146,6 +149,172 @@ describe("StrainScreen", () => {
     );
     expect(screen.getByText("Cycling power profile")).toBeTruthy();
   });
+  it("shows the cycling training-load warning and opens Cycling FTP settings", async () => {
+    mockPmcChartState.data = {
+      trainingLoadWarning: {
+        totalCount: 2,
+        missingPowerCount: 0,
+        missingFtpCount: 2,
+        otherCount: 0,
+      },
+    };
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="cycling" isFocused />);
+    expect(mockPmcChartQuery).toHaveBeenLastCalledWith(
+      { days: 90 },
+      expect.objectContaining({ enabled: true }),
+    );
+    expect(screen.getByText("Training load unavailable for 2 rides")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "2 rides have power but no functional threshold power (FTP) for their ride dates. Set an FTP effective on or before each ride date in Cycling FTP settings.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open Cycling FTP settings" }));
+    expect(mockRouterPush).toHaveBeenCalledWith("/settings?tab=models-units&section=cycling-ftp");
+  });
+
+  it("does not query or show the training-load warning outside the Cycling section", async () => {
+    mockPmcChartState.data = {
+      trainingLoadWarning: {
+        totalCount: 1,
+        missingPowerCount: 1,
+        missingFtpCount: 0,
+        otherCount: 0,
+      },
+    };
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="strength" isFocused />);
+    expect(mockPmcChartQuery).toHaveBeenLastCalledWith(
+      { days: 90 },
+      expect.objectContaining({ enabled: false }),
+    );
+    expect(screen.queryByText("Training load unavailable for 1 ride")).toBeNull();
+  });
+
+  it("puts the FTP settings link immediately under the FTP instruction and notes pre-range rides", async () => {
+    mockPmcChartState.data = {
+      trainingLoadWarning: {
+        totalCount: 3,
+        missingPowerCount: 1,
+        missingFtpCount: 1,
+        otherCount: 1,
+      },
+    };
+    const { TrainingAnalysis } = await import("../../app/strain");
+    const { container } = render(<TrainingAnalysis section="cycling" isFocused />);
+    const text = container.textContent ?? "";
+    const ftpIndex = text.indexOf(
+      "1 ride has power but no functional threshold power (FTP) for its ride date.",
+    );
+    const linkIndex = text.indexOf("Open Cycling FTP settings");
+    const powerIndex = text.indexOf("1 ride is missing usable power data.");
+    expect(ftpIndex).toBeGreaterThanOrEqual(0);
+    expect(linkIndex).toBeGreaterThan(ftpIndex);
+    expect(powerIndex).toBeGreaterThan(linkIndex);
+    expect(
+      screen.getByText(
+        "The chart uses rides from before the selected range, so the count may include earlier rides.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows a training-load error when the PMC chart fails without cached data", async () => {
+    mockPmcChartState.data = undefined;
+    mockPmcChartState.isError = true;
+    mockPmcChartState.error = new Error("Training load service unavailable");
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="cycling" isFocused />);
+    expect(screen.getByText("Could not load training load")).toBeTruthy();
+    expect(screen.getByText("Training load service unavailable")).toBeTruthy();
+    expect(screen.queryByText(/Training load unavailable for/)).toBeNull();
+  });
+
+  it("retains the training-load warning when a PMC refetch fails with cached data", async () => {
+    mockPmcChartState.data = {
+      trainingLoadWarning: {
+        totalCount: 1,
+        missingPowerCount: 1,
+        missingFtpCount: 0,
+        otherCount: 0,
+      },
+    };
+    mockPmcChartState.isError = true;
+    mockPmcChartState.error = new Error("Training load service unavailable");
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="cycling" isFocused />);
+    expect(screen.getByText("Training load unavailable for 1 ride")).toBeTruthy();
+    expect(screen.getByText("Could not load training load")).toBeTruthy();
+    expect(screen.getByText("Training load service unavailable")).toBeTruthy();
+  });
+
+  it("shows a loading panel while the PMC chart loads without cached data", async () => {
+    mockPmcChartState.data = undefined;
+    mockPmcChartState.isLoading = true;
+    const { TrainingAnalysis } = await import("../../app/strain");
+    const view = render(<TrainingAnalysis section="cycling" isFocused />);
+    const loadingPanelsWithoutCachedPmc = screen.getAllByTestId("query-state-loading").length;
+    expect(screen.queryByText(/Training load unavailable for/)).toBeNull();
+
+    mockPmcChartState.data = {
+      trainingLoadWarning: {
+        totalCount: 1,
+        missingPowerCount: 1,
+        missingFtpCount: 0,
+        otherCount: 0,
+      },
+    };
+    view.rerender(<TrainingAnalysis section="cycling" isFocused />);
+    expect(screen.getByText("Training load unavailable for 1 ride")).toBeTruthy();
+    expect(screen.getAllByTestId("query-state-loading")).toHaveLength(
+      loadingPanelsWithoutCachedPmc - 1,
+    );
+  });
+
+  it("shows a visible error when the cached training-load warning is malformed", async () => {
+    mockPmcChartState.data = {
+      trainingLoadWarning: {
+        totalCount: "one",
+        missingPowerCount: 1,
+        missingFtpCount: 0,
+        otherCount: 0,
+      },
+    };
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="cycling" isFocused />);
+    expect(screen.queryByText(/Training load unavailable for/)).toBeNull();
+    expect(
+      screen.getByText("Training load warning could not be read. Pull to refresh to reload it."),
+    ).toBeTruthy();
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("PMC training load warning: Zod parse failed"),
+      }),
+      expect.objectContaining({ context: "PMC training load warning" }),
+    );
+  });
+
+  it("treats a cached PMC response without a warning field as no warning", async () => {
+    mockPmcChartState.data = {};
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="cycling" isFocused />);
+    expect(screen.queryByText(/Training load unavailable for/)).toBeNull();
+    expect(screen.queryByText(/Training load warning could not be read/)).toBeNull();
+    expect(mockCaptureException).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("PMC training load warning: Zod parse failed"),
+      }),
+      expect.anything(),
+    );
+  });
+
+  it("invalidates the PMC chart on pull-to-refresh", async () => {
+    const { TrainingAnalysis } = await import("../../app/strain");
+    render(<TrainingAnalysis section="cycling" isFocused />);
+    await mockQueryState.refreshInvalidate?.();
+    expect(mockPmcChartInvalidate).toHaveBeenCalled();
+  });
+
   it("shows an explicit error when the power profile response is malformed", async () => {
     mockCyclingPowerProfileQuery.mockReturnValue({
       data: { range: "invalid" },

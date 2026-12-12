@@ -1,6 +1,7 @@
 import { activityDataStateSchema } from "@dofek/format/activity-data-state";
 import { formatDateYmdInTimeZone, shiftDateYmd } from "@dofek/format/format";
 import { ACTIVITY_MODALITIES } from "@dofek/training/activity-types";
+import { pmcTrainingLoadWarningSchema } from "@dofek/training/pmc";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
@@ -80,6 +81,7 @@ const pmcSchema = z.object({
   model: z.object({
     ftp: z.number().nullable(),
   }),
+  trainingLoadWarning: pmcTrainingLoadWarningSchema.nullable(),
 });
 const performanceOutputSchema = z.object({
   powerCurve: z.object({ recent: powerCurveSchema, season: powerCurveSchema }),
@@ -265,7 +267,7 @@ export const cyclingRouter = router({
     CacheTTL.LONG,
     async ({ ctx, range }) =>
       performanceOutputSchema.parse(await requireRepository(ctx).getPerformance(range)),
-    { expiresAt: "localDayBoundary", keyVersion: "manual-ftp-power-stress-v6" },
+    { expiresAt: "localDayBoundary", keyVersion: "manual-ftp-power-stress-v7" },
   ),
   activities: selectedChartCustomRangeQuery(
     "cycling.activities",
