@@ -248,6 +248,29 @@ describe("StrainScreen", () => {
     expect(screen.getByText("Training load service unavailable")).toBeTruthy();
   });
 
+  it("shows a loading panel while the PMC chart loads without cached data", async () => {
+    mockPmcChartState.data = undefined;
+    mockPmcChartState.isLoading = true;
+    const { TrainingAnalysis } = await import("../../app/strain");
+    const view = render(<TrainingAnalysis section="cycling" isFocused />);
+    const loadingPanelsWithoutCachedPmc = screen.getAllByTestId("query-state-loading").length;
+    expect(screen.queryByText(/Training load unavailable for/)).toBeNull();
+
+    mockPmcChartState.data = {
+      trainingLoadWarning: {
+        totalCount: 1,
+        missingPowerCount: 1,
+        missingFtpCount: 0,
+        otherCount: 0,
+      },
+    };
+    view.rerender(<TrainingAnalysis section="cycling" isFocused />);
+    expect(screen.getByText("Training load unavailable for 1 ride")).toBeTruthy();
+    expect(screen.getAllByTestId("query-state-loading")).toHaveLength(
+      loadingPanelsWithoutCachedPmc - 1,
+    );
+  });
+
   it("shows a visible error when the cached training-load warning is malformed", async () => {
     mockPmcChartState.data = {
       trainingLoadWarning: {

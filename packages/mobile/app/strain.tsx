@@ -506,6 +506,10 @@ export function TrainingAnalysis({
           </>
         ))}
 
+      {section === "cycling" && pmcQuery.isLoading && pmcQuery.data == null ? (
+        <QueryStatePanel variant="loading" />
+      ) : null}
+
       {section === "cycling" && pmcQuery.isError ? (
         <QueryStatePanel
           variant="error"

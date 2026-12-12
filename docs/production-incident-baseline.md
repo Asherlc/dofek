@@ -42826,6 +42826,7 @@ mutation score to 100%. Both real migration tests passed.
   to the bridge test runner. The runner requires an available iPhone on that
   runtime and reports a missing runtime directly. The CLI regression covers
   the case where an older device appears first or is already booted. The
-  hosted native build verifies that the selected runtime launches the tests.
+  hosted native build and WHOOP bridge tests passed with the matching runtime.
   [Bridge CI workflow](../.github/workflows/build-mobile.yml)
-  · [Bridge runner regression tests](../packages/mobile/scripts/test-ios-bridge.test.ts).
+  · [Bridge runner regression tests](../packages/mobile/scripts/test-ios-bridge.test.ts)
+  · [Passing native CI job](https://github.com/Asherlc/dofek/actions/runs/48897372978/job/150380123518).

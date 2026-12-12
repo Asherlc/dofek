@@ -27,6 +27,20 @@ const requestedRuntime = requestedRuntimeMatch
       minorVersion: Number(requestedRuntimeMatch[2]),
     }
   : undefined;
+// The WHOOP bridge test host's deployment target is iOS 16.4.
+const minimumMajorVersion = 16;
+const minimumMinorVersion = 4;
+const isSupportedRuntime = (majorVersion: number, minorVersion: number) =>
+  majorVersion > minimumMajorVersion ||
+  (majorVersion === minimumMajorVersion && minorVersion >= minimumMinorVersion);
+if (
+  requestedRuntime !== undefined &&
+  !isSupportedRuntime(requestedRuntime.majorVersion, requestedRuntime.minorVersion)
+) {
+  throw new Error(
+    `Requested iOS Simulator runtime ${requestedRuntime.majorVersion}.${requestedRuntime.minorVersion} is below the minimum supported version iOS ${minimumMajorVersion}.${minimumMinorVersion}. The WHOOP bridge test host requires iOS ${minimumMajorVersion}.${minimumMinorVersion} or later; pass a supported version reported by \`xcrun --sdk iphonesimulator --show-sdk-version\`, or omit it to auto-select an available iPhone.`,
+  );
+}
 const podfile = resolve(iosDirectory, "Podfile");
 const marker = "  # WHOOP Expo bridge XCTest dependencies";
 if (!existsSync(podfile))
@@ -89,8 +103,7 @@ const phones = Object.entries(inventory.devices).flatMap(([runtime, devices]) =>
   if (!version) return [];
   const majorVersion = Number(version[1]);
   const minorVersion = Number(version[2]);
-  // The WHOOP bridge test host's deployment target is iOS 16.4.
-  if (majorVersion < 16 || (majorVersion === 16 && minorVersion < 4)) return [];
+  if (!isSupportedRuntime(majorVersion, minorVersion)) return [];
   return devices
     .filter(
       (device) =>

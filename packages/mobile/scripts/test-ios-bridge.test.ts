@@ -260,6 +260,17 @@ describe("iOS bridge runner CLI", () => {
     expect(setup.calls()).toEqual([]);
   });
 
+  it("rejects a requested runtime below iOS 16.4 before touching the Podfile or running tools", () => {
+    const setup = fixture();
+    const podfileBefore = readFileSync(setup.podfile, "utf8");
+    const result = setup.run(["16.3"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("16.3");
+    expect(result.stderr).toContain("iOS 16.4");
+    expect(setup.calls()).toEqual([]);
+    expect(readFileSync(setup.podfile, "utf8")).toBe(podfileBefore);
+  });
+
   it.each(["Booted", "Shutdown"])(
     "skips an older %s iPhone runtime before selecting a compatible phone",
     (state) => {
