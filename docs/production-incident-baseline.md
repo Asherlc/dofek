@@ -43211,6 +43211,33 @@ mutation score to 100%. Both real migration tests passed.
   until service recovery, check for tenant notifications and review a fresh
   plan against the authoritative state. Reconcile any pending deployment
   against its originating attempt and live services before another release.
+- **Stack-only outcome.** The stack-only release's
+  [Login to GHCR step](https://github.com/Asherlc/dofek/actions/runs/49038905969/job/150847541381)
+  failed at 23:43:42 UTC with first fatal `Error response from daemon: Get
+  "https://ghcr.io/v2/": denied: denied`. The release owner confirmed GitHub
+  returned HTTP 401 for the configured `GHCR_TOKEN`. The reason remains
+  unknown. No stack apply or migrations ran.
+  Live web and worker remained `8691ee9bb`, and only the never-live
+  `8503954388` was marked inactive. The intended fix is a job-scoped
+  `GITHUB_TOKEN` with `packages: read`, validating a real image pull before
+  release per GitHub's
+  [container registry authentication guidance](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry).
+  No rollout of that fix is claimed.
+
+## 2026-12-12 (UTC) — PR cleanup failed to start on `pull_request_target`
+
+- The affected runs are
+  [PR cleanup](https://github.com/Asherlc/dofek/actions/runs/49038775138) and
+  [Dependabot](https://github.com/Asherlc/dofek/actions/runs/49040999776).
+  Both runs reported `startup_failure` before a job started, so there is no
+  failing command or log line. Four recent PR
+  cleanup runs failed to start on this event. Earlier `pull_request` runs
+  succeeded. The cause is unconfirmed. Check policy insights for GitHub's
+  [default event policy for affected public repositories](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+  before attributing these failures to it. No settings changed.
+- **Impact.** Previews may be retained and auto-merge may not run. The final
+  cleanup covers PRs closed during publication. Later closes still depend on
+  the close trigger. Verify end-to-end close cleanup before relying on it.
 
 ## 2026-12-12 — iOS CI failed during ReachabilitySwift resolution
 
