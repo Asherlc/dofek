@@ -52,8 +52,9 @@ interface SnapshotGroup {
 
 export async function checkDatabaseBackupFreshness({
   listObjectsPage,
-  now = new Date(),
+  now: injectedNow,
 }: DatabaseBackupFreshnessCheckOptions): Promise<DatabaseBackupFreshness> {
+  let now: Date;
   const snapshots = new Map<string, SnapshotGroup>();
   let continuationToken: string | undefined;
 
@@ -62,6 +63,7 @@ export async function checkDatabaseBackupFreshness({
       bucket: databaseBackupBucket,
       continuationToken,
     });
+    now = injectedNow ?? new Date();
 
     for (const object of page.objects) {
       if (!object.key) {

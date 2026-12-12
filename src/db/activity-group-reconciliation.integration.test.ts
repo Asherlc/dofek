@@ -1655,9 +1655,20 @@ describe("transactional activity group reconciliation", () => {
       }
     };
     const groupRows = () =>
-      context.db.execute(sql`SELECT id, user_id, anchor_activity_id, manual_merge,
-        confirmed_recording_activity_id, manual_merge_canonical_type
-        FROM fitness.activity_group WHERE user_id = ${userId} ORDER BY id`);
+      executeWithSchema(
+        context.db,
+        z.object({
+          id: z.guid(),
+          user_id: z.guid(),
+          anchor_activity_id: z.guid().nullable(),
+          manual_merge: z.boolean(),
+          confirmed_recording_activity_id: z.guid().nullable(),
+          manual_merge_canonical_type: z.string().nullable(),
+        }),
+        sql`SELECT id, user_id, anchor_activity_id, manual_merge,
+          confirmed_recording_activity_id, manual_merge_canonical_type
+          FROM fitness.activity_group WHERE user_id = ${userId} ORDER BY id`,
+      );
 
     await reconcile();
     await expectStableMembership();

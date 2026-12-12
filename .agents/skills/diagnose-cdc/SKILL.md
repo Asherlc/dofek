@@ -96,10 +96,24 @@ correct.
 For the affected operation, compare the Postgres
 `fitness.processing_flow_marker` row with a non-deleted row in the marker
 destination assigned to that flow, matching operation, dataset, batch, and
-source watermark. A stale row, an unrelated maximum timestamp, or another
-flow's marker cannot satisfy this check. Matching markers prove only that
-the flow crossed that fence; they do not prove the business rows, provider
-totals, or caches for that operation are correct.
+source watermark.
+
+Exception for `dofek_sensor_priority_raw_analytics`. Do not assume a normal
+sensor marker is fresh. Prove freshness only with the canonical deploy
+canary marker in its assigned destination
+(`processing_flow_marker_sensor_priority`). The canary must match the exact
+operation, dataset, flow, batch, and watermark. It must also have been
+written after the relevant change. Deploy verification writes that canary.
+The processing operation’s external correlation key is
+`peerdb-deploy-canary:<batch UUID>`. Do not write a canary marker by hand
+to create freshness evidence.
+
+If no newer canary exists, verify the business rows independently using
+step 4. An older canary does not prove freshness for a later change. A stale
+row, an unrelated maximum timestamp, or another flow marker cannot satisfy
+this check. Matching markers prove only that the flow crossed that fence.
+They do not prove the business rows, provider totals, or caches for that
+operation are correct.
 
 ### 4. Compare business IDs, latest versions, and tombstones
 
@@ -121,6 +135,13 @@ user/provider:
 When an owner change is suspected, scope the ClickHouse comparison by
 business ID. Filtering the latest-version pick by the current
 `user_id`/`provider_id` can hide the prior owner's row entirely.
+
+Scope the comparison to columns the mirror actually carries. In particular,
+`sensor_provider_priority` has no `id` and no `user_id`; its actual business
+key is `(provider_id, channel)`. For that mirror compare by
+`(provider_id, channel)` using only available columns (for example
+`priority`, `_peerdb_version`, `_peerdb_is_deleted`, and `_peerdb_synced_at`
+where present) instead of inventing an id/user comparison.
 
 ### 5. For inventory, also compare provider totals and caches
 
@@ -151,16 +172,25 @@ SETTINGS join_use_nulls = 1
 
 Check the affected pairs against this outstanding list; other keys may
 remain in flight, and a listed pair with no `provider_stats` target needs
-investigation rather than being read as caught up. `provider_stats` exposes
-`refreshed_at`, not a `changed_at` column, so compare the state's
-`max(changed_at)` with `refreshed_at` as above. This is the verification
-query from the
-[inventory provider-change repair section](../../../docs/clickhouse-read-model-deploy-runbook.md#inventory-provider-change-repair-migration-0141);
-follow that section for the repair itself. After the totals catch up,
-confirm the affected caches recomputed through the operation's
-`cache_refresh` stage events in the
-[processing-status diagnosis](../../../docs/processing-status-runbook.md#diagnosis)
-instead of assuming a fresh total is already visible.
+investigation rather than being read as caught up. Absence from the
+outstanding list does not prove the provider totals are correct. Totals
+published before migration 0141 can be wrong without the pair being
+outstanding. Verify the historical repair actually ran and completed for
+the affected pairs before trusting the totals.
+
+`provider_stats` exposes `refreshed_at`, not a `changed_at` column. Compare
+the state's `max(changed_at)` with `refreshed_at` as above. This is the
+verification query from the
+[inventory provider-change repair section](../../../docs/clickhouse-read-model-deploy-runbook.md#inventory-provider-change-repair-migration-0141).
+Follow that section for the repair itself.
+
+Cache evidence must come after the corrected `provider_stats` publication.
+Use the operation `cache_refresh` stage events in the
+[processing-status diagnosis](../../../docs/processing-status-runbook.md#diagnosis).
+Accept a successful post-publication warmer event. Direct observation of
+the corrected cache entry also counts when no new operation ran. A cache
+event from before the corrected publication cannot count. It may reflect
+the wrong totals. Do not assume a fresh total is already visible.
 
 ### 6. Branch to Kafka only for metric-stream symptoms
 

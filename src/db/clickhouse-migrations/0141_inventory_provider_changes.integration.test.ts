@@ -14,6 +14,16 @@ const changeKeySchema = z.array(
   }),
 );
 
+const skippingIndexSchema = z.array(
+  z.object({
+    expr: z.string(),
+    granularity: z.string(),
+    name: z.string(),
+    table_name: z.string(),
+    type: z.string(),
+  }),
+);
+
 const sources = ["food_entry", "health_event", "clinical_record"] as const;
 
 describe("0141_inventory_provider_changes migration", () => {
@@ -91,6 +101,19 @@ describe("0141_inventory_provider_changes migration", () => {
       await client.command({ query: statement });
     };
 
+    const readSkippingIndexes = async () => {
+      const result = await client.query({
+        query: `SELECT table AS table_name, name, expr, type, toString(granularity) AS granularity
+          FROM system.data_skipping_indices
+          WHERE database = {database:String}
+            AND name = 'inventory_id_bloom'
+          ORDER BY table_name`,
+        query_params: { database: rawDatabase },
+        format: "JSONEachRow",
+      });
+      return skippingIndexSchema.parse(await result.json());
+    };
+
     const readKeys = async () => {
       const result = await client.query({
         query: `SELECT toString(user_id) AS user_id, provider_id
@@ -150,6 +173,29 @@ describe("0141_inventory_provider_changes migration", () => {
     }
 
     await applyMigration();
+    expect(await readSkippingIndexes()).toEqual([
+      {
+        expr: "id",
+        granularity: "1",
+        name: "inventory_id_bloom",
+        table_name: "clinical_record",
+        type: expect.stringContaining("bloom_filter"),
+      },
+      {
+        expr: "id",
+        granularity: "1",
+        name: "inventory_id_bloom",
+        table_name: "food_entry",
+        type: expect.stringContaining("bloom_filter"),
+      },
+      {
+        expr: "id",
+        granularity: "1",
+        name: "inventory_id_bloom",
+        table_name: "health_event",
+        type: expect.stringContaining("bloom_filter"),
+      },
+    ]);
     expect(await readKeys()).toEqual([]);
 
     await applyRepair();

@@ -62,6 +62,25 @@ describe("checkDatabaseBackupFreshness", () => {
     });
   });
 
+  it("samples the default now after an awaited listing page advances the clock", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(freshStartedAt.getTime() - 60 * 60 * 1_000));
+      const listObjectsPage = vi.fn().mockImplementation(async () => {
+        vi.setSystemTime(new Date(now.getTime() + 2 * 60 * 60 * 1_000));
+        return page(completeSnapshot(fresh));
+      });
+
+      await expect(checkDatabaseBackupFreshness({ listObjectsPage })).resolves.toEqual({
+        ageMilliseconds: 3 * 60 * 60 * 1_000,
+        key: fresh,
+        startedAt: freshStartedAt,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("selects the newest snapshot regardless of object listing order", async () => {
     const listObjectsPage = vi
       .fn()

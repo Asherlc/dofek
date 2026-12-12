@@ -333,9 +333,23 @@ Check PeerDB independently of Kafka. For each flow, compare per-flow marker
 parity by matching the latest `fitness.processing_flow_marker` row for that
 flow in PostgreSQL with a non-deleted row in the marker destination assigned
 to that flow in [the mirror contracts](../src/db/peerdb/mirror-contracts.ts).
-Also compare the latest business IDs and tombstones (`_peerdb_is_deleted`)
-between PostgreSQL and the ClickHouse destination for that flow. A marker in
-another flow's destination table does not prove this flow crossed its fence.
+
+Exception for `dofek_sensor_priority_raw_analytics`. Do not assume a normal
+sensor marker is fresh. Prove freshness only with the canonical deploy
+canary marker in its assigned destination
+(`processing_flow_marker_sensor_priority`). The canary must match the exact
+operation, dataset, flow, batch, and watermark. It must also have been
+written after the relevant change. Deploy verification writes that canary.
+Do not write a canary marker by hand to create freshness evidence. If no
+newer canary exists, verify the business rows independently.
+
+Also compare the latest business keys and tombstones
+(`_peerdb_is_deleted`) between PostgreSQL and the ClickHouse destination
+for that flow. Scope each comparison to the actual key. Use `id` where the
+mirror carries one. Use `(provider_id, channel)` for
+`sensor_provider_priority`. That mirror has no `id` or `user_id`. A marker
+in another flow destination table does not prove this flow crossed its
+fence.
 
 Alert on both absolute lag and lag growth rate. A large shrinking backlog and a
 smaller growing backlog require different responses. The ClickHouse sink logs
@@ -382,7 +396,8 @@ The freshness checks must cover:
 
 - Redpanda broker reachability.
 - Consumer lag for each legacy, live and history ClickHouse sink and archive group.
-- PeerDB per-flow marker parity, latest business IDs and tombstones for each
+- PeerDB per-flow marker parity with a fresh canonical deploy canary for
+  the sensor-priority flow, latest business keys and tombstones for each
   flow, checked independently of Kafka.
 - Newest R2 archive object age for each topic with recent traffic.
 - Newest `ingest.metric_stream.recorded_at` in ClickHouse.

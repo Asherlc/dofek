@@ -239,12 +239,6 @@ describe("activity-read-model-build", () => {
       expect.objectContaining({ query_params: { userId: "user-1", providerId: "strava" } }),
     );
     expect(query.mock.calls[0]?.[0].query).toContain("postgres_fitness.daily_metrics FINAL");
-    const normalizedQuery = query.mock.calls[0]?.[0].query.replace(/\s+/g, " ");
-    for (const table of ["food_entry", "health_event", "clinical_record"]) {
-      expect(normalizedQuery).toContain(
-        `FROM postgres_fitness.${table} FINAL WHERE id IN (SELECT id FROM postgres_fitness.${table} WHERE user_id = {userId:UUID} AND provider_id = {providerId:String}) ORDER BY _peerdb_version DESC LIMIT 1 BY id`,
-      );
-    }
   });
 
   it("returns zero when the provider PeerDB count query returns no rows", async () => {

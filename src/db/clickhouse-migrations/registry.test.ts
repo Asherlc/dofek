@@ -488,6 +488,9 @@ describe("clickHouseMigrations", () => {
     ).toMatchObject({
       id: "0141_inventory_provider_changes",
       statements: expect.arrayContaining([
+        "ALTER TABLE postgres_fitness.food_entry ADD INDEX IF NOT EXISTS inventory_id_bloom id TYPE bloom_filter(0.001) GRANULARITY 1",
+        "ALTER TABLE postgres_fitness.health_event ADD INDEX IF NOT EXISTS inventory_id_bloom id TYPE bloom_filter(0.001) GRANULARITY 1",
+        "ALTER TABLE postgres_fitness.clinical_record ADD INDEX IF NOT EXISTS inventory_id_bloom id TYPE bloom_filter(0.001) GRANULARITY 1",
         expect.stringContaining("CREATE VIEW IF NOT EXISTS analytics.inventory_keys_food_entry"),
         expect.stringContaining(
           "CREATE MATERIALIZED VIEW IF NOT EXISTS analytics.provider_change_previous_food_entry",

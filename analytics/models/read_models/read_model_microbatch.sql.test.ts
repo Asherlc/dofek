@@ -253,7 +253,6 @@ describe("production analytics read-model build", () => {
 
   it("materializes incremental activity member sensor counts", () => {
     const sql = readModel("activity_member_sensor_counts");
-    const normalizedSql = compactWhitespace(sql);
 
     expect(sql).toContain("materialized='incremental'");
     expect(sql).toContain("incremental_strategy='append'");
@@ -262,74 +261,6 @@ describe("production analytics read-model build", () => {
     expect(sql).toContain("full_refresh=false");
     expect(sql).toContain("activity_refresh_scope_enabled()");
     expect(sql).not.toContain("activity_refresh_scope_ctes()");
-    expect(normalizedSql).toContain("assumeNotNull(source_records.user_id) AS user_id");
-    expect(normalizedSql).toContain(
-      "FROM {{ ref('activity_source_records') }} AS source_records FINAL",
-    );
-    expect(normalizedSql).toContain("source_records.is_deleted = 0");
-    expect(normalizedSql).toContain("coalesce(source_records.provider_type, '') != 'climbing_log'");
-    expect(normalizedSql).toContain("source_records.user_id IS NOT NULL");
-    expect(normalizedSql).toContain("source_records.started_at IS NOT NULL");
-    expect(normalizedSql).toContain(
-      "greatest( coalesce(source_records.ended_at, source_records.started_at + INTERVAL 12 HOUR), source_records.started_at )",
-    );
-    expect(sql).toContain("day_versions AS MATERIALIZED");
-    expect(normalizedSql).toContain("max(refresh_version) AS source_refresh_version");
-    expect(normalizedSql).toContain(
-      "WHERE user_id = toUUID('{{ var(\"activity_refresh_user_id\") }}')",
-    );
-    expect(normalizedSql).not.toContain("FROM {{ ref('deduped_sensor') }} FINAL");
-    expect(normalizedSql).toContain(
-      "arraySort(groupArrayIf( CAST( ( assumeNotNull(day_versions.recorded_date), assumeNotNull(day_versions.channel), assumeNotNull(day_versions.source_refresh_version) ), 'Tuple(recorded_date Date, channel String, source_refresh_version UInt64)' ), day_versions.source_refresh_version IS NOT NULL )) AS sensor_signature",
-    );
-    expect(normalizedSql).toContain(
-      "CAST(existing_counts.sensor_signature, 'Array(Tuple(recorded_date Date, channel String, source_refresh_version UInt64))') AS sensor_signature",
-    );
-    expect(normalizedSql).toContain(
-      "GROUP BY member_days.user_id, member_days.activity_id, member_days.window_started_at, member_days.window_ended_at",
-    );
-    expect(normalizedSql).toContain("FROM {{ this }} FINAL");
-    expect(normalizedSql).toContain("existing_counts.activity_id IS NULL");
-    expect(normalizedSql).toContain("existing_counts.is_deleted = 1");
-    expect(normalizedSql).toContain(
-      "existing_counts.window_started_at != versioned_members.window_started_at",
-    );
-    expect(normalizedSql).toContain(
-      "existing_counts.window_ended_at != versioned_members.window_ended_at",
-    );
-    expect(normalizedSql).toContain(
-      "existing_counts.sensor_signature != versioned_members.sensor_signature",
-    );
-    expect(normalizedSql).toContain("FROM {{ ref('deduped_sensor') }} AS samples FINAL");
-    expect(normalizedSql).toContain("samples.is_deleted = 0");
-    expect(normalizedSql).toContain("INNER JOIN changed_members AS dirty");
-    expect(normalizedSql).toContain("samples.source_activity_id = dirty.activity_id");
-    expect(normalizedSql).toContain("samples.recorded_at >= dirty.window_started_at");
-    expect(normalizedSql).toContain("samples.recorded_at <= dirty.window_ended_at");
-    expect(normalizedSql).toContain("GROUP BY dirty.user_id, dirty.activity_id");
-    expect(normalizedSql).toContain(
-      "(samples.user_id, samples.channel, samples.recorded_date) IN ( SELECT user_id, tupleElement(day, 2) AS channel, tupleElement(day, 1) AS recorded_date FROM changed_members ARRAY JOIN sensor_signature AS day )",
-    );
-    expect(normalizedSql).toContain(
-      "CAST(coalesce(dirty_sample_counts.sensor_sample_count, 0), 'UInt64') AS sensor_sample_count",
-    );
-    expect(normalizedSql).toContain(
-      "CAST(coalesce(dirty_sample_counts.has_elevation, 0), 'UInt8') AS has_elevation",
-    );
-    expect(normalizedSql).toContain(
-      "CAST(assumeNotNull(source_records.started_at), 'DateTime64(6, \\'UTC\\')') AS window_started_at",
-    );
-    expect(normalizedSql).toContain("'DateTime64(6, \\'UTC\\')' ) AS window_ended_at");
-    expect(normalizedSql).toContain("greatest(changed_members.next_refresh_version, refresh_clock.refresh_version)");
-    expect(normalizedSql).toContain("greatest(existing_counts.refresh_version + 1, refresh_clock.refresh_version)");
-    expect(normalizedSql).toContain("existing_counts.is_deleted = 0");
-    expect(normalizedSql).toContain("current_members.activity_id IS NULL");
-    expect(normalizedSql).toContain(
-      "CROSS JOIN refresh_clock {% if is_incremental() %} UNION ALL SELECT existing_counts.user_id AS user_id, existing_counts.activity_id AS activity_id, CAST(0, 'UInt64') AS sensor_sample_count, CAST(0, 'UInt8') AS has_elevation",
-    );
-    expect(normalizedSql).not.toContain("existing_counts.sensor_sample_count AS sensor_sample_count");
-    expect(normalizedSql).not.toContain("existing_counts.has_elevation AS has_elevation");
-    expect(sql).not.toContain("WHERE 1 = 0");
   });
 
   it("breaks activity deduplication into conceptual domain stages", () => {

@@ -624,16 +624,34 @@ and performs no historical backfill. Keys whose owner changed before 0141 —
 including ids whose only later row is a zero-user tombstone — are repaired
 explicitly with [`repair-inventory-provider-changes.sql`](../scripts/repair-inventory-provider-changes.sql).
 
-Run the repair only after 0141 has deployed and the new readers are live.
-Preview the affected keys read-only by wrapping the repair's distinct-key
-SELECT in an outer count (`SELECT count() FROM (...) AS changed_keys`), then
-use an authorized ClickHouse client to submit the SQL file once while
-sequencing it with publication and erasure work so no reader publishes from
-partially repaired state. Rerunning the file re-adds the same keys and
-advances their `changed_at` values even though the keys themselves are
-unchanged.
+Before creating the views, the migration adds a
+[Bloom filter skipping index](https://clickhouse.com/docs/optimize/skipping-indexes)
+on `id` in each inventory table. The `inventory_id_bloom` index uses
+granularity 1 and a target false positive rate of 0.001. A false positive
+costs an extra read. Existing parts remain unindexed until rewritten.
 
-Check the previewed pairs against the following list of outstanding keys. Other keys may remain in flight. A previewed pair with no target needs investigation.
+Run the repair only after 0141 has deployed and the new readers are live.
+Preview the affected keys read-only by running the repair distinct-key
+SELECT. Retain the distinct `(user_id, provider_id)` pairs privately plus
+their count. Use the retained pairs for completion checks. The count alone
+is not enough.
+
+The distinct-key selection considers all versions per id. Its per-id
+`HAVING` counts distinct owner pairs across every version and excludes the
+zero user from the selected pairs. A zero-user tombstone can therefore mark
+an id as changed-owner.
+
+Run both the preview and the repair with an authorized ClickHouse client.
+Set `max_threads=1`, `max_memory_usage=400000000` and
+`max_execution_time=12` for both queries. Stop on any error or resource
+limit.
+
+Submit the SQL file once while sequencing it with publication and erasure
+work. No reader should publish from partially repaired state. Rerunning the
+file re-adds the same keys and advances their `changed_at` values. The keys
+themselves stay unchanged.
+
+Check the retained pairs against the following list of outstanding keys. Other keys may remain in flight. A retained pair with no target needs investigation.
 
 ```sql
 SELECT
@@ -655,10 +673,19 @@ WHERE stats.refreshed_at IS NULL
 SETTINGS join_use_nulls = 1
 ```
 
-Require that none of the previewed keys is outstanding in that list before
-considering the repair complete. Verify the original keys are deleted or corrected and that
-affected caches recomputed. Do not delete raw rows or reset offsets to
-force the repair.
+Require that none of the retained pairs is outstanding in that list before
+considering the repair complete. Absence from the outstanding list alone
+does not prove the provider totals are correct. Totals published before
+0141 can be wrong without being outstanding. Verify the historical repair
+completed for the retained pairs. Verify the corrected totals were
+published. Verify the original keys are deleted or corrected.
+
+Cache evidence must come after the corrected publication. Accept a
+successful post-publication warmer event. Direct observation of the
+corrected cache entry also counts when no new operation ran. An earlier
+recompute cannot count. It may reflect the wrong totals.
+
+Do not delete raw rows or reset offsets to force the repair.
 
 ## Overview oxygen and temperature cutover
 

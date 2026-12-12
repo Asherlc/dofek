@@ -160,6 +160,16 @@ current_food_entries AS MATERIALIZED (
         date,
         _peerdb_is_deleted
     FROM {{ source('postgres_fitness', 'food_entry') }} FINAL
+    WHERE id IN (
+        SELECT id
+        FROM {{ source('postgres_fitness', 'food_entry') }}
+        WHERE (user_id, provider_id) IN (
+            SELECT
+                user_id,
+                provider_id
+            FROM providers
+        )
+    )
     ORDER BY _peerdb_version DESC
     LIMIT 1 BY id
 ),
@@ -170,6 +180,16 @@ current_health_events AS MATERIALIZED (
         provider_id,
         _peerdb_is_deleted
     FROM {{ source('postgres_fitness', 'health_event') }} FINAL
+    WHERE id IN (
+        SELECT id
+        FROM {{ source('postgres_fitness', 'health_event') }}
+        WHERE (user_id, provider_id) IN (
+            SELECT
+                user_id,
+                provider_id
+            FROM providers
+        )
+    )
     ORDER BY _peerdb_version DESC
     LIMIT 1 BY id
 ),
@@ -180,6 +200,16 @@ current_clinical_records AS MATERIALIZED (
         provider_id,
         _peerdb_is_deleted
     FROM {{ source('postgres_fitness', 'clinical_record') }} FINAL
+    WHERE id IN (
+        SELECT id
+        FROM {{ source('postgres_fitness', 'clinical_record') }}
+        WHERE (user_id, provider_id) IN (
+            SELECT
+                user_id,
+                provider_id
+            FROM providers
+        )
+    )
     ORDER BY _peerdb_version DESC
     LIMIT 1 BY id
 ),

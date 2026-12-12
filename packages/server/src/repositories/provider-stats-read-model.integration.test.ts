@@ -17,6 +17,21 @@ const providerSchema = z.array(
     provider_id: z.string(),
   }),
 );
+const providerStatsSchema = z.array(
+  z.object({
+    provider_id: z.string(),
+    activities: z.coerce.number().int(),
+    daily_metrics: z.coerce.number().int(),
+    sleep_sessions: z.coerce.number().int(),
+    body_measurements: z.coerce.number().int(),
+    food_entries: z.coerce.number().int(),
+    health_events: z.coerce.number().int(),
+    metric_stream: z.coerce.number().int(),
+    nutrition_daily: z.coerce.number().int(),
+    clinical_records: z.coerce.number().int(),
+    is_deleted: z.coerce.number().int(),
+  }),
+);
 function renderProviderStatsSql(
   targetTable: string,
   watermarkTable: string,
@@ -744,12 +759,16 @@ describe("provider stats read model", () => {
       // Resolving the latest version by id must exclude the deleted rows
       // while the surviving live rows still count.
       const zeroUserId = "00000000-0000-0000-0000-000000000000";
+      const otherUserId = randomUUID();
       const deletedFoodEntryId = randomUUID();
       const survivingFoodEntryId = randomUUID();
+      const unrelatedFoodEntryId = randomUUID();
       const deletedHealthEventId = randomUUID();
       const survivingHealthEventId = randomUUID();
+      const unrelatedHealthEventId = randomUUID();
       const deletedClinicalRecordId = randomUUID();
       const survivingClinicalRecordId = randomUUID();
+      const unrelatedClinicalRecordId = randomUUID();
       await client.command({
         query: `INSERT INTO ${ingestDatabase}.food_entry
           (id, user_id, provider_id, date, _peerdb_is_deleted, _peerdb_version)
@@ -777,11 +796,103 @@ describe("provider stats read model", () => {
           ({survivingClinicalRecordId:UUID}, {userId:UUID}, 'test_provider', 0, 1)`,
         query_params: { deletedClinicalRecordId, survivingClinicalRecordId, userId, zeroUserId },
       });
+      await client.command({
+        query: `INSERT INTO ${ingestDatabase}.food_entry
+          (id, user_id, provider_id, date, _peerdb_is_deleted, _peerdb_version)
+        VALUES ({unrelatedFoodEntryId:UUID}, {otherUserId:UUID}, 'other_provider', '2026-08-03', 0, 1)`,
+        query_params: { otherUserId, unrelatedFoodEntryId },
+      });
+      await client.command({
+        query: `INSERT INTO ${ingestDatabase}.health_event
+          (id, user_id, provider_id, _peerdb_is_deleted, _peerdb_version)
+        VALUES ({unrelatedHealthEventId:UUID}, {otherUserId:UUID}, 'other_provider', 0, 1)`,
+        query_params: { otherUserId, unrelatedHealthEventId },
+      });
+      await client.command({
+        query: `INSERT INTO ${ingestDatabase}.clinical_record
+          (id, user_id, provider_id, _peerdb_is_deleted, _peerdb_version)
+        VALUES ({unrelatedClinicalRecordId:UUID}, {otherUserId:UUID}, 'other_provider', 0, 1)`,
+        query_params: { otherUserId, unrelatedClinicalRecordId },
+      });
 
       const tombstoneResult = await client.query({ query: modelSql, format: "JSONEachRow" });
-      const tombstoneRows = await tombstoneResult.json();
+      const tombstoneRows = providerStatsSchema.parse(await tombstoneResult.json());
       expect(tombstoneRows).toHaveLength(1);
       expect(tombstoneRows[0]).toMatchObject({
+        provider_id: "test_provider",
+        activities: 0,
+        daily_metrics: 0,
+        sleep_sessions: 0,
+        body_measurements: 0,
+        food_entries: 1,
+        health_events: 1,
+        metric_stream: 0,
+        nutrition_daily: 1,
+        clinical_records: 1,
+        is_deleted: 0,
+      });
+
+      // A higher live version moved to another owner must stop counting for
+      // the former provider, while unrelated owners never enter its totals.
+      await client.command({
+        query: `INSERT INTO ${ingestDatabase}.food_entry
+          (id, user_id, provider_id, date, _peerdb_is_deleted, _peerdb_version)
+        VALUES ({survivingFoodEntryId:UUID}, {otherUserId:UUID}, 'other_provider', '2026-08-02', 0, 2)`,
+        query_params: { otherUserId, survivingFoodEntryId },
+      });
+      await client.command({
+        query: `INSERT INTO ${ingestDatabase}.health_event
+          (id, user_id, provider_id, _peerdb_is_deleted, _peerdb_version)
+        VALUES ({survivingHealthEventId:UUID}, {otherUserId:UUID}, 'other_provider', 0, 2)`,
+        query_params: { otherUserId, survivingHealthEventId },
+      });
+      await client.command({
+        query: `INSERT INTO ${ingestDatabase}.clinical_record
+          (id, user_id, provider_id, _peerdb_is_deleted, _peerdb_version)
+        VALUES ({survivingClinicalRecordId:UUID}, {otherUserId:UUID}, 'other_provider', 0, 2)`,
+        query_params: { otherUserId, survivingClinicalRecordId },
+      });
+
+      const transferredOutResult = await client.query({ query: modelSql, format: "JSONEachRow" });
+      const transferredOutRows = providerStatsSchema.parse(await transferredOutResult.json());
+      expect(transferredOutRows).toHaveLength(1);
+      expect(transferredOutRows[0]).toMatchObject({
+        provider_id: "test_provider",
+        activities: 0,
+        daily_metrics: 0,
+        sleep_sessions: 0,
+        body_measurements: 0,
+        food_entries: 0,
+        health_events: 0,
+        metric_stream: 0,
+        nutrition_daily: 0,
+        clinical_records: 0,
+        is_deleted: 1,
+      });
+
+      await client.command({
+        query: `INSERT INTO ${ingestDatabase}.food_entry
+          (id, user_id, provider_id, date, _peerdb_is_deleted, _peerdb_version)
+        VALUES ({survivingFoodEntryId:UUID}, {userId:UUID}, 'test_provider', '2026-08-02', 0, 3)`,
+        query_params: { survivingFoodEntryId, userId },
+      });
+      await client.command({
+        query: `INSERT INTO ${ingestDatabase}.health_event
+          (id, user_id, provider_id, _peerdb_is_deleted, _peerdb_version)
+        VALUES ({survivingHealthEventId:UUID}, {userId:UUID}, 'test_provider', 0, 3)`,
+        query_params: { survivingHealthEventId, userId },
+      });
+      await client.command({
+        query: `INSERT INTO ${ingestDatabase}.clinical_record
+          (id, user_id, provider_id, _peerdb_is_deleted, _peerdb_version)
+        VALUES ({survivingClinicalRecordId:UUID}, {userId:UUID}, 'test_provider', 0, 3)`,
+        query_params: { survivingClinicalRecordId, userId },
+      });
+
+      const transferredInResult = await client.query({ query: modelSql, format: "JSONEachRow" });
+      const transferredInRows = providerStatsSchema.parse(await transferredInResult.json());
+      expect(transferredInRows).toHaveLength(1);
+      expect(transferredInRows[0]).toMatchObject({
         provider_id: "test_provider",
         activities: 0,
         daily_metrics: 0,
