@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "nextNumber": 6,
+  "comments": [
+    {
+      "id": "c-b46b00ca34e2",
+      "number": 1,
+      "body": "remove",
+      "anchor": {
+        "artboardId": "reps-week-12",
+        "dcId": "reps-note",
+        "path": "#panel > p:nth-of-type(2)",
+        "tag": "p",
+        "text": "Each dot is an observed set. Select a week to see what you logged.",
+        "html": "<p class=\"note\" data-dc-id=\"reps-note\">Each dot is an observed set. Select a week to see what you logged.</p>",
+        "rect": {
+          "x": 39,
+          "y": 523,
+          "width": 802,
+          "height": 18
+        }
+      },
+      "status": "resolved",
+      "createdAt": 1797090603801,
+      "sentAt": 1797090700211,
+      "resolvedAt": 1797090893592,
+      "resolution": "Removed the instruction beneath the rep-load chart on every week’s artboard."
+    },
+    {
+      "id": "c-9a7c4735275f",
+      "number": 2,
+      "body": "remove",
+      "anchor": {
+        "artboardId": "reps-week-12",
+        "dcId": "reps-sub",
+        "path": "#panel > p:nth-of-type(1)",
+        "tag": "p",
+        "text": "See how much weight you actually lifted at 3, 5, and 8 reps.",
+        "html": "<p class=\"sub\" data-dc-id=\"reps-sub\">See how much weight you actually lifted at 3, 5, and 8 reps.</p>",
+        "rect": {
+          "x": 39,
+          "y": 194.5,
+          "width": 802,
+          "height": 19.5
+        }
+      },
+      "status": "resolved",
+      "createdAt": 1797090619975,
+      "sentAt": 1797090700211,
+      "resolvedAt": 1797090893592,
+      "resolution": "Removed the extra sentence between the rep-load heading and legend."
+    },
+    {
+      "id": "c-6e8cec2334cf",
+      "number": 3,
+      "body": "i feel like this should be a hover state",
+      "anchor": {
+        "artboardId": "bench-press",
+        "dcId": "estimate-detail",
+        "path": "#panel > div:nth-of-type(3)",
+        "tag": "div",
+        "text": "Week 12 · 248 lb estimated 1RM · Logged 225 lb × 3",
+        "html": "<div class=\"detail\" data-dc-id=\"estimate-detail\" role=\"status\">Week 12 · 248 lb estimated 1RM · Logged 225 lb × 3</div>",
+        "rect": {
+          "x": 39,
+          "y": 545,
+          "width": 802,
+          "height": 39
+        }
+      },
+      "status": "resolved",
+      "createdAt": 1797090634901,
+      "sentAt": 1797090700211,
+      "resolvedAt": 1797090893592,
+      "resolution": "Moved the weekly 1RM estimate and logged set into a tooltip available on hover, tap, or keyboard focus."
+    },
+    {
+      "id": "c-c92eba562c41",
+      "number": 4,
+      "body": "what is a training block?",
+      "anchor": {
+        "artboardId": "blocks-weeks-9-12",
+        "dcId": "blocks-heading",
+        "path": "#panel > h2:nth-of-type(1)",
+        "tag": "h2",
+        "text": "Best logged sets by training block",
+        "html": "<h2 data-dc-id=\"blocks-heading\">Best logged sets by training block</h2>",
+        "rect": {
+          "x": 39,
+          "y": 164.5,
+          "width": 802,
+          "height": 27
+        }
+      },
+      "status": "resolved",
+      "createdAt": 1797090646875,
+      "sentAt": 1797090700211,
+      "resolvedAt": 1797090893592,
+      "resolution": "A block here meant four consecutive weeks of workouts. I removed the heading and both four-week comparisons."
+    },
+    {
+      "id": "c-88849e75e56c",
+      "number": 5,
+      "body": "i think we can remove this",
+      "anchor": {
+        "artboardId": "blocks-weeks-9-12",
+        "dcId": "view-blocks",
+        "path": "body > main:nth-of-type(1) > nav:nth-of-type(1) > button:nth-of-type(3)",
+        "tag": "button",
+        "text": "Training blocks",
+        "html": "<button data-dc-id=\"view-blocks\" data-view=\"blocks\" aria-pressed=\"true\">Training blocks</button>",
+        "rect": {
+          "x": 292.0859375,
+          "y": 96.5,
+          "width": 121.28125,
+          "height": 37
+        }
+      },
+      "status": "resolved",
+      "createdAt": 1797090659369,
+      "sentAt": 1797090700211,
+      "resolvedAt": 1797090893592,
+      "resolution": "Removed the Training blocks tab across the canvas, leaving Estimated 1RM and Load by rep count."
+    }
+  ]
+}
