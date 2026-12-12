@@ -621,7 +621,7 @@ describe("applyMetricStreamEventsToClickHouse", () => {
       await applyMetricStreamEventsToClickHouse({ insert, query }, [heartRateEvent]);
 
       expect(query).toHaveBeenCalledWith({
-        query: expect.stringContaining(`FROM ${METRIC_STREAM_DELETE_SCOPE_TABLE} FINAL`),
+        query: expect.stringContaining("PREWHERE operation_revision > intDiv("),
         query_params: {
           row_indexes: [0],
           row_user_ids: [heartRateEvent.userId],
