@@ -13,7 +13,11 @@
 - **Remaining risk.** [Terraform initialization](https://github.com/Asherlc/dofek/actions/runs/48930663658/job/150492343651)
   again timed out during HCP discovery before automatic stack deployment. We marked 8489771588 inactive after verifying web
   and worker still matched 8488419730. Check discovery from the affected runner before the next infrastructure release.
-  The separate [signed iOS archive](https://github.com/Asherlc/dofek/actions/runs/48927752654/job/150482405630) reached its 30-minute limit.
+- **iOS.** The [signed archive](https://github.com/Asherlc/dofek/actions/runs/48927752654/job/150482405630) hit the 30-minute limit.
+  That revision produced no new TestFlight build. The server fixes shipped independently. The [next archive](https://github.com/Asherlc/dofek/actions/runs/48932093460/job/150496722587)
+  and [TestFlight upload](https://github.com/Asherlc/dofek/actions/runs/48934566002/job/150504683499) succeeded.
+  The cause of the overrun remains unresolved. Compare build phase durations and cache hits across these two jobs
+  before the next iOS release to investigate the risk of another missed build.
 
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Slow Strength history lookup and blocked HCP releases
 
