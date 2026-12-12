@@ -578,6 +578,29 @@ describe("createApp", () => {
     });
   });
 
+  it("sets missing credential HealthKit rejection context without session validation", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const fakeDb = createDatabaseFromEnv();
+    createApp(fakeDb, makeMockSensorStore());
+    const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
+    vi.mocked(getSessionCredentialFromRequest).mockReturnValueOnce({
+      sessionId: undefined,
+      source: "none",
+    });
+
+    const context = await middlewareOptions?.createContext({
+      req: { headers: {} },
+      res: { locals: {} },
+    });
+
+    expect(context).toMatchObject({
+      userId: null,
+      healthKitAuthRejectionReason: "missing_credential",
+      healthKitAuthSessionSource: "none",
+    });
+    expect(validateSessionWithReason).not.toHaveBeenCalled();
+  });
+
   it("returns ready when Postgres, ClickHouse, and queues are reachable", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();
