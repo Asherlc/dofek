@@ -40,9 +40,13 @@
 
 ## 2026-12-11 (UTC) — Daily pace curve timed out in ClickHouse
 
-- **Impact and evidence.** One production `durationCurves.paceCurve` request
-  ran 120049.106 ms on 2026-12-11 21:41:55–21:44:20 UTC and timed out at
-  21:44:05.469 UTC; four queue-wait spans topped out at 138.408 ms.
+- **Impact and evidence.** The production Running page request started at
+  21:42:05 UTC on 2026-12-11. The `durationCurves.paceCurve` procedure took
+  120.049 s, and the timeout was logged at 21:44:05.469 UTC. The Axiom search
+  window was 21:41:55–21:44:20 UTC. It covered `trpc.procedure` events
+  filtered to `durationCurves.paceCurve` and four `clickhouse.queue_wait`
+  spans that topped out at 138.408 ms.
+  [Observability runbook](./axiom-observability-runbook.md#queries)
 - **Root cause.** `getPaceCurveRows` joined eligible activities to all of a
   user's speed samples by `user_id` only, then filtered by timestamp. For
   users with many activities and samples this amplified the join before the
@@ -52,16 +56,22 @@
   hours` when null) and join samples on `user_id` plus canonical
   `recorded_date`. Exact timestamp, range, and access checks still select
   eligible samples, and pace is computed as before.
-- **Validation.** On real pinned local ClickHouse with production query
-  settings (no forced `FINAL`), the new regression measured
+- **Validation.** On pinned local ClickHouse with production query settings,
+  the new regression measured
   `JoinResultRowCount = 52924620` before the fix and failed its bound of
-  30× the 360,000 seeded samples (10,800,000); after the fix the pace
-  integration file passed 18/18 and the server store unit suite passed
-  31/31. On a matched all-history local fixture (180 activities,
-  1,080,000 samples) the actual method took 13.882–17.228 s before and
-  0.704–0.994 s after, with identical points and joined rows dropping from
-  469,813,860 to 8,423,460. The limited-access check returned the same
-  points in 1.192–1.516 s before and 0.102–0.242 s after.
+  30× the 360,000 seeded samples (10,800,000). Run the focused case with
+  `pnpm test:integration -- analytics/models/read_models/activity_pace_curve.integration.test.ts -t 'joins pace samples by user and recorded date' --retry=0`.
+  The full pace integration file passed 18/18 and the server store unit
+  suite passed 31/31. On a matched all-history local fixture (180
+  activities, 1,080,000 samples), ClickHouse query-log measurements using
+  `query_duration_ms` and `ProfileEvents['JoinResultRowCount']` give the
+  original method 13.882–17.228 s and 469,813,860 joined rows, versus the
+  revised method 0.704–0.994 s and 8,423,460 joined rows, with identical
+  points. The limited-access check returned the same points with the
+  original method in 1.192–1.516 s and the revised method in 0.102–0.242 s.
+  [Pace integration test](../analytics/models/read_models/activity_pace_curve.integration.test.ts),
+  [ClickHouse query log](https://clickhouse.com/docs/reference/system-tables/query_log),
+  [benchmark results in PR #3690](https://github.com/Asherlc/dofek/pull/3690).
 - **Remaining risk / follow-up.** Release is pending. After rollout, verify
   pace-curve latency and errors return to normal and no ClickHouse timeout
   recurs for daily running users.
