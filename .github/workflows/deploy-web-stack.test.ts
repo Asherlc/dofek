@@ -272,6 +272,18 @@ describe("deploy-web-stack workflow contract", () => {
     expect(workflowRunScript("Wait for pre-migration web convergence")).toContain("UpdateStatus.State");
   });
 
+  it("uses the job token for GHCR instead of a long-lived Infisical credential", () => {
+    const steps = webStackSteps();
+    const load = steps.find((step) => step.name === "Load credentials through Infisical OIDC");
+    expect(load?.with?.keys).toBe("DEPLOY_SSH_KEY,SENTRY_AUTH_TOKEN");
+    const login = steps.find((step) => step.name === "Login to GHCR");
+    expect(login?.uses).toContain("docker/login-action@");
+    expect(login?.with?.registry).toBe("ghcr.io");
+    expect(login?.with?.username).toBe("${{ github.actor }}");
+    expect(login?.with?.password).toBe("${{ secrets.GITHUB_TOKEN }}");
+    expect(workflowText).not.toContain("GHCR_TOKEN");
+  });
+
   it("matches pre-migration web replicas by exact name despite web-maintenance", () => {
     const result = runPreMigrationWebConvergence(
       workflowRunScript("Wait for pre-migration web convergence"),
