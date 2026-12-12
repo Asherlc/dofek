@@ -42868,3 +42868,32 @@ mutation score to 100%. Both real migration tests passed.
   [Bridge CI workflow](../.github/workflows/build-mobile.yml)
   · [Bridge runner regression tests](../packages/mobile/scripts/test-ios-bridge.test.ts)
   · [Passing native CI job](https://github.com/Asherlc/dofek/actions/runs/48897372978/job/150380123518).
+
+## 2026-12-11 (Pacific) — Terraform discovery timeout delayed the activity query fix
+
+- The automatic deployment stopped before the stack rollout when
+  `terraform init -lock-timeout=5m` failed with `context deadline exceeded`
+  after four HCP discovery attempts. A workstation request to the same endpoint
+  also timed out. The underlying cause remains unresolved. No infrastructure
+  files had changed. After verifying both web replicas and the worker against
+  the previous successful image digest, the operator marked receipt
+  `8486107658` inactive.
+  [Failed automatic production](https://github.com/Asherlc/dofek/actions/runs/48900033169/job/150389266285)
+- **Release.** [PR #3688](https://github.com/Asherlc/dofek/pull/3688) shipped as
+  `f3fbe6ea1` through the documented web-stack `sha-f3fbe6e`, with successful
+  receipt `8486478805`.
+  [Successful production job](https://github.com/Asherlc/dofek/actions/runs/48900803107/job/150416080616).
+  An unrelated optional signed iOS job timed out at the 30-minute cap and did
+  not gate the release.
+  [Timed-out optional iOS job](https://github.com/Asherlc/dofek/actions/runs/48895331059/job/150372427532)
+- Production database probes took 683–839 ms for Calendar, the Insights activity
+  query, Strength and climbing volume, and 1,363–1,531 ms for climbing attempts.
+  Postgres `EXPLAIN` showed 1,955 scans of `best_per_group` bounds with
+  three inferred pairs. [Migration 0206](../drizzle/0206_inferred_origin_group_bounds.sql)
+  computes inferred recording matches once. On a synthetic three-pair fixture
+  the calendar probe fell from 132 ms to 23 ms.
+- **Remaining risk and follow-up.** Axiom matching of live user timings is
+  pending, so no production speed improvement is claimed for 0206. Keep
+  monitoring analytics coverage before activating consumers and compare
+  uncached procedure durations with standalone HTTP requests using the
+  [loading runbook](performance/loading-performance-runbook.md).

@@ -68,6 +68,24 @@ describe("fitness.v_activity per-group work", () => {
       '2026-09-01T10:00:00Z'::timestamptz, '2026-09-01T11:00:00Z'::timestamptz,
       NULL, 5, '{"sourceName":"Peloton","workoutEffort":3}'::jsonb
       FROM generate_series(1, ${GROUP_COUNT}) AS fixture`);
+    // Turn three of the two-provider groups into eligible recorder/importer
+    // pairs in place, using the same names, source and times as the activity
+    // origin fixture so inferred groups have real candidates.
+    await context.db.execute(sql`UPDATE fitness.activity AS a
+      SET
+        canonical_type = CASE WHEN a.provider_id = 'whoop' THEN 'stretching' ELSE 'yoga' END::fitness.canonical_activity_type,
+        provider_type = CASE WHEN a.provider_id = 'whoop' THEN 'stretching' ELSE 'yoga' END,
+        name = CASE WHEN a.provider_id = 'whoop' THEN 'Original Morning Stretch' ELSE 'Synthetic Recorder - Morning Flow' END,
+        source_name = CASE WHEN a.provider_id = 'whoop' THEN 'Synthetic Recorder' ELSE null END,
+        raw = CASE WHEN a.provider_id = 'whoop'
+          THEN '{"sourceBundle":"com.synthetic.recorder","sourceName":"Synthetic Recorder"}'::jsonb
+          ELSE '{}'::jsonb END,
+        started_at = a.started_at + CASE WHEN a.provider_id = 'whoop' THEN interval '0' ELSE interval '70 seconds' END,
+        ended_at = a.started_at + interval '360 seconds'
+          + CASE WHEN a.provider_id = 'whoop' THEN interval '0' ELSE interval '70 seconds' END
+      WHERE a.group_id IN (
+        SELECT md5('v-activity-perf-group-' || fixture)::uuid FROM generate_series(1, 3) AS fixture
+      )`);
     // Fresh fixture rows have no planner statistics yet. ANALYZE matches the
     // benchmark setup so estimates reflect the seeded tables.
     await context.db.execute(sql`ANALYZE fitness.activity`);
@@ -78,11 +96,15 @@ describe("fitness.v_activity per-group work", () => {
     await context?.cleanup();
   });
 
-  it("selects effort and bounds once per group instead of repeatedly scanning members per group", async () => {
+  it("selects effort and bounds once per group without repeatedly scanning members", async () => {
     const rows = await executeWithSchema(
       context.db,
-      z.object({ id: z.string(), perceived_exertion: z.number().nullable() }),
-      sql`SELECT id, perceived_exertion FROM fitness.v_activity
+      z.object({
+        id: z.string(),
+        started_at: z.string(),
+        perceived_exertion: z.number().nullable(),
+      }),
+      sql`SELECT id, started_at::text AS started_at, perceived_exertion FROM fitness.v_activity
         WHERE user_id = ${TEST_USER_ID}::uuid`,
     );
     expect(rows).toHaveLength(GROUP_COUNT);
@@ -90,11 +112,21 @@ describe("fitness.v_activity per-group work", () => {
     // peloton member's 5 must never leak through the once-per-group selection.
     expect(new Set(rows.map((row) => row.perceived_exertion))).toEqual(new Set([7]));
 
+    // The three updated groups must really form inferred pairs, so the plan
+    // below exercises the inferred-origin path rather than an empty candidate set.
+    const [matchCount] = z.array(z.object({ matches: z.number() })).parse(
+      await context.db.execute(sql`SELECT count(*)::int AS matches
+        FROM fitness.v_activity_group
+        WHERE user_id = ${TEST_USER_ID}::uuid
+          AND inferred_recording_activity_id IS NOT NULL`),
+    );
+    expect(matchCount?.matches).toBe(3);
+
     const [result] = z
       .array(z.object({ "QUERY PLAN": z.array(z.object({ Plan: explainNodeSchema })) }))
       .parse(
         await context.db.execute(
-          sql`EXPLAIN (ANALYZE, FORMAT JSON) SELECT id, perceived_exertion
+          sql`EXPLAIN (ANALYZE, FORMAT JSON) SELECT id, started_at, perceived_exertion
             FROM fitness.v_activity WHERE user_id = ${TEST_USER_ID}::uuid`,
         ),
       );

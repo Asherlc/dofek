@@ -1443,6 +1443,13 @@
       "when": 1795281538237,
       "tag": "0205_activity_view_per_group_selection",
       "breakpoints": true
+    },
+    {
+      "idx": 206,
+      "version": "7",
+      "when": 1797036369584,
+      "tag": "0206_inferred_origin_group_bounds",
+      "breakpoints": true
     }
   ]
 }
