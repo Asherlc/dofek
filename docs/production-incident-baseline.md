@@ -1,20 +1,20 @@
 # Production Incident Baseline
 
-## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength latency fell and HCP blocked releases
+## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Slow Strength history lookup and blocked HCP releases
 
 - **Deployment and evidence.** PR #3693 [job](https://github.com/Asherlc/dofek/actions/runs/48917762027/job/150455878160) receipt
-  8488419730 verified 03:10 UTC on source 386218351. Axiom controlled read at
-  02:57 UTC showed search_activities 927ms and get_strength_progression 7756ms.
-  Coverage spent 2.6s in 1957 recording origin aggregates.
-- **Fix and validation.** Narrow prior and coverage reads with distinct member
-  equality keep current names. Verify live after release. Five mean executions
-  based on only two comparable PG probes per query fell from 719–1447ms to 102–246ms.
-- **Release risk.** Automatic release jobs [150468881597](https://github.com/Asherlc/dofek/actions/runs/48921722203/job/150468881597) and
+  8488419730 verified 03:10 UTC on source 386218351. At 02:57 UTC the controlled full connector read on live #3693 measured
+  search_activities 927ms and get_strength_progression 7756ms. The coverage statement alone measured 2622ms.
+  A separate EXPLAIN showed 1957 recording origin loops.
+- **Comparison and pending change.** Ranges of means from two production database probes per query across five activity reads
+  comparing #3688 to #3693 moved from 719–1447ms to 102–246ms. This comparison is separate from the prospective connector
+  change narrowing prior and coverage reads with distinct member equality while keeping current names. Live timing remains pending.
+- **HCP release risk and follow-up.** Automatic release jobs [150468881597](https://github.com/Asherlc/dofek/actions/runs/48921722203/job/150468881597) and
   [150470966316](https://github.com/Asherlc/dofek/actions/runs/48924141112/job/150470966316) failed in HCP discovery. `terraform init -lock-timeout=5m`
-  failed with "Failed to request discovery document" after four HCP GET attempts
-  hit the context deadline. Neither reached the stack. Live specs, replicas, and
-  worker match 8488419730. Stale receipts 8488890874 and 8488964062 are inactive
-  with auto_inactive=false. Unresolved connectivity can block future releases.
+  failed with "Failed to request discovery document" after four attempts hit the context deadline. Neither job reached the stack.
+  Live specs, replicas, and worker match 8488419730. Stale receipts 8488890874 and 8488964062 are inactive with auto_inactive=false.
+  Before the next infrastructure release check Terraform discovery connectivity from the affected runner.
+  Verify the next automatic deployment receipt before treating releases as restored.
 
 ## 2026-12-11 (UTC) — iOS provider detail waits for record counts
 
