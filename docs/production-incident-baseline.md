@@ -42777,39 +42777,6 @@ mutation score to 100%. Both real migration tests passed.
   conclusively failed before publication. DOFEK-SERVER-83 remains unresolved
   while the remaining metric-stream receipts are pending.
 
-## 2026-12-11 (UTC) — Slow activity and sensor reads after the latency release
-
-- Between 18:09 and 21:43 UTC on server revision `67974997a`, Axiom recorded
-  six standalone `insights.findings` requests taking 7.45–12.37 seconds.
-  At 21:40:30 UTC trace `feca2dc7cfde5b39ca64ca0dddafa549` recorded
-  `calendar.calendarData` at 11,013 ms and `insights.compute` at 11,380 ms.
-  The matching Postgres activity statement took 10,723 ms. These are server
-  durations. The logs do not establish when a cached screen first appeared.
-- Reproducing the activity read with 6,000 groups across two owners exposed
-  17,997,000 rejected join pairs for the bounds alone. The shared view
-  repeatedly searched group members. [Migration 0205](../drizzle/0205_activity_view_per_group_selection.sql)
-  calculates the bounds during representative selection and groups field
-  selection by activity. The [work regression](../src/db/activity-view-performance.integration.test.ts)
-  exercises this on Postgres. Local checks found no changes to any column in
-  either view across 460 groups. The larger fixture returned the calendar
-  and Insights activity projections in 75 ms and 77 ms respectively.
-- A separate bottleneck affected Trends and Findings. At 19:59:40 UTC,
-  `dailyMetrics.trends` took 12,262 ms. The matching sensor read spent about
-  5.64 seconds queued and 6.30 seconds executing. ClickHouse query
-  `system.query_log` recorded 250 MB selected. Filtering receipts by date
-  would miss delayed uploads and save little. Of 2,302,213 samples in the
-  live snapshot, 2,301,316 fell inside the measured 90-day window.
-- The failed [production attempt](https://github.com/Asherlc/dofek/actions/runs/48851674799/job/150219666661)
-  stopped at Terraform initialization during service discovery. It never
-  reached the stack. Its pending receipt blocked the next release. After
-  checking both web replicas and the worker against successful receipt
-  `8478315687`, the operator marked receipt `8480217786` inactive. The cause
-  of the discovery timeout remains unresolved.
-- Follow up after deployment with the [loading runbook](performance/loading-performance-runbook.md).
-  Compare uncached procedure durations and standalone HTTP requests separately.
-  Check queue time and ClickHouse work for the same window. Sparse slow logs
-  alone cannot show the latency distribution or verify visible feedback.
-
 ## 2026-12-11 (UTC) — Ghost Sessions detail read scanned wide source payloads twice
 
 - **Impact.** At 02:09:30 UTC, the Activity Detail batch took 13.474 s and
@@ -42844,3 +42811,36 @@ mutation score to 100%. Both real migration tests passed.
   after rollout. Correlate a new Axiom span with the database text log by
   query ID and compare execution time and marks read.
   [ClickHouse text log](https://clickhouse.com/docs/reference/system-tables/text_log)
+
+## 2026-12-11 (UTC) — Slow activity and sensor reads after the latency release
+
+- Between 18:09 and 21:43 UTC on server revision `67974997a`, Axiom recorded
+  six standalone `insights.findings` requests taking 7.45–12.37 seconds.
+  At 21:40:30 UTC trace `feca2dc7cfde5b39ca64ca0dddafa549` recorded
+  `calendar.calendarData` at 11,013 ms and `insights.compute` at 11,380 ms.
+  The matching Postgres activity statement took 10,723 ms. These are server
+  durations. The logs do not establish when a cached screen first appeared.
+- Reproducing the activity read with 6,000 groups across two owners exposed
+  17,997,000 rejected join pairs for the bounds alone. The shared view
+  repeatedly searched group members. [Migration 0205](../drizzle/0205_activity_view_per_group_selection.sql)
+  calculates the bounds during representative selection and groups field
+  selection by activity. The [work regression](../src/db/activity-view-performance.integration.test.ts)
+  exercises this on Postgres. Local checks found no changes to any column in
+  either view across 460 groups. The larger fixture returned the calendar
+  and Insights activity projections in 75 ms and 77 ms respectively.
+- A separate bottleneck affected Trends and Findings. At 19:59:40 UTC,
+  `dailyMetrics.trends` took 12,262 ms. The matching sensor read spent about
+  5.64 seconds queued and 6.30 seconds executing. ClickHouse query
+  `system.query_log` recorded 250 MB selected. Filtering receipts by date
+  would miss delayed uploads and save little. Of 2,302,213 samples in the
+  live snapshot, 2,301,316 fell inside the measured 90-day window.
+- The failed [production attempt](https://github.com/Asherlc/dofek/actions/runs/48851674799/job/150219666661)
+  stopped at Terraform initialization during service discovery. It never
+  reached the stack. Its pending receipt blocked the next release. After
+  checking both web replicas and the worker against successful receipt
+  `8478315687`, the operator marked receipt `8480217786` inactive. The cause
+  of the discovery timeout remains unresolved.
+- Follow up after deployment with the [loading runbook](performance/loading-performance-runbook.md).
+  Compare uncached procedure durations and standalone HTTP requests separately.
+  Check queue time and ClickHouse work for the same window. Sparse slow logs
+  alone cannot show the latency distribution or verify visible feedback.
