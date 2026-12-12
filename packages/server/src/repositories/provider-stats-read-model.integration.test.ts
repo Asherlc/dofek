@@ -616,6 +616,7 @@ describe("provider stats read model", () => {
     const rawTableDefinitions = [
       {
         name: "activity",
+        orderBy: "user_id, provider_id",
         columns: `
           user_id UUID,
           provider_id String,
@@ -626,6 +627,7 @@ describe("provider stats read model", () => {
       },
       {
         name: "daily_metrics",
+        orderBy: "user_id, provider_id",
         columns: `
           user_id UUID,
           provider_id String,
@@ -634,6 +636,7 @@ describe("provider stats read model", () => {
       },
       {
         name: "sleep_session",
+        orderBy: "user_id, provider_id",
         columns: `
           user_id UUID,
           provider_id String,
@@ -642,7 +645,9 @@ describe("provider stats read model", () => {
       },
       {
         name: "food_entry",
+        orderBy: "user_id, provider_id, id",
         columns: `
+          id UUID,
           user_id UUID,
           provider_id String,
           date Date,
@@ -651,7 +656,9 @@ describe("provider stats read model", () => {
       },
       {
         name: "health_event",
+        orderBy: "user_id, provider_id, id",
         columns: `
+          id UUID,
           user_id UUID,
           provider_id String,
           _peerdb_is_deleted Int8,
@@ -659,7 +666,9 @@ describe("provider stats read model", () => {
       },
       {
         name: "clinical_record",
+        orderBy: "user_id, provider_id, id",
         columns: `
+          id UUID,
           user_id UUID,
           provider_id String,
           _peerdb_is_deleted Int8,
@@ -667,6 +676,7 @@ describe("provider stats read model", () => {
       },
       {
         name: "body_measurement_sample",
+        orderBy: "user_id, provider_id",
         columns: `
           user_id UUID,
           provider_id String,
@@ -690,11 +700,11 @@ describe("provider stats read model", () => {
       ) ENGINE = ReplacingMergeTree(refresh_version)
       ORDER BY (user_id, provider_id)`,
     });
-    for (const { name, columns } of rawTableDefinitions) {
+    for (const { name, columns, orderBy } of rawTableDefinitions) {
       await client.command({
         query: `CREATE TABLE ${ingestDatabase}.${name} (${columns})
           ENGINE = ReplacingMergeTree(_peerdb_version)
-          ORDER BY (user_id, provider_id)`,
+          ORDER BY (${orderBy})`,
       });
     }
 
@@ -727,6 +737,62 @@ describe("provider stats read model", () => {
         nutrition_daily: 0,
         clinical_records: 0,
         is_deleted: 1,
+      });
+
+      // PeerDB delete tombstones carry the live row's id at a higher version
+      // but zero user/provider values, so FINAL keeps both sorting keys.
+      // Resolving the latest version by id must exclude the deleted rows
+      // while the surviving live rows still count.
+      const zeroUserId = "00000000-0000-0000-0000-000000000000";
+      const deletedFoodEntryId = randomUUID();
+      const survivingFoodEntryId = randomUUID();
+      const deletedHealthEventId = randomUUID();
+      const survivingHealthEventId = randomUUID();
+      const deletedClinicalRecordId = randomUUID();
+      const survivingClinicalRecordId = randomUUID();
+      await client.command({
+        query: `INSERT INTO ${ingestDatabase}.food_entry
+          (id, user_id, provider_id, date, _peerdb_is_deleted, _peerdb_version)
+        VALUES
+          ({deletedFoodEntryId:UUID}, {userId:UUID}, 'test_provider', '2026-08-01', 0, 1),
+          ({deletedFoodEntryId:UUID}, {zeroUserId:UUID}, '', '2026-08-01', 1, 2),
+          ({survivingFoodEntryId:UUID}, {userId:UUID}, 'test_provider', '2026-08-02', 0, 1)`,
+        query_params: { deletedFoodEntryId, survivingFoodEntryId, userId, zeroUserId },
+      });
+      await client.command({
+        query: `INSERT INTO ${ingestDatabase}.health_event
+          (id, user_id, provider_id, _peerdb_is_deleted, _peerdb_version)
+        VALUES
+          ({deletedHealthEventId:UUID}, {userId:UUID}, 'test_provider', 0, 1),
+          ({deletedHealthEventId:UUID}, {zeroUserId:UUID}, '', 1, 2),
+          ({survivingHealthEventId:UUID}, {userId:UUID}, 'test_provider', 0, 1)`,
+        query_params: { deletedHealthEventId, survivingHealthEventId, userId, zeroUserId },
+      });
+      await client.command({
+        query: `INSERT INTO ${ingestDatabase}.clinical_record
+          (id, user_id, provider_id, _peerdb_is_deleted, _peerdb_version)
+        VALUES
+          ({deletedClinicalRecordId:UUID}, {userId:UUID}, 'test_provider', 0, 1),
+          ({deletedClinicalRecordId:UUID}, {zeroUserId:UUID}, '', 1, 2),
+          ({survivingClinicalRecordId:UUID}, {userId:UUID}, 'test_provider', 0, 1)`,
+        query_params: { deletedClinicalRecordId, survivingClinicalRecordId, userId, zeroUserId },
+      });
+
+      const tombstoneResult = await client.query({ query: modelSql, format: "JSONEachRow" });
+      const tombstoneRows = await tombstoneResult.json();
+      expect(tombstoneRows).toHaveLength(1);
+      expect(tombstoneRows[0]).toMatchObject({
+        provider_id: "test_provider",
+        activities: 0,
+        daily_metrics: 0,
+        sleep_sessions: 0,
+        body_measurements: 0,
+        food_entries: 1,
+        health_events: 1,
+        metric_stream: 0,
+        nutrition_daily: 1,
+        clinical_records: 1,
+        is_deleted: 0,
       });
 
       const explainResult = await client.query({

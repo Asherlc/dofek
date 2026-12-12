@@ -580,6 +580,24 @@ export function buildDailyMetricsReadModelRefreshStatements(): string[] {
 function buildProviderStatsReadModelSql(): string {
   return `${standardViewHeader("analytics.provider_stats")}
 WITH
+current_food_entries AS (
+  SELECT user_id, provider_id, date, _peerdb_is_deleted
+  FROM postgres_fitness.food_entry FINAL
+  ORDER BY _peerdb_version DESC
+  LIMIT 1 BY id
+),
+current_health_events AS (
+  SELECT user_id, provider_id, _peerdb_is_deleted
+  FROM postgres_fitness.health_event FINAL
+  ORDER BY _peerdb_version DESC
+  LIMIT 1 BY id
+),
+current_clinical_records AS (
+  SELECT user_id, provider_id, _peerdb_is_deleted
+  FROM postgres_fitness.clinical_record FINAL
+  ORDER BY _peerdb_version DESC
+  LIMIT 1 BY id
+),
 providers AS (
   SELECT DISTINCT user_id, provider_id
   FROM postgres_fitness.provider_connection FINAL
@@ -604,15 +622,15 @@ providers AS (
   WHERE is_deleted = 0
   UNION DISTINCT
   SELECT DISTINCT user_id, provider_id
-  FROM postgres_fitness.food_entry FINAL
+  FROM current_food_entries
   WHERE _peerdb_is_deleted = 0
   UNION DISTINCT
   SELECT DISTINCT user_id, provider_id
-  FROM postgres_fitness.health_event FINAL
+  FROM current_health_events
   WHERE _peerdb_is_deleted = 0
   UNION DISTINCT
   SELECT DISTINCT user_id, provider_id
-  FROM postgres_fitness.clinical_record FINAL
+  FROM current_clinical_records
   WHERE _peerdb_is_deleted = 0
 ),
 activity_counts AS (
@@ -658,25 +676,25 @@ metric_stream_counts AS (
 ),
 food_entry_counts AS (
   SELECT user_id, provider_id, count() AS count
-  FROM postgres_fitness.food_entry FINAL
+  FROM current_food_entries
   WHERE _peerdb_is_deleted = 0
   GROUP BY user_id, provider_id
 ),
 health_event_counts AS (
   SELECT user_id, provider_id, count() AS count
-  FROM postgres_fitness.health_event FINAL
+  FROM current_health_events
   WHERE _peerdb_is_deleted = 0
   GROUP BY user_id, provider_id
 ),
 nutrition_daily_counts AS (
   SELECT user_id, provider_id, uniqExact(date) AS count
-  FROM postgres_fitness.food_entry FINAL
+  FROM current_food_entries
   WHERE _peerdb_is_deleted = 0
   GROUP BY user_id, provider_id
 ),
 clinical_record_counts AS (
   SELECT user_id, provider_id, count() AS count
-  FROM postgres_fitness.clinical_record FINAL
+  FROM current_clinical_records
   WHERE _peerdb_is_deleted = 0
   GROUP BY user_id, provider_id
 ),
