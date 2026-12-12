@@ -226,7 +226,13 @@ describe("metric stream scoped deletion identity (integration)", () => {
             client.command({
               ...options,
               ...(options.query.startsWith(`INSERT INTO ${METRIC_STREAM_TABLE} (`)
-                ? { query_id: queryId }
+                ? {
+                    query_id: queryId,
+                    clickhouse_settings: {
+                      ...options.clickhouse_settings,
+                      log_query_views: 1,
+                    },
+                  }
                 : {}),
             }),
         },
@@ -257,17 +263,18 @@ describe("metric stream scoped deletion identity (integration)", () => {
       );
 
       await client.command({ query: "SYSTEM FLUSH LOGS" });
+      // query_log read_rows includes materialized-view reads; subtract query_views_log to measure source rows only.
       const stats = await client.query({
-        query: `SELECT read_rows FROM system.query_log
-          WHERE query_id = {queryId:String} AND type = 'QueryFinish'`,
+        query: `SELECT read_rows - (SELECT sum(read_rows) FROM system.query_views_log WHERE initial_query_id={queryId:String} AND status='QueryFinish') AS source_rows
+          FROM system.query_log WHERE query_id={queryId:String} AND type='QueryFinish'`,
         query_params: { queryId },
         format: "JSONEachRow",
       });
       const reads = z
-        .array(z.object({ read_rows: z.coerce.number().positive() }))
+        .array(z.object({ source_rows: z.coerce.number().positive() }))
         .parse(await stats.json());
       expect(reads).toHaveLength(1);
-      expect(reads[0]?.read_rows).toBeLessThan(fixtureRows / 2);
+      expect(reads[0]?.source_rows).toBeLessThan(fixtureRows / 2);
     } finally {
       await client.command({
         query: `ALTER TABLE ${METRIC_STREAM_TABLE} DELETE
@@ -665,6 +672,82 @@ describe("metric stream scoped deletion identity (integration)", () => {
         query: `ALTER TABLE ${METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE} DELETE
           WHERE event_id IN {ids:Array(UUID)} SETTINGS mutations_sync = 1`,
         query_params: { ids: deletes.map((event) => event.eventId) },
+      });
+    }
+  });
+
+  it("fences only older writes in a mixed batch around a delete revision, even on replay", async () => {
+    const userId = randomUUID();
+    const providerId = "prewhere-real-test";
+    const deletionRevision = "2000000000000001";
+    const olderRevision = "2000000000000000";
+    const newerRevision = "2000000000000002";
+    const deletion = createCurrentMetricStreamDeletedEvent(
+      { userId, providerId, channel: "heart_rate", externalId: "scope-1" },
+      deletionRevision,
+    );
+    const older = createCurrentMetricStreamEvent(
+      {
+        id: randomUUID(),
+        userId,
+        providerId,
+        externalId: "scope-1",
+        recordedAt: "2026-06-08T12:00:00.000Z",
+        sourceType: "api",
+        channel: "heart_rate",
+        scalar: 72,
+      },
+      olderRevision,
+    );
+    const newer = createCurrentMetricStreamEvent(
+      {
+        id: randomUUID(),
+        userId,
+        providerId,
+        externalId: "scope-1",
+        recordedAt: "2026-06-08T12:00:00.000Z",
+        sourceType: "api",
+        channel: "heart_rate",
+        scalar: 73,
+      },
+      newerRevision,
+    );
+    const readStates = async () => {
+      const result = await client.query({
+        query: `SELECT id, is_deleted FROM ${METRIC_STREAM_TABLE} FINAL
+          WHERE id IN {ids:Array(UUID)} ORDER BY id`,
+        query_params: { ids: [older.id, newer.id] },
+        format: "JSONEachRow",
+      });
+      const rows = z
+        .array(z.object({ id: z.uuid(), is_deleted: z.number() }))
+        .parse(await result.json());
+      const byId = new Map(rows.map((row) => [row.id, row.is_deleted]));
+      return { older: byId.get(older.id), newer: byId.get(newer.id) };
+    };
+
+    try {
+      await applyMetricStreamEventsToClickHouse(client, [deletion]);
+      await applyMetricStreamEventsToClickHouse(client, [older, newer]);
+      expect(await readStates()).toEqual({ older: 1, newer: 0 });
+
+      await applyMetricStreamEventsToClickHouse(client, [older, newer]);
+      expect(await readStates()).toEqual({ older: 1, newer: 0 });
+    } finally {
+      await client.command({
+        query: `ALTER TABLE ${METRIC_STREAM_TABLE} DELETE
+          WHERE user_id = {userId:UUID} SETTINGS mutations_sync = 1`,
+        query_params: { userId },
+      });
+      await client.command({
+        query: `ALTER TABLE ${METRIC_STREAM_DELETE_SCOPE_TABLE} DELETE
+          WHERE user_id = {userId:UUID} SETTINGS mutations_sync = 1`,
+        query_params: { userId },
+      });
+      await client.command({
+        query: `ALTER TABLE ${METRIC_STREAM_DELETE_ACKNOWLEDGEMENT_TABLE} DELETE
+          WHERE event_id = {eventId:UUID} SETTINGS mutations_sync = 1`,
+        query_params: { eventId: deletion.eventId },
       });
     }
   });

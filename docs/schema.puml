@@ -1261,6 +1261,17 @@ entity "processing_alert_dismissal" {
   dismissed_at : timestamp
 }
 
+entity "processing_dataset_state" {
+  * operation_id : uuid <<PK>>
+  * dataset_key : text <<PK>>
+  --
+  has_output : boolean
+  analytics_sequence : bigint
+  analytics_status : text
+  cache_sequence : bigint
+  cache_status : text
+}
+
 entity "processing_flow_marker" {
   * id : uuid <<PK>>
   --
@@ -1507,6 +1518,7 @@ external_client ||--o{ external_link
 user_profile ||--o{ external_link
 user_profile ||--o{ processing_alert_dismissal
 processing_operation ||--o{ processing_alert_dismissal
+processing_operation ||--o{ processing_dataset_state
 processing_operation ||--o{ processing_flow_marker
 processing_operation ||--o{ processing_metric_stream_batch
 user_profile ||--o{ processing_operation

@@ -1980,6 +1980,23 @@ table fitness.processing_alert_dismissal {
   }
 }
 
+table fitness.processing_dataset_state {
+  operation_id uuid [not null]
+  dataset_key text [not null]
+  has_output boolean [not null, default: false]
+  analytics_sequence bigint
+  analytics_status text
+  cache_sequence bigint
+  cache_status text
+
+  indexes {
+    (operation_id, dataset_key) [pk]
+
+    (operation_id, dataset_key) [name: 'processing_dataset_state_awaiting_analytics_idx']
+    (operation_id, dataset_key) [name: 'processing_dataset_state_awaiting_cache_refresh_idx']
+  }
+}
+
 table fitness.processing_flow_marker {
   id uuid [pk, not null, default: `gen_random_uuid()`]
   operation_id uuid [not null]
@@ -2087,6 +2104,7 @@ table fitness.processing_stage_event {
     (operation_id, sequence) [name: 'processing_stage_event_operation_sequence_idx']
     (operation_id, stage, dataset_key, output_path, model_name, sequence) [name: 'processing_stage_event_latest_idx']
     (dataset_key, sequence) [name: 'processing_stage_event_dataset_sequence_idx']
+    (stage, operation_id, dataset_key, sequence, status) [name: 'processing_stage_event_stage_summary_idx']
 
 
 
@@ -2425,6 +2443,8 @@ ref external_link_user_id_user_profile_id_fk: fitness.external_link.user_id > fi
 ref processing_alert_dismissal_user_fk: fitness.processing_alert_dismissal.user_id > fitness.user_profile.id [delete: cascade, update: no action]
 
 ref processing_alert_dismissal_operation_fk: fitness.processing_alert_dismissal.operation_id > fitness.processing_operation.id [delete: cascade, update: no action]
+
+ref processing_dataset_state_operation_fk: fitness.processing_dataset_state.operation_id > fitness.processing_operation.id [delete: cascade, update: no action]
 
 ref processing_flow_marker_operation_fk: fitness.processing_flow_marker.operation_id > fitness.processing_operation.id [delete: cascade, update: no action]
 

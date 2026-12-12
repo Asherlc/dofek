@@ -16,7 +16,7 @@ describe("clickHouseMigrations", () => {
     expect(migrations.at(0)?.id).toBe("0001_clickhouse_analytics_schema_cleanup");
     const migrationIds = migrations.map((migration) => migration.id);
     expect(new Set(migrationIds).size).toBe(migrationIds.length);
-    expect(migrationIds.slice(-26)).toEqual([
+    expect(migrationIds.slice(-27)).toEqual([
       "0112_remove_healthspan",
       "0113_activity_fit_recovery_error",
       "0114_normalized_power_projection",
@@ -43,6 +43,7 @@ describe("clickHouseMigrations", () => {
       "0138_activity_sensor_replay_at",
       "0139_confirmed_recording_activity_id",
       "0140_daily_health_measurement",
+      "0141_inventory_provider_changes",
     ]);
     expect(migrations.find((migration) => migration.id === "0120_ghost_track_index")).toMatchObject(
       {
@@ -481,6 +482,24 @@ describe("clickHouseMigrations", () => {
       statements: [
         "ALTER TABLE postgres_fitness.food_entry ADD COLUMN IF NOT EXISTS source_account_key Nullable(String)",
       ],
+    });
+    expect(
+      migrations.find((migration) => migration.id === "0141_inventory_provider_changes"),
+    ).toMatchObject({
+      id: "0141_inventory_provider_changes",
+      statements: expect.arrayContaining([
+        "ALTER TABLE postgres_fitness.food_entry ADD INDEX IF NOT EXISTS inventory_id_bloom id TYPE bloom_filter(0.001) GRANULARITY 1",
+        "ALTER TABLE postgres_fitness.health_event ADD INDEX IF NOT EXISTS inventory_id_bloom id TYPE bloom_filter(0.001) GRANULARITY 1",
+        "ALTER TABLE postgres_fitness.clinical_record ADD INDEX IF NOT EXISTS inventory_id_bloom id TYPE bloom_filter(0.001) GRANULARITY 1",
+        expect.stringContaining("CREATE VIEW IF NOT EXISTS analytics.inventory_keys_food_entry"),
+        expect.stringContaining(
+          "CREATE MATERIALIZED VIEW IF NOT EXISTS analytics.provider_change_previous_food_entry",
+        ),
+        expect.stringContaining("CREATE VIEW IF NOT EXISTS analytics.inventory_keys_health_event"),
+        expect.stringContaining(
+          "CREATE VIEW IF NOT EXISTS analytics.inventory_keys_clinical_record",
+        ),
+      ]),
     });
   });
 

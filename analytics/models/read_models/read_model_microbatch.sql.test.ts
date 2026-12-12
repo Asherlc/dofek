@@ -37,6 +37,7 @@ describe("production analytics read-model build", () => {
       "activity_source_records",
       "activity_duplicate_matches",
       "activity_duplicate_groups",
+      "activity_member_sensor_counts",
       "deduped_activities",
       "deduped_activity_members",
       "activity_sensor_sample",
@@ -102,6 +103,7 @@ describe("production analytics read-model build", () => {
       "activity_source_records",
       "activity_duplicate_matches",
       "activity_duplicate_groups",
+      "activity_member_sensor_counts",
       "deduped_activities",
       "activity_pace_curve",
       "activity_heart_rate_distribution",
@@ -221,7 +223,8 @@ describe("production analytics read-model build", () => {
     expect(sql).toContain("engine='ReplacingMergeTree(refresh_version)'");
     expect(sql).toContain("ref('activity_source_records')");
     expect(sql).toContain("assumeNotNull(merged.group_id) AS activity_id");
-    expect(sql).toContain("ref('deduped_sensor')");
+    expect(sql).toContain("ref('activity_member_sensor_counts')");
+    expect(sql).not.toContain("ref('deduped_sensor')");
     expect(sql).toContain("current_deduped_activities AS");
     expect(sql).toContain("member_activity_ids");
     expect(sql).toContain("'memberActivityId', toString(ranked.activity_id)");
@@ -246,6 +249,18 @@ describe("production analytics read-model build", () => {
     expect(normalizedSql).toContain(
       "ON scoped_current_deduped_activities.activity_id = existing_deduped_activities.activity_id AND scoped_current_deduped_activities.user_id = existing_deduped_activities.user_id",
     );
+  });
+
+  it("materializes incremental activity member sensor counts", () => {
+    const sql = readModel("activity_member_sensor_counts");
+
+    expect(sql).toContain("materialized='incremental'");
+    expect(sql).toContain("incremental_strategy='append'");
+    expect(sql).toContain("engine='ReplacingMergeTree(refresh_version)'");
+    expect(sql).toContain("order_by='(user_id, activity_id)'");
+    expect(sql).toContain("full_refresh=false");
+    expect(sql).toContain("activity_refresh_scope_enabled()");
+    expect(sql).not.toContain("activity_refresh_scope_ctes()");
   });
 
   it("breaks activity deduplication into conceptual domain stages", () => {

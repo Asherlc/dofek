@@ -317,24 +317,65 @@ docker service ps dofek_metric-stream-history-clickhouse-sink --no-trunc
 docker service ps dofek_metric-stream-history-r2-archive --no-trunc
 ```
 
-Check Redpanda consumer lag for each durable consumer group:
+Check broker consumer lag for all groups. For metric-stream, this covers the
+legacy, live and history sink and archive consumer groups. The three PeerDB
+flows `dofek_fitness_raw_analytics`, `dofek_provider_inventory_raw_analytics`
+and `dofek_sensor_priority_raw_analytics` listed in
+[the mirror contracts](../src/db/peerdb/mirror-contracts.ts) are PostgreSQL to
+ClickHouse mirrors rather than Kafka consumer groups, so they do not appear
+in this output:
 
 ```bash
-docker exec "$(docker ps --filter name=dofek_redpanda -q | head -n1)" \
-  rpk group describe metric-stream-clickhouse-sink metric-stream-r2-archive \
-  metric-stream-live-clickhouse-sink metric-stream-live-r2-archive \
-  metric-stream-history-clickhouse-sink metric-stream-history-r2-archive
+docker exec "$(docker ps -q --filter label=com.docker.swarm.service.name=dofek_kafka)" /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --all-groups
 ```
 
+Check PeerDB independently of Kafka. For each flow, compare per-flow marker
+parity by matching the latest `fitness.processing_flow_marker` row for that
+flow in PostgreSQL with a non-deleted row in the marker destination assigned
+to that flow in [the mirror contracts](../src/db/peerdb/mirror-contracts.ts).
+
+Exception for `dofek_sensor_priority_raw_analytics`. Do not assume a normal
+sensor marker is fresh. Prove freshness only with the canonical deploy
+canary marker in its assigned destination
+(`processing_flow_marker_sensor_priority`). The canary must match the exact
+operation, dataset, flow, batch, and watermark. It must also have been
+written after the relevant change. Deploy verification writes that canary.
+Do not write a canary marker by hand to create freshness evidence. If no
+newer canary exists, verify the business rows independently.
+
+Also compare the latest business keys and tombstones
+(`_peerdb_is_deleted`) between PostgreSQL and the ClickHouse destination
+for that flow. Scope each comparison to the actual key. Use `id` where the
+mirror carries one. Use `(provider_id, channel)` for
+`sensor_provider_priority`. That mirror has no `id` or `user_id`. A marker
+in another flow destination table does not prove this flow crossed its
+fence.
+
 Alert on both absolute lag and lag growth rate. A large shrinking backlog and a
-smaller growing backlog require different responses. The ClickHouse sink also
-emits `metric_stream.consumer_batch` with `consumer_lag`,
-`sink_duration_ms`, `consumer_lag_growth_per_second`,
-`average_batch_event_cost_ms`, `deletion_event_count`, and
-`deletion_events_per_second`; alerting must cover sink latency and delete rate,
-not only batch commits. KafkaJS exposes the batch high watermark and requires
-manual offset resolution before commit when `eachBatchAutoResolve` is disabled;
-see its [consumer documentation](https://kafka.js.org/docs/consuming#eachbatch).
+smaller growing backlog require different responses. The ClickHouse sink logs
+`metric_stream.consumer_batch` in
+[redpanda-consumer.ts](../src/metric-stream/redpanda-consumer.ts) with `topic`,
+`partition`, `first_offset`, `last_offset`, `high_watermark`, `consumer_lag`,
+`consumer_lag_growth_per_second`, `event_count`, `deletion_event_count`,
+`sink_duration_ms`, `oldest_record_age_ms`, `average_batch_event_cost_ms` and
+`deletion_events_per_second`. `consumer_lag` is the high watermark minus the
+last delivered offset minus one. `oldest_record_age_ms` is the age of the
+oldest broker timestamp in the delivered batch at processing time. Record age
+is not committed lag and is not serving latency. Prove committed progress
+from the broker group offset against the topic head. Prove serving from
+fresh ClickHouse rows. Alerting must still cover sink latency and delete
+rate and not only batch commits. Compare committed broker offsets, record
+age, archive freshness, published model freshness and cache visibility
+separately because no one signal substitutes for another. Analytics
+publication contention appears as
+`analytics_query_owner.advisory_lock_timing` in
+[analytics-query-owner.ts](../src/analytics/analytics-query-owner.ts), which
+logs `advisory_lock_wait_ms` and `advisory_lock_hold_ms` after the
+`metric-stream-source` session is released. A null `advisory_lock_hold_ms`
+means lock acquisition failed. KafkaJS exposes the batch high watermark
+and requires manual offset resolution before commit when
+`eachBatchAutoResolve` is disabled. See its
+[consumer documentation](https://kafka.js.org/docs/consuming#eachbatch).
 
 Check ClickHouse freshness:
 
@@ -354,11 +395,15 @@ docker service logs --since 15m dofek_metric-stream-history-r2-archive
 The freshness checks must cover:
 
 - Redpanda broker reachability.
-- Consumer lag for each legacy/live/history ClickHouse sink and archive group.
+- Consumer lag for each legacy, live and history ClickHouse sink and archive group.
+- PeerDB per-flow marker parity with a fresh canonical deploy canary for
+  the sensor-priority flow, latest business keys and tombstones for each
+  flow, checked independently of Kafka.
 - Newest R2 archive object age for each topic with recent traffic.
 - Newest `ingest.metric_stream.recorded_at` in ClickHouse.
 - Newest dbt analytics rows that depend on metric stream, especially
   `analytics.daily_activity_load` and `analytics.daily_strain`.
+- Cache visibility for the affected datasets after the published model advances.
 
 Do not declare a sink backlog resolved from service health alone. Prove that
 the committed offset reaches the topic head, publish a fresh post-drain message

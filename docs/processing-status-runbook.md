@@ -36,6 +36,122 @@ writes the ClickHouse receipt only after applying the preceding metric events.
 The Postgres `processing_queue_outbox` contains reconciliation work identifiers
 only; it never contains metric payloads.
 
+## Processing dataset state backfill
+
+The append-only ledger remains authoritative while this work runs and
+existing readers continue to use it.
+The table and triggers are defined in
+[migration 0209](../drizzle/0209_processing_dataset_state.sql)
+and the backfill is
+[the operator script](../scripts/backfill-processing-dataset-state.sql).
+Run the script manually in bounded chunks rather than inline
+during deployment.
+Connect using the approved psql environment and verify the
+destination database in that session before running any write.
+
+### Run one chunk at a time
+
+Run commands from the repository root.
+Use the previous chunk end as the starting cursor and fetch the
+next ids in order.
+For the first chunk omit the `WHERE id > ...` filter so the
+minimum UUID is included.
+
+```sql
+SELECT id
+FROM fitness.processing_operation
+ORDER BY id
+LIMIT 500;
+```
+
+For later chunks start after the previous chunk end.
+
+```sql
+SELECT id
+FROM fitness.processing_operation
+WHERE id > '<previous-last-id>'::uuid
+ORDER BY id
+LIMIT 500;
+```
+
+Take the first returned id as `first_id` and the last returned
+id as `last_id` for the chunk.
+
+```bash
+psql -v ON_ERROR_STOP=1 \
+  -v first_id='<first-id>' \
+  -v last_id='<last-id>' \
+  -f scripts/backfill-processing-dataset-state.sql
+```
+
+Stop on the first error and resolve it before running another
+chunk.
+Repeating a completed chunk is safe because output evidence can
+only be added and a stage can only advance to a newer sequence
+with its matching status.
+Coordinate chunk timing with account erasure and do not run a
+chunk for an account while its erasure is in progress.
+Watch write volume and lock waits during each chunk and pause
+if normal processing is being delayed.
+
+### Check the chunk in the same snapshot
+
+Run both directions of the comparison in one psql session
+inside a repeatable read transaction so the grouped rows and
+the state rows come from the same snapshot.
+In a copy of the script keep the queries through the grouped
+result and replace the final insert with the comparison below.
+
+```sql
+SELECT operation_id, dataset_key, has_output,
+  analytics_sequence, analytics_status,
+  cache_sequence, cache_status
+FROM grouped
+EXCEPT ALL
+SELECT operation_id, dataset_key, has_output,
+  analytics_sequence, analytics_status,
+  cache_sequence, cache_status
+FROM fitness.processing_dataset_state
+WHERE operation_id >= :'first_id'::uuid
+  AND operation_id <= :'last_id'::uuid;
+```
+
+Run the same comparison with the sides reversed and require
+zero rows in both directions.
+Then check the awaiting and without output totals for the
+chunk below.
+The awaiting totals are candidates before the ingest, CDC and
+user gates.
+
+```sql
+SELECT
+  count(*) FILTER (WHERE has_output AND
+    coalesce(analytics_status, '') NOT IN
+      ('succeeded', 'skipped', 'failed', 'cancelled'))
+    AS awaiting_analytics_candidates,
+  count(*) FILTER (WHERE has_output AND
+    analytics_status IN ('succeeded', 'skipped') AND
+    coalesce(cache_status, '') NOT IN
+      ('succeeded', 'skipped', 'failed', 'cancelled'))
+    AS awaiting_cache_refresh_candidates,
+  count(*) FILTER (WHERE NOT has_output) AS without_output
+FROM fitness.processing_dataset_state
+WHERE operation_id >= :'first_id'::uuid
+  AND operation_id <= :'last_id'::uuid;
+```
+
+### Finish the full range
+
+Continue until the full operation range is covered and validated.
+Change readers only in a later release after coverage and chunk
+checks pass for the full range.
+Rollback uses the old ledger readers because they do not depend
+on this table.
+PostgreSQL documentation covers
+[trigger definition](https://www.postgresql.org/docs/current/trigger-definition.html)
+and
+[INSERT ON CONFLICT](https://www.postgresql.org/docs/current/sql-insert.html#sql-on-conflict).
+
 ## Runtime Progression
 
 1. The provider/import worker records ingest lifecycle events and an output

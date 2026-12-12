@@ -1,5 +1,88 @@
 # Production Incident Baseline
 
+2026-12-12 18:12:46 UTC. [Terraform Apply](https://github.com/Asherlc/dofek/actions/runs/49008206224/job/150741532020)
+failed with first fatal "Failed to request discovery document" while getting
+https://app.terraform.io/.well-known/terraform.json after 4 attempts. The stack
+job was skipped and the underlying connectivity cause remains unresolved.
+Pending server receipt 8499735804 for b0692204f blocked later release admission
+including [45cae50fe](https://github.com/Asherlc/dofek/actions/runs/49030479423/job/150813067838),
+so users stayed on the prior server. At 21:56 UTC the original run was verified
+terminal and both web replicas and the worker were running healthy on successful
+receipt 8491840533 (8691ee9bb), with no failed candidate live. Only the never-live
+receipt 8499735804 was marked inactive using the
+[publication recovery runbook](../deploy/README.md#publication-recovery), and all
+118 records were rechecked with none unresolved. HCP reachability remains open
+before infrastructure releases. The data PR had no infrastructure diff from the
+live release, and the canonical web-stack is available if HCP is unavailable.
+
+## 2026-12-12 (UTC) — Analytics worker blocked the live sink and provider inventory counts diverged
+
+- **Impact and evidence.** The analytics worker blocked the live ClickHouse sink.
+  The live sink committed offset stayed at 311664712 from 15:29 to 15:36 UTC and
+  lag reached 958241 at 15:32. The Axiom batch finished at 15:37:12 after 548.14s.
+  At 16:36 UTC `pg_blocking_pids` again showed a 506s advisory wait behind
+  analytics. The broker caught up at 16:41:05 UTC at offset 312726044.
+  [Freshness checks](metric-stream-redpanda-r2-runbook.md#freshness-checks)
+- **Cause.** Source query discovery took 89.3s and `deduped_activities` spanned
+  about 321M sensor rows. The evidence does not attribute every second of the
+  batch or the later advisory wait to one query. This was a visibility delay.
+  No data loss was established.
+- **Local change and follow-up.** Local discovery, scope and grouping changes
+  address the source query path. They have not been deployed. After release,
+  monitor live sink lag and advisory waits during analytics runs and verify
+  the committed offset advances to the topic head.
+  [Metric stream runbook](metric-stream-redpanda-r2-runbook.md#freshness-checks)
+- **Provider inventory discrepancy.** At 16:22 UTC production PostgreSQL held
+  613 food entries and 772 health events while ClickHouse held 614 and 1029
+  active FINAL rows. The difference was 1 food and 257 health tombstones.
+  Each tombstone carried a zero UUID and an empty provider and shared an id
+  with a real row under another sorting key. Confirmed extra counts appeared
+  in three served `provider_stats` pairs. The latest version by id matched
+  the PostgreSQL digest. New readers that select the latest version by id
+  were tested locally. None of the three pairs was dirty at 16:29 UTC.
+  No production mutation was made.
+- **Provider change state and remaining work.** The materialized views in
+  [0059_provider_change_state.ts](../src/db/clickhouse-migrations/0059_provider_change_state.ts)
+  key changes by the incoming user and provider. A correction to a new sorting
+  key does not dirty the old key. ClickHouse documents this replacement risk
+  in its [PostgreSQL to ClickHouse modeling guidance](https://clickhouse.com/blog/postgres-to-clickhouse-data-modeling-tips-v2).
+  After deployment, invalidate the old keys and run a verified targeted
+  refresh for the affected pairs. Check raw erasure separately.
+- **Terraform discovery.** The automatic Terraform discovery timed out at
+  07:33 UTC in [run 48947293850](https://github.com/Asherlc/dofek/actions/runs/48947293850)
+  and remains unresolved. Local Terraform 1.16.6 HCP discovery also timed
+  out at TCP before TLS, and the local role rollout remains blocked. A
+  separate web release
+  [48945945147](https://github.com/Asherlc/dofek/actions/runs/48945945147)
+  was verified by 08:10 UTC. Check discovery from the affected runner before
+  the next infrastructure release.
+- **CI verification blocker for PR 3703.** At 17:48–17:49 UTC on Dec 12, the
+  [Metro](https://github.com/Asherlc/dofek/actions/runs/49004266676/job/150733078458)
+  and [Storybook](https://github.com/Asherlc/dofek/actions/runs/49004266676/job/150733819319)
+  jobs stopped in the shared `load-infisical-secrets` action. The first fatal
+  error came from `infisical login` with HTTP 401 “Access denied: OIDC claim
+  not allowed.” The production identity requires the main branch and an
+  approved workflow on main. Pull request builds cannot authenticate under
+  that policy. This blocked CI verification. No production availability
+  impact was established. Retain the restriction. The trusted build
+  isolation from [PR 3702](https://github.com/Asherlc/dofek/pull/3702) on
+  `9f4368b69` subsequently passed Metro and both Storybook jobs in
+  [run 49008677816](https://github.com/Asherlc/dofek/actions/runs/49008677816),
+  with the existing OIDC restriction intact.
+- **iOS CI verification blocker.** At 18:27 UTC the hosted macOS
+  [iOS job](https://github.com/Asherlc/dofek/actions/runs/49008677816/job/150743160393)
+  stopped in **Install CocoaPods dependencies**, running
+  `cd packages/mobile/ios && pod install`. The first fatal line was
+  `[!] CDN: trunk Repo update failed - 21 error(s)`. ReachabilitySwift
+  specs on `cdn.jsdelivr.net` reported “Couldn't resolve host name”, and
+  the log shows CocoaPods adding trunk even after restoring Pods. The
+  [watchOS job](https://github.com/Asherlc/dofek/actions/runs/49008677816/job/150743160520)
+  had the same exact failure at 18:37 UTC. Independently, the exact podspec
+  URL returned HTTP 200 locally.
+  Verification was blocked and no production impact was established. The
+  runner DNS cause remains unresolved. Verify the hosted `pod install`.
+  No bypass was used.
+
 ## 2026-12-11 (UTC) — Overview nutrition read was slow
 
 - **Impact and attribution.** At 17:26 UTC, the Overview nutrition read took about

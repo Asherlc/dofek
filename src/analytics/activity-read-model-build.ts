@@ -175,14 +175,29 @@ export async function countActivePeerDbProviderRows(
         SELECT count() AS active_count FROM postgres_fitness.sleep_session FINAL
           WHERE user_id = {userId:UUID} AND provider_id = {providerId:String} AND _peerdb_is_deleted = 0
         UNION ALL
-        SELECT count() AS active_count FROM postgres_fitness.food_entry FINAL
-          WHERE user_id = {userId:UUID} AND provider_id = {providerId:String} AND _peerdb_is_deleted = 0
+        SELECT count() AS active_count FROM (
+          SELECT user_id, provider_id, _peerdb_is_deleted
+          FROM postgres_fitness.food_entry FINAL
+          WHERE id IN (SELECT id FROM postgres_fitness.food_entry WHERE user_id = {userId:UUID} AND provider_id = {providerId:String})
+          ORDER BY _peerdb_version DESC
+          LIMIT 1 BY id
+        ) WHERE user_id = {userId:UUID} AND provider_id = {providerId:String} AND _peerdb_is_deleted = 0
         UNION ALL
-        SELECT count() AS active_count FROM postgres_fitness.health_event FINAL
-          WHERE user_id = {userId:UUID} AND provider_id = {providerId:String} AND _peerdb_is_deleted = 0
+        SELECT count() AS active_count FROM (
+          SELECT user_id, provider_id, _peerdb_is_deleted
+          FROM postgres_fitness.health_event FINAL
+          WHERE id IN (SELECT id FROM postgres_fitness.health_event WHERE user_id = {userId:UUID} AND provider_id = {providerId:String})
+          ORDER BY _peerdb_version DESC
+          LIMIT 1 BY id
+        ) WHERE user_id = {userId:UUID} AND provider_id = {providerId:String} AND _peerdb_is_deleted = 0
         UNION ALL
-        SELECT count() AS active_count FROM postgres_fitness.clinical_record FINAL
-          WHERE user_id = {userId:UUID} AND provider_id = {providerId:String} AND _peerdb_is_deleted = 0
+        SELECT count() AS active_count FROM (
+          SELECT user_id, provider_id, _peerdb_is_deleted
+          FROM postgres_fitness.clinical_record FINAL
+          WHERE id IN (SELECT id FROM postgres_fitness.clinical_record WHERE user_id = {userId:UUID} AND provider_id = {providerId:String})
+          ORDER BY _peerdb_version DESC
+          LIMIT 1 BY id
+        ) WHERE user_id = {userId:UUID} AND provider_id = {providerId:String} AND _peerdb_is_deleted = 0
       )`,
     format: "JSONEachRow",
     query_params: { userId, providerId },

@@ -198,6 +198,133 @@ describe("runMetricStreamEventConsumer", () => {
     );
   });
 
+  it("reports oldest record age from the minimum valid message timestamp across the batch", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_700_000_006_000);
+    const value = Buffer.from(JSON.stringify(event));
+    const consumer = {
+      connect: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      run: vi.fn(async (options) => {
+        await options.eachBatch({
+          batch: {
+            topic: "metric-stream-v1",
+            partition: 2,
+            messages: [
+              { offset: "20", timestamp: "1700000003000", value },
+              { offset: "21", timestamp: "1700000001000", value: null },
+              { offset: "22", timestamp: "not-a-number", value },
+              { offset: "23", timestamp: "-1000", value },
+              { offset: "24", timestamp: "", value },
+              { offset: "25", value },
+              { offset: "26", timestamp: "1700000009000", value },
+              { offset: "27", timestamp: "1700000000000", value: Buffer.from("{not-json") },
+            ],
+          },
+          commitOffsetsIfNecessary: vi.fn(async () => undefined),
+          heartbeat: vi.fn(async () => undefined),
+          resolveOffset: vi.fn(),
+        });
+      }),
+    };
+
+    await runMetricStreamEventConsumer({
+      consumer,
+      handleEvents: vi.fn(async () => undefined),
+      quarantine: {
+        connect: vi.fn(async () => undefined),
+        write: vi.fn(async () => undefined),
+      },
+      topic: "metric-stream-v1",
+    });
+
+    expect(loggerInfo).toHaveBeenCalledWith(
+      "metric_stream.consumer_batch",
+      expect.objectContaining({ oldest_record_age_ms: 6_000 }),
+    );
+  });
+
+  it("clamps a future oldest timestamp to zero and reports null when no timestamp is valid", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_700_000_006_000);
+    const value = Buffer.from(JSON.stringify(event));
+    const consumer = {
+      connect: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      run: vi.fn(async (options) => {
+        for (const messages of [
+          [{ offset: "30", timestamp: "1700000011000", value }],
+          [
+            { offset: "31", timestamp: "Infinity", value },
+            { offset: "32", timestamp: "-1", value },
+            { offset: "33", value },
+            { offset: "34", timestamp: "", value: null },
+          ],
+        ]) {
+          await options.eachBatch({
+            batch: { topic: "metric-stream-v1", partition: 2, messages },
+            commitOffsetsIfNecessary: vi.fn(async () => undefined),
+            heartbeat: vi.fn(async () => undefined),
+            resolveOffset: vi.fn(),
+          });
+        }
+      }),
+    };
+
+    await runMetricStreamEventConsumer({
+      consumer,
+      handleEvents: vi.fn(async () => undefined),
+      quarantine: {
+        connect: vi.fn(async () => undefined),
+        write: vi.fn(async () => undefined),
+      },
+      topic: "metric-stream-v1",
+    });
+
+    expect(loggerInfo).toHaveBeenCalledWith(
+      "metric_stream.consumer_batch",
+      expect.objectContaining({ oldest_record_age_ms: 0 }),
+    );
+    expect(loggerInfo).toHaveBeenLastCalledWith(
+      "metric_stream.consumer_batch",
+      expect.objectContaining({ oldest_record_age_ms: null }),
+    );
+  });
+
+  it("reports oldest record age for a large batch without spreading its messages", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_700_000_005_000);
+    const message = { offset: "0", timestamp: "1700000000000", value: null };
+    const consumer = {
+      connect: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      run: vi.fn(async (options) => {
+        await options.eachBatch({
+          batch: {
+            topic: "metric-stream-v1",
+            partition: 2,
+            messages: Array.from({ length: 200_000 }, () => message),
+          },
+          commitOffsetsIfNecessary: vi.fn(async () => undefined),
+          heartbeat: vi.fn(async () => undefined),
+          resolveOffset() {},
+        });
+      }),
+    };
+
+    await runMetricStreamEventConsumer({
+      consumer,
+      handleEvents: vi.fn(async () => undefined),
+      quarantine: {
+        connect: vi.fn(async () => undefined),
+        write: vi.fn(async () => undefined),
+      },
+      topic: "metric-stream-v1",
+    });
+
+    expect(loggerInfo).toHaveBeenCalledWith(
+      "metric_stream.consumer_batch",
+      expect.objectContaining({ oldest_record_age_ms: 5_000 }),
+    );
+  });
+
   it("reports lag from the consumed offset when a tombstone follows valid data", async () => {
     const consumer = {
       connect: vi.fn(async () => undefined),
@@ -473,6 +600,7 @@ describe("runMetricStreamEventConsumer", () => {
     ).rejects.toThrow("sink failed");
 
     expect(resolveOffset).not.toHaveBeenCalled();
+    expect(loggerInfo).not.toHaveBeenCalled();
   });
 
   it("skips tombstone messages and does not call the handler for empty batches", async () => {
