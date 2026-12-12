@@ -1,5 +1,20 @@
 # Production Incident Baseline
 
+## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength requests still built source links for every group
+
+- **Impact.** At 06:04 UTC the median of three Axiom connector requests each was 605 ms for Trends, 869 ms for activity search
+  and 886 ms for detailed Strength. After a pause, the same 90-day Strength request took 1,883 ms.
+- **Cause and fix.** A separate PostgreSQL plan spent 1,440 of 1,713 ms building links for 1,961 groups. Limiting the lookup
+  to the requested activities’ member IDs took 284 ms in one read-only probe. All 288 rows matched. Check the full connector
+  again after deployment, including the first request after a pause.
+- **Releases.** The [sensor rollout](https://github.com/Asherlc/dofek/actions/runs/48929837702/job/150494988830)
+  verified 11582a2ab at 05:22 UTC (8489871232). The [Strength rollout](https://github.com/Asherlc/dofek/actions/runs/48933855260/job/150509185301)
+  verified 348fbf4f2 at 06:03 (8490399021). Both used the manual web-stack workflow.
+- **Remaining risk.** [Terraform initialization](https://github.com/Asherlc/dofek/actions/runs/48930663658/job/150492343651)
+  again timed out during HCP discovery before automatic stack deployment. We marked 8489771588 inactive after verifying web
+  and worker still matched 8488419730. Check discovery from the affected runner before the next infrastructure release.
+  The separate [signed iOS archive](https://github.com/Asherlc/dofek/actions/runs/48927752654/job/150482405630) reached its 30-minute limit.
+
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Slow Strength history lookup and blocked HCP releases
 
 - **Deployment and evidence.** PR #3693 [job](https://github.com/Asherlc/dofek/actions/runs/48917762027/job/150455878160) receipt
