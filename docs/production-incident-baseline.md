@@ -1,5 +1,43 @@
 # Production Incident Baseline
 
+## 2026-12-11 (UTC) — iOS provider detail waits for record counts
+
+- **Impact.** At 19:16:45 UTC an iOS provider detail request took 2.805 seconds. On
+  a foreground load, the app could already show its provider header but had to
+  wait for the shared response to display new history and processing status.
+  Previously loaded results could remain visible during refresh. The trace does
+  not establish what was already cached on the device.
+- **Evidence and cause.** `sync.providerStats` took 2.789 seconds. Its
+  `clickhouse.queue_wait` span took 2.410 seconds with both regular read slots
+  occupied in the same web process. ClickHouse traces identified the active
+  reads as the sleep episode lookup and daily oxygen and skin temperature
+  overlay, with engine times of 4.556 and 5.537 seconds. The count read from
+  `analytics.provider_stats FINAL` took 27 ms in ClickHouse and 134 ms over
+  the outbound HTTP request. `providerDetail.logs` and `processing.status`
+  finished their server work in 78 ms and 368 ms, respectively. The iOS batch
+  delivered these results only after counts finished. Job-specific sync-status
+  polling was absent from this request.
+  [Queue tracing](../packages/server/src/repositories/limited-activity-sensor-store.ts)
+  · [Count query](../packages/server/src/repositories/sync-repository.ts).
+- **Fix.** iOS requests counts separately from history and processing status.
+  The web server runs the same count query through its existing dashboard
+  queue. The complete counts still use the same read model, climbing record
+  totals, and cache. Both web-process queue limits and the workers' separate
+  database access remain in place. Web already streams batch results.
+  [iOS transport](../packages/mobile/lib/trpc-links.ts)
+  · [Web transport](../packages/web/src/lib/trpc.ts).
+- **Validation and follow-up.** An isolated replay held both regular slots
+  with controlled stand-ins for the long reads, used the iOS transport, and
+  executed the count query against local ClickHouse. History and status
+  delivery fell from 2.43 seconds to 0.38 seconds with simulated sibling
+  response times. The count query's queue wait fell from 2.41 seconds to below
+  1 ms. The workspace ClickHouse `system.query_log` recorded 3 ms of engine
+  time for the same normalized query in both runs. The count stayed 918.
+  With both dashboard slots held, history and status still arrived while counts
+  waited in the dashboard queue. After a release, compare foreground delivery,
+  the same count query's wait and execution time, and dashboard queue wait.
+  [Loading performance runbook](performance/loading-performance-runbook.md).
+
 ## 2026-12-11 (UTC) — Floating PeerDB catalog image interrupts CDC (DOFEK-SERVER-3B)
 
 - **Impact and recovery.** The CDC health monitor saw inactive PeerDB
