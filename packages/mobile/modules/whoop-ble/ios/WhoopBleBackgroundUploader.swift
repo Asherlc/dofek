@@ -29,8 +29,9 @@ final class WhoopBleBackgroundUploader: NSObject {
     private var lastError: String?
     private var lastUploadOutcome: WhoopUploadOutcome?
     private var metrics: WhoopUploadMetrics
+    private var telemetry: WhoopUploadAuthTelemetry
     private var tokenEpoch = 0
-    private var submitted: [String: (epoch: Int, attempt: Int)] = [:]
+    private var submitted: [String: WhoopUploadSubmission] = [:]
     private var submissionSequence = 0
     private var authRetriedEpoch: [String: Int] = [:]
     private var lastCaptureSchedule: Date?
@@ -43,11 +44,13 @@ final class WhoopBleBackgroundUploader: NSObject {
          removeBodyFile: @escaping (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) },
          now: @escaping () -> Date = Date.init,
          monotonicNow: @escaping () -> ContinuousClock.Instant = { .now },
-         writeIntervalBegin: WhoopQueueWriteBegin? = nil) throws {
+         writeIntervalBegin: WhoopQueueWriteBegin? = nil,
+         reportUploadAuthLog: @escaping WhoopUploadAuthLogHandler = { _ in }) throws {
         self.store = store; self.directory = directory; self.transport = transport; self.reportError = reportError
         self.reportUploadOutcome = reportUploadOutcome
         self.removeBodyFile = removeBodyFile
         self.writeIntervalBegin = writeIntervalBegin
+        self.telemetry = WhoopUploadAuthTelemetry(log: reportUploadAuthLog)
         self.now = now
         self.metrics = WhoopUploadMetrics(now: monotonicNow)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -74,33 +77,29 @@ final class WhoopBleBackgroundUploader: NSObject {
     }
 
     @discardableResult
-    func configure(userId: String, serverURL: String, token: String, headers: [String: String]) throws -> Bool {
-        let origin = try WhoopUploadResponse.validatedOrigin(serverURL)
-        guard !userId.isEmpty, !token.isEmpty, !token.contains("\r"), !token.contains("\n") else {
-            throw WhoopUploadError(message: "WHOOP upload requires a user ID and session token")
-        }
-        let forbidden = Set([
-            "authorization", "host", "cookie", "content-length", "content-type", "content-encoding", "connection", "transfer-encoding",
-        ])
-        guard headers.allSatisfy({
-            !forbidden.contains($0.key.lowercased()) && !$0.key.contains("\r") && !$0.key.contains("\n") &&
-                !$0.value.contains("\r") && !$0.value.contains("\n")
-        }) else {
-            throw WhoopUploadError(message: "WHOOP upload headers contain a reserved or invalid header")
-        }
+    func configure(userId: String, serverURL: String, token: String, headers: [String: String],
+                   diagnosticId: String? = nil) throws -> Bool {
+        let origin = try WhoopUploadRequest.validatedOrigin(serverURL, userId: userId, token: token, headers: headers)
         return try queue.sync {
             let binding = WhoopUploadBinding(userId: userId, serverURL: origin)
-            let changed = try store.binding != binding
+            let existingBinding = try store.binding
+            let changed = existingBinding != binding
+            let previousToken = self.token
+            let previousDiagnosticId = telemetry.diagnosticId
+            var rotatedIdentities: [String] = []
             if changed {
-                lastUploadOutcome = nil
-                metrics.resetReservations()
-                gzipSupport.removeAll()
+                lastUploadOutcome = nil; metrics.resetReservations(); gzipSupport.removeAll()
                 self.token = nil; self.headers = [:]
-                try cancelOwnedTasks()
+                // Capture identities to clear before store.configure purges them.
+                rotatedIdentities = try cancelOwnedTasks()
                 active.removeAll(); submitted.removeAll(); authRetriedEpoch.removeAll()
                 try removeBodies()
             }
             try store.configure(binding)
+            if changed && existingBinding != nil {
+                telemetry.logRotation(rotatedIdentities, previousDiagnosticId: previousDiagnosticId)
+            }
+            telemetry.logConfigured(previousToken: previousToken, newToken: token, diagnosticId: diagnosticId)
             metrics.acceptsUploadTiming = true
             tokenEpoch += 1
             self.token = token; self.headers = headers
@@ -132,8 +131,7 @@ final class WhoopBleBackgroundUploader: NSObject {
             }
             // Capture stays synchronous/durable; only scheduling work is coalesced.
             if lastCaptureSchedule.map({ now().timeIntervalSince($0) >= 5 }) ?? true {
-                lastCaptureSchedule = now()
-                schedule(partial: false)
+                lastCaptureSchedule = now(); schedule(partial: false)
             }
             return history
         }
@@ -174,16 +172,16 @@ final class WhoopBleBackgroundUploader: NSObject {
         metrics.resetReservations()
         token = nil; headers = [:]; blocked.removeAll()
         onStage(WhoopCleanupStage("uploader_cancel_tasks"))
-        try cancelOwnedTasks()
+        // Capture identities to clear before the store purge removes them.
+        let purgedIdentities = try cancelOwnedTasks()
+        let previousDiagnosticId = telemetry.diagnosticId
         if let cutoff {
             onStage(WhoopCleanupStage("uploader_advance_erasure_cutoff"))
             // Whole-account erase must cover staged rows even when malformed.
             try store.advanceErasureCutoff(to: cutoff, discardInbox: true)
         }
-        active.removeAll()
-        gzipSupport.removeAll()
-        tokenEpoch += 1; submitted.removeAll()
-        authRetriedEpoch.removeAll()
+        active.removeAll(); gzipSupport.removeAll()
+        tokenEpoch += 1; submitted.removeAll(); authRetriedEpoch.removeAll()
         retryAfter.removeAll()
         firstArrival.removeAll()
         lastSubmission.removeAll()
@@ -191,14 +189,13 @@ final class WhoopBleBackgroundUploader: NSObject {
         // Invalidate persisted completion identity even if file cleanup fails.
         onStage(WhoopCleanupStage("uploader_store_purge"))
         try store.purge(onStage: onStage)
+        telemetry.logPurged(purgedIdentities, previousDiagnosticId: previousDiagnosticId)
         onStage(WhoopCleanupStage("uploader_remove_bodies"))
         try removeBodies()
     }
 
     func purge(cutoff: Date) throws {
-        try queue.sync {
-            try disableLocked(cutoff: cutoff, onStage: { _ in })
-        }
+        try queue.sync { try disableLocked(cutoff: cutoff, onStage: { _ in }) }
     }
 
     func sampleCount(stream: WhoopUploadStream) throws -> Int {
@@ -237,12 +234,15 @@ final class WhoopBleBackgroundUploader: NSObject {
         DispatchQueue.main.async(execute: completion)
     }
 
-    private func cancelOwnedTasks() throws {
+    @discardableResult
+    private func cancelOwnedTasks() throws -> [String] {
         // Capture identities before purging. URLSession enumeration may finish after a new owner starts work.
         for identity in active { transport.cancel(identity: identity) }
-        for batch in try store.pendingBatches() where !active.contains(identity(batch)) {
+        let pending = try store.pendingBatches()
+        for batch in pending where !active.contains(identity(batch)) {
             transport.cancel(identity: identity(batch))
         }
+        return pending.map { identity($0) }
     }
 
     private func schedule(partial: Bool, refreshActive: Bool = false) {
@@ -261,16 +261,12 @@ final class WhoopBleBackgroundUploader: NSObject {
                 do {
                     let known = Set(try self.store.pendingBatches().map(self.identity))
                     self.metrics.retainReservations(known)
+                    self.telemetry.retainReservations(known)
                     for identity in identities where !known.contains(identity) {
                         self.transport.cancel(identity: identity)
                         self.active.remove(identity)
                     }
-                    do {
-                        for file in try FileManager.default.contentsOfDirectory(at: self.directory, includingPropertiesForKeys: nil)
-                        where !known.contains(file.deletingPathExtension().lastPathComponent) {
-                        do { try FileManager.default.removeItem(at: file) } catch { self.record(error) }
-                        }
-                    } catch { self.record(error) }
+                    WhoopUploadBody.removeOrphanedBodies(in: self.directory, known: known) { self.record($0) }
                     try self.submitAvailable(partial: partial, refreshActive: refreshActive)
                 } catch { self.record(error) }
                 self.reconciling = false
@@ -297,24 +293,16 @@ final class WhoopBleBackgroundUploader: NSObject {
                 let batch = reservation.batch
                 let identity = identity(batch)
                 guard !active.contains(identity) || refreshActive else { continue }
-                let route = stream.route
-                guard let url = URL(string: binding.serverURL + "/api/trpc/" + route) else {
-                    throw WhoopUploadError(message: "Invalid WHOOP upload URL")
-                }
-                var request = URLRequest(url: url)
-                request.httpMethod = "POST"
-                for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-                let (file, isGzip) = try WhoopUploadBody.write(
-                    reservation.body, to: directory.appendingPathComponent(identity), gzipSupported: gzipSupport[stream] == true,
-                    writeIntervalBegin: writeIntervalBegin, reportCompressionError: { record($0) }
-                )
-                if isGzip { request.setValue("gzip", forHTTPHeaderField: "Content-Encoding") }
+                let (request, file) = try WhoopUploadRequest.prepare(WhoopUploadRequest.Submission(
+                    serverURL: binding.serverURL, route: stream.route, token: token, headers: headers,
+                    body: reservation.body, directory: directory, identity: identity,
+                    gzipSupported: gzipSupport[stream] == true, writeIntervalBegin: writeIntervalBegin,
+                    reportCompressionError: { self.record($0) }))
                 submissionSequence += 1
                 guard transport.start(request: request, file: file, identity: identity, attempt: submissionSequence) else { continue }
                 active.insert(identity); lastSubmission[stream] = now()
-                submitted[identity] = (tokenEpoch, submissionSequence)
+                submitted[identity] = (tokenEpoch, submissionSequence, telemetry.diagnosticId)
+                telemetry.logRetrySubmitted(identity)
             } catch {
                 retryAfter[stream] = now().addingTimeInterval(30)
                 record(error)
@@ -367,12 +355,8 @@ final class WhoopBleBackgroundUploader: NSObject {
             outcome?.connectionLossRecoveryDuration = metrics.finishReservation(identity, stream: batch.stream, retired: retired)
             let failedAttemptId = metrics.removeFailedUploadAttempt(identity)
             if retired, outcome?.uploadAttempt != nil { outcome?.recoveredFromUploadAttemptId = failedAttemptId }
-            for file in WhoopUploadBody.existingCleanupFiles(in: directory, identity: identity) {
-                do { try removeBodyFile(file) } catch {
-                    outcome?.stage = "outbox_retired_cleanup_failed"
-                    cleanupError = error
-                }
-            }
+            cleanupError = WhoopUploadBody.removeRetiredBodies(in: directory, identity: identity, remove: removeBodyFile)
+            if cleanupError != nil { outcome?.stage = "outbox_retired_cleanup_failed" }
             retryAfter[batch.stream] = nil
             nextPartial = false
         } catch {
@@ -414,10 +398,19 @@ final class WhoopBleBackgroundUploader: NSObject {
 
 private extension WhoopBleBackgroundUploader {
     func reportOutcome(_ outcome: WhoopUploadOutcome) {
+        if outcome.outboxState == "retired" {
+            telemetry.logRetired(outcome.batchIdentity, submission: submitted[outcome.batchIdentity],
+                attemptId: outcome.uploadAttempt?.id)
+        }
         lastUploadOutcome = outcome
         metrics.recordUploadTiming(outcome)
         metrics.recordFailedUploadAttempt(outcome)
         reportUploadOutcome(outcome)
+    }
+
+    func logUnauthorized(identity: String, disposition: String, context: WhoopUploadCompletionContext) {
+        telemetry.logUnauthorized(identity, submission: submitted[identity], epoch: tokenEpoch,
+            disposition: disposition, attemptId: context.uploadAttempt?.id)
     }
 
     func validateResponse(
@@ -456,11 +449,13 @@ private extension WhoopBleBackgroundUploader {
                    submitted[identity]?.epoch != tokenEpoch,
                    authRetriedEpoch[identity] != tokenEpoch {
                     authRetriedEpoch[identity] = tokenEpoch
+                    if status == 401 { logUnauthorized(identity: identity, disposition: "retrying", context: context) }
                     if let outcome { reportOutcome(outcome) }
                     record(WhoopUploadError(message: "WHOOP upload used an expired session token"), outcome: outcome)
                     nextPartial = true
                     return false
                 }
+                if status == 401 { logUnauthorized(identity: identity, disposition: "blocked", context: context) }
                 blocked.insert(batch.stream)
             }
             throw WhoopUploadError(message: "WHOOP \(batch.stream.rawValue) upload returned HTTP \(response.status ?? 0)")

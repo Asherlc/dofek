@@ -1,0 +1,74 @@
+name: Preview / Publish verified CI artifacts
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: previews-${{ github.event.workflow_run.pull_requests[0].number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  select:
+    if: >-
+      github.repository == 'Asherlc/dofek' && github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.pull_requests[0].number &&
+      !github.event.workflow_run.pull_requests[1] &&
+      github.event.workflow_run.actor.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    outputs:
+      mobile: ${{ steps.artifacts.outputs.mobile }}
+      storybook: ${{ steps.artifacts.outputs.storybook }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Require the current open PR head
+        env:
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" |
+            jq -e --arg sha "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .state == "open" and .base.ref == "main" and .head.sha == $sha and .head.repo.full_name == $repo
+            ' >/dev/null
+      - name: Select available CI artifacts
+        id: artifacts
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" |
+            jq -er '[.[].artifacts[] | select(.expired == false) | .name] |
+              "mobile=\(contains(["mobile-metro-bundle"]))",
+              "storybook=\(contains(["storybook-build","storybook-mobile-build"]))"' >> "$GITHUB_OUTPUT"
+
+  mobile:
+    needs: select
+    if: needs.select.outputs.mobile == 'true'
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+      id-token: write
+    uses: ./.github/workflows/mobile-preview-ota.yml
+
+  storybook:
+    needs: select
+    if: needs.select.outputs.storybook == 'true'
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+      id-token: write
+    uses: ./.github/workflows/storybook-preview.yml

@@ -3,6 +3,7 @@ import type { AnyRouter } from "@trpc/server";
 import type { ResponseMetaFn } from "@trpc/server/http";
 import { type Express, json, type Request, type RequestHandler, type Response } from "express";
 import { z } from "zod";
+import { type SessionRejectionReason, sessionRejectionReasons } from "../auth/session.ts";
 import { logger } from "../logger.ts";
 
 const sensorUploadProcedures = [
@@ -13,6 +14,7 @@ const sensorUploadProcedures = [
 
 const uploadAttemptIdSchema = z.uuid();
 const cloudflareRayIdSchema = z.string().regex(/^[\da-f]{16,32}(?:-[a-z]{3})?$/i);
+const sessionRejectionReasonSchema = z.enum(sessionRejectionReasons);
 
 function observeUploadResponse(req: Request, res: Response, procedure: string) {
   if (req.query.batch !== undefined) return;
@@ -26,6 +28,14 @@ function observeUploadResponse(req: Request, res: Response, procedure: string) {
   const cfRay = cloudflareRayIdSchema.safeParse(req.get("cf-ray"));
 
   res.once("close", () => {
+    // Parse the finite reason only for a sent 401; successful uploads skip the parse.
+    const rejectedReason =
+      res.headersSent && res.statusCode === 401
+        ? sessionRejectionReasonSchema.safeParse(res.locals.sessionRejectionReason)
+        : null;
+    const sessionRejectionReason: SessionRejectionReason | undefined = rejectedReason?.success
+      ? rejectedReason.data
+      : undefined;
     logger.info("[sensor-upload] upload_response", {
       event: "upload_response",
       procedure,
@@ -34,6 +44,7 @@ function observeUploadResponse(req: Request, res: Response, procedure: string) {
       elapsedMs: Math.round(performance.now() - startedAt),
       responseOutcome: res.writableFinished ? "finished" : "closed_early",
       ...(res.headersSent ? { httpStatus: res.statusCode } : {}),
+      ...(sessionRejectionReason !== undefined ? { sessionRejectionReason } : {}),
       ...(cfRay.success ? { cfRay: cfRay.data } : {}),
     });
   });

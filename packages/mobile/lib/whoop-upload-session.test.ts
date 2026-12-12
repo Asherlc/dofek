@@ -11,6 +11,10 @@ const secureStore = vi.hoisted(() => ({
 vi.mock("expo-secure-store", () => secureStore);
 vi.mock("expo-crypto", () => ({ randomUUID: vi.fn() }));
 
+const telemetry = vi.hoisted(() => ({ captureException: vi.fn() }));
+
+vi.mock("./telemetry", () => telemetry);
+
 const cleanupIntentKey = "dofek_whoop_cleanup_intent_v1";
 const uploadContext = {
   userId: "user",
@@ -44,6 +48,7 @@ beforeEach(async () => {
     .mockImplementation(async (key) => {
       storedValues.delete(key);
     });
+  telemetry.captureException.mockReset();
   vi.mocked(whoopBle.configureUpload).mockReset().mockResolvedValue(undefined);
   vi.mocked(whoopBle.disableUploads).mockReset().mockResolvedValue(undefined);
   vi.mocked(whoopBle.purgeAccountState).mockReset().mockResolvedValue(true);
@@ -277,4 +282,23 @@ describe("WHOOP upload session", () => {
       }
     },
   );
+
+  it("logs WHOOP upload auth lifecycle evidence through the native module", () => {
+    const diagnosticId = "11111111-1111-4111-8111-111111111111";
+    session.logWhoopUploadAuth("verified", diagnosticId);
+    expect(whoopBle.logWhoopUploadAuth).toHaveBeenCalledWith("verified", diagnosticId);
+    expect(telemetry.captureException).not.toHaveBeenCalled();
+  });
+
+  it("reports native upload-auth logging failures without throwing", () => {
+    const failure = new Error("native log unavailable");
+    vi.mocked(whoopBle.logWhoopUploadAuth).mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    expect(() => session.logWhoopUploadAuth("logout", null)).not.toThrow();
+    expect(telemetry.captureException).toHaveBeenCalledWith(failure, {
+      source: "whoop-upload-auth-log",
+    });
+  });
 });

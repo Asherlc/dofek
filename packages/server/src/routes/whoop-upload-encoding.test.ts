@@ -32,6 +32,15 @@ async function post(
       res.destroy();
       return;
     }
+    const testReason = req.get("x-test-session-rejection-reason");
+    if (testReason !== undefined) {
+      res.locals.sessionRejectionReason = testReason;
+    }
+    const testStatus = Number(req.get("x-test-status"));
+    if (testStatus === 401) {
+      res.status(401).json({ error: "Not authenticated" });
+      return;
+    }
     res.json("body" in req ? { parsed: true, body: req.body } : { parsed: false });
   });
   mountTrpcWithWhoopEncoding(app, downstream);
@@ -92,6 +101,59 @@ describe("mountTrpcWithWhoopEncoding", () => {
       expect.objectContaining({ uploadAttemptId, responseOutcome: "closed_early" }),
     );
     expect(vi.mocked(logger.info).mock.calls[0]?.[1]).not.toHaveProperty("httpStatus");
+  });
+
+  it.each(["missing", "expired", "unrecognized_or_revoked"] as const)(
+    "logs sessionRejectionReason %s only on a rejected WHOOP upload",
+    async (sessionRejectionReason) => {
+      const result = await post(uploadProcedure, plain, {
+        "x-dofek-upload-attempt-id": uploadAttemptId,
+        "x-test-status": "401",
+        "x-test-session-rejection-reason": sessionRejectionReason,
+        cookie: "session=do-not-log-this-token",
+      });
+
+      expect(result).toEqual({ status: 401, body: { error: "Not authenticated" } });
+      expect(logger.info).toHaveBeenCalledExactlyOnceWith(
+        "[sensor-upload] upload_response",
+        expect.objectContaining({ uploadAttemptId, httpStatus: 401, sessionRejectionReason }),
+      );
+      expect(JSON.stringify(vi.mocked(logger.info).mock.calls)).not.toContain(
+        "do-not-log-this-token",
+      );
+    },
+  );
+
+  it("omits sessionRejectionReason for successful and unclassified responses", async () => {
+    await expect(
+      post(uploadProcedure, plain, {
+        "x-dofek-upload-attempt-id": uploadAttemptId,
+        "x-test-session-rejection-reason": "expired",
+      }),
+    ).resolves.toMatchObject({ status: 200 });
+    expect(vi.mocked(logger.info).mock.calls[0]?.[1]).not.toHaveProperty("sessionRejectionReason");
+
+    vi.clearAllMocks();
+    await expect(
+      post(uploadProcedure, plain, {
+        "x-dofek-upload-attempt-id": uploadAttemptId,
+        "x-test-status": "401",
+      }),
+    ).resolves.toMatchObject({ status: 401 });
+    expect(vi.mocked(logger.info).mock.calls[0]?.[1]).not.toHaveProperty("sessionRejectionReason");
+
+    vi.clearAllMocks();
+    await expect(
+      post(uploadProcedure, plain, {
+        "x-dofek-upload-attempt-id": uploadAttemptId,
+        "x-test-status": "401",
+        "x-test-session-rejection-reason": "do-not-log-this-token",
+      }),
+    ).resolves.toMatchObject({ status: 401 });
+    expect(JSON.stringify(vi.mocked(logger.info).mock.calls)).not.toContain(
+      "do-not-log-this-token",
+    );
+    expect(vi.mocked(logger.info).mock.calls[0]?.[1]).not.toHaveProperty("sessionRejectionReason");
   });
 
   it("ignores ambiguous attempt headers and unrelated requests", async () => {
