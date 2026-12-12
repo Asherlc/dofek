@@ -355,20 +355,42 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
               ORDER BY deduped_samples.recorded_at
               ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
             ) AS cumulative_sum
-          FROM analytics.deduped_sensor AS deduped_samples
-          INNER JOIN analytics.deduped_activities AS activity FINAL
+          FROM (
+            SELECT
+              activity.user_id AS user_id,
+              activity.activity_id AS activity_id,
+              activity.started_at AS started_at,
+              activity.ended_at AS ended_at,
+              arrayJoin(arrayMap(
+                offset -> toDate(activity.started_at) + offset,
+                range(toUInt32(
+                  greatest(
+                    0,
+                    dateDiff(
+                      'day',
+                      toDate(activity.started_at),
+                      toDate(coalesce(activity.ended_at, activity.started_at + INTERVAL 12 HOUR))
+                    )
+                  ) + 1
+                ))
+              )) AS recorded_date
+            FROM analytics.deduped_activities AS activity FINAL
+            WHERE activity.user_id = {userId:UUID}
+              ${clickHouseToIntervalDayLowerBound(days, "activity.started_at")}
+              ${clickHouseAccessPredicate(accessWindow, "activity.started_at")}
+              AND activity.is_deleted = 0
+              AND coalesce(activity.provider_type, '') != 'climbing_log'
+              AND has({enduranceActivityTypes:Array(String)}, activity.canonical_type)
+          ) AS activity
+          INNER JOIN analytics.deduped_sensor AS deduped_samples
             ON activity.user_id = deduped_samples.user_id
+             AND activity.recorded_date = deduped_samples.recorded_date
           WHERE deduped_samples.user_id = {userId:UUID}
             AND deduped_samples.channel = 'speed'
             AND deduped_samples.scalar > 0
             AND deduped_samples.is_deleted = 0
             AND deduped_samples.recorded_at >= activity.started_at
             AND deduped_samples.recorded_at <= coalesce(activity.ended_at, activity.started_at + INTERVAL 12 HOUR)
-            ${clickHouseToIntervalDayLowerBound(days, "activity.started_at")}
-            ${clickHouseAccessPredicate(accessWindow, "activity.started_at")}
-            AND activity.is_deleted = 0
-            AND coalesce(activity.provider_type, '') != 'climbing_log'
-            AND has({enduranceActivityTypes:Array(String)}, activity.canonical_type)
         ),
         sample_rate AS (
           SELECT

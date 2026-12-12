@@ -38,6 +38,44 @@
   the same count query's wait and execution time, and dashboard queue wait.
   [Loading performance runbook](performance/loading-performance-runbook.md).
 
+## 2026-12-11 (UTC) — Daily pace curve timed out in ClickHouse
+
+- **Impact and evidence.** The production Running page request started at
+  21:42:05 UTC on 2026-12-11. The `durationCurves.paceCurve` procedure took
+  120.049 s, and the timeout was logged at 21:44:05.469 UTC. The Axiom search
+  window was 21:41:55–21:44:20 UTC. It covered `trpc.procedure` events
+  filtered to `durationCurves.paceCurve` and four `clickhouse.queue_wait`
+  spans that topped out at 138.408 ms.
+  [Observability runbook](./axiom-observability-runbook.md#queries)
+- **Root cause.** `getPaceCurveRows` joined eligible activities to all of a
+  user's speed samples by `user_id` only, then filtered by timestamp. For
+  users with many activities and samples this amplified the join before the
+  time-window predicates could prune it.
+- **Fix.** Expand each eligible FINAL activity to the UTC dates touched from
+  `started_at` through its effective end (`ended_at`, or `started_at + 12
+  hours` when null) and join samples on `user_id` plus canonical
+  `recorded_date`. Exact timestamp, range, and access checks still select
+  eligible samples, and pace is computed as before.
+- **Validation.** On pinned local ClickHouse with production query settings,
+  the new regression measured
+  `JoinResultRowCount = 52924620` before the fix and failed its bound of
+  30× the 360,000 seeded samples (10,800,000). Run the focused case with
+  `pnpm test:integration -- analytics/models/read_models/activity_pace_curve.integration.test.ts -t 'joins pace samples by user and recorded date' --retry=0`.
+  The full pace integration file passed 18/18 and the server store unit
+  suite passed 31/31. On a matched all-history local fixture (180
+  activities, 1,080,000 samples), ClickHouse query-log measurements using
+  `query_duration_ms` and `ProfileEvents['JoinResultRowCount']` give the
+  original method 13.882–17.228 s and 469,813,860 joined rows, versus the
+  revised method 0.704–0.994 s and 8,423,460 joined rows, with identical
+  points. The limited-access check returned the same points with the
+  original method in 1.192–1.516 s and the revised method in 0.102–0.242 s.
+  [Pace integration test](../analytics/models/read_models/activity_pace_curve.integration.test.ts),
+  [ClickHouse query log](https://clickhouse.com/docs/reference/system-tables/query_log),
+  [benchmark results in PR #3690](https://github.com/Asherlc/dofek/pull/3690).
+- **Remaining risk / follow-up.** Release is pending. After rollout, verify
+  pace-curve latency and errors return to normal and no ClickHouse timeout
+  recurs for daily running users.
+
 ## 2026-12-11 (UTC) — Floating PeerDB catalog image interrupts CDC (DOFEK-SERVER-3B)
 
 - **Impact and recovery.** The CDC health monitor saw inactive PeerDB
@@ -42814,6 +42852,41 @@ mutation score to 100%. Both real migration tests passed.
   tests. Add reconciliation for a pending release receipt when a prerequisite
   conclusively failed before publication. DOFEK-SERVER-83 remains unresolved
   while the remaining metric-stream receipts are pending.
+
+## 2026-12-11 (UTC) — Ghost Sessions detail read scanned wide source payloads twice
+
+- **Impact.** At 02:09:30 UTC, the Activity Detail batch took 13.474 s and
+  the Ghost Sessions procedure took 13.463 s. The panel stayed pending while
+  its database call spent 0.593 s in the application queue and 12.754 s
+  executing over HTTP. Six sampled calls took 5.98–19.32 s over five days.
+- **Cause.** The matching ClickHouse text log showed two reads of all 255
+  source-table marks across eight parts. The GPS projection read three marks.
+  CPU samples show string decompression and filtering, and the raw metadata
+  column held 224.6 MB compressed (1.85 GB uncompressed). The query evaluated
+  its members subquery twice. The user and group filters could not use the
+  table's activity ID sorting key to prune those reads.
+- **Fix.** The track evidence query uses FINAL to find member IDs from narrow
+  columns, then uses those IDs on the payload read. It applies the original
+  eligibility filters, signatures, marker checks, and erasure checks and
+  shares the scoped member result across both consumers. The two source
+  reads share a snapshot under the deployed ClickHouse default.
+  [Materialized WITH expressions](https://clickhouse.com/docs/reference/statements/select/with#materialized-common-table-expressions)
+  · [Snapshot behavior](https://clickhouse.com/blog/clickhouse-release-25-06#single-snapshot-for-select)
+- **Validation.** On the pinned local engine, the new regression failed at
+  69,397,473 bytes against a 16 MiB budget. It passes with the final query,
+  which read 776,096 bytes on an equivalent fixture. The larger synthetic
+  comparison with 17,823 unrelated rows measured 3,587 ms for the old query
+  and 68 ms for the combined prototype. The synthetic fixture used one
+  merged part and different payload compression. Focused integration tests
+  passed for the selected activity, comparisons, consent, history limits,
+  stale evidence, and erasure.
+  [Query-log counters](https://clickhouse.com/docs/reference/system-tables/query_log)
+- **Release and follow-up.** The sample predates the live 67974997a web
+  release, which still uses the same read. Axiom saw zero Ghost Sessions
+  requests from 18:04 to 23:26 UTC. Production impact remains to be measured
+  after rollout. Correlate a new Axiom span with the database text log by
+  query ID and compare execution time and marks read.
+  [ClickHouse text log](https://clickhouse.com/docs/reference/system-tables/text_log)
 
 ## 2026-12-11 (UTC) — Slow activity and sensor reads after the latency release
 
