@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { ClickHouseError, ResultSet } from "@clickhouse/client";
 import { z } from "zod";
 import type { ClickHouseClient } from "../db/clickhouse.ts";
 import type { Database } from "../db/index.ts";
 import { captureException } from "../lib/error-reporting.ts";
+import { logger } from "../logger.ts";
 import {
   analyticsDeliveryGroupIngestionTimes,
   analyticsDeliveryGroupIntentId,
@@ -74,6 +76,8 @@ async function withOwnedQueries<T>(
   let inFlight: Promise<unknown> | null = null;
   let outcome: { value: T } | { error: unknown } | undefined;
   let releaseFailed = false;
+  let advisoryLockWaitMs: number | null = null;
+  let advisoryLockAcquiredAt: number | null = null;
   const onError = (error: Error) => {
     connectionError = error;
     captureException(error, { tags: { source: "analytics-query-owner-session" } });
@@ -231,10 +235,17 @@ async function withOwnedQueries<T>(
   }
 
   try {
-    await session.query("SELECT pg_advisory_lock(hashtextextended($1,0))", [
-      `dofek.analytics.query-owner:${input.resourceId}`,
-    ]);
-    locked = true;
+    const advisoryLockWaitStartedAt = performance.now();
+    try {
+      await session.query("SELECT pg_advisory_lock(hashtextextended($1,0))", [
+        `dofek.analytics.query-owner:${input.resourceId}`,
+      ]);
+      locked = true;
+      advisoryLockAcquiredAt = performance.now();
+    } finally {
+      advisoryLockWaitMs =
+        (advisoryLockAcquiredAt ?? performance.now()) - advisoryLockWaitStartedAt;
+    }
     await session.query(
       "INSERT INTO fitness.analytics_query_owner(resource_id) VALUES($1) ON CONFLICT DO NOTHING",
       [input.resourceId],
@@ -452,6 +463,13 @@ async function withOwnedQueries<T>(
       // A client-side timeout does not cancel a queued backend lock request.
       // Discard a session whose acquisition never completed, even before admit.
       session.release(!locked || connectionError !== null || releaseFailed);
+      if (input.resourceId === ANALYTICS_PUBLICATION_RESOURCE) {
+        logger.info("analytics_query_owner.advisory_lock_timing", {
+          advisory_lock_wait_ms: advisoryLockWaitMs,
+          advisory_lock_hold_ms:
+            advisoryLockAcquiredAt === null ? null : performance.now() - advisoryLockAcquiredAt,
+        });
+      }
     }
   }
   if (!outcome) throw new Error("Analytics query owner did not produce an outcome");

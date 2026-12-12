@@ -115,7 +115,18 @@ export async function runMetricStreamEventConsumer(
       const events: MetricStreamRedpandaEvent[] = [];
       const eventOffsets: string[] = [];
       const eventTransports: MetricStreamEventTransport[] = [];
+      let oldestTimestampMs: number | null = null;
       for (const message of payload.batch.messages) {
+        if (message.timestamp !== undefined && message.timestamp.trim() !== "") {
+          const timestampMs = Number(message.timestamp);
+          if (
+            Number.isFinite(timestampMs) &&
+            timestampMs >= 0 &&
+            (oldestTimestampMs === null || timestampMs < oldestTimestampMs)
+          ) {
+            oldestTimestampMs = timestampMs;
+          }
+        }
         if (!message.value) {
           continue;
         }
@@ -191,6 +202,8 @@ export async function runMetricStreamEventConsumer(
       if (lag != null) {
         lagSamplesByPartition.set(payload.batch.partition, { observedAt, lag });
       }
+      const oldestRecordAgeMs =
+        oldestTimestampMs === null ? null : Math.max(0, Date.now() - oldestTimestampMs);
       logger.info("metric_stream.consumer_batch", {
         topic: payload.batch.topic,
         partition: payload.batch.partition,
@@ -202,6 +215,7 @@ export async function runMetricStreamEventConsumer(
         event_count: events.length,
         deletion_event_count: deletionEventCount,
         sink_duration_ms: sinkDurationMs,
+        oldest_record_age_ms: oldestRecordAgeMs,
         average_batch_event_cost_ms:
           sinkDurationMs === null ? null : sinkDurationMs / events.length,
         deletion_events_per_second:
