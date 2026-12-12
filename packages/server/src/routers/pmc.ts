@@ -1,6 +1,12 @@
-import type { PmcChartResult, PmcDataPoint, TssModelInfo } from "@dofek/training/pmc";
+import {
+  type PmcChartResult,
+  type PmcDataPoint,
+  type PmcTrainingLoadWarning,
+  pmcTrainingLoadWarningSchema,
+  type TssModelInfo,
+} from "@dofek/training/pmc";
 
-export type { PmcChartResult, PmcDataPoint, TssModelInfo };
+export type { PmcChartResult, PmcDataPoint, PmcTrainingLoadWarning, TssModelInfo };
 
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
@@ -31,6 +37,7 @@ const pmcChartOutputSchema = z.object({
   model: z.object({
     ftp: z.number().nullable(),
   }),
+  trainingLoadWarning: pmcTrainingLoadWarningSchema.nullable(),
   availability: trainingChartAvailabilitySchema,
 }) satisfies z.ZodType<PmcChartResultWithAvailability>;
 
@@ -84,7 +91,7 @@ export const pmcRouter = router({
     },
     {
       expiresAt: "localDayBoundary",
-      keyVersion: "pmc-chart-manual-ftp-v3",
+      keyVersion: "pmc-chart-manual-ftp-v4",
       outputSchema: pmcChartOutputSchema,
     },
   ),

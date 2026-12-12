@@ -212,6 +212,7 @@ const mockTrpcUtils = {
   auth: { passwordCredentialStatus: { invalidate: vi.fn() } },
   billing: { status: { invalidate: mockBillingStatusInvalidate } },
   bodyAnalytics: { weightPrediction: { invalidate: vi.fn() } },
+  pmc: { chart: { invalidate: vi.fn() } },
   ghostSessions: { invalidate: mockGhostInvalidate, get: { cancel: mockGhostCancel } },
   settings: {
     get: {

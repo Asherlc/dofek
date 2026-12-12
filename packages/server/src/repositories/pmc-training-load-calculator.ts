@@ -6,6 +6,8 @@ export interface PmcActivityRow {
 export interface PmcNormalizedPowerRow {
   activity_id: string;
   power_tss: number | null;
+  normalized_power: number | null;
+  ftp: number | null;
 }
 
 interface PmcDailyLoadInput {

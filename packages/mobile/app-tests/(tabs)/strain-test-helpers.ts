@@ -22,6 +22,7 @@ export const mockHrZonesInvalidate = vi.fn();
 export const mockPolarizationInvalidate = vi.fn();
 export const mockProcessingStatusInvalidate = vi.fn();
 export const mockDecouplingInvalidate = vi.fn();
+export const mockPmcChartInvalidate = vi.fn();
 export const mockWorkloadRatioInvalidate = vi.fn();
 const emptyDecoupling = () => ({
   data: { workoutName: null, rides: [] },
@@ -202,6 +203,17 @@ export const mockPolarizationState: MockTrainingState = {
   error: null,
 };
 
+export const mockPmcChartState: MockTrainingState = {
+  data: undefined,
+  isLoading: false,
+  isFetching: false,
+  isError: false,
+  error: null,
+};
+export const mockPmcChartQuery = vi.fn<(...args: unknown[]) => unknown>(() => ({
+  ...mockPmcChartState,
+}));
+
 function resetMockTrainingState() {
   mockQueryState.todayQueryDate = "2026-03-28";
   Object.assign(mockStrengthsState, {
@@ -265,6 +277,9 @@ vi.mock("../../components/providers/provider-record-detail", () => ({
 vi.mock("../../lib/trpc", () => ({
   trpc: {
     insights: { findings: { useQuery: mockFindingsQuery } },
+    pmc: {
+      chart: { useQuery: mockPmcChartQuery },
+    },
     cycling: {
       decoupling: { useQuery: mockDecouplingQuery },
       durability: {
@@ -409,6 +424,7 @@ vi.mock("../../lib/trpc", () => ({
     },
     useUtils: () => ({
       insights: { findings: { invalidate: mockFindingsInvalidate } },
+      pmc: { chart: { invalidate: mockPmcChartInvalidate } },
       cycling: {
         decoupling: { invalidate: mockDecouplingInvalidate },
         powerProfile: { invalidate: vi.fn() },
@@ -487,6 +503,15 @@ vi.mock("../../lib/units", () => ({
 }));
 
 export function resetStrainMocks() {
+  mockPmcChartQuery.mockReset().mockImplementation(() => ({ ...mockPmcChartState }));
+  Object.assign(mockPmcChartState, {
+    data: undefined,
+    isLoading: false,
+    isFetching: false,
+    isError: false,
+    error: null,
+  });
+  mockPmcChartInvalidate.mockReset().mockResolvedValue(undefined);
   mockDecouplingQuery.mockReset();
   mockCyclingPowerProfileQuery.mockReset().mockReturnValue(emptyCyclingPowerProfileQuery);
   mockQueryState.focused = true;

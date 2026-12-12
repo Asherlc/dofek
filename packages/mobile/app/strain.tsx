@@ -10,13 +10,14 @@ import { shouldShowBlockingLoading } from "@dofek/scoring/loading-policy";
 import { aggregateWeeklyVolume } from "@dofek/scoring/scoring";
 import type { ClimbingFilters as ClimbingFilterValues } from "@dofek/training/climbing-filters";
 import { climbingStrengthsSchema } from "@dofek/training/climbing-strengths";
+import { formatPmcTrainingLoadWarning, pmcTrainingLoadWarningSchema } from "@dofek/training/pmc";
 import { TRAINING_TERMINOLOGY } from "@dofek/training/terminology";
 import {
   collapseWeeklyVolumeActivityTypes,
   formatActivityTypeLabel,
 } from "@dofek/training/training";
 import { cyclingPowerProfileSchema } from "dofek-server/cycling-power-profile";
-import { useIsFocused } from "expo-router";
+import { useIsFocused, useRouter } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { ChartTitleWithTooltip } from "../components/ChartTitleWithTooltip";
@@ -90,6 +91,7 @@ export function TrainingAnalysis({
   const [strengthsAllTime, setStrengthsAllTime] = useState(false);
   const [includeAreaMetadata, setIncludeAreaMetadata] = useState(true);
   const utils = trpc.useUtils();
+  const router = useRouter();
   const { days, isHydrated, setDays } = useTimeRangePreference("training");
   const units = useUnitConverter();
   const endDate = useTodayQueryDate();
@@ -138,6 +140,14 @@ export function TrainingAnalysis({
     },
   );
   useReportQueryError(cyclingPowerProfile);
+  const pmcQuery = trpc.pmc.chart.useQuery(
+    { days },
+    {
+      enabled: isHydrated && section === "cycling",
+      placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
+    },
+  );
+  useReportQueryError(pmcQuery);
   const parsedCyclingPowerProfile = useMemo(
     () =>
       cyclingPowerProfile.data === undefined
@@ -149,6 +159,17 @@ export function TrainingAnalysis({
           ),
     [cyclingPowerProfile.data],
   );
+  const parsedTrainingLoadWarning = useMemo(() => {
+    const rawWarning = pmcQuery.data?.trainingLoadWarning;
+    if (pmcQuery.data == null || rawWarning === undefined) {
+      return { data: null, error: null };
+    }
+    return safeParseData(
+      pmcTrainingLoadWarningSchema.nullable(),
+      rawWarning,
+      "PMC training load warning",
+    );
+  }, [pmcQuery.data]);
   const climbingStrengthsQuery = trpc.climbing.strengths.useQuery(
     {
       days: strengthsAllTime ? null : days,
@@ -292,6 +313,12 @@ export function TrainingAnalysis({
   );
   const weeklyVolume = weeklyVolumeParsed.data;
   const verticalAscent = trainingData?.verticalAscent ?? [];
+  const trainingLoadWarning =
+    section === "cycling" ? (parsedTrainingLoadWarning.data ?? null) : null;
+  const trainingLoadWarningError = section === "cycling" ? parsedTrainingLoadWarning.error : null;
+  const formattedTrainingLoadWarning = trainingLoadWarning
+    ? formatPmcTrainingLoadWarning(trainingLoadWarning)
+    : null;
   const hasCachedTrainingData = trainingData != null;
   const hasCachedClimbingData = trainingData?.climbing != null;
   const shouldShowTrainingQueryError = trainingQuery.isError && !hasCachedTrainingData;
@@ -367,6 +394,7 @@ export function TrainingAnalysis({
         utils.mobileDashboard.trainingV2.invalidate(),
         ...(isOverview ? [utils.recovery.workloadRatio.invalidate()] : []),
         utils.cycling.decoupling.invalidate(),
+        utils.pmc.chart.invalidate(),
         utils.running.dynamicsV2.invalidate(),
         utils.climbing.locationMap.invalidate(),
         utils.climbing.demonstratedGrade.invalidate(),
@@ -477,6 +505,54 @@ export function TrainingAnalysis({
             ) : null}
           </>
         ))}
+
+      {section === "cycling" && pmcQuery.isLoading && pmcQuery.data == null ? (
+        <QueryStatePanel variant="loading" />
+      ) : null}
+
+      {section === "cycling" && pmcQuery.isError ? (
+        <QueryStatePanel
+          variant="error"
+          title="Could not load training load"
+          message={
+            pmcQuery.error
+              ? userFacingErrorMessage(
+                  pmcQuery.error,
+                  "Training load could not be loaded. Please try again.",
+                )
+              : undefined
+          }
+        />
+      ) : null}
+
+      {section === "cycling" && trainingLoadWarningError ? (
+        <View style={styles.card}>
+          <Text style={styles.warningText}>
+            Training load warning could not be read. Pull to refresh to reload it.
+          </Text>
+        </View>
+      ) : null}
+
+      {section === "cycling" && formattedTrainingLoadWarning ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>{formattedTrainingLoadWarning.heading}</Text>
+          {formattedTrainingLoadWarning.reasons.map((reason) => (
+            <View key={reason.kind}>
+              <Text style={styles.warningText}>{reason.text}</Text>
+              {reason.kind === "missingFtp" ? (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Open Cycling FTP settings"
+                  onPress={() => router.push("/settings?tab=models-units&section=cycling-ftp")}
+                >
+                  <Text style={styles.warningLink}>Open Cycling FTP settings</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ))}
+          <Text style={styles.warningText}>{formattedTrainingLoadWarning.scopeNote}</Text>
+        </View>
+      ) : null}
 
       {section === "cycling" ? (
         <CyclingDurability days={days} enabled={isHydrated} units={units} />
@@ -873,5 +949,16 @@ const styles = StyleSheet.create({
     fontSize: 13,
     textAlign: "center",
     paddingVertical: 24,
+  },
+  warningText: {
+    color: colors.textSecondary,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  warningLink: {
+    color: colors.accent,
+    fontSize: 13,
+    fontWeight: "600",
+    paddingVertical: 6,
   },
 });

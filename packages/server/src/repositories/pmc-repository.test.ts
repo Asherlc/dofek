@@ -118,7 +118,8 @@ function makeRepoHarness(
             ended_at: "2026-06-15T11:00:00.000Z",
             activity_date: "2026-06-15",
             canonical_type: "cycling",
-            normalized_power: null,
+            normalized_power:
+              typeof row.normalized_power === "number" ? row.normalized_power : null,
             power_sample_count: null,
             ftp: typeof row.ftp === "number" ? row.ftp : null,
             power_tss: typeof row.power_tss === "number" ? row.power_tss : null,
@@ -334,6 +335,77 @@ describe("PmcRepository", () => {
       expect(result.unavailableReason).toBeNull();
       expect(getForActivities).toHaveBeenCalledWith(["power-activity"]);
     });
+    it.each([
+      {
+        label: "a missing metric row",
+        normalizedPowerRows: [],
+        expectedWarning: {
+          totalCount: 1,
+          missingPowerCount: 0,
+          missingFtpCount: 0,
+          otherCount: 1,
+        },
+      },
+      {
+        label: "known missing power",
+        normalizedPowerRows: [
+          { activity_id: "activity-1", power_tss: null, normalized_power: null, ftp: 250 },
+        ],
+        expectedWarning: {
+          totalCount: 1,
+          missingPowerCount: 1,
+          missingFtpCount: 0,
+          otherCount: 0,
+        },
+      },
+      {
+        label: "known power with no dated FTP",
+        normalizedPowerRows: [
+          { activity_id: "activity-1", power_tss: null, normalized_power: 220, ftp: null },
+        ],
+        expectedWarning: {
+          totalCount: 1,
+          missingPowerCount: 0,
+          missingFtpCount: 1,
+          otherCount: 0,
+        },
+      },
+      {
+        label: "present power and FTP evidence without power TSS",
+        normalizedPowerRows: [
+          { activity_id: "activity-1", power_tss: null, normalized_power: 220, ftp: 250 },
+        ],
+        expectedWarning: {
+          totalCount: 1,
+          missingPowerCount: 0,
+          missingFtpCount: 0,
+          otherCount: 1,
+        },
+      },
+    ])(
+      "classifies the training-load warning for $label",
+      async ({ normalizedPowerRows, expectedWarning }) => {
+        const { repo } = makeRepoHarness([makeActivityRow()], normalizedPowerRows);
+
+        const result = await repo.getChart(ChartRange.fromDays(90));
+
+        expect(result.data).toEqual([]);
+        expect(result.trainingLoadWarning).toEqual(expectedWarning);
+      },
+    );
+
+    it("leaves the training-load warning null when power TSS is available", async () => {
+      const { repo } = makeRepoHarness(
+        [makeActivityRow()],
+        [{ activity_id: "activity-1", power_tss: 80, normalized_power: 220, ftp: 250 }],
+      );
+
+      const result = await repo.getChart(ChartRange.fromDays(90));
+
+      expect(result.trainingLoadWarning).toBeNull();
+      expect(result.data.length).toBeGreaterThan(0);
+    });
+
     it("keeps the current threshold unavailable when no current history exists", async () => {
       const { repo } = makeRepoHarness(
         [makeActivityRow()],

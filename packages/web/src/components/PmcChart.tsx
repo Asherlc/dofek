@@ -7,7 +7,14 @@ import {
   FORM_ZONE_TRANSITION,
   FormZone,
 } from "@dofek/scoring/scoring";
-import type { PmcDataPoint, TrainingChartAvailability, TssModelInfo } from "dofek-server/types";
+import { formatPmcTrainingLoadWarning } from "@dofek/training/pmc";
+import { Link } from "@tanstack/react-router";
+import type {
+  PmcDataPoint,
+  PmcTrainingLoadWarning,
+  TrainingChartAvailability,
+  TssModelInfo,
+} from "dofek-server/types";
 import {
   chartColors,
   chartThemeColors,
@@ -23,6 +30,7 @@ interface PmcChartProps {
   model?: TssModelInfo | null;
   loading?: boolean;
   availability?: TrainingChartAvailability;
+  trainingLoadWarning?: PmcTrainingLoadWarning | null;
 }
 
 /** Colors matching intervals.icu */
@@ -37,9 +45,45 @@ function ModelBadge({ model }: { model: TssModelInfo }) {
   );
 }
 
-export function PmcChart({ data, model, loading, availability }: PmcChartProps) {
+function TrainingLoadWarning({ warning }: { warning: PmcTrainingLoadWarning }) {
+  const formatted = formatPmcTrainingLoadWarning(warning);
+  return (
+    <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4">
+      <p className="text-sm font-medium text-foreground">{formatted.heading}</p>
+      <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted">
+        {formatted.reasons.map((reason) => (
+          <li key={reason.kind}>
+            <span>{reason.text}</span>
+            {reason.kind === "missingFtp" && (
+              <Link
+                to="/settings"
+                search={{ tab: "models-units" as const, section: "cycling-ftp" }}
+                className="mt-2 block w-fit rounded border border-border px-3 py-2 text-sm text-foreground transition-colors hover:bg-surface-hover"
+              >
+                Open Cycling FTP settings
+              </Link>
+            )}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-3 text-xs text-muted">{formatted.scopeNote}</p>
+    </div>
+  );
+}
+
+export function PmcChart({
+  data,
+  model,
+  loading,
+  availability,
+  trainingLoadWarning,
+}: PmcChartProps) {
   if (loading) {
     return <ChartLoadingSkeleton height={420} />;
+  }
+
+  if (trainingLoadWarning) {
+    return <TrainingLoadWarning warning={trainingLoadWarning} />;
   }
 
   if (availability?.status === "insufficient_data") {

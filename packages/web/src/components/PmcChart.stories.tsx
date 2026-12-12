@@ -1,5 +1,13 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import type { PmcDataPoint, TssModelInfo } from "dofek-server/types";
+import type { ComponentProps } from "react";
 import { PmcChart } from "./PmcChart.tsx";
 
 const data: PmcDataPoint[] = Array.from({ length: 35 }, (_, index) => {
@@ -19,6 +27,16 @@ const data: PmcDataPoint[] = Array.from({ length: 35 }, (_, index) => {
 const powerModel: TssModelInfo = {
   ftp: 268,
 };
+
+function renderWithRouter(args: ComponentProps<typeof PmcChart>) {
+  const root = createRootRoute({ component: () => <PmcChart {...args} /> });
+  const settings = createRoute({ getParentRoute: () => root, path: "/settings" });
+  const router = createRouter({
+    routeTree: root.addChildren([settings]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  return <RouterProvider router={router} />;
+}
 
 const meta = {
   title: "Training/PmcChart",
@@ -44,4 +62,43 @@ export const PowerThreshold: Story = {
   args: {
     model: { ftp: 252 },
   },
+};
+export const MissingPowerWarning: Story = {
+  args: {
+    data: [],
+    model: null,
+    trainingLoadWarning: {
+      totalCount: 1,
+      missingPowerCount: 1,
+      missingFtpCount: 0,
+      otherCount: 0,
+    },
+  },
+  render: renderWithRouter,
+};
+export const MissingFtpWarning: Story = {
+  args: {
+    data: [],
+    model: null,
+    trainingLoadWarning: {
+      totalCount: 2,
+      missingPowerCount: 0,
+      missingFtpCount: 2,
+      otherCount: 0,
+    },
+  },
+  render: renderWithRouter,
+};
+export const CombinedWarning: Story = {
+  args: {
+    data: [],
+    model: null,
+    trainingLoadWarning: {
+      totalCount: 3,
+      missingPowerCount: 1,
+      missingFtpCount: 1,
+      otherCount: 1,
+    },
+  },
+  render: renderWithRouter,
 };

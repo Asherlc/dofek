@@ -290,7 +290,7 @@ describe("pmcRouter", () => {
       expect(cachedQueryOptions).toContainEqual({
         maxAge: 3_600_000,
         expiresAt: "localDayBoundary",
-        keyVersion: "pmc-chart-manual-ftp-v3",
+        keyVersion: "pmc-chart-manual-ftp-v4",
       });
     });
 
@@ -320,6 +320,7 @@ describe("pmcRouter", () => {
         data: [{ date: "2026-06-15", load: 64, ctl: 42, atl: 50, tsb: -8 }],
         model: { ftp: 275 },
         unavailableReason: null,
+        trainingLoadWarning: null,
       });
       const caller = createCaller({
         db: { execute: vi.fn() },
@@ -331,6 +332,7 @@ describe("pmcRouter", () => {
 
       expect(result.data).toHaveLength(1);
       expect(result.model).toEqual({ ftp: 275 });
+      expect(result.trainingLoadWarning).toBeNull();
       expect(result.availability).toMatchObject({
         status: "available",
         sourceLabel: "Training load read model",
@@ -340,6 +342,39 @@ describe("pmcRouter", () => {
       });
       expect(getChart).toHaveBeenCalledOnce();
       getChart.mockRestore();
+    });
+
+    it("round-trips a non-null training load warning", async () => {
+      const trainingLoadWarning = {
+        totalCount: 3,
+        missingPowerCount: 1,
+        missingFtpCount: 1,
+        otherCount: 1,
+      };
+      const getChart = vi.spyOn(PmcRepository.prototype, "getChart").mockResolvedValue({
+        data: [],
+        model: { ftp: null },
+        unavailableReason: "Training load unavailable for 3 rides",
+        trainingLoadWarning,
+      });
+      try {
+        const caller = createCaller({
+          db: { execute: vi.fn() },
+          userId: "user-1",
+          timezone: "UTC",
+          sensorStore: makePmcSensorStore([]),
+        });
+        const result = await caller.chart({ days: 180 });
+
+        expect(result.data).toEqual([]);
+        expect(result.trainingLoadWarning).toEqual(trainingLoadWarning);
+        expect(result.availability).toMatchObject({
+          status: "insufficient_data",
+          message: "Training load unavailable for 3 rides",
+        });
+      } finally {
+        getChart.mockRestore();
+      }
     });
   });
 
