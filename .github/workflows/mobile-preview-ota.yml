@@ -1,84 +1,91 @@
 name: Preview / Mobile OTA
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-    paths-ignore:
-      - '**/*.md'
-      - '.gitignore'
-      - 'docs/**'
-
-concurrency:
-  group: mobile-preview-ota-${{ github.event.number }}
-  cancel-in-progress: true
+  workflow_call:
 
 jobs:
   publish:
+    if: github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository
     name: Publish Mobile Preview OTA
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       pull-requests: write
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: ./.github/actions/setup-node-pnpm
-      - name: Check mobile changes
-        id: mobile-changes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          name: mobile-metro-bundle
+          path: ${{ runner.temp }}/preview
+      - name: Require a bundle compatible with the trusted preview client
+        working-directory: packages/mobile
+        env:
+          PREVIEW_CHANNEL: pr-${{ github.event.workflow_run.pull_requests[0].number }}
+          RELEASE_CHANNEL: staging
+          EXPO_APP_ID: ci-mobile
+          EXPO_PUBLIC_SENTRY_DSN: https://public@example.invalid/1
         run: |
-          CHANGED=$(git diff --name-only origin/${{ github.base_ref }}...HEAD -- packages/mobile/)
-          if [ -n "$CHANGED" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          runtime=$(./node_modules/.bin/expo-updates runtimeversion:resolve --platform ios --workflow managed | jq -er '.runtimeVersion | strings | select(length > 0)')
+          test "$runtime" = "$(cat "$RUNNER_TEMP/preview/preview-runtime.txt")" || { echo "::error::Native changes require a new preview client"; exit 1; }
+          rm "$RUNNER_TEMP/preview/preview-runtime.txt"
+          # eoas always invokes expo export. Substitute only this command with
+          # the CI export, keeping config and publication in the main checkout.
+          cat > "$RUNNER_TEMP/preview-runner" <<'SH'
+          #!/bin/bash
+          set -euo pipefail
+          if [[ "$1 $2" == "expo export" ]]; then
+            [[ "$3" == --output-dir && "$4" == dist ]]
+            cp -R "$RUNNER_TEMP/preview" dist
           else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exec pnpm exec "$@"
           fi
-
+          SH
+          chmod 700 "$RUNNER_TEMP/preview-runner"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Load mobile preview secrets from Infisical
-        if: steps.mobile-changes.outputs.changed == 'true'
         uses: ./.github/actions/load-infisical-secrets
         with:
           keys: |
             EXPO_APP_ID
             EXPO_TOKEN
             EXPO_PUBLIC_SENTRY_DSN
-            EXPO_PUBLIC_OTEL_ENDPOINT
-            EXPO_PUBLIC_OTEL_HEADERS
 
       - name: Ensure preview channel maps to PR branch
-        if: steps.mobile-changes.outputs.changed == 'true'
         env:
-          PR_NUMBER: ${{ github.event.number }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
         run: pnpm tsx scripts/ensure-mobile-preview-channel.ts "pr-$PR_NUMBER"
 
       - name: Publish OTA to PR branch
         id: publish
-        if: steps.mobile-changes.outputs.changed == 'true'
         working-directory: packages/mobile
         env:
-          PR_NUMBER: ${{ github.event.number }}
-          DEBUG: true
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
           RELEASE_CHANNEL: staging
-          PREVIEW_CHANNEL: pr-${{ github.event.number }}
+          PREVIEW_CHANNEL: pr-${{ github.event.workflow_run.pull_requests[0].number }}
         run: |
-          RUNTIME_VERSION=$(pnpm exec expo-updates runtimeversion:resolve --platform ios --workflow managed | jq -er '.runtimeVersion | strings | select(length > 0)')
+          RUNTIME_VERSION=$(./node_modules/.bin/expo-updates runtimeversion:resolve --platform ios --workflow managed | jq -er '.runtimeVersion | strings | select(length > 0)')
           echo "runtime_version=$RUNTIME_VERSION" >> "$GITHUB_OUTPUT"
           pnpm tsx ../../scripts/check-ota-manifest.ts --app-id "$EXPO_APP_ID" --channel "$PREVIEW_CHANNEL" --runtime-version "$RUNTIME_VERSION"
-          pnpm exec eoas publish --branch "$PREVIEW_CHANNEL" --platform ios --nonInteractive --packageRunner "pnpm exec" --emitMetadata
+          pnpm exec eoas publish --branch "$PREVIEW_CHANNEL" --platform ios --nonInteractive --packageRunner preview-runner --emitMetadata
 
       - name: Verify published device preview
-        if: steps.mobile-changes.outputs.changed == 'true'
         env:
-          PREVIEW_CHANNEL: pr-${{ github.event.number }}
+          PREVIEW_CHANNEL: pr-${{ github.event.workflow_run.pull_requests[0].number }}
         run: pnpm tsx scripts/verify-published-ota.ts packages/mobile/dist/xprem-update-metadata.json "$PREVIEW_CHANNEL" "${{ steps.publish.outputs.runtime_version }}"
 
       - name: Generate comment body
-        if: steps.mobile-changes.outputs.changed == 'true'
         env:
-          PR_NUMBER: ${{ github.event.number }}
-          COMMIT_SHA: ${{ github.sha }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           DEEP_LINK="dofek://preview/pr-$PR_NUMBER"
           ENCODED_LINK=$(python3 -c "import urllib.parse; print(urllib.parse.quote('$DEEP_LINK', safe=''))")
@@ -104,8 +111,8 @@ jobs:
           COMMENT_BODY
 
       - name: Comment PR with Mobile Preview Info
-        if: steps.mobile-changes.outputs.changed == 'true'
         uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
         with:
+          number: ${{ github.event.workflow_run.pull_requests[0].number }}
           header: mobile-preview
           path: /tmp/mobile-preview-comment.md
