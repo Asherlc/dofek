@@ -1,5 +1,20 @@
 # Production Incident Baseline
 
+2026-12-12 18:12:46 UTC. [Terraform Apply](https://github.com/Asherlc/dofek/actions/runs/49008206224/job/150741532020)
+failed with first fatal "Failed to request discovery document" while getting
+https://app.terraform.io/.well-known/terraform.json after 4 attempts. The stack
+job was skipped and the underlying connectivity cause remains unresolved.
+Pending server receipt 8499735804 for b0692204f blocked later release admission
+including [45cae50fe](https://github.com/Asherlc/dofek/actions/runs/49030479423/job/150813067838),
+so users stayed on the prior server. At 21:56 UTC the original run was verified
+terminal and both web replicas and the worker were running healthy on successful
+receipt 8491840533 (8691ee9bb), with no failed candidate live. Only the never-live
+receipt 8499735804 was marked inactive using the
+[publication recovery runbook](../deploy/README.md#publication-recovery), and all
+118 records were rechecked with none unresolved. HCP reachability remains open
+before infrastructure releases. The data PR had no infrastructure diff from the
+live release, and the canonical web-stack is available if HCP is unavailable.
+
 ## 2026-12-12 (UTC) — Analytics worker blocked the live sink and provider inventory counts diverged
 
 - **Impact and evidence.** The analytics worker blocked the live ClickHouse sink.
