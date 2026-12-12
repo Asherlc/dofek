@@ -43048,3 +43048,28 @@ mutation score to 100%. Both real migration tests passed.
   both web replicas and the worker matched `8486478805` by digest and source,
   with no stack attempt. We marked only `8487607758` inactive
   (`auto_inactive=false`, verified 01:55:59Z).
+
+## 2026-12-12 (UTC) — Idle web connections during a worker burst
+
+- **Impact.** PostgreSQL refused ten connections between 04:00:19 and
+  04:00:54 UTC at the 40-connection ceiling. Release `386218351` reported
+  two failures. Image outbox selection failed at 04:00:19 (DOFEK-SERVER-8X)
+  and the queued work deletion check failed at 04:00:29 (DOFEK-SERVER-8Y).
+- **Evidence.** The [Axiom pool gauges](axiom-observability-runbook.md#postgresql-pool-gauges)
+  showed one web instance with ten connections, all idle at 04:00:03, and
+  the other with eight, seven idle at 04:00:17. The worker's main pool grew
+  from two connections at 03:59:58 to seven at 04:00:28. The same two web
+  instances and one worker reported across the window. We observed no
+  rollout overlap.
+- **Cause and fix.** Keeping idle web connections open for five minutes
+  contributed to the shortage during the worker burst. The [web pool](../src/db/index.ts)
+  now releases connections after ten idle seconds and still allows ten
+  parallel clients. The [driver](https://node-postgres.com/apis/pool)
+  applies this timeout to clients returned to the pool.
+- **Validation and follow-up.** With a local PostgreSQL role limited to 18
+  connections, 17 idle web clients and one checked-out client prevented
+  the worker from connecting (SQLSTATE `53300`). After the change all 17
+  idle clients disconnected, the checked-out client could still query,
+  and the worker connected. Production validation is pending. Ownership
+  of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
+  during the next peak and compare them with the pool gauges.
