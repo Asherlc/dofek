@@ -9,6 +9,7 @@ import { buildIngestMetricStreamCreateTableSql } from "../../../../src/metric-st
 import { buildTestAnalyticsTableStatement } from "./clickhouse-integration-test-models.ts";
 import {
   buildTestDailyActivityLoadSelectSql,
+  buildTestDailyHealthMeasurementSelectSql,
   buildTestDailyHealthSensorSelectSql,
 } from "./clickhouse-integration-test-read-models-b.ts";
 
@@ -108,5 +109,21 @@ describe("ClickHouse integration daily activity load test model", () => {
       format: "JSONEachRow",
     });
     expect(await result.json()).toEqual([{ value: 97 }]);
+    await client.command({
+      query: buildTestAnalyticsTableStatement(`${analyticsDatabase}.daily_health_measurement`),
+    });
+    await client.command({
+      query: `INSERT INTO ${analyticsDatabase}.daily_health_measurement
+      ${buildTestDailyHealthMeasurementSelectSql({ analytics: analyticsDatabase, ingest: analyticsDatabase, postgresFitness: analyticsDatabase })}`,
+    });
+    const measurementResult = await client.query({
+      query: `SELECT m.channel AS channel, m.provider_id AS provider_id,
+      m.value_sum AS value_sum, m.sample_count AS sample_count
+      FROM ${analyticsDatabase}.daily_health_measurement FINAL ARRAY JOIN measurements AS m`,
+      format: "JSONEachRow",
+    });
+    expect(await measurementResult.json()).toEqual([
+      { channel: "spo2", provider_id: "garmin", value_sum: 97, sample_count: 1 },
+    ]);
   });
 });

@@ -6,16 +6,22 @@ import { createClickHouseClientFromEnv } from "../../../../src/db/clickhouse.ts"
 import { createMigration } from "../../../../src/db/clickhouse-migrations/0111_daily_health_sensor.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
+import {
+  buildDailyHealthMeasurement,
+  createDailyHealthMeasurementTable,
+} from "./daily-health-sensor-test-helpers.ts";
 import { DailyMetricsRepository } from "./daily-metrics-repository.ts";
 import { fetchDailyMetricsWithSpo2Cte } from "./daily-metrics-spo2-query.ts";
 
-/** One physical scan of the health sensor overlay must serve both daily health channels. */
-describe("daily health sensor one-scan overlay", () => {
+/** One physical scan of the health measurements must serve both daily health channels. */
+describe("daily health measurement one-scan overlay", () => {
   const client = createClickHouseClientFromEnv();
   const database = `sensor_overlay_${randomUUID().replaceAll("-", "")}`;
   const userId = randomUUID();
   const parityUserId = randomUUID();
   const scanUserId = randomUUID();
+  const weightedUserId = randomUUID();
+  const futureUserId = randomUUID();
 
   let context: TestContext;
 
@@ -39,7 +45,7 @@ describe("daily health sensor one-scan overlay", () => {
   async function overlay(
     input: { days: number | null; endDate: string; timezone: string },
     readerUserId = userId,
-    table = "daily_health_sensor",
+    table = "daily_health_measurement",
   ): Promise<Captured> {
     const captured: Captured = {
       query: "",
@@ -53,7 +59,7 @@ describe("daily health sensor one-scan overlay", () => {
         captured.query = query;
         captured.params = params;
         const response = await client.query({
-          query: query.replaceAll("analytics.daily_health_sensor", `${database}.${table}`),
+          query: query.replaceAll("analytics.daily_health_measurement", `${database}.${table}`),
           query_params: params,
           format: "JSON",
         });
@@ -73,10 +79,10 @@ describe("daily health sensor one-scan overlay", () => {
 
   async function mergeTreeReads(
     captured: Captured,
-    table = "daily_health_sensor",
+    table = "daily_health_measurement",
   ): Promise<number> {
     const explained = await client.query({
-      query: `EXPLAIN indexes=1 ${captured.query.replaceAll("analytics.daily_health_sensor", `${database}.${table}`)}`,
+      query: `EXPLAIN indexes=1 ${captured.query.replaceAll("analytics.daily_health_measurement", `${database}.${table}`)}`,
       query_params: captured.params,
       format: "TabSeparated",
     });
@@ -90,20 +96,19 @@ describe("daily health sensor one-scan overlay", () => {
     await client.command({
       query: createMigration().statements[0].replaceAll("analytics.", `${database}.`),
     });
-    // Isolated scratch table for the scan regression: exactly two source rows
-    // so one-pass reads 1 scan / 2 rows deterministically without sharing
-    // granules with the boundary/replay fixtures below.
+    await createDailyHealthMeasurementTable(client, database);
+    // Isolated scratch table for the scan regression: exactly one source row
+    // (one measured day) so one-pass reads 1 scan / 1 row deterministically
+    // without sharing granules with the boundary/replay fixtures below.
     await client.command({
-      query: `CREATE TABLE ${database}.daily_health_sensor_scan AS ${database}.daily_health_sensor`,
+      query: `CREATE TABLE ${database}.daily_health_measurement_scan AS ${database}.daily_health_measurement`,
     });
     await client.command({
-      query: `INSERT INTO ${database}.daily_health_sensor_scan
-        SELECT toUUID('${scanUserId}'), 'apple_health', toDate('2026-12-10'),
-          [(generateUUIDv4(), toDateTime64('2026-12-10 12:00:00', 6, 'UTC'), 'spo2', 'test-device', 97.0)],
-          now64(9), 1, now64(9)
-        UNION ALL SELECT toUUID('${scanUserId}'), 'whoop_ble', toDate('2026-12-10'),
-          [(generateUUIDv4(), toDateTime64('2026-12-10 12:00:00', 6, 'UTC'), 'skin_temperature', 'test-device', 32.0)],
-          now64(9), 1, now64(9)`,
+      query: `INSERT INTO ${database}.daily_health_measurement_scan
+        SELECT toUUID('${scanUserId}'), toDate('2026-12-10'),
+          [('spo2', 'apple_health', 'test-device', toDateTime64('2026-12-10 12:00:00', 6, 'UTC'), 97.0, 1),
+           ('skin_temperature', 'whoop_ble', 'test-device', toDateTime64('2026-12-10 12:00:00', 6, 'UTC'), 32.0, 1)],
+          [], 1, now64(9)`,
     });
     await client.command({
       query: `INSERT INTO ${database}.daily_health_sensor
@@ -141,6 +146,23 @@ describe("daily health sensor one-scan overlay", () => {
           ('whoop_ble', '2026-10-30', '00000000-0000-4000-8000-000000000001', '2026-03-29 15:28:11.430', 'skin_temperature', 'strap-a', 32.18),
           ('whoop_ble', '2026-10-31', '00000000-0000-4000-8000-000000000002', '2026-03-29 15:28:11.430', 'skin_temperature', 'strap-a', 38))`,
     });
+    // Weighted case: three samples in one UTC minute bucket (30/32/34) plus
+    // one in the next minute (40). Exact weighted mean is 34; averaging the
+    // two bucket averages would give 36.
+    await client.command({
+      query: `INSERT INTO ${database}.daily_health_sensor
+        SELECT toUUID('${weightedUserId}'), 'whoop_ble', toDate('2026-03-29'),
+          groupArray((generateUUIDv4(), moment, 'skin_temperature', 'weighted-device', value)), now64(9), 1, now64(9)
+        FROM (SELECT toDateTime64(label, 6, 'UTC') AS moment, value
+          FROM values('label String, value Float64',
+            ('2026-03-29 15:28:11', 30), ('2026-03-29 15:28:30', 32),
+            ('2026-03-29 15:28:45', 34), ('2026-03-29 15:29:10', 40)))`,
+    });
+    // The fixture has more dirty user-days (9) than one bounded producer
+    // batch (8), so drain it with repeated builds before reading.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await buildDailyHealthMeasurement(client, database);
+    }
     await context.db.execute(
       sql`INSERT INTO fitness.user_profile (id, name) VALUES (${parityUserId}, 'One-scan overlay parity') ON CONFLICT (id) DO NOTHING`,
     );
@@ -162,26 +184,51 @@ describe("daily health sensor one-scan overlay", () => {
     await context?.cleanup();
   });
 
-  it("reads the health sensor parts once for both channels on 90-day window", async () => {
+  it("reads the health measurements once for both channels on 90-day window", async () => {
     const captured = await overlay(
       { days: 90, endDate: "2026-12-10", timezone: "America/Los_Angeles" },
       scanUserId,
-      "daily_health_sensor_scan",
+      "daily_health_measurement_scan",
     );
     // One physical scan proves both channels served in one pass.
-    // Baseline would show 2 ReadFromMergeTree nodes and 4 rows_read; one-pass shows 1 and 2.
-    expect(await mergeTreeReads(captured, "daily_health_sensor_scan")).toBe(1);
-    expect(captured.rowsRead).toBe(2);
+    expect(await mergeTreeReads(captured, "daily_health_measurement_scan")).toBe(1);
+    expect(captured.rowsRead).toBe(1);
   });
 
-  it("preserves two-scan path for All history", async () => {
+  it("reads the health measurements once for All history", async () => {
     const captured = await overlay({
       days: null,
       endDate: "2026-12-10",
       timezone: "America/Los_Angeles",
     });
-    // All-history retains the original two-scan shape (memory regression guard).
-    expect(await mergeTreeReads(captured)).toBe(2);
+    expect(await mergeTreeReads(captured)).toBe(1);
+  });
+
+  it("weights temperature samples by exact count, not by bucket average", async () => {
+    const captured = await overlay(
+      { days: 90, endDate: "2026-03-29", timezone: "UTC" },
+      weightedUserId,
+    );
+    const row = captured.rows.find((candidate) => candidate.source_name === "weighted-device");
+    expect(row?.skin_temp_c).toBeCloseTo(34, 6);
+  });
+
+  it("keeps the five-minute future cutoff for temperature only", async () => {
+    await client.command({
+      query: `INSERT INTO ${database}.daily_health_sensor
+        SELECT toUUID('${futureUserId}'), 'whoop_ble', toDate(now64(6), 'UTC'),
+          [(generateUUIDv4(), now64(6) + INTERVAL 4 MINUTE, 'skin_temperature', 'future-device', 30.0)], now64(9), 1, now64(9)
+        UNION ALL SELECT toUUID('${futureUserId}'), 'whoop_ble', toDate(now64(6) + INTERVAL 1 DAY, 'UTC'),
+          [(generateUUIDv4(), now64(6) + INTERVAL 10 MINUTE, 'skin_temperature', 'future-device', 50.0)], now64(9), 1, now64(9)
+        UNION ALL SELECT toUUID('${futureUserId}'), 'apple_health', toDate(now64(6), 'UTC'),
+          [(generateUUIDv4(), now64(6) + INTERVAL 10 MINUTE, 'spo2', 'future-device', 95.0)], now64(9), 1, now64(9)`,
+    });
+    await buildDailyHealthMeasurement(client, database);
+    const endDate = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    const captured = await overlay({ days: null, endDate, timezone: "UTC" }, futureUserId);
+    const rows = captured.rows.filter((candidate) => candidate.source_name === "future-device");
+    expect(rows.flatMap((row) => (row.skin_temp_c == null ? [] : [row.skin_temp_c]))).toEqual([30]);
+    expect(rows.flatMap((row) => (row.spo2_avg == null ? [] : [row.spo2_avg]))).toEqual([95]);
   });
 
   it("keeps exact local-day boundaries, All history and delayed WHOOP replay", async () => {
@@ -273,5 +320,45 @@ describe("daily health sensor one-scan overlay", () => {
       latest_skin_temp: 32.18,
     });
     expect(limited?.metric_evidence?.skin_temperature?.sourceProviders).toContain("whoop_ble");
+  });
+
+  it("propagates a corrected and removed receipt one measured day at a time", async () => {
+    const delayedUserId = randomUUID();
+    const dayOne = "2026-12-01";
+    const dayTwo = "2026-12-02";
+    const sampleOne = "00000000-0000-4000-8000-000000000071";
+    const sampleTwo = "00000000-0000-4000-8000-000000000072";
+    const device = "delayed-device";
+    const readOverlay = async () =>
+      await overlay({ days: null, endDate: "2026-12-03", timezone: "UTC" }, delayedUserId);
+
+    await client.command({
+      query: `INSERT INTO ${database}.daily_health_sensor
+        SELECT toUUID('${delayedUserId}'), 'whoop_ble', toDate('${dayOne}'),
+          [(toUUID('${sampleOne}'), toDateTime64('${dayOne} 12:00:00', 6, 'UTC'),
+            'skin_temperature', '${device}', 32.0),
+           (toUUID('${sampleTwo}'), toDateTime64('${dayTwo} 12:00:00', 6, 'UTC'),
+            'skin_temperature', '${device}', 33.0)], now64(9), 1, now64(9)`,
+    });
+    await buildDailyHealthMeasurement(client, database, 8);
+    const baseline = await readOverlay();
+    expect(baseline.rows.find((row) => row.date === dayOne)?.skin_temp_c).toBe(32);
+    expect(baseline.rows.find((row) => row.date === dayTwo)?.skin_temp_c).toBe(33);
+
+    await client.command({
+      query: `INSERT INTO ${database}.daily_health_sensor
+        SELECT toUUID('${delayedUserId}'), 'whoop_ble', toDate('${dayOne}'),
+          [(toUUID('${sampleOne}'), toDateTime64('${dayOne} 12:00:00', 6, 'UTC'),
+            'skin_temperature', '${device}', 34.0)], now64(9), 2, now64(9)`,
+    });
+    await buildDailyHealthMeasurement(client, database, 1);
+    const pending = await readOverlay();
+    expect(pending.rows.find((row) => row.date === dayOne)?.skin_temp_c).toBe(34);
+    expect(pending.rows.find((row) => row.date === dayTwo)?.skin_temp_c).toBe(33);
+
+    await buildDailyHealthMeasurement(client, database, 1);
+    const completed = await readOverlay();
+    expect(completed.rows.find((row) => row.date === dayOne)?.skin_temp_c).toBe(34);
+    expect(completed.rows.find((row) => row.date === dayTwo)).toBeUndefined();
   });
 });

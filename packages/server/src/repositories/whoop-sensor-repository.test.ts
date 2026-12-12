@@ -52,6 +52,9 @@ describe("WhoopSensorRepository snapshot presentation", () => {
       spo2EndDate: "2026-03-29",
       ...(start === null ? {} : { spo2WindowStart: start }),
     });
+    expect(vi.mocked(store.query).mock.calls[0]?.[1].includes("{spo2WindowStart:String}")).toBe(
+      start !== null,
+    );
   });
 
   it("uses the independent latest thermal reading while retaining original frame provenance", async () => {

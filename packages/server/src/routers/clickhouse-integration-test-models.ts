@@ -1,5 +1,6 @@
 import { buildActivitySensorSummaryRowsTableSql } from "../../../../src/db/clickhouse-activity-sensor-summary-test-helpers.ts";
 import { createMigration as createHealthSensorMigration } from "../../../../src/db/clickhouse-migrations/0111_daily_health_sensor.ts";
+import { createMigration as createDailyHealthMeasurementMigration } from "../../../../src/db/clickhouse-migrations/0140_daily_health_measurement.ts";
 
 export interface IsolatedClickHouseDatabases {
   analytics: string;
@@ -39,6 +40,7 @@ export const clickHouseMigrationAnalyticsViewNames = [
 ] as const;
 export const analyticsBuildOrder = [
   "analytics.daily_health_sensor",
+  "analytics.daily_health_measurement",
   "analytics.v_activity",
   "analytics.v_activity_members",
   "analytics.v_sleep",
@@ -70,6 +72,11 @@ export function buildTestAnalyticsTableStatement(viewName: string): string {
     return createHealthSensorMigration()
       .statements.join("\n")
       .replaceAll("analytics.daily_health_sensor", viewName);
+  }
+  if (viewName.endsWith(".daily_health_measurement")) {
+    return createDailyHealthMeasurementMigration()
+      .statements.join("\n")
+      .replaceAll("analytics.daily_health_measurement", viewName);
   }
   const columnDefinitionsByViewName: Record<string, string> = {
     v_activity: `id UUID,

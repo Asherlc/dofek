@@ -19,6 +19,17 @@ export function buildTestDailyHealthSensorSelectSql(
     .concat(" SETTINGS transform_null_in=1, enable_materialized_cte=1");
 }
 
+export function buildTestDailyHealthMeasurementSelectSql(
+  databases: IsolatedClickHouseDatabases,
+): string {
+  // REBUILD truncates the fixture table before inserting, so one pass drains
+  // every dirty user-day instead of the production per-invocation batch.
+  return renderDbtModelSql(readModelSql("daily_health_measurement.sql"), { isIncremental: false })
+    .replaceAll("{{ health_measurement_day_batch_size }}", "1000000")
+    .replaceAll("{{ ref('daily_health_sensor') }}", `${databases.analytics}.daily_health_sensor`)
+    .concat(" SETTINGS transform_null_in=1, enable_materialized_cte=1");
+}
+
 export function buildTestBodyMeasurementSelectSql(databases: IsolatedClickHouseDatabases): string {
   return `WITH body_measurement_samples AS (
   SELECT

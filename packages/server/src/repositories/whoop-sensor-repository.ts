@@ -4,7 +4,7 @@ import { dateWindowStartString, type RangeDays } from "../lib/date-window.ts";
 import { dateStringSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import { decodeWhoopSensorRecord } from "../services/whoop-sensor-decoder.ts";
 import type { ActivitySensorQueryStore } from "./activity-sensor-types.ts";
-import { healthSensorSamplesSql } from "./health-sensor-query.ts";
+import { dailyHealthMeasurementCte, healthSensorSamplesSql } from "./health-sensor-query.ts";
 
 /** dbt decodes R18 frames; replayed measurements count once per device/timestamp. */
 export function whoopSkinTemperatureSamplesCte(): string {
@@ -13,17 +13,6 @@ export function whoopSkinTemperatureSamplesCte(): string {
     FROM (${healthSensorSamplesSql("skin_temperature")})
     WHERE recorded_at <= now64(3) + INTERVAL 5 MINUTE
     GROUP BY recorded_at, source_name
-  )`;
-}
-
-export function whoopTemperatureDailyCte(includeWindowStart: boolean): string {
-  return `${whoopSkinTemperatureSamplesCte()}, temperature_sample_daily AS (
-    SELECT toDate(toTimeZone(measured_at, {timezone:String})) AS date, 'whoop_ble' AS provider_id,
-      device_id AS source_name, avg(skin_temp_c) AS skin_temp_c
-    FROM whoop_skin_temperature_samples
-    WHERE measured_at < toDateTime64(addDays(toDate({spo2EndDate:String}), 1), 3, {timezone:String})
-      ${includeWindowStart ? "AND measured_at >= toDateTime64({spo2WindowStart:String}, 3, {timezone:String})" : ""}
-    GROUP BY date, device_id
   )`;
 }
 
@@ -82,7 +71,7 @@ export class WhoopSensorRepository {
   async dailyTemperatures(input: { days: RangeDays; endDate: string; timezone: string }) {
     return this.#sensorStore.query(
       temperatureDailySchema,
-      `WITH ${whoopTemperatureDailyCte(input.days !== null)}
+      `WITH ${dailyHealthMeasurementCte(input.days !== null)}
        SELECT toString(date) AS date, provider_id, source_name, skin_temp_c FROM temperature_sample_daily`,
       {
         userId: this.#userId,

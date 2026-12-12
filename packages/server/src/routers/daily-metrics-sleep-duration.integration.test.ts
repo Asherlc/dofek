@@ -285,6 +285,7 @@ describe("dailyMetrics.trends sleep duration status", () => {
       "analytics.daily_recovery",
       "analytics.resting_heart_rate_sleep_window",
       "analytics.daily_health_sensor",
+      "analytics.daily_health_measurement",
     ]) {
       await clickhouse.command({ query: buildTestAnalyticsTableStatement(table) });
     }

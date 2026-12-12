@@ -70,7 +70,7 @@ describe("correlation.computeV2 selected ranges", () => {
     );
     const { text: spo2QueryText, params: spo2QueryParams } = findSensorQuery(
       sensorStore,
-      "FROM analytics.daily_health_sensor",
+      "FROM analytics.daily_health_measurement",
     );
     const { text: sleepQueryText } = findSensorQuery(sensorStore, "FROM analytics.daily_sleep");
     const { text: activityQueryText, params: activityQueryParams } = findSensorQuery(
@@ -82,7 +82,13 @@ describe("correlation.computeV2 selected ranges", () => {
       "FROM analytics.v_body_measurement",
     );
     expect(restingHeartRateParams).toHaveProperty("rhrWindowStart");
-    expect(spo2QueryText).toContain("recorded_at >= toDateTime64({spo2WindowStart:String}");
+    expect(spo2QueryText).toContain("m.measured_at >= toDateTime64({spo2WindowStart:String}");
+    expect(spo2QueryText).toContain(
+      "measurement.measured_date >= toDate({spo2WindowStart:String}) - INTERVAL 1 DAY",
+    );
+    expect(spo2QueryText).toContain(
+      "measurement.measured_date <= toDate({spo2EndDate:String}) + INTERVAL 1 DAY",
+    );
     expect(spo2QueryParams).toHaveProperty("spo2WindowStart");
     expect(sleepQueryText).toContain("subtractDays(toDate({endDate:String}), {days:UInt32})");
     expect(activityQueryText).toContain("FROM analytics.activity_summary");
@@ -110,7 +116,7 @@ describe("correlation.computeV2 selected ranges", () => {
     );
     const { text: spo2QueryText, params: spo2QueryParams } = findSensorQuery(
       sensorStore,
-      "FROM analytics.daily_health_sensor",
+      "FROM analytics.daily_health_measurement",
     );
     const { text: sleepQueryText, params: sleepQueryParams } = findSensorQuery(
       sensorStore,
@@ -127,6 +133,10 @@ describe("correlation.computeV2 selected ranges", () => {
     expect(restingHeartRateQueryText).not.toContain("rhrWindowStart");
     expect(restingHeartRateParams).not.toHaveProperty("rhrWindowStart");
     expect(spo2QueryText).not.toContain("spo2WindowStart");
+    expect(spo2QueryText).not.toContain("measurement.measured_date >=");
+    expect(spo2QueryText).toContain(
+      "measurement.measured_date <= toDate({spo2EndDate:String}) + INTERVAL 1 DAY",
+    );
     expect(spo2QueryParams).not.toHaveProperty("spo2WindowStart");
     expect(sleepQueryText).not.toContain("subtractDays");
     expect(sleepQueryParams).not.toHaveProperty("days");

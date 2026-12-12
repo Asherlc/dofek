@@ -332,7 +332,7 @@ function deviationExplanation(
     : `${label} is ${direction} your usual range enough to stand out from recent variation.`;
 }
 
-export function buildHealthStatusFromSummary(input: HealthStatusSummaryInput): HealthStatusMetric {
+function evaluateHealthStatusFromSummary(input: HealthStatusSummaryInput): HealthStatusMetric {
   const baselineProgress = baselineProgressFor(input);
 
   if (
@@ -407,6 +407,15 @@ export function buildHealthStatusFromSummary(input: HealthStatusSummaryInput): H
       : "Outside your usual range: 1 to less than 2 standard deviations from baseline",
     explanation: deviationExplanation(input.label, direction, farFromBaseline),
   };
+}
+
+const SENSOR_REFRESH_DELAY_NOTE =
+  "Sensor readings refresh every 15 minutes. After a large sync, changes and deletions can take several cycles to appear.";
+
+export function buildHealthStatusFromSummary(input: HealthStatusSummaryInput): HealthStatusMetric {
+  const status = evaluateHealthStatusFromSummary(input);
+  if (input.metric !== "spo2" && input.metric !== "skin_temperature") return status;
+  return { ...status, explanation: `${status.explanation} ${SENSOR_REFRESH_DELAY_NOTE}` };
 }
 
 export type SleepDurationStatusInput = Omit<

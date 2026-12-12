@@ -28,12 +28,21 @@ automatic backfill and no repeated drain within a cycle. The integration
 fixture passes `health_measurement_day_batch_size` 8 explicitly through the
 model var so its bounded-batch cases stay small; production uses the
 model default of 32.
-The production reader stays on the old path until a coverage check proves all
-of the following for every user and measured date: the upstream day markers
-are complete, `contributor_versions` match the exact current contributor set,
-per-source counts and sums match the same grouping over
-`argMin(value, id)`-deduped `daily_health_sensor FINAL` samples, and
+Before switching readers, verify coverage for each user and measured date:
+the upstream day markers are complete, `contributor_versions` match the exact
+current contributor set, per-source counts and sums match the same grouping
+over `argMin(value, id)`-deduped `daily_health_sensor FINAL` samples, and
 disappeared days carry their single empty replacement.
+
+After readers switch, a measured day already in the table keeps its last
+completed value until its dirty day is rebuilt. Days that have never been
+built are missing from reads until their first build. Corrections and removals
+can lag several cycles when the backlog exceeds one batch. The build interval
+is configurable through `ANALYTICS_BUILD_INTERVAL_SECONDS` in the
+[worker configuration](../deploy/docker-compose.yml), verified at 900 seconds
+in production. The
+[overlay regression](../packages/server/src/repositories/daily-health-sensor-overlay.integration.test.ts)
+covers the pending and completed states.
 
 This directory is a dbt project. Files under `analytics/models/` are not imported by
 TypeScript directly; dbt discovers them by path and runs them as models.
