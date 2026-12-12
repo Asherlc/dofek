@@ -258,7 +258,24 @@ export class StrengthProgressionRepository extends BaseRepository {
             a.ended_at::text AS activity_ended_at,
             (${localDate})::text AS session_date,
             a.source_providers,
-            a.source_external_ids,
+            -- Matches group_source_external_ids in v_activity_group for requested groups only.
+            (SELECT JSONB_AGG(
+              JSONB_BUILD_OBJECT(
+                'providerId', r.provider_id,
+                'externalId', r.external_id,
+                'memberActivityId', r.id::text,
+                'subsource', COALESCE(
+                  NULLIF(TRIM(r.raw ->> 'sourceName'), ''),
+                  NULLIF(TRIM(r.source_name), '')
+                )
+              )
+              ORDER BY r.provider_id, r.id
+            ) FROM fitness.activity AS r
+            WHERE r.user_id = a.user_id
+              AND r.id = ANY(a.member_activity_ids)
+              AND r.provider_absent_at IS NULL
+              AND r.external_id IS NOT NULL
+              AND r.external_id <> '') AS source_external_ids,
             a.member_activity_ids,
             a.timezone,
             a.start_utc_offset_minutes,

@@ -24,13 +24,17 @@ const sourceAggregateRegex = /array_agg\(DISTINCT[^)]*provider_id|jsonb_agg[\s\S
 // Only v_activity builds the origin_group JSON containing BoardseshSessionId.
 const originMarkerRegex = /BoardseshSessionId/;
 
-function countExecutedPlanNodes(plan: unknown, regex: RegExp): number {
+function countExecutedPlanNodes(plan: unknown, regex: RegExp, requireGroupKey = false): number {
   const nodes: Record<string, unknown>[] = [];
   collectPlanNodes(plan, nodes);
   return nodes.filter((node) => {
     const loops = node["Actual Loops"];
     const output = node["Output"];
     if (typeof loops !== "number" || loops <= 0 || !Array.isArray(output)) return false;
+    if (requireGroupKey) {
+      const groupKey = node["Group Key"];
+      if (!Array.isArray(groupKey) || groupKey.length === 0) return false;
+    }
     const text = output.filter((part): part is string => typeof part === "string").join(" ");
     return regex.test(text);
   }).length;
@@ -531,12 +535,13 @@ describe("StrengthProgressionRepository database semantics", () => {
   it("summary reads avoid source-provider aggregates in analyzed plans and detail reads preserve origin title distinct from group title", async () => {
     // Create a distinct-title fixture: group where v_activity.name differs from v_activity_group.name
     // Strong-csv member (origin primary) has name "Native strength title"
-    // Apple Health mirror with source_name='Strong' has name "Mirror title"
+    // Apple Health mirror has name "Mirror title" and a padded raw sourceName distinct from source_name
     // Both are strong-strength for group election; mirror wins by lower id
     // Use deterministic low/high ids with random prefix to avoid retry collisions
     const prefix = randomUUID().replace(/-/g, "").slice(0, 8);
     const strongIdFinal = `00000000-0000-4000-8000-${prefix}9999`;
     const mirrorIdFinal = `00000000-0000-4000-8000-${prefix}0001`;
+    const absentMirrorId = `00000000-0000-4000-8000-${prefix}5001`;
     // DB-relative recent date so the fixture falls inside getStrengthProgression's
     // 56-day window and its analyzed plan exercises the expensive aggregates on baseline.
     const [recentDay] = await executeWithSchema(
@@ -559,16 +564,21 @@ describe("StrengthProgressionRepository database semantics", () => {
       INSERT INTO fitness.activity (
         id, group_id, provider_id, user_id, external_id, canonical_type, provider_type,
         started_at, ended_at, name, source_name, raw, timezone,
-        start_utc_offset_minutes, end_utc_offset_minutes, local_time_source
+        start_utc_offset_minutes, end_utc_offset_minutes, local_time_source,
+        provider_absent_at
       ) VALUES
         (${strongIdFinal}::uuid, ${strongIdFinal}::uuid, ${primaryProvider}, ${userId}::uuid, ${`distinct-strong-${prefix}`},
           'strength', 'strength_training', ${fixtureStartedAt}::timestamptz,
           ${fixtureEndedAt}::timestamptz, 'Native strength title', 'Strong', '{}'::jsonb,
-          'America/Los_Angeles', -420, -420, 'device_timezone'),
+          'America/Los_Angeles', -420, -420, 'device_timezone', NULL),
         (${mirrorIdFinal}::uuid, ${strongIdFinal}::uuid, 'apple_health', ${userId}::uuid, ${`distinct-mirror-${prefix}`},
           'strength', 'weightlifting', ${fixtureStartedAt}::timestamptz,
-          ${fixtureEndedAt}::timestamptz, 'Mirror title', 'Strong', '{}'::jsonb,
-          'America/Los_Angeles', -420, -420, 'provider_timezone')
+          ${fixtureEndedAt}::timestamptz, 'Mirror title', 'Strong', '{"sourceName":"  Mirror Upstream  "}'::jsonb,
+          'America/Los_Angeles', -420, -420, 'provider_timezone', NULL),
+        (${absentMirrorId}::uuid, ${strongIdFinal}::uuid, ${mirrorProvider}, ${userId}::uuid, ${`distinct-absent-${prefix}`},
+          'strength', 'weightlifting', ${fixtureStartedAt}::timestamptz,
+          ${fixtureEndedAt}::timestamptz, 'Absent mirror title', 'Strong', '{}'::jsonb,
+          'America/Los_Angeles', -420, -420, 'provider_timezone', CURRENT_TIMESTAMP)
     `);
 
     await context.db.execute(sql`
@@ -654,8 +664,27 @@ describe("StrengthProgressionRepository database semantics", () => {
     expect(countExecutedPlanNodes(detailPlan, originMarkerRegex)).toBeGreaterThan(0);
     expect(countExecutedPlanNodes(historyPlan, originMarkerRegex)).toBe(0);
     expect(countExecutedPlanNodes(coveragePlan, originMarkerRegex)).toBe(0);
+    // Detail must not globally group source links for all groups.
+    expect(countExecutedPlanNodes(detailPlan, /memberActivityId/, true)).toBe(0);
     const session = detailResult.sessions.find((s) => s.activity_id === strongIdFinal);
     expect(session?.name).toBe("Native strength title");
+    expect(session?.source_external_ids).toEqual([
+      {
+        providerId: "apple_health",
+        externalId: `distinct-mirror-${prefix}`,
+        memberActivityId: mirrorIdFinal,
+        subsource: "Mirror Upstream",
+      },
+      {
+        providerId: primaryProvider,
+        externalId: `distinct-strong-${prefix}`,
+        memberActivityId: strongIdFinal,
+        subsource: "Strong",
+      },
+    ]);
+    expect(session?.member_activity_ids).toEqual(
+      [mirrorIdFinal, absentMirrorId, strongIdFinal].sort(),
+    );
   });
 });
 
