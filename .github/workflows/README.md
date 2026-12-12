@@ -92,3 +92,19 @@ The allowed entry points are `ci`, `build-docker`, `deploy-web`, `deploy-terrafo
 Review the issuer policy before renaming one. Comment-triggered automation
 requires its own identity with access only to its own keys.
 The OCI workflow has its own identity and additional workflow and event restrictions.
+
+### OpenCode comment automation
+
+Owners and collaborators can use `/oc` or `/opencode` in an issue or pull
+request conversation. [Automation / OpenCode](opencode.yml) runs on new
+[conversation comments](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#issue_comment)
+on the default branch. GitHub runs [inline review events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_review_comment)
+against a PR merge ref, so inline comments cannot trigger this job.
+
+The [Infisical OIDC identity](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)
+requires this repository and its ID, `issue_comment`, `refs/heads/main` and
+the exact `opencode.yml` workflow ref on main. It has viewer access only to
+Dofek OpenCode. Keep `OPENCODE_API_KEY` as the project's only secret, in the
+root of `prod`. After changing the identity or workflow, verify an authorized
+conversation command reaches the OpenCode step and an ordinary comment
+skips the job.
