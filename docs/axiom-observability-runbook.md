@@ -162,22 +162,23 @@ The log carries the operation, `durationMs`, `dispatchSignInStatus`, and
 `settlementSignInStatus`.
 The telemetry layer marks each mobile correlation event as anonymous.
 The tracker stores the latest rejection per operation in memory.
-Pending state covers the current account and session.
-A restart clears pending state.
-An account change clears pending state.
-Matching account and session checks gate outcome attribution and recovery.
-The next verification outcome logs `healthkit_auth_pending_outcome`.
-A successful retry of the same operation logs `healthkit_auth_recovered`
-with `pendingAgeMs`.
-Upload procedures and `recordSync` keep separate pending entries.
-A recovered event proves success for that operation after the rejection.
-The event scope is that operation.
+If the same account signs back in, the app can still match a later success to
+that rejection. Restarting the app or switching accounts clears the match. A
+late failure from an old client creates no pending entry.
+
+For that account, the next verification outcome logs
+`healthkit_auth_pending_outcome`. The app logs `healthkit_auth_recovered` with
+`pendingAgeMs` when the same operation starts after the rejection and finishes
+without reported errors in the session where it started. This confirms a later
+success. Delivery of individual records remains unknown. Uploads and
+`recordSync` have separate entries.
 `pendingVerification` means saved-login verification is running.
 `verificationUnavailable` means verification ended in error.
 The saved session stays available for a later retry.
 `verified` means verification confirmed the session.
 `rejected` means verification returned the session as unauthenticated.
-`signedOut` means sign-out cleared the session.
+`signedOut` means there is no usable local session, including during deferred
+restore or after explicit sign-out.
 `superseded` marks a replaced session client or settlement under a
 different account or session lifetime.
 [mobile rejection tracker](../packages/mobile/lib/health-kit-auth-rejection.ts)

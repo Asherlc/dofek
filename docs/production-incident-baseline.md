@@ -1,5 +1,18 @@
 # Production Incident Baseline
 
+## 2026-12-12 (UTC) — Apple Health sync rejections lacked linked diagnostics
+
+- **Evidence.** The server rejected two Apple Health uploads and two attempts
+  to write sync history within a few seconds.
+- **Impact.** Sync may have been delayed. The logs cannot establish whether
+  any data was lost or a valid sign-in stopped working.
+- **Cause unresolved.** The logs lack a way to match the server's reason for
+  each rejection to the phone's sign-in state at the time.
+- **Follow-up.** PR #3704 adds a random reference for each rejection and
+  preserves the existing sign-in checks. After release, use the
+  [Axiom runbook](axiom-observability-runbook.md#healthkit-auth-rejection-correlation)
+  to check the next rejection and look for later success on the same account.
+
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength requests still built source links for every group
 
 - **Impact.** At 06:04 UTC the median of three Axiom connector requests each was 605 ms for Trends, 869 ms for activity search

@@ -28,6 +28,8 @@ import {
 import {
   createHealthKitAuthRejectionTracker,
   type HealthKitAuthRejectionTracker,
+  type MobileSessionSnapshot,
+  type MobileSessionVerificationStatus,
 } from "./health-kit-auth-rejection";
 import { removeMobileQueryCache } from "./mobile-query-persistence";
 import { isSecureStoreAccessibilityError } from "./secure-store-access";
@@ -49,20 +51,6 @@ export interface AccountErasureCleanupLease {
   cleanupId: number;
   cleanupOwnerNonce: string;
   sessionGeneration: number;
-}
-
-export type MobileSessionVerificationStatus =
-  | "pendingVerification"
-  | "verified"
-  | "verificationUnavailable"
-  | "rejected"
-  | "signedOut";
-
-export interface MobileSessionSnapshot {
-  status: MobileSessionVerificationStatus;
-  userId: string | null;
-  sessionToken: string | null;
-  sessionOwnerNonce: string | null;
 }
 
 interface AuthState {

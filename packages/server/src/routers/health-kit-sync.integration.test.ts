@@ -1201,7 +1201,7 @@ describe("HealthKit sync router", () => {
         expect(status).toBe(401);
         expect(body.error.data.code).toBe("UNAUTHORIZED");
         const rejectionId = body.error.data.healthKitRejectionId;
-        expect(z.uuidv4().safeParse(rejectionId).success).toBe(true);
+        expect(z.uuid({ version: "v4" }).safeParse(rejectionId).success).toBe(true);
         expect(body.error.data.healthKitAuthRejectionReason).toBeUndefined();
         expect(body.error.data.healthKitAuthSessionSource).toBeUndefined();
         expect(JSON.stringify(body)).not.toContain(expected.reason);

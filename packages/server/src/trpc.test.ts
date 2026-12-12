@@ -525,7 +525,7 @@ describe("schema-aware cached queries", () => {
 
 describe("HealthKit auth rejection telemetry", () => {
   function expectUuidV4(value: unknown) {
-    expect(z.uuidv4().safeParse(value).success).toBe(true);
+    expect(z.uuid({ version: "v4" }).safeParse(value).success).toBe(true);
   }
   const HEALTHKIT_PROCEDURES = [
     "healthKitSync.recordSync",

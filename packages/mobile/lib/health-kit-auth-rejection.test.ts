@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { MobileSessionSnapshot } from "./auth-context";
 import {
   createHealthKitAuthRejectionTracker,
   type HealthKitClientIdentity,
   type HealthKitSyncOperation,
+  type MobileSessionSnapshot,
 } from "./health-kit-auth-rejection";
 
 const REJECTION_ID = "550e8400-e29b-41d4-a716-446655440000";

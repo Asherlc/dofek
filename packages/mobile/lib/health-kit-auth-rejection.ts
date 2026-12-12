@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { MobileSessionSnapshot } from "./auth-context";
 import type { SyncTrpcClient } from "./health-kit-sync-types";
 import { captureException } from "./telemetry";
 
@@ -9,6 +8,17 @@ export interface HealthKitClientIdentity {
   userId: string | null;
   sessionToken: string | null;
   sessionOwnerNonce: string | null;
+}
+
+export type MobileSessionVerificationStatus =
+  | "pendingVerification"
+  | "verified"
+  | "verificationUnavailable"
+  | "rejected"
+  | "signedOut";
+
+export interface MobileSessionSnapshot extends HealthKitClientIdentity {
+  status: MobileSessionVerificationStatus;
 }
 
 export interface HealthKitAuthRejectionTrackerDeps {
