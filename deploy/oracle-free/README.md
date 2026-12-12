@@ -26,7 +26,7 @@ and the [Terraform OCI backend reference](https://developer.hashicorp.com/terraf
   boot/block-volume allowance in the tenancy's home region; verify eligibility
   before relying on it.
 - cloud-init that installs Docker CE, opens the host firewall for 80/443
-  (required on OCI — the image ships restrictive iptables), formats/mounts the
+  (required on OCI — the image ships restrictive iptables), mounts the
   data volume, and initializes a single-node swarm
 
 ## Usage
@@ -112,5 +112,38 @@ data filesystem before creating Kafka's UID/GID 1000 data directory. The
 [deployment preflight](../../.github/workflows/deploy-web-stack.yml) enforce this
 boundary. The cloud-init template supplies launch-time `user_data`. Terraform
 preserves the running VM's launch metadata and prevents accidental replacement.
-The normal application release applies the separate Cloudflare root. See the
+Application releases check the separate Cloudflare root for changes. See the
 [release workflow](../../.github/workflows/deploy-web-environment.yml).
+
+### Data volume recovery
+
+The data volume (`oci_core_volume.data`) is protected by `lifecycle.prevent_destroy`
+and must contain a preformatted ext4 filesystem with UUID
+`450afc84-97ef-4dfe-9b31-cd6d639a5ba2` (variable `data_filesystem_uuid`).
+Cloud-init waits for a whole-disk device with this UUID, verifies it is ext4,
+not the root disk, not already mounted, and not duplicated, then mounts it at
+`/mnt/dofek-data` with a persistent fstab entry. It never auto-formats blank
+or mismatched devices. On rebuilt hosts the Docker service also
+[requires the mount](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#RequiresMountsFor=)
+and verifies its UUID and filesystem type before starting. An absent volume
+leaves the host accessible for recovery with Docker stopped.
+
+Before recreating the host, restore a backup containing that exact
+filesystem:
+
+1. Restore the backup to a block volume and attach it to the new instance
+   (Terraform manages the attachment via `oci_core_volume_attachment.data`).
+2. Verify with `blkid` that the attached device already shows the expected
+   UUID and `TYPE=ext4` before applying Terraform.
+3. If the UUID or type differs, stop. Do not reformat or relabel the restored
+   volume, and do not change `data_filesystem_uuid` to match a mismatched
+   volume; restore the correct backup or volume instead.
+
+Increasing `data_volume_size_gb` expands the OCI block device only; the
+existing ext4 filesystem is not grown by cloud-init. Back up the volume,
+review the Terraform plan, and plan a separate verified guest-filesystem
+expansion. OCI documents that volumes can only grow, recommends a backup
+first, and lists the required post-resize guest steps in its
+[volume-resizing guide](https://docs.oracle.com/en-us/iaas/Content/Block/Tasks/resizingavolume.htm)
+and
+[online-resize procedure](https://docs.oracle.com/en-us/iaas/Content/Block/Tasks/update-online-resize-block-boot-volume.htm).
