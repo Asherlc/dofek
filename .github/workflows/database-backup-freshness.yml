@@ -12,6 +12,7 @@ concurrency:
 jobs:
   check:
     name: Check database backup freshness
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -27,5 +28,23 @@ jobs:
             R2_ACCESS_KEY_ID
             R2_ENDPOINT
             R2_SECRET_ACCESS_KEY
-      - name: Check newest database backup
-        run: pnpm check:database-backup-freshness
+            SENTRY_DSN
+      - name: Check the backup pair and report missed checks to Sentry
+        run: |
+          node --import tsx --input-type=module <<'NODE'
+          import * as Sentry from '@sentry/node';
+          import { main } from './scripts/check-database-backup-freshness.ts';
+          if (!process.env.SENTRY_DSN) throw new Error('SENTRY_DSN is required');
+          Sentry.init({ dsn: process.env.SENTRY_DSN, environment: 'production' });
+          try {
+            await Sentry.withMonitor('database-backup-freshness', main, {
+              schedule: { type: 'interval', value: 18, unit: 'hour' },
+              checkinMargin: 30,
+              maxRuntime: 10,
+              failureIssueThreshold: 1,
+              recoveryThreshold: 1,
+            });
+          } finally {
+            if (!await Sentry.close(5000)) throw new Error('Sentry check-in did not flush');
+          }
+          NODE
