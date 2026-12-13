@@ -478,12 +478,13 @@ extension WhoopBleModuleTests {
             userDefaultsCutoff: userDefaultsCutoff
         )
         let logs = CleanupLogRecorder()
-        await MainActor.run {
-            logs.start()
-        }
+        let captures = SentryCaptureRecorder()
+        await captures.start(logs: logs)
         defer {
             restoreCutoffFixture(fixture, uploader: uploader)
             SentrySDK.close()
+            let cutoffEvents = captures.snapshot.filter { $0.errorText.contains("cutoff fixture rejected write") }
+            XCTAssertEqual(cutoffEvents.count, 2)
         }
 
         try uploader.disable()

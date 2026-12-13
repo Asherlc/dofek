@@ -15,6 +15,38 @@ receipt 8499735804 was marked inactive using the
 before infrastructure releases. The data PR had no infrastructure diff from the
 live release, and the canonical web-stack is available if HCP is unavailable.
 
+## 2026-12-13 (UTC) — WHOOP simulator bridge test missed callbacks in CI
+
+- **Impact and evidence.** The mobile gate and overall CI gate failed. No
+  production impact was demonstrated. The **Test WHOOP Expo bridge in
+  Simulator** step ran `pnpm --filter dofek-mobile test:ios:bridge 27.2`.
+  The first fatal line was `WhoopURLSessionTransportTests.swift:209`
+  "Asynchronous wait failed" after 1 second for the Account task canceled
+  case. Four consecutive tests missed callbacks.
+  [Failed job](https://github.com/Asherlc/dofek/actions/runs/49134038910/job/151144180118) ·
+  [Result artifact](https://github.com/Asherlc/dofek/actions/runs/49134038910/artifacts/16685912374).
+  The run passed 47 of 51 tests.
+- **Timing.** All five SDK fixture DNS errors happened before the transport
+  tests. Only the final task errors clustered 22–42 seconds later near
+  callback recovery.
+- **What is proven.** Five cleanup tests attempted SDK network traffic.
+  The log-only recorder let two synthetic errors reach the SDK transport
+  and the guard prevented external delivery.
+- **Cause unresolved.** The cause of the callback delay remains unknown.
+- **Fix and validation.** The SDK test fixture is now isolated so it
+  captures both errors and fails on any unexpected network send.
+  [Sentry test helpers](../packages/mobile/modules/whoop-ble/ios/BridgeTests/sentry-test-helpers.swift) ·
+  [Transport test helpers](../packages/mobile/modules/whoop-ble/ios/BridgeTests/transport-test-helpers.swift) ·
+  [Transport tests](../packages/mobile/modules/whoop-ble/ios/BridgeTests/WhoopURLSessionTransportTests.swift).
+  Locally on 27.0 all 51 tests passed with no SDK requests. Production
+  code and timeout limits are unchanged.
+- **Next occurrence.** Filter exported test stdout for only the
+  `WHOOP bridge transport` markers. Group them by the random test-only
+  label. Compare `startLoading`, `taskState=2` for cancellation or
+  `taskState=3` for completed, `responseFinished` as protocol handoff
+  only, and `stopLoading` with the XCTest failures. Do not record raw
+  request URLs or payloads or identifiers.
+
 ## 2026-12-12 (UTC) — Analytics worker blocked the live sink and provider inventory counts diverged
 
 - **Impact and evidence.** The analytics worker blocked the live ClickHouse sink.
