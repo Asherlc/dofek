@@ -15,6 +15,22 @@ receipt 8499735804 was marked inactive using the
 before infrastructure releases. The data PR had no infrastructure diff from the
 live release, and the canonical web-stack is available if HCP is unavailable.
 
+## 2026-12-13 (UTC) — Slow tRPC requests lacked per-procedure attribution
+
+- **Evidence.** One HTTP request took 156 ms, but its resolver measured only
+  36 ms. No sampled trace was available. The slow query warning covered
+  only cache misses with over 500 ms of handler work. A separate 8143 ms
+  request had four queue waits of up to 4030 ms. The queue logs identified
+  the batch but omitted the name of the waiting procedure.
+- **Impact and cause.** User-visible impact and the underlying cause remain
+  unknown.
+- **Follow-up.** After the request-local timing in
+  [trpc-timing.ts](../packages/server/src/trpc-timing.ts) is released, check
+  the next occurrence with the
+  [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests)
+  (`trpc.slow_request`, per-procedure offsets and durations, `tailMs`, and
+  the `trace_id` join) before attributing a cause.
+
 ## 2026-12-12 (UTC) — Analytics worker blocked the live sink and provider inventory counts diverged
 
 - **Impact and evidence.** The analytics worker blocked the live ClickHouse sink.

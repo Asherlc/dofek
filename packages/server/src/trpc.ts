@@ -23,6 +23,7 @@ import {
 } from "./lib/metrics.ts";
 import { logger } from "./logger.ts";
 import type { ActivitySensorStore } from "./repositories/activity-repository.ts";
+import { activeProcedure, type TrpcTiming } from "./trpc-timing.ts";
 
 export interface Context {
   accountErasureRestoreLedger: AccountErasureRestoreLedger;
@@ -48,6 +49,8 @@ export interface Context {
   healthKitAuthRejectionReason?: SessionRejectionReason;
   /** Server-internal source of the presented credential; never sent to clients. */
   healthKitAuthSessionSource?: SessionSource;
+  /** Request-local timing collector for the slow-request summary log. */
+  trpcTiming?: TrpcTiming;
 }
 
 /** Context after auth middleware — userId is guaranteed non-null. */
@@ -235,7 +238,7 @@ const sanitizeInfrastructureErrors = trpc.middleware(async ({ path, next }) => {
   }
 });
 
-const traceProcedure = trpc.middleware(async ({ path, type, next }) =>
+const traceProcedure = trpc.middleware(async ({ ctx, path, type, next }) =>
   tracer.startActiveSpan(
     "trpc.procedure",
     {
@@ -246,8 +249,11 @@ const traceProcedure = trpc.middleware(async ({ path, type, next }) =>
       },
     },
     async (span) => {
+      const startedAt = Date.now();
+      let ok = false;
       try {
-        const result = await next();
+        const result = await activeProcedure.run(path, () => next());
+        ok = result.ok;
         if (result.ok) {
           span.setStatus({ code: SpanStatusCode.OK });
         } else {
@@ -263,6 +269,7 @@ const traceProcedure = trpc.middleware(async ({ path, type, next }) =>
         }
         throw error;
       } finally {
+        ctx.trpcTiming?.recordProcedure(path, startedAt, ok);
         span.end();
       }
     },

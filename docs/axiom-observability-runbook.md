@@ -340,6 +340,26 @@ Use the custom trace attribute syntax above.
   server pause. The intervals can overlap. [Node.js performance hooks](https://nodejs.org/api/perf_hooks.html)
   and [timer scheduling](https://nodejs.org/api/timers.html#scheduling-timers)
 
+## Slow tRPC requests
+
+For tRPC requests that take at least 150 ms, the server writes one
+`trpc.slow_request` record to `dofek-logs`. Read these fields in
+`attributes.custom` even when tracing skipped the request.
+
+- `totalMs` measures time from the HTTP request logger to response finish.
+  Shared setup takes `contextMs`, including `sessionMs` for session lookup.
+- Parse `procedures` as JSON. Each entry gives the registered `procedure`,
+  its `offsetMs` from request start, `durationMs` and `outcome`. Compare
+  intervals because calls can overlap. The first 32 completions appear in
+  order and `omittedCount` counts the rest.
+- `tailMs` measures time from the last completion to response finish, or
+  from the end of setup if no procedure completed. It excludes client delivery.
+
+Match `clickhouse.queue_wait` logs by `trace_id` in the same dataset.
+Check `procedure` and `waitMs` to see which call waited for a slot.
+Coalesced reads have one acquisition. Procedure time includes work outside
+the database.
+
 ## Traefik server-error access logs
 
 Traefik sends only `500`–`599` access-log records as OTLP logs to `dofek-logs`

@@ -2,6 +2,7 @@ import http from "node:http";
 import { TRPCError } from "@trpc/server";
 import express from "express";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Context } from "./trpc.ts";
 
 const mockDbExecute = vi.fn(async () => [{ ok: 1 }]);
 const mockQueueWaitUntilReady = vi.fn(async () => undefined);
@@ -30,11 +31,7 @@ const mockCreateExpressMiddleware = vi.fn(
     createContext: (input: {
       req: { headers: Record<string, string | string[] | undefined> };
       res: { locals: Record<string, unknown> };
-    }) => Promise<{
-      metricStreamPublisher?: unknown;
-      uploadAttemptId?: string;
-      userId?: string | null;
-    }>;
+    }) => Promise<Context>;
     onError?: (input: { error: TRPCError; path?: string }) => void;
   }) => express.Router(),
 );
@@ -277,6 +274,85 @@ describe("createApp", () => {
     });
     mockLoggerInfo.mockReset();
     mockSentryCaptureException.mockReset();
+  });
+
+  it.each([149, 150, 151])("logs trpc.slow_request only at >=150ms (total=%sms)", async (total) => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const { router, publicProcedure, protectedProcedure } = await import("./trpc.ts");
+    let elapsed = 0;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000 + elapsed);
+    let firstOutcome: unknown;
+    let failOutcome: PromiseSettledResult<unknown> | undefined;
+    try {
+      vi.mocked(getSessionCredentialFromRequest).mockReturnValueOnce({
+        sessionId: "session-id",
+        source: "bearer",
+      });
+      vi.mocked(lookupSession).mockImplementationOnce(async () => {
+        elapsed = 20;
+        return {
+          kind: "valid",
+          userId: "user-1",
+          authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
+        };
+      });
+      vi.mocked(getAccessWindowForUser).mockImplementationOnce(async () => {
+        elapsed = 30;
+        return undefined;
+      });
+      const testRouter = router({
+        ok: publicProcedure.query(() => {
+          elapsed = 100;
+          return "ok";
+        }),
+        fail: protectedProcedure.query(() => {
+          elapsed = 120;
+          throw new Error("private-sentinel");
+        }),
+      });
+      mockCreateExpressMiddleware.mockImplementationOnce(({ createContext }) =>
+        express.Router().use(async (req, res) => {
+          const context = await createContext({ req, res });
+          const caller = testRouter.createCaller(context);
+          firstOutcome = await caller.ok();
+          [failOutcome] = await Promise.allSettled([caller.fail()]);
+          elapsed = total;
+          res.end();
+        }),
+      );
+      const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+      const response = await request(app, "GET", "/api/trpc/synthetic");
+
+      expect(response.status).toBe(200);
+      expect(firstOutcome).toBe("ok");
+      expect(failOutcome?.status).toBe("rejected");
+      const slowRequestLogs = mockLoggerInfo.mock.calls.filter(
+        ([message]) => message === "trpc.slow_request",
+      );
+      if (total < 150) {
+        expect(slowRequestLogs).toEqual([]);
+      } else {
+        expect(slowRequestLogs).toEqual([
+          [
+            "trpc.slow_request",
+            {
+              totalMs: total,
+              contextMs: 30,
+              sessionMs: 20,
+              tailMs: total - 120,
+              omittedCount: 0,
+              procedures: JSON.stringify([
+                { procedure: "ok", offsetMs: 30, durationMs: 70, outcome: "ok" },
+                { procedure: "fail", offsetMs: 100, durationMs: 20, outcome: "error" },
+              ]),
+            },
+          ],
+        ]);
+      }
+      expect(JSON.stringify(slowRequestLogs)).not.toContain("private-sentinel");
+    } finally {
+      dateSpy.mockRestore();
+    }
   });
 
   it("returns 404 for non-existent routes", async () => {
