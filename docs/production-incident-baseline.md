@@ -46,6 +46,25 @@ receipt 8499735804 was marked inactive using the
 before infrastructure releases. The data PR had no infrastructure diff from the
 live release, and the canonical web-stack is available if HCP is unavailable.
 
+## 2026-12-12 (UTC) — MCP tools/call latency lacked a stage breakdown
+
+- **Evidence.** Between 08:02 and 16:03 UTC, 12 completed MCP `tools/call`
+  calls recorded HTTP durations of 513–1,713 ms. The `mcp.request` log range
+  for the same calls was 513–1,710 ms. The observed queue waits were at most
+  1 ms and no matching spans were retained. Caller purpose and user impact
+  are unknown.
+- **Instrumentation.** Terminal `mcp.request` logs now add only reached
+  `pre_tool_ms`, `tool_ms` and `post_tool_ms` stages for `tools/call`. Marks
+  wrap the shared tool callback in
+  [authorized-tool.ts](../packages/server/src/mcp/authorized-tool.ts) and use
+  the existing finish/abort logging in
+  [route.ts](../packages/server/src/mcp/route.ts). Regression coverage is in
+  [route-lifecycle.test.ts](../packages/server/src/mcp/route-lifecycle.test.ts).
+- **Next check.** After release, inspect the next slow completed `tools/call`
+  events to classify whether time fell before, inside or after the callback.
+  An abort inside the callback should show elapsed `tool_ms` without
+  `post_tool_ms`.
+
 ## 2026-12-12 (UTC) — Analytics worker blocked the live sink and provider inventory counts diverged
 
 - **Impact and evidence.** The analytics worker blocked the live ClickHouse sink.
