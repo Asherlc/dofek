@@ -33,24 +33,33 @@ export function createMobileTrpcLinks(
     },
   });
 
+  const innerSplitLink = splitLink({
+    condition: (operation) =>
+      (operation.type === "mutation" &&
+        (operation.path === "inertialMeasurementUnitSync.pushSamples" ||
+          operation.path === "whoopBleSync.pushRealtimeData")) ||
+      (operation.type === "query" &&
+        (operation.path === "mobileDashboard.dashboard" ||
+          operation.path === "mobileDashboard.dashboardV2" ||
+          operation.path === "mobileDashboard.recovery" ||
+          operation.path === "mobileDashboard.trainingV2" ||
+          operation.path === "recovery.workloadRatio" ||
+          operation.path === "insights.findings" ||
+          operation.path === "activitySensorRotation.timelinePage" ||
+          operation.path === "calendar.weekListV2")),
+    true: individualLink,
+    false: batchLink,
+  });
+
   return [
+    // Provider stats declares no input: a dedicated batch encodes that
+    // absent input as a JSON body, and keeps counts delivery independent
+    // of provider-detail history and processing status.
     splitLink({
       condition: (operation) =>
-        (operation.type === "mutation" &&
-          (operation.path === "inertialMeasurementUnitSync.pushSamples" ||
-            operation.path === "whoopBleSync.pushRealtimeData")) ||
-        (operation.type === "query" &&
-          (operation.path === "mobileDashboard.dashboard" ||
-            operation.path === "mobileDashboard.dashboardV2" ||
-            operation.path === "mobileDashboard.recovery" ||
-            operation.path === "mobileDashboard.trainingV2" ||
-            operation.path === "recovery.workloadRatio" ||
-            operation.path === "insights.findings" ||
-            operation.path === "activitySensorRotation.timelinePage" ||
-            operation.path === "sync.providerStats" ||
-            operation.path === "calendar.weekListV2")),
-      true: individualLink,
-      false: batchLink,
+        operation.type === "query" && operation.path === "sync.providerStats",
+      true: httpBatchLink<AppRouter>(options),
+      false: innerSplitLink,
     }),
   ];
 }

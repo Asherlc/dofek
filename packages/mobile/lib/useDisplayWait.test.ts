@@ -26,7 +26,12 @@ function renderWait(initial: Args) {
     useDisplayWait(current.surface, current.query, current.usable, current.mode),
   );
   return {
-    update(patch: { query?: Partial<DisplayWaitQuery>; usable?: boolean; mode?: string }) {
+    update(patch: {
+      surface?: DisplayWaitSurface;
+      query?: Partial<DisplayWaitQuery>;
+      usable?: boolean;
+      mode?: string;
+    }) {
       current = { ...current, ...patch, query: { ...current.query, ...patch.query } };
       hook.rerender();
     },
@@ -114,5 +119,21 @@ describe("useDisplayWait", () => {
       [{ surface: "activities", state: "waiting", outcome: "ready", duration: "1-2s" }],
     ]);
     wait.unmount();
+  });
+
+  it("interrupts both segments when surface changes mid-fetch and unmounts pending", () => {
+    const wait = renderWait({
+      surface: "overview",
+      query: { status: "pending", fetchStatus: "fetching", isPlaceholderData: false },
+      usable: false,
+    });
+    now = 1500;
+    wait.update({ surface: "sleep" });
+    now = 4000;
+    wait.unmount();
+    expect(mockCaptureDisplayWait.mock.calls).toEqual([
+      [{ surface: "overview", state: "waiting", outcome: "interrupted", duration: "1-2s" }],
+      [{ surface: "sleep", state: "waiting", outcome: "interrupted", duration: "2-5s" }],
+    ]);
   });
 });
