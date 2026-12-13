@@ -1,5 +1,36 @@
 # Production Incident Baseline
 
+## 2026-12-13 (UTC) — PostgreSQL ran out of memory during an Insights read
+
+- **Symptoms and evidence.** At 03:51:44 UTC a 2 GiB memory limit killed a
+  PostgreSQL backend using 780792 KiB anonymous RSS while a second backend used
+  528392 KiB anonymous RSS. The kernel reported `CONSTRAINT_MEMCG` and
+  PostgreSQL reported signal 9. Connection losses followed before recovery.
+  People lost web queries and background jobs were interrupted. At 03:51:45 UTC
+  Sentry recorded 10 issues on `3d96bacbb`. Axiom recorded worker and live sink
+  terminations and two overlapping `insights.compute` calls lasting 27831 ms
+  and 17264 ms.
+- **Cause.** The failed projection and its two date bounds match the nutrition
+  read in [InsightsRepository](../packages/server/src/repositories/insights-repository.ts).
+  The exact backend to request association and the work behind the second
+  backend remain unknown. A local PostgreSQL 18.3 reproduction of the
+  [0207](../drizzle/0207_nutrition_resolution_work.sql) per-entry count that
+  expands field and visibility edit history produced 44,648 Recursive Union
+  loops for 40 entries and 40 targets in the
+  [integration test](../packages/server/src/repositories/insights-nutrition.integration.test.ts).
+- **Fix.** The targeted forward-only
+  [migration 0210](../drizzle/0210_nutrition_nutrient_identity.sql) narrows the
+  nutrient view source. The nutrient lookup now matches each food entry to its
+  edit history by account, provider and record key. It no longer walks
+  unrelated field and visibility edits for every lookup. Nutrient overrides and
+  source attribution remain unchanged. After the migration, the previously
+  failing test passed locally within the 3,440 loop ceiling and all 41 focused
+  integration tests passed locally.
+- **Follow-up.** After `release`, verify the Axiom `insights.nutrition_read`
+  `durationMs` and `outcome` values. Subtract `durationMs` from completion time
+  to compare outstanding reads and note that duration includes pool wait. Check
+  memory kills and connection losses.
+
 2026-12-12 18:12:46 UTC. [Terraform Apply](https://github.com/Asherlc/dofek/actions/runs/49008206224/job/150741532020)
 failed with first fatal "Failed to request discovery document" while getting
 https://app.terraform.io/.well-known/terraform.json after 4 attempts. The stack
@@ -14,6 +45,25 @@ receipt 8499735804 was marked inactive using the
 118 records were rechecked with none unresolved. HCP reachability remains open
 before infrastructure releases. The data PR had no infrastructure diff from the
 live release, and the canonical web-stack is available if HCP is unavailable.
+
+## 2026-12-12 (UTC) — MCP tools/call latency lacked a stage breakdown
+
+- **Evidence.** Between 08:02 and 16:03 UTC, 12 completed MCP `tools/call`
+  calls recorded HTTP durations of 513–1,713 ms. The `mcp.request` log range
+  for the same calls was 513–1,710 ms. The observed queue waits were at most
+  1 ms and no matching spans were retained. Caller purpose and user impact
+  are unknown.
+- **Instrumentation.** Terminal `mcp.request` logs now add only reached
+  `pre_tool_ms`, `tool_ms` and `post_tool_ms` stages for `tools/call`. Marks
+  wrap the shared tool callback in
+  [authorized-tool.ts](../packages/server/src/mcp/authorized-tool.ts) and use
+  the existing finish/abort logging in
+  [route.ts](../packages/server/src/mcp/route.ts). Regression coverage is in
+  [route-lifecycle.test.ts](../packages/server/src/mcp/route-lifecycle.test.ts).
+- **Next check.** After release, inspect the next slow completed `tools/call`
+  events to classify whether time fell before, inside or after the callback.
+  An abort inside the callback should show elapsed `tool_ms` without
+  `post_tool_ms`.
 
 ## 2026-12-12 (UTC) — Analytics worker blocked the live sink and provider inventory counts diverged
 
@@ -42814,6 +42864,31 @@ Local qualification and CI are separate from production throughput acceptance. T
   Dofek initiated the request.
   [WHOOP history telemetry](whoop-ble-protocol.md#reconnect-history-telemetry)
 
+## 2026-12-13 (UTC) — Activities list readiness read the full location table
+
+- **Symptoms.** Two `calendar.weekListV2` requests finished at 03:51:22.960
+  and 03:51:30.364 UTC. They took 1,615 and 2,553 ms, with 1,595 and
+  2,534 ms inside the procedure. Actual client display time is unknown.
+- **Evidence and cause.** For each request, the start of the
+  [map check](../packages/server/src/repositories/activity-route-preview.ts)
+  in ClickHouse query history was within 15 ms of its queue admission log.
+  The checks took 841 and 688 ms and each read 22,651,631 rows
+  (362,482,370 bytes). Queue waits totaled about zero and 445 ms respectively.
+  Other work also contributed to the delay. Joining on `(user_id, activity_id)`
+  alone did not restrict the scan to the requested routes. A
+  synthetic comparison on 2,097,152 rows returned identical results while
+  reading 2,097,154 rows before and 8,194 rows after an explicit key
+  restriction.
+- **Fix.** `getActivityMapReadiness` now adds `location.user_id = {userId:UUID}`
+  and `location.activity_id IN {routeActivityIds:Array(UUID)}` in `route_state`
+  while preserving `FINAL`. The original joins still enforce the same history
+  and hidden-entry rules. No settings changed. The
+  [integration regression](../packages/server/src/repositories/activity-route-preview.integration.test.ts)
+  reproduced the excessive read with TOO_MANY_ROWS at 8,192 rows over a 1,024
+  row bound before this predicate.
+- **Follow-up.** Release is pending. After rollout compare queue wait and
+  matching database rows read and procedure timing under comparable load.
+
 ## 2026-12-10 (UTC) — Climbing map hydration delays uncached Activities loads
 
 - **Symptoms and impact.** The user reported slow Activities loads. On
@@ -43258,30 +43333,17 @@ mutation score to 100%. Both real migration tests passed.
   of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
   during the next peak and compare them with the pool gauges.
 
-## 2026-12-13 (UTC) — Activities list readiness read the full location table
+## 2026-12-13 (UTC) — WHOOP startup reported a cancelled setup
 
-- **Symptoms.** Two `calendar.weekListV2` requests finished at 03:51:22.960
-  and 03:51:30.364 UTC. They took 1,615 and 2,553 ms, with 1,595 and
-  2,534 ms inside the procedure. Actual client display time is unknown.
-- **Evidence and cause.** For each request, the start of the
-  [map check](../packages/server/src/repositories/activity-route-preview.ts)
-  in ClickHouse query history was within 15 ms of its queue admission log.
-  The checks took 841 and 688 ms and each read 22,651,631 rows
-  (362,482,370 bytes). Queue waits totaled about zero and 445 ms respectively.
-  Other work also contributed to the delay. Joining on `(user_id, activity_id)`
-  alone did not restrict the scan to the requested routes. A
-  synthetic comparison on 2,097,152 rows returned identical results while
-  reading 2,097,154 rows before and 8,194 rows after an explicit key
-  restriction.
-- **Fix.** `getActivityMapReadiness` now adds `location.user_id = {userId:UUID}`
-  and `location.activity_id IN {routeActivityIds:Array(UUID)}` in `route_state`
-  while preserving `FINAL`. The original joins still enforce the same history
-  and hidden-entry rules. No settings changed. The
-  [integration regression](../packages/server/src/repositories/activity-route-preview.integration.test.ts)
-  reproduced the excessive read with TOO_MANY_ROWS at 8,192 rows over a 1,024
-  row bound before this predicate.
-- **Follow-up.** Release is pending. After rollout compare queue wait and
-  matching database rows read and procedure timing under comparable load.
+One iOS error came from a retired WHOOP startup. No user impact was confirmed.
+The [upload session](../packages/mobile/lib/whoop-upload-session.ts) threw when
+a newer setup or cleanup took over. The report cannot distinguish those triggers.
+
+The app now checks for cancellation before and after native setup. The
+[caller](../packages/mobile/lib/background-whoop-ble-sync.ts) skips collection
+and background delivery until configuration succeeds. [Overlap tests](../packages/mobile/lib/background-whoop-ble-sync.test.ts)
+reproduced the false error and verified that only the current setup proceeds.
+Check the next iOS build for recurrence and confirm genuine failures remain visible.
 
 ## 2026-12-13 (UTC) — iPhone provider counts rejected before the count read
 

@@ -55,8 +55,12 @@ export async function initBackgroundWhoopBleSync(
   };
   currentSession = session;
   try {
-    await deps.configureUpload(context);
+    const result = await deps.configureUpload(context);
     if (!session.active) return;
+    if (result === "superseded") {
+      teardownBackgroundWhoopBleSync();
+      return;
+    }
     session.uploadsConfigured = true;
     session.captureErrorSubscription = deps.addCaptureErrorListener(({ message }) => {
       if (!session.active) return;
@@ -117,7 +121,7 @@ export async function initBackgroundWhoopBleSync(
 /** Ask iOS to deliver the current account's durable queue, independently of BLE connection. */
 export async function syncWhoopBle(): Promise<void> {
   const session = currentSession;
-  if (!session?.active) return;
+  if (!session?.active || !session.uploadsConfigured) return;
   void captureSnapshot(session, "background");
   await session.deps.flushUploads();
 }

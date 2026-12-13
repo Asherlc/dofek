@@ -12,6 +12,7 @@ import {
 import { captureException } from "dofek/lib/error-reporting";
 import { z } from "zod";
 import { getMcpResourceUrl } from "./oauth-config.ts";
+import { startMcpToolTiming } from "./request-telemetry.ts";
 import { McpAuthError, type McpScope } from "./token-repository.ts";
 
 /** Declare OAuth requirements and turn enforced scope failures into consent challenges. */
@@ -41,6 +42,7 @@ export function registerAuthorizedTool<Input extends z.ZodRawShape>(
       },
     },
     async (args, context) => {
+      const timing = startMcpToolTiming(server);
       try {
         return await callback(args, context);
       } catch (error: unknown) {
@@ -61,6 +63,8 @@ export function registerAuthorizedTool<Input extends z.ZodRawShape>(
             "mcp/www_authenticate": [challenge],
           },
         };
+      } finally {
+        timing.endedAt = performance.now();
       }
     },
   );
