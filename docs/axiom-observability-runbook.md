@@ -317,6 +317,29 @@ After rollout, confirm that all three gauges and the existing provider counters
 appear for the running web and worker instances in Axiom. See
 [Metrics Builder](https://axiom.co/docs/query-data/explore#query-metrics).
 
+## Session lookup timing
+
+Find the enclosing span in `dofek-traces` and compare it with the
+`pg-pool.connect` and PostgreSQL query spans on the same trace. These
+[session timings](../packages/server/src/auth/session.ts) are milliseconds.
+Use the custom trace attribute syntax above.
+
+- `session.lookup.duration_ms` covers the application lookup, including pool checkout.
+- For a matching row, add `session.db.before_statement_ms` and
+  `session.db.statement_elapsed_ms` to estimate the database time through row
+  projection. The first interval runs from the transaction start to the latest
+  command. On the standalone lookup it can include a wait during parsing or
+  binding. Inside an explicit transaction it also includes earlier work. The
+  second interval runs from the latest command to row projection. Neither
+  identifies a particular wait. [PostgreSQL clocks](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT)
+  and [extended query protocol](https://www.postgresql.org/docs/18/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY)
+- `session.event_loop.active_ms` covers all work on this Node.js event loop
+  during the lookup. `session.event_loop.max_tick_lateness_ms` measures the
+  largest observed delay beyond the 25 ms sampling interval, including the
+  final gap. A large delay with short database timings points to a possible
+  server pause. The intervals can overlap. [Node.js performance hooks](https://nodejs.org/api/perf_hooks.html)
+  and [timer scheduling](https://nodejs.org/api/timers.html#scheduling-timers)
+
 ## Traefik server-error access logs
 
 Traefik sends only `500`–`599` access-log records as OTLP logs to `dofek-logs`
