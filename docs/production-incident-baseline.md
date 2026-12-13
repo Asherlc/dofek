@@ -540,10 +540,18 @@ server pause still needs independent confirmation.
 
 ## 2026-12-13 — iPhone freeze telemetry for DOFEK-MOBILE-1P and DOFEK-MOBILE-3G
 
+- **Reported behavior.** During each reported freeze, the iPhone app briefly
+  stopped responding to input. The reports do not establish which action was
+  interrupted. No mitigation or fix for either freeze is verified. This
+  change adds diagnostics only.
 - **Evidence and unresolved cause.** No root cause is established for either
-  freeze. DOFEK-MOBILE-1P predates the lifecycle/route timeline, and
-  DOFEK-MOBILE-3G's report window and timeline use different clocks, so
-  overlap cannot be inferred from the existing reports.
+  freeze. DOFEK-MOBILE-1P on 1d0ccca98 surfaced a system event-loop wait
+  about six seconds after app start before #3634. DOFEK-MOBILE-3G on
+  386218351 included app_hang_timeline and a roughly 1.07 s MetricKit hang,
+  with UI frames but no confirmed blocking operation. DOFEK-MOBILE-1P
+  predates the lifecycle/route timeline, and DOFEK-MOBILE-3G's report window
+  and timeline use different clocks, so overlap cannot be inferred from the
+  existing reports.
 - **Telemetry added.** Startup phases (`javascript`, `authentication`,
   `splash-hide`), real `service-bootstrap` work from the root layout, and
   actual foreground-focus processing now record bounded latest start/end
