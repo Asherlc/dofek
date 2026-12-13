@@ -48,7 +48,7 @@ export function makeWhoopCaptureStats(): WhoopCaptureStats {
 export function makeMockDeps(): WhoopBleSyncDeps {
   return {
     addCaptureErrorListener: vi.fn().mockReturnValue({ remove: vi.fn() }),
-    configureUpload: vi.fn().mockResolvedValue(undefined),
+    configureUpload: vi.fn().mockResolvedValue("configured"),
     flushUploads: vi.fn().mockResolvedValue(undefined),
     findWhoop: vi.fn().mockResolvedValue({ id: "whoop-123", name: "WHOOP 4.0" }),
     connect: vi.fn().mockResolvedValue(true),
