@@ -683,6 +683,7 @@ vi.mock("expo-router", () => ({
     back: vi.fn(),
     canGoBack: vi.fn(() => false),
   }),
+  useIsFocused: () => true,
   useLocalSearchParams: () => ({}),
   useGlobalSearchParams: () => ({}),
   Stack: ({ children }: { children: ReactNode }) => createElement("Stack", null, children),

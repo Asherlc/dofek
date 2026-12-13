@@ -139,6 +139,7 @@ export function mockActivityImages(images: unknown[]): void {
 
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: routerPush }),
+  useIsFocused: () => true,
   Link: ({ href, children }: { href: string; children: ReactNode }) =>
     createElement("a", { href }, children),
 }));

@@ -26,6 +26,7 @@ import { getQueryErrorMessage, QueryStatePanel } from "../../components/QuerySta
 import { refetchStaleDashboardV2 } from "../../lib/sleep-widget";
 import { trpc } from "../../lib/trpc";
 import { useUnitConverter } from "../../lib/units";
+import { useDisplayWait } from "../../lib/useDisplayWait";
 import { useProcessingStatus } from "../../lib/useProcessingStatus";
 import { useProviderGuide } from "../../lib/useProviderGuide";
 import { useRefresh } from "../../lib/useRefresh";
@@ -113,6 +114,8 @@ export default function OverviewScreen() {
       refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
     },
   );
+  useDisplayWait("overview", dashboardQuery, dashboardData != null);
+  useDisplayWait("overview-findings", findingsQuery, findingsQuery.data != null);
 
   const queryClient = useQueryClient();
   useFocusEffect(

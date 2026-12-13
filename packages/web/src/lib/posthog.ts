@@ -1,3 +1,4 @@
+import type { DisplayWaitEvent } from "@dofek/telemetry/display-wait";
 import posthog from "posthog-js";
 import type { PageLoadEvent } from "./page-load-tracker.ts";
 import { captureException } from "./telemetry.ts";
@@ -16,6 +17,18 @@ export function capturePageLoad(event: PageLoadEvent): void {
   });
 }
 
+const DISPLAY_WAIT_DISTINCT_ID = "dofek-client-display-wait-aggregate";
+
+export function captureDisplayWait(event: DisplayWaitEvent): void {
+  if (posthog.has_opted_out_capturing()) return;
+  posthog.capture("client_display_wait", {
+    surface: event.surface,
+    state: event.state,
+    outcome: event.outcome,
+    duration: event.duration,
+  });
+}
+
 const API_KEY = "phc_GsvyihTLSXrWGKYYGz84m44nuT59kYEwEXNnI0JICtg";
 const API_HOST = "https://us.i.posthog.com";
 
@@ -25,6 +38,23 @@ export function initPostHog() {
     capture_pageview: false, // we capture manually on route change
     capture_pageleave: true,
     before_send: (event) => {
+      if (event?.event === "client_display_wait") {
+        const properties = event.properties;
+        return {
+          uuid: event.uuid,
+          event: event.event,
+          ...(event.timestamp === undefined ? {} : { timestamp: event.timestamp }),
+          properties: {
+            surface: properties.surface,
+            state: properties.state,
+            outcome: properties.outcome,
+            duration: properties.duration,
+            token: properties.token,
+            distinct_id: DISPLAY_WAIT_DISTINCT_ID,
+            $process_person_profile: false,
+          },
+        };
+      }
       if (event?.event !== "page_data_readiness") return event;
       const deviceId: unknown = posthog.get_property("$device_id");
       if (typeof deviceId !== "string" || deviceId.length === 0) {

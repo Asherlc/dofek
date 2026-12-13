@@ -43257,3 +43257,16 @@ mutation score to 100%. Both real migration tests passed.
   and the worker connected. Production validation is pending. Ownership
   of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
   during the next peak and compare them with the pool gauges.
+
+## 2026-12-13 (UTC) — Slow visible display waits were not attributable from HTTP timing
+
+Client telemetry had no signal joining screen visibility to whether usable content was on screen.
+From 2026-12-12 08:00 to 2026-12-13 16:06 UTC, 11 successful HTTP requests involving findings took more than 100 ms.
+Four of those requests took at least 1 second and the first slow findings log line was at 23:33:00.825 UTC on 2026-12-12.
+Slow agenda loads were a separate observation and are not included in the 11 findings total.
+HTTP timing alone does not show the platform or whether the screen was visible or already showed usable data.
+The original user impact and the cause of the slow findings requests are unknown.
+The [client_display_wait tracker](../packages/telemetry/src/display-wait.ts) records at most one event per segment lasting at least 1 second.
+Each event carries only surface, state, outcome and a duration bucket as its measurement properties.
+Those four properties are the measurement itself while SDK transport metadata remains separate delivery context around the event.
+After release, group web PostHog and mobile Axiom events primarily by state and then by surface, outcome and duration to see visible waiting separately from refresh and inactive time.

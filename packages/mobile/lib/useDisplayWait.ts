@@ -1,0 +1,30 @@
+import {
+  createDisplayWait,
+  type DisplayWaitQuery,
+  type DisplayWaitSurface,
+} from "@dofek/telemetry/display-wait";
+import { focusManager } from "@tanstack/react-query";
+import { useIsFocused } from "expo-router";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { captureDisplayWait } from "./telemetry";
+
+export function useDisplayWait(
+  surface: DisplayWaitSurface,
+  query: DisplayWaitQuery,
+  usable: boolean,
+  mode?: string,
+): void {
+  const focused = useSyncExternalStore(
+    focusManager.subscribe,
+    () => focusManager.isFocused(),
+    () => focusManager.isFocused(),
+  );
+  const screenFocused = useIsFocused();
+  const tracker = useMemo(() => createDisplayWait(surface, captureDisplayWait), [surface]);
+  const state = focused && screenFocused ? (usable ? "refresh" : "waiting") : "inactive";
+  const { status, fetchStatus, isPlaceholderData } = query;
+  useEffect(() => {
+    tracker.update({ state, status, fetchStatus, isPlaceholderData, mode });
+  }, [tracker, state, status, fetchStatus, isPlaceholderData, mode]);
+  useEffect(() => () => tracker.close(), [tracker]);
+}

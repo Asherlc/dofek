@@ -1,4 +1,5 @@
 import { AxiomLogExporter } from "@dofek/telemetry";
+import type { DisplayWaitEvent } from "@dofek/telemetry/display-wait";
 import { classifyHandledFailure } from "@dofek/telemetry/handled-failure";
 import { SeverityNumber } from "@opentelemetry/api-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
@@ -395,6 +396,23 @@ function emitLog(
  * are also exported to PostHog. Always also writes to console for local
  * development visibility.
  */
+export function captureDisplayWait(event: DisplayWaitEvent): void {
+  if (!loggerProvider) {
+    return;
+  }
+  loggerProvider.getLogger("client_display_wait").emit({
+    severityNumber: SeverityNumber.INFO,
+    severityText: "INFO",
+    body: "client_display_wait",
+    attributes: {
+      surface: event.surface,
+      state: event.state,
+      outcome: event.outcome,
+      duration: event.duration,
+    },
+  });
+}
+
 export const logger = {
   info(category: string, message: string, data?: Record<string, unknown>) {
     emitLog(SeverityNumber.INFO, "INFO", category, message, data);
