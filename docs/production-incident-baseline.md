@@ -43268,6 +43268,18 @@ mutation score to 100%. Both real migration tests passed.
   a reopened PR. The
   separate Dependabot workflow still uses `pull_request_target`.
 
+## 2026-12-13 UTC — Preview sweep test failed on Linux
+
+[Server unit tests](https://github.com/Asherlc/dofek/actions/runs/49150021891/job/151195008917)
+blocked PR #3702 during `pnpm exec vitest run --project unit --coverage`.
+The first fatal error was `bash: line 29: /dev/stdout: No such device or address`.
+The test pointed `GITHUB_OUTPUT` at the [Node child process pipe](https://nodejs.org/api/child_process.html#optionsstdio).
+Bash on Linux could not reopen it for append. The same test passed locally on
+macOS and reproduced the error in a Linux container. With a temporary file
+matching [GitHub step outputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-output-parameter),
+all six preview tests passed in the same Linux environment. Verify future
+shell fixture changes on Linux. No production objects were affected.
+
 ## 2026-12-12 — iOS CI failed during ReachabilitySwift resolution
 
 The [iOS Native Build](https://github.com/Asherlc/dofek/actions/runs/49006720946/job/150736496810)

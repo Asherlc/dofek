@@ -60,12 +60,16 @@ it("reconciles missed close signals since the previous successful sweep", () => 
       { ...pr, number: 10, headRepository: { nameWithOwner: "fork/repo" } },
     ),
   ];
-  const run = (options: { since?: string; failure?: string; pages?: unknown[] } = {}) =>
-    spawnSync(
-      "bash",
-      [
-        "-ec",
-        `
+  const directory = mkdtempSync(join(tmpdir(), "preview-find-closed-"));
+  const output = join(directory, "output");
+  try {
+    const run = (options: { since?: string; failure?: string; pages?: unknown[] } = {}) => {
+      writeFileSync(output, "");
+      const result = spawnSync(
+        "bash",
+        [
+          "-ec",
+          `
       gh() {
         if [[ "$2" == graphql ]]; then
           [[ "$FAIL" != graphql ]] || return 1
@@ -76,27 +80,32 @@ it("reconciles missed close signals since the previous successful sweep", () => 
         fi
       }
       ${step.run}`,
-      ],
-      {
-        encoding: "utf8",
-        input: JSON.stringify(options.pages ?? pages),
-        env: {
-          ...process.env,
-          GITHUB_REPOSITORY: "org/repo",
-          GITHUB_OUTPUT: "/dev/stdout",
-          SINCE: options.since ?? since,
-          FAIL: options.failure ?? "",
+        ],
+        {
+          encoding: "utf8",
+          input: JSON.stringify(options.pages ?? pages),
+          env: {
+            ...process.env,
+            GITHUB_REPOSITORY: "org/repo",
+            GITHUB_OUTPUT: output,
+            SINCE: options.since ?? since,
+            FAIL: options.failure ?? "",
+          },
         },
-      },
-    );
-  const selected = run();
-  expect(selected.status, selected.stderr).toBe(0);
-  expect(selected.stdout.trim()).toBe("numbers=[7,9]");
-  const recent = { ...pr, closedAt: new Date().toISOString() };
-  const old = { ...pr, number: 8, closedAt: "2000-01-01T00:00:00Z" };
-  expect(run({ since: "", pages: [page(recent, old)] }).stdout.trim()).toBe("numbers=[7]");
-  expect(run({ pages: [page()] }).stdout.trim()).toBe("numbers=[]");
-  for (const failure of ["runs", "graphql"]) expect(run({ failure }).status).not.toBe(0);
+      );
+      return { ...result, output: readFileSync(output, "utf8") };
+    };
+    const selected = run();
+    expect(selected.status, selected.stderr).toBe(0);
+    expect(selected.output.trim()).toBe("numbers=[7,9]");
+    const recent = { ...pr, closedAt: new Date().toISOString() };
+    const old = { ...pr, number: 8, closedAt: "2000-01-01T00:00:00Z" };
+    expect(run({ since: "", pages: [page(recent, old)] }).output.trim()).toBe("numbers=[7]");
+    expect(run({ pages: [page()] }).output.trim()).toBe("numbers=[]");
+    for (const failure of ["runs", "graphql"]) expect(run({ failure }).status).not.toBe(0);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 it("exercises the real cleanup verify shell for closed, open, fork and API failure", () => {
