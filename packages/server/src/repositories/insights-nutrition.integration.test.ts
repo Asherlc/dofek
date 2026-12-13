@@ -7,6 +7,7 @@ import { nutritionRowSchema } from "../insights/schemas.ts";
 import { InsightsRepository } from "./insights-repository.ts";
 
 const OTHER_USER_ID = "00000000-0000-4000-8000-000000002060";
+const RECURSIVE_USER_ID = "00000000-0000-4000-8000-000000002061";
 const zone = "UTC";
 const endDate = "2026-03-10";
 // dateWindowStartPredicate uses `date > endDate - days`, so a 20-day window
@@ -35,6 +36,26 @@ const explainNodeSchema: z.ZodType<ExplainNode> = z.lazy(() =>
     Plans: z.array(explainNodeSchema).optional(),
   }),
 );
+
+async function explainNutritionDaily(db: TestContext["db"], userId: string): Promise<ExplainNode> {
+  const [result] = z
+    .array(z.object({ "QUERY PLAN": z.array(z.object({ Plan: explainNodeSchema })) }))
+    .parse(
+      await db.execute(
+        sql`EXPLAIN (ANALYZE, FORMAT JSON)
+          SELECT date, calories, protein_g, carbs_g, fat_g, fiber_g, water_ml
+          FROM fitness.v_nutrition_daily
+          WHERE user_id = ${userId}
+            AND resolution_status = 'available'
+            AND date > ${endDate}::date - ${days}::int
+            AND date <= ${endDate}::date
+          ORDER BY date ASC`,
+      ),
+    );
+  const plan = result?.["QUERY PLAN"][0]?.Plan;
+  if (!plan) throw new Error("PostgreSQL did not return an execution plan");
+  return plan;
+}
 
 describe("InsightsRepository nutrition read", () => {
   let context: TestContext;
@@ -186,22 +207,7 @@ describe("InsightsRepository nutrition read", () => {
   });
 
   it("does not repeatedly process unrelated accounts' rows for a bounded nutrition read", async () => {
-    const [result] = z
-      .array(z.object({ "QUERY PLAN": z.array(z.object({ Plan: explainNodeSchema })) }))
-      .parse(
-        await context.db.execute(
-          sql`EXPLAIN (ANALYZE, FORMAT JSON)
-            SELECT date, calories, protein_g, carbs_g, fat_g, fiber_g, water_ml
-            FROM fitness.v_nutrition_daily
-            WHERE user_id = ${TEST_USER_ID}
-              AND resolution_status = 'available'
-              AND date > ${endDate}::date - ${days}::int
-              AND date <= ${endDate}::date
-            ORDER BY date ASC`,
-        ),
-      );
-    const plan = result?.["QUERY PLAN"][0]?.Plan;
-    if (!plan) throw new Error("PostgreSQL did not return an execution plan");
+    const plan = await explainNutritionDaily(context.db, TEST_USER_ID);
 
     // Rows handed to (or filtered out by) every scan node, summed over loops;
     // repeated global scans of the unrelated account's rows inflate this.
@@ -215,5 +221,97 @@ describe("InsightsRepository nutrition read", () => {
     };
     visit(plan);
     expect(processedScanRows).toBeLessThanOrEqual(MAX_PROCESSED_SCAN_ROWS);
+  });
+
+  it("bounds Recursive Union loops for owned entries with human record ledger rows", async () => {
+    const entryCount = 40;
+    const providerId = "insights-itemized";
+    // Separate cloned database so this ledger cannot affect the other tests'
+    // results regardless of execution order.
+    const isolated = await setupTestDatabase();
+    try {
+      await isolated.db.execute(sql`
+        INSERT INTO fitness.user_profile (id, name, email)
+        VALUES (${RECURSIVE_USER_ID}, 'Recursive Union fixture user', 'insights-recursive-union@example.com')
+      `);
+      await isolated.db.execute(sql`
+        INSERT INTO fitness.provider (id, name)
+        VALUES (${providerId}, 'Insights Itemized')
+        ON CONFLICT (id) DO NOTHING
+      `);
+
+      // 40 owned confirmed itemized entries, 40 identities, ONE shared change,
+      // and 40 initial targets (no predecessor).
+      await isolated.db.execute(sql`
+        WITH entries AS (
+          INSERT INTO fitness.food_entry (user_id, provider_id, external_id, date, nutrition_grain, food_name, confirmed)
+          SELECT
+            ${RECURSIVE_USER_ID}::uuid,
+            ${providerId},
+            'recursive-union-fixture-' || entry_number,
+            DATE '2026-02-19' + (entry_number % ${days}),
+            'itemized'::fitness.nutrition_entry_grain,
+            'Fixture food ' || entry_number,
+            true
+          FROM generate_series(1, ${entryCount}) AS entry_number
+          RETURNING id, external_id, provider_id
+        ),
+        identities AS (
+          INSERT INTO fitness.human_record_identity (user_id, domain, namespace, source_key)
+          SELECT
+            ${RECURSIVE_USER_ID}::uuid,
+            'nutrition.food',
+            provider_id,
+            'external:' || external_id
+          FROM entries
+          RETURNING id
+        ),
+        changes AS (
+          INSERT INTO fitness.human_record_change (user_id, request_id, request_hash, kind, channel, schema_version)
+          VALUES (${RECURSIVE_USER_ID}::uuid, gen_random_uuid(), repeat('a', 64), 'create', 'migration', 1)
+          RETURNING id
+        )
+        INSERT INTO fitness.human_record_target (user_id, identity_id, change_id, deleted)
+        SELECT ${RECURSIVE_USER_ID}::uuid, identities.id, changes.id, false
+        FROM identities CROSS JOIN changes
+      `);
+
+      await isolated.db.execute(sql`
+        INSERT INTO fitness.food_entry_nutrient (food_entry_id, nutrient_id, amount)
+        SELECT id, nutrient.nutrient_id, nutrient.amount
+        FROM fitness.food_entry
+        CROSS JOIN (VALUES ('calories', 100), ('protein', 10)) AS nutrient(nutrient_id, amount)
+        WHERE user_id = ${RECURSIVE_USER_ID}::uuid
+      `);
+
+      await isolated.db.execute(sql`ANALYZE fitness.food_entry`);
+      await isolated.db.execute(sql`ANALYZE fitness.food_entry_nutrient`);
+      await isolated.db.execute(sql`ANALYZE fitness.human_record_identity`);
+      await isolated.db.execute(sql`ANALYZE fitness.human_record_change`);
+      await isolated.db.execute(sql`ANALYZE fitness.human_record_target`);
+
+      const plan = await explainNutritionDaily(isolated.db, RECURSIVE_USER_ID);
+
+      // Sum Actual Loops over all Recursive Union nodes. The recursive CTEs in
+      // v_human_record_field and v_human_record_visibility traverse the target
+      // predecessor chain for each identity. Quadratic behavior (entries * targets)
+      // indicates repeated work; linear behavior (targets) is expected.
+      let totalRecursiveUnionLoops = 0;
+      const visit = (node: ExplainNode): void => {
+        if (node["Node Type"] === "Recursive Union") {
+          totalRecursiveUnionLoops += node["Actual Loops"];
+        }
+        for (const child of node.Plans ?? []) visit(child);
+      };
+      visit(plan);
+
+      // Target behavior is near 36 * targets plus small overhead. Before the fix,
+      // work scales as 27 * entries * targets (43,200 for 40 entries/targets).
+      // Use generous headroom: 36 * targets + 2000 overhead allowance.
+      const maxLoops = 36 * entryCount + 2000;
+      expect(totalRecursiveUnionLoops).toBeLessThanOrEqual(maxLoops);
+    } finally {
+      await isolated.cleanup();
+    }
   });
 });

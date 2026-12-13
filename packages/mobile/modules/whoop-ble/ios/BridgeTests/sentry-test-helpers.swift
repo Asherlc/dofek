@@ -4,11 +4,11 @@ import RNSentry
 import XCTest
 
 private final class UnexpectedSentryRequestProtocol: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        XCTFail("Sentry SDK attempted network egress during a bridge test")
+        XCTFail("Unexpected Sentry network request in a bridge test")
         client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
     }
 
@@ -96,7 +96,7 @@ final class SentryCaptureRecorder {
     func start(userId: String? = nil, logs: CleanupLogRecorder? = nil, logEntry: XCTestExpectation? = nil) {
         SentrySDK.start { options in
             options.dsn = "https://key@sentry.example/123"
-            // Auto sessions/reports and cached sends bypass beforeSend/beforeSendLog; off so the guard sees all egress.
+            // Keep automatic reports and cached envelopes out of the event and log tests.
             options.enableAutoSessionTracking = false
             options.sendClientReports = false
             options.cacheDirectoryPath = FileManager.default.temporaryDirectory
