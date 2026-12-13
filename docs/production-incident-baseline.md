@@ -43257,3 +43257,23 @@ mutation score to 100%. Both real migration tests passed.
   and the worker connected. Production validation is pending. Ownership
   of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
   during the next peak and compare them with the pool gauges.
+
+## 2026-12-13 (UTC) — Activities summary delay
+
+- **Symptoms and evidence.** Axiom `dofek-logs` recorded
+  `calendar.activityOverview` at 03:51:21 and 03:51:29 UTC taking 528 ms and
+  1,939 ms, with resolver durations of 522 ms and 1,928 ms. Child spans were
+  absent.
+- **Cause.** Postgres checked overlapping date ranges twice for the same
+  summary. We reproduced that work in isolation. The logs cannot tell us how
+  much of the original delay it explains.
+- **Fix and validation.** The
+  [activity overview repository](../packages/server/src/repositories/activity-overview-repository.ts)
+  reads permissions once for both periods and marks current records using
+  the same date and access rules. With 2,500 synthetic groups and stubbed
+  analytics, the median of seven warm runs fell from 43.7 ms to 26.8 ms. The
+  host load varied. Production performance remains unverified.
+- **Follow-up.** After release, correlate `calendar.activityOverview.stage`
+  by trace with the slow procedure and existing queue waits, and compare
+  visibility with overlapping totals and types (including queue time). See
+  the [loading performance runbook](performance/loading-performance-runbook.md).

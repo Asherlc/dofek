@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
+import { makeSensorStore } from "./activity-calendar-test-helpers.ts";
 import { countActivityOriginCalls } from "./activity-origin-call-test-helpers.ts";
+import { ActivityOverviewRepository } from "./activity-overview-repository.ts";
 import { ActivityVisibilityRepository } from "./activity-visibility-repository.ts";
 
 describe("activity visibility query work", () => {
@@ -92,5 +94,35 @@ describe("activity visibility query work", () => {
       .update(`${providerAbsentGroupId}:${liveMemberId}`, "utf8")
       .digest("hex");
     expect(rows.find((entry) => entry.id === providerAbsentGroupId)?.membershipKey).toBe(expected);
+  });
+
+  it("reads visible activity IDs once for the overview windows", async () => {
+    const executeSpy = vi.spyOn(context.db, "execute");
+    try {
+      const sensorStore = makeSensorStore([[], []]);
+      const repository = new ActivityOverviewRepository(
+        context.db,
+        TEST_USER_ID,
+        "UTC",
+        sensorStore,
+        {
+          kind: "limited",
+          paid: false,
+          reason: "free_recent_week",
+          startDate: "2026-11-14",
+          endDateExclusive: "2026-11-16",
+        },
+      );
+      await repository.getActivityOverview({ weeks: 1, endDate: "2026-11-21" });
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(sensorStore.query).mock.calls[0]?.[2]).toMatchObject({
+        activityIds: [visibleGroupId, providerAbsentGroupId],
+      });
+      expect(vi.mocked(sensorStore.query).mock.calls[1]?.[2]).toMatchObject({
+        activityIds: [visibleGroupId],
+      });
+    } finally {
+      executeSpy.mockRestore();
+    }
   });
 });
