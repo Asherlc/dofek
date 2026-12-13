@@ -104,6 +104,7 @@ describe("createTRPCClient", () => {
     expect(queryCondition({ type: "query", path: "processing.status" })).toBe(false);
     expect(queryCondition({ type: "query", path: "insights.compute" })).toBe(false);
     expect(queryCondition({ type: "query", path: "anomalyDetection.check" })).toBe(false);
+    expect(queryCondition({ type: "query", path: "sync.providerStats" })).toBe(false);
 
     const batchLinkOptions = httpBatchLinkMock.mock.calls[0]?.[0];
     const httpLinkOptions = httpLinkMock.mock.calls[0]?.[0];
