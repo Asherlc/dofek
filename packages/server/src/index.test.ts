@@ -424,6 +424,42 @@ describe("createApp", () => {
     }
   });
 
+  it.each([
+    [
+      "GET",
+      "/authorize/synthetic-uid/synthetic-extra?code=synthetic-secret&state=synthetic-state",
+      "/authorize/:uid",
+    ],
+    ["GET", "/authorize//?code=synthetic-secret&state=synthetic-state", "/authorize/:uid"],
+    ["POST", "/token/synthetic-extra?code=synthetic-secret&state=synthetic-state", "/token"],
+    ["POST", "/token//?code=synthetic-secret", "/token"],
+  ] as const)(
+    "logs and measures malformed OIDC family path %s with a fixed route",
+    async (method, path, route) => {
+      const { createDatabaseFromEnv } = await import("dofek/db");
+      const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+
+      await request(app, method, path);
+
+      expect(mockLoggerInfo).toHaveBeenCalledWith(
+        expect.stringContaining(`[web] ${method} ${route} `),
+      );
+      expect(mockHttpRequestDurationObserve).toHaveBeenCalledWith(
+        expect.objectContaining({ method, route }),
+        expect.any(Number),
+      );
+      expect(mockLoggerInfo).not.toHaveBeenCalledWith("mcp.oidc.timing", expect.anything());
+      const serializedLogs = JSON.stringify(mockLoggerInfo.mock.calls);
+      const serializedMetrics = JSON.stringify(mockHttpRequestDurationObserve.mock.calls);
+      for (const serialized of [serializedLogs, serializedMetrics]) {
+        expect(serialized).not.toContain("synthetic-uid");
+        expect(serialized).not.toContain("synthetic-extra");
+        expect(serialized).not.toContain("synthetic-secret");
+        expect(serialized).not.toContain("synthetic-state");
+      }
+    },
+  );
+
   it("reports malformed request URLs and continues logging", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());

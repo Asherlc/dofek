@@ -260,9 +260,16 @@ function setupRoutes(
   // ── Request logging + metrics ──
   app.use((req, res, next) => {
     const start = Date.now();
-    const oidcTimingPath = classifyOidcTimingPath(req.path);
-    let logPathSearch = oidcTimingPath ? oidcTimingPath.path : req.originalUrl;
-    if (!oidcTimingPath) {
+    const oidcTimingPath = classifyOidcTimingPath(req.path)?.path;
+    const oidcWebPath =
+      oidcTimingPath ??
+      (req.path.startsWith("/authorize/")
+        ? "/authorize/:uid"
+        : req.path.startsWith("/token/")
+          ? "/token"
+          : null);
+    let logPathSearch = oidcWebPath ?? req.originalUrl;
+    if (!oidcWebPath) {
       try {
         const logUrl = new URL(req.originalUrl, "http://localhost");
         for (const sensitiveParameter of ["session", "code", "token", "input"]) {
@@ -277,7 +284,7 @@ function setupRoutes(
     }
     res.on("finish", () => {
       const durationMs = Date.now() - start;
-      const route = oidcTimingPath?.path ?? req.route?.path ?? req.originalUrl.split("?")[0];
+      const route = oidcWebPath ?? req.route?.path ?? req.originalUrl.split("?")[0];
       httpRequestDuration.observe(
         { method: req.method, route, status_code: res.statusCode },
         durationMs / 1000,

@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import type { Database } from "dofek/db";
 import type { SQL } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,8 +9,13 @@ import {
   resolveAdapterUserId,
   resolveExpiresAt,
 } from "./adapter.ts";
+import { runOidcTiming } from "./timing.ts";
 
 const mockExecute = vi.fn();
+const mockTimingInfo = vi.hoisted(() => vi.fn());
+vi.mock("../../logger.ts", () => ({
+  logger: { info: mockTimingInfo, warn: vi.fn(), error: vi.fn() },
+}));
 
 function mockDb(): Pick<Database, "execute"> {
   return { execute: mockExecute };
@@ -232,5 +238,35 @@ describe("McpOidcAdapter destroy", () => {
     expect(mockExecute).toHaveBeenCalledTimes(1);
     expect(executedSql()).toContain("grant_id =");
     expect(executedParams()).toContain("grant-1");
+  });
+});
+
+describe("McpOidcAdapter timing attribution", () => {
+  it("attributes a real adapter read to persistence time inside runOidcTiming", async () => {
+    let now = 0;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    mockExecute.mockImplementation(async () => {
+      now += 40;
+      return [{ payload: { foo: "bar" }, expires_at: null }];
+    });
+    try {
+      const response = new EventEmitter();
+      const adapter = new McpOidcAdapter(mockDb(), "AccessToken");
+      const result = runOidcTiming("token", response, async () => {
+        const payload = await adapter.find("token-id");
+        now += 5;
+        return payload;
+      });
+      await expect(result).resolves.toEqual({ foo: "bar" });
+      response.emit("finish");
+      expect(mockTimingInfo).toHaveBeenCalledWith("mcp.oidc.timing", {
+        oidc_route: "token",
+        oidc_outcome: "other",
+        oidc_duration_ms: 45,
+        oidc_persistence_ms: 40,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
