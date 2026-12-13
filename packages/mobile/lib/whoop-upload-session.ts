@@ -81,15 +81,15 @@ async function requireWhoopCleanupToBeResolved(generation: number): Promise<void
 }
 
 /** Configure account-bound native uploads after enforcing the app cleanup fence. */
-export async function configureWhoopUploads(context: WhoopUploadContext): Promise<void> {
+export async function configureWhoopUploads(
+  context: WhoopUploadContext,
+): Promise<"configured" | "superseded"> {
   const generation = ++uploadConfigurationGeneration;
   await requireWhoopCleanupToBeResolved(generation);
-  if (generation !== uploadConfigurationGeneration) {
-    throw new Error(
-      "WHOOP upload configuration was superseded by a newer session or account cleanup.",
-    );
-  }
+  if (generation !== uploadConfigurationGeneration) return "superseded";
   await configureNativeWhoopUploads(context);
+  if (generation !== uploadConfigurationGeneration) return "superseded";
+  return "configured";
 }
 
 /** Revoke app upload ownership and await the native cleanup operation. */

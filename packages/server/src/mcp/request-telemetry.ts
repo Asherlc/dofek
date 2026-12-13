@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/server";
+import { type McpServer, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
 const protocolVersions = new Set(SUPPORTED_PROTOCOL_VERSIONS);
@@ -100,6 +100,37 @@ export interface McpToolsListResponseTelemetry {
   has_next_page?: boolean;
   tool_definition_fingerprint?: string;
   tool_schema_valid?: boolean;
+}
+
+interface McpToolCallbackTiming {
+  startedAt: number;
+  endedAt?: number;
+}
+
+// One stateless McpServer is created per POST, so the server instance keys this request's timing.
+const mcpToolCallbackTimings = new WeakMap<McpServer, McpToolCallbackTiming>();
+
+/** Records the monotonic callback start and returns the timing object to mark the end. */
+export function startMcpToolTiming(server: McpServer): McpToolCallbackTiming {
+  const timing: McpToolCallbackTiming = { startedAt: performance.now() };
+  mcpToolCallbackTimings.set(server, timing);
+  return timing;
+}
+
+/** Derives only the tool timing stages reached before the terminal timestamp. */
+export function mcpToolTiming(
+  server: McpServer | undefined,
+  requestStartedAt: number,
+  endedAt: number,
+): { pre_tool_ms?: number; tool_ms?: number; post_tool_ms?: number } {
+  if (!server) return {};
+  const timing = mcpToolCallbackTimings.get(server);
+  if (!timing) return {};
+  return {
+    pre_tool_ms: Math.round(timing.startedAt - requestStartedAt),
+    tool_ms: Math.round((timing.endedAt ?? endedAt) - timing.startedAt),
+    ...(timing.endedAt !== undefined ? { post_tool_ms: Math.round(endedAt - timing.endedAt) } : {}),
+  };
 }
 
 /** Creates a replica-lifetime diagnostic correlation key without retaining client identifiers. */
