@@ -204,7 +204,7 @@ describe("createMobileTrpcLinks", () => {
         methodOverride: "POST",
       }),
     });
-    const stats = client.query("sync.providerStats", {});
+    const stats = client.query("sync.providerStats");
     const logs = client.query("providerDetail.logs", { providerId: "wahoo" });
     const status = client.query("processing.status");
     const statsFinished = vi.fn();
@@ -213,13 +213,26 @@ describe("createMobileTrpcLinks", () => {
     try {
       await statsStarted.promise;
       await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
-      const urls = fetchImpl.mock.calls.map(([input]) => new URL(String(input)));
-      expect(
-        urls.filter((url) => !url.searchParams.has("batch")).map((url) => url.pathname),
-      ).toEqual(["/api/trpc/sync.providerStats"]);
-      expect(
-        urls.filter((url) => url.searchParams.has("batch")).map((url) => url.pathname),
-      ).toEqual(["/api/trpc/providerDetail.logs,processing.status"]);
+      const requests = fetchImpl.mock.calls.map(([input, init]) => new Request(input, init));
+      const statsRequest = requests.find(
+        (request) => new URL(request.url).pathname === "/api/trpc/sync.providerStats",
+      );
+      if (!statsRequest) {
+        throw new Error("Expected a provider stats request");
+      }
+      await expect(statsRequest.json()).resolves.toEqual({});
+      expect(statsRequest.method).toBe("POST");
+      expect(new URL(statsRequest.url).searchParams.has("input")).toBe(false);
+      const batchPathnames = requests
+        .filter((request) => new URL(request.url).searchParams.has("batch"))
+        .map((request) => new URL(request.url).pathname);
+      expect(batchPathnames).toHaveLength(2);
+      expect(batchPathnames).toEqual(
+        expect.arrayContaining([
+          "/api/trpc/sync.providerStats",
+          "/api/trpc/providerDetail.logs,processing.status",
+        ]),
+      );
 
       await expect(logs).resolves.toEqual(logsData);
       await expect(status).resolves.toEqual(statusData);
