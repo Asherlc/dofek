@@ -1,7 +1,8 @@
 # App hang telemetry Expo module
 
 An iOS-only local Expo module that records sparse native lifecycle, route,
-and accessibility status-change timing for Sentry iOS hang diagnostics. It
+JavaScript startup/foreground phase, and accessibility status-change timing
+for Sentry iOS hang diagnostics. It
 exists because hang event `DOFEK-MOBILE-3F` exhausted all 100 breadcrumb
 slots with roughly 18 seconds of app logs, so launch/resume context cannot
 rely on breadcrumbs alone.
@@ -32,9 +33,12 @@ Each update is written as an `app_hang` breadcrumb with a per-process
 random `launch_id`, the stable `event`, monotonic `elapsed_ms` since
 `didFinishLaunchingWithOptions`, and for routes the `route` template.
 Receipt and enqueue happen under one short lock so queue order matches
-receipt order. Sentry writes run outside the lock and the scope context
+receipt order. The receipt instant is taken under that lock, but timeline
+and Sentry writes run later on the serial queue outside the lock, so a
+capture that happens before a queued write drains can miss the newest
+boundary. Sentry writes run outside the lock and the scope context
 is published first. The update also retains a bounded context snapshot
-(at most 8 keys) on the shared Sentry scope under `app_hang_timeline`:
+(at most 18 keys) on the shared Sentry scope under `app_hang_timeline`:
 
 - `launch_id`
 - `will_enter_foreground_ms`, `did_become_active_ms`,
@@ -42,6 +46,40 @@ is published first. The update also retains a bounded context snapshot
   only in its breadcrumb because its near-zero offset adds no scope value)
 - `current_route`, `route_changed_ms`
 - `last_accessibility_notification`, `last_accessibility_notification_ms`
+- `<phase>_start_ms`, `<phase>_end_ms` for each JavaScript phase below
+  (latest boundary only; a repeat start clears the stale end)
+
+## JavaScript phases
+
+`recordHangTelemetryPhase(phase, boundary)` in
+[`index.ts`](./index.ts) forwards one allowlisted start/end boundary to
+the native `recordPhase` bridge. Only the phase name and a start/end
+flag cross the bridge; startup outcomes, user state, and raw routes
+never do, and native failures are reported with a fixed message/source.
+Phases may overlap and repeat. The breadcrumb `phase` keeps the
+kebab-case name; context keys normalize dashes to underscores:
+
+- `javascript`, `authentication`, `splash-hide` — the generic startup
+  phases in
+  [`startup-telemetry.ts`](../../lib/startup-telemetry.ts), marked at
+  their actual span transitions. Finishing a phase that was never
+  started creates only the startup-span fallback and emits no hang
+  markers, so it never claims work that did not run.
+- `service-bootstrap` — marked by the root layout at the actual deferred
+  work in [`_layout.tsx`](../../app/_layout.tsx), not by generic startup
+  telemetry. Its idempotent `finishServiceMarker` only ends the hang
+  marker: it runs before the original `finishStartupPhase` lines when
+  the bootstrap promises settle and on effect cleanup, so cleanup ends
+  the marker without finishing the startup phase or changing its
+  outcome, and a late settlement cannot emit a second end. The synthetic
+  skipped `service-bootstrap` used only to close the startup lifecycle
+  when no deferred bootstrap is expected emits nothing, so it never
+  claims real bootstrap work on the hang timeline.
+- `foreground-focus` — only an actual non-active → active transition's
+  synchronous focus/online processing in
+  [`mobile-query-lifecycle.ts`](../../lib/mobile-query-lifecycle.ts),
+  bracketed with `try`/`finally` so the end is recorded even if focus
+  processing throws.
 
 Duplicate consecutive routes and empty strings emit nothing. `"/"` is a
 valid root route. Setting one context key at a time via
@@ -68,12 +106,33 @@ arrive after a blocked main thread resumes, so its timestamp records receipt
 and may follow the start of the hang.
 [Sentry's MetricKit capture path](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Core/MetricKit/SentryMXDiagnosticCapturer.swift#L35-L88).
 
+A phase with a start but no end at capture time was simply still open (or
+its end write was still queued) when the snapshot was taken: that is a
+lead to investigate, never proof the phase blocked the main thread. Only
+the latest interval per phase per launch is retained, nothing carries
+across launches, and `elapsed_ms` values are receipt offsets on this
+launch's clock — do not infer overlap with a MetricKit report window or
+another process from them.
+
+In Sentry Cocoa 9.34.0, the legacy MetricKit receiver
+([`SentryMXManager.swift`](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Core/MetricKit/SentryMXManager.swift))
+passes each payload's legacy `timeStampBegin` as the diagnostic timestamp,
+and the previous-process guard
+([`SentryMXDiagnosticCapturer+Metadata.swift`](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Core/MetricKit/SentryMXDiagnosticCapturer+Metadata.swift))
+treats a diagnostic whose PID differs from the running process (or, when
+no PID is reported, whose timestamp predates process start) as a previous
+process and applies only reduced app/os/device/runtime metadata — never
+the running scope, so `app_hang_timeline` is absent. Same-process capture
+is the supported path for this timeline.
+
 ## Native build requirement
 
 This is native code. The app-delegate subscriber and module take effect
 only in a **new native build**. Do not publish this JavaScript to an
 older native runtime via OTA. The fingerprint runtime policy derives
-compatibility from native changes.
+compatibility from native changes. The JavaScript phase bridge is also
+native (`recordPhase`), so it likewise requires that new native release
+before it can emit anything.
 
 ## Development
 

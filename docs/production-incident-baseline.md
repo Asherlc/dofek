@@ -570,6 +570,35 @@ server pause still needs independent confirmation.
   · [PR #3655](https://github.com/Asherlc/dofek/pull/3655)
   · [Verified production rollout](https://github.com/Asherlc/dofek/actions/runs/48378622779/job/148583057417).
 
+## 2026-12-13 — iPhone freeze telemetry for DOFEK-MOBILE-1P and DOFEK-MOBILE-3G
+
+- **Reported behavior.** During each reported freeze, the iPhone app briefly
+  stopped responding to input. The reports do not establish which action was
+  interrupted. No mitigation or fix for either freeze is verified. This
+  change adds diagnostics only.
+- **Evidence and unresolved cause.** No root cause is established for either
+  freeze. DOFEK-MOBILE-1P on 1d0ccca98 surfaced a system event-loop wait
+  about six seconds after app start before #3634. DOFEK-MOBILE-3G on
+  386218351 included app_hang_timeline and a roughly 1.07 s MetricKit hang,
+  with UI frames but no confirmed blocking operation. DOFEK-MOBILE-1P
+  predates the lifecycle/route timeline, and DOFEK-MOBILE-3G's report window
+  and timeline use different clocks, so overlap cannot be inferred from the
+  existing reports.
+- **Telemetry added.** Startup phases (`javascript`, `authentication`,
+  `splash-hide`), real `service-bootstrap` work from the root layout, and
+  actual foreground-focus processing now record bounded latest start/end
+  offsets on the existing per-launch hang timeline. Generic startup
+  telemetry excludes `service-bootstrap`, and the synthetic skipped
+  service bootstrap emits nothing. See [app hang telemetry](../packages/mobile/modules/app-hang-telemetry/README.md#javascript-phases).
+- **Interpretation limits.** A start with no end at capture is a lead, not
+  proof of a blocked phase; writes are receipt-ordered but queued, only the
+  latest interval per phase is kept, and previous-process MetricKit reports
+  omit the timeline under Sentry Cocoa 9.34.0's scope guard
+  ([module README](../packages/mobile/modules/app-hang-telemetry/README.md#interpretation-limits)).
+- **Follow-up.** A new native build is required; do not ship this JavaScript
+  to older runtimes via OTA. After release, check the next DOFEK-MOBILE-1P/3G
+  event for same-process phase intervals before attributing a cause.
+
 ## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
 
 - **Impact and evidence.** The **Run SwiftLint** step for PR #3634 ran
