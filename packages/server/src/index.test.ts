@@ -1053,28 +1053,47 @@ describe("main", () => {
     expect(vi.mocked(validateSession)).not.toHaveBeenCalled();
   });
 
-  it("maps a missing authenticated profile to NOT_FOUND during context creation", async () => {
+  it.each([
+    { name: "missing profile", accessError: new BillingProfileNotFoundError() },
+    { name: "unexpected failure", accessError: new Error("synthetic access failure") },
+  ])("propagates access-window $name and finishes context timing", async ({ accessError }) => {
     const { createDatabaseFromEnv } = await import("dofek/db");
+    const { TrpcTiming } = await import("./trpc-timing.ts");
     const fakeDb = createDatabaseFromEnv();
+    let now = 1000;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
     vi.mocked(getSessionCredentialFromRequest).mockReturnValue({
       sessionId: "session-id",
       source: "bearer",
     });
-    vi.mocked(lookupSession).mockResolvedValue({
-      kind: "valid",
-      userId: "missing-user",
-      authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
+    vi.mocked(lookupSession).mockImplementationOnce(async () => {
+      now = 1030;
+      return {
+        kind: "valid",
+        userId: "user-1",
+        authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
+      };
     });
-    vi.mocked(getAccessWindowForUser).mockRejectedValue(new BillingProfileNotFoundError());
+    vi.mocked(getAccessWindowForUser).mockRejectedValueOnce(accessError);
     createApp(fakeDb, makeMockSensorStore());
     const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
+    const locals: Record<string, unknown> = {};
+    const res = { locals };
 
-    await expect(
-      middlewareOptions?.createContext({ req: { headers: {} }, res: { locals: {} } }),
-    ).rejects.toMatchObject({
-      code: "NOT_FOUND",
-      message: "Authenticated user profile not found",
-    });
+    const context = middlewareOptions?.createContext({ req: { headers: {} }, res });
+    await (accessError instanceof BillingProfileNotFoundError
+      ? expect(context).rejects.toMatchObject({
+          code: "NOT_FOUND",
+          message: "Authenticated user profile not found",
+        })
+      : expect(context).rejects.toBe(accessError));
+    dateSpy.mockRestore();
+
+    const timing = res.locals.trpcTiming;
+    if (!(timing instanceof TrpcTiming)) {
+      throw new Error("expected request timing collector");
+    }
+    expect(timing.contextMs).toBeGreaterThan(0);
   });
 
   it("rejects an invalid request timezone before access-window resolution", async () => {

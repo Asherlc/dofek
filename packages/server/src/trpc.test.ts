@@ -22,7 +22,7 @@ import {
   requestCacheTtl,
   router,
 } from "./trpc.ts";
-import { TrpcTiming } from "./trpc-timing.ts";
+import { activeProcedure, TrpcTiming } from "./trpc-timing.ts";
 
 vi.mock("dofek/lib/error-reporting", () => ({ captureException: vi.fn() }));
 vi.mock("./logger.ts", () => ({
@@ -807,5 +807,18 @@ describe("slow-request timing for overlapping siblings", () => {
     const emitted = JSON.stringify(slowLogs[0]?.[1]);
     expect(emitted).not.toContain(secret);
     expect(emitted).not.toContain(metadata);
+  });
+
+  it("records a rejected procedure execution as an error", async () => {
+    const timing = new TrpcTiming();
+    const record = vi.spyOn(timing, "recordProcedure");
+    vi.spyOn(activeProcedure, "run").mockRejectedValueOnce(
+      new Error("synthetic execution failure"),
+    );
+    const caller = router({
+      example: publicProcedure.query(() => "unreachable"),
+    }).createCaller(testContext({ trpcTiming: timing }));
+    await expect(caller.example()).rejects.toThrow("synthetic execution failure");
+    expect(record).toHaveBeenCalledExactlyOnceWith("example", expect.any(Number), false);
   });
 });
