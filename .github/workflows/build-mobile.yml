@@ -76,6 +76,8 @@ jobs:
       - uses: ./.github/actions/setup-node-pnpm
       - name: Test native Apple diagnostic privacy
         run: pnpm tsx scripts/test-apple-auth-diagnostics.ts
+      - name: Test CocoaPods trunk diagnostics
+        run: RUBYOPT="-r$GITHUB_WORKSPACE/packages/mobile/cocoapods-trunk-diagnostics.rb${RUBYOPT:+ $RUBYOPT}" pod ipc podfile packages/mobile/cocoapods-trunk-diagnostics.test.rb
       - uses: ./.github/actions/setup-ccache
         with:
           cache-key-prefix: ccache-ios
