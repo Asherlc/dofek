@@ -16,6 +16,7 @@ import {
   type RangeDays,
 } from "../lib/date-window.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
+import { logger } from "../logger.ts";
 import { postgresActivityCalendarDate } from "./activity-local-date.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { fetchBodyCompRows } from "./body-clickhouse.ts";
@@ -115,17 +116,7 @@ export class InsightsRepository {
               AND ${activityDate} <= ${dateWindowEnd(endDate)}
             ORDER BY activity.started_at ASC`,
         ),
-        executeWithSchema(
-          this.#db,
-          nutritionRowSchema,
-          sql`SELECT date, calories, protein_g, carbs_g, fat_g, fiber_g, water_ml
-            FROM fitness.v_nutrition_daily
-            WHERE user_id = ${this.#userId}
-              AND resolution_status = 'available'
-              ${dateWindowStartPredicate(sql`date`, endDate, days)}
-              AND date <= ${dateWindowEnd(endDate)}
-            ORDER BY date ASC`,
-        ),
+        this.#fetchNutrition(endDate, days),
         fetchBodyCompRows(this.#sensorStore, this.#userId, this.#timezone, endDate, days),
       ]);
 
@@ -138,5 +129,31 @@ export class InsightsRepository {
     }));
 
     return computeInsights(metrics, sleep, activities, nutrition, bodyComp);
+  }
+
+  async #fetchNutrition(endDate: string, days: RangeDays) {
+    const startedAt = performance.now();
+    let success = false;
+    try {
+      const rows = await executeWithSchema(
+        this.#db,
+        nutritionRowSchema,
+        sql`SELECT date, calories, protein_g, carbs_g, fat_g, fiber_g, water_ml
+          FROM fitness.v_nutrition_daily
+          WHERE user_id = ${this.#userId}
+            AND resolution_status = 'available'
+            ${dateWindowStartPredicate(sql`date`, endDate, days)}
+            AND date <= ${dateWindowEnd(endDate)}
+          ORDER BY date ASC`,
+      );
+      success = true;
+      return rows;
+    } finally {
+      logger.info("insights.nutrition_read", {
+        event: "insights.nutrition_read",
+        outcome: success ? "success" : "failure",
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      });
+    }
   }
 }

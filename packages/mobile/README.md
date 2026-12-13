@@ -105,7 +105,9 @@ by the [WHOOP effect](lib/useWhoopBleSync.ts) after rendering, following
 Failure retains the marker and reaches the existing capture-stop alert and error
 reporting; another initialization in the same JavaScript lifetime does not
 automatically repeat failed cleanup. Normal restarts without a pending marker
-preserve queued samples.
+preserve queued samples. Back-to-back WHOOP initializations cancel the
+superseded setup at its generation guard before native configuration, listeners,
+or delivery start, so only the winning session owns uploads.
 The separate standard Bluetooth heart-rate monitor still uses an in-memory
 [buffer](modules/ble-heart-rate/ios/BleHeartRateSampleBuffer.swift).
 
