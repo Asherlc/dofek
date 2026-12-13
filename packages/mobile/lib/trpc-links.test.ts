@@ -309,4 +309,54 @@ describe("createMobileTrpcLinks", () => {
     }
     expect(siblingsFinished).toHaveBeenCalledOnce();
   });
+
+  it("delivers sleep chart reads while the late-workouts batch is held", async () => {
+    const releaseGate = Promise.withResolvers<void>();
+    const chartsDelivered = vi.fn();
+    const batchPaths = vi.fn();
+    const analyticsPath = "recovery.sleepAnalytics";
+    const stagesPath = "sleep.stagesByDate";
+    const consistencyPath = "recovery.sleepConsistency";
+    const statusPath = "processing.status";
+    const latePath = "sleep.lateWorkouts";
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
+      if (paths.includes(latePath)) {
+        batchPaths(paths);
+        await releaseGate.promise;
+      }
+      const results = paths.map((path) => ({ result: { data: path } }));
+      return Response.json(url.searchParams.has("batch") ? results : results[0]);
+    });
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({
+        url: "https://dofek.test/api/trpc",
+        fetch: fetchImpl,
+        methodOverride: "POST",
+      }),
+    });
+    const days = 90;
+    const endDate = "2026-12-13";
+    const analytics = client.query(analyticsPath, { days });
+    const stages = client.query(stagesPath, { date: endDate });
+    const consistency = client.query(consistencyPath, { days });
+    const status = client.query(statusPath);
+    const lateWorkouts = client.query(latePath, { days, endDate });
+    void Promise.all([analytics, stages]).then(chartsDelivered);
+
+    try {
+      await vi.waitFor(() =>
+        expect(chartsDelivered).toHaveBeenCalledWith([analyticsPath, stagesPath]),
+      );
+      expect(batchPaths).toHaveBeenCalledWith([consistencyPath, statusPath, latePath]);
+    } finally {
+      releaseGate.resolve();
+      await Promise.allSettled([analytics, stages, consistency, status, lateWorkouts]);
+    }
+
+    await expect(consistency).resolves.toEqual(consistencyPath);
+    await expect(status).resolves.toEqual(statusPath);
+    await expect(lateWorkouts).resolves.toEqual(latePath);
+  });
 });
