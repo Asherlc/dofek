@@ -43257,3 +43257,24 @@ mutation score to 100%. Both real migration tests passed.
   and the worker connected. Production validation is pending. Ownership
   of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
   during the next peak and compare them with the pool gauges.
+
+## 2026-12-13 (UTC) — Overview spent time calculating unused sleep onset
+
+Six successful iPhone Overview batches took 867–1,625 ms. Axiom logged
+833–1,412 ms for `dailyMetrics.trends` and at most 78 ms of queueing.
+In the matching windows on December 12 at 23:33 and December 13 at 06:33
+and 10:34 UTC, the ClickHouse query log showed the sleep duration read took
+763–1,251 ms. The other matched database reads took at most 62 ms.
+
+The [episode query](../src/db/clickhouse-sleep-episodes.ts) also looked up
+individual sleep stages to estimate when sleep began. Overview uses the
+recorded duration and stage totals. Its query now skips the onset calculation.
+The [duration regression](../packages/server/src/routers/daily-metrics-sleep-duration.integration.test.ts)
+checks the result without the stage detail table. Full sleep analysis still
+[tests onset evidence](../packages/server/src/repositories/sleep-episode-onset.integration.test.ts).
+
+After a warm-up, ten pairs of local ClickHouse reads on the same synthetic
+records alternated which query ran first. Median query time fell from 356 ms
+to 237 ms. Production impact remains unverified. After release, compare
+uncached trends times and matching duration reads with the windows above.
+Other work in the same batch can still delay Overview.

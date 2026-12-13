@@ -40,6 +40,9 @@ function buildSleepSelectSql(
   const materialized = episodeAnalysis ? "MATERIALIZED " : "";
   // The episode query groups a bounded user range without traversing each path in the overlap graph.
   const pairSource = episodeAnalysis ? "ranked_islands" : "ranked";
+  // The recorded-only trends projection needs duration evidence, not sleep
+  // onset, so omit the onset CTEs and their sleep_stage scan entirely.
+  const includeOnset = episodeAnalysis && !recordedAsleepOnly;
   const accessClause = accessScoped
     ? chartDateScoped
       ? `AND toDate(started_at - INTERVAL 6 HOUR)
@@ -381,7 +384,7 @@ best AS (
   )
   WHERE row_number = 1
 )${
-    episodeAnalysis
+    includeOnset
       ? `,
 onset_candidates AS (
   SELECT
@@ -511,14 +514,20 @@ SELECT
   best.start_utc_offset_minutes AS start_utc_offset_minutes,
   best.end_utc_offset_minutes AS end_utc_offset_minutes,
   best.local_time_source AS local_time_source,
-  ${episodeAnalysis ? "any(onset.sleep_onset) AS sleep_onset," : ""}
+  ${
+    includeOnset
+      ? "any(onset.sleep_onset) AS sleep_onset,"
+      : episodeAnalysis
+        ? "NULL AS sleep_onset,"
+        : ""
+  }
   arraySort(groupUniqArray(ranked.provider_id)) AS source_providers
 FROM best
 INNER JOIN final_groups
   ON final_groups.group_id = best.group_id
 INNER JOIN ranked
   ON ranked.id = final_groups.sleep_id
-${episodeAnalysis ? "LEFT JOIN onset ON onset.group_id = best.group_id" : ""}
+${includeOnset ? "LEFT JOIN onset ON onset.group_id = best.group_id" : ""}
 GROUP BY
   best.id,
   best.provider_id,
