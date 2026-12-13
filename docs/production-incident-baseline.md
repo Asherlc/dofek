@@ -43257,3 +43257,26 @@ mutation score to 100%. Both real migration tests passed.
   and the worker connected. Production validation is pending. Ownership
   of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
   during the next peak and compare them with the pool gauges.
+
+## 2026-12-12–13 (UTC) — MCP OAuth callback timing was opaque
+
+- **Symptoms and impact.** Axiom web completions recorded three authorization
+  redirects at 209 ms (2026-12-12 11:19:21 UTC), 290 ms (21:42:30 UTC), and
+  234 ms (2026-12-13 05:15:07 UTC), and one successful token exchange at
+  188 ms (2026-12-12 15:26:52 UTC). No user-visible delay was reported; the
+  only gap was that these totals could not be split between issuer work and
+  local persistence.
+- **Root cause.** Unresolved. No matching persisted spans were found, and the
+  callback remainder includes issuer middleware and external metadata work, so
+  neither a storage nor an issuer bottleneck is proven.
+- **Fix.** Added privacy-safe `mcp.oidc.timing` telemetry for the fixed
+  `/authorize`, `/authorize/:uid`, and `/token` callbacks (see
+  [MCP authorization timing](mcp.md)). For the general web completion log,
+  those paths no longer have their query string parsed or carried into the
+  log; for the HTTP-duration metric, which already excluded the query
+  string, the route label is now the same fixed path instead of the raw
+  resume path, so the dynamic `:uid` value no longer becomes a label. No
+  authorization, protocol, session, or database behavior changed.
+- **Remaining risk and follow-up.** Compare `oidc_duration_ms` with
+  `oidc_persistence_ms` by route and outcome at the next slow occurrence; do
+  not tune storage or issuer settings from the pre-telemetry totals alone.

@@ -49,6 +49,7 @@ import { requestTimezoneSchema } from "./lib/request-timezone.ts";
 import { initSentry, sentryErrorHandler } from "./lib/sentry.ts";
 import { logger } from "./logger.ts";
 import { createMcpOAuthRouter, type McpAuthRateLimitOptions } from "./mcp/oauth-route.ts";
+import { classifyOidcTimingPath } from "./mcp/oidc/timing.ts";
 import { createMcpRouter } from "./mcp/route.ts";
 import { BillingProfileNotFoundError } from "./repositories/billing-repository.ts";
 import { ClickHouseActivitySensorStore } from "./repositories/clickhouse-activity-sensor-store.ts";
@@ -259,21 +260,24 @@ function setupRoutes(
   // ── Request logging + metrics ──
   app.use((req, res, next) => {
     const start = Date.now();
-    let logPathSearch = req.originalUrl;
-    try {
-      const logUrl = new URL(req.originalUrl, "http://localhost");
-      for (const sensitiveParameter of ["session", "code", "token", "input"]) {
-        if (logUrl.searchParams.has(sensitiveParameter)) {
-          logUrl.searchParams.set(sensitiveParameter, "[REDACTED]");
+    const oidcTimingPath = classifyOidcTimingPath(req.path);
+    let logPathSearch = oidcTimingPath ? oidcTimingPath.path : req.originalUrl;
+    if (!oidcTimingPath) {
+      try {
+        const logUrl = new URL(req.originalUrl, "http://localhost");
+        for (const sensitiveParameter of ["session", "code", "token", "input"]) {
+          if (logUrl.searchParams.has(sensitiveParameter)) {
+            logUrl.searchParams.set(sensitiveParameter, "[REDACTED]");
+          }
         }
+        logPathSearch = `${logUrl.pathname}${logUrl.search}`;
+      } catch (error: unknown) {
+        captureException(error, { tags: { context: "request-url-logging" } });
       }
-      logPathSearch = `${logUrl.pathname}${logUrl.search}`;
-    } catch (error: unknown) {
-      captureException(error, { tags: { context: "request-url-logging" } });
     }
     res.on("finish", () => {
       const durationMs = Date.now() - start;
-      const route = req.route?.path ?? req.originalUrl.split("?")[0];
+      const route = oidcTimingPath?.path ?? req.route?.path ?? req.originalUrl.split("?")[0];
       httpRequestDuration.observe(
         { method: req.method, route, status_code: res.statusCode },
         durationMs / 1000,
