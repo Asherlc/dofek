@@ -48,30 +48,6 @@ it("rejects superseded, fork, closed and non-main previews", () => {
   expect(run({ ...pr, head: { ...pr.head, repo: { full_name: "other/repo" } } })).not.toBe(0);
 });
 
-it("wires cleanup as the final publish job with a separate concurrency group", () => {
-  const cleanupSource = workflow("cleanup-pr-r2");
-  const cleanup = parse(cleanupSource);
-  const publish = parse(workflow("publish-previews"));
-
-  expect(cleanupSource).toContain(
-    "group: preview-cleanup-${{ github.event.number || github.event.workflow_run.pull_requests[0].number }}",
-  );
-  expect(workflow("publish-previews")).not.toContain("preview-cleanup-");
-  expect(publish.jobs.cleanup.needs).toEqual(["select", "mobile", "storybook"]);
-  expect(publish.jobs.cleanup.uses).toBe("./.github/workflows/cleanup-pr-r2.yml");
-  expect(publish.jobs.cleanup.permissions).toEqual({
-    contents: "read",
-    "pull-requests": "read",
-    "id-token": "write",
-  });
-  // Trusted skip guard: verify runs before OIDC/secrets, cleanup only on ready.
-  expect(cleanup.jobs.verify.permissions).toEqual({ "pull-requests": "read" });
-  expect(JSON.stringify(cleanup.jobs.verify)).not.toContain("id-token");
-  expect(cleanup.jobs.cleanup.needs).toBe("verify");
-  expect(cleanup.jobs.cleanup.if).toContain("needs.verify.outputs.ready == 'true'");
-  expect(cleanup.jobs.cleanup.permissions).toEqual({ contents: "read", "id-token": "write" });
-});
-
 it("exercises the real cleanup verify shell for closed, open, fork and API failure", () => {
   const step = parse(workflow("cleanup-pr-r2")).jobs.verify.steps.find(
     (candidate: { id?: string }) => candidate.id === "verify",

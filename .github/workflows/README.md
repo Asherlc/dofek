@@ -108,9 +108,19 @@ Mobile uses the trusted Expo config and an existing CI export. A different
 native fingerprint requires a compatible preview client. The package runner
 only substitutes the export because the pinned eoas publisher always invokes
 that command. Never evaluate PR config, scripts or dependencies in these jobs.
-[Cleanup](cleanup-pr-r2.yml) runs on close and after the selected publishers
-finish, including partial failures. It checks the current PR state before
-loading credentials. Its separate [concurrency group](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)
-prevents late CI completions from replacing a queued deletion. The final
-check removes objects written by a publisher that was active during close.
-See GitHub's [workflow event security guidance](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run).
+[Cleanup](cleanup-pr-r2.yml) runs after the selected publishers finish,
+including partial failures, and on close when GitHub allows the close
+trigger. If no job starts, check GitHub's
+[default event policy for `pull_request_target`](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target).
+The direct close workflow acquires the
+same `previews-<number>` [concurrency group](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)
+as [Publish previews](publish-previews.yml), so reopening and publishing cannot race
+deletion. The nested call made by the publisher holds the caller's group, so
+it uses a distinct `preview-check-<run_id>` group and never reacquires the
+caller lock. Every run holding the lock revalidates the current pull
+request (closed, same repository, base `main`, matching number) in a
+read-only job before cleanup credentials are loaded. A pull request
+closed during publication therefore has its preview objects removed by
+the publisher's final check even if a late CI completion replaced the
+queued close run. Later closes depend on GitHub allowing the close
+trigger.

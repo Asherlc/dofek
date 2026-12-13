@@ -319,11 +319,14 @@ and applies use the triggering main SHA. A server release can select its validat
 first-parent ancestor for the deploy tree. Credential loaders and the SSH pin come
 from the workflow revision.
 
-The first release requires a successful apply. Subsequent routine releases reuse
-the latest successful `terraform-apply` [deployment record](https://docs.github.com/en/rest/deployments/deployments)
-only when the root Terraform files, lockfile, input files, workflow, server address,
-Cloudflare account and Expo app ID match. Use **Operations / Terraform** on main
-for drift checks, credential rotations or an explicit apply. If a new root module
+The first release requires a successful apply. Subsequent routine
+releases reuse the newest `terraform-apply`
+[deployment record](https://docs.github.com/en/rest/deployments/deployments)
+only when that record is successful and the root Terraform files,
+lockfile, input files, workflow, server address, Cloudflare account
+and Expo app ID match. Never search back for an older successful
+record. Use **Operations / Terraform** on main for drift checks,
+credential rotations or an explicit apply. If a new root module
 reads additional files or external inputs, include them in the comparison.
 A failed prerequisite independently rechecks the pending server record against
 the source, task, environment, run and attempt before marking it inactive.
@@ -414,9 +417,19 @@ must fail the workflow before rollout.
 
 Swarm uses the [GitHub job token for registry login](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
 Keep the app and OTA packages linked to this repository with Actions read
-access. Check both private image pulls during the release. If a node needs
-to pull images after the [job token expires](https://docs.github.com/en/actions/concepts/security/github_token),
-use the canonical release workflow to refresh registry authorization.
+access. Check both private image pulls during the release. Rerunning the
+canonical release does not refresh registry authorization for the same
+candidate. Server admission in
+[deploy-web-environment.yml](../.github/workflows/deploy-web-environment.yml)
+returns `unchanged` and skips the stack when the requested source and
+digest are already live and verified. A live stack with no verified
+identity blocks promotion. An ordinary forward deploy refreshes
+authorization during its actual stack apply. When a pull fails after
+the [job token expires](https://docs.github.com/en/actions/concepts/security/github_token),
+check package linkage and read access and compare the pinned
+service-spec digests with the successful server receipt. If no live
+identity remains, stop and escalate for authorized recovery. Make no
+manual service or stack changes. No standalone refresh action exists.
 
 Keep the server and Expo [Axiom tokens](https://axiom.co/docs/restapi/endpoints/createToken)
 separate. Grant the mobile token ingest only on the log dataset. The server

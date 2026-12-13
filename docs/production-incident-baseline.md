@@ -43262,7 +43262,8 @@ reported `[!] CDN: trunk Repo update failed - 21 error(s):`. All 21 failures
 were DNS errors resolving `cdn.jsdelivr.net` for ReachabilitySwift podspecs.
 The cause of the runner's DNS failure remains unknown.
 
-Expo Updates declares ReachabilitySwift without a source, so a cold
+[Expo Updates 58.0.23](https://github.com/expo/expo/blob/e9871f12a66edbf77a7ea798d81903483fc40069/packages/expo-updates/ios/EXUpdates.podspec#L51)
+declares ReachabilitySwift without a source, so a cold
 [CocoaPods resolver](https://github.com/CocoaPods/Core/blob/1.16.2/lib/cocoapods-core/cdn_source.rb#L107-L142)
 requested every missing version. The [Expo configuration](../packages/mobile/app.json)
 now selects the [5.2.4 source commit](https://github.com/ashleymills/Reachability.swift/commit/21d1dc412cfecbe6e34f1f4c4eb88d3f912654a6).

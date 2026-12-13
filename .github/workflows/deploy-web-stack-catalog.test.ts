@@ -177,12 +177,79 @@ describe("PeerDB catalog deployment image", () => {
     const container = probe.output.match(/^peerdb_catalog_container=([a-f0-9]{64})$/m)?.[1];
     const reconcile = runDeployImageFixture({
       script: workflowRunScript(reconcileStep),
-      environment: { PEERDB_CATALOG_CONTAINER: container ?? "" },
+      environment: {
+        PEERDB_CATALOG_CONTAINER: container ?? "",
+      },
     });
     expect(reconcile.status, reconcile.stderr).toBe(0);
     expect(reconcile.calls.some((call) => call[0] === "exec" && call[2] === fixtureContainerId)).toBe(
       true,
     );
+  });
+
+  it.each([
+    {
+      name: "valid login does not reset password",
+      behaviour: "success",
+      expectedLog: ["verify"],
+      expectedStatus: 0,
+    },
+    {
+      name: "auth failure resets password and verifies login",
+      behaviour: "auth-failure",
+      expectedLog: ["verify", "reset", "verify"],
+      expectedStatus: 0,
+    },
+    {
+      name: "failed reset does not verify login",
+      behaviour: "failed-reset",
+      expectedLog: ["verify", "reset"],
+      expectedStatus: 1,
+    },
+    {
+      name: "unrelated error never resets password",
+      behaviour: "unrelated-error",
+      expectedLog: ["verify"],
+      expectedStatus: 1,
+    },
+    {
+      name: "verification failure after reset fails",
+      behaviour: "verification-failure",
+      expectedLog: ["verify", "reset", "verify"],
+      expectedStatus: 1,
+    },
+  ])("reconciles catalog login: $name", ({ behaviour, expectedLog, expectedStatus }) => {
+    const result = runDeployImageFixture({
+      script: workflowRunScript(reconcileStep),
+      environment: {
+        PEERDB_CATALOG_CONTAINER: fixtureContainerId,
+        FIXTURE_PSQL_BEHAVIOUR: behaviour,
+      },
+    });
+    expect(result.status).toBe(expectedStatus);
+    expect(result.psqlLog).toEqual(expectedLog);
+    expect(result.calls.some((call) => call[0] === "exec" && call[2] === fixtureContainerId)).toBe(
+      true,
+    );
+    expect(result.stdout + result.stderr).not.toContain("fixture-catalog-password");
+    expect(result.calls.flat().join(" ")).not.toContain("fixture-catalog-password");
+  });
+
+  it("rejects a catalog task that has not adopted the catalog password", () => {
+    const result = runDeployImageFixture({
+      script: workflowRunScript(reconcileStep),
+      environment: {
+        PEERDB_CATALOG_CONTAINER: fixtureContainerId,
+        FIXTURE_TASK_PASSWORD: "stale-task-password",
+      },
+    });
+    expect(result.status).toBe(1);
+    expect(result.psqlLog).toEqual([]);
+    expect(result.stderr).toContain("Catalog task has not adopted PEERDB_CATALOG_PASSWORD");
+    expect(result.stdout + result.stderr).not.toContain("fixture-catalog-password");
+    expect(result.stdout + result.stderr).not.toContain("stale-task-password");
+    expect(result.calls.flat().join(" ")).not.toContain("fixture-catalog-password");
+    expect(result.calls.flat().join(" ")).not.toContain("stale-task-password");
   });
 
   it.each(["paused", "rollback_completed"])(

@@ -1,7 +1,7 @@
 import * as Sentry from "@sentry/node";
 import { Client } from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ClickHouseClient, createClickHouseClientFromEnv } from "../src/db/clickhouse.ts";
+import { createClickHouseClientFromEnv } from "../src/db/clickhouse.ts";
 import {
   assertClickHouseCdcHealth,
   checkClickHouseCdcHealth,
@@ -65,7 +65,8 @@ const trackedEnvVars = [
 ] as const;
 
 describe("check-clickhouse-cdc", () => {
-  let clickHouseClient: ClickHouseClient;
+  const processExitSentinel = new Error("process.exit called");
+  let clickHouseClient: ReturnType<typeof createClickHouseClientFromEnv>;
 
   const originalValues: Record<(typeof trackedEnvVars)[number], string | undefined> = {
     CLICKHOUSE_URL: undefined,
@@ -86,10 +87,13 @@ describe("check-clickhouse-cdc", () => {
     }
     pgClientInstances.length = 0;
     vi.clearAllMocks();
-    vi.spyOn(process, "exit").mockImplementation(() => undefined);
+    vi.spyOn(process, "exit").mockImplementation(() => {
+      throw processExitSentinel;
+    });
     clickHouseClient = {
       close: vi.fn().mockResolvedValue(undefined),
       command: vi.fn().mockResolvedValue(undefined),
+      exec: vi.fn().mockResolvedValue(undefined),
       query: vi.fn().mockResolvedValue({ json: vi.fn().mockResolvedValue([]) }),
     };
     mockedCreateClickHouseClientFromEnv.mockReturnValue(clickHouseClient);
@@ -139,7 +143,7 @@ describe("check-clickhouse-cdc", () => {
       throw healthError;
     });
 
-    await expect(main()).resolves.toBeUndefined();
+    await expect(main()).rejects.toBe(processExitSentinel);
 
     expect(Client).toHaveBeenCalledTimes(2);
     expect(pgClientInstances.map((client) => client.connectionString)).toEqual([
@@ -188,7 +192,7 @@ describe("check-clickhouse-cdc", () => {
 
     const consoleLog = vi.spyOn(console, "log").mockImplementation(() => undefined);
 
-    await expect(main()).resolves.toBeUndefined();
+    await expect(main()).rejects.toBe(processExitSentinel);
 
     expect(pgClientInstances.map((client) => client.connectionString)).toEqual([
       "postgres://health:postgres-password@[::1]:5432/health",
@@ -208,7 +212,7 @@ describe("check-clickhouse-cdc", () => {
     process.env.POSTGRES_PASSWORD = "local-postgres-password";
     process.env.PEERDB_CDC_PORT = "9900";
 
-    await expect(main()).resolves.toBeUndefined();
+    await expect(main()).rejects.toBe(processExitSentinel);
 
     expect(pgClientInstances.map((client) => client.connectionString)).toEqual([
       "postgres://health:postgres-password@[::1]:5432/health",
@@ -223,7 +227,7 @@ describe("check-clickhouse-cdc", () => {
     process.env.PEERDB_SQL_PASSWORD = "peerdb-password";
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
-    await expect(main()).resolves.toBeUndefined();
+    await expect(main()).rejects.toBe(processExitSentinel);
 
     expect(pgClientInstances.map((client) => client.connectionString)).toEqual([
       "postgres://health:postgres-password@localhost:5432/health",

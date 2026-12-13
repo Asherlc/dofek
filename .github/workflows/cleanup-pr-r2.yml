@@ -6,7 +6,7 @@ on:
   workflow_call:
 
 concurrency:
-  group: preview-cleanup-${{ github.event.number || github.event.workflow_run.pull_requests[0].number }}
+  group: ${{ github.event_name == 'pull_request_target' && format('previews-{0}', github.event.number) || format('preview-check-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:

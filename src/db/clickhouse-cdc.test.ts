@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises";
+import { http } from "msw";
+import { setupServer } from "msw/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClickHouseCommandClient } from "./clickhouse.ts";
 
@@ -1543,25 +1545,39 @@ describe("PeerDB ClickHouse CDC setup", () => {
   it("authenticates bracketed IPv6 localhost PeerDB flow API status requests", async () => {
     configureFlowApiEnvironment("[::1]");
     configureExistingFitnessMirrorQuery();
-    const fetchMock = vi.fn(async () =>
-      peerDbStatusResponse("STATUS_RUNNING", canonicalMappingsFor("dofek_fitness_raw_analytics")),
+
+    let invocationCount = 0;
+    let capturedAuthorization: string | null = null;
+    let capturedContentType: string | null = null;
+    let capturedBody: unknown = null;
+    const server = setupServer(
+      http.post("http://127.0.0.1:3001/api/v1/mirrors/status", async ({ request }) => {
+        invocationCount += 1;
+        capturedAuthorization = request.headers.get("authorization");
+        capturedContentType = request.headers.get("content-type");
+        capturedBody = await request.json();
+        return peerDbStatusResponse(
+          "STATUS_RUNNING",
+          canonicalMappingsFor("dofek_fitness_raw_analytics"),
+        );
+      }),
     );
-    vi.stubGlobal("fetch", fetchMock);
+    server.listen({ onUnhandledFrame: "error" });
+    try {
+      await setupClickHouseCdcFromEnv();
 
-    await setupClickHouseCdcFromEnv();
-
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:3001/api/v1/mirrors/status", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Basic ${Buffer.from(":peerdb fixture").toString("base64")}`,
-      },
-      body: JSON.stringify({
+      expect(invocationCount).toBe(1);
+      expect(capturedAuthorization).toBe(
+        `Basic ${Buffer.from(":peerdb fixture").toString("base64")}`,
+      );
+      expect(capturedContentType).toBe("application/json");
+      expect(capturedBody).toEqual({
         flowJobName: "dofek_fitness_raw_analytics",
         includeFlowInfo: true,
-      }),
-    });
+      });
+    } finally {
+      server.close();
+    }
   });
 
   it("surfaces a PeerDB flow API HTTP response body", async () => {

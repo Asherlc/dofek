@@ -58,7 +58,7 @@ interface ManagedDatabaseBackupObject {
   parsed: ManagedDatabaseBackupKey;
 }
 
-function parseManagedBackupKey(key: string): ManagedDatabaseBackupKey | null {
+function parseManagedBackupKey(key: string): ManagedDatabaseBackupKey | undefined {
   try {
     return parseManagedDatabaseBackupKey(key);
   } catch {
