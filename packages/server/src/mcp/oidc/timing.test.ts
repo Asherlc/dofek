@@ -86,6 +86,28 @@ describe("runOidcTiming", () => {
     ]);
   });
 
+  it("logs ongoing persistence when finish fires during persistence", async () => {
+    const response = new EventEmitter();
+    const result = runOidcTiming("token", response, async () => {
+      now += 5;
+      await measureOidcPersistence(async () => {
+        now += 10;
+        response.emit("finish");
+        now += 20;
+      });
+    });
+    await result;
+    response.emit("finish");
+    expect(timingLogs()).toEqual([
+      {
+        oidc_route: "token",
+        oidc_outcome: "other",
+        oidc_duration_ms: 15,
+        oidc_persistence_ms: 10,
+      },
+    ]);
+  });
+
   it("defaults to other and still logs when the callback fails", async () => {
     const response = new EventEmitter();
     const result = runOidcTiming("authorize", response, async () => {
