@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { logger } from "../logger.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { InsightsRepository } from "./insights-repository.ts";
 
 vi.mock("../insights/engine.ts", () => ({
   computeInsights: vi.fn().mockReturnValue([]),
 }));
+vi.mock("../logger.ts", () => ({ logger: { info: vi.fn() } }));
 
 function makeDb() {
   const execute = vi
@@ -125,6 +127,65 @@ describe("InsightsRepository", () => {
       expect(restingHeartRateQuery).toContain("analytics.resting_heart_rate_sleep_window");
       expect(restingHeartRateQuery).not.toContain("analytics.deduped_sensor");
       expect(restingHeartRateQuery).not.toContain("derived_resting_heart_rate");
+    });
+
+    it("logs a privacy-safe nutrition_read success event", async () => {
+      vi.spyOn(performance, "now").mockReturnValueOnce(1000).mockReturnValueOnce(1025.7);
+      try {
+        const db = makeDb();
+        const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
+        await repo.computeInsights(90, "2024-06-01");
+        expect(vi.mocked(logger.info).mock.calls).toEqual([
+          [
+            "insights.nutrition_read",
+            {
+              event: "insights.nutrition_read",
+              outcome: "success",
+              durationMs: 26,
+            },
+          ],
+        ]);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+
+    it("logs a privacy-safe nutrition_read failure event and rethrows", async () => {
+      vi.spyOn(performance, "now").mockReturnValueOnce(2000).mockReturnValueOnce(2013.4);
+      try {
+        const failure = new Error("nutrition read failed");
+        const db = {
+          execute: vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(failure),
+        };
+        const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
+        await expect(repo.computeInsights(90, "2024-06-01")).rejects.toBe(failure);
+        expect(vi.mocked(logger.info).mock.calls).toEqual([
+          [
+            "insights.nutrition_read",
+            {
+              event: "insights.nutrition_read",
+              outcome: "failure",
+              durationMs: 13,
+            },
+          ],
+        ]);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+
+    it("does not log nutrition_read for limited access", async () => {
+      const db = makeDb();
+      const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
+      const result = await repo.computeInsights(90, "2024-06-01", {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2024-05-25",
+        endDateExclusive: "2024-06-01",
+      });
+      expect(result).toEqual([]);
+      expect(vi.mocked(logger.info).mock.calls).toEqual([]);
     });
   });
 });
