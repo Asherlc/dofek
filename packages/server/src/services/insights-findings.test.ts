@@ -1,5 +1,7 @@
 import { sql } from "drizzle-orm";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../logger.ts", () => ({ logger: { info: vi.fn() } }));
 
 type BodyWeightRow = { date: string; weight_kg: number; body_fat_pct: number | null };
 type BodyCompRow = {
@@ -109,6 +111,7 @@ vi.mock("../repositories/strength-progression-repository.ts", () => ({
 vi.mock("./body-status.ts", () => ({ lookupGoalWeightKg: mocks.lookupGoalWeightKg }));
 
 import { baselineRelativeMetricSchema } from "../contracts/baseline-relative-metrics.ts";
+import { logger } from "../logger.ts";
 import { loadInsightsFindings } from "./insights-findings.ts";
 
 const now = new Date("2026-11-29T08:00:00.000Z");
@@ -841,5 +844,81 @@ describe("loadInsightsFindings", () => {
     expect(mocks.fetchBodyWeightRows).toHaveBeenCalled();
     expect(mocks.getStrengthProgression).toHaveBeenCalled();
     expect(result.findings.map((finding) => finding.category)).toContain("strength");
+  });
+
+  describe("timing telemetry", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function delayed<Value>(value: Value, milliseconds: number): Promise<Value> {
+      return new Promise<Value>((resolve) => {
+        setTimeout(() => resolve(value), milliseconds);
+      });
+    }
+
+    it("logs one timing record per successful evaluation with all branches", async () => {
+      mocks.fetchRhrRows.mockImplementation(() => delayed([], 100));
+      mocks.getTrends.mockImplementation(() =>
+        delayed({ ...baseTrends(), latest_steps: 8000 }, 20),
+      );
+      mocks.getStrengthProgression.mockImplementation(() => delayed([], 150));
+      mocks.loadSleepChangeFindings.mockImplementation(() => delayed([], 40));
+
+      vi.advanceTimersByTime(1000);
+      const pendingResult = loadInsightsFindings(baseInput());
+      await vi.runAllTimersAsync();
+      const result = await pendingResult;
+
+      expect(result.findings).toEqual([]);
+      expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+        [
+          "insights.findings.timing",
+          {
+            sharedInputMs: 100,
+            sleepChangeMs: 40,
+            climbingMs: 0,
+            anomalyMs: 100,
+            healthStatusMs: 120,
+            bodyMs: 0,
+            strengthMs: 150,
+          },
+        ],
+      ]);
+    });
+
+    it("omits branches not requested in filtered case", async () => {
+      mocks.getIncrease.mockImplementation(() =>
+        delayed(
+          { status: "increase", recentMinutes: 240, baselineMinutes: 150, increasePercent: 60 },
+          50,
+        ),
+      );
+
+      vi.advanceTimersByTime(1000);
+      const pendingResult = loadInsightsFindings(baseInput({ category: "climbing" }));
+      await vi.runAllTimersAsync();
+      const result = await pendingResult;
+
+      expect(result.findings.map((finding) => finding.id)).toEqual(["climbing_volume"]);
+      expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+        ["insights.findings.timing", { climbingMs: 50 }],
+      ]);
+    });
+
+    it("does not log timing on failure", async () => {
+      mocks.getIncrease.mockRejectedValue(new Error("unavailable"));
+
+      const pendingResult = loadInsightsFindings(baseInput({ category: "climbing" }));
+      const rejection = expect(pendingResult).rejects.toThrow("unavailable");
+      await vi.runAllTimersAsync();
+      await rejection;
+
+      expect(vi.mocked(logger.info).mock.calls).toStrictEqual([]);
+    });
   });
 });
