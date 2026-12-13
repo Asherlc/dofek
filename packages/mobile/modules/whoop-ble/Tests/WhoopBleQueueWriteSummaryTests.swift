@@ -79,9 +79,13 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(try queueWriteValue(summary, "acknowledgeTransactionCount"), 1)
         XCTAssertEqual(try queueWriteValue(summary, "acknowledgeSampleCount"), 1)
         XCTAssertGreaterThan(try queueWriteValue(summary, "acknowledgeWalPagesWritten"), 0)
-        if sqlite3_libversion_number() >= 3_051_000 {
+        if sqlite3_libversion_number() >= 3_053_000 {
             XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointUnavailableReads"), 0)
             XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "reservationCheckpointNotFullObservations"), 1)
+        } else {
+            XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "reservationCheckpointUnavailableReads"), 1)
+            XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointFullObservations"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointNotFullObservations"), 0)
         }
     }
 
@@ -92,7 +96,7 @@ extension WhoopBleBackgroundUploaderTests {
         try settle(uploader)
 
         let summary = try queueWriteSummary(uploader)
-        if sqlite3_libversion_number() >= 3_051_000 {
+        if sqlite3_libversion_number() >= 3_053_000 {
             XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointUnavailableReads"), 0)
             XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointFullObservations"), 0)
             XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "appendCheckpointNotFullObservations"), 1)
@@ -111,7 +115,7 @@ extension WhoopBleBackgroundUploaderTests {
         try settle(uploader)
 
         let summary = try queueWriteSummary(uploader)
-        if sqlite3_libversion_number() >= 3_051_000 {
+        if sqlite3_libversion_number() >= 3_053_000 {
             XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "appendCheckpointFullObservations"), 1)
             XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointUnavailableReads"), 0)
         } else {
@@ -119,6 +123,22 @@ extension WhoopBleBackgroundUploaderTests {
             XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointNotFullObservations"), 0)
             XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "appendCheckpointUnavailableReads"), 1)
         }
+    }
+
+    func testObservationLeavesMainDatabaseUnchangedWithAutocheckpointDisabled() throws {
+        let (uploader, store, _) = try setup()
+        try store.synchronized { try store.execute("PRAGMA wal_autocheckpoint = 0") }
+        let databases = try store.synchronized { try store.rows("PRAGMA database_list") }
+        let main = try XCTUnwrap(databases.first { $0["name"] as? String == "main" })
+        let databaseURL = URL(fileURLWithPath: try XCTUnwrap(main["file"] as? String))
+        let before = try Data(contentsOf: databaseURL)
+
+        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
+        try settle(uploader)
+
+        let summary = try queueWriteSummary(uploader)
+        XCTAssertGreaterThan(try queueWriteValue(summary, "appendWalPagesWritten"), 0)
+        XCTAssertTrue(before == (try Data(contentsOf: databaseURL)))
     }
 
     func testQueueWriteSummaryResetsForNewUploader() throws {
