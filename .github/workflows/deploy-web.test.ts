@@ -488,6 +488,62 @@ services:
     expect(calls).toContain(`docker pull ${imageRef}`);
   });
 
+  const predecessor = {
+    ...receipt,
+    commitOid: olderSha,
+    payload: payloadOf(olderSha),
+    latestStatus: { state: "PENDING" },
+  };
+  const replacement = {
+    ...receipt,
+    databaseId: 2,
+    payload: JSON.stringify(
+      JSON.stringify({ ...identity(sourceSha), recovery_from_deployment_id: 1 }),
+    ),
+  };
+  const interrupted = [page([replacement], true), page([predecessor])];
+
+  it("refreshes after success but before the linked predecessor was inactivated", () => {
+    const { calls, error } = runRefresh({ pages: interrupted });
+    expect(error).toBeUndefined();
+    expect(calls.filter((call) => call.startsWith("gh "))).toHaveLength(1);
+    expect(calls[0]).toMatch(/^gh api graphql .*query=query/);
+    expect(calls).toContain(`git show ${sourceSha}:deploy/docker-compose.yml`);
+    expect(calls.filter((call) => call.includes("service update"))).toHaveLength(services.length);
+  });
+
+  it.each([
+    { name: "wrong link", pages: [page([replacement, { ...predecessor, databaseId: 3 }])] },
+    { name: "newer pending", pages: [page([predecessor, replacement])] },
+    {
+      name: "another pending",
+      pages: [page([replacement, predecessor, { ...predecessor, databaseId: 3 }])],
+    },
+    {
+      name: "failed predecessor",
+      pages: [page([replacement, { ...predecessor, latestStatus: { state: "FAILURE" } }])],
+    },
+    {
+      name: "mismatched predecessor",
+      pages: [page([replacement, { ...predecessor, commitOid: sourceSha }])],
+    },
+    { name: "unrelated predecessor", pages: interrupted, revList: [runSha, sourceSha] },
+    {
+      name: "same source",
+      pages: [
+        page([
+          replacement,
+          { ...predecessor, commitOid: sourceSha, payload: payloadOf(sourceSha) },
+        ]),
+      ],
+    },
+    { name: "stale image", pages: interrupted, images: { dofek_worker: otaImage } },
+  ])("blocks an interrupted refresh with $name", (fixtures) => {
+    const { calls, error } = runRefresh(fixtures);
+    expect(error).toBeDefined();
+    expect(calls.some((call) => call.includes("service update"))).toBe(false);
+  });
+
   it("accepts object, single-JSON and double-JSON payloads", () => {
     for (const payload of [
       identity(sourceSha),

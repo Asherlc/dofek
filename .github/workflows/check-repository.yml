@@ -191,12 +191,20 @@ jobs:
         with:
           go-version: "1.26.5"
           cache: false
+      # Queue validation from https://github.com/rhysd/actionlint/pull/654
+      - name: Check out Actionlint with concurrency queue support
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rhysd/actionlint
+          ref: 644076a59742c2d1540ebd4686eab3c308f0e562
+          path: .actionlint-src
+          persist-credentials: false
       - name: Install actionlint
         env:
           GOBIN: "${{ runner.temp }}/bin"
         run: |
           set -euo pipefail
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          go -C .actionlint-src install ./cmd/actionlint
       - name: Run actionlint (without shellcheck)
         run: |
           "$RUNNER_TEMP/bin/actionlint" -shellcheck=

@@ -43259,8 +43259,13 @@ mutation score to 100%. Both real migration tests passed.
 - **2026-12-13 UTC follow-up.** [Another close run](https://github.com/Asherlc/dofek/actions/runs/49044032856)
   reported `startup_failure` with zero jobs. The proposed [preview workflow](../.github/workflows/preview-closed.yml)
   uses a permissionless `pull_request` close signal and verifies the live PR
-  on the default branch before deletion. After merge, confirm both preview
-  prefixes are removed on close and retained for a reopened PR. The
+  on the default branch before deletion. Because GitHub can
+  [skip conflicted PRs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request),
+  the [publisher](../.github/workflows/publish-previews.yml) also checks
+  for missed closes every six hours. The read-only selector found two
+  candidates during validation. No objects were deleted. After merge, verify
+  removal of both preview prefixes for a conflicted close and retention for
+  a reopened PR. The
   separate Dependabot workflow still uses `pull_request_target`.
 
 ## 2026-12-12 — iOS CI failed during ReachabilitySwift resolution

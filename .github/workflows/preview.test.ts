@@ -48,6 +48,57 @@ it("rejects superseded, fork, closed and non-main previews", () => {
   expect(run({ ...pr, head: { ...pr.head, repo: { full_name: "other/repo" } } })).not.toBe(0);
 });
 
+it("reconciles missed close signals since the previous successful sweep", () => {
+  const step = parse(workflow("publish-previews")).jobs["find-closed"].steps[0];
+  const since = "2026-12-10T12:00:00Z";
+  const pr = { number: 7, closedAt: since, headRepository: { nameWithOwner: "org/repo" } };
+  const page = (...nodes: unknown[]) => ({ data: { repository: { pullRequests: { nodes } } } });
+  const pages = [
+    page(pr, { ...pr, number: 8, closedAt: "2026-12-10T11:59:59Z" }),
+    page(
+      { ...pr, number: 9 },
+      { ...pr, number: 10, headRepository: { nameWithOwner: "fork/repo" } },
+    ),
+  ];
+  const run = (options: { since?: string; failure?: string; pages?: unknown[] } = {}) =>
+    spawnSync(
+      "bash",
+      [
+        "-ec",
+        `
+      gh() {
+        if [[ "$2" == graphql ]]; then
+          [[ "$FAIL" != graphql ]] || return 1
+          cat
+        else
+          [[ "$FAIL" != runs ]] || return 1
+          echo "$SINCE"
+        fi
+      }
+      ${step.run}`,
+      ],
+      {
+        encoding: "utf8",
+        input: JSON.stringify(options.pages ?? pages),
+        env: {
+          ...process.env,
+          GITHUB_REPOSITORY: "org/repo",
+          GITHUB_OUTPUT: "/dev/stdout",
+          SINCE: options.since ?? since,
+          FAIL: options.failure ?? "",
+        },
+      },
+    );
+  const selected = run();
+  expect(selected.status, selected.stderr).toBe(0);
+  expect(selected.stdout.trim()).toBe("numbers=[7,9]");
+  const recent = { ...pr, closedAt: new Date().toISOString() };
+  const old = { ...pr, number: 8, closedAt: "2000-01-01T00:00:00Z" };
+  expect(run({ since: "", pages: [page(recent, old)] }).stdout.trim()).toBe("numbers=[7]");
+  expect(run({ pages: [page()] }).stdout.trim()).toBe("numbers=[]");
+  for (const failure of ["runs", "graphql"]) expect(run({ failure }).status).not.toBe(0);
+});
+
 it("exercises the real cleanup verify shell for closed, open, fork and API failure", () => {
   const step = parse(workflow("cleanup-pr-r2")).jobs.verify.steps.find(
     (candidate: { id?: string }) => candidate.id === "verify",

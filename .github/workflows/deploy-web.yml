@@ -128,7 +128,7 @@ jobs:
       github.ref == 'refs/heads/main' && inputs.target == 'refresh-registry'
     concurrency:
       group: deploy-web-stack-dofek-${{ vars.ORACLE_SERVER_HOST }}
-      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -201,21 +201,34 @@ jobs:
           });
           const receipts = deployments.filter((record) => record.task === 'server-stack-publish');
           if (!receipts.length) throw new Error('no server-stack-publish receipt');
-          if (receipts.some((record) => !['SUCCESS', 'INACTIVE'].includes(record.latestStatus?.state ?? null))) throw new Error('an unresolved server deployment blocks registry refresh');
           if (pages[pages.length - 1].data.repository.deployments.pageInfo.hasNextPage !== false) throw new Error('server deployment history is truncated');
-          const receipt = receipts.find((record) => record.latestStatus.state === 'SUCCESS');
-          if (!receipt) throw new Error('no successful server receipt');
-          let payload = receipt.payload;
-          if (typeof payload === 'string') payload = JSON.parse(payload);
-          if (typeof payload === 'string') payload = JSON.parse(payload);
-          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error(`server deployment ${receipt.databaseId} payload is invalid`);
-          const sha = payload.source_sha ?? '';
-          if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error('server receipt source is not a full SHA');
-          if (receipt.commitOid !== sha) throw new Error('server receipt ref does not match its source');
-          const digest = payload.image_digest ?? '';
-          if (!/^sha256:[a-f0-9]{64}$/.test(digest)) throw new Error('server receipt has no immutable image digest');
+          const identity = (record) => {
+            let payload = record.payload;
+            if (typeof payload === 'string') payload = JSON.parse(payload);
+            if (typeof payload === 'string') payload = JSON.parse(payload);
+            if (!/^[a-f0-9]{40}$/.test(payload?.source_sha ?? '')) throw new Error('server receipt source is not a full SHA');
+            if (record.commitOid !== payload.source_sha) throw new Error('server receipt ref does not match its source');
+            if (!/^sha256:[a-f0-9]{64}$/.test(payload.image_digest ?? '')) throw new Error('server receipt has no immutable image digest');
+            return payload;
+          };
+          const receipt = receipts.find((record) => record.latestStatus?.state === 'SUCCESS');
+          const unresolved = receipts.filter((record) => !['SUCCESS', 'INACTIVE'].includes(record.latestStatus?.state));
+          if (!receipt) throw new Error(unresolved.length ? 'unresolved server deployment' : 'no successful server receipt');
+          const { source_sha: sha, image_digest: digest, recovery_from_deployment_id: replacedId } = identity(receipt);
           const firstParent = command('git', ['rev-list', '--first-parent', process.env.GITHUB_SHA]).trim().split('\n');
-          if (!firstParent.includes(sha)) throw new Error('server receipt source is not on the first-parent history');
+          const position = firstParent.indexOf(sha);
+          if (position < 0) throw new Error('server receipt source is not on the first-parent history');
+          if (unresolved.length) {
+            // Finalization records success before it inactivates the predecessor.
+            const [prior] = unresolved;
+            if (unresolved.length !== 1 || prior.latestStatus?.state !== 'PENDING' ||
+                !Number.isSafeInteger(replacedId) || replacedId <= 0 || prior.databaseId !== replacedId ||
+                receipts.filter(record => record.databaseId === replacedId).length !== 1 ||
+                receipts.indexOf(prior) <= receipts.indexOf(receipt) ||
+                firstParent.indexOf(identity(prior).source_sha) <= position) {
+              throw new Error('an unresolved server deployment blocks registry refresh');
+            }
+          }
           const stack = parse(command('git', ['show', `${sha}:deploy/docker-compose.yml`]), { merge: true });
           const services = stack?.services;
           if (!services || typeof services !== 'object') throw new Error('compose services are missing');
@@ -260,7 +273,7 @@ jobs:
     if: needs.automatic.outputs.server_ready == 'true'
     concurrency:
       group: deploy-web-stack-dofek-${{ vars.ORACLE_SERVER_HOST }}
-      cancel-in-progress: false
+      queue: max
     permissions:
       actions: read
       contents: read

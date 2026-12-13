@@ -30,6 +30,14 @@ These are labels, not folders or hidden workflows.
 - **Reusable / …**: check, build, reporting and deployment helpers. Their
   individual job names remain stable; start with CI or Release / Production.
 
+## Workflow validation
+
+The [repository check](check-repository.yml) builds Actionlint from the
+pinned commit of [upstream PR 654](https://github.com/rhysd/actionlint/pull/654).
+The [1.7.12 release rejects the concurrency queue field](https://github.com/rhysd/actionlint/issues/657).
+Use the CI revision for local validation so invalid queue values and
+incompatible cancellation policies fail the same checks.
+
 ## Workflow identities
 
 The production [Infisical OIDC identity](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)
@@ -125,6 +133,11 @@ Both paths share the `previews-<number>`
 Only a matching, closed, same-repository PR targeting `main` authorizes
 loading credentials and deleting the verified PR's preview prefixes.
 This protects reopened PRs. CI completions also run the final check after
-failed or skipped publication in case a late CI run replaced a queued close.
+failed or skipped publication to catch closes during publication.
 GitHub can skip the [close signal for a PR with merge conflicts](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
-If no later CI completion triggers verification, preview objects can remain.
+Every six hours the [scheduled publisher](publish-previews.yml) also
+checks unmerged PRs closed since the last successful scheduled run began.
+It starts with the preceding seven days when no prior success is available.
+Each candidate acquires the same PR lock and goes through live verification
+before deletion. Failed sweeps leave the previous successful cutoff intact.
+GitHub can [delay scheduled runs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).

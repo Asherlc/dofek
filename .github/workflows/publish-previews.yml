@@ -1,6 +1,8 @@
 name: Preview / Publish verified CI artifacts
 
 on:
+  schedule:
+    - cron: '27 */6 * * *'
   workflow_run:
     workflows: [CI, Preview / PR closed signal]
     types: [completed]
@@ -18,9 +20,61 @@ concurrency:
       || github.event.workflow_run.pull_requests[0].number
       || github.run_id
     }}
-  cancel-in-progress: false
+  queue: max
 
 jobs:
+  find-closed:
+    if: github.event_name == 'schedule' && github.repository == 'Asherlc/dofek' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pull-requests: read
+    outputs:
+      numbers: ${{ steps.closed.outputs.numbers }}
+    steps:
+      - name: Find unmerged PRs closed since the last successful sweep
+        id: closed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          since=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish-previews.yml/runs?event=schedule&status=success&per_page=1" \
+            --jq '.workflow_runs[0].created_at // empty')
+          if [[ -z "$since" ]]; then
+            since=$(jq -nr 'now - 7 * 86400 | todateiso8601')
+          fi
+          numbers=$(gh api graphql --paginate --slurp -f query='
+            query($endCursor:String) {
+              repository(owner:"Asherlc", name:"dofek") {
+                pullRequests(first:100, after:$endCursor, states:CLOSED, baseRefName:"main") {
+                  nodes { number closedAt headRepository { nameWithOwner } }
+                  pageInfo { hasNextPage endCursor }
+                }
+              }
+            }' | jq -ce --arg since "$since" --arg repo "$GITHUB_REPOSITORY" '
+              [.[].data.repository.pullRequests.nodes[]
+                | select(.closedAt >= $since and .headRepository.nameWithOwner == $repo)
+                | .number] | unique')
+          echo "numbers=$numbers" >> "$GITHUB_OUTPUT"
+
+  cleanup-missed:
+    needs: find-closed
+    if: needs.find-closed.outputs.numbers && needs.find-closed.outputs.numbers != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        number: ${{ fromJSON(needs.find-closed.outputs.numbers) }}
+    concurrency:
+      group: previews-${{ matrix.number }}
+      queue: max
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    uses: ./.github/workflows/cleanup-pr-r2.yml
+    with:
+      pr_number: ${{ format('{0}', matrix.number) }}
+
   select:
     if: >-
       github.repository == 'Asherlc/dofek' && github.ref == 'refs/heads/main' &&

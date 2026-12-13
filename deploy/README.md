@@ -829,10 +829,11 @@ occurred; retain the pending record when the evidence is inconclusive.
 
 When a replacement task cannot pull after the
 [job token expires](https://docs.github.com/en/actions/concepts/security/github_token),
-check package linkage and Actions read access. Coordinate with the release
-owner and wait for the production queue to drain before dispatch. GitHub's
-[default concurrency policy](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
-can replace a pending release when another job joins the same group.
+check package linkage and Actions read access. Registry refreshes and
+automatic and manual server releases share one lock with
+[`queue: max`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idconcurrency).
+A refresh waits behind pending work. GitHub allows up to 100 pending jobs
+in the group and cancels additional arrivals when full.
 Dispatch the canonical workflow from `main` with the image tag and recovery
 ID blank.
 
@@ -840,12 +841,19 @@ ID blank.
 gh workflow run deploy-web.yml --ref main -f target=refresh-registry
 ```
 
-Under the server release lock, the job rejects unresolved deployments and
-uses the newest successful server publication on the first-parent history
-of `main`. It compares the pinned Swarm service images with the receipt
+The job uses the newest successful server publication on the first-parent
+history of `main`. It compares the pinned Swarm service images with the receipt
 and the stack file at that revision. This works even with no running tasks.
 Both application and OTA pulls and the application's revision label must
 verify before any service update.
+
+An interrupted finalizer can leave a single older receipt pending after its
+replacement succeeds. Only registry refresh can proceed in that case.
+The successful receipt must explicitly identify the pending predecessor
+through `recovery_from_deployment_id`. Both identities must validate and the
+predecessor must precede the replacement on the first-parent chain. Any
+other unresolved publication blocks refresh. Once tasks recover, complete
+[receipt finalization](#publication-recovery) before another release.
 
 The job [updates registry authorization](https://docs.docker.com/reference/cli/docker/service/update/)
 on all matching services before checking their images again. It reports

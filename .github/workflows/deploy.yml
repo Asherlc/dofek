@@ -191,7 +191,7 @@ jobs:
     needs: [resolve-source, check-repository, check-shared, check-server, docker, terraform]
     concurrency:
       group: deploy-web-stack-dofek-${{ vars.ORACLE_SERVER_HOST }}
-      cancel-in-progress: false
+      queue: max
     if: >-
       always() && needs.resolve-source.result == 'success' &&
       needs.check-repository.result == 'success' && needs.check-shared.result == 'success' &&
