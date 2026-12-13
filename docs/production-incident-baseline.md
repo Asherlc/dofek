@@ -15,6 +15,27 @@ receipt 8499735804 was marked inactive using the
 before infrastructure releases. The data PR had no infrastructure diff from the
 live release, and the canonical web-stack is available if HCP is unavailable.
 
+## 2026-12-13 — iPhone freeze telemetry for DOFEK-MOBILE-1P and DOFEK-MOBILE-3G
+
+- **Evidence and unresolved cause.** No root cause is established for either
+  freeze. DOFEK-MOBILE-1P predates the lifecycle/route timeline, and
+  DOFEK-MOBILE-3G's report window and timeline use different clocks, so
+  overlap cannot be inferred from the existing reports.
+- **Telemetry added.** Startup phases (`javascript`, `authentication`,
+  `splash-hide`), real `service-bootstrap` work from the root layout, and
+  actual foreground-focus processing now record bounded latest start/end
+  offsets on the existing per-launch hang timeline. Generic startup
+  telemetry excludes `service-bootstrap`, and the synthetic skipped
+  service bootstrap emits nothing. See [app hang telemetry](../packages/mobile/modules/app-hang-telemetry/README.md#javascript-phases).
+- **Interpretation limits.** A start with no end at capture is a lead, not
+  proof of a blocked phase; writes are receipt-ordered but queued, only the
+  latest interval per phase is kept, and previous-process MetricKit reports
+  omit the timeline under Sentry Cocoa 9.34.0's scope guard
+  ([module README](../packages/mobile/modules/app-hang-telemetry/README.md#interpretation-limits)).
+- **Follow-up.** A new native build is required; do not ship this JavaScript
+  to older runtimes via OTA. After release, check the next DOFEK-MOBILE-1P/3G
+  event for same-process phase intervals before attributing a cause.
+
 ## 2026-12-12 (UTC) — Analytics worker blocked the live sink and provider inventory counts diverged
 
 - **Impact and evidence.** The analytics worker blocked the live ClickHouse sink.

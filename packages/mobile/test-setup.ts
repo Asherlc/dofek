@@ -771,6 +771,7 @@ vi.mock("./modules/background-refresh", () => ({
 // ── App hang telemetry native module mock ──────────────────────────
 vi.mock("./modules/app-hang-telemetry", () => ({
   recordHangTelemetryRoute: vi.fn(),
+  recordHangTelemetryPhase: vi.fn(),
 }));
 
 // ── App Store billing native module mock ───────────────────────────
