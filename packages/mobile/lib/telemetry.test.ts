@@ -697,6 +697,7 @@ describe("ios telemetry", () => {
       anonymous: true,
     });
 
+    expect(mocks.mockAddBreadcrumb).not.toHaveBeenCalled();
     const attributes = mocks.mockEmit.mock.lastCall?.[0].attributes;
     expect(attributes).not.toHaveProperty("userId");
     expect(attributes).not.toHaveProperty("route");

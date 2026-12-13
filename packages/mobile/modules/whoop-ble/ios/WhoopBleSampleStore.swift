@@ -280,8 +280,20 @@ final class WhoopBleSampleStore {
     }
 
     @discardableResult
-    func acknowledge(id: String, generation: String) throws -> Bool {
-        try transaction {
+    func acknowledge(
+        id: String, generation: String,
+        reportWrites: ((WhoopSQLiteWriteMeasurement?) -> Void)? = nil
+    ) throws -> Bool {
+        var retired = false
+        let measurementCallback: ((WhoopSQLiteWriteMeasurement?) -> Void)?
+        if let reportWrites {
+            measurementCallback = { measurement in
+                if retired { reportWrites(measurement) }
+            }
+        } else {
+            measurementCallback = nil
+        }
+        return try transaction(reportWrites: measurementCallback) {
             guard try currentGeneration() == generation,
                   let batch = try readBatches().first(where: { $0.id == id && $0.generation == generation }) else { return false }
             try execute("DELETE FROM samples WHERE batch = ?", [id])
@@ -290,6 +302,7 @@ final class WhoopBleSampleStore {
                 "UPDATE stats SET confirmed = confirmed + ?, lastConfirmed = ? WHERE stream = ?",
                 [batch.sampleCount, Date().timeIntervalSince1970, batch.stream.rawValue]
             )
+            retired = true
             return true
         }
     }
@@ -388,6 +401,26 @@ final class WhoopBleSampleStore {
             return nil
         }
         return WhoopSQLiteWriteMeasurement(walPagesWritten: Int(cacheWrites), walPagesSpilled: Int(cacheSpills))
+    }
+
+    /// Observe the WAL checkpoint state after a commit. Call only with the
+    /// store lock held, for example from a `reportWrites` callback, which
+    /// `transaction` invokes under the lock after COMMIT. A NOOP checkpoint
+    /// copies nothing and only reports the log and checkpointed frame counts.
+    /// A successful read with log > 0 is known. It is fully checkpointed when
+    /// the counts are equal and known not-full when log > checkpointed >= 0.
+    /// An empty 0/0 pair is unavailable because it cannot establish full
+    /// checkpoint activity after a nonzero write.
+    func observeWalCheckpoint() -> WhoopCheckpointObservation {
+        guard let database, sqlite3_libversion_number() >= 3_051_000 else { return .unavailable }
+        var log: Int32 = 0
+        var checkpointed: Int32 = 0
+        // -1 is SQLITE_CHECKPOINT_NOOP, spelled literally for SDKs whose
+        // headers predate 3.51; the runtime version guard above keeps the
+        // call on libraries that understand the mode.
+        guard sqlite3_wal_checkpoint_v2(database, "main", -1, &log, &checkpointed) == SQLITE_OK,
+              log > 0, checkpointed >= 0, checkpointed <= log else { return .unavailable }
+        return log == checkpointed ? .fullyCheckpointed : .notFullyCheckpointed
     }
     func transactionLocked<T>(onStage: WhoopCleanupStageHandler = { _ in }, _ action: () throws -> T) throws -> T {
         onStage(WhoopCleanupStage("store_begin"))

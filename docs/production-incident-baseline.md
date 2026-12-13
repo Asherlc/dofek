@@ -43257,3 +43257,28 @@ mutation score to 100%. Both real migration tests passed.
   and the worker connected. Production validation is pending. Ownership
   of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
   during the next peak and compare them with the pool gauges.
+
+## 2026-12-13 (UTC) — WHOOP capture disk-write warning recurred and matched write attribution is diagnostic only
+
+- **Warning.** DOFEK-MOBILE-2Q recorded another handled MetricKit disk-write
+  warning at 05:27 UTC on reporting build `1797058697` (`8691ee9bb`). The
+  reported stack again showed a WAL frame write (`walWriteOneFrame`/`pwrite`)
+  through append and store transaction code. No thread was marked crashed and
+  capture completeness for the reported window remains unverified.
+  [2026-12-11 investigation](incidents/2026-12-11-dofek-mobile-2q.md)
+- **MetricKit windows.** Four daily summaries cover 2026-12-11 08:00 UTC
+  through 2026-12-12 08:00 UTC but no matching window for the December 13
+  warning is proven. MetricKit diagnostic periods need not align with the
+  report timestamp.
+- **Axiom.** Two matching `capture_snapshot` records appear after that period
+  carrying reservation WAL pages only. They cannot attribute writes to
+  append or acknowledge on the reporting build.
+- **Cause and diagnostic.** The root cause remains unresolved. The anonymous
+  `whoop_queue_write_window` report compares capture, reservation and
+  acknowledgement over the same interval. It records page writes, checkpoint
+  observations and missing measurements without changing how the queue saves
+  data. See
+  [TestFlight queue write diagnostics](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics).
+- **Follow-up.** Run a matched physical-iPhone capture before claiming any
+  reduction or cause because local SwiftPM and simulator runs cannot prove
+  physical disk-write behavior.

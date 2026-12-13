@@ -516,19 +516,56 @@ unrelated queued samples.
 
 ### TestFlight queue write diagnostics
 
-In Sentry Logs, search for `WHOOP queue write summary`. Current stages are
-`stage_samples`, `reserve_batch`, `write_upload_body`, and `acknowledge_batch`.
-Older builds also report `drain_inbox`. Compare `logical_write_bytes` and `signpost_count` by
-`period_start`, `period_end`, and `report_build` when MetricKit supplies a build.
-Compare stage totals across devices by build and report window. For
-`capture_snapshot`, calculate reservation WAL page deltas within each uploader
-instance (`bufferCreatedAt`). Calculate received and confirmed sample deltas
-within each queue generation (`bufferInstanceId`), including across uploader
-restarts. Aggregate each set of deltas by build and report window.
-MetricKit reports daily logical writes during signpost intervals. It provides
-no per-file or per-checkpoint physical byte counts.
-[Apple MetricKit signpost measurements](https://developer.apple.com/documentation/metrickit/mxsignpostintervaldata/cumulativelogicalwrites) ·
-[Sentry Cocoa structured logging](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Tools/SentryLogger.swift)
+Daily Sentry Logs carry the native signpost summary (`WHOOP queue write
+summary` with stages `stage_samples`, `reserve_batch`, `write_upload_body`
+and `acknowledge_batch`) and align with MetricKit windows by `period_start`,
+`period_end` and `report_build`. The anonymous Axiom mobile log `whoop_queue_write_window`
+travels beside `capture_snapshot` and gives matched totals for one uploader
+lifetime.
+[Apple MetricKit signpost measurements](https://developer.apple.com/documentation/metrickit/mxsignpostintervaldata/cumulativelogicalwrites)
+
+After the first transaction, the mobile logger emits an anonymous report at
+the existing snapshot cadence. It skips reports without a native build or a
+valid nonnegative duration. The `nativeBuild`
+comes from `CFBundleVersion`. The `windowDurationMs` is `checkpointAt`
+minus `bufferCreatedAt` from the same snapshot. Every total is cumulative
+for that uploader lifetime and a restart resets it.
+
+- `appendSampleCount` counts samples in committed append transactions
+  across all streams plus `sensorRecords` including immediately erased
+  rows whether or not the page measurement succeeded.
+  `acknowledgeSampleCount` counts samples in retired batches. Reservation
+  carries no sample count in this log.
+- `append`, `acknowledge` and `reservation` each carry
+  `TransactionCount`, `WalPagesWritten`, `WalPagesSpilled`,
+  `MeasurementFailureCount`, `CheckpointFullObservations`,
+  `CheckpointNotFullObservations` and `CheckpointUnavailableReads`.
+  Transaction and page totals cover measured transactions only.
+  `MeasurementFailureCount` counts committed transactions without a page
+  measurement so zero pages beside failures means unmeasured rather than
+  a measured zero.
+- Checkpoint reads run only for measured transactions with
+  `walPagesWritten > 0` immediately after commit for all three stages.
+  A NOOP checkpoint copies nothing and only reports frame counts through
+  [`sqlite3_wal_checkpoint_v2`](https://sqlite.org/c3ref/wal_checkpoint_v2.html)
+  with NOOP added in [SQLite 3.51.0](https://sqlite.org/releaselog/3_51_0.html).
+  A successful read with log above zero is known. Full means log equals
+  checkpointed frames. Not-full means log is above checkpointed frames
+  with checkpointed at zero or more. Unavailable covers errors and
+  unsupported runtimes and invalid pairs including log at zero or
+  checkpointed above log. Zero-page transactions record none of the
+  three. These fields count observations and not bytes copied.
+
+Take a single `whoop_queue_write_window` record and confirm the relevant
+measurement failure counts are zero. Divide the append WAL pages in that
+record by `appendSampleCount` only when `appendSampleCount` is positive.
+Compare reservation and acknowledgement totals in the same report. No
+reservation sample count is available. Do not sum
+successive cumulative records because later records supersede earlier
+totals for the same lifetime. Do not join records across different
+`bufferCreatedAt` values. Do not treat `signpost_count` or
+`logical_write_bytes` as sample counts. WAL pages are SQLite cache-write
+counts and not physical bytes so do not convert them into bytes.
 
 ## Native bridge tests
 

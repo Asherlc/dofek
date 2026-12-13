@@ -1,0 +1,165 @@
+import SQLite3
+import XCTest
+@testable import WhoopBLE
+
+extension WhoopBleBackgroundUploaderTests {
+    func queueWriteSummary(_ uploader: WhoopBleBackgroundUploader) throws -> [String: Any] {
+        try XCTUnwrap(try uploader.diagnostics()["queueWriteSummary"] as? [String: Any])
+    }
+
+    func queueWriteValue(_ summary: [String: Any], _ key: String) throws -> Int {
+        try XCTUnwrap(summary[key] as? Int)
+    }
+
+    func testQueueWriteSummaryExistsAfterAppend() throws {
+        let (uploader, _, _) = try setup()
+
+        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
+        try settle(uploader)
+
+        let summary = try queueWriteSummary(uploader)
+        XCTAssertEqual(try queueWriteValue(summary, "appendTransactionCount"), 1)
+        XCTAssertEqual(try queueWriteValue(summary, "appendSampleCount"), 1)
+        XCTAssertGreaterThan(try queueWriteValue(summary, "appendWalPagesWritten"), 0)
+        XCTAssertEqual(try queueWriteValue(summary, "appendMeasurementFailureCount"), 0)
+        XCTAssertGreaterThanOrEqual(
+            try XCTUnwrap(uploader.sqliteCacheWritePages),
+            try queueWriteValue(summary, "appendWalPagesWritten")
+        )
+    }
+
+    func testAppendSummaryCountsCombinedInputsIncludingSensorRecordsAndImmediatelyErased() throws {
+        let (uploader, store, _) = try setup()
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        try store.advanceErasureCutoff(to: try XCTUnwrap(formatter.date(from: "2026-10-28T00:00:02.000Z")))
+
+        func sample(_ second: Int) -> [String: Any] {
+            ["timestamp": String(format: "2026-10-28T00:00:%02d.000Z", second), "heartRateBpm": 70]
+        }
+        try uploader.append(
+            deviceId: "a",
+            samplesByStream: [.imu: [sample(1), sample(2)], .realtime: [sample(3)]],
+            sensorRecords: [WhoopBleSensorRecord(payload: sample(3), sourceTime: nil)]
+        )
+        try settle(uploader)
+
+        let summary = try queueWriteSummary(uploader)
+        XCTAssertEqual(try queueWriteValue(summary, "appendTransactionCount"), 1)
+        XCTAssertEqual(try queueWriteValue(summary, "appendSampleCount"), 4)
+    }
+
+    func testRolledBackAppendIsNotCounted() throws {
+        let (uploader, _, _) = try setup()
+
+        XCTAssertThrowsError(
+            try uploader.append(deviceId: "a", samplesByStream: [.realtime: [["timestamp": "bad"]]])
+        )
+        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
+        try settle(uploader)
+
+        let summary = try queueWriteSummary(uploader)
+        XCTAssertEqual(try queueWriteValue(summary, "appendTransactionCount"), 1)
+        XCTAssertEqual(try queueWriteValue(summary, "appendSampleCount"), 1)
+    }
+
+    func testAcknowledgeAndReservationAreCountedSeparatelyFromAppend() throws {
+        let (uploader, _, transport) = try setup()
+
+        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
+        try uploader.flush()
+        try settle(uploader)
+        transport.complete(0)
+        try settle(uploader)
+
+        let summary = try queueWriteSummary(uploader)
+        XCTAssertEqual(try queueWriteValue(summary, "appendTransactionCount"), 1)
+        XCTAssertEqual(try queueWriteValue(summary, "reservationTransactionCount"), 1)
+        XCTAssertGreaterThan(try queueWriteValue(summary, "reservationWalPagesWritten"), 0)
+        XCTAssertEqual(try queueWriteValue(summary, "acknowledgeTransactionCount"), 1)
+        XCTAssertEqual(try queueWriteValue(summary, "acknowledgeSampleCount"), 1)
+        XCTAssertGreaterThan(try queueWriteValue(summary, "acknowledgeWalPagesWritten"), 0)
+        if sqlite3_libversion_number() >= 3_051_000 {
+            XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointUnavailableReads"), 0)
+            XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "reservationCheckpointNotFullObservations"), 1)
+        }
+    }
+
+    func testNormalAppendRecordsKnownNotFullCheckpointWhenSupported() throws {
+        let (uploader, _, _) = try setup()
+
+        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
+        try settle(uploader)
+
+        let summary = try queueWriteSummary(uploader)
+        if sqlite3_libversion_number() >= 3_051_000 {
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointUnavailableReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointFullObservations"), 0)
+            XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "appendCheckpointNotFullObservations"), 1)
+        } else {
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointFullObservations"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointNotFullObservations"), 0)
+            XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "appendCheckpointUnavailableReads"), 1)
+        }
+    }
+
+    func testAutoCheckpointYieldsRealFullObservationWhenSupported() throws {
+        let (uploader, store, _) = try setup()
+        try store.synchronized { try store.execute("PRAGMA wal_autocheckpoint = 1") }
+
+        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
+        try settle(uploader)
+
+        let summary = try queueWriteSummary(uploader)
+        if sqlite3_libversion_number() >= 3_051_000 {
+            XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "appendCheckpointFullObservations"), 1)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointUnavailableReads"), 0)
+        } else {
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointFullObservations"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointNotFullObservations"), 0)
+            XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "appendCheckpointUnavailableReads"), 1)
+        }
+    }
+
+    func testQueueWriteSummaryResetsForNewUploader() throws {
+        let (uploader, _, _) = try setup()
+        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
+
+        let (fresh, _, _) = try setup()
+        let summary = try queueWriteSummary(fresh)
+        XCTAssertEqual(try queueWriteValue(summary, "appendTransactionCount"), 0)
+        XCTAssertEqual(try queueWriteValue(summary, "appendSampleCount"), 0)
+    }
+
+    func testQueueWriteSummaryPreservesMissingVersusMeasuredZero() {
+        var summary = WhoopQueueWriteSummary()
+        summary.recordAppend(
+            measurement: nil, sampleCount: 3, checkpointObservation: nil)
+        summary.recordAppend(
+            measurement: WhoopSQLiteWriteMeasurement(walPagesWritten: 0, walPagesSpilled: 0),
+            sampleCount: 0, checkpointObservation: nil)
+        summary.recordAppend(
+            measurement: WhoopSQLiteWriteMeasurement(walPagesWritten: 2, walPagesSpilled: 0),
+            sampleCount: 1, checkpointObservation: .unavailable)
+        summary.recordAppend(
+            measurement: WhoopSQLiteWriteMeasurement(walPagesWritten: 1, walPagesSpilled: 0),
+            sampleCount: 1, checkpointObservation: .notFullyCheckpointed)
+        summary.recordReservation(
+            measurement: WhoopSQLiteWriteMeasurement(walPagesWritten: 3, walPagesSpilled: 1),
+            checkpointObservation: .notFullyCheckpointed)
+
+        let dictionary = summary.asDictionary
+        XCTAssertEqual(dictionary["appendTransactionCount"], 3)
+        XCTAssertEqual(dictionary["appendSampleCount"], 5)
+        XCTAssertEqual(dictionary["appendWalPagesWritten"], 3)
+        XCTAssertEqual(dictionary["appendMeasurementFailureCount"], 1)
+        XCTAssertEqual(dictionary["appendCheckpointFullObservations"], 0)
+        XCTAssertEqual(dictionary["appendCheckpointNotFullObservations"], 1)
+        XCTAssertEqual(dictionary["appendCheckpointUnavailableReads"], 1)
+        XCTAssertEqual(dictionary["reservationTransactionCount"], 1)
+        XCTAssertEqual(dictionary["reservationCheckpointNotFullObservations"], 1)
+        XCTAssertNil(dictionary["reservationSampleCount"])
+        XCTAssertEqual(summary.reservationAsDictionary["measuredReservationCount"], 1)
+        XCTAssertEqual(summary.reservationAsDictionary["maxWalPagesWritten"], 3)
+    }
+}

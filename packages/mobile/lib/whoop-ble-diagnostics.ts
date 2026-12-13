@@ -210,5 +210,52 @@ export class WhoopBleDiagnostics {
       http408ResponseCount: buffers.http408ResponseCount,
       http408RecoveredBatchCount: buffers.http408RecoveredBatchCount,
     });
+    const queueWrite = buffers.queueWriteSummary;
+    const windowDurationMs = Date.parse(buffers.checkpointAt) - Date.parse(buffers.bufferCreatedAt);
+    if (
+      queueWrite !== undefined &&
+      queueWrite.nativeBuild !== undefined &&
+      Number.isFinite(windowDurationMs) &&
+      windowDurationMs >= 0 &&
+      queueWrite.appendTransactionCount +
+        queueWrite.acknowledgeTransactionCount +
+        queueWrite.reservationTransactionCount +
+        queueWrite.appendMeasurementFailureCount +
+        queueWrite.acknowledgeMeasurementFailureCount +
+        queueWrite.reservationMeasurementFailureCount >
+        0
+    ) {
+      logger.info("whoop-ble", "whoop_queue_write_window", {
+        event: "whoop_queue_write_window",
+        anonymous: true,
+        nativeBuild: queueWrite.nativeBuild,
+        windowDurationMs,
+        appendTransactionCount: queueWrite.appendTransactionCount,
+        appendSampleCount: queueWrite.appendSampleCount,
+        appendWalPagesWritten: queueWrite.appendWalPagesWritten,
+        appendWalPagesSpilled: queueWrite.appendWalPagesSpilled,
+        appendMeasurementFailureCount: queueWrite.appendMeasurementFailureCount,
+        appendCheckpointFullObservations: queueWrite.appendCheckpointFullObservations,
+        appendCheckpointNotFullObservations: queueWrite.appendCheckpointNotFullObservations,
+        appendCheckpointUnavailableReads: queueWrite.appendCheckpointUnavailableReads,
+        acknowledgeTransactionCount: queueWrite.acknowledgeTransactionCount,
+        acknowledgeSampleCount: queueWrite.acknowledgeSampleCount,
+        acknowledgeWalPagesWritten: queueWrite.acknowledgeWalPagesWritten,
+        acknowledgeWalPagesSpilled: queueWrite.acknowledgeWalPagesSpilled,
+        acknowledgeMeasurementFailureCount: queueWrite.acknowledgeMeasurementFailureCount,
+        acknowledgeCheckpointFullObservations: queueWrite.acknowledgeCheckpointFullObservations,
+        acknowledgeCheckpointNotFullObservations:
+          queueWrite.acknowledgeCheckpointNotFullObservations,
+        acknowledgeCheckpointUnavailableReads: queueWrite.acknowledgeCheckpointUnavailableReads,
+        reservationTransactionCount: queueWrite.reservationTransactionCount,
+        reservationWalPagesWritten: queueWrite.reservationWalPagesWritten,
+        reservationWalPagesSpilled: queueWrite.reservationWalPagesSpilled,
+        reservationMeasurementFailureCount: queueWrite.reservationMeasurementFailureCount,
+        reservationCheckpointFullObservations: queueWrite.reservationCheckpointFullObservations,
+        reservationCheckpointNotFullObservations:
+          queueWrite.reservationCheckpointNotFullObservations,
+        reservationCheckpointUnavailableReads: queueWrite.reservationCheckpointUnavailableReads,
+      });
+    }
   }
 }

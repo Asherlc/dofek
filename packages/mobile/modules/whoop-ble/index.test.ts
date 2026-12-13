@@ -191,6 +191,50 @@ describe("WhoopBle native bridge", () => {
     });
   });
 
+  it("preserves the optional queue write summary with or without a native build", async () => {
+    const stats = makeDataPathStats();
+    const withoutBuild = {
+      appendTransactionCount: 3,
+      appendSampleCount: 900,
+      appendWalPagesWritten: 40,
+      appendWalPagesSpilled: 2,
+      appendMeasurementFailureCount: 0,
+      appendCheckpointFullObservations: 1,
+      appendCheckpointNotFullObservations: 1,
+      appendCheckpointUnavailableReads: 1,
+      acknowledgeTransactionCount: 2,
+      acknowledgeSampleCount: 800,
+      acknowledgeWalPagesWritten: 20,
+      acknowledgeWalPagesSpilled: 0,
+      acknowledgeMeasurementFailureCount: 1,
+      acknowledgeCheckpointFullObservations: 0,
+      acknowledgeCheckpointNotFullObservations: 1,
+      acknowledgeCheckpointUnavailableReads: 1,
+      reservationTransactionCount: 2,
+      reservationWalPagesWritten: 18,
+      reservationWalPagesSpilled: 1,
+      reservationMeasurementFailureCount: 0,
+      reservationCheckpointFullObservations: 0,
+      reservationCheckpointNotFullObservations: 1,
+      reservationCheckpointUnavailableReads: 1,
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      buffers: { ...stats.buffers, queueWriteSummary: { ...withoutBuild, nativeBuild: "42" } },
+    });
+    await expect(getDataPathStats()).resolves.toMatchObject({
+      buffers: { queueWriteSummary: { ...withoutBuild, nativeBuild: "42" } },
+    });
+
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      buffers: { ...stats.buffers, queueWriteSummary: withoutBuild },
+    });
+    await expect(getDataPathStats()).resolves.toMatchObject({
+      buffers: { queueWriteSummary: withoutBuild },
+    });
+  });
+
   it("accepts a native history reconnect summary with bounded metadata", async () => {
     const stats = makeDataPathStats();
     const reportInvalidHistorySummary = vi.fn();
