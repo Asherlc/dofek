@@ -43308,6 +43308,18 @@ mutation score to 100%. Both real migration tests passed.
   of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
   during the next peak and compare them with the pool gauges.
 
+## 2026-12-13 (UTC) — WHOOP startup reported a cancelled setup
+
+One iOS error came from a retired WHOOP startup. No user impact was confirmed.
+The [upload session](../packages/mobile/lib/whoop-upload-session.ts) threw when
+a newer setup or cleanup took over. The report cannot distinguish those triggers.
+
+The app now checks for cancellation before and after native setup. The
+[caller](../packages/mobile/lib/background-whoop-ble-sync.ts) skips collection
+and background delivery until configuration succeeds. [Overlap tests](../packages/mobile/lib/background-whoop-ble-sync.test.ts)
+reproduced the false error and verified that only the current setup proceeds.
+Check the next iOS build for recurrence and confirm genuine failures remain visible.
+
 ## 2026-12-13 (UTC) — iPhone provider counts rejected before the count read
 
 - **Impact and evidence.** DOFEK-MOBILE-38. Two standalone mobile
