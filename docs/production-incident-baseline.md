@@ -43282,3 +43282,31 @@ mutation score to 100%. Both real migration tests passed.
   row bound before this predicate.
 - **Follow-up.** Release is pending. After rollout compare queue wait and
   matching database rows read and procedure timing under comparable load.
+
+## 2026-12-13 (UTC) — iPhone provider counts rejected before the count read
+
+- **Impact and evidence.** DOFEK-MOBILE-38. Two standalone mobile
+  `sync.providerStats` requests were rejected with HTTP 400 in about
+  6 ms on December 12 and 7 ms on December 13, so provider record
+  counts could not load on the affected screens. The server logged
+  `Unexpected end of JSON input` at 06:33:07.801 UTC on December 13.
+  The failure was in client transport before the count read. Actual
+  links against Express and syncRouter with synthetic storage reproduced
+  the mobile 400 before any count access, then returned 200 on both
+  platforms with history and status delivered while counts held.
+- **Cause.** The procedure declares no input. Routed through the
+  standalone link with a POST method override, the mobile client sent
+  an empty body, which the server's JSON parser rejected. The web
+  batch-stream transport encoded the same no-input query in a batch
+  body and succeeded.
+- **Fix.** Mobile now routes only this query through a dedicated
+  batch link, which encodes the absent input as a JSON body and keeps
+  counts delivery independent of provider-detail history and
+  processing status. Other procedures keep their existing routing.
+  [iOS transport](../packages/mobile/lib/trpc-links.ts) ·
+  [Regression test](../packages/mobile/lib/trpc-links.test.ts)
+- **Validation and follow-up.** The focused regression checks the
+  serialized body first, then isolated batch delivery of history and
+  status while counts are held. Verify provider counts load after
+  the next mobile release and that no further 400 responses occur
+  for this procedure.
