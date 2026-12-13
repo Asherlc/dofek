@@ -43257,3 +43257,22 @@ mutation score to 100%. Both real migration tests passed.
   and the worker connected. Production validation is pending. Ownership
   of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
   during the next peak and compare them with the pool gauges.
+
+## 2026-12-13 — WHOOP mobile upload disconnects and timeouts
+
+- **Impact and evidence.** DOFEK-MOBILE-2K lost connection with `-1005` and
+  DOFEK-MOBILE-2M timed out with `-1001`. In the 14-day logs, there were 192
+  connection losses and 30 timeouts, and 4 of those timeouts had no request
+  start. The cause remains unknown.
+- **Change and validation.** The final URLSession transaction now also reports
+  domain-lookup, connect, and secure-connection start/end times in Unix
+  milliseconds plus request/response header byte totals (including preserved
+  zeros) on the existing failed/recovered attempt log only. Ordinary success
+  stays quiet. Focused synthetic interrupted, recovered, partial, and reused
+  projections were validated in XCTest (full `swift test`, 422 tests) before
+  release. See
+  [correlating an interrupted upload](whoop-ble-protocol.md#correlating-an-interrupted-upload).
+- **Remaining risk and follow-up.** Verify in the next release by joining
+  `uploadAttemptId` phase gaps to origin/Cloudflare response evidence and
+  server publication for the same attempts. Do not classify a cause from
+  absent client phases alone.

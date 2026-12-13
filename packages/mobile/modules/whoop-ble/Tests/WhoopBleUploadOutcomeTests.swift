@@ -47,7 +47,10 @@ extension WhoopBleBackgroundUploaderTests {
             transaction: WhoopUploadTransaction(
                 count: 2, fetchStartedAtMs: 18, requestStartedAtMs: nil, requestEndedAtMs: nil,
                 responseStartedAtMs: nil, responseEndedAtMs: nil, requestBodyBytesSent: 0,
-                responseBodyBytesReceived: 0, networkProtocol: nil, reusedConnection: false, cellular: true
+                responseBodyBytesReceived: 0, networkProtocol: nil, reusedConnection: false, cellular: true,
+                domainLookupStartedAtMs: nil, domainLookupEndedAtMs: nil, connectStartedAtMs: nil,
+                connectEndedAtMs: nil, secureConnectionStartedAtMs: nil, secureConnectionEndedAtMs: nil,
+                requestHeaderBytesSent: 0, responseHeaderBytesReceived: 0
             )
         )
         let outcome = WhoopUploadOutcome(
@@ -63,6 +66,108 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(outcome.attemptLogData?["fetchStartedAtMs"] as? Int64, 18)
         XCTAssertNil(outcome.attemptLogData?["requestStartedAtMs"])
         XCTAssertEqual(outcome.attemptLogData?["requestBodyBytesSent"] as? Int64, 0)
+        XCTAssertEqual(outcome.attemptLogData?["requestHeaderBytesSent"] as? Int64, 0)
+    }
+
+    private func uploadOutcome(
+        transaction: WhoopUploadTransaction, succeeded: Bool = true
+    ) -> WhoopUploadOutcome {
+        let timing = WhoopUploadTiming(
+            taskCreatedAtMs: 90, fetchStartedAtMs: transaction.fetchStartedAtMs,
+            requestStartedAtMs: transaction.requestStartedAtMs, transaction: transaction)
+        return WhoopUploadOutcome(
+            batchIdentity: "generation.batch", stream: "imu", route: "inertialMeasurementUnitSync.pushSamples",
+            stage: succeeded ? "outbox_retired" : "transport_error", statusCode: succeeded ? 200 : nil,
+            responseOriginValidated: succeeded ? true : nil, acknowledgmentValidated: succeeded,
+            outboxState: succeeded ? "retired" : "pending", batchSampleCount: 1, attempt: 2,
+            taskIdentifier: 7, transportPath: "live", occurredAt: "2026-12-13T00:00:00Z", timing: timing,
+            uploadAttempt: WhoopUploadAttempt(id: "attempt-current", timing: timing),
+            transportErrorDomain: succeeded ? nil : NSURLErrorDomain,
+            transportErrorCode: succeeded ? nil : NSURLErrorTimedOut)
+    }
+
+    func testAttemptLogProjectsCompleteTransactionPhasesAndHeaderBytesOnRecovery() throws {
+        // Fetch precedes lookup; the secure handshake is nested inside connect.
+        let transaction = WhoopUploadTransaction(
+            count: 1, fetchStartedAtMs: 91, requestStartedAtMs: 98, requestEndedAtMs: 108,
+            responseStartedAtMs: 109, responseEndedAtMs: 119, requestBodyBytesSent: 321,
+            responseBodyBytesReceived: 654, networkProtocol: "h2", reusedConnection: false,
+            cellular: false, domainLookupStartedAtMs: 92, domainLookupEndedAtMs: 93,
+            connectStartedAtMs: 94, connectEndedAtMs: 97, secureConnectionStartedAtMs: 95,
+            secureConnectionEndedAtMs: 96, requestHeaderBytesSent: 55, responseHeaderBytesReceived: 77)
+
+        XCTAssertEqual(Set(transaction.sentryData.keys), [
+            "cellular", "connectEndedAtMs", "connectStartedAtMs", "domainLookupEndedAtMs",
+            "domainLookupStartedAtMs", "networkProtocol", "requestBodyBytesSent", "requestEndedAtMs",
+            "requestHeaderBytesSent", "responseBodyBytesReceived", "responseEndedAtMs",
+            "responseHeaderBytesReceived", "responseStartedAtMs", "reusedConnection",
+            "secureConnectionEndedAtMs", "secureConnectionStartedAtMs", "transactionCount",
+        ])
+
+        let success = uploadOutcome(transaction: transaction)
+        var recoveredSuccess = success
+        recoveredSuccess.recoveredFromUploadAttemptId = "attempt-interrupted"
+        let recovered = try XCTUnwrap(recoveredSuccess.attemptLogData)
+        XCTAssertEqual(recovered["recoveredFromUploadAttemptId"] as? String, "attempt-interrupted")
+        XCTAssertEqual(recovered["domainLookupStartedAtMs"] as? Int64, 92)
+        XCTAssertEqual(recovered["domainLookupEndedAtMs"] as? Int64, 93)
+        XCTAssertEqual(recovered["connectStartedAtMs"] as? Int64, 94)
+        XCTAssertEqual(recovered["connectEndedAtMs"] as? Int64, 97)
+        XCTAssertEqual(recovered["secureConnectionStartedAtMs"] as? Int64, 95)
+        XCTAssertEqual(recovered["secureConnectionEndedAtMs"] as? Int64, 96)
+        XCTAssertEqual(recovered["requestHeaderBytesSent"] as? Int64, 55)
+        XCTAssertEqual(recovered["responseHeaderBytesReceived"] as? Int64, 77)
+        XCTAssertEqual(recovered["requestBodyBytesSent"] as? Int64, 321)
+        XCTAssertEqual(recovered["responseBodyBytesReceived"] as? Int64, 654)
+        XCTAssertEqual(recovered["reusedConnection"] as? Bool, false)
+
+        XCTAssertNil(success.attemptLogData)
+        XCTAssertNil(success.sentryData["domainLookupStartedAtMs"])
+        XCTAssertNil(success.sentryData["requestHeaderBytesSent"])
+    }
+
+    func testAttemptLogOmitsMissingPhasesForPartialAndReusedTransactions() throws {
+        let partial = WhoopUploadTransaction(
+            count: 1, fetchStartedAtMs: 100, requestStartedAtMs: nil, requestEndedAtMs: nil,
+            responseStartedAtMs: nil, responseEndedAtMs: nil, requestBodyBytesSent: 0,
+            responseBodyBytesReceived: 0, networkProtocol: nil, reusedConnection: false,
+            cellular: false, domainLookupStartedAtMs: 101, domainLookupEndedAtMs: 102,
+            connectStartedAtMs: 103, connectEndedAtMs: nil, secureConnectionStartedAtMs: nil,
+            secureConnectionEndedAtMs: nil, requestHeaderBytesSent: 0, responseHeaderBytesReceived: 0)
+        let interrupted = try XCTUnwrap(
+            uploadOutcome(transaction: partial, succeeded: false).attemptLogData)
+        XCTAssertEqual(interrupted["domainLookupStartedAtMs"] as? Int64, 101)
+        XCTAssertEqual(interrupted["connectStartedAtMs"] as? Int64, 103)
+        XCTAssertNil(interrupted["connectEndedAtMs"])
+        XCTAssertNil(interrupted["secureConnectionStartedAtMs"])
+        XCTAssertNil(interrupted["secureConnectionEndedAtMs"])
+        XCTAssertNil(interrupted["requestStartedAtMs"])
+        XCTAssertEqual(interrupted["requestHeaderBytesSent"] as? Int64, 0)
+        XCTAssertEqual(interrupted["responseHeaderBytesReceived"] as? Int64, 0)
+        XCTAssertEqual(Set(partial.sentryData.keys), [
+            "cellular", "connectStartedAtMs", "domainLookupEndedAtMs", "domainLookupStartedAtMs",
+            "requestBodyBytesSent", "requestHeaderBytesSent", "responseBodyBytesReceived",
+            "responseHeaderBytesReceived", "reusedConnection", "transactionCount",
+        ])
+
+        let reused = WhoopUploadTransaction(
+            count: 1, fetchStartedAtMs: 200, requestStartedAtMs: 201, requestEndedAtMs: 210,
+            responseStartedAtMs: 211, responseEndedAtMs: 220, requestBodyBytesSent: 321,
+            responseBodyBytesReceived: 654, networkProtocol: "h2", reusedConnection: true,
+            cellular: false, domainLookupStartedAtMs: nil, domainLookupEndedAtMs: nil,
+            connectStartedAtMs: nil, connectEndedAtMs: nil, secureConnectionStartedAtMs: nil,
+            secureConnectionEndedAtMs: nil, requestHeaderBytesSent: 55, responseHeaderBytesReceived: 77)
+        var recoveredSuccess = uploadOutcome(transaction: reused)
+        recoveredSuccess.recoveredFromUploadAttemptId = "attempt-interrupted"
+        let recovered = try XCTUnwrap(recoveredSuccess.attemptLogData)
+        XCTAssertNil(recovered["domainLookupStartedAtMs"])
+        XCTAssertNil(recovered["domainLookupEndedAtMs"])
+        XCTAssertNil(recovered["connectStartedAtMs"])
+        XCTAssertNil(recovered["connectEndedAtMs"])
+        XCTAssertNil(recovered["secureConnectionStartedAtMs"])
+        XCTAssertNil(recovered["secureConnectionEndedAtMs"])
+        XCTAssertEqual(recovered["requestHeaderBytesSent"] as? Int64, 55)
+        XCTAssertEqual(recovered["reusedConnection"] as? Bool, true)
     }
 
     func testOnlyValidatedOriginHttp5xxOutcomesAreSuppressed() {

@@ -25,15 +25,31 @@ struct WhoopUploadTransaction {
     let networkProtocol: String?
     let reusedConnection: Bool
     let cellular: Bool
+    let domainLookupStartedAtMs: Int64?
+    let domainLookupEndedAtMs: Int64?
+    let connectStartedAtMs: Int64?
+    let connectEndedAtMs: Int64?
+    let secureConnectionStartedAtMs: Int64?
+    let secureConnectionEndedAtMs: Int64?
+    let requestHeaderBytesSent: Int64
+    let responseHeaderBytesReceived: Int64
 
     var sentryData: [String: Any] {
         var data: [String: Any] = [
             "transactionCount": count,
             "requestBodyBytesSent": requestBodyBytesSent,
             "responseBodyBytesReceived": responseBodyBytesReceived,
+            "requestHeaderBytesSent": requestHeaderBytesSent,
+            "responseHeaderBytesReceived": responseHeaderBytesReceived,
             "reusedConnection": reusedConnection,
             "cellular": cellular,
         ]
+        data["domainLookupStartedAtMs"] = domainLookupStartedAtMs
+        data["domainLookupEndedAtMs"] = domainLookupEndedAtMs
+        data["connectStartedAtMs"] = connectStartedAtMs
+        data["connectEndedAtMs"] = connectEndedAtMs
+        data["secureConnectionStartedAtMs"] = secureConnectionStartedAtMs
+        data["secureConnectionEndedAtMs"] = secureConnectionEndedAtMs
         data["requestEndedAtMs"] = requestEndedAtMs
         data["responseStartedAtMs"] = responseStartedAtMs
         data["responseEndedAtMs"] = responseEndedAtMs
