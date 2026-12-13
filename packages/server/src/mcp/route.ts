@@ -18,6 +18,7 @@ import {
   mcpRequestTelemetry,
   mcpRuntimeTelemetry,
   mcpToolsListResponseTelemetry,
+  mcpToolTiming,
   mcpTransportErrorCategory,
 } from "./request-telemetry.ts";
 import { createDofekMcpServer } from "./tools.ts";
@@ -120,31 +121,34 @@ export function createMcpRouter(options: CreateMcpRouterOptions): Router {
         });
       });
     };
-    response.on("finish", () => {
-      responseFinished = true;
+    const logTerminalRequest = (outcome: string, httpStatus: number) => {
+      const endedAt = performance.now();
       logger.info("mcp.request", {
         ...requestTelemetry,
         ...runtimeTelemetry,
-        duration_ms: Math.round(performance.now() - startedAt),
-        http_status: response.statusCode,
-        outcome:
-          response.statusCode === 400
-            ? "transport_or_protocol_rejected"
-            : response.statusCode >= 401
-              ? "http_rejected"
-              : "completed",
+        duration_ms: Math.round(endedAt - startedAt),
+        ...(requestTelemetry.mcp_method === "tools/call"
+          ? mcpToolTiming(server, startedAt, endedAt)
+          : {}),
+        http_status: httpStatus,
+        outcome,
       });
+    };
+    response.on("finish", () => {
+      responseFinished = true;
+      const httpStatus = response.statusCode;
+      const outcome =
+        httpStatus === 400
+          ? "transport_or_protocol_rejected"
+          : httpStatus >= 401
+            ? "http_rejected"
+            : "completed";
+      logTerminalRequest(outcome, httpStatus);
     });
     response.on("close", () => {
       responseClosed = true;
       if (!responseFinished) {
-        logger.info("mcp.request", {
-          ...requestTelemetry,
-          ...runtimeTelemetry,
-          duration_ms: Math.round(performance.now() - startedAt),
-          http_status: response.statusCode,
-          outcome: "aborted",
-        });
+        logTerminalRequest("aborted", response.statusCode);
       }
       closeResources();
     });

@@ -3,23 +3,26 @@ import Foundation
 import RNSentry
 import XCTest
 
+private final class UnexpectedSentryRequestProtocol: URLProtocol {
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        XCTFail("Unexpected Sentry network request in a bridge test")
+        client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+    }
+
+    override func stopLoading() {}
+}
+
 final class CleanupLogRecorder {
     private let lock = NSLock()
     private var records: [SentryLog] = []
     private var controlLog: SentryLog?
 
     @MainActor
-    func start(entry: XCTestExpectation? = nil) {
-        SentrySDK.start { options in
-            options.dsn = "https://key@sentry.example/123"
-            options.beforeSendLog = { log in
-                guard log.attributes["operation"]?.value as? String == "disableUploads" else { return nil }
-                self.append(log)
-                if log.attributes["stage"]?.value as? String == "ble_suspend" { entry?.fulfill() }
-                return nil
-            }
-            WhoopBleModule.configureCleanupLogAttribution(options)
-        }
+    func start(entry: XCTestExpectation?) {
+        SentryCaptureRecorder().start(logs: self, logEntry: entry)
     }
 
     func append(_ log: SentryLog) {
@@ -90,9 +93,17 @@ final class SentryCaptureRecorder {
     private var pendingExpectations: [(text: String, expectation: XCTestExpectation)] = []
 
     @MainActor
-    func start(userId: String, logs: CleanupLogRecorder? = nil, logEntry: XCTestExpectation? = nil) {
+    func start(userId: String? = nil, logs: CleanupLogRecorder? = nil, logEntry: XCTestExpectation? = nil) {
         SentrySDK.start { options in
             options.dsn = "https://key@sentry.example/123"
+            // Keep automatic reports and cached envelopes out of the event and log tests.
+            options.enableAutoSessionTracking = false
+            options.sendClientReports = false
+            options.cacheDirectoryPath = FileManager.default.temporaryDirectory
+                .appendingPathComponent("dofek-sentry-bridge-test-\(UUID().uuidString)", isDirectory: true).path
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [UnexpectedSentryRequestProtocol.self]
+            options.urlSession = URLSession(configuration: configuration)
             options.beforeSend = { event in
                 let errorText = [event.error?.localizedDescription]
                     .compactMap { $0 }
@@ -109,7 +120,9 @@ final class SentryCaptureRecorder {
             }
             WhoopBleModule.configureCleanupLogAttribution(options)
         }
-        identifySyntheticSentryUser(userId)
+        if let userId {
+            identifySyntheticSentryUser(userId)
+        }
     }
 
     func expect(_ expectation: XCTestExpectation, matching text: String) {
