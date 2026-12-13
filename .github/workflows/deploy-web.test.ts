@@ -381,6 +381,11 @@ services:
       }
       if (name === "docker" && args[0] === "image") return fixtures.revision ?? sourceSha;
       if (
+        signature ===
+        "docker service ls --filter label=com.docker.stack.namespace=dofek --format {{.Name}} {{.Replicas}}"
+      )
+        return "dofek_web 0/1\ndofek_ota 1/1";
+      if (
         name === "docker" &&
         (args[0] === "pull" || (args[0] === "service" && args[1] === "update"))
       ) {
@@ -431,30 +436,27 @@ services:
         `docker service inspect --format {{.Spec.TaskTemplate.ContainerSpec.Image}} dofek_${name}`,
       );
     }
-    expect(calls).toContain(`docker pull ${imageRef}`);
-    expect(calls).toContain(`docker pull ${otaImage}`);
-    expect(calls).toContain(
+    const firstUpdate = calls.findIndex((call) => call.includes("service update"));
+    const preflight = calls.slice(0, firstUpdate);
+    expect(preflight).toContain(`docker pull ${imageRef}`);
+    expect(preflight).toContain(`docker pull ${otaImage}`);
+    expect(preflight).toContain(
       `docker image inspect --format {{index .Config.Labels "org.opencontainers.image.revision"}} ${imageRef}`,
     );
-    for (const name of services) {
-      expect(calls).toContain(
-        `docker service update --with-registry-auth --no-resolve-image --detach=false dofek_${name}`,
-      );
-    }
-    expect(calls.filter((call) => call.includes("service inspect"))).toHaveLength(
-      services.length * 2,
+    expect(calls.slice(firstUpdate, firstUpdate + services.length)).toEqual(
+      services.map(
+        (name) =>
+          `docker service update --with-registry-auth --no-resolve-image --detach=true dofek_${name}`,
+      ),
     );
-    const firstUpdate = calls.findIndex((call) => call.includes("service update"));
-    expect(calls.findIndex((call) => call.includes("service inspect"))).toBeLessThan(
-      calls.findIndex((call) => call.includes("docker pull")),
+    const checks = preflight.filter((call) => call.includes("service inspect"));
+    expect(checks).toHaveLength(services.length);
+    expect(calls.slice(firstUpdate + services.length, -1)).toEqual(checks);
+    expect(calls.at(-1)).toMatch(/^docker service ls /);
+    expect(logs.join("\n")).toContain("dofek_web 0/1");
+    expect(calls.some((call) => /docker ps|service ps|--force|--image| stack /.test(call))).toBe(
+      false,
     );
-    expect(calls.findIndex((call) => call.includes("docker pull"))).toBeLessThan(firstUpdate);
-    expect(
-      calls.filter((call, index) => call.includes("service inspect") && index < firstUpdate),
-    ).toHaveLength(services.length);
-    expect(
-      calls.some((call) => /docker ps|service ps|service ls|--force|--image| stack /.test(call)),
-    ).toBe(false);
     for (const name of services) {
       expect(logs).toContain(`Refreshing registry authorization for dofek_${name}`);
     }
@@ -468,9 +470,22 @@ services:
       payload: payloadOf(olderSha),
       latestStatus: { state: "INACTIVE" },
     };
-    const { calls, error } = runRefresh({ pages: [page([inactive]), page([receipt])] });
+    const { calls, error } = runRefresh({ pages: [page([inactive], true), page([receipt])] });
     expect(error).toBeUndefined();
     expect(calls).toContain(`git show ${sourceSha}:deploy/docker-compose.yml`);
+  });
+
+  it("uses the newest of two successful publications", () => {
+    const older = {
+      ...receipt,
+      databaseId: 2,
+      commitOid: olderSha,
+      payload: { source_sha: olderSha, image_digest: `sha256:${"d".repeat(64)}` },
+    };
+    const { calls, error } = runRefresh({ pages: [page([receipt, older])] });
+    expect(error).toBeUndefined();
+    expect(calls).toContain(`git show ${sourceSha}:deploy/docker-compose.yml`);
+    expect(calls).toContain(`docker pull ${imageRef}`);
   });
 
   it("accepts object, single-JSON and double-JSON payloads", () => {
@@ -548,6 +563,11 @@ services:
     {
       name: "pull failure",
       fixtures: { failures: { "docker pull": "pull failed" } },
+      reason: /docker pull .* failed/i,
+    },
+    {
+      name: "OTA-only pull failure",
+      fixtures: { failures: { [`docker pull ${otaImage}`]: "OTA pull failed" } },
       reason: /docker pull .* failed/i,
     },
     { name: "revision label", fixtures: { revision: olderSha }, reason: /revision label/i },

@@ -126,3 +126,5 @@ Only a matching, closed, same-repository PR targeting `main` authorizes
 loading credentials and deleting the verified PR's preview prefixes.
 This protects reopened PRs. CI completions also run the final check after
 failed or skipped publication in case a late CI run replaced a queued close.
+GitHub can skip the [close signal for a PR with merge conflicts](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
+If no later CI completion triggers verification, preview objects can remain.

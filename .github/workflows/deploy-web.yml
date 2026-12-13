@@ -243,12 +243,15 @@ jobs:
           const label = '{{index .Config.Labels "org.opencontainers.image.revision"}}';
           const revision = command('docker', ['image', 'inspect', '--format', label, appImage]).trim();
           if (revision !== sha) throw new Error('app image revision label does not match the receipt source');
-          for (const [service, image] of targets) {
+          for (const [service] of targets) {
             console.log('Refreshing registry authorization for ' + service);
-            command('docker', ['service', 'update', '--with-registry-auth', '--no-resolve-image', '--detach=false', service]);
+            command('docker', ['service', 'update', '--with-registry-auth', '--no-resolve-image', '--detach=true', service]);
+          }
+          for (const [service, image] of targets) {
             if (readImage(service) !== image) throw new Error(`service ${service} image changed during the refresh`);
           }
           console.log('Refreshed registry authorization for ' + targets.length + ' pinned services from receipt ' + sha);
+          console.log(command('docker', ['service', 'ls', '--filter', 'label=com.docker.stack.namespace=dofek', '--format', '{{.Name}} {{.Replicas}}']));
           NODE
 
   deploy-server:

@@ -829,8 +829,12 @@ occurred; retain the pending record when the evidence is inconclusive.
 
 When a replacement task cannot pull after the
 [job token expires](https://docs.github.com/en/actions/concepts/security/github_token),
-check package linkage and Actions read access. Dispatch the canonical
-workflow from `main` with the image tag and recovery ID blank.
+check package linkage and Actions read access. Coordinate with the release
+owner and wait for the production queue to drain before dispatch. GitHub's
+[default concurrency policy](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+can replace a pending release when another job joins the same group.
+Dispatch the canonical workflow from `main` with the image tag and recovery
+ID blank.
 
 ```sh
 gh workflow run deploy-web.yml --ref main -f target=refresh-registry
@@ -844,9 +848,12 @@ Both application and OTA pulls and the application's revision label must
 verify before any service update.
 
 The job [updates registry authorization](https://docs.docker.com/reference/cli/docker/service/update/)
-on each matching service and checks that its image is unchanged. It never
+on all matching services before checking their images again. It reports
+replica counts without waiting for convergence. A successful refresh verifies
+that Swarm accepted the updates and the pinned images stayed unchanged.
+Check for missing replicas and pull errors separately. The job never
 forces a restart, deploys the stack, runs migrations, applies Terraform or
-writes a receipt. Check service convergence and pull errors afterward.
+writes a receipt.
 If interrupted, check which services completed and repeat the same target
 after correcting the failure. On any identity mismatch, stop and escalate.
 Never change services by hand. The refreshed token also expires.
