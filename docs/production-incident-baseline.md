@@ -43285,3 +43285,22 @@ mutation score to 100%. Both real migration tests passed.
   status while counts are held. Verify provider counts load after
   the next mobile release and that no further 400 responses occur
   for this procedure.
+
+## 2026-12-13 (UTC) — WHOOP encryption timeout misclassified as disconnect
+
+- **Impact and evidence.** An active init joined an automatic connection.
+  The native journal showed `CBErrorDomain` code 15 while `connecting`,
+  before service discovery, and streaming was subsequently reached.
+  The handler classified code 15 as `DISCONNECTED` instead of the
+  existing link-timeout classification. No sustained streaming is claimed.
+- **Cause.** Apple defines this code as
+  [encryption timeout](https://developer.apple.com/documentation/corebluetooth/cberror-swift.struct/code/encryptiontimedout),
+  but the handler mapped only connection-timeout code 6 in
+  `CBErrorDomain` to `.coreBluetoothTimeout`.
+- **Fix.** Map code 15 in `CBErrorDomain` to the existing
+  `.coreBluetoothTimeout` classification in
+  [WhoopBleConnectionManager+CoreBluetooth.swift](../packages/mobile/modules/whoop-ble/ios/WhoopBleConnectionManager+CoreBluetooth.swift),
+  preserving other errors, timing, and recovery.
+- **Follow-up.** Pending native release and field verification: after
+  release, confirm code 15 is classified as the existing link timeout
+  and that streaming is reached after such an interruption.
