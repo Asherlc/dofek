@@ -738,7 +738,7 @@ describe("slow-request timing for overlapping siblings", () => {
     await queryCache.invalidateAll();
   });
 
-  it("records a cached hit overlapping a noncached sibling without input or metadata", async () => {
+  it("records overlapping cache hits and live calls without input or metadata", async () => {
     const secret = "synthetic-sensitive-input";
     const metadata = "synthetic-sensitive-metadata";
     const input = { secret, metadata };
