@@ -42658,6 +42658,43 @@ Local qualification and CI are separate from production throughput acceptance. T
   HTTP breadcrumbs identified the operation and retry count, while the generic
   exception did not include provider request identifiers.
 
+## 2026-12-13 (UTC) — CocoaPods trunk source add failed in mobile CI
+
+- **Impact and evidence.** The
+  [failed watch `pod install`](https://github.com/Asherlc/dofek/actions/runs/49158436170/job/151222125289)
+  exited 1 after CocoaPods tried to clone the public CDN as a Git repository,
+  reporting only "Unable to add a source" without the underlying reason. No
+  production impact. All of these jobs ran on the same runner image
+  (20261123.0387.2). The failed and successful watch jobs also shared the same
+  Pods cache, while the successful iOS job used its own cache. Both successful
+  jobs completed cold CDN source adds in
+  [run 49153457099 watch job](https://github.com/Asherlc/dofek/actions/runs/49153457099/job/151205790406)
+  and [iOS job](https://github.com/Asherlc/dofek/actions/runs/49153457099/job/151205790420).
+- **Cause (unresolved).** In CocoaPods 1.17.0, `cdn_url?` returns false
+  silently on HTTP error, socket error, YAML syntax error, or metadata with
+  no latest version, and `create_source_with_url` tries to clone the source
+  with Git and wraps its failure without the inner reason unless verbose mode
+  is on
+  ([upstream `sources_manager.rb` lines 35-94](https://github.com/CocoaPods/CocoaPods/blob/1.17.0/lib/cocoapods/sources_manager.rb#L35-L94)).
+  The Git fallback shows the probe returned false and the add error was the
+  wrapped form, but which silent probe branch fired and why the add failed
+  remain unknown.
+- **Mitigation.** Both `pod install` steps in `build-mobile.yml` now preload
+  `packages/mobile/cocoapods-trunk-diagnostics.rb` by absolute path so Ruby
+  children keep working after `pod` changes directory. The observer writes
+  fixed `[cocoapods-trunk-diag]` lines to stderr for errors at the two manager
+  rescue sites for the exact public trunk URL. It does not change the install
+  or its exit status. The `probe=` field gives the reason the CDN check fell
+  back. The HTTP status is included only when it is safely available. The
+  `add=` field gives the Git or CDN add path. The `cause=` field gives the
+  immediate underlying system-call bucket. It gives `unknown` when there is
+  no specific cause.
+- **Remaining risk and recurrence check.** Errors outside the two rescue
+  sites keep their normal output and get no diagnostic line. An add error
+  that propagates unwrapped past the manager is one such case. If
+  `pod install` fails again, read the `[cocoapods-trunk-diag]` lines in the
+  "Install CocoaPods dependencies" step.
+
 ## 2026-12-07 (UTC) — GitHub Actions disruption delayed PR #3629 verification
 
 - **Impact and evidence.** GitHub reported Actions queueing and execution delays
