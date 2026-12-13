@@ -33,6 +33,8 @@ export interface ActivitySensorQueryOptions {
   abortSignal?: AbortSignal | undefined;
   /** Send query parameters as multipart fields (needed for very large parameter sets). */
   useMultipartParams?: boolean;
+  /** Telemetry only. Labels the read stage for queue-wait attribution. */
+  readStage?: "totals" | "types";
 }
 
 export interface ActivitySensorQueryStore {

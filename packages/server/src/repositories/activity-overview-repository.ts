@@ -186,6 +186,7 @@ export class ActivityOverviewRepository extends BaseRepository {
             AND activity_date < toDate({endDateExclusive:String})
             ${activityTypeFilter}`,
         queryParams,
+        { readStage: "totals" },
       ),
       this.#sensorStore.query(
         activityTypeRowSchema,
@@ -201,6 +202,7 @@ export class ActivityOverviewRepository extends BaseRepository {
             AND activity_date < toDate({endDateExclusive:String})
           ORDER BY canonical_type ASC`,
         typeQueryParams,
+        { readStage: "types" },
       ),
     ]);
 

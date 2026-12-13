@@ -360,6 +360,12 @@ Check `procedure` and `waitMs` to see which call waited for a slot.
 Coalesced reads have one acquisition. Procedure time includes work outside
 the database.
 
+For `calendar.activityOverview`, match queue `stage` values `totals` and
+`types` to the stage timings where available. Compare `waitMs` with the
+matching stage time. Visibility uses Postgres. Only the acquiring read gets
+a queue log. Coalesced and unlabeled reads cannot be split by stage. Match
+within the same trace and procedure. A repeated stage may be ambiguous.
+
 ## Traefik server-error access logs
 
 Traefik sends only `500`–`599` access-log records as OTLP logs to `dofek-logs`

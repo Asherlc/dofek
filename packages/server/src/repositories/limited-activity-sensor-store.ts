@@ -34,7 +34,10 @@ class ClickHouseQueueLimiter {
     this.#limiter = new ConcurrencyLimiter(concurrency);
   }
 
-  async run<T>(operation: LimitedOperation<T>): Promise<T> {
+  async run<T>(
+    operation: LimitedOperation<T>,
+    readStage?: ActivitySensorQueryOptions["readStage"],
+  ): Promise<T> {
     const procedure = activeProcedure.getStore();
     const activeBeforeAcquire = this.#limiter.active;
     const queuedBeforeAcquire = this.#limiter.queueDepth;
@@ -54,6 +57,7 @@ class ClickHouseQueueLimiter {
           queue: this.#name,
           waitMs,
           ...(procedure ? { procedure } : {}),
+          ...(readStage === "totals" || readStage === "types" ? { stage: readStage } : {}),
         });
         span.end();
         return operation();
@@ -95,7 +99,10 @@ export class LimitedActivitySensorStore implements ActivitySensorStore {
 
     const limiter =
       options.priority === "dashboard" ? this.#dashboardLimiter : this.#regularLimiter;
-    const promise = limiter.run(() => this.#delegate.query(schema, query, params, options));
+    const promise = limiter.run(
+      () => this.#delegate.query(schema, query, params, options),
+      options.readStage,
+    );
     if (!options.abortSignal) {
       this.#inFlightQueries.set(key, promise);
     }
