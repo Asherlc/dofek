@@ -1234,9 +1234,9 @@ describe("RootLayout background cleanup", () => {
       expect(mockCreateClient).toHaveBeenCalledOnce();
     });
 
-    expect(mockHttpBatchLink).toHaveBeenCalledOnce();
+    expect(mockHttpBatchLink).toHaveBeenCalledTimes(2);
     expect(mockHttpLink).toHaveBeenCalledOnce();
-    expect(mockSplitLink).toHaveBeenCalledOnce();
+    expect(mockSplitLink).toHaveBeenCalledTimes(2);
 
     const splitOptions = mockSplitLink.mock.calls[0]?.[0];
     if (typeof splitOptions !== "object" || splitOptions == null) {

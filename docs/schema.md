@@ -301,8 +301,11 @@ decisions to the latest raw row resolved by stable identity.
 `fitness.v_food_entry_effective_nutrient` takes the union of raw and decided
 canonical nutrient IDs: a numeric `set` replaces the effective amount, `set
 NULL` represents an explicit unknown value, and `clear` follows the current raw
-amount. Both views retain the source entry and provider attribution. They are
-defined in [migration 0113](../drizzle/0113_effective_food_records.sql), using
+amount. Both views retain the source entry and provider attribution. Effective
+fields are defined in
+[migration 0124](../drizzle/0124_meal_aggregate_nutrition_sources.sql) and
+effective nutrients are defined in
+[migration 0210](../drizzle/0210_nutrition_nutrient_identity.sql), using
 PostgreSQL views so the overlay does not duplicate the raw source of truth
 ([PostgreSQL `CREATE VIEW`](https://www.postgresql.org/docs/current/sql-createview.html)).
 

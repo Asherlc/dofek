@@ -1,5 +1,36 @@
 # Production Incident Baseline
 
+## 2026-12-13 (UTC) — PostgreSQL ran out of memory during an Insights read
+
+- **Symptoms and evidence.** At 03:51:44 UTC a 2 GiB memory limit killed a
+  PostgreSQL backend using 780792 KiB anonymous RSS while a second backend used
+  528392 KiB anonymous RSS. The kernel reported `CONSTRAINT_MEMCG` and
+  PostgreSQL reported signal 9. Connection losses followed before recovery.
+  People lost web queries and background jobs were interrupted. At 03:51:45 UTC
+  Sentry recorded 10 issues on `3d96bacbb`. Axiom recorded worker and live sink
+  terminations and two overlapping `insights.compute` calls lasting 27831 ms
+  and 17264 ms.
+- **Cause.** The failed projection and its two date bounds match the nutrition
+  read in [InsightsRepository](../packages/server/src/repositories/insights-repository.ts).
+  The exact backend to request association and the work behind the second
+  backend remain unknown. A local PostgreSQL 18.3 reproduction of the
+  [0207](../drizzle/0207_nutrition_resolution_work.sql) per-entry count that
+  expands field and visibility edit history produced 44,648 Recursive Union
+  loops for 40 entries and 40 targets in the
+  [integration test](../packages/server/src/repositories/insights-nutrition.integration.test.ts).
+- **Fix.** The targeted forward-only
+  [migration 0210](../drizzle/0210_nutrition_nutrient_identity.sql) narrows the
+  nutrient view source. The nutrient lookup now matches each food entry to its
+  edit history by account, provider and record key. It no longer walks
+  unrelated field and visibility edits for every lookup. Nutrient overrides and
+  source attribution remain unchanged. After the migration, the previously
+  failing test passed locally within the 3,440 loop ceiling and all 41 focused
+  integration tests passed locally.
+- **Follow-up.** After `release`, verify the Axiom `insights.nutrition_read`
+  `durationMs` and `outcome` values. Subtract `durationMs` from completion time
+  to compare outstanding reads and note that duration includes pool wait. Check
+  memory kills and connection losses.
+
 2026-12-12 18:12:46 UTC. [Terraform Apply](https://github.com/Asherlc/dofek/actions/runs/49008206224/job/150741532020)
 failed with first fatal "Failed to request discovery document" while getting
 https://app.terraform.io/.well-known/terraform.json after 4 attempts. The stack
@@ -15,26 +46,24 @@ receipt 8499735804 was marked inactive using the
 before infrastructure releases. The data PR had no infrastructure diff from the
 live release, and the canonical web-stack is available if HCP is unavailable.
 
-## 2026-12-13 — iPhone freeze telemetry for DOFEK-MOBILE-1P and DOFEK-MOBILE-3G
+## 2026-12-12 (UTC) — MCP tools/call latency lacked a stage breakdown
 
-- **Evidence and unresolved cause.** No root cause is established for either
-  freeze. DOFEK-MOBILE-1P predates the lifecycle/route timeline, and
-  DOFEK-MOBILE-3G's report window and timeline use different clocks, so
-  overlap cannot be inferred from the existing reports.
-- **Telemetry added.** Startup phases (`javascript`, `authentication`,
-  `splash-hide`), real `service-bootstrap` work from the root layout, and
-  actual foreground-focus processing now record bounded latest start/end
-  offsets on the existing per-launch hang timeline. Generic startup
-  telemetry excludes `service-bootstrap`, and the synthetic skipped
-  service bootstrap emits nothing. See [app hang telemetry](../packages/mobile/modules/app-hang-telemetry/README.md#javascript-phases).
-- **Interpretation limits.** A start with no end at capture is a lead, not
-  proof of a blocked phase; writes are receipt-ordered but queued, only the
-  latest interval per phase is kept, and previous-process MetricKit reports
-  omit the timeline under Sentry Cocoa 9.34.0's scope guard
-  ([module README](../packages/mobile/modules/app-hang-telemetry/README.md#interpretation-limits)).
-- **Follow-up.** A new native build is required; do not ship this JavaScript
-  to older runtimes via OTA. After release, check the next DOFEK-MOBILE-1P/3G
-  event for same-process phase intervals before attributing a cause.
+- **Evidence.** Between 08:02 and 16:03 UTC, 12 completed MCP `tools/call`
+  calls recorded HTTP durations of 513–1,713 ms. The `mcp.request` log range
+  for the same calls was 513–1,710 ms. The observed queue waits were at most
+  1 ms and no matching spans were retained. Caller purpose and user impact
+  are unknown.
+- **Instrumentation.** Terminal `mcp.request` logs now add only reached
+  `pre_tool_ms`, `tool_ms` and `post_tool_ms` stages for `tools/call`. Marks
+  wrap the shared tool callback in
+  [authorized-tool.ts](../packages/server/src/mcp/authorized-tool.ts) and use
+  the existing finish/abort logging in
+  [route.ts](../packages/server/src/mcp/route.ts). Regression coverage is in
+  [route-lifecycle.test.ts](../packages/server/src/mcp/route-lifecycle.test.ts).
+- **Next check.** After release, inspect the next slow completed `tools/call`
+  events to classify whether time fell before, inside or after the callback.
+  An abort inside the callback should show elapsed `tool_ms` without
+  `post_tool_ms`.
 
 ## 2026-12-12 (UTC) — Analytics worker blocked the live sink and provider inventory counts diverged
 
@@ -508,6 +537,27 @@ server pause still needs independent confirmation.
   [Portable worker startup](../src/jobs/portable-sync-worker.ts)
   · [PR #3655](https://github.com/Asherlc/dofek/pull/3655)
   · [Verified production rollout](https://github.com/Asherlc/dofek/actions/runs/48378622779/job/148583057417).
+
+## 2026-12-13 — iPhone freeze telemetry for DOFEK-MOBILE-1P and DOFEK-MOBILE-3G
+
+- **Evidence and unresolved cause.** No root cause is established for either
+  freeze. DOFEK-MOBILE-1P predates the lifecycle/route timeline, and
+  DOFEK-MOBILE-3G's report window and timeline use different clocks, so
+  overlap cannot be inferred from the existing reports.
+- **Telemetry added.** Startup phases (`javascript`, `authentication`,
+  `splash-hide`), real `service-bootstrap` work from the root layout, and
+  actual foreground-focus processing now record bounded latest start/end
+  offsets on the existing per-launch hang timeline. Generic startup
+  telemetry excludes `service-bootstrap`, and the synthetic skipped
+  service bootstrap emits nothing. See [app hang telemetry](../packages/mobile/modules/app-hang-telemetry/README.md#javascript-phases).
+- **Interpretation limits.** A start with no end at capture is a lead, not
+  proof of a blocked phase; writes are receipt-ordered but queued, only the
+  latest interval per phase is kept, and previous-process MetricKit reports
+  omit the timeline under Sentry Cocoa 9.34.0's scope guard
+  ([module README](../packages/mobile/modules/app-hang-telemetry/README.md#interpretation-limits)).
+- **Follow-up.** A new native build is required; do not ship this JavaScript
+  to older runtimes via OTA. After release, check the next DOFEK-MOBILE-1P/3G
+  event for same-process phase intervals before attributing a cause.
 
 ## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
 
@@ -43278,3 +43328,43 @@ mutation score to 100%. Both real migration tests passed.
   and the worker connected. Production validation is pending. Ownership
   of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
   during the next peak and compare them with the pool gauges.
+
+## 2026-12-13 (UTC) — WHOOP startup reported a cancelled setup
+
+One iOS error came from a retired WHOOP startup. No user impact was confirmed.
+The [upload session](../packages/mobile/lib/whoop-upload-session.ts) threw when
+a newer setup or cleanup took over. The report cannot distinguish those triggers.
+
+The app now checks for cancellation before and after native setup. The
+[caller](../packages/mobile/lib/background-whoop-ble-sync.ts) skips collection
+and background delivery until configuration succeeds. [Overlap tests](../packages/mobile/lib/background-whoop-ble-sync.test.ts)
+reproduced the false error and verified that only the current setup proceeds.
+Check the next iOS build for recurrence and confirm genuine failures remain visible.
+
+## 2026-12-13 (UTC) — iPhone provider counts rejected before the count read
+
+- **Impact and evidence.** DOFEK-MOBILE-38. Two standalone mobile
+  `sync.providerStats` requests were rejected with HTTP 400 in about
+  6 ms on December 12 and 7 ms on December 13, so provider record
+  counts could not load on the affected screens. The server logged
+  `Unexpected end of JSON input` at 06:33:07.801 UTC on December 13.
+  The failure was in client transport before the count read. Actual
+  links against Express and syncRouter with synthetic storage reproduced
+  the mobile 400 before any count access, then returned 200 on both
+  platforms with history and status delivered while counts held.
+- **Cause.** The procedure declares no input. Routed through the
+  standalone link with a POST method override, the mobile client sent
+  an empty body, which the server's JSON parser rejected. The web
+  batch-stream transport encoded the same no-input query in a batch
+  body and succeeded.
+- **Fix.** Mobile now routes only this query through a dedicated
+  batch link, which encodes the absent input as a JSON body and keeps
+  counts delivery independent of provider-detail history and
+  processing status. Other procedures keep their existing routing.
+  [iOS transport](../packages/mobile/lib/trpc-links.ts) ·
+  [Regression test](../packages/mobile/lib/trpc-links.test.ts)
+- **Validation and follow-up.** The focused regression checks the
+  serialized body first, then isolated batch delivery of history and
+  status while counts are held. Verify provider counts load after
+  the next mobile release and that no further 400 responses occur
+  for this procedure.
