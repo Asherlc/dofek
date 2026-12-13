@@ -269,7 +269,6 @@ describe("ActivityOverviewRepository", () => {
           previous_elevation_measurement_count: 0,
         },
       ],
-      [],
     ]);
     const repository = new ActivityOverviewRepository(database, "user-1", "UTC", sensorStore);
 
@@ -282,6 +281,7 @@ describe("ActivityOverviewRepository", () => {
       totalDistanceState: { status: "available" },
       totalElevationGainM: 0,
       totalElevationState: { status: "available" },
+      activityTypes: [],
       comparison: {
         totalDistanceMeters: {
           magnitude: 0,
@@ -295,7 +295,7 @@ describe("ActivityOverviewRepository", () => {
         },
       },
     });
-    expect(vi.mocked(sensorStore.query).mock.calls[1]?.[2]).toMatchObject({ activityIds: [] });
+    expect(sensorStore.query).toHaveBeenCalledTimes(1);
   });
 
   it("authors lower, unchanged, and previous-period unavailable comparisons", async () => {

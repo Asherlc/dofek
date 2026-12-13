@@ -212,10 +212,12 @@ export class ActivityOverviewRepository extends BaseRepository {
           queryParams,
         ),
       ),
-      measureActivityOverviewStage("types", () =>
-        this.#sensorStore.query(
-          activityTypeRowSchema,
-          `WITH ${activityDate} AS activity_date
+      currentVisibleActivityIds.length === 0
+        ? []
+        : measureActivityOverviewStage("types", () =>
+            this.#sensorStore.query(
+              activityTypeRowSchema,
+              `WITH ${activityDate} AS activity_date
           SELECT DISTINCT
             activity.canonical_type AS canonical_type
           FROM analytics.deduped_activities AS activity FINAL
@@ -226,9 +228,9 @@ export class ActivityOverviewRepository extends BaseRepository {
             AND activity_date >= toDate({currentWindowStart:String})
             AND activity_date < toDate({endDateExclusive:String})
           ORDER BY canonical_type ASC`,
-          typeQueryParams,
-        ),
-      ),
+              typeQueryParams,
+            ),
+          ),
     ]);
 
     const overview = overviewRows[0] ?? {
