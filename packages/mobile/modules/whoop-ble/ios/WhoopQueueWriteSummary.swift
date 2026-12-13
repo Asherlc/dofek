@@ -1,3 +1,5 @@
+import Foundation
+
 /// Result of one post-commit NOOP WAL checkpoint read. A successful read
 /// with log > 0 is known. It is fully checkpointed when log frames equal
 /// checkpointed frames and known not-full when log > checkpointed >= 0.
@@ -7,6 +9,20 @@ enum WhoopCheckpointObservation: Equatable {
     case fullyCheckpointed
     case notFullyCheckpointed
     case unavailable
+}
+
+struct WhoopSQLiteWriteMeasurement: Equatable {
+    let walPagesWritten: Int
+    let walPagesSpilled: Int
+
+    func delta(since previous: Self) -> Self? {
+        guard walPagesWritten >= previous.walPagesWritten,
+              walPagesSpilled >= previous.walPagesSpilled else { return nil }
+        return Self(
+            walPagesWritten: walPagesWritten - previous.walPagesWritten,
+            walPagesSpilled: walPagesSpilled - previous.walPagesSpilled
+        )
+    }
 }
 
 /// Matched per-stage SQLite cache-write totals for the append, acknowledge,
@@ -108,9 +124,11 @@ struct WhoopQueueWriteSummary {
         return result
     }
 
-    func dictionary(nativeBuild: String?) -> [String: Any] {
+    func dictionary() -> [String: Any] {
         var result: [String: Any] = asDictionary
-        if let nativeBuild { result["nativeBuild"] = nativeBuild }
+        if let nativeBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, !nativeBuild.isEmpty {
+            result["nativeBuild"] = nativeBuild
+        }
         return result
     }
 

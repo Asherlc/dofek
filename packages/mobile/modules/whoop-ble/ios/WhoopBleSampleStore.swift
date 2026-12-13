@@ -37,20 +37,6 @@ struct WhoopStoredBatch {
 /// transaction avoids a second encoding pass for a freshly generated batch.
 typealias WhoopReservation = (batch: WhoopStoredBatch, body: Data)
 
-struct WhoopSQLiteWriteMeasurement: Equatable {
-    let walPagesWritten: Int
-    let walPagesSpilled: Int
-
-    func delta(since previous: Self) -> Self? {
-        guard walPagesWritten >= previous.walPagesWritten,
-              walPagesSpilled >= previous.walPagesSpilled else { return nil }
-        return Self(
-            walPagesWritten: walPagesWritten - previous.walPagesWritten,
-            walPagesSpilled: walPagesSpilled - previous.walPagesSpilled
-        )
-    }
-}
-
 enum WhoopCleanupAttribute {
     case string(String)
     case integer(Int)
@@ -405,13 +391,15 @@ final class WhoopBleSampleStore {
 
     /// Observe the WAL checkpoint state after a commit. Call only with the
     /// store lock held, for example from a `reportWrites` callback, which
-    /// `transaction` invokes under the lock after COMMIT. A NOOP checkpoint
-    /// copies nothing and only reports the log and checkpointed frame counts.
-    /// A successful read with log > 0 is known. It is fully checkpointed when
-    /// the counts are equal and known not-full when log > checkpointed >= 0.
-    /// An empty 0/0 pair is unavailable because it cannot establish full
+    /// `transaction` invokes under the lock after COMMIT. Returns nil for a
+    /// missing measurement or one that wrote no WAL pages. A NOOP checkpoint
+    /// copies nothing and only reports log and checkpointed frame counts. A
+    /// successful read with log > 0 is known: fully checkpointed when the
+    /// counts are equal, known not-full when log > checkpointed >= 0. An
+    /// empty 0/0 pair is unavailable because it cannot establish full
     /// checkpoint activity after a nonzero write.
-    func observeWalCheckpoint() -> WhoopCheckpointObservation {
+    func checkpointObservation(for measurement: WhoopSQLiteWriteMeasurement?) -> WhoopCheckpointObservation? {
+        guard let measurement, measurement.walPagesWritten > 0 else { return nil }
         guard let database, sqlite3_libversion_number() >= 3_051_000 else { return .unavailable }
         var log: Int32 = 0
         var checkpointed: Int32 = 0

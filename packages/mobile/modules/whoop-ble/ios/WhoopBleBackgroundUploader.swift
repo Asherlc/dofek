@@ -123,8 +123,8 @@ final class WhoopBleBackgroundUploader: NSObject {
                     deviceId: deviceId, samplesByStream: samplesByStream,
                     sensorRecords: sensorRecords, historicalImuIndices: historicalImuIndices,
                     reportWrites: { measurement in
-                        self.recordAppendWrites(measurement, sampleCount: sampleCount)
-                    }
+                        self.queueWriteSummary.recordAppend(measurement: measurement, sampleCount: sampleCount,
+                            checkpointObservation: self.store.checkpointObservation(for: measurement)) }
                 )
             }
             for (stream, samples) in samplesByStream where !samples.isEmpty && firstArrival[stream] == nil {
@@ -217,7 +217,7 @@ final class WhoopBleBackgroundUploader: NSObject {
             ]
             result.merge(metrics.counters) { _, count in count }
             result["reservationWriteSummary"] = queueWriteSummary.reservationAsDictionary
-            result["queueWriteSummary"] = queueWriteSummary.dictionary(nativeBuild: Self.nativeBuild)
+            result["queueWriteSummary"] = queueWriteSummary.dictionary()
             result["lastUploadError"] = lastError.map { $0 as Any } ?? NSNull()
             result["lastUploadOutcome"] = lastUploadOutcome?.sentryData ?? NSNull()
             result["longestImuUploadTiming"] = metrics.longestImuUploadTiming?.sentryData
@@ -293,7 +293,9 @@ final class WhoopBleBackgroundUploader: NSObject {
                 let since = lastSubmission[stream] ?? firstArrival[stream] ?? now()
                 guard count >= stream.batchLimit || partial || now().timeIntervalSince(since) >= 30 else { continue }
                 guard let reservation = try measureWhoopQueueWrite(.reserveBatch, begin: writeIntervalBegin, {
-                    try store.reserve(stream: stream, reportWrites: recordReservationWrites)
+                    try store.reserve(stream: stream, reportWrites: { measurement in
+                        self.queueWriteSummary.recordReservation(measurement: measurement,
+                            checkpointObservation: self.store.checkpointObservation(for: measurement)) })
                 }) else { continue }
                 let batch = reservation.batch
                 let identity = identity(batch)
@@ -353,8 +355,8 @@ final class WhoopBleBackgroundUploader: NSObject {
             gzipSupport[batch.stream] = context.acceptsGzip && context.responseURL?.path == "/api/trpc/" + batch.stream.route
             let retired = try measureWhoopQueueWrite(.acknowledgeBatch, begin: writeIntervalBegin) {
                 try store.acknowledge(id: batch.id, generation: batch.generation, reportWrites: { measurement in
-                    self.recordAcknowledgeWrites(measurement, sampleCount: batch.sampleCount)
-                })
+                    self.queueWriteSummary.recordAcknowledge(measurement: measurement, sampleCount: batch.sampleCount,
+                        checkpointObservation: self.store.checkpointObservation(for: measurement)) })
             }
             outcome?.stage = retired ? "outbox_retired" : "outbox_already_absent"
             outcome?.outboxState = retired ? "retired" : "absent"
@@ -391,27 +393,6 @@ final class WhoopBleBackgroundUploader: NSObject {
             reportError(error)
         }
     }
-    private func recordReservationWrites(_ measurement: WhoopSQLiteWriteMeasurement?) {
-        queueWriteSummary.recordReservation(
-            measurement: measurement,
-            checkpointObservation: checkpointObservation(for: measurement))
-    }
-    private func recordAppendWrites(_ measurement: WhoopSQLiteWriteMeasurement?, sampleCount: Int) {
-        queueWriteSummary.recordAppend(
-            measurement: measurement, sampleCount: sampleCount,
-            checkpointObservation: checkpointObservation(for: measurement))
-    }
-    private func recordAcknowledgeWrites(_ measurement: WhoopSQLiteWriteMeasurement?, sampleCount: Int) {
-        queueWriteSummary.recordAcknowledge(
-            measurement: measurement, sampleCount: sampleCount,
-            checkpointObservation: checkpointObservation(for: measurement))
-    }
-    /// Store write callbacks run under the store lock after commit, which is
-    /// the only context where the unlocked checkpoint read is safe.
-    private func checkpointObservation(for measurement: WhoopSQLiteWriteMeasurement?) -> WhoopCheckpointObservation? {
-        guard let measurement, measurement.walPagesWritten > 0 else { return nil }
-        return store.observeWalCheckpoint()
-    }
     private func identity(_ batch: WhoopStoredBatch) -> String { batch.generation + "." + batch.id }
     private func removeBodies() throws {
         for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
@@ -419,11 +400,6 @@ final class WhoopBleBackgroundUploader: NSObject {
         }
     }
     private static func iso(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
-    private static var nativeBuild: String? {
-        guard let version = Bundle.main.infoDictionary?["CFBundleVersion"] as? String,
-              !version.isEmpty else { return nil }
-        return version
-    }
 }
 
 private extension WhoopBleBackgroundUploader {
