@@ -198,7 +198,7 @@ jobs:
       - name: Load credentials through Infisical OIDC
         uses: ./.github/actions/load-infisical-secrets
         with:
-          keys: DEPLOY_SSH_KEY,GHCR_TOKEN,SENTRY_AUTH_TOKEN
+          keys: DEPLOY_SSH_KEY,SENTRY_AUTH_TOKEN
 
       - name: Setup SSH
         uses: ./.github/actions/setup-ssh-host
@@ -613,7 +613,7 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ env.GHCR_TOKEN }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Reclaim Docker root disk before pull
         run: |
