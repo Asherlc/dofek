@@ -43257,3 +43257,22 @@ mutation score to 100%. Both real migration tests passed.
   and the worker connected. Production validation is pending. Ownership
   of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
   during the next peak and compare them with the pool gauges.
+
+## 2026-12-13 (UTC) — Slow native Apple sign-in, bottleneck unknown
+
+- **Evidence.** A native Apple sign-in succeeded in 1024 ms at 03:51:16.811 UTC
+  with no retained child spans. A later success at 06:32:57 UTC took 375 ms
+  logged (376 ms trace, 298 ms outbound). Existing logs timed only the whole
+  operation, so the slow stage was not identifiable. No client-side cause
+  beyond the server wait was established.
+- **Diagnostics added.** The [native Apple handler](../packages/server/src/routes/auth/apple-native.ts)
+  now logs rounded `appleValidationMs` (Apple exchange plus local signing and
+  parsing), `identityLookupMs`, `transactionMs`, and `sessionCreationMs`
+  on success, with fixed messages that carry no account ID or raw error text.
+  `transactionMs` covers the whole fenced transaction including both
+  write-fence locks, user resolution, session creation, and commit, and
+  `sessionCreationMs` is the nested session portion of it.
+- **Follow-up.** The bottleneck is still unknown. After release, check the
+  next slow occurrence in `dofek-web` success events by projecting the four
+  numeric fields from `attributes.custom` and comparing them with a normal
+  sign-in.
