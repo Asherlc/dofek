@@ -13,7 +13,7 @@ on:
         required: true
         type: choice
         default: web
-        options: [all, web, web-stack, ios, ota, infra]
+        options: [all, web, web-stack, ios, ota, infra, refresh-registry]
       image_tag:
         description: "Optional image tag; its immutable source is resolved before validation"
         required: false
@@ -104,7 +104,9 @@ jobs:
 
   manual:
     name: Manual Release
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.target != 'refresh-registry'
     permissions:
       actions: read
       contents: read
@@ -118,6 +120,136 @@ jobs:
       recover_failed_deployment_id: ${{ inputs.recover_failed_deployment_id }}
     secrets:
       CLOUDFLARE_TERRAFORM_R2_API_TOKEN: ${{ secrets.CLOUDFLARE_TERRAFORM_R2_API_TOKEN }}
+
+  refresh-registry:
+    name: Refresh Production Registry Authorization
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'Asherlc/dofek' &&
+      github.ref == 'refs/heads/main' && inputs.target == 'refresh-registry'
+    concurrency:
+      group: deploy-web-stack-dofek-${{ vars.ORACLE_SERVER_HOST }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      deployments: read
+      id-token: write
+    steps:
+      - name: Reject release overrides and missing host
+        id: guard
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          RECOVERY_ID: ${{ inputs.recover_failed_deployment_id }}
+          SERVER_HOST: ${{ vars.ORACLE_SERVER_HOST }}
+        run: |
+          set -euo pipefail
+          if [ -n "$IMAGE_TAG" ] || [ -n "$RECOVERY_ID" ] || [ -z "$SERVER_HOST" ]; then
+            echo "::error::refresh-registry requires empty image_tag and recovery id and a configured ORACLE_SERVER_HOST"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-node-pnpm
+
+      - name: Load credentials through Infisical OIDC
+        uses: ./.github/actions/load-infisical-secrets
+        with:
+          keys: DEPLOY_SSH_KEY
+
+      - name: Setup SSH for live server identity
+        uses: ./.github/actions/setup-ssh-host
+        with:
+          host: ${{ vars.ORACLE_SERVER_HOST }}
+          private_key: ${{ env.DEPLOY_SSH_KEY }}
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Verify pinned images and refresh registry authorization
+        id: refresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCKER_HOST: ssh://ubuntu@${{ vars.ORACLE_SERVER_HOST }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const { parse } = require('yaml');
+          function command(name, args) {
+            try {
+              return execFileSync(name, args, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+            } catch {
+              throw new Error(`${name} ${args.slice(0, 2).join(' ')} failed`);
+            }
+          }
+          const query = 'query($endCursor:String){repository(owner:"Asherlc",name:"dofek"){deployments(environments:["server-production"],first:100,after:$endCursor,orderBy:{field:CREATED_AT,direction:DESC}){nodes{databaseId task commitOid payload latestStatus{state}}pageInfo{hasNextPage endCursor}}}}';
+          const pages = JSON.parse(command('gh', ['api', 'graphql', '--paginate', '--slurp', '-f', `query=${query}`]));
+          if (!Array.isArray(pages) || pages.length === 0) throw new Error('server deployment history is missing');
+          const deployments = pages.flatMap((page) => {
+            const data = page?.data?.repository?.deployments;
+            if (!data || !Array.isArray(data.nodes) || !data.pageInfo) throw new Error('server deployment history is incomplete');
+            return data.nodes;
+          });
+          const receipts = deployments.filter((record) => record.task === 'server-stack-publish');
+          if (!receipts.length) throw new Error('no server-stack-publish receipt');
+          if (receipts.some((record) => !['SUCCESS', 'INACTIVE'].includes(record.latestStatus?.state ?? null))) throw new Error('an unresolved server deployment blocks registry refresh');
+          if (pages[pages.length - 1].data.repository.deployments.pageInfo.hasNextPage !== false) throw new Error('server deployment history is truncated');
+          const receipt = receipts.find((record) => record.latestStatus.state === 'SUCCESS');
+          if (!receipt) throw new Error('no successful server receipt');
+          let payload = receipt.payload;
+          if (typeof payload === 'string') payload = JSON.parse(payload);
+          if (typeof payload === 'string') payload = JSON.parse(payload);
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error(`server deployment ${receipt.databaseId} payload is invalid`);
+          const sha = payload.source_sha ?? '';
+          if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error('server receipt source is not a full SHA');
+          if (receipt.commitOid !== sha) throw new Error('server receipt ref does not match its source');
+          const digest = payload.image_digest ?? '';
+          if (!/^sha256:[a-f0-9]{64}$/.test(digest)) throw new Error('server receipt has no immutable image digest');
+          const firstParent = command('git', ['rev-list', '--first-parent', process.env.GITHUB_SHA]).trim().split('\n');
+          if (!firstParent.includes(sha)) throw new Error('server receipt source is not on the first-parent history');
+          const stack = parse(command('git', ['show', `${sha}:deploy/docker-compose.yml`]), { merge: true });
+          const services = stack?.services;
+          if (!services || typeof services !== 'object') throw new Error('compose services are missing');
+          const appServices = Object.entries(services)
+            .filter(([, service]) => typeof service?.image === 'string' && service.image.startsWith('${APP_IMAGE'))
+            .map(([name]) => name);
+          if (!appServices.includes('web') || !appServices.includes('worker') || !services.ota) throw new Error('compose web, worker and ota are required');
+          const appImage = `ghcr.io/asherlc/dofek@${digest}`;
+          const otaImage = services.ota.image;
+          if (!/^ghcr\.io\/asherlc\/dofek-ota-internal@sha256:[a-f0-9]{64}$/.test(otaImage ?? '')) throw new Error('compose ota image is not pinned to an immutable digest');
+          const targets = [...appServices.map((name) => [`dofek_${name}`, appImage]), ['dofek_ota', otaImage]];
+          const format = '{{.Spec.TaskTemplate.ContainerSpec.Image}}';
+          const readImage = (service) => command('docker', ['service', 'inspect', '--format', format, service]).trim();
+          for (const [service, image] of targets) {
+            let current;
+            try {
+              current = readImage(service);
+            } catch {
+              throw new Error(`service ${service} is missing or its image cannot be read`);
+            }
+            if (current !== image) throw new Error(`service ${service} is not pinned to the receipt image`);
+          }
+          command('docker', ['pull', appImage]);
+          command('docker', ['pull', otaImage]);
+          const label = '{{index .Config.Labels "org.opencontainers.image.revision"}}';
+          const revision = command('docker', ['image', 'inspect', '--format', label, appImage]).trim();
+          if (revision !== sha) throw new Error('app image revision label does not match the receipt source');
+          for (const [service, image] of targets) {
+            console.log('Refreshing registry authorization for ' + service);
+            command('docker', ['service', 'update', '--with-registry-auth', '--no-resolve-image', '--detach=false', service]);
+            if (readImage(service) !== image) throw new Error(`service ${service} image changed during the refresh`);
+          }
+          console.log('Refreshed registry authorization for ' + targets.length + ' pinned services from receipt ' + sha);
+          NODE
 
   deploy-server:
     name: Deploy Server Production

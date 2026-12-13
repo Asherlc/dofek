@@ -2,7 +2,7 @@ name: Preview / Publish verified CI artifacts
 
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Preview / PR closed signal]
     types: [completed]
 
 permissions:
@@ -11,13 +11,20 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: previews-${{ github.event.workflow_run.pull_requests[0].number || github.run_id }}
+  group: >-
+    previews-${{
+      github.event.workflow_run.path == '.github/workflows/preview-closed.yml'
+      && github.event.workflow_run.display_title
+      || github.event.workflow_run.pull_requests[0].number
+      || github.run_id
+    }}
   cancel-in-progress: false
 
 jobs:
   select:
     if: >-
       github.repository == 'Asherlc/dofek' && github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.name == 'CI' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.path == '.github/workflows/ci.yml' &&
       github.event.workflow_run.conclusion == 'success' &&
@@ -76,10 +83,21 @@ jobs:
   cleanup:
     needs: [select, mobile, storybook]
     if: >-
-      always() && github.ref == 'refs/heads/main' &&
-      github.event.workflow_run.pull_requests[0].number
+      always() && github.repository == 'Asherlc/dofek' && github.ref == 'refs/heads/main' && (
+        (github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+          github.event.workflow_run.pull_requests[0].number) ||
+        (github.event.workflow_run.path == '.github/workflows/preview-closed.yml' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'pull_request' &&
+          github.event.workflow_run.head_repository.full_name == github.repository)
+      )
     permissions:
       contents: read
       pull-requests: read
       id-token: write
     uses: ./.github/workflows/cleanup-pr-r2.yml
+    with:
+      pr_number: >-
+        ${{ github.event.workflow_run.path == '.github/workflows/preview-closed.yml'
+          && github.event.workflow_run.display_title
+          || format('{0}', github.event.workflow_run.pull_requests[0].number) }}

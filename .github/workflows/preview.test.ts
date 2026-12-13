@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -80,12 +80,14 @@ it("exercises the real cleanup verify shell for closed, open, fork and API failu
       );
       return { ...result, output: readFileSync(output, "utf8") };
     };
-    const ready = (result: ReturnType<typeof run>, value: string) => {
+    const ready = (result: ReturnType<typeof run>, value: string, number?: string) => {
       expect(result.status, result.stderr).toBe(0);
       expect(result.output).toContain(`ready=${value}`);
+      if (number === undefined) expect(result.output).not.toContain("number=");
+      else expect(result.output).toContain(`number=${number}`);
     };
 
-    ready(run(pr), "true");
+    ready(run(pr), "true", "1");
     ready(run({ ...pr, state: "open" }), "false");
     ready(run({ ...pr, head: { repo: { full_name: "other/repo" } } }), "false");
     ready(run({ ...pr, base: { ref: "topic" } }), "false");
@@ -95,6 +97,18 @@ it("exercises the real cleanup verify shell for closed, open, fork and API failu
     const apiFailure = run(pr, { failApi: true });
     expect(apiFailure.status).not.toBe(0);
     expect(apiFailure.output).not.toContain("ready=true");
+    expect(apiFailure.output).not.toContain("number=");
+
+    const marker = join(directory, "injected");
+    for (const prNumber of [
+      `1; touch ${marker}`,
+      `$(touch ${marker})`,
+      `1 && touch ${marker}`,
+      `\`touch ${marker}\``,
+    ]) {
+      ready(run(pr, { prNumber }), "false");
+      expect(existsSync(marker)).toBe(false);
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

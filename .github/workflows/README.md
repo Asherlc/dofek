@@ -15,6 +15,8 @@ These are labels, not folders or hidden workflows.
   after a successful main-push CI run, and the single
   manual production release entry point. Dispatch from `main`; select `web`
   (the default), `web-stack`, `ios`, `ota`, `infra`, or coordinated `all`.
+  For [registry access recovery](../../deploy/README.md#refresh-registry-access)
+  only, select `refresh-registry` and leave both optional inputs blank.
   An optional `image_tag` selects the immutable image's source before manual
   validation. See the [deployment runbook](../../deploy/README.md#flow-diagram).
 - **Release / …**: npm package publication, npm version PRs, Swift packages,
@@ -108,19 +110,19 @@ Mobile uses the trusted Expo config and an existing CI export. A different
 native fingerprint requires a compatible preview client. The package runner
 only substitutes the export because the pinned eoas publisher always invokes
 that command. Never evaluate PR config, scripts or dependencies in these jobs.
-[Cleanup](cleanup-pr-r2.yml) runs after the selected publishers finish,
-including partial failures, and on close when GitHub allows the close
-trigger. If no job starts, check GitHub's
-[default event policy for `pull_request_target`](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target).
-The direct close workflow acquires the
-same `previews-<number>` [concurrency group](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)
-as [Publish previews](publish-previews.yml), so reopening and publishing cannot race
-deletion. The nested call made by the publisher holds the caller's group, so
-it uses a distinct `preview-check-<run_id>` group and never reacquires the
-caller lock. Every run holding the lock revalidates the current pull
-request (closed, same repository, base `main`, matching number) in a
-read-only job before cleanup credentials are loaded. A pull request
-closed during publication therefore has its preview objects removed by
-the publisher's final check even if a late CI completion replaced the
-queued close run. Later closes depend on GitHub allowing the close
-trigger.
+
+The [close signal](preview-closed.yml) runs on `pull_request` closed with
+no token permissions, checkout or artifacts. Closed runs can lack an
+associated PR in the run metadata, so the signal carries the PR number in
+its [run name](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#run-name).
+The default-branch [publisher](publish-previews.yml) handles the signal via
+[`workflow_run`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
+and skips publication. It treats the number as untrusted.
+
+Both paths share the `previews-<number>`
+[concurrency group](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency).
+[Cleanup](cleanup-pr-r2.yml) checks the live PR with read-only access.
+Only a matching, closed, same-repository PR targeting `main` authorizes
+loading credentials and deleting the verified PR's preview prefixes.
+This protects reopened PRs. CI completions also run the final check after
+failed or skipped publication in case a late CI run replaced a queued close.

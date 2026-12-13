@@ -424,12 +424,8 @@ candidate. Server admission in
 returns `unchanged` and skips the stack when the requested source and
 digest are already live and verified. A live stack with no verified
 identity blocks promotion. An ordinary forward deploy refreshes
-authorization during its actual stack apply. When a pull fails after
-the [job token expires](https://docs.github.com/en/actions/concepts/security/github_token),
-check package linkage and read access and compare the pinned
-service-spec digests with the successful server receipt. If no live
-identity remains, stop and escalate for authorized recovery. Make no
-manual service or stack changes. No standalone refresh action exists.
+authorization during its actual stack apply. For the same image, use
+[registry access recovery](#refresh-registry-access).
 
 Keep the server and Expo [Axiom tokens](https://axiom.co/docs/restapi/endpoints/createToken)
 separate. Grant the mobile token ingest only on the log dataset. The server
@@ -828,6 +824,32 @@ uncertain attempt based only on its job conclusion. An unresolved record remains
 a visible release blocker until this reconciliation is complete. Absence from
 App Store Connect while processing is uncertain does not establish that no upload
 occurred; retain the pending record when the evidence is inconclusive.
+
+### Refresh registry access
+
+When a replacement task cannot pull after the
+[job token expires](https://docs.github.com/en/actions/concepts/security/github_token),
+check package linkage and Actions read access. Dispatch the canonical
+workflow from `main` with the image tag and recovery ID blank.
+
+```sh
+gh workflow run deploy-web.yml --ref main -f target=refresh-registry
+```
+
+Under the server release lock, the job rejects unresolved deployments and
+uses the newest successful server publication on the first-parent history
+of `main`. It compares the pinned Swarm service images with the receipt
+and the stack file at that revision. This works even with no running tasks.
+Both application and OTA pulls and the application's revision label must
+verify before any service update.
+
+The job [updates registry authorization](https://docs.docker.com/reference/cli/docker/service/update/)
+on each matching service and checks that its image is unchanged. It never
+forces a restart, deploys the stack, runs migrations, applies Terraform or
+writes a receipt. Check service convergence and pull errors afterward.
+If interrupted, check which services completed and repeat the same target
+after correcting the failure. On any identity mismatch, stop and escalate.
+Never change services by hand. The refreshed token also expires.
 
 ### Publication Recovery
 

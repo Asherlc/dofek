@@ -1,13 +1,12 @@
 name: Maintenance / PR artifacts
 
 on:
-  pull_request_target:
-    types: [closed]
   workflow_call:
-
-concurrency:
-  group: ${{ github.event_name == 'pull_request_target' && format('previews-{0}', github.event.number) || format('preview-check-{0}', github.run_id) }}
-  cancel-in-progress: false
+    inputs:
+      pr_number:
+        description: Unverified pull request number from the triggering run
+        required: true
+        type: string
 
 jobs:
   verify:
@@ -18,12 +17,13 @@ jobs:
       pull-requests: read
     outputs:
       ready: ${{ steps.verify.outputs.ready }}
+      number: ${{ steps.verify.outputs.number }}
     steps:
       - name: Verify the current pull request is closed
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.number || github.event.workflow_run.pull_requests[0].number }}
+          PR_NUMBER: ${{ inputs.pr_number }}
         run: |
           set -euo pipefail
           if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
@@ -32,7 +32,9 @@ jobs:
           fi
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
             | jq -r --argjson number "$PR_NUMBER" --arg repo "$GITHUB_REPOSITORY" \
-              '"ready=\(.state == "closed" and .base.ref == "main" and .number == $number and .head.repo.full_name == $repo)"' >> "$GITHUB_OUTPUT"
+              'if .state == "closed" and .base.ref == "main" and .number == $number and .head.repo.full_name == $repo
+               then "ready=true", "number=\(.number)"
+               else "ready=false" end' >> "$GITHUB_OUTPUT"
 
   cleanup:
     needs: verify
@@ -78,7 +80,7 @@ jobs:
       - name: Delete Storybook preview objects
         if: steps.ready.outputs.ready == 'true'
         env:
-          PR_NUMBER: ${{ github.event.number || github.event.workflow_run.pull_requests[0].number }}
+          PR_NUMBER: ${{ needs.verify.outputs.number }}
           R2_ENDPOINT: https://8e5b2f62ffe8ebdd48e725d325a6d51e.r2.cloudflarestorage.com
           AWS_ACCESS_KEY_ID: ${{ env.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ env.R2_SECRET_ACCESS_KEY }}
@@ -93,7 +95,7 @@ jobs:
       - name: Delete mobile preview OTA objects
         if: steps.ready.outputs.ready == 'true'
         env:
-          PR_NUMBER: ${{ github.event.number || github.event.workflow_run.pull_requests[0].number }}
+          PR_NUMBER: ${{ needs.verify.outputs.number }}
           R2_ENDPOINT: https://8e5b2f62ffe8ebdd48e725d325a6d51e.r2.cloudflarestorage.com
           AWS_ACCESS_KEY_ID: ${{ env.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ env.R2_SECRET_ACCESS_KEY }}

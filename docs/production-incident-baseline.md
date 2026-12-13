@@ -43236,7 +43236,11 @@ mutation score to 100%. Both real migration tests passed.
   `GITHUB_TOKEN` with `packages: read`, validating a real image pull before
   release per GitHub's
   [container registry authentication guidance](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry).
-  No rollout of that fix is claimed.
+- **2026-12-13 UTC follow-up.** [Release 49044047951](https://github.com/Asherlc/dofek/actions/runs/49044047951)
+  used the job token from #3706 and successfully pulled and deployed
+  `3d96bacbb`. A repeat release skips an unchanged image. The proposed
+  [registry recovery procedure](../deploy/README.md#refresh-registry-access)
+  covers later pull failures after token expiry. It has not been run live.
 
 ## 2026-12-12 (UTC) — PR cleanup failed to start on `pull_request_target`
 
@@ -43252,6 +43256,12 @@ mutation score to 100%. Both real migration tests passed.
 - **Impact.** Previews may be retained and auto-merge may not run. The final
   cleanup covers PRs closed during publication. Later closes still depend on
   the close trigger. Verify end-to-end close cleanup before relying on it.
+- **2026-12-13 UTC follow-up.** [Another close run](https://github.com/Asherlc/dofek/actions/runs/49044032856)
+  reported `startup_failure` with zero jobs. The proposed [preview workflow](../.github/workflows/preview-closed.yml)
+  uses a permissionless `pull_request` close signal and verifies the live PR
+  on the default branch before deletion. After merge, confirm both preview
+  prefixes are removed on close and retained for a reopened PR. The
+  separate Dependabot workflow still uses `pull_request_target`.
 
 ## 2026-12-12 — iOS CI failed during ReachabilitySwift resolution
 

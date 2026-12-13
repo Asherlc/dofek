@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
@@ -20,6 +21,7 @@ const workflow = z
     jobs: z.object({
       automatic: workflowSteps,
       "release-summary": workflowSteps,
+      "refresh-registry": workflowSteps,
     }),
   })
   .parse(parse(readFileSync(".github/workflows/deploy-web.yml", "utf8")));
@@ -305,4 +307,290 @@ it("reports an App Review failure separately from the recorded TestFlight upload
   expect(summary).toContain(
     "[Submit to App Review](https://github.com/Asherlc/dofek/actions/runs/42/job/567)",
   );
+});
+
+describe("manual registry refresh", () => {
+  const otaImage = `ghcr.io/asherlc/dofek-ota-internal@sha256:${"c".repeat(64)}`;
+  const olderSha = "e".repeat(40);
+  const runSha = "f".repeat(40);
+  const services = ["web", "worker", "alias", "ota"];
+  const compose = `x-sink: &sink
+  image: \${APP_IMAGE:?required}
+services:
+  web:
+    image: \${APP_IMAGE:?required}
+  worker:
+    image: \${APP_IMAGE:?required}
+  alias:
+    <<: *sink
+  ota:
+    image: ${otaImage}
+`;
+  const identity = (sha: string) => ({ source_sha: sha, image_digest: imageRef.split("@")[1] });
+  const payloadOf = (sha: string) => JSON.stringify(JSON.stringify(identity(sha)));
+  const receipt = {
+    databaseId: 1,
+    task: "server-stack-publish",
+    commitOid: sourceSha,
+    payload: payloadOf(sourceSha),
+    latestStatus: { state: "SUCCESS" },
+  };
+  const imageMap = Object.fromEntries(
+    services.map((name) => [`dofek_${name}`, name === "ota" ? otaImage : imageRef]),
+  );
+  const page = (nodes: unknown[] = [receipt], hasNextPage = false) => ({
+    data: {
+      repository: {
+        deployments: {
+          nodes,
+          pageInfo: { hasNextPage, endCursor: hasNextPage ? "cursor-2" : null },
+        },
+      },
+    },
+  });
+
+  type Fixtures = {
+    pages?: unknown;
+    revList?: string[];
+    composeText?: string;
+    images?: Record<string, string>;
+    revision?: string;
+    failures?: Record<string, string>;
+    changed?: string;
+  };
+
+  function runRefresh(fixtures: Fixtures = {}) {
+    const calls: string[] = [];
+    const logs: string[] = [];
+    const images = { ...imageMap, ...fixtures.images };
+    const fake = (name: string, args: string[]) => {
+      const signature = [name, ...args].join(" ");
+      calls.push(signature);
+      for (const [fragment, message] of Object.entries(fixtures.failures ?? {})) {
+        if (signature.includes(fragment)) throw new Error(message);
+      }
+      if (name === "gh") return JSON.stringify(fixtures.pages ?? [page()]);
+      if (name === "git" && args[0] === "rev-list")
+        return (fixtures.revList ?? [runSha, sourceSha, olderSha]).join("\n");
+      if (name === "git" && args[0] === "show") return fixtures.composeText ?? compose;
+      if (name === "docker" && args[0] === "service" && args[1] === "inspect") {
+        const service = args.at(-1) ?? "";
+        if (fixtures.changed === service && calls.some((call) => call.includes("service update")))
+          return imageRef.replace("b".repeat(64), "0".repeat(64));
+        return images[service];
+      }
+      if (name === "docker" && args[0] === "image") return fixtures.revision ?? sourceSha;
+      if (
+        name === "docker" &&
+        (args[0] === "pull" || (args[0] === "service" && args[1] === "update"))
+      ) {
+        return "";
+      }
+      throw new Error(`unmocked command: ${signature}`);
+    };
+    let error: unknown;
+    try {
+      runInNewContext(
+        nodeScript(
+          workflow.jobs["refresh-registry"].steps.find((step) => step.id === "refresh")?.run,
+        ),
+        {
+          require: (module: string) => {
+            if (module === "node:child_process") return { execFileSync: fake };
+            if (module === "yaml") return { parse };
+            throw new Error(`unmocked module: ${module}`);
+          },
+          process: {
+            env: {
+              GITHUB_SHA: runSha,
+              GITHUB_REPOSITORY: "Asherlc/dofek",
+              GH_TOKEN: "fixture",
+              DOCKER_HOST: "ssh://ubuntu@fixture-host",
+            },
+          },
+          console: { log: (message: string) => logs.push(message) },
+        },
+      );
+    } catch (caught) {
+      error = caught;
+    }
+    return { calls, logs, error };
+  }
+
+  it("verifies every pinned service before refreshing registry authorization", () => {
+    const { calls, logs, error } = runRefresh();
+    expect(error).toBeUndefined();
+    const graphql = calls.find((call) => call.startsWith("gh api graphql"));
+    expect(graphql).toContain("--paginate --slurp -f query=");
+    expect(graphql).toContain('repository(owner:"Asherlc",name:"dofek")');
+    expect(graphql).toContain('environments:["server-production"]');
+    expect(calls).toContain(`git rev-list --first-parent ${runSha}`);
+    expect(calls).toContain(`git show ${sourceSha}:deploy/docker-compose.yml`);
+    for (const name of services) {
+      expect(calls).toContain(
+        `docker service inspect --format {{.Spec.TaskTemplate.ContainerSpec.Image}} dofek_${name}`,
+      );
+    }
+    expect(calls).toContain(`docker pull ${imageRef}`);
+    expect(calls).toContain(`docker pull ${otaImage}`);
+    expect(calls).toContain(
+      `docker image inspect --format {{index .Config.Labels "org.opencontainers.image.revision"}} ${imageRef}`,
+    );
+    for (const name of services) {
+      expect(calls).toContain(
+        `docker service update --with-registry-auth --no-resolve-image --detach=false dofek_${name}`,
+      );
+    }
+    expect(calls.filter((call) => call.includes("service inspect"))).toHaveLength(
+      services.length * 2,
+    );
+    const firstUpdate = calls.findIndex((call) => call.includes("service update"));
+    expect(calls.findIndex((call) => call.includes("service inspect"))).toBeLessThan(
+      calls.findIndex((call) => call.includes("docker pull")),
+    );
+    expect(calls.findIndex((call) => call.includes("docker pull"))).toBeLessThan(firstUpdate);
+    expect(
+      calls.filter((call, index) => call.includes("service inspect") && index < firstUpdate),
+    ).toHaveLength(services.length);
+    expect(
+      calls.some((call) => /docker ps|service ps|service ls|--force|--image| stack /.test(call)),
+    ).toBe(false);
+    for (const name of services) {
+      expect(logs).toContain(`Refreshing registry authorization for dofek_${name}`);
+    }
+    expect(logs.some((line) => line.includes("Refreshed registry authorization"))).toBe(true);
+  });
+
+  it("selects the newest SUCCESS receipt after an INACTIVE receipt", () => {
+    const inactive = {
+      ...receipt,
+      commitOid: olderSha,
+      payload: payloadOf(olderSha),
+      latestStatus: { state: "INACTIVE" },
+    };
+    const { calls, error } = runRefresh({ pages: [page([inactive]), page([receipt])] });
+    expect(error).toBeUndefined();
+    expect(calls).toContain(`git show ${sourceSha}:deploy/docker-compose.yml`);
+  });
+
+  it("accepts object, single-JSON and double-JSON payloads", () => {
+    for (const payload of [
+      identity(sourceSha),
+      JSON.stringify(identity(sourceSha)),
+      payloadOf(sourceSha),
+    ]) {
+      expect(runRefresh({ pages: [page([{ ...receipt, payload }])] }).error).toBeUndefined();
+    }
+  });
+
+  const stateOf = (state: string) => page([{ ...receipt, latestStatus: { state } }]);
+  const payloadOfSha = (payload: unknown) => page([{ ...receipt, payload }]);
+  const guardCases: { name: string; fixtures: Fixtures; reason: RegExp; updates?: boolean }[] = [
+    { name: "missing history", fixtures: { pages: [] }, reason: /history/i },
+    { name: "no receipts", fixtures: { pages: [page([])] }, reason: /receipt/i },
+    { name: "failed receipt", fixtures: { pages: [stateOf("FAILURE")] }, reason: /unresolved/i },
+    {
+      name: "unresolved receipt",
+      fixtures: { pages: [stateOf("PENDING")] },
+      reason: /unresolved/i,
+    },
+    {
+      name: "later-page unresolved",
+      fixtures: { pages: [page([receipt], true), stateOf("IN_PROGRESS")] },
+      reason: /unresolved/i,
+    },
+    {
+      name: "truncated pagination",
+      fixtures: { pages: [page([receipt], true)] },
+      reason: /truncated/i,
+    },
+    {
+      name: "mismatched ref",
+      fixtures: { pages: [payloadOfSha(payloadOf(runSha))] },
+      reason: /ref does not match/i,
+    },
+    {
+      name: "mutable digest",
+      fixtures: {
+        pages: [payloadOfSha(JSON.stringify({ source_sha: sourceSha, image_digest: "latest" }))],
+      },
+      reason: /digest/i,
+    },
+    {
+      name: "off-history source",
+      fixtures: { revList: [runSha, olderSha] },
+      reason: /first-parent/i,
+    },
+    {
+      name: "tagged web",
+      fixtures: { images: { ...imageMap, dofek_web: "ghcr.io/asherlc/dofek:latest" } },
+      reason: /dofek_web is not pinned/i,
+    },
+    {
+      name: "tagged OTA spec",
+      fixtures: {
+        composeText: compose.replace(otaImage, "ghcr.io/asherlc/dofek-ota-internal:latest"),
+      },
+      reason: /ota image is not pinned/i,
+    },
+    {
+      name: "OTA digest mismatch",
+      fixtures: {
+        images: { ...imageMap, dofek_ota: otaImage.replace("c".repeat(64), "0".repeat(64)) },
+      },
+      reason: /dofek_ota is not pinned/i,
+    },
+    {
+      name: "missing service",
+      fixtures: { images: { ...imageMap, dofek_worker: "" } },
+      reason: /dofek_worker is not pinned/i,
+    },
+    {
+      name: "pull failure",
+      fixtures: { failures: { "docker pull": "pull failed" } },
+      reason: /docker pull .* failed/i,
+    },
+    { name: "revision label", fixtures: { revision: olderSha }, reason: /revision label/i },
+    {
+      name: "update failure",
+      fixtures: { failures: { "docker service update": "update failed" } },
+      reason: /docker service update failed/i,
+      updates: true,
+    },
+    {
+      name: "changed image",
+      fixtures: { changed: "dofek_web" },
+      reason: /image changed/i,
+      updates: true,
+    },
+  ];
+  it.each(guardCases)("refuses to refresh on $name", ({ fixtures, reason, updates }) => {
+    const { calls, error } = runRefresh(fixtures);
+    expect(String(error)).toMatch(reason);
+    expect(calls.some((call) => call.includes("service update"))).toBe(updates === true);
+  });
+
+  it("fails early on override inputs or a missing server host", () => {
+    const guard = workflow.jobs["refresh-registry"].steps.find((step) => step.id === "guard")?.run;
+    const runGuard = (environment: Record<string, string>) =>
+      spawnSync("bash", ["-ec", guard ?? ""], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          IMAGE_TAG: "",
+          RECOVERY_ID: "",
+          SERVER_HOST: "fixture-host",
+          ...environment,
+        },
+      });
+    expect(runGuard({}).status).toBe(0);
+    const overrides: Record<string, string>[] = [
+      { IMAGE_TAG: "v1" },
+      { RECOVERY_ID: "12" },
+      { SERVER_HOST: "" },
+    ];
+    for (const environment of overrides) {
+      expect(runGuard(environment).status).not.toBe(0);
+    }
+  });
 });
