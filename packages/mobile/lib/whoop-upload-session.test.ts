@@ -81,8 +81,7 @@ describe("WHOOP upload session", () => {
       () => new Promise<void>((resolve) => (finishCleanup = resolve)),
     );
     const first = session.configureWhoopUploads(uploadContext);
-    const firstOutcome = Promise.allSettled([first]);
-    let second: Promise<void> | undefined;
+    let second: ReturnType<typeof session.configureWhoopUploads> | undefined;
     try {
       await vi.waitFor(() => expect(whoopBle.disableUploads).toHaveBeenCalledOnce());
       const replacementContext = { ...uploadContext, userId: "replacement", token: "new-token" };
@@ -91,13 +90,8 @@ describe("WHOOP upload session", () => {
       expect(whoopBle.configureUpload).not.toHaveBeenCalled();
       expect(storedValues.get(cleanupIntentKey)).toBe("interrupted-cleanup");
       finishCleanup();
-      await second;
-      expect(await firstOutcome).toEqual([
-        {
-          status: "rejected",
-          reason: expect.objectContaining({ message: expect.stringMatching(/superseded/i) }),
-        },
-      ]);
+      expect(await second).toBe("configured");
+      await expect(first).resolves.toBe("superseded");
       expect(storedValues.has(cleanupIntentKey)).toBe(false);
       expect(whoopBle.disableUploads).toHaveBeenCalledOnce();
       expect(whoopBle.configureUpload).toHaveBeenCalledExactlyOnceWith(replacementContext);
@@ -106,7 +100,7 @@ describe("WHOOP upload session", () => {
       );
     } finally {
       finishCleanup?.();
-      await Promise.allSettled([firstOutcome, second]);
+      await Promise.allSettled([first, second]);
     }
   });
 
@@ -133,7 +127,7 @@ describe("WHOOP upload session", () => {
   );
 
   it.each(["disable", "purge"] as const)(
-    "rejects recovery configuration overtaken by %s and preserves a newer intent",
+    "resolves superseded when recovery configuration is overtaken by %s and preserves a newer intent",
     async (operation) => {
       storedValues.set(cleanupIntentKey, "interrupted-cleanup");
       let finishCleanup!: () => void;
@@ -141,19 +135,18 @@ describe("WHOOP upload session", () => {
         () => new Promise<void>((resolve) => (finishCleanup = resolve)),
       );
       const configuring = session.configureWhoopUploads(uploadContext);
-      const outcome = Promise.allSettled([configuring]);
       try {
         await vi.waitFor(() => expect(whoopBle.disableUploads).toHaveBeenCalledOnce());
         if (operation === "disable") await session.disableWhoopUploads();
         else await session.purgeWhoopAccountState("2026-11-12T00:00:00.000Z");
         const newerIntent = await session.persistWhoopCleanupIntent();
         finishCleanup();
-        await expect(configuring).rejects.toThrow(/superseded/i);
+        await expect(configuring).resolves.toBe("superseded");
         expect(storedValues.get(cleanupIntentKey)).toBe(newerIntent);
         expect(whoopBle.configureUpload).not.toHaveBeenCalled();
       } finally {
         finishCleanup?.();
-        await outcome;
+        await Promise.allSettled([configuring]);
       }
     },
   );
@@ -215,7 +208,7 @@ describe("WHOOP upload session", () => {
       const clearing = session.clearWhoopCleanupIntent(cleanupIntentId);
       finishRead(cleanupIntentId);
       await clearing;
-      await expect(checking).resolves.toBeUndefined();
+      await expect(checking).resolves.toBe("configured");
     } finally {
       finishRead?.(cleanupIntentId);
       await Promise.allSettled([checking]);
@@ -274,7 +267,7 @@ describe("WHOOP upload session", () => {
           expect(whoopBle.purgeAccountState).toHaveBeenCalledOnce();
         }
         finishRead?.("interrupted-cleanup");
-        await expect(configuring).rejects.toThrow(/superseded/i);
+        await expect(configuring).resolves.toBe("superseded");
         expect(whoopBle.configureUpload).not.toHaveBeenCalled();
       } finally {
         finishRead?.(null);
@@ -282,6 +275,12 @@ describe("WHOOP upload session", () => {
       }
     },
   );
+
+  it("propagates native configuration failure when generation is unchanged", async () => {
+    const failure = new Error("native configuration failed");
+    vi.mocked(whoopBle.configureUpload).mockRejectedValueOnce(failure);
+    await expect(session.configureWhoopUploads(uploadContext)).rejects.toBe(failure);
+  });
 
   it("logs WHOOP upload auth lifecycle evidence through the native module", () => {
     const diagnosticId = "11111111-1111-4111-8111-111111111111";
