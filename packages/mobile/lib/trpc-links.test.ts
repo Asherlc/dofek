@@ -346,10 +346,10 @@ describe("createMobileTrpcLinks", () => {
     void Promise.all([analytics, stages]).then(chartsDelivered);
 
     try {
-      await vi.waitFor(() =>
-        expect(chartsDelivered).toHaveBeenCalledWith([analyticsPath, stagesPath]),
-      );
-      expect(batchPaths).toHaveBeenCalledWith([consistencyPath, statusPath, latePath]);
+      await vi.waitFor(() => {
+        expect(chartsDelivered).toHaveBeenCalledWith([analyticsPath, stagesPath]);
+        expect(batchPaths).toHaveBeenCalledWith([consistencyPath, statusPath, latePath]);
+      });
     } finally {
       releaseGate.resolve();
       await Promise.allSettled([analytics, stages, consistency, status, lateWorkouts]);
