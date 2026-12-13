@@ -547,7 +547,7 @@ for that uploader lifetime and a restart resets it.
 - Checkpoint reads run only for measured transactions with
   `walPagesWritten > 0` immediately after commit for all three stages.
   A NOOP checkpoint copies nothing and only reports frame counts through
-  [`sqlite3_wal_checkpoint_v2`](https://sqlite.org/c3ref/wal_checkpoint_v2.html)
+  [`PRAGMA wal_checkpoint(NOOP)`](https://sqlite.org/pragma.html#pragma_wal_checkpoint)
   with NOOP added in [SQLite 3.51.0](https://sqlite.org/releaselog/3_51_0.html).
   A successful read with log above zero is known. Full means log equals
   checkpointed frames. Not-full means log is above checkpointed frames
