@@ -51,10 +51,14 @@ vi.mock("../repositories/climbing-catalogue-repository.ts", () => ({
 
 const { captureException } = vi.hoisted(() => ({ captureException: vi.fn() }));
 const { invalidateByPrefix } = vi.hoisted(() => ({ invalidateByPrefix: vi.fn() }));
+const { loggerInfo } = vi.hoisted(() => ({ loggerInfo: vi.fn() }));
 const cachedQueryOptions = vi.hoisted((): Array<{ maxAge: number; keyVersion?: string }> => []);
 
 vi.mock("@sentry/node", () => ({ captureException }));
 vi.mock("dofek/lib/cache", () => ({ queryCache: { invalidateByPrefix } }));
+vi.mock("../logger.ts", () => ({
+  logger: { info: loggerInfo },
+}));
 
 vi.mock("../trpc.ts", async () => {
   const { initTRPC } = await import("@trpc/server");
@@ -216,6 +220,7 @@ describe("climbingRouter", () => {
   beforeEach(() => {
     captureException.mockClear();
     invalidateByPrefix.mockClear();
+    loggerInfo.mockClear();
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -352,13 +357,16 @@ describe("climbingRouter", () => {
     expect(captureException).toHaveBeenCalled();
   });
   it("attaches a log and invalidates every affected climbing cache", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const attach = vi
       .spyOn(ClimbingLogEntryAssociator.prototype, "attachLogEntry")
-      .mockResolvedValue(undefined);
+      .mockImplementation(async () => void vi.advanceTimersByTime(30));
+    invalidateByPrefix.mockImplementationOnce(async () => void vi.advanceTimersByTime(78));
     const { caller } = makeCaller();
     const input = { activityId: groupId, climbingLogEntryId: climbingLogEntryFixture().id };
     expect(await caller.attachClimbingLogEntry(input)).toEqual({ attached: true });
     expect(attach).toHaveBeenCalledWith(input);
+    expect(attach).toHaveBeenCalledBefore(invalidateByPrefix);
     for (const procedure of [
       "activityLogEntries",
       "unattachedClimbingLogEntries",
@@ -375,6 +383,28 @@ describe("climbingRouter", () => {
     expect(invalidateByPrefix).toHaveBeenCalledWith("user-1:mobileDashboard.trainingV2:");
     expect(invalidateByPrefix).toHaveBeenCalledWith("user-1:calendar.weekList:");
     expect(invalidateByPrefix).toHaveBeenCalledWith("user-1:calendar.weekListV2:");
+    expect(loggerInfo.mock.calls).toStrictEqual([
+      ["climbing.attachClimbingLogEntry.timing", { associationMs: 30, invalidationMs: 78 }],
+    ]);
+  });
+  it.each([
+    { name: "association", failAssociation: true, message: "Association failed" },
+    { name: "cache invalidation", failAssociation: false, message: "Cache invalidation failed" },
+  ])("does not log timing when $name fails", async ({ failAssociation, message }) => {
+    const error = new Error(message);
+    vi.spyOn(ClimbingLogEntryAssociator.prototype, "attachLogEntry").mockImplementation(
+      failAssociation ? () => Promise.reject(error) : async () => undefined,
+    );
+    if (!failAssociation) invalidateByPrefix.mockRejectedValueOnce(error);
+    const { caller } = makeCaller();
+    const input = { activityId: groupId, climbingLogEntryId: climbingLogEntryFixture().id };
+    await expect(caller.attachClimbingLogEntry(input)).rejects.toMatchObject({
+      code: "INTERNAL_SERVER_ERROR",
+      message,
+    });
+    expect(captureException).toHaveBeenCalledWith(error);
+    if (failAssociation) expect(invalidateByPrefix).not.toHaveBeenCalled();
+    expect(loggerInfo).not.toHaveBeenCalled();
   });
   it("returns server-computed volume with the canonical kind", async () => {
     const { caller } = makeCaller([

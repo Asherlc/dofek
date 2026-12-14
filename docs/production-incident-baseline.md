@@ -7,6 +7,12 @@
 - **Diagnostics added.** [`activity.merge`](../packages/server/src/routers/activity.ts) now logs one `activity.merge.timing` record per committed merge with `transactionMs` and `refreshSchedulingMs`. The fields are rounded `performance.now` durations with no user, activity, or job identifiers. A null analytics job still emits the record. [`activity.test.ts`](../packages/server/src/routers/activity.test.ts) covers distinct durations and the committed timeout/null-job path.
 - **Follow-up.** After release, compare the two fields with `trpc.slow_request` on the same trace. The record does not include queue execution or worker time. Behavior is unchanged and no performance improvement is claimed. See [Slow tRPC requests](axiom-observability-runbook.md#slow-trpc-requests).
 
+## 2026-12-14 (UTC) — Climbing log attachment lacked a phase breakdown
+
+- **Evidence.** Three successful `attachClimbingLogEntry` completions on release `3d96bacbb` took 108 ms, 113 ms and 112 ms with no retained child spans. That release predates main's 150 ms shared slow-request timing, so the totals were not measured with it. The cause and the actual client wait are unknown. Clients keep the action pending through the mutation and the following refresh by design.
+- **Diagnostics added.** [`attachClimbingLogEntry`](../packages/server/src/routers/climbing.ts) now logs one successful-only `climbing.attachClimbingLogEntry.timing` record. `associationMs` covers the eligibility check plus write and `invalidationMs` is wall time waiting for the parallel clears. No identifiers are logged. [`climbing.test.ts`](../packages/server/src/routers/climbing.test.ts) covers distinct durations and the association and cache failure paths.
+- **Follow-up.** After release, compare both fields with the matching completion on the same trace in Axiom. The list read in #3729 is part of the client refresh that follows the mutation. Behavior is unchanged and no performance improvement is claimed.
+
 ## 2026-12-13 (UTC) — PostgreSQL ran out of memory during an Insights read
 
 - **Symptoms and evidence.** At 03:51:44 UTC a 2 GiB memory limit killed a

@@ -22,6 +22,7 @@ import {
   serializeClimbingLogEntryDetailResponse,
 } from "../contracts/climbing-log-contracts.ts";
 import { dateWindowStartString } from "../lib/date-window.ts";
+import { logger } from "../logger.ts";
 import { activityImagesOutputSchema } from "../repositories/activity-images-repository.ts";
 import { ActivityRepository } from "../repositories/activity-repository.ts";
 import { climbingAttemptIncreaseSchema } from "../repositories/climbing-attempt-increase.ts";
@@ -308,12 +309,14 @@ export const climbingRouter = router({
     .input(z.object({ activityId: z.guid(), climbingLogEntryId: z.guid() }))
     .mutation(async ({ ctx, input }) =>
       runClimbingQuery(async () => {
+        const associationStart = performance.now();
         await new ClimbingLogEntryAssociator(
           ctx.db,
           ctx.userId,
           ctx.timezone,
           ctx.accessWindow,
         ).attachLogEntry(input);
+        const invalidationStart = performance.now();
         await Promise.all([
           queryCache.invalidateByPrefix(`${ctx.userId}:climbing.activityLogEntries:`),
           queryCache.invalidateByPrefix(`${ctx.userId}:climbing.sessionSummary:`),
@@ -330,6 +333,10 @@ export const climbingRouter = router({
           queryCache.invalidateByPrefix(`${ctx.userId}:calendar.weekList:`),
           queryCache.invalidateByPrefix(`${ctx.userId}:calendar.weekListV2:`),
         ]);
+        logger.info("climbing.attachClimbingLogEntry.timing", {
+          associationMs: Math.round(invalidationStart - associationStart),
+          invalidationMs: Math.round(performance.now() - invalidationStart),
+        });
         return { attached: true as const };
       }),
     ),
