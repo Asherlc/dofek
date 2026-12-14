@@ -247,7 +247,7 @@ describe("SyncRepository", () => {
 
   describe("getLastSuccessfulSyncTimes", () => {
     it("returns each provider's latest successful sync as LastSync objects", async () => {
-      const { repo, execute } = makeRepository([
+      const { repo } = makeRepository([
         { provider_id: "wahoo", last_synced: "2024-01-15T10:00:00Z" },
         { provider_id: "strava", last_synced: "2024-01-14T08:00:00Z" },
       ]);
@@ -258,12 +258,6 @@ describe("SyncRepository", () => {
         { providerId: "wahoo", lastSynced: "2024-01-15T10:00:00.000Z" },
         { providerId: "strava", lastSynced: "2024-01-14T08:00:00.000Z" },
       ]);
-      const rawSql = collectSqlText(execute.mock.calls[0]?.[0]);
-      expect(rawSql).toContain("SELECT provider_id, MAX(synced_at) AS last_synced");
-      expect(rawSql).toContain("WHERE user_id = ");
-      expect(rawSql).toContain("AND status = 'success'");
-      expect(rawSql).toContain("AND origin = 'scheduled'");
-      expect(rawSql).toContain("GROUP BY provider_id");
     });
   });
 

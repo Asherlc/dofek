@@ -43970,3 +43970,22 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   the pre-change samples of 2,372 and 2,419 touches. Check sparse provider
   filters separately. The history read deliberately keeps its existing
   order.
+
+## 2026-12-14 (UTC) — Connected-providers list read scanned all sync history
+
+- **Evidence.** At 04:57:19.310 UTC a `[trpc] Slow query` warning for
+  `sync.providers` recorded a 1517 ms resolver (1554 ms total). A PostgreSQL
+  statement finishing 8 ms earlier ran 1266.604 ms and matches that resolver's
+  per-user `MAX(synced_at)` scheduled-success aggregation; it has no request id.
+  A second warning at 04:59:37.572 UTC (632 ms resolver) remains unconfirmed.
+- **Cause and fix.**
+  [getLastSuccessfulSyncTimes](../packages/server/src/repositories/sync-repository.ts)
+  aggregated all scheduled-success history. It now uses a per-provider lateral
+  latest-row lookup over `fitness.provider`
+  (`ORDER BY synced_at DESC, id DESC LIMIT 1`), matching
+  `getRecentLogsByProvider` and the user/provider index. No schema change.
+- **Validation.** Real-Postgres regression seeds 10,000 dense rows and bounds
+  scanned rows below 100: 10,010 before, passing on first attempt with
+  `--retry=0` after, with exact historical, missing, and cross-user results.
+- **Follow-up.** No production speedup is claimed. After release, compare
+  `sync.providers` resolver and PostgreSQL durations to the values above.
