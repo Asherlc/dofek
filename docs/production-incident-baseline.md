@@ -1,5 +1,12 @@
 # Production Incident Baseline
 
+## 2026-12-14 (UTC) — Activity merge wait lacked a phase breakdown
+
+- **Symptoms.** A `dofek-logs` query for `activity.merge` over 04:40:20–04:40:48Z found one successful request at 04:40:24.139Z taking 307 ms. The same trace had one log and no retained spans. The client platform, loading state, filters, and end-to-end wait are unknown. A database pressure spike about 19 seconds later does not establish cause. No user-visible delay was established.
+- **Gap.** Release `3d96bacbb` predates #3712 (`ec060e214`). The merge mutation awaits the fenced transaction, then awaits cache invalidation and analytics refresh scheduling before returning. Neither await exposed its own duration when tracing skipped the request.
+- **Diagnostics added.** [`activity.merge`](../packages/server/src/routers/activity.ts) now logs one `activity.merge.timing` record per committed merge with `transactionMs` and `refreshSchedulingMs`. The fields are rounded `performance.now` durations with no user, activity, or job identifiers. A null analytics job still emits the record. [`activity.test.ts`](../packages/server/src/routers/activity.test.ts) covers distinct durations and the committed timeout/null-job path.
+- **Follow-up.** After release, compare the two fields with `trpc.slow_request` on the same trace. The record does not include queue execution or worker time. Behavior is unchanged and no performance improvement is claimed. See [Slow tRPC requests](axiom-observability-runbook.md#slow-trpc-requests).
+
 ## 2026-12-13 (UTC) — PostgreSQL ran out of memory during an Insights read
 
 - **Symptoms and evidence.** At 03:51:44 UTC a 2 GiB memory limit killed a
