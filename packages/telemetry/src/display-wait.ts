@@ -4,7 +4,7 @@ export type DisplayWaitSurface =
   | "sleep"
   | "sleep-findings"
   | "activities"
-  | SubsecondSurface;
+  | ShortWaitSurface;
 
 export interface DisplayWaitEvent {
   surface: DisplayWaitSurface;
@@ -13,8 +13,8 @@ export interface DisplayWaitEvent {
   duration: "0.1-1s" | "1-2s" | "2-5s" | "5s+";
 }
 
-/** New fixed surfaces report subsecond waits; prior surfaces keep the 1s floor. */
-const SUBSECOND_SURFACE_KEYS = [
+/** These screens report waits over 100 ms. The original screens retain a one-second minimum. */
+const SHORT_WAIT_SURFACES = [
   "activity-detail",
   "activity-performance",
   "data-sources",
@@ -24,9 +24,9 @@ const SUBSECOND_SURFACE_KEYS = [
   "training-load",
 ] as const;
 
-type SubsecondSurface = (typeof SUBSECOND_SURFACE_KEYS)[number];
+type ShortWaitSurface = (typeof SHORT_WAIT_SURFACES)[number];
 
-const SUBSECOND_SURFACES: ReadonlySet<DisplayWaitSurface> = new Set(SUBSECOND_SURFACE_KEYS);
+const SHORT_WAIT_SURFACE_SET: ReadonlySet<DisplayWaitSurface> = new Set(SHORT_WAIT_SURFACES);
 
 /** The committed TanStack query scalars a display wait is measured against. */
 export interface DisplayWaitQuery {
@@ -56,7 +56,7 @@ export function createDisplayWait(
     const { state, startedAt } = active;
     active = undefined;
     const durationMs = now - startedAt;
-    if (SUBSECOND_SURFACES.has(surface) ? durationMs <= 100 : durationMs < 1000) return;
+    if (SHORT_WAIT_SURFACE_SET.has(surface) ? durationMs <= 100 : durationMs < 1000) return;
     const durationBucket =
       durationMs < 1000
         ? "0.1-1s"

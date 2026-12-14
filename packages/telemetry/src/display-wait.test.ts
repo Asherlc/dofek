@@ -229,7 +229,7 @@ describe("createDisplayWait", () => {
   });
 });
 
-const subsecondSurfaces = [
+const shortWaitSurfaces = [
   "activity-detail",
   "activity-performance",
   "data-sources",
@@ -239,9 +239,9 @@ const subsecondSurfaces = [
   "training-load",
 ] as const;
 
-describe("createDisplayWait subsecond thresholds", () => {
-  it("emits the subsecond bucket for every new fixed surface above 100ms", () => {
-    for (const surface of subsecondSurfaces) {
+describe("createDisplayWait short wait thresholds", () => {
+  it("emits the short wait bucket for every new fixed surface above 100ms", () => {
+    for (const surface of shortWaitSurfaces) {
       const { events, tracker, setNow } = setup(surface);
       tracker.update(waitingFetch);
       setNow(150);
@@ -253,7 +253,7 @@ describe("createDisplayWait subsecond thresholds", () => {
   });
 
   it("suppresses every new fixed surface at exactly 100ms", () => {
-    for (const surface of subsecondSurfaces) {
+    for (const surface of shortWaitSurfaces) {
       const { events, tracker, setNow } = setup(surface);
       tracker.update(waitingFetch);
       setNow(100);
