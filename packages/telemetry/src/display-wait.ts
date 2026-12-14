@@ -3,14 +3,30 @@ export type DisplayWaitSurface =
   | "overview-findings"
   | "sleep"
   | "sleep-findings"
-  | "activities";
+  | "activities"
+  | SubsecondSurface;
 
 export interface DisplayWaitEvent {
   surface: DisplayWaitSurface;
   state: "waiting" | "refresh" | "inactive";
   outcome: "ready" | "failure" | "interrupted";
-  duration: "1-2s" | "2-5s" | "5s+";
+  duration: "0.1-1s" | "1-2s" | "2-5s" | "5s+";
 }
+
+/** New fixed surfaces report subsecond waits; prior surfaces keep the 1s floor. */
+const SUBSECOND_SURFACE_KEYS = [
+  "activity-detail",
+  "activity-performance",
+  "data-sources",
+  "provider-detail",
+  "provider-records",
+  "training",
+  "training-load",
+] as const;
+
+type SubsecondSurface = (typeof SUBSECOND_SURFACE_KEYS)[number];
+
+const SUBSECOND_SURFACES: ReadonlySet<DisplayWaitSurface> = new Set(SUBSECOND_SURFACE_KEYS);
 
 /** The committed TanStack query scalars a display wait is measured against. */
 export interface DisplayWaitQuery {
@@ -40,12 +56,20 @@ export function createDisplayWait(
     const { state, startedAt } = active;
     active = undefined;
     const durationMs = now - startedAt;
-    if (durationMs < 1000) return;
+    if (SUBSECOND_SURFACES.has(surface) ? durationMs <= 100 : durationMs < 1000) return;
+    const durationBucket =
+      durationMs < 1000
+        ? "0.1-1s"
+        : durationMs < 2000
+          ? "1-2s"
+          : durationMs < 5000
+            ? "2-5s"
+            : "5s+";
     capture({
       surface,
       state,
       outcome,
-      duration: durationMs < 2000 ? "1-2s" : durationMs < 5000 ? "2-5s" : "5s+",
+      duration: durationBucket,
     });
   };
 

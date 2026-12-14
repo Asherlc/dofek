@@ -136,4 +136,28 @@ describe("useDisplayWait", () => {
       [{ surface: "sleep", state: "waiting", outcome: "interrupted", duration: "2-5s" }],
     ]);
   });
+
+  it("skips undefined query, tracks fetching, interrupts when undefined again", () => {
+    let query: DisplayWaitQuery | undefined;
+    const hook = renderHook(() => useDisplayWait("activity-detail", query, false));
+    expect(mockCaptureDisplayWait.mock.calls).toEqual([]);
+    query = { status: "pending", fetchStatus: "fetching", isPlaceholderData: false };
+    now = 1500;
+    hook.rerender();
+    expect(mockCaptureDisplayWait.mock.calls).toEqual([]);
+    now = 2000;
+    query = undefined;
+    hook.rerender();
+    expect(mockCaptureDisplayWait.mock.calls).toEqual([
+      [
+        {
+          surface: "activity-detail",
+          state: "waiting",
+          outcome: "interrupted",
+          duration: "0.1-1s",
+        },
+      ],
+    ]);
+    hook.unmount();
+  });
 });

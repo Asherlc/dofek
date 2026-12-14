@@ -1,15 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDisplayWait, type DisplayWaitEvent } from "./display-wait.ts";
+import {
+  createDisplayWait,
+  type DisplayWaitEvent,
+  type DisplayWaitSurface,
+} from "./display-wait.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function setup() {
+function setup(surface: DisplayWaitSurface = "overview") {
   const events: DisplayWaitEvent[] = [];
   let now = 0;
   vi.stubGlobal("performance", { now: () => now });
-  const tracker = createDisplayWait("overview", (event) => {
+  const tracker = createDisplayWait(surface, (event) => {
     events.push(event);
   });
   return {
@@ -222,5 +226,67 @@ describe("createDisplayWait", () => {
     tracker.update({ state: "waiting", ...readySettle });
     tracker.close();
     expect(events).toHaveLength(1);
+  });
+});
+
+const subsecondSurfaces = [
+  "activity-detail",
+  "activity-performance",
+  "data-sources",
+  "provider-detail",
+  "provider-records",
+  "training",
+  "training-load",
+] as const;
+
+describe("createDisplayWait subsecond thresholds", () => {
+  it("emits the subsecond bucket for every new fixed surface above 100ms", () => {
+    for (const surface of subsecondSurfaces) {
+      const { events, tracker, setNow } = setup(surface);
+      tracker.update(waitingFetch);
+      setNow(150);
+      tracker.update({ state: "waiting", ...readySettle });
+      expect(events, surface).toEqual([
+        { surface, state: "waiting", outcome: "ready", duration: "0.1-1s" },
+      ]);
+    }
+  });
+
+  it("suppresses every new fixed surface at exactly 100ms", () => {
+    for (const surface of subsecondSurfaces) {
+      const { events, tracker, setNow } = setup(surface);
+      tracker.update(waitingFetch);
+      setNow(100);
+      tracker.update({ state: "waiting", ...readySettle });
+      expect(events, surface).toEqual([]);
+    }
+  });
+
+  it("emits new fixed surfaces for fractional durations above 100ms", () => {
+    const { events, tracker, setNow } = setup("training-load");
+    tracker.update(waitingFetch);
+    setNow(100.5);
+    tracker.update({ state: "waiting", ...readySettle });
+    expect(events).toEqual([
+      { surface: "training-load", state: "waiting", outcome: "ready", duration: "0.1-1s" },
+    ]);
+  });
+
+  it("keeps existing buckets for new fixed surfaces at and above 1s", () => {
+    const { events, tracker, setNow } = setup("data-sources");
+    tracker.update(waitingFetch);
+    setNow(1000);
+    tracker.update({ state: "waiting", ...readySettle });
+    expect(events).toEqual([
+      { surface: "data-sources", state: "waiting", outcome: "ready", duration: "1-2s" },
+    ]);
+  });
+
+  it("keeps prior surfaces at the 1s threshold including fractional durations", () => {
+    const { events, tracker, setNow } = setup("overview");
+    tracker.update(waitingFetch);
+    setNow(999.5);
+    tracker.update({ state: "waiting", ...readySettle });
+    expect(events).toEqual([]);
   });
 });
