@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SyncStatusTiming } from "../trpc-timing.ts";
 import { createTestCallerFactory } from "./test-helpers.ts";
 
 const {
@@ -62,7 +63,13 @@ vi.mock("../trpc.ts", async () => {
   const { initTRPC } = await import("@trpc/server");
   const { TRPCError } = await import("@trpc/server");
   const trpc = initTRPC
-    .context<{ db: MockAdminDb; sensorStore?: unknown; userId: string | null; timezone: string }>()
+    .context<{
+      db: MockAdminDb;
+      sensorStore?: unknown;
+      userId: string | null;
+      timezone: string;
+      syncStatusTiming?: SyncStatusTiming;
+    }>()
     .create();
   const adminProcedure = trpc.procedure.use(async ({ ctx, next }) => {
     if (!ctx.userId) {
@@ -2218,6 +2225,183 @@ describe("syncRouter", () => {
       const result = await caller.syncStatus({ jobId: "waiting-job" });
       expect(result?.status).toBe("queued");
       expect(result?.providers).toEqual({});
+    });
+
+    let restoreDateNow: (() => void) | undefined;
+    afterEach(() => {
+      restoreDateNow?.();
+      restoreDateNow = undefined;
+    });
+
+    it("records precise phase timings for completed job", async () => {
+      let now = 1000;
+      const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+      restoreDateNow = () => dateNowSpy.mockRestore();
+      const syncStatusTiming: SyncStatusTiming = {};
+
+      mockGetJob.mockImplementationOnce(async () => {
+        now += 10; // lookup phase: 10ms
+        return {
+          data: { userId: "user-1" },
+          getState: vi.fn().mockImplementation(async () => {
+            now += 5; // progress phase: 5ms
+            return "completed";
+          }),
+          progress: { message: "sensitive detail", percentage: 42, providers: {} },
+        };
+      });
+      mockInvalidateByPrefix.mockImplementationOnce(async () => {
+        now += 23; // invalidate phase: 23ms
+      });
+
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
+        syncStatusTiming,
+      });
+
+      await caller.syncStatus({ jobId: "completed-job" });
+
+      expect(syncStatusTiming).toEqual({
+        lookupMs: 10,
+        progressMs: 5,
+        invalidateMs: 23,
+        status: "completed",
+      });
+      expect(Object.keys(syncStatusTiming).sort()).toEqual([
+        "invalidateMs",
+        "lookupMs",
+        "progressMs",
+        "status",
+      ]);
+    });
+
+    it("propagates invalidate rejection and records timing for failed job", async () => {
+      let now = 1000;
+      const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+      restoreDateNow = () => dateNowSpy.mockRestore();
+      const syncStatusTiming: SyncStatusTiming = {};
+      const invalidateError = new Error("cache unavailable");
+
+      mockGetJob.mockImplementationOnce(async () => {
+        now += 4;
+        return {
+          data: { userId: "user-1" },
+          getState: vi.fn().mockImplementation(async () => {
+            now += 6;
+            return "failed";
+          }),
+          failedReason: "Connection timeout",
+          progress: {},
+        };
+      });
+      mockInvalidateByPrefix.mockImplementationOnce(async () => {
+        now += 9;
+        throw invalidateError;
+      });
+
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
+        syncStatusTiming,
+      });
+
+      await expect(caller.syncStatus({ jobId: "failed-job" })).rejects.toMatchObject({
+        code: "INTERNAL_SERVER_ERROR",
+        cause: invalidateError,
+      });
+      expect(syncStatusTiming).toEqual({
+        lookupMs: 4,
+        progressMs: 6,
+        invalidateMs: 9,
+        status: "failed",
+      });
+    });
+
+    it.each([
+      { name: "missing job", job: undefined },
+      { name: "foreign job", job: { data: { userId: "user-2" }, getState: vi.fn(), progress: {} } },
+    ])("records only lookup timing for $name", async ({ job }) => {
+      let now = 2000;
+      const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+      restoreDateNow = () => dateNowSpy.mockRestore();
+      const syncStatusTiming: SyncStatusTiming = {};
+
+      mockGetJob.mockImplementationOnce(async () => {
+        now += 7;
+        return job;
+      });
+
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
+        syncStatusTiming,
+      });
+
+      const result = await caller.syncStatus({ jobId: "missing-or-foreign" });
+      expect(result).toBeNull();
+      expect(syncStatusTiming).toEqual({ lookupMs: 7 });
+      expect(syncStatusTiming.status).toBeUndefined();
+    });
+
+    it("records lookup timing on failure and propagates error", async () => {
+      let now = 3000;
+      const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+      restoreDateNow = () => dateNowSpy.mockRestore();
+      const syncStatusTiming: SyncStatusTiming = {};
+      const redisError = new Error("Redis connection refused");
+
+      mockGetJob.mockImplementationOnce(async () => {
+        now += 12;
+        throw redisError;
+      });
+
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
+        syncStatusTiming,
+      });
+
+      await expect(caller.syncStatus({ jobId: "some-job" })).rejects.toMatchObject({
+        code: "BAD_GATEWAY",
+      });
+      expect(syncStatusTiming).toEqual({ lookupMs: 12 });
+    });
+
+    it("records progress timing on failure without status", async () => {
+      let now = 4000;
+      const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+      restoreDateNow = () => dateNowSpy.mockRestore();
+      const syncStatusTiming: SyncStatusTiming = {};
+      const redisError = new Error("Redis connection refused");
+
+      mockGetJob.mockImplementationOnce(async () => {
+        now += 8; // lookup
+        return {
+          data: { userId: "user-1" },
+          getState: vi.fn().mockImplementation(async () => {
+            now += 6; // progress
+            throw redisError;
+          }),
+          progress: {},
+        };
+      });
+
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
+        syncStatusTiming,
+      });
+
+      await expect(caller.syncStatus({ jobId: "some-job" })).rejects.toMatchObject({
+        code: "BAD_GATEWAY",
+      });
+      expect(syncStatusTiming).toEqual({ lookupMs: 8, progressMs: 6 });
     });
   });
 

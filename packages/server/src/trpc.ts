@@ -26,7 +26,7 @@ import type {
   ActivitySensorStore,
   ActivitySensorWindowRequests,
 } from "./repositories/activity-repository.ts";
-import { activeProcedure, type TrpcTiming } from "./trpc-timing.ts";
+import { activeProcedure, type SyncStatusTiming, type TrpcTiming } from "./trpc-timing.ts";
 
 export interface Context {
   accountErasureRestoreLedger: AccountErasureRestoreLedger;
@@ -54,6 +54,8 @@ export interface Context {
   healthKitAuthSessionSource?: SessionSource;
   /** Request-local timing collector for the slow-request summary log. */
   trpcTiming?: TrpcTiming;
+  /** Per-call syncStatus timing data (only for sync.syncStatus when trpcTiming exists). */
+  syncStatusTiming?: SyncStatusTiming;
   /** In-flight sensor-window lookups shared by identical reads in this request. */
   sensorWindowRequests?: ActivitySensorWindowRequests;
 }
@@ -256,8 +258,12 @@ const traceProcedure = trpc.middleware(async ({ ctx, path, type, next }) =>
     async (span) => {
       const startedAt = Date.now();
       let ok = false;
+      const syncStatusTiming: SyncStatusTiming | undefined =
+        path === "sync.syncStatus" && ctx.trpcTiming ? {} : undefined;
       try {
-        const result = await activeProcedure.run(path, () => next());
+        const result = await activeProcedure.run(path, () =>
+          syncStatusTiming ? next({ ctx: { syncStatusTiming } }) : next(),
+        );
         ok = result.ok;
         if (result.ok) {
           span.setStatus({ code: SpanStatusCode.OK });
@@ -274,7 +280,7 @@ const traceProcedure = trpc.middleware(async ({ ctx, path, type, next }) =>
         }
         throw error;
       } finally {
-        ctx.trpcTiming?.recordProcedure(path, startedAt, ok);
+        ctx.trpcTiming?.recordProcedure(path, startedAt, ok, syncStatusTiming);
         span.end();
       }
     },
