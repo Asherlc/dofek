@@ -43916,6 +43916,32 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   the next mobile release and that no further 400 responses occur
   for this procedure.
 
+## 2026-12-14 (UTC) — Activity Detail batch repeated identical sensor-window reads
+
+- **Impact and evidence.** Activity Detail batches were slow while
+  several procedures in one request each repeated the same identity
+  resolution and visible sensor-window read for one activity.
+  Aggregated traces showed four overlapping consumers issuing four
+  resolutions and four view reads for a single requested id.
+- **Cause.** Each procedure created its own repository, so the
+  per-instance resolution cache never spanned the procedures in one
+  HTTP request.
+- **Fix.** Identical in-flight sensor-window lookups now share one
+  promise within a single authenticated request, keyed by the exact
+  requested id within the same user, timezone, and access scope.
+  Entries are removed when the read settles, including on error, so
+  nothing is retained across requests or after completion. Identity
+  resolution, access predicates, and hidden/absent behavior are
+  unchanged, and repositories without the shared map behave as before.
+- **Validation and follow-up.** The regression measures statement
+  counts on real PostgreSQL with synthetic data. Four overlapping
+  identical consumers without sharing performed four resolutions plus
+  four window reads and sharing one request performed one plus one with
+  equal results. Alias, member, and group ids remain separate lookups,
+  and cross-user or absent activities still return no window. After
+  release, confirm repeated reads per sampled mixed request drop in
+  aggregate telemetry. No page-speed claim is made from local counts.
+
 ## 2026-12-13 (UTC) — WHOOP encryption timeout misclassified as disconnect
 
 - **Impact and evidence.** An active init joined an automatic connection.

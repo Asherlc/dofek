@@ -78,6 +78,9 @@ const vo2MaxEstimateSchema = z.object({
 // Domain models
 // ---------------------------------------------------------------------------
 
+/** In-flight sensor-window lookups shared by identical reads within one request. */
+export type ActivitySensorWindowRequests = Map<string, Promise<ActivitySensorWindow | null>>;
+
 export interface ActivitySensorStore extends ActivitySensorReadStore {
   getPowerCurveSamples(
     days: number | null,
@@ -133,6 +136,7 @@ export class ActivityRepository extends BaseRepository {
   readonly #listRepository: ActivityListRepository;
   readonly #sensorRepository: ActivitySensorRepository;
   readonly #activityIdResolutions = new Map<string, ActivityIdResolution | null>();
+  readonly #sensorWindowRequests?: ActivitySensorWindowRequests;
 
   constructor(
     db: Pick<import("dofek/db").Database, "execute">,
@@ -140,9 +144,11 @@ export class ActivityRepository extends BaseRepository {
     timezone = "UTC",
     accessWindow: AccessWindow = { kind: "full", paid: true, reason: "paid_grant" },
     sensorStore?: ActivitySensorStore,
+    sensorWindowRequests?: ActivitySensorWindowRequests,
   ) {
     super(db, userId, timezone, accessWindow);
     this.#sensorStore = sensorStore;
+    this.#sensorWindowRequests = sensorWindowRequests;
     this.#visibilityRepository = new ActivityVisibilityRepository(
       db,
       userId,
@@ -556,6 +562,25 @@ export class ActivityRepository extends BaseRepository {
 
   /** Resolves any visible member ID to its owned canonical activity sensor window. */
   async findSensorWindow(activityId: string): Promise<ActivitySensorWindow | null> {
+    const requests = this.#sensorWindowRequests;
+    if (!requests) return this.#findSensorWindow(activityId);
+
+    const accessScope =
+      this.accessWindow.kind === "full"
+        ? "full"
+        : `limited:${this.accessWindow.startDate}:${this.accessWindow.endDateExclusive}`;
+    const key = `${this.userId}\n${this.timezone}\n${accessScope}\n${activityId}`;
+    const existing = requests.get(key);
+    if (existing) return existing;
+
+    const pending = this.#findSensorWindow(activityId).finally(() => {
+      requests.delete(key);
+    });
+    requests.set(key, pending);
+    return pending;
+  }
+
+  async #findSensorWindow(activityId: string): Promise<ActivitySensorWindow | null> {
     const resolution = await this.#resolveActivityId(activityId);
     if (!resolution) return null;
     const rows = await this.query(
