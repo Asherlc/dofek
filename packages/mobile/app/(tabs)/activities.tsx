@@ -40,6 +40,7 @@ import { QueryStatePanel } from "../../components/QueryStatePanel";
 import { ScreenSections } from "../../components/ScreenSections";
 import { trpc } from "../../lib/trpc";
 import { useUnitConverter } from "../../lib/units";
+import { useDisplayWait } from "../../lib/useDisplayWait";
 import { useProcessingStatus } from "../../lib/useProcessingStatus";
 import { useRefresh } from "../../lib/useRefresh";
 import { useTodayQueryDate } from "../../lib/useTodayQueryDate";
@@ -375,6 +376,12 @@ export default function ActivitiesScreen() {
   const { startDate, endDate } = futureOnly ? upcomingRange : agendaRange;
   const rangeCaption = formatActivityAgendaCaption(startDate, endDate);
   const activeQuery = futureOnly ? upcomingQuery : listQuery;
+  useDisplayWait(
+    "activities",
+    activeQuery,
+    futureOnly ? !!upcomingQuery.data : hasListData,
+    futureOnly ? "upcoming" : searching ? searchSelection?.kind : "completed",
+  );
   const showAgendaLoading = agendaDays.length === 0 && activeQuery.isLoading;
   const showRangeEmpty =
     agendaDays.length === 0 &&

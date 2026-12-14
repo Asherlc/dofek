@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/axiom-log-exporter.ts",
+    "./display-wait": "./src/display-wait.ts",
     "./handled-failure": "./src/handled-failure.ts"
   },
   "peerDependencies": {

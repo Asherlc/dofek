@@ -7,7 +7,7 @@
 # Oracle's Ubuntu images ship restrictive instance-level iptables rules
 #      that block everything except SSH, regardless of the VCN security list.
 #      We must explicitly accept 80/443 on the INPUT chain.
-# The attached block volume is formatted and mounted at /mnt/dofek-data so the
+# The preformatted volume is mounted by filesystem UUID at /mnt/dofek-data so the
 # production stack bind mounts work unchanged.
 
 package_update: true
@@ -47,62 +47,103 @@ runcmd:
         iptables-save > /etc/iptables/rules.v4
       fi
 
-  # --- Install Docker CE ---
-  - install -m 0755 -d /etc/apt/keyrings
-  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-  - chmod a+r /etc/apt/keyrings/docker.asc
-  - echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) stable" > /etc/apt/sources.list.d/docker.list
-  - apt-get update
-  - apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-
-  # --- Let the ubuntu user drive Docker without sudo ---
-  # OCI Ubuntu disables root SSH, so CI deploys connect as ubuntu over the
-  # remote Docker context. The user must be in the docker group to reach
-  # /var/run/docker.sock.
-  - usermod -aG docker ubuntu
-
   # --- App directory ---
   - mkdir -p /opt/dofek
 
 %{ if data_volume_enabled ~}
-  # --- Format and mount the attached data volume at /mnt/dofek-data ---
-  # Discover the data disk by excluding the boot disk rather than hardcoding a
-  # path: the /dev/oracleoci/* consistent-path symlinks come from oci-utils,
-  # which ships only on Oracle Linux, so on Ubuntu the volume usually appears
-  # as a plain kernel device (e.g. /dev/sdb). fstab uses the filesystem UUID so
-  # the mount survives any device-name reordering across reboots; nofail keeps
-  # the host bootable if the volume is ever detached.
+  # Mask Docker before stopping (socket first) so socket activation
+  # cannot restart it against the unmounted data path.
+  - |
+      systemctl mask docker.service docker.socket || exit 1
+      for _UNIT in docker.socket docker.service; do
+        if systemctl is-active "$_UNIT" >/dev/null 2>&1; then
+          systemctl stop "$_UNIT" || exit 1
+        fi
+      done
+
+  # Mount gate: swarm may resume only once the expected filesystem is mounted.
+  - |
+      install -d /etc/systemd/system/docker.service.d || exit 1
+      cat > /etc/systemd/system/docker.service.d/data.conf <<'UNIT' || exit 1
+      [Unit]
+      RequiresMountsFor=/mnt/dofek-data
+      [Service]
+      ExecStartPre=/usr/bin/findmnt -rn --mountpoint /mnt/dofek-data --source UUID=${data_filesystem_uuid} --types ext4
+      UNIT
+      systemctl daemon-reload || exit 1
+
+  # --- Mount the preformatted data volume at /mnt/dofek-data ---
+  # Wait for a whole-disk device with the expected ext4 filesystem UUID.
+  # Refuse blank, mismatched, duplicate, mounted, partition, or root devices;
+  # never auto-format. Restore the identified filesystem from a volume backup
+  # before recreating the host if the device is missing.
   - |
       # NB: no `set -e` here — cloud-init concatenates all runcmd items into one
       # script, so `set -e` would leak into later steps (e.g. swarm init) and
       # abort them. Fail-loud is done with explicit `exit 1` checks below.
-      ROOT_SRC=$(findmnt -no SOURCE /)
-      # Resolve the whole DISK backing root (never a partition): PKNAME gives the
-      # parent disk for a partition; if root is itself a whole disk, PKNAME is
-      # empty and lsblk NAME returns the disk. Using a partition name here would
-      # let grep -vx fail to exclude the boot disk and format it as data.
-      ROOT_DISK=$(lsblk -no PKNAME "$ROOT_SRC" 2>/dev/null | head -1)
-      [ -z "$ROOT_DISK" ] && ROOT_DISK=$(lsblk -ndo NAME "$ROOT_SRC" 2>/dev/null | head -1)
-      DATA_NAME=""
-      for _ in $(seq 1 60); do
-        DATA_NAME=$(lsblk -dn -o NAME,TYPE | awk '$2=="disk"{print $1}' | grep -vx "$ROOT_DISK" | head -1)
-        [ -n "$DATA_NAME" ] && break
-        sleep 5
-      done
-      if [ -z "$DATA_NAME" ]; then
-        echo "ERROR: data volume enabled but no data disk found (root disk: $ROOT_DISK)" >&2
+      EXPECTED_UUID="${data_filesystem_uuid}"
+      ROOT_SRC=$(findmnt -no SOURCE / 2>/dev/null || true)
+      if [ -z "$ROOT_SRC" ]; then
+        echo "ERROR: failed to determine root filesystem source" >&2
         exit 1
       fi
-      DEVICE="/dev/$DATA_NAME"
-      blkid "$DEVICE" >/dev/null 2>&1 || mkfs.ext4 -F "$DEVICE"
+      ROOT_DISK=$(lsblk -no PKNAME "$ROOT_SRC" 2>/dev/null | head -1)
+      [ -z "$ROOT_DISK" ] && ROOT_DISK=$(lsblk -ndo NAME "$ROOT_SRC" 2>/dev/null | head -1)
+      if [ -z "$ROOT_DISK" ]; then
+        echo "ERROR: failed to determine root disk from $ROOT_SRC" >&2
+        exit 1
+      fi
+      DEVICE=""
+      for _ in $(seq 1 60); do
+        CANDIDATES=$(blkid -t UUID="$EXPECTED_UUID" -o device 2>/dev/null || true)
+        # Reject duplicate UUIDs before any filtering: a second device with
+        # this UUID makes the target ambiguous, whatever its type or state.
+        CAND_COUNT=$(printf '%s\n' "$CANDIDATES" | grep -c . || true)
+        if [ "$CAND_COUNT" -gt 1 ]; then
+          echo "ERROR: multiple devices with UUID $EXPECTED_UUID found (count: $CAND_COUNT)" >&2
+          exit 1
+        fi
+        for CAND in $CANDIDATES; do
+          DEV_NAME=$(basename "$CAND")
+          # Must be a whole disk, not a partition
+          DEV_TYPE=$(lsblk -dn -o TYPE "/dev/$DEV_NAME" 2>/dev/null | head -1)
+          [ "$DEV_TYPE" = "disk" ] || continue
+          # Must not be the root disk
+          [ "$DEV_NAME" = "$ROOT_DISK" ] && continue
+          # Must be ext4
+          FSTYPE=$(blkid -s TYPE -o value "$CAND" 2>/dev/null)
+          [ "$FSTYPE" = "ext4" ] || continue
+          # Must not already be mounted. mountpoint(1) takes a directory,
+          # not a block device, so query findmnt by source device instead.
+          if [ -n "$(findmnt -rn -S "$CAND" 2>/dev/null || true)" ]; then
+            echo "ERROR: device $CAND with expected UUID is already mounted" >&2
+            exit 1
+          fi
+          DEVICE="$CAND"
+          break
+        done
+        [ -n "$DEVICE" ] && break
+        sleep 5
+      done
+      if [ -z "$DEVICE" ]; then
+        echo "ERROR: data volume enabled but no whole disk with UUID $EXPECTED_UUID found (root disk: $ROOT_DISK)" >&2
+        exit 1
+      fi
       mkdir -p /mnt/dofek-data
-      VOL_UUID=$(blkid -s UUID -o value "$DEVICE")
-      grep -q "$VOL_UUID" /etc/fstab || echo "UUID=$VOL_UUID /mnt/dofek-data ext4 defaults,_netdev,nofail 0 2" >> /etc/fstab
-      mount /mnt/dofek-data
-      # Fail loudly rather than silently placing Postgres/ClickHouse data on the
-      # boot disk if the data volume did not actually mount.
+      grep -q "UUID=$EXPECTED_UUID" /etc/fstab || echo "UUID=$EXPECTED_UUID /mnt/dofek-data ext4 defaults,_netdev,nofail 0 2" >> /etc/fstab
+      if ! mount /mnt/dofek-data; then
+        echo "ERROR: failed to mount data volume at /mnt/dofek-data" >&2
+        exit 1
+      fi
       if ! mountpoint -q /mnt/dofek-data; then
         echo "ERROR: data volume enabled but /mnt/dofek-data is not mounted" >&2
+        exit 1
+      fi
+      # Verify the mounted filesystem has the expected UUID. No fallback to
+      # the block device: the UUID must come from the actual mount.
+      MOUNTED_UUID=$(findmnt -no UUID --mountpoint /mnt/dofek-data 2>/dev/null || true)
+      if [ -z "$MOUNTED_UUID" ] || [ "$MOUNTED_UUID" != "$EXPECTED_UUID" ]; then
+        echo "ERROR: mounted /mnt/dofek-data UUID '$MOUNTED_UUID' does not match expected $EXPECTED_UUID" >&2
         exit 1
       fi
 %{ endif ~}
@@ -116,7 +157,7 @@ runcmd:
         echo "ERROR: Kafka requires /mnt/dofek-data on the mounted data volume" >&2
         exit 1
       fi
-      mkdir -p /mnt/dofek-data/postgres /mnt/dofek-data/clickhouse /mnt/dofek-data/redpanda /mnt/dofek-data/redis /mnt/dofek-data/databasus /mnt/dofek-data/cloudbeaver /mnt/dofek-data/peerdb-catalog /mnt/dofek-data/peerdb-minio /mnt/dofek-data/kafka-broker/data
+      mkdir -p /mnt/dofek-data/postgres /mnt/dofek-data/clickhouse /mnt/dofek-data/redpanda /mnt/dofek-data/redis /mnt/dofek-data/databasus /mnt/dofek-data/cloudbeaver /mnt/dofek-data/peerdb-catalog /mnt/dofek-data/peerdb-minio /mnt/dofek-data/kafka-broker/data || exit 1
 
   # The timescaledb-ha (Postgres) image runs as uid/gid 1000 and cannot chown
   # its own data directory, so it hangs/fails on a root-owned bind mount with
@@ -124,10 +165,28 @@ runcmd:
   # the data dir to 1000:1000. Kafka's appuser also uses 1000:1000. Other services either
   # run as root and self-chown (clickhouse, redis, peerdb-catalog) or are scaled
   # to zero by stack.oracle.yml.
-  - chown 1000:1000 /mnt/dofek-data/postgres /mnt/dofek-data/kafka-broker/data
+  - chown 1000:1000 /mnt/dofek-data/postgres /mnt/dofek-data/kafka-broker/data || exit 1
+
+%{ if data_volume_enabled ~}
+  - systemctl unmask docker.service docker.socket || exit 1
+%{ endif ~}
+
+  # --- Install Docker CE (after mount/bind setup and unmask) ---
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  - chmod a+r /etc/apt/keyrings/docker.asc
+  - echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) stable" > /etc/apt/sources.list.d/docker.list
+  - apt-get update
+  - apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+  # --- Let the ubuntu user drive Docker without sudo ---
+  # OCI Ubuntu disables root SSH, so CI deploys connect as ubuntu over the
+  # remote Docker context. The user must be in the docker group to reach
+  # /var/run/docker.sock.
+  - usermod -aG docker ubuntu
 
   # --- Restart Docker to pick up daemon.json log settings ---
-  - systemctl restart docker
+  - systemctl restart docker || exit 1
 
   # --- Initialize a single-node swarm (idempotent) ---
   - |

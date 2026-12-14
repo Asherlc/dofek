@@ -81,6 +81,41 @@ describe("checkDatabaseBackupFreshness", () => {
     }
   });
 
+  it("samples the default now after all listing pages return", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-07-26T10:00:00.000Z"));
+      const listObjectsPage = vi
+        .fn()
+        .mockImplementationOnce(async () =>
+          page([object(fresh)], {
+            isTruncated: true,
+            nextContinuationToken: "next-page",
+          }),
+        )
+        .mockImplementationOnce(async () => {
+          vi.setSystemTime(new Date("2026-07-26T14:00:00.000Z"));
+          return page([object(`${fresh}.metadata`, 174)]);
+        });
+
+      await expect(checkDatabaseBackupFreshness({ listObjectsPage })).resolves.toEqual({
+        ageMilliseconds: 3 * 60 * 60 * 1_000,
+        key: fresh,
+        startedAt: freshStartedAt,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails when an injected now is invalid", async () => {
+    const listObjectsPage = vi.fn().mockResolvedValue(page(completeSnapshot(fresh)));
+
+    await expect(
+      checkDatabaseBackupFreshness({ listObjectsPage, now: new Date("not-a-date") }),
+    ).rejects.toThrow("Database backup check current time is invalid");
+  });
+
   it("selects the newest snapshot regardless of object listing order", async () => {
     const listObjectsPage = vi
       .fn()
@@ -96,7 +131,7 @@ describe("checkDatabaseBackupFreshness", () => {
     const listObjectsPage = vi.fn().mockResolvedValue(page(completeSnapshot(boundary)));
 
     await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
-      `Newest database backup snapshot ${boundary} is stale: 24.00 hours old; required age is under 24 hours`,
+      "Newest database backup snapshot is stale: 24.00 hours old; required age is under 24 hours",
     );
   });
 
@@ -106,7 +141,7 @@ describe("checkDatabaseBackupFreshness", () => {
       .mockResolvedValue(page([...completeSnapshot(older), object(fresh)]));
 
     await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
-      `Newest database backup snapshot ${fresh} is incomplete`,
+      "Newest database backup snapshot is incomplete",
     );
   });
 
@@ -116,7 +151,7 @@ describe("checkDatabaseBackupFreshness", () => {
       .mockResolvedValue(page([object(fresh), object(`${fresh}.metadata`, 0)]));
 
     await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
-      `Newest database backup snapshot ${fresh} is incomplete`,
+      "Newest database backup snapshot is incomplete",
     );
   });
 
@@ -126,7 +161,17 @@ describe("checkDatabaseBackupFreshness", () => {
       .mockResolvedValue(page([object(fresh, 0), object(`${fresh}.metadata`, 174)]));
 
     await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
-      `Newest database backup snapshot ${fresh} is incomplete`,
+      "Newest database backup snapshot is incomplete",
+    );
+  });
+
+  it("fails when the payload size is not a positive integer", async () => {
+    const listObjectsPage = vi
+      .fn()
+      .mockResolvedValue(page([object(fresh, 1.5), object(`${fresh}.metadata`, 174)]));
+
+    await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
+      "Newest database backup snapshot is incomplete",
     );
   });
 
@@ -137,7 +182,7 @@ describe("checkDatabaseBackupFreshness", () => {
       .mockResolvedValue(page([...completeSnapshot(tiedComplete), object(fresh)]));
 
     await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
-      `Newest database backup snapshot ${fresh} is incomplete`,
+      "Newest database backup snapshot is incomplete",
     );
   });
 
@@ -149,7 +194,7 @@ describe("checkDatabaseBackupFreshness", () => {
       );
 
     await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
-      `Newest database backup snapshot ${fresh} is incomplete`,
+      "Newest database backup snapshot is incomplete",
     );
   });
 
@@ -165,7 +210,20 @@ describe("checkDatabaseBackupFreshness", () => {
       );
 
     await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
-      `Newest database backup snapshot ${fresh} is stale: payload LastModified`,
+      "Newest database backup snapshot is stale: payload LastModified",
+    );
+  });
+
+  it("fails when the newest metadata LastModified is at least 24 hours old", async () => {
+    const staleMetadata = new Date("2026-07-25T12:00:00.000Z");
+    const listObjectsPage = vi
+      .fn()
+      .mockResolvedValue(
+        page([object(fresh), { key: `${fresh}.metadata`, lastModified: staleMetadata, size: 174 }]),
+      );
+
+    await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
+      "Newest database backup snapshot is stale: metadata LastModified",
     );
   });
 
@@ -182,7 +240,7 @@ describe("checkDatabaseBackupFreshness", () => {
       );
 
     await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
-      `Newest database backup snapshot ${chunked} is incomplete`,
+      "Newest database backup snapshot is incomplete",
     );
   });
 
@@ -207,7 +265,7 @@ describe("checkDatabaseBackupFreshness", () => {
     const listObjectsPage = vi.fn().mockResolvedValue(page(completeSnapshot(malformed)));
 
     await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
-      `Unknown database backup object key: ${malformed}`,
+      "Database backup object has an invalid embedded snapshot timestamp",
     );
   });
 
@@ -216,7 +274,7 @@ describe("checkDatabaseBackupFreshness", () => {
     const listObjectsPage = vi.fn().mockResolvedValue(page(completeSnapshot(future)));
 
     await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
-      `Database backup object ${future} has a future snapshot timestamp`,
+      "Database backup object has a future snapshot timestamp",
     );
   });
 
@@ -226,7 +284,7 @@ describe("checkDatabaseBackupFreshness", () => {
       .mockResolvedValue(page([{ key: fresh, size: 1024 }, object(`${fresh}.metadata`, 174)]));
 
     await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
-      `Database backup object ${fresh} is missing a valid LastModified timestamp`,
+      "Database backup object is missing a valid LastModified timestamp",
     );
   });
 
@@ -241,7 +299,7 @@ describe("checkDatabaseBackupFreshness", () => {
       );
 
     await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
-      `Database backup object ${fresh} is missing a valid LastModified timestamp`,
+      "Database backup object is missing a valid LastModified timestamp",
     );
   });
 
@@ -256,7 +314,24 @@ describe("checkDatabaseBackupFreshness", () => {
       );
 
     await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
-      `Database backup object ${fresh} has a future LastModified timestamp`,
+      "Database backup object has a future LastModified timestamp",
+    );
+  });
+
+  it("fails on a future metadata LastModified timestamp", async () => {
+    const listObjectsPage = vi.fn().mockResolvedValue(
+      page([
+        object(fresh),
+        {
+          key: `${fresh}.metadata`,
+          lastModified: new Date("2026-07-26T13:00:00.000Z"),
+          size: 174,
+        },
+      ]),
+    );
+
+    await expect(checkDatabaseBackupFreshness({ listObjectsPage, now })).rejects.toThrow(
+      "Database backup object has a future LastModified timestamp",
     );
   });
 

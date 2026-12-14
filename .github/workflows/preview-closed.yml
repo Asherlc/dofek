@@ -1,0 +1,20 @@
+name: Preview / PR closed signal
+
+run-name: "${{ github.event.number }}"
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  signal:
+    if: >-
+      github.repository == 'Asherlc/dofek' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record the close signal
+        run: exit 0

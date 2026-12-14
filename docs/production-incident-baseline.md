@@ -46,6 +46,38 @@ receipt 8499735804 was marked inactive using the
 before infrastructure releases. The data PR had no infrastructure diff from the
 live release, and the canonical web-stack is available if HCP is unavailable.
 
+## 2026-12-13 (UTC) — WHOOP simulator bridge test missed callbacks in CI
+
+- **Impact and evidence.** The mobile gate and overall CI gate failed. No
+  production impact was demonstrated. The **Test WHOOP Expo bridge in
+  Simulator** step ran `pnpm --filter dofek-mobile test:ios:bridge 27.2`.
+  The first fatal line was `WhoopURLSessionTransportTests.swift:209`
+  "Asynchronous wait failed" after 1 second for the Account task canceled
+  case. Four consecutive tests missed callbacks.
+  [Failed job](https://github.com/Asherlc/dofek/actions/runs/49134038910/job/151144180118) ·
+  [Result artifact](https://github.com/Asherlc/dofek/actions/runs/49134038910/artifacts/16685912374).
+  The run passed 47 of 51 tests.
+- **Timing.** All five SDK fixture DNS errors happened before the transport
+  tests. Only the final task errors clustered 22–42 seconds later near
+  callback recovery.
+- **What is proven.** Five cleanup tests attempted SDK network traffic.
+  The log-only recorder let two synthetic errors reach the SDK transport
+  and the guard prevented external delivery.
+- **Cause unresolved.** The cause of the callback delay remains unknown.
+- **Fix and validation.** The SDK test fixture is now isolated so it
+  captures both errors and fails on any unexpected network send.
+  [Sentry test helpers](../packages/mobile/modules/whoop-ble/ios/BridgeTests/sentry-test-helpers.swift) ·
+  [Transport test helpers](../packages/mobile/modules/whoop-ble/ios/BridgeTests/transport-test-helpers.swift) ·
+  [Transport tests](../packages/mobile/modules/whoop-ble/ios/BridgeTests/WhoopURLSessionTransportTests.swift).
+  Locally on 27.0 all 51 tests passed with no SDK requests. Production
+  code and timeout limits are unchanged.
+- **Next occurrence.** Filter exported test stdout for only the
+  `WHOOP bridge transport` markers. Group them by the random test-only
+  label. Compare `startLoading`, `taskState=2` for cancellation or
+  `taskState=3` for completed, `responseFinished` as protocol handoff
+  only, and `stopLoading` with the XCTest failures. Do not record raw
+  request URLs or payloads or identifiers.
+
 ## 2026-12-12 (UTC) — MCP tools/call latency lacked a stage breakdown
 
 - **Evidence.** Between 08:02 and 16:03 UTC, 12 completed MCP `tools/call`
@@ -64,6 +96,29 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   events to classify whether time fell before, inside or after the callback.
   An abort inside the callback should show elapsed `tool_ms` without
   `post_tool_ms`.
+
+## 2026-12-12–13 (UTC) — MCP OAuth callback timing was opaque
+
+- **Symptoms and impact.** Axiom web completions recorded three authorization
+  redirects at 209 ms (2026-12-12 11:19:21 UTC), 290 ms (21:42:30 UTC), and
+  234 ms (2026-12-13 05:15:07 UTC), and one successful token exchange at
+  188 ms (2026-12-12 15:26:52 UTC). No user-visible delay was reported; the
+  only gap was that these totals could not be split between issuer work and
+  local persistence.
+- **Root cause.** Unresolved. No matching persisted spans were found, and the
+  callback remainder includes issuer middleware and external metadata work, so
+  neither a storage nor an issuer bottleneck is proven.
+- **Fix.** Added privacy-safe `mcp.oidc.timing` telemetry for the fixed
+  `/authorize`, `/authorize/:uid`, and `/token` callbacks (see
+  [MCP authorization timing](mcp.md)). For the general web completion log,
+  those paths no longer have their query string parsed or carried into the
+  log; for the HTTP-duration metric, which already excluded the query
+  string, the route label is now the same fixed path instead of the raw
+  resume path, so the dynamic `:uid` value no longer becomes a label. No
+  authorization, protocol, session, or database behavior changed.
+- **Remaining risk and follow-up.** Compare `oidc_duration_ms` with
+  `oidc_persistence_ms` by route and outcome at the next slow occurrence; do
+  not tune storage or issuer settings from the pre-telemetry totals alone.
 
 ## 2026-12-12 (UTC) — Analytics worker blocked the live sink and provider inventory counts diverged
 
@@ -262,6 +317,25 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   waited in the dashboard queue. After a release, compare foreground delivery,
   the same count query's wait and execution time, and dashboard queue wait.
   [Loading performance runbook](performance/loading-performance-runbook.md).
+
+## 2026-12-13 (UTC) — Slow native Apple sign-in, bottleneck unknown
+
+- **Evidence.** A native Apple sign-in succeeded in 1024 ms at 03:51:16.811 UTC
+  with no retained child spans. A later success at 06:32:57 UTC took 375 ms
+  logged (376 ms trace, 298 ms outbound). Existing logs timed only the whole
+  operation, so the slow stage was not identifiable. No client-side cause
+  beyond the server wait was established.
+- **Diagnostics added.** The [native Apple handler](../packages/server/src/routes/auth/apple-native.ts)
+  now logs rounded `appleValidationMs` (Apple exchange plus local signing and
+  parsing), `identityLookupMs`, `transactionMs`, and `sessionCreationMs`
+  on success, with fixed messages that carry no account ID or raw error text.
+  `transactionMs` covers the whole fenced transaction including both
+  write-fence locks, user resolution, session creation, and commit, and
+  `sessionCreationMs` is the nested session portion of it.
+- **Follow-up.** The bottleneck is still unknown. After release, check the
+  next slow occurrence in `dofek-web` success events by projecting the four
+  numeric fields from `attributes.custom` and comparing them with a normal
+  sign-in.
 
 ## 2026-12-11 UTC — Slow session check during a mobile Settings load
 
@@ -537,6 +611,35 @@ server pause still needs independent confirmation.
   [Portable worker startup](../src/jobs/portable-sync-worker.ts)
   · [PR #3655](https://github.com/Asherlc/dofek/pull/3655)
   · [Verified production rollout](https://github.com/Asherlc/dofek/actions/runs/48378622779/job/148583057417).
+
+## 2026-12-13 — iPhone freeze telemetry for DOFEK-MOBILE-1P and DOFEK-MOBILE-3G
+
+- **Reported behavior.** During each reported freeze, the iPhone app briefly
+  stopped responding to input. The reports do not establish which action was
+  interrupted. No mitigation or fix for either freeze is verified. This
+  change adds diagnostics only.
+- **Evidence and unresolved cause.** No root cause is established for either
+  freeze. DOFEK-MOBILE-1P on 1d0ccca98 surfaced a system event-loop wait
+  about six seconds after app start before #3634. DOFEK-MOBILE-3G on
+  386218351 included app_hang_timeline and a roughly 1.07 s MetricKit hang,
+  with UI frames but no confirmed blocking operation. DOFEK-MOBILE-1P
+  predates the lifecycle/route timeline, and DOFEK-MOBILE-3G's report window
+  and timeline use different clocks, so overlap cannot be inferred from the
+  existing reports.
+- **Telemetry added.** Startup phases (`javascript`, `authentication`,
+  `splash-hide`), real `service-bootstrap` work from the root layout, and
+  actual foreground-focus processing now record bounded latest start/end
+  offsets on the existing per-launch hang timeline. Generic startup
+  telemetry excludes `service-bootstrap`, and the synthetic skipped
+  service bootstrap emits nothing. See [app hang telemetry](../packages/mobile/modules/app-hang-telemetry/README.md#javascript-phases).
+- **Interpretation limits.** A start with no end at capture is a lead, not
+  proof of a blocked phase; writes are receipt-ordered but queued, only the
+  latest interval per phase is kept, and previous-process MetricKit reports
+  omit the timeline under Sentry Cocoa 9.34.0's scope guard
+  ([module README](../packages/mobile/modules/app-hang-telemetry/README.md#interpretation-limits)).
+- **Follow-up.** A new native build is required; do not ship this JavaScript
+  to older runtimes via OTA. After release, check the next DOFEK-MOBILE-1P/3G
+  event for same-process phase intervals before attributing a cause.
 
 ## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
 
@@ -873,6 +976,19 @@ server pause still needs independent confirmation.
 - **Remaining risk.** The production requests' exact encoded sizes and a later
   successful sync remain unverified. Confirm production recovery after deployment.
 
+## 2026-12-13 (UTC) — Slow visible display waits were not attributable from HTTP timing
+
+Client telemetry had no signal joining screen visibility to whether usable content was on screen.
+From 2026-12-12 08:00 to 2026-12-13 16:06 UTC, 11 successful HTTP requests involving findings took more than 100 ms.
+Four of those requests took at least 1 second and the first slow findings log line was at 23:33:00.825 UTC on 2026-12-12.
+Slow agenda loads were a separate observation and are not included in the 11 findings total.
+HTTP timing alone does not show the platform or whether the screen was visible or already showed usable data.
+The original user impact and the cause of the slow findings requests are unknown.
+The [client_display_wait tracker](../packages/telemetry/src/display-wait.ts) records at most one event per segment lasting at least 1 second.
+Each event carries only surface, state, outcome and a duration bucket as its measurement properties.
+Those four properties are the measurement itself while SDK transport metadata remains separate delivery context around the event.
+After release, group web PostHog and mobile Axiom events primarily by state and then by surface, outcome and duration to see visible waiting separately from refresh and inactive time.
+
 ## 2026-12-04 — iOS dashboard connection loss triggered an issue alert
 
 - **Impact.** One production iOS user had a dashboard query fail on the
@@ -1119,6 +1235,34 @@ server pause still needs independent confirmation.
   passing on the deployed Machine version and Axiom events from both hosts.
   [Passing CI job](https://github.com/Asherlc/dofek/actions/runs/45409126832/job/138499652967)
   · [Host attribution query](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs)
+
+## 2026-12-13 (UTC) — Mobile Sleep screen cold-load delay from a shared tRPC batch
+
+A sanitized Axiom trace at 03:51:22 UTC showed the first slow parent at 4989 ms
+with five child handlers starting 8 ms later. Processing took 300 ms, stages
+1912 ms, analytics 2018 ms, consistency 3158 ms, and late workouts 4968 ms.
+The spans recorded [ClickHouse query slot acquisition](../packages/server/src/repositories/limited-activity-sensor-store.ts)
+before each operation. Late workouts waited 1954 ms and 807 ms while both slots
+were occupied and one request was queued. The child POSTs took 989 ms and 580 ms,
+and a 1948 ms HTTP span sat under analytics. Device frame and cache state were
+not observed.
+
+The user impact is a potential cold-load delay for the Sleep stage chart and
+the trend. Cached data follows normal loading rules. Web already streams its
+queries. The mobile link used one non-streamed batch for all five reads. The
+single response waited for the slowest read.
+
+The direct mobile fix routes recovery.sleepAnalytics and sleep.stagesByDate
+through the individual path in [trpc-links.ts](../packages/mobile/lib/trpc-links.ts)
+and keeps the other reads batched. Its [regression test](../packages/mobile/lib/trpc-links.test.ts)
+holds the late-workouts batch and asserts both chart records arrive first.
+In a synthetic replay stages moved from 4990 ms to 1929 ms and the trend from
+4990 ms to 2033 ms, with all 20 synthetic records identical in one replay per
+version. Three Sleep reads remain batched and finish near 5 s. The split adds
+two HTTP requests per cold load.
+
+Production follow-up should measure device cold-load timings and decide whether
+the remaining three reads need separate routing.
 
 ## 2026-11-23 — Sleep heart-rate refresh consumes ClickHouse CPU
 
@@ -42658,6 +42802,43 @@ Local qualification and CI are separate from production throughput acceptance. T
   HTTP breadcrumbs identified the operation and retry count, while the generic
   exception did not include provider request identifiers.
 
+## 2026-12-13 (UTC) — CocoaPods trunk source add failed in mobile CI
+
+- **Impact and evidence.** The
+  [failed watch `pod install`](https://github.com/Asherlc/dofek/actions/runs/49158436170/job/151222125289)
+  exited 1 after CocoaPods tried to clone the public CDN as a Git repository,
+  reporting only "Unable to add a source" without the underlying reason. No
+  production impact. All of these jobs ran on the same runner image
+  (20261123.0387.2). The failed and successful watch jobs also shared the same
+  Pods cache, while the successful iOS job used its own cache. Both successful
+  jobs completed cold CDN source adds in
+  [run 49153457099 watch job](https://github.com/Asherlc/dofek/actions/runs/49153457099/job/151205790406)
+  and [iOS job](https://github.com/Asherlc/dofek/actions/runs/49153457099/job/151205790420).
+- **Cause (unresolved).** In CocoaPods 1.17.0, `cdn_url?` returns false
+  silently on HTTP error, socket error, YAML syntax error, or metadata with
+  no latest version, and `create_source_with_url` tries to clone the source
+  with Git and wraps its failure without the inner reason unless verbose mode
+  is on
+  ([upstream `sources_manager.rb` lines 35-94](https://github.com/CocoaPods/CocoaPods/blob/1.17.0/lib/cocoapods/sources_manager.rb#L35-L94)).
+  The Git fallback shows the probe returned false and the add error was the
+  wrapped form, but which silent probe branch fired and why the add failed
+  remain unknown.
+- **Mitigation.** Both `pod install` steps in `build-mobile.yml` now preload
+  `packages/mobile/cocoapods-trunk-diagnostics.rb` by absolute path so Ruby
+  children keep working after `pod` changes directory. The observer writes
+  fixed `[cocoapods-trunk-diag]` lines to stderr for errors at the two manager
+  rescue sites for the exact public trunk URL. It does not change the install
+  or its exit status. The `probe=` field gives the reason the CDN check fell
+  back. The HTTP status is included only when it is safely available. The
+  `add=` field gives the Git or CDN add path. The `cause=` field gives the
+  immediate underlying system-call bucket. It gives `unknown` when there is
+  no specific cause.
+- **Remaining risk and recurrence check.** Errors outside the two rescue
+  sites keep their normal output and get no diagnostic line. An add error
+  that propagates unwrapped past the manager is one such case. If
+  `pod install` fails again, read the `[cocoapods-trunk-diag]` lines in the
+  "Install CocoaPods dependencies" step.
+
 ## 2026-12-07 (UTC) — GitHub Actions disruption delayed PR #3629 verification
 
 - **Impact and evidence.** GitHub reported Actions queueing and execution delays
@@ -43282,6 +43463,114 @@ mutation score to 100%. Both real migration tests passed.
   uncached procedure durations with standalone HTTP requests using the
   [loading runbook](performance/loading-performance-runbook.md).
 
+## 2026-12-12 (UTC) — HCP Terraform discovery blocked the server release
+
+- **Impact.** The automatic release for `3d96bacbb` stopped before the stack
+  update. Existing services were left in place.
+- **Evidence.** At 23:12 UTC the [Terraform job](https://github.com/Asherlc/dofek/actions/runs/49038553339/job/150839719546)
+  ran `terraform init -lock-timeout=5m`. Its first error was “Failed to request
+  discovery document” after four attempts to reach
+  `https://app.terraform.io/.well-known/terraform.json` timed out before
+  response headers. A read-only workstation request also timed out.
+- **Cause.** [HashiCorp](https://status.hashicorp.com/) reported suspending HCP
+  Terraform during its [security investigation](https://discuss.hashicorp.com/t/78844).
+  The timeout alone cannot establish customer data exposure.
+- **Mitigation and follow-up.** The release owner checked the live revision
+  and initiated a [stack-only release](https://github.com/Asherlc/dofek/actions/runs/49038905969)
+  for an unchanged infrastructure root. Keep infrastructure changes blocked
+  until service recovery, check for tenant notifications and review a fresh
+  plan against the authoritative state. Reconcile any pending deployment
+  against its originating attempt and live services before another release.
+- **Stack-only outcome.** The stack-only release's
+  [Login to GHCR step](https://github.com/Asherlc/dofek/actions/runs/49038905969/job/150847541381)
+  failed at 23:43:42 UTC with first fatal `Error response from daemon: Get
+  "https://ghcr.io/v2/": denied: denied`. The release owner confirmed GitHub
+  returned HTTP 401 for the configured `GHCR_TOKEN`. The reason remains
+  unknown. No stack apply or migrations ran.
+  Live web and worker remained `8691ee9bb`, and only the never-live
+  `8503954388` was marked inactive. The intended fix is a job-scoped
+  `GITHUB_TOKEN` with `packages: read`, validating a real image pull before
+  release per GitHub's
+  [container registry authentication guidance](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry).
+- **2026-12-13 UTC follow-up.** [Release 49044047951](https://github.com/Asherlc/dofek/actions/runs/49044047951)
+  used the job token from #3706 and successfully pulled and deployed
+  `3d96bacbb`. A repeat release skips an unchanged image. The proposed
+  [registry recovery procedure](../deploy/README.md#refresh-registry-access)
+  covers later pull failures after token expiry. It has not been run live.
+
+## 2026-12-12 (UTC) — PR cleanup failed to start on `pull_request_target`
+
+- The affected runs are
+  [PR cleanup](https://github.com/Asherlc/dofek/actions/runs/49038775138) and
+  [Dependabot](https://github.com/Asherlc/dofek/actions/runs/49040999776).
+  Both runs reported `startup_failure` before a job started, so there is no
+  failing command or log line. Four recent PR
+  cleanup runs failed to start on this event. Earlier `pull_request` runs
+  succeeded. The cause is unconfirmed. Check policy insights for GitHub's
+  [default event policy for affected public repositories](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+  before attributing these failures to it. No settings changed.
+- **Impact.** Previews may be retained and auto-merge may not run. The final
+  cleanup covers PRs closed during publication. Later closes still depend on
+  the close trigger. Verify end-to-end close cleanup before relying on it.
+- **2026-12-13 UTC follow-up.** [Another close run](https://github.com/Asherlc/dofek/actions/runs/49044032856)
+  reported `startup_failure` with zero jobs. The proposed [preview workflow](../.github/workflows/preview-closed.yml)
+  uses a permissionless `pull_request` close signal and verifies the live PR
+  on the default branch before deletion. Because GitHub can
+  [skip conflicted PRs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request),
+  the [publisher](../.github/workflows/publish-previews.yml) also checks
+  for missed closes every six hours. The read-only selector found two
+  candidates during validation. No objects were deleted. After merge, verify
+  removal of both preview prefixes for a conflicted close and retention for
+  a reopened PR. The
+  separate Dependabot workflow still uses `pull_request_target`.
+
+## 2026-12-13 UTC — Preview sweep test failed on Linux
+
+[Server unit tests](https://github.com/Asherlc/dofek/actions/runs/49150021891/job/151195008917)
+blocked PR #3702 during `pnpm exec vitest run --project unit --coverage`.
+The first fatal error was `bash: line 29: /dev/stdout: No such device or address`.
+The test pointed `GITHUB_OUTPUT` at the [Node child process pipe](https://nodejs.org/api/child_process.html#optionsstdio).
+Bash on Linux could not reopen it for append. The same test passed locally on
+macOS and reproduced the error in a Linux container. With a temporary file
+matching [GitHub step outputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-output-parameter),
+all six preview tests passed in the same Linux environment. Verify future
+shell fixture changes on Linux. No production objects were affected.
+
+## 2026-12-12 — iOS CI failed during ReachabilitySwift resolution
+
+The [iOS Native Build](https://github.com/Asherlc/dofek/actions/runs/49006720946/job/150736496810)
+blocked the mobile and overall CI gates before compilation. There was no
+production rollout. During `cd packages/mobile/ios && pod install`, CocoaPods
+reported `[!] CDN: trunk Repo update failed - 21 error(s):`. All 21 failures
+were DNS errors resolving `cdn.jsdelivr.net` for ReachabilitySwift podspecs.
+The cause of the runner's DNS failure remains unknown.
+
+[Expo Updates 58.0.23](https://github.com/expo/expo/blob/e9871f12a66edbf77a7ea798d81903483fc40069/packages/expo-updates/ios/EXUpdates.podspec#L51)
+declares ReachabilitySwift without a source, so a cold
+[CocoaPods resolver](https://github.com/CocoaPods/Core/blob/1.16.2/lib/cocoapods-core/cdn_source.rb#L107-L142)
+requested every missing version. The [Expo configuration](../packages/mobile/app.json)
+now selects the [5.2.4 source commit](https://github.com/ashleymills/Reachability.swift/commit/21d1dc412cfecbe6e34f1f4c4eb88d3f912654a6).
+A clean prebuild and empty CocoaPods cache resolved that commit without
+fetching ReachabilitySwift specs from the CDN. GitHub access is still required.
+Recheck the source pin when upgrading Expo Updates.
+
+## 2026-12-12 — Historical infrastructure artifacts in version control
+
+The deployment audit found saved Terraform plans and a state backup in public
+Git history. Saved operational files had been committed without a tracked-file
+gate. Credential exposure is confirmed. Unauthorized use and user impact are
+unknown. Removed saved artifacts and obsolete encrypted configuration on the
+remediation branch. CI now rejects these files. An offline comparison with
+verified historical snapshots confirmed that some credentials remained in
+use. GitHub acknowledged revocation requests. Production OIDC access was
+restricted at the issuer. Two main CI runs authenticated after the change.
+New telemetry credentials were provisioned. Confirm issuer-side retirement,
+verify the first rollout, rotate remaining credentials and audit access logs.
+Treat earlier configuration encrypted with a compromised key as exposed.
+Deleting files from the branch leaves historical copies accessible. Coordinate
+any history cleanup separately after rotation. See GitHub's
+[sensitive data remediation guidance](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository).
+
 ## 2026-12-11 (Pacific, 2026-12-12 UTC) — First-release latency and repeated discovery failure
 
 - **Latency.** At 01:17–01:18 UTC the first release `f3fbe6ea1` produced five
@@ -43372,3 +43661,22 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   status while counts are held. Verify provider counts load after
   the next mobile release and that no further 400 responses occur
   for this procedure.
+
+## 2026-12-13 (UTC) — WHOOP encryption timeout misclassified as disconnect
+
+- **Impact and evidence.** An active init joined an automatic connection.
+  The native journal showed `CBErrorDomain` code 15 while `connecting`,
+  before service discovery, and streaming was subsequently reached.
+  The handler classified code 15 as `DISCONNECTED` instead of the
+  existing link-timeout classification. No sustained streaming is claimed.
+- **Cause.** Apple defines this code as
+  [encryption timeout](https://developer.apple.com/documentation/corebluetooth/cberror-swift.struct/code/encryptiontimedout),
+  but the handler mapped only connection-timeout code 6 in
+  `CBErrorDomain` to `.coreBluetoothTimeout`.
+- **Fix.** Map code 15 in `CBErrorDomain` to the existing
+  `.coreBluetoothTimeout` classification in
+  [WhoopBleConnectionManager+CoreBluetooth.swift](../packages/mobile/modules/whoop-ble/ios/WhoopBleConnectionManager+CoreBluetooth.swift),
+  preserving other errors, timing, and recovery.
+- **Follow-up.** Pending native release and field verification: after
+  release, confirm code 15 is classified as the existing link timeout
+  and that streaming is reached after such an interruption.

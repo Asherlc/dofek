@@ -1,6 +1,7 @@
 import type { BeforeSendFn } from "posthog-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  captureDisplayWait,
   capturePageLoad,
   capturePageView,
   disablePostHogForAccountErasure,
@@ -219,6 +220,76 @@ describe("page load export", () => {
     });
     const properties = vi.mocked(posthog.capture).mock.calls[0]?.[1];
     expect(properties).not.toHaveProperty("section");
+  });
+});
+
+describe("client_display_wait export", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(posthog.has_opted_out_capturing).mockReturnValue(false);
+  });
+
+  it("exports only the allowlisted fields with a fixed non-person distinct_id", () => {
+    initPostHog();
+    const beforeSend = vi.mocked(posthog.init).mock.calls.at(-1)?.[1]?.before_send;
+    if (typeof beforeSend !== "function") throw new Error("Expected a before_send callback");
+
+    const exported = beforeSend({
+      event: "client_display_wait",
+      uuid: "event-id",
+      properties: {
+        surface: "overview",
+        state: "waiting",
+        outcome: "ready",
+        duration: "1-2s",
+        token: "public-api-key",
+        distinct_id: "account-id",
+        $current_url: "https://dofek.fit/dashboard?date=private",
+        $referrer: "private",
+        accountId: "account-id",
+        queryKey: "private",
+        $set: { email: "private" },
+      },
+      $set: { email: "private" },
+    });
+
+    expect(exported).toStrictEqual({
+      event: "client_display_wait",
+      uuid: "event-id",
+      properties: {
+        surface: "overview",
+        state: "waiting",
+        outcome: "ready",
+        duration: "1-2s",
+        token: "public-api-key",
+        distinct_id: "dofek-client-display-wait-aggregate",
+        $process_person_profile: false,
+      },
+    });
+  });
+
+  it("captures only the fixed fields and drops opted-out events", () => {
+    captureDisplayWait({
+      surface: "sleep",
+      state: "refresh",
+      outcome: "failure",
+      duration: "5s+",
+    });
+    expect(posthog.capture).toHaveBeenCalledExactlyOnceWith("client_display_wait", {
+      surface: "sleep",
+      state: "refresh",
+      outcome: "failure",
+      duration: "5s+",
+    });
+
+    vi.mocked(posthog.has_opted_out_capturing).mockReturnValue(true);
+    captureDisplayWait({
+      surface: "sleep",
+      state: "refresh",
+      outcome: "failure",
+      duration: "5s+",
+    });
+    expect(posthog.capture).toHaveBeenCalledTimes(1);
   });
 });
 
