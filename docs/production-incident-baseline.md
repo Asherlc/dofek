@@ -188,6 +188,13 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   runner DNS cause remains unresolved. Verify the hosted `pod install`.
   No bypass was used.
 
+## 2026-12-13 (UTC) — Activity image request lacked a phase breakdown
+
+- **Impact.** At 03:51:30 UTC two standalone `activity.images` requests were reported at 281 ms and 241 ms. Initial group resolution precedes the remaining owned lookup. That left 263 ms and 232 ms after resolution. Axiom had one group resolution and one HTTP completion per request. The delay source is unresolved. A user could have waited for visible photos.
+- **Evidence.** A structured log search over 03:51:28–34 UTC found two records with aggregate durations only. Trace and error-reporting searches had no phase breakdown. No earlier phase signal was available.
+- **Change.** Successful activity image requests now emit one structured timing event. The event records elapsed time for member lookup, image records, storage comparison and signing. It carries no request, image or metadata values. Response and error behavior are unchanged.
+- **Next check.** After release, search dofek-logs for body equal to activity.images.timing and compare memberLookupMs, imageRecordsMs, comparisonMs and signingMs under attributes.custom with the aggregate durations. This is a diagnostic signal only. No speedup is claimed.
+
 ## 2026-12-13 (UTC) — Slow findings requests during and outside a queue burst
 
 - **Impact.** Unknown. Axiom covered standalone `insights.findings` from

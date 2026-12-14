@@ -5,6 +5,7 @@ import { executeWithSchema } from "dofek/db/execute-with-schema";
 import { captureException } from "dofek/lib/error-reporting";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
+import { logger } from "../logger.ts";
 
 const sourceSchema = z.object({
   activityId: z.string().nullable(),
@@ -134,6 +135,9 @@ async function listOwnedImages(
   );
   return { images, coverage, acquisition };
 }
+
+type ActivityTiming = { memberLookupMs: number; imageRecordsMs: number };
+
 export async function getOwnedActivityImages(
   id: string,
   deps: {
@@ -143,29 +147,45 @@ export async function getOwnedActivityImages(
     readImage(key: string): Promise<Uint8Array>;
   },
 ) {
+  const started = performance.now();
   const members = await deps.members(id);
+  const afterMembers = performance.now();
   if (!members?.length) throw new TRPCError({ code: "NOT_FOUND", message: "Activity not found" });
   const result = await deps.read(members);
-  return signStoredImages(result, deps);
+  const afterRecords = performance.now();
+  return signStoredImages(result, deps, {
+    memberLookupMs: afterMembers - started,
+    imageRecordsMs: afterRecords - afterMembers,
+  });
 }
 
 export async function signStoredImages(
   result: ImageReadResult,
   deps: { sign(key: string): Promise<string>; readImage(key: string): Promise<Uint8Array> },
-  owner: "activity" | "climbing" = "activity",
+  context: "climbing" | ActivityTiming,
 ) {
   try {
+    const comparisonStart = performance.now();
     const images = await consolidateActivityImageCopies(result.images, deps.readImage);
-    return {
-      ...result,
-      images: await Promise.all(
-        images.map(async ({ objectKey, ...image }) => ({
-          ...image,
-          url: await deps.sign(objectKey),
-        })),
-      ),
-    };
+    const afterComparison = performance.now();
+    const comparisonMs = afterComparison - comparisonStart;
+    const signedImages = await Promise.all(
+      images.map(async ({ objectKey, ...image }) => ({
+        ...image,
+        url: await deps.sign(objectKey),
+      })),
+    );
+    if (context !== "climbing") {
+      logger.info("activity.images.timing", {
+        memberLookupMs: context.memberLookupMs,
+        imageRecordsMs: context.imageRecordsMs,
+        comparisonMs,
+        signingMs: performance.now() - afterComparison,
+      });
+    }
+    return { ...result, images: signedImages };
   } catch (error) {
+    const owner = context === "climbing" ? "climbing" : "activity";
     captureException(error, { tags: { context: `${owner}-photos` } });
     throw new TRPCError({
       code: "INTERNAL_SERVER_ERROR",
