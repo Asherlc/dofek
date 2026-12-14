@@ -76,6 +76,8 @@ jobs:
       - uses: ./.github/actions/setup-node-pnpm
       - name: Test native Apple diagnostic privacy
         run: pnpm tsx scripts/test-apple-auth-diagnostics.ts
+      - name: Test CocoaPods trunk diagnostics
+        run: RUBYOPT="-r$GITHUB_WORKSPACE/packages/mobile/cocoapods-trunk-diagnostics.rb${RUBYOPT:+ $RUBYOPT}" pod ipc podfile packages/mobile/cocoapods-trunk-diagnostics.test.rb
       - uses: ./.github/actions/setup-ccache
         with:
           cache-key-prefix: ccache-ios
@@ -95,7 +97,7 @@ jobs:
           key: deriveddata-v2-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'packages/mobile/plugins/Sentry.podspec', 'pnpm-lock.yaml', 'packages/mobile/modules/*/ios/**/*.swift', 'packages/mobile/modules/*/ios/**/*.m', 'packages/mobile/modules/*/ios/**/*.h') }}
           restore-keys: deriveddata-v2-
       - name: Install CocoaPods dependencies
-        run: cd packages/mobile/ios && pod install
+        run: cd packages/mobile/ios && RUBYOPT="-r$GITHUB_WORKSPACE/packages/mobile/cocoapods-trunk-diagnostics.rb${RUBYOPT:+ $RUBYOPT}" pod install
       - name: Set build number
         if: github.event_name != 'pull_request'
         run: |
@@ -206,7 +208,7 @@ jobs:
           key: pods-watch-v2-xcode-27.2-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'packages/mobile/plugins/Sentry.podspec', 'packages/mobile/targets/DofekWatch/pods.rb', 'pnpm-lock.yaml') }}
           restore-keys: pods-watch-v2-xcode-27.2-
       - name: Install CocoaPods dependencies
-        run: cd packages/mobile/ios && pod install
+        run: cd packages/mobile/ios && RUBYOPT="-r$GITHUB_WORKSPACE/packages/mobile/cocoapods-trunk-diagnostics.rb${RUBYOPT:+ $RUBYOPT}" pod install
       - name: Validate Watch target
         run: |
           set -euo pipefail
