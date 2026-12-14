@@ -174,7 +174,10 @@ export default function BluetoothDeviceDetailScreen() {
         await loadDevice();
       } catch (actionError: unknown) {
         captureException(actionError, {
-          source: `bluetooth-device-detail-${action}`,
+          source:
+            device.kind === "whoop" && action === "connect"
+              ? "whoop-ble-manual-connect"
+              : `bluetooth-device-detail-${action}`,
           deviceKind: device.kind,
         });
         if (mounted.current) {

@@ -125,12 +125,12 @@ struct WhoopUploadOutcome {
         return networkError.domain == NSURLErrorDomain && networkError.code == NSURLErrorNetworkConnectionLost
     }
 
-    /// A validated acknowledgment carried by a lost-connection completion is
-    /// reported with its final outcome, but must not replace `lastError`: a
-    /// retirement/cleanup failure recorded there is more important.
-    func acknowledgedTransportError(_ error: Error?) -> Error? {
-        guard let error, acknowledgmentValidated else { return nil }
-        return WhoopUploadTelemetry.adding(sentryData, to: error)
+    var isExpectedConnectionInterruption: Bool {
+        guard let domain = transportErrorDomain,
+              let code = transportErrorCode,
+              stage == "transport_error",
+              domain == NSURLErrorDomain else { return false }
+        return code == NSURLErrorNetworkConnectionLost || code == NSURLErrorNotConnectedToInternet
     }
 
     var isValidatedHttp5xxRejection: Bool {

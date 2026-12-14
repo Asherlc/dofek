@@ -43827,3 +43827,20 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
 - **Follow-up.** Pending native release and field verification: after
   release, confirm code 15 is classified as the existing link timeout
   and that streaming is reached after such an interruption.
+
+## 2026-12-14 (UTC) — WHOOP interruptions triggered extra alerts
+
+- **Impact and evidence.** Routine iPhone connection losses raised error
+  reports. One confirmed upload had already left the queue. Another stayed
+  queued while offline. Regression tests also reproduced an alert when a
+  strap disconnected during a connection attempt.
+- **Cause and fix.** The [uploader](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift)
+  reported both the interrupted transfer and any separate cleanup failure.
+  It now keeps diagnostics for lost connections and offline transfers while
+  reporting real failures. The [classifier](../packages/telemetry/src/handled-failure.ts)
+  recognizes disconnects only during WHOOP connection attempts.
+- **Verification and follow-up.** Tests confirmed receipt handling, retry
+  and queue persistence across SQLite reopen, and a single report for failed
+  cleanup. Older
+  builds can still alert. After a native release, check the connection
+  journal for reconnection and upload outcomes for successful retries.

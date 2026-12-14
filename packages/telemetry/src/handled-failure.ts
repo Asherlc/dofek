@@ -7,6 +7,7 @@ type HandledFailure =
   | "network_failure"
   | "bluetooth_timeout"
   | "bluetooth_link_timeout"
+  | "bluetooth_disconnected"
   | "http_5xx";
 
 /** Typed HTTP response failure carrying a status from an actual Response. */
@@ -146,12 +147,19 @@ export function classifyHandledFailure(error: unknown, source?: string): Handled
         // A structured server response may contain the same text as a local fetch error.
         return current.cause === undefined ? kind : null;
       }
-      if (
-        (source === "whoop-ble-init-sync" || source === "whoop-ble-foreground-sync") &&
-        "code" in current
-      ) {
-        if (current.code === "TIMEOUT") kind ??= "bluetooth_timeout";
-        if (current.code === "WHOOP_BLE_CONNECTION_TIMEOUT") kind ??= "bluetooth_link_timeout";
+      const automaticWhoopConnect =
+        source === "whoop-ble-init-sync" || source === "whoop-ble-foreground-sync";
+      if ("code" in current) {
+        if (
+          current.code === "DISCONNECTED" &&
+          (automaticWhoopConnect || source === "whoop-ble-manual-connect")
+        ) {
+          kind ??= "bluetooth_disconnected";
+        }
+        if (automaticWhoopConnect) {
+          if (current.code === "TIMEOUT") kind ??= "bluetooth_timeout";
+          if (current.code === "WHOOP_BLE_CONNECTION_TIMEOUT") kind ??= "bluetooth_link_timeout";
+        }
       }
       if (current instanceof HttpResponseError) {
         if (isHttpServerErrorStatus(current.status)) kind ??= "http_5xx";

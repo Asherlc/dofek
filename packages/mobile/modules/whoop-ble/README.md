@@ -494,8 +494,12 @@ may omit both fields, and a process restart resets recovery attribution.
 
 The native uploader records `whoop.upload.connection_loss` for each accepted
 URLSession path callback with `NSURLErrorNetworkConnectionLost`. A drop with a
-pending sibling keeps its diagnostic outcome and breadcrumb. Terminal drops
-and unexpected transport errors also report an exception. When the affected
+pending sibling keeps its diagnostic outcome and breadcrumb. The uploader
+keeps diagnostics for lost connections (`-1005`) and offline transfers
+(`-1009`) without sending Sentry errors. Only pending batches retry. Only a
+matching complete sensor receipt under `-1005` can retire the reservation.
+Unexpected transport errors and cleanup failures still report an exception.
+When the affected
 reservation's acknowledgment commits, the uploader emits
 `whoop.upload.connection_loss.recovered` once and
 records `whoop.upload.connection_loss.recovery_duration` in seconds from its

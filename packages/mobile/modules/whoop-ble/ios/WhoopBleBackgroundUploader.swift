@@ -370,9 +370,10 @@ final class WhoopBleBackgroundUploader: NSObject {
             nextPartial = false
         } catch {
             let operationalHTTPRejection = metrics.recordOperationalHTTPRejection(outcome)
+            let reportToSentry = !operationalHTTPRejection && !(error is WhoopUploadExecutionError)
+                && outcome?.isExpectedConnectionInterruption != true
             reportCompletionFailure(
-                identity: identity, error: error, outcome: &outcome,
-                reportToSentry: !operationalHTTPRejection && !(error is WhoopUploadExecutionError))
+                identity: identity, error: error, outcome: &outcome, reportToSentry: reportToSentry)
         }
         if let outcome, outcome.stage == "outbox_retired" || outcome.stage == "outbox_already_absent" {
             reportOutcome(outcome)
@@ -381,7 +382,6 @@ final class WhoopBleBackgroundUploader: NSObject {
             if let outcome { reportOutcome(outcome) }
             record(cleanupError, outcome: outcome)
         }
-        if let error = outcome?.acknowledgedTransportError(error) { reportError(error) }
     }
 
     private func record(_ error: Error, outcome: WhoopUploadOutcome? = nil, reportToSentry: Bool = true) {

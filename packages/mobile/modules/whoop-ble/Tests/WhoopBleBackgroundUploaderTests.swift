@@ -218,28 +218,34 @@ extension WhoopBleBackgroundUploaderTests {
     }
 
     func testConnectionLossRetainsReservationAndUsesExistingRetryBackoff() throws {
-        var now = Date(timeIntervalSince1970: 1_800_000_000)
-        var errors: [Error] = []
-        let (uploader, store, transport) = try setup(reportError: { errors.append($0) }, now: { now })
-        try uploader.append(deviceId: "a", samplesByStream: [.realtime: Array(repeating: rows[0], count: 500)])
-        try settle(uploader)
-        let identity = try XCTUnwrap(transport.requests.first?.2)
-        transport.fail(0, error: URLError(.networkConnectionLost))
-        try settle(uploader)
-        XCTAssertEqual(errors.count, 1)
-        XCTAssertEqual(try uploader.diagnostics()["http5xxResponseCount"] as? Int, 0)
-        XCTAssertTrue(transport.tasks.isEmpty)
-        XCTAssertNotNil(try uploader.diagnostics()["lastUploadError"] as? String)
-        now.addTimeInterval(5)
-        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
-        try settle(uploader)
-        XCTAssertEqual(transport.requests.count, 1)
-        now.addTimeInterval(26)
-        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
-        try settle(uploader)
-        XCTAssertEqual(transport.requests.count, 2)
-        XCTAssertEqual(transport.requests.last?.2, identity)
-        XCTAssertEqual(try store.pendingBatches().count, 1)
+        for errorCode in [URLError.Code.networkConnectionLost, .notConnectedToInternet] {
+            var now = Date(timeIntervalSince1970: 1_800_000_000)
+            var errors: [Error] = []
+            let (uploader, store, transport) = try setup(reportError: { errors.append($0) }, now: { now })
+            try uploader.append(deviceId: "a", samplesByStream: [.realtime: Array(repeating: rows[0], count: 500)])
+            try settle(uploader)
+            let identity = try XCTUnwrap(transport.requests.first?.2)
+            let body = try XCTUnwrap(transport.requests.first?.1)
+            let pendingId = try XCTUnwrap(store.pendingBatches().first?.id)
+            transport.fail(0, error: URLError(errorCode))
+            try settle(uploader)
+            XCTAssertTrue(errors.isEmpty, "\(errorCode)")
+            XCTAssertEqual(try uploader.diagnostics()["http5xxResponseCount"] as? Int, 0, "\(errorCode)")
+            XCTAssertTrue(transport.tasks.isEmpty, "\(errorCode)")
+            XCTAssertNotNil(try uploader.diagnostics()["lastUploadError"] as? String, "\(errorCode)")
+            now.addTimeInterval(5)
+            try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
+            try settle(uploader)
+            XCTAssertEqual(transport.requests.count, 1, "\(errorCode)")
+            now.addTimeInterval(26)
+            try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
+            try settle(uploader)
+            XCTAssertEqual(transport.requests.count, 2, "\(errorCode)")
+            XCTAssertEqual(transport.requests.last?.2, identity, "\(errorCode)")
+            XCTAssertEqual(try store.pendingBatches().count, 1, "\(errorCode)")
+            let reopened = try WhoopBleSampleStore(directory: body.deletingLastPathComponent().deletingLastPathComponent())
+            XCTAssertEqual(try reopened.pendingBatches().first?.id, pendingId, "\(errorCode)")
+        }
     }
 
     func testConfigurationRefreshesRestoredReservationWithCurrentCredentials() throws {

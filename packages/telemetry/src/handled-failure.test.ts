@@ -393,6 +393,8 @@ describe("classifyHandledFailure", () => {
     Object.assign(new Error("The connection has timed out unexpectedly."), {
       code: "WHOOP_BLE_CONNECTION_TIMEOUT",
     });
+  const nativeWhoopDisconnected = () =>
+    Object.assign(new Error("Peripheral disconnected"), { code: "DISCONNECTED" });
 
   it.each(["whoop-ble-init-sync", "whoop-ble-foreground-sync"])(
     "classifies the native WHOOP BLE connection timeout under %s",
@@ -405,6 +407,33 @@ describe("classifyHandledFailure", () => {
     },
   );
 
+  it.each(["whoop-ble-init-sync", "whoop-ble-foreground-sync", "whoop-ble-manual-connect"])(
+    "classifies a typed DISCONNECTED error under %s",
+    (source) => {
+      expect(classifyHandledFailure(nativeWhoopDisconnected(), source)).toBe(
+        "bluetooth_disconnected",
+      );
+      expect(
+        classifyHandledFailure(new Error("connect", { cause: nativeWhoopDisconnected() }), source),
+      ).toBe("bluetooth_disconnected");
+    },
+  );
+
+  it.each([
+    undefined,
+    "react-query",
+    "bluetooth-device-detail-connect",
+    "whoop-ble-start-streaming",
+    "whoop-ble-native-capture",
+  ])("retains a typed DISCONNECTED outside the approved WHOOP connect sources (%s)", (source) => {
+    expect(classifyHandledFailure(nativeWhoopDisconnected(), source)).toBeNull();
+  });
+
+  it("retains a WHOOP timeout as reportable at whoop-ble-manual-connect", () => {
+    expect(classifyHandledFailure(nativeWhoopTimeout(), "whoop-ble-manual-connect")).toBeNull();
+    expect(classifyHandledFailure(coreBluetoothTimeout(), "whoop-ble-manual-connect")).toBeNull();
+  });
+
   it.each([undefined, "react-query", "whoop-ble-start-streaming", "whoop-ble-native-capture"])(
     "retains the WHOOP timeout outside the approved connection sources (%s)",
     (source) => {
@@ -415,16 +444,6 @@ describe("classifyHandledFailure", () => {
 
   it.each([
     ["message only", new Error("Connection timed out")],
-    [
-      "the Core Bluetooth message with a generic disconnect code",
-      Object.assign(new Error("The connection has timed out unexpectedly."), {
-        code: "DISCONNECTED",
-      }),
-    ],
-    [
-      "a different native code",
-      Object.assign(new Error("Connection timed out"), { code: "DISCONNECTED" }),
-    ],
     ["a non-Error object", { code: "TIMEOUT", message: "Connection timed out" }],
   ])("retains the %s without a typed native TIMEOUT Error", (_label, error) => {
     expect(classifyHandledFailure(error, "whoop-ble-init-sync")).toBeNull();
@@ -438,6 +457,31 @@ describe("classifyHandledFailure", () => {
           cause: new Error("Failed to write value."),
         }),
         "whoop-ble-init-sync",
+      ),
+    ).toBeNull();
+  });
+
+  it.each(["whoop-ble-init-sync", "whoop-ble-manual-connect"])(
+    "retains an untyped DISCONNECTED failure at %s",
+    (source) => {
+      expect(
+        classifyHandledFailure(
+          { code: "DISCONNECTED", message: "Peripheral disconnected" },
+          source,
+        ),
+      ).toBeNull();
+      expect(classifyHandledFailure(new Error("Peripheral disconnected"), source)).toBeNull();
+    },
+  );
+
+  it("keeps an unexpected underlying cause reportable under a typed DISCONNECTED", () => {
+    expect(
+      classifyHandledFailure(
+        Object.assign(new Error("Peripheral disconnected"), {
+          code: "DISCONNECTED",
+          cause: new Error("Failed to write value."),
+        }),
+        "whoop-ble-manual-connect",
       ),
     ).toBeNull();
   });

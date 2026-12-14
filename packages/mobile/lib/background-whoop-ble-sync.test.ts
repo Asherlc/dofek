@@ -49,7 +49,9 @@ function deps() {
     startImuStreaming: vi.fn().mockResolvedValue(true),
     stopImuStreaming: vi.fn().mockResolvedValue(true),
     disconnect: vi.fn(),
-    addConnectionStateListener: vi.fn().mockReturnValue({ remove: vi.fn() }),
+    addConnectionStateListener: vi
+      .fn<WhoopBleSyncDeps["addConnectionStateListener"]>()
+      .mockReturnValue({ remove: vi.fn() }),
     retryConnection: vi.fn().mockResolvedValue(true),
   };
 }
@@ -554,5 +556,19 @@ describe("native WHOOP lifecycle", () => {
     expect(native.flushUploads).not.toHaveBeenCalled();
     expect(native.findWhoop).not.toHaveBeenCalled();
     expect(native.connect).not.toHaveBeenCalled();
+  });
+  it("records a streaming disconnect without an alert and reconnects on foreground", async () => {
+    const native = deps();
+    await initBackgroundWhoopBleSync(context, native);
+    const callback = native.addConnectionStateListener.mock.calls[0]?.[0];
+    assert.isDefined(callback);
+    callback({ state: "connected" });
+    native.getDataPathStats.mockClear();
+    callback({ state: "disconnected", error: "Peripheral disconnected" });
+    expect(native.getDataPathStats).toHaveBeenCalledOnce();
+    expect(telemetry.captureException).not.toHaveBeenCalled();
+    expect(Alert.alert).not.toHaveBeenCalled();
+    await stateChanged("active");
+    expect(native.connect).toHaveBeenCalledTimes(2);
   });
 });

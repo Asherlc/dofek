@@ -22,7 +22,7 @@ extension WhoopBleBackgroundUploaderTests {
             + "\"bufferInstanceId\":\"\(bufferInstanceId)\"}}}}"
     }
 
-    func testConnectionLostWithMatchingSensorRecordsReceiptRetiresBatchAndReportsTransportErrorOnce() throws {
+    func testConnectionLostWithMatchingSensorRecordsReceiptRetiresBatchWithoutReportingTransportError() throws {
         let instant = ContinuousClock.now
         var errors: [Error] = []
         var outcomes: [WhoopUploadOutcome] = []
@@ -58,17 +58,13 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(outcome.outboxState, "retired")
         XCTAssertTrue(outcome.transportConnectionLost)
         XCTAssertEqual(outcome.connectionLossRecoveryDuration, .zero)
-        XCTAssertEqual(errors.count, 1)
-        let capturedError = try XCTUnwrap(errors.first as NSError?)
-        XCTAssertEqual(capturedError.domain, NSURLErrorDomain)
-        XCTAssertEqual(capturedError.code, NSURLErrorNetworkConnectionLost)
-        let context = try XCTUnwrap(capturedError.userInfo[WhoopUploadTelemetry.contextKey] as? [String: Any])
-        XCTAssertEqual(context["batchIdentity"] as? String, identity)
-        XCTAssertEqual(context["stage"] as? String, "outbox_retired")
-        XCTAssertEqual(context["statusCode"] as? Int, 200)
-        XCTAssertEqual(context["responseOriginValidated"] as? Bool, true)
-        XCTAssertEqual(context["acknowledgmentValidated"] as? Bool, true)
-        XCTAssertEqual(context["outboxState"] as? String, "retired")
+        XCTAssertEqual(errors.count, 0)
+        XCTAssertEqual(outcome.sentryData["batchIdentity"] as? String, identity)
+        XCTAssertEqual(outcome.sentryData["stage"] as? String, "outbox_retired")
+        XCTAssertEqual(outcome.sentryData["statusCode"] as? Int, 200)
+        XCTAssertEqual(outcome.sentryData["responseOriginValidated"] as? Bool, true)
+        XCTAssertEqual(outcome.sentryData["acknowledgmentValidated"] as? Bool, true)
+        XCTAssertEqual(outcome.sentryData["outboxState"] as? String, "retired")
         XCTAssertEqual(outcome.attemptLogData?["uploadAttemptId"] as? String, attempt.id)
         XCTAssertEqual(outcome.attemptLogData?["transportErrorCode"] as? Int, NSURLErrorNetworkConnectionLost)
         XCTAssertNil(outcome.attemptLogData?["recoveredFromUploadAttemptId"] as? String)
@@ -97,7 +93,7 @@ extension WhoopBleBackgroundUploaderTests {
         transport.fail(0, error: URLError(.networkConnectionLost), uploadAttempt: failedAttempt)
         try settle(uploader)
         XCTAssertEqual(try store.pendingBatches().map(\.id), [batch.id])
-        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue(errors.isEmpty)
 
         instant = instant.advanced(by: .milliseconds(7_500))
         try uploader.flush()
@@ -121,12 +117,7 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(outcomes.last?.attemptLogData?["recoveredFromUploadAttemptId"] as? String, failedAttempt.id)
         XCTAssertEqual(outcomes.last?.attemptLogData?["transportErrorCode"] as? Int, NSURLErrorNetworkConnectionLost)
         XCTAssertEqual(outcomes.compactMap(\.connectionLossRecoveryDuration), [.milliseconds(7_500)])
-        XCTAssertEqual(errors.count, 2)
-        for error in errors {
-            let capturedError = try XCTUnwrap(error as NSError?)
-            XCTAssertEqual(capturedError.domain, NSURLErrorDomain)
-            XCTAssertEqual(capturedError.code, NSURLErrorNetworkConnectionLost)
-        }
+        XCTAssertTrue(errors.isEmpty)
 
         try uploader.flush()
         try settle(uploader)
@@ -161,11 +152,11 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(outcomes.first?.stage, "outbox_retired_cleanup_failed")
         XCTAssertEqual(outcomes.first?.outboxState, "retired")
         XCTAssertTrue(outcomes.first?.acknowledgmentValidated == true)
-        XCTAssertEqual(errors.count, 2)
-        XCTAssertTrue(errors.contains { ($0 as NSError).domain == cleanupError.domain && ($0 as NSError).code == cleanupError.code })
-        let transportError = try XCTUnwrap(errors.first { ($0 as NSError).code == NSURLErrorNetworkConnectionLost } as NSError?)
-        XCTAssertEqual(transportError.domain, NSURLErrorDomain)
-        let context = try XCTUnwrap(transportError.userInfo[WhoopUploadTelemetry.contextKey] as? [String: Any])
+        XCTAssertEqual(errors.count, 1)
+        let reportedError = try XCTUnwrap(errors.first as NSError?)
+        XCTAssertEqual(reportedError.domain, cleanupError.domain)
+        XCTAssertEqual(reportedError.code, cleanupError.code)
+        let context = try XCTUnwrap(reportedError.userInfo[WhoopUploadTelemetry.contextKey] as? [String: Any])
         XCTAssertEqual(context["stage"] as? String, "outbox_retired_cleanup_failed")
         XCTAssertEqual(context["outboxState"] as? String, "retired")
         XCTAssertEqual(try uploader.diagnostics()["lastUploadError"] as? String, "cleanup failed")
@@ -210,6 +201,8 @@ extension WhoopBleBackgroundUploaderTests {
                 responseURL: correctURL, error: connectionLost),
             SensorRecordsReceiptRejectionCase(name: "different transport error", stream: .sensorRecords, status: 200, body: validBody,
                 responseURL: correctURL, error: URLError(.timedOut)),
+            SensorRecordsReceiptRejectionCase(name: "not connected to internet error", stream: .sensorRecords, status: 200, body: validBody,
+                responseURL: correctURL, error: URLError(.notConnectedToInternet)),
             SensorRecordsReceiptRejectionCase(name: "non-sensorRecords stream", stream: .realtime, status: 200, body: validBody,
                 responseURL: correctURL, error: connectionLost),
         ]
@@ -243,11 +236,17 @@ extension WhoopBleBackgroundUploaderTests {
             XCTAssertEqual(outcome.stage, "transport_error", rejection.name)
             XCTAssertEqual(outcome.outboxState, "pending", rejection.name)
             XCTAssertFalse(outcome.acknowledgmentValidated, rejection.name)
-            XCTAssertEqual(errors.count, 1, rejection.name)
-            let capturedError = try XCTUnwrap(errors.first as NSError?, rejection.name)
             let expectedError = rejection.error as NSError
-            XCTAssertEqual(capturedError.domain, expectedError.domain, rejection.name)
-            XCTAssertEqual(capturedError.code, expectedError.code, rejection.name)
+            if expectedError.code == NSURLErrorTimedOut {
+                XCTAssertEqual(errors.count, 1, rejection.name)
+                let capturedError = try XCTUnwrap(errors.first as NSError?, rejection.name)
+                XCTAssertEqual(capturedError.domain, expectedError.domain, rejection.name)
+                XCTAssertEqual(capturedError.code, expectedError.code, rejection.name)
+            } else {
+                XCTAssertTrue(errors.isEmpty, rejection.name)
+            }
+            XCTAssertEqual(outcome.transportErrorDomain, expectedError.domain, rejection.name)
+            XCTAssertEqual(outcome.transportErrorCode, expectedError.code, rejection.name)
 
             try uploader.flush()
             try settle(uploader)

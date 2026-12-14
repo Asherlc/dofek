@@ -8,6 +8,20 @@ import SQLite3
 
 final class WhoopBleModuleConnectionManagerDelegateTests: XCTestCase {
     func testCoreBluetoothTimeoutRejectsWithDistinctExpoErrorCode() async throws {
+        try await assertConnectRejects(
+            cbErrorCode: CBError.Code.connectionTimeout.rawValue,
+            expectedCode: "WHOOP_BLE_CONNECTION_TIMEOUT"
+        )
+    }
+
+    func testCoreBluetoothPeripheralDisconnectedRejectsWithDisconnectedCode() async throws {
+        try await assertConnectRejects(
+            cbErrorCode: CBError.Code.peripheralDisconnected.rawValue,
+            expectedCode: "DISCONNECTED"
+        )
+    }
+
+    private func assertConnectRejects(cbErrorCode: Int, expectedCode: String) async throws {
         let (context, module) = try makeModule()
         let manager = module.connectionManager
         let peripheral = BridgeTestPeripheral()
@@ -24,7 +38,7 @@ final class WhoopBleModuleConnectionManagerDelegateTests: XCTestCase {
                 manager.bleQueue.async {
                     manager.handlePeripheralDisconnected(
                         peripheral,
-                        error: NSError(domain: CBErrorDomain, code: CBError.Code.connectionTimeout.rawValue)
+                        error: NSError(domain: CBErrorDomain, code: cbErrorCode)
                     )
                 }
             }
@@ -38,7 +52,7 @@ final class WhoopBleModuleConnectionManagerDelegateTests: XCTestCase {
             )
             """).ref()
         let code = try await runtime.execute { try rejection.take().asString() }
-        XCTAssertEqual(code, "WHOOP_BLE_CONNECTION_TIMEOUT")
+        XCTAssertEqual(code, expectedCode)
     }
 
     func testBatterySnapshotPreservesExplicitNullZeroAndFalseAcrossExpo() async throws {

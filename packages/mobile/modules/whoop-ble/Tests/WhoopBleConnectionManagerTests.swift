@@ -103,6 +103,7 @@ final class WhoopBleConnectionManagerTests: XCTestCase {
             (CBErrorDomain, CBError.Code.peripheralDisconnected.rawValue, "DISCONNECTED", .discoveringServices),
             (CBATTErrorDomain, CBError.Code.connectionTimeout.rawValue, "DISCONNECTED", .discoveringServices),
             (CBErrorDomain, CBError.Code.encryptionTimedOut.rawValue, "WHOOP_BLE_CONNECTION_TIMEOUT", .connecting),
+            (CBErrorDomain, CBError.Code.peripheralDisconnected.rawValue, "DISCONNECTED", .connecting),
             (CBATTErrorDomain, CBError.Code.encryptionTimedOut.rawValue, "DISCONNECTED", .connecting),
         ]
         for (domain, code, expectedRejectionCode, state) in cases {

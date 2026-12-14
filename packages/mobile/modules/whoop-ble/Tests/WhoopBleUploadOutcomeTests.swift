@@ -255,7 +255,7 @@ extension WhoopBleBackgroundUploaderTests {
         try settle(uploader)
 
         XCTAssertTrue(try store.pendingBatches().isEmpty)
-        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue(errors.isEmpty)
         XCTAssertEqual(outcomes.map(\.stage), ["transport_error"])
 
         try uploader.configure(userId: "bob", serverURL: "https://example.com", token: "token", headers: [:])
@@ -269,7 +269,7 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(outcomes.last?.stage, "outbox_retired")
         XCTAssertTrue(outcomes.compactMap(\.connectionLossRecoveryDuration).isEmpty)
         XCTAssertTrue(try store.pendingBatches().isEmpty)
-        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue(errors.isEmpty)
     }
 
     func testAccountAndServerBindingRotationClearLastUploadOutcome() throws {
