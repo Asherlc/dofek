@@ -13,12 +13,23 @@
   [SERVER-9E](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-9E)
   surfaced a lost session at 04:43:59 UTC, and
   [SERVER-84](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-84)
-  reported an analytics refresh aborted before completion at 05:38:06 UTC. In
-  read-only Kafka group checks at 14:26:52 and 14:27:11 UTC,
-  the live ClickHouse sink's committed offset stayed at 325290159 while lag
-  grew from 4,148,841 to 4,150,953 records. The live R2 archive advanced. This
-  shows delayed data in ClickHouse and no proof of loss.
-  [Freshness checks](metric-stream-redpanda-r2-runbook.md#freshness-checks).
+  reported an analytics refresh aborted before completion at 05:38:06 UTC.
+  The operator's filtered Kafka consumer group output from the
+  [freshness checks](metric-stream-redpanda-r2-runbook.md#freshness-checks)
+  lists each group, committed offset and lag in records under each UTC time.
+
+  ```text
+  2026-12-14T14:26:52Z
+  live-sink 325290159 4148841
+  live-archive 329438500 500
+  2026-12-14T14:27:11Z
+  live-sink 325290159 4150953
+  live-archive 329440596 516
+  ```
+
+  The ClickHouse offset (`live-sink`) stayed still as its backlog grew. The
+  R2 archive (`live-archive`) advanced. These readings show a delay in
+  ClickHouse. They cannot establish whether any data was lost.
 - **Ownership evidence.** [DOFEK-SERVER-83](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-83)
   regressed. Analytics and replay refused `metric-stream-source` through
   14:16:46 UTC, and the issue was still seen at 14:22:39 UTC on `3d96bacbb`.
