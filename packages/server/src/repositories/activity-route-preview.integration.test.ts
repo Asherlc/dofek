@@ -4,13 +4,31 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { z } from "zod";
 import { routeMapPreview } from "../lib/map-preview.ts";
 import { buildTestAnalyticsTableStatement } from "../routers/clickhouse-integration-test-models.ts";
-import { getActivityRoutePreviews } from "./activity-route-preview.ts";
+import { getActivityMapReadiness, getActivityRoutePreviews } from "./activity-route-preview.ts";
 
 describe("route preview index filtering", () => {
   const client = createClickHouseClientFromEnv();
   const database = `route_preview_${randomUUID().replaceAll("-", "")}`;
   const userId = "10000000-0000-4000-8000-000000000001";
   const requestedId = "20000000-0000-4000-8000-000000000001";
+  const entryId = "20000000-0000-4000-8000-000000000002";
+  const memberId = "40000000-0000-4000-8000-000000000001";
+
+  const store = {
+    async query<TSchema extends z.ZodType>(
+      schema: TSchema,
+      query: string,
+      params?: Record<string, unknown>,
+    ): Promise<z.infer<TSchema>[]> {
+      const result = await client.query<Record<string, unknown>>({
+        query: query.replaceAll("analytics.", `${database}.`),
+        format: "JSONEachRow",
+        query_params: params,
+        clickhouse_settings: { max_rows_to_read: 1024 },
+      });
+      return (await result.json()).map((row) => schema.parse(row));
+    },
+  };
 
   beforeAll(async () => {
     await client.command({ query: `CREATE DATABASE ${database}` });
@@ -19,6 +37,11 @@ describe("route preview index filtering", () => {
         "analytics.",
         `${database}.`,
       )} SETTINGS index_granularity = 64`,
+    });
+    await client.command({
+      query: `CREATE TABLE ${database}.activity_location_member_change
+        (member_activity_id UUID, user_id UUID, changed_at DateTime64(9, 'UTC'))
+        ENGINE = MergeTree ORDER BY (user_id, member_activity_id)`,
     });
     await client.command({
       query: `INSERT INTO ${database}.activity_location_sample
@@ -40,22 +63,6 @@ describe("route preview index filtering", () => {
   });
 
   it("reads only the requested route's index range and preserves its ordered preview", async () => {
-    const store = {
-      async query<TSchema extends z.ZodType>(
-        schema: TSchema,
-        query: string,
-        params?: Record<string, unknown>,
-      ): Promise<z.infer<TSchema>[]> {
-        const result = await client.query<Record<string, unknown>>({
-          query: query.replaceAll("analytics.", `${database}.`),
-          format: "JSONEachRow",
-          query_params: params,
-          clickhouse_settings: { max_rows_to_read: 1024 },
-        });
-        return (await result.json()).map((row) => schema.parse(row));
-      },
-    };
-
     expect(await getActivityRoutePreviews(store, userId, [requestedId])).toEqual(
       new Map([
         [
@@ -68,5 +75,13 @@ describe("route preview index filtering", () => {
         ],
       ]),
     );
+  });
+
+  it("bounds readiness reads and keys the result by the entry id", async () => {
+    expect(
+      await getActivityMapReadiness(store, userId, [
+        { id: entryId, routeActivityId: requestedId, memberActivityIds: [memberId] },
+      ]),
+    ).toEqual(new Map([[entryId, "awaiting_summary"]]));
   });
 });

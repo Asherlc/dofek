@@ -43066,6 +43066,31 @@ Local qualification and CI are separate from production throughput acceptance. T
   Dofek initiated the request.
   [WHOOP history telemetry](whoop-ble-protocol.md#reconnect-history-telemetry)
 
+## 2026-12-13 (UTC) — Activities list readiness read the full location table
+
+- **Symptoms.** Two `calendar.weekListV2` requests finished at 03:51:22.960
+  and 03:51:30.364 UTC. They took 1,615 and 2,553 ms, with 1,595 and
+  2,534 ms inside the procedure. Actual client display time is unknown.
+- **Evidence and cause.** For each request, the start of the
+  [map check](../packages/server/src/repositories/activity-route-preview.ts)
+  in ClickHouse query history was within 15 ms of its queue admission log.
+  The checks took 841 and 688 ms and each read 22,651,631 rows
+  (362,482,370 bytes). Queue waits totaled about zero and 445 ms respectively.
+  Other work also contributed to the delay. Joining on `(user_id, activity_id)`
+  alone did not restrict the scan to the requested routes. A
+  synthetic comparison on 2,097,152 rows returned identical results while
+  reading 2,097,154 rows before and 8,194 rows after an explicit key
+  restriction.
+- **Fix.** `getActivityMapReadiness` now adds `location.user_id = {userId:UUID}`
+  and `location.activity_id IN {routeActivityIds:Array(UUID)}` in `route_state`
+  while preserving `FINAL`. The original joins still enforce the same history
+  and hidden-entry rules. No settings changed. The
+  [integration regression](../packages/server/src/repositories/activity-route-preview.integration.test.ts)
+  reproduced the excessive read with TOO_MANY_ROWS at 8,192 rows over a 1,024
+  row bound before this predicate.
+- **Follow-up.** Release is pending. After rollout compare queue wait and
+  matching database rows read and procedure timing under comparable load.
+
 ## 2026-12-10 (UTC) — Climbing map hydration delays uncached Activities loads
 
 - **Symptoms and impact.** The user reported slow Activities loads. On
