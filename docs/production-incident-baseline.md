@@ -7,6 +7,93 @@
 - **Diagnostics added.** [`activity.merge`](../packages/server/src/routers/activity.ts) now logs one `activity.merge.timing` record per committed merge with `transactionMs` and `refreshSchedulingMs`. The fields are rounded `performance.now` durations with no user, activity, or job identifiers. A null analytics job still emits the record. [`activity.test.ts`](../packages/server/src/routers/activity.test.ts) covers distinct durations and the committed timeout/null-job path.
 - **Follow-up.** After release, compare the two fields with `trpc.slow_request` on the same trace. The record does not include queue execution or worker time. Behavior is unchanged and no performance improvement is claimed. See [Slow tRPC requests](axiom-observability-runbook.md#slow-trpc-requests).
 
+## 2026-12-14 (UTC) — PostgreSQL memory pressure interrupted an analytics build
+
+- **Impact and evidence.** At 04:40:43 UTC the kernel killed a PostgreSQL
+  backend with signal 9 during a nutrition read. Other sessions were terminated.
+  PostgreSQL was ready again at 04:40:44 UTC. Axiom recorded a mixed web batch
+  of 39,316 ms and `insights.compute` at 39,261 ms. The evidence does not tie
+  the exact request to a backend. The analytics worker's PostgreSQL connection
+  ended at 04:40:43.918 UTC.
+  [SERVER-9D](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-9D)
+  reported BLOCKED at 04:40:45 UTC,
+  [SERVER-9E](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-9E)
+  surfaced a lost session at 04:43:59 UTC, and
+  [SERVER-84](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-84)
+  reported an analytics refresh aborted before completion at 05:38:06 UTC.
+  The operator's filtered Kafka consumer group output from the
+  [freshness checks](metric-stream-redpanda-r2-runbook.md#freshness-checks)
+  lists each group, committed offset and lag in records under each UTC time.
+
+  ```text
+  2026-12-14T14:26:52Z
+  live-sink 325290159 4148841
+  live-archive 329438500 500
+  2026-12-14T14:27:11Z
+  live-sink 325290159 4150953
+  live-archive 329440596 516
+  ```
+
+  The ClickHouse offset (`live-sink`) stayed still as its backlog grew. The
+  R2 archive (`live-archive`) advanced. These readings show a delay in
+  ClickHouse. They cannot establish whether any data was lost.
+- **Ownership evidence.** [DOFEK-SERVER-83](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-83)
+  regressed. Analytics and replay refused `metric-stream-source` through
+  14:16:46 UTC, and the issue was still seen at 14:22:39 UTC on `3d96bacbb`.
+  A read-only PostgreSQL snapshot at 14:24:40 UTC showed an `analytics-build`
+  reservation from 04:37:19.670365 UTC with `quiescent=false`,
+  `query_terminal=false` and a NULL `query_id`. The false `query_terminal` with
+  a null `query_id` records a [dbt child](../src/analytics/analytics-query-owner.ts#L156-L172)
+  whose completion was unconfirmed. The recorded backend was absent. The
+  session was lost before terminal proof. Retries cannot prove remote completion.
+  The prior verified recovery is in
+  [PR #3686](https://github.com/Asherlc/dofek/pull/3686) and the
+  [December 11 incident](incidents/2026-12-11-dofek-server-83.md).
+- **Earlier interruption.** Both days’ database logs show the same
+  Insights read when PostgreSQL stopped. At 03:51:45 UTC on December 13,
+  [SERVER-98](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-98)
+  reported a dropped connection.
+  [SERVER-97](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-97),
+  [SERVER-95](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-95),
+  [SERVER-93](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-93),
+  [SERVER-92](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-92),
+  [SERVER-91](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-91) and
+  [SERVER-8X](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8X)
+  reported database recovery. These errors followed the memory kill. This
+  evidence covers only the December 13 occurrence of
+  [SERVER-8X](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8X).
+- **Cause and risk.** The fail-closed gate in
+  [analytics-query-owner.ts](../src/analytics/analytics-query-owner.ts#L170-L185)
+  keeps ownership when a dbt child has no verified completion. The
+  [session-loss regression](../src/analytics/analytics-query-owner.integration.test.ts#L230)
+  covers this state. [analytics-worker.ts](../src/analytics-worker.ts) reports
+  the failed cycle. No query or retry change was made.
+- **Release follow-up (separate).** Pending deployment `8515752423` blocks
+  [PR #3720](https://github.com/Asherlc/dofek/pull/3720) (`e11a5188f`), which
+  narrows the expensive nutrition lookup. That change was absent from
+  `3d96bacbb`. Terraform Apply failed with "Failed to request discovery document"
+  in [run 49135073241](https://github.com/Asherlc/dofek/actions/runs/49135073241).
+  [Run 49245493806](https://github.com/Asherlc/dofek/actions/runs/49245493806)
+  was also blocked. The release investigation is separate. After rollout, check
+  `insights.nutrition_read` duration and outcome in Axiom, then check memory
+  kills, connection losses and SERVER-83 admission failures. No production
+  changes were made for this entry.
+- **Operator checks (separately authorized only).** Capture the exact current
+  owner privately. Fence all publishers, including standalone processes. Verify
+  the old executor, its dbt child and the recorded backend are gone. Confirm no
+  active or queued ClickHouse work, including mutations, distributed writes and
+  asynchronous inserts, and no pending erasure. Use the verified exact-owner
+  handoff under the resource advisory lock, preserving the intent and the
+  original reservation, as in the
+  [activity sensor replay rollout](clickhouse-read-model-deploy-runbook.md#activity-sensor-replay-timestamp-rollout)
+  and the
+  [November 10 verified procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
+  The old December 11 seed does not apply. If any owner field changes or any
+  proof is missing, stop before handoff. After handoff, verify the original
+  reservation is re-admitted and retires, downstream datasets and cache are
+  correct, the next cycle is fresh and has a new reservation, readiness is
+  healthy and sink offsets keep moving.
+
 ## 2026-12-14 (UTC) — Slow progress checks during provider sync
 
 - **Evidence and impact.** At 04:57:18 UTC, Axiom recorded a successful
