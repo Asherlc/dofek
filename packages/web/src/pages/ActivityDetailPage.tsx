@@ -27,6 +27,7 @@ import { MapProcessingIndicator } from "../components/MapProcessingIndicator.tsx
 import { PageLayout } from "../components/PageLayout.tsx";
 import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
 import { TrainingProgressionStatusCard } from "../components/TrainingProgressionStatusCard.tsx";
+import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { trpc } from "../lib/trpc.ts";
 import { useUnitConverter } from "../lib/unitContext.ts";
 import { ActivityClimbingPanel } from "./activity-detail/components/ActivityClimbingPanel.tsx";
@@ -145,6 +146,28 @@ function ActivityDetail({ id }: { id: string }) {
     listener: null,
     select: null,
   });
+  const hasHr =
+    points.some((p) => p.heartRate != null) ||
+    (isClimbingActivity && (heartRateContext.data?.points.length ?? 0) > 0);
+  const hasSpeed = points.some((p) => p.speed != null);
+  const hasCadence = points.some((p) => p.cadence != null);
+  const hasPerformanceChart =
+    hasHr ||
+    hasPower ||
+    hasSpeed ||
+    hasCadence ||
+    sourceControls.some((metric) => metric.key !== "altitude");
+  useDisplayWait("activity-detail", detail, detail.data != null);
+  // Keep the stream query on the render where an empty result hides the
+  // Performance section so its ready outcome is not replaced by an interrupt.
+  useDisplayWait(
+    "activity-performance",
+    detail.data != null &&
+      (initialChartPending || hasPerformanceChart || stream.fetchStatus !== "fetching")
+      ? stream
+      : undefined,
+    !initialChartPending && stream.data != null,
+  );
 
   if (detail.isLoading) {
     return (
@@ -190,18 +213,7 @@ function ActivityDetail({ id }: { id: string }) {
   const routePoints = route.data?.status === "ready" ? route.data.points : EMPTY_ROUTE_POINTS;
   const hasGps = routePoints.length > 0;
   const routeProcessing = route.isLoading || route.data?.status === "processing";
-  const hasHr =
-    points.some((p) => p.heartRate != null) ||
-    (isClimbingActivity && (heartRateContext.data?.points.length ?? 0) > 0);
-  const hasSpeed = points.some((p) => p.speed != null);
-  const hasCadence = points.some((p) => p.cadence != null);
   const hasAltitude = points.some((p) => p.altitude != null);
-  const hasPerformanceChart =
-    hasHr ||
-    hasPower ||
-    hasSpeed ||
-    hasCadence ||
-    sourceControls.some((metric) => metric.key !== "altitude");
   const showPerformance =
     hasPerformanceChart || runningFormReadings.length > 0 || initialChartPending;
   const showHrZones = hrZones.error != null || hasHr || zones.length > 0;

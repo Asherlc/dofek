@@ -206,8 +206,7 @@ export const mobileDashboardRouter = router({
     .output(mobileTrainingTabV2OutputSchema)
     .query(async ({ ctx, input }) => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "mobileDashboard.trainingV2");
-      const tabStart = performance.now();
-      const result = await loadMobileTrainingTabV2(
+      return loadMobileTrainingTabV2(
         {
           db: ctx.db,
           userId: ctx.userId,
@@ -219,9 +218,5 @@ export const mobileDashboardRouter = router({
         input.endDate,
         input.climbingFilters,
       );
-      logger.info(
-        `[mobile-dashboard] trainingV2 timings userId=${ctx.userId} endDate=${input.endDate} days=${input.days} total=${Math.round(performance.now() - tabStart)}ms`,
-      );
-      return result;
     }),
 });

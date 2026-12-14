@@ -65,6 +65,7 @@ import { useAuth } from "../../lib/auth-context";
 import { captureException } from "../../lib/telemetry";
 import { trpc } from "../../lib/trpc";
 import { useUnitConverter } from "../../lib/units";
+import { useDisplayWait } from "../../lib/useDisplayWait";
 import { colors } from "../../theme";
 
 const EMPTY_ROUTE_POINTS: ComponentProps<typeof RouteMap>["points"] = [];
@@ -296,7 +297,6 @@ function ActivityDetailScreen({ id }: { id: string }) {
       ],
     );
   };
-
   const detail = trpc.activity.byId.useQuery({ id: id ?? "" }, { enabled: !!id });
   const images = trpc.activity.images.useQuery(
     { id: id ?? "" },
@@ -362,13 +362,18 @@ function ActivityDetailScreen({ id }: { id: string }) {
     { id: id ?? "" },
     { enabled: !!id && isHangboardingActivity },
   );
-
   const {
     hoveredPosition,
     handleHoverIndex,
     handleHoverTime: handleHeartRateHoverTime,
   } = useActivityMapHover(points);
   const chartInteraction = useActivityChartInteraction();
+  useDisplayWait("activity-detail", detail, detail.data != null && !detail.error);
+  useDisplayWait(
+    "activity-performance",
+    detail.data != null && !detail.error && section === "performance" ? stream : undefined,
+    !initialChartPending && stream.data != null,
+  );
 
   if (detail.isLoading) {
     return (
@@ -378,7 +383,6 @@ function ActivityDetailScreen({ id }: { id: string }) {
       </View>
     );
   }
-
   if (detail.error || !detail.data) {
     return (
       <View style={styles.errorContainer}>
@@ -391,7 +395,6 @@ function ActivityDetailScreen({ id }: { id: string }) {
       </View>
     );
   }
-
   const activity = detail.data;
   const avgPaceSecondsPerKm = isRunning ? activity.avgPaceSecondsPerKm : undefined;
   const zones = hrZones.data ?? [];
@@ -437,7 +440,6 @@ function ActivityDetailScreen({ id }: { id: string }) {
     handleHoverIndex(null);
     chartInteraction.onPreview(null);
   };
-
   const exportOptions: ActivityExportOption[] = [
     {
       accessibilityLabel: "GPS track (GPX)",
@@ -462,7 +464,6 @@ function ActivityDetailScreen({ id }: { id: string }) {
       format: "fit",
     },
   ];
-
   const handleExport = () => {
     if (!id || !sessionToken) return;
     setActionsOpen(false);

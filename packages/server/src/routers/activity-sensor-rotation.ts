@@ -13,7 +13,14 @@ import { ActivitySensorRotationRepository } from "../repositories/activity-senso
 import { type AuthenticatedContext, protectedProcedure, router } from "../trpc.ts";
 
 async function ownedWindow(ctx: AuthenticatedContext, id: string) {
-  const activities = new ActivityRepository(ctx.db, ctx.userId, ctx.timezone, ctx.accessWindow);
+  const activities = new ActivityRepository(
+    ctx.db,
+    ctx.userId,
+    ctx.timezone,
+    ctx.accessWindow,
+    undefined,
+    ctx.sensorWindowRequests,
+  );
   const window = await activities.findSensorWindow(id);
   if (!window) throw new TRPCError({ code: "NOT_FOUND", message: "Activity not found." });
   return window;
