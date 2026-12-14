@@ -277,7 +277,7 @@ describe("createApp", () => {
     mockSentryCaptureException.mockReset();
   });
 
-  it.each([149, 150, 151])("logs trpc.slow_request only at >=150ms (total=%sms)", async (total) => {
+  it.each([100, 101, 149, 150])("logs queries above 100ms (%sms)", async (total) => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const { router, publicProcedure, protectedProcedure } = await import("./trpc.ts");
     let elapsed = 0;
@@ -303,11 +303,11 @@ describe("createApp", () => {
       });
       const testRouter = router({
         ok: publicProcedure.query(() => {
-          elapsed = 100;
+          elapsed = 60;
           return "ok";
         }),
         fail: protectedProcedure.query(() => {
-          elapsed = 120;
+          elapsed = 80;
           throw new Error("private-sentinel");
         }),
       });
@@ -330,7 +330,7 @@ describe("createApp", () => {
       const slowRequestLogs = mockLoggerInfo.mock.calls.filter(
         ([message]) => message === "trpc.slow_request",
       );
-      if (total < 150) {
+      if (total <= 100) {
         expect(slowRequestLogs).toEqual([]);
       } else {
         expect(slowRequestLogs).toEqual([
@@ -340,11 +340,11 @@ describe("createApp", () => {
               totalMs: total,
               contextMs: 30,
               sessionMs: 20,
-              tailMs: total - 120,
+              tailMs: total - 80,
               omittedCount: 0,
               procedures: JSON.stringify([
-                { procedure: "ok", offsetMs: 30, durationMs: 70, outcome: "ok" },
-                { procedure: "fail", offsetMs: 100, durationMs: 20, outcome: "error" },
+                { procedure: "ok", offsetMs: 30, durationMs: 30, outcome: "ok" },
+                { procedure: "fail", offsetMs: 60, durationMs: 20, outcome: "error" },
               ]),
             },
           ],

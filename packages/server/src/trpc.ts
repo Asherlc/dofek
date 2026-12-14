@@ -23,7 +23,7 @@ import {
 } from "./lib/metrics.ts";
 import { logger } from "./logger.ts";
 import type { ActivitySensorStore } from "./repositories/activity-repository.ts";
-import { activeProcedure, type TrpcTiming } from "./trpc-timing.ts";
+import { activeProcedure, type ProcedureTiming, type TrpcTiming } from "./trpc-timing.ts";
 
 export interface Context {
   accountErasureRestoreLedger: AccountErasureRestoreLedger;
@@ -250,9 +250,15 @@ const traceProcedure = trpc.middleware(async ({ ctx, path, type, next }) =>
     },
     async (span) => {
       const startedAt = Date.now();
+      const state: ProcedureTiming = {
+        path,
+        startedAt,
+        isQuery: type === "query",
+        timing: ctx.trpcTiming,
+      };
       let ok = false;
       try {
-        const result = await activeProcedure.run(path, () => next());
+        const result = await activeProcedure.run(state, () => next());
         ok = result.ok;
         if (result.ok) {
           span.setStatus({ code: SpanStatusCode.OK });
@@ -269,7 +275,7 @@ const traceProcedure = trpc.middleware(async ({ ctx, path, type, next }) =>
         }
         throw error;
       } finally {
-        ctx.trpcTiming?.recordProcedure(path, startedAt, ok);
+        ctx.trpcTiming?.recordProcedure(state, ok);
         span.end();
       }
     },

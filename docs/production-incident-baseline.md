@@ -415,6 +415,11 @@ server pause still needs independent confirmation.
   [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests)
   (`trpc.slow_request`, per-procedure offsets and durations, `tailMs`, and
   the `trace_id` join) before attributing a cause.
+- **2026-12-14 follow-up.** Ten candidate requests fell below the planned
+  150 ms cutoff. No confirmed user impact or cause was established. See the
+  [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests)
+  in the runbook. Check the next occurrence after release before attributing
+  a cause.
 
 ## 2026-12-11 (UTC) — Daily pace curve timed out in ClickHouse
 

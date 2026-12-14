@@ -33,7 +33,7 @@ vi.mock("../logger.ts", () => ({
   },
 }));
 
-import { activeProcedure } from "../trpc-timing.ts";
+import { activeProcedure, TrpcTiming } from "../trpc-timing.ts";
 import { LimitedActivitySensorStore } from "./limited-activity-sensor-store.ts";
 
 function deferred<T>() {
@@ -256,12 +256,18 @@ describe("LimitedActivitySensorStore", () => {
     const schema = z.object({ value: z.number() });
 
     try {
-      const otherPromise = activeProcedure.run("other", () => store.query(schema, "other"));
+      const otherPromise = activeProcedure.run(
+        { path: "other", startedAt: Date.now(), isQuery: true },
+        () => store.query(schema, "other"),
+      );
 
-      const exampleReads = activeProcedure.run("example", () => ({
-        totals: store.query(schema, "totals", {}, { readStage: "totals" }),
-        types: store.query(schema, "types", {}, { readStage: "types" }),
-      }));
+      const exampleReads = activeProcedure.run(
+        { path: "example", startedAt: Date.now(), isQuery: true },
+        () => ({
+          totals: store.query(schema, "totals", {}, { readStage: "totals" }),
+          types: store.query(schema, "types", {}, { readStage: "types" }),
+        }),
+      );
       await totalsStarted.promise;
 
       now = 40;
@@ -285,7 +291,7 @@ describe("LimitedActivitySensorStore", () => {
       const unrecognizedStage = "unrecognized";
       const unknownOptions: ActivitySensorQueryOptions = {};
       Object.assign(unknownOptions, { readStage: unrecognizedStage });
-      await activeProcedure.run("example", () =>
+      await activeProcedure.run({ path: "example", startedAt: Date.now(), isQuery: true }, () =>
         store.query(schema, "unknown", {}, unknownOptions),
       );
       expect(mockLoggerInfo.mock.calls.at(-1)?.[0]).toBe("clickhouse.queue_wait");
@@ -294,6 +300,153 @@ describe("LimitedActivitySensorStore", () => {
       expect(unknownWait).not.toHaveProperty("stage");
       expect(unknownWait).not.toHaveProperty("readStage");
     } finally {
+      performanceNow.mockRestore();
+    }
+  });
+
+  it("records clickhouse read intervals on the active procedure", async () => {
+    let elapsed = 0;
+    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => 1000 + elapsed);
+    const performanceNow = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const timing = new TrpcTiming();
+    const state = { path: "example", timing, startedAt: 1000, isQuery: true };
+    const firstRows = deferred<Array<{ value: number }>>();
+    const secondRows = deferred<Array<{ value: number }>>();
+    const firstStarted = deferred<boolean>();
+    const secondStarted = deferred<boolean>();
+    const delegate = makeDelegate({
+      query: vi
+        .fn()
+        .mockImplementationOnce(() => {
+          firstStarted.resolve(true);
+          return firstRows.promise;
+        })
+        .mockImplementationOnce(() => {
+          secondStarted.resolve(true);
+          return secondRows.promise;
+        }),
+    });
+    const store = new LimitedActivitySensorStore(delegate, 1);
+    const schema = z.object({ value: z.number() });
+
+    try {
+      const reads = activeProcedure.run(state, async () => {
+        const first = store.query(schema, "first");
+        await firstStarted.promise;
+        elapsed = 5;
+        const second = store.query(schema, "second");
+        elapsed = 20;
+        firstRows.resolve([{ value: 1 }]);
+        await secondStarted.promise;
+        elapsed = 50;
+        secondRows.resolve([{ value: 2 }]);
+        return Promise.all([first, second]);
+      });
+      await expect(reads).resolves.toEqual([[{ value: 1 }], [{ value: 2 }]]);
+
+      timing.recordProcedure(state, true);
+      timing.finish(1000, 150);
+
+      const slowRequest = mockLoggerInfo.mock.calls.find(
+        ([event]) => event === "trpc.slow_request",
+      );
+      const serializedProcedures = slowRequest?.[1]?.procedures;
+      if (typeof serializedProcedures !== "string") {
+        throw new Error("expected serialized procedures");
+      }
+      const procedures = JSON.parse(serializedProcedures);
+      expect(procedures).toHaveLength(1);
+      expect(procedures[0]?.clickhouseReads).toEqual([
+        { offsetMs: 0, waitMs: 0, postAdmissionMs: 20 },
+        { offsetMs: 5, waitMs: 15, postAdmissionMs: 30 },
+      ]);
+    } finally {
+      dateNow.mockRestore();
+      performanceNow.mockRestore();
+    }
+  });
+
+  it("records overlapping dashboard success and regular rejection reads without a coalesced duplicate", async () => {
+    let elapsed = 0;
+    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => 1000 + elapsed);
+    const performanceNow = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const timing = new TrpcTiming();
+    const successState = { path: "example", timing, startedAt: 1000, isQuery: true };
+    const failureState = { path: "example", timing, startedAt: 1005, isQuery: true };
+    const successRows = deferred<Array<{ value: number }>>();
+    const failureRows = deferred<Array<{ value: number }>>();
+    const successStarted = deferred<boolean>();
+    const failureStarted = deferred<boolean>();
+    const syntheticError = new Error("synthetic failure");
+    const delegate = makeDelegate({
+      query: vi
+        .fn()
+        .mockImplementationOnce(() => {
+          successStarted.resolve(true);
+          return successRows.promise;
+        })
+        .mockImplementationOnce(() => {
+          failureStarted.resolve(true);
+          return failureRows.promise;
+        }),
+    });
+    const store = new LimitedActivitySensorStore(delegate, 1, 1);
+    const schema = z.object({ value: z.number() });
+
+    try {
+      const successPromise = activeProcedure.run(successState, () =>
+        store.query(schema, "first", {}, { priority: "dashboard" }),
+      );
+      await successStarted.promise;
+      elapsed = 5;
+      const failurePromise = activeProcedure.run(failureState, () => store.query(schema, "second"));
+      await failureStarted.promise;
+      const duplicatePromise = activeProcedure.run(successState, () =>
+        store.query(schema, "first", {}, { priority: "dashboard" }),
+      );
+
+      elapsed = 20;
+      successRows.resolve([{ value: 1 }]);
+      await expect(successPromise).resolves.toEqual([{ value: 1 }]);
+      await expect(duplicatePromise).resolves.toEqual([{ value: 1 }]);
+      timing.recordProcedure(successState, true);
+
+      elapsed = 50;
+      failureRows.reject(syntheticError);
+      await expect(failurePromise).rejects.toBe(syntheticError);
+      timing.recordProcedure(failureState, false);
+      timing.finish(1000, 150);
+
+      expect(delegate.query).toHaveBeenCalledTimes(2);
+      const slowRequest = mockLoggerInfo.mock.calls.find(
+        ([event]) => event === "trpc.slow_request",
+      );
+      const serializedProcedures = slowRequest?.[1]?.procedures;
+      if (typeof serializedProcedures !== "string") {
+        throw new Error("expected serialized procedures");
+      }
+      const procedures = JSON.parse(serializedProcedures);
+      expect(procedures).toEqual([
+        {
+          procedure: "example",
+          offsetMs: 0,
+          durationMs: 20,
+          outcome: "ok",
+          clickhouseReads: [{ offsetMs: 0, waitMs: 0, postAdmissionMs: 20 }],
+        },
+        {
+          procedure: "example",
+          offsetMs: 5,
+          durationMs: 45,
+          outcome: "error",
+          clickhouseReads: [{ offsetMs: 0, waitMs: 0, postAdmissionMs: 45 }],
+        },
+      ]);
+      expect(serializedProcedures).not.toContain(syntheticError.message);
+      expect(serializedProcedures).not.toContain('"first"');
+      expect(serializedProcedures).not.toContain('"second"');
+    } finally {
+      dateNow.mockRestore();
       performanceNow.mockRestore();
     }
   });
@@ -380,6 +533,7 @@ describe("LimitedActivitySensorStore", () => {
       },
     );
   });
+
   it("forwards independent metric source selections and returns recorded stream values", async () => {
     const window = makeSensorWindow();
     const sources = { heartRate: "whoop", power: "wahoo", altitude: "garmin" };

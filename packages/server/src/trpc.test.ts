@@ -819,6 +819,47 @@ describe("slow-request timing for overlapping siblings", () => {
       example: publicProcedure.query(() => "unreachable"),
     }).createCaller(testContext({ trpcTiming: timing }));
     await expect(caller.example()).rejects.toThrow("synthetic execution failure");
-    expect(record).toHaveBeenCalledExactlyOnceWith("example", expect.any(Number), false);
+    expect(record).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ path: "example", isQuery: true, timing }),
+      false,
+    );
+  });
+
+  it.each([149, 150])("applies the 150ms gate to mutation-only requests (%sms)", async (total) => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    now = 1010;
+    timing.finishContext();
+    const caller = router({
+      mutate: publicProcedure.mutation(() => {
+        now = 1130;
+        return "ok";
+      }),
+    }).createCaller(testContext({ trpcTiming: timing }));
+    await expect(caller.mutate()).resolves.toBe("ok");
+    timing.finish(1000, total);
+    const slowLogs = vi
+      .mocked(logger.info)
+      .mock.calls.filter(([message]) => message === "trpc.slow_request");
+    if (total === 149) {
+      expect(slowLogs).toEqual([]);
+    } else {
+      expect(slowLogs).toEqual([
+        [
+          "trpc.slow_request",
+          {
+            totalMs: 150,
+            contextMs: 10,
+            sessionMs: 0,
+            tailMs: 20,
+            omittedCount: 0,
+            procedures: JSON.stringify([
+              { procedure: "mutate", offsetMs: 10, durationMs: 120, outcome: "ok" },
+            ]),
+          },
+        ],
+      ]);
+    }
   });
 });
