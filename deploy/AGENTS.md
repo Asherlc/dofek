@@ -47,6 +47,11 @@ To redeploy, re-run or dispatch the canonical workflow with a validated image
 tag. Do not bypass the release unit with `docker service update --force` or a
 manual base-stack-only deploy.
 
+For expired registry access on an unchanged image, use only the canonical
+[`refresh-registry` target](./README.md#refresh-registry-access). The workflow
+owns the [registry authorization update](https://docs.docker.com/reference/cli/docker/service/update/)
+under the release lock. Never run it directly on the host.
+
 ### Debugging Failed Deploys
 
 1. `docker --context prod service ps dofek_web` — see the rolling-update state, any failed tasks, and the restart history.

@@ -20,6 +20,7 @@ import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
 import { SleepChart } from "../components/SleepChart.tsx";
 import { SleepDataSourcesTable } from "../components/SleepDataSourcesTable.tsx";
 import { TimeRangeSelector } from "../components/TimeRangeSelector.tsx";
+import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { useProcessingStatus } from "../hooks/useProcessingStatus.ts";
 import { useTimeRangePreference } from "../hooks/useTimeRangePreference.ts";
 import { useTodayQueryDate } from "../hooks/useTodayQueryDate.ts";
@@ -114,6 +115,9 @@ export function SleepPage() {
       .filter((i) => i.confidence !== "insufficient" && isSleepInsight(i.metric))
       .sort((a, b) => Math.abs(b.effectSize) - Math.abs(a.effectSize));
   }, [insightsQuery.data]);
+
+  useDisplayWait("sleep", sleepData, sleepData.data != null);
+  useDisplayWait("sleep-findings", findingsQuery, findingsQuery.data != null);
 
   const sleepRows = assertRows(sleepData.data, sleepRowSchema);
   const displayDate = selectedDate ?? stagesByDate.data?.date ?? endDate;

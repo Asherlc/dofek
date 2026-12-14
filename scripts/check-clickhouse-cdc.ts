@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import * as Sentry from "@sentry/node";
 import { Client } from "pg";
 import { createClickHouseClientFromEnv } from "../src/db/clickhouse.ts";
@@ -27,9 +28,11 @@ function isLocalhost(host: string): boolean {
   );
 }
 
-function resolvePeerDbPassword(): string {
-  const dedicatedPassword =
-    process.env.PEERDB_CDC_PASSWORD?.trim() || process.env.PEERDB_PASSWORD?.trim();
+function resolvePeerDbPassword(databaseUrl: string): string {
+  if (!isLocalhost(new URL(databaseUrl).hostname)) {
+    return requireEnvironmentVariable("PEERDB_SQL_PASSWORD");
+  }
+  const dedicatedPassword = process.env.PEERDB_CDC_PASSWORD?.trim();
   if (dedicatedPassword) {
     return dedicatedPassword;
   }
@@ -67,7 +70,7 @@ function buildPeerDbUrl(databaseUrl: string): string {
   const peerDbUrl = new URL("postgres://peerdb@peerdb/peerdb");
   peerDbUrl.hostname = resolvePeerDbHost(databaseUrl);
   peerDbUrl.port = String(resolvePeerDbPort());
-  peerDbUrl.password = resolvePeerDbPassword();
+  peerDbUrl.password = resolvePeerDbPassword(databaseUrl);
   return peerDbUrl.toString();
 }
 
@@ -134,8 +137,7 @@ export async function main(): Promise<void> {
 }
 
 const isDirectExecution =
-  typeof process.argv[1] === "string" &&
-  import.meta.url.endsWith(process.argv[1].replace(/.*\//, ""));
+  typeof process.argv[1] === "string" && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isDirectExecution) {
   void main();
