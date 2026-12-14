@@ -39,6 +39,7 @@ import { getQueryErrorMessage, QueryStatePanel } from "../components/QueryStateP
 import { SleepSourceReview } from "../components/SleepSourceReview";
 import { trpc } from "../lib/trpc";
 import { useUnitConverter } from "../lib/units";
+import { useDisplayWait } from "../lib/useDisplayWait";
 import { useProcessingStatus } from "../lib/useProcessingStatus";
 import { useRefresh } from "../lib/useRefresh";
 import { useTimeRangePreference } from "../lib/useTimeRangePreference";
@@ -187,6 +188,8 @@ export default function SleepScreen() {
     sharedConnectionFailure && isConnectionFailure(error);
   const sleepResult = sleepQuery.data;
   const nightly = sleepResult?.nightly ?? [];
+  useDisplayWait("sleep", sleepQuery, nightly.length > 0);
+  useDisplayWait("sleep-findings", findingsQuery, findingsQuery.data != null);
   const showSleepError =
     sleepQuery.isError && !sleepQuery.data && !isSharedConnectionFailure(sleepQuery.error);
   const showEmptySleep = nightly.length === 0 && !isSharedConnectionFailure(sleepQuery.error);

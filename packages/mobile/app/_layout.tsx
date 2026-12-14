@@ -68,7 +68,7 @@ import { useCollectionNotifications } from "../lib/useCollectionNotifications";
 import { useWhoopBleSync } from "../lib/useWhoopBleSync";
 import { getVersionHeaders } from "../lib/version-headers";
 import { configureWhoopUploads } from "../lib/whoop-upload-session";
-import { recordHangTelemetryRoute } from "../modules/app-hang-telemetry";
+import { recordHangTelemetryPhase, recordHangTelemetryRoute } from "../modules/app-hang-telemetry";
 import { addBackgroundRefreshListener } from "../modules/background-refresh";
 import {
   confirmSamplesDrain as confirmHeartRateSamplesDrain,
@@ -486,7 +486,16 @@ function AuthGate() {
     )
       return;
     startStartupPhase("service-bootstrap");
+    recordHangTelemetryPhase("service-bootstrap", "start");
     let serviceBootstrapFailed = false;
+    let serviceMarkerFinished = false;
+    const finishServiceMarker = () => {
+      if (serviceMarkerFinished) {
+        return;
+      }
+      serviceMarkerFinished = true;
+      recordHangTelemetryPhase("service-bootstrap", "end");
+    };
     const controller = new HealthKitManualSyncController({
       userId,
       trpcClient: healthKitSyncClient,
@@ -531,10 +540,12 @@ function AuthGate() {
 
     void Promise.all([healthKitBootstrap, accelerometerBootstrap, watchBootstrap])
       .then(() => {
+        finishServiceMarker();
         finishStartupPhase("service-bootstrap", serviceBootstrapFailed ? "error" : "ready");
       })
       .catch((error: unknown) => {
         captureException(error, { source: "startup-service-bootstrap-telemetry" });
+        finishServiceMarker();
         finishStartupPhase("service-bootstrap", "error");
       });
 
@@ -572,6 +583,7 @@ function AuthGate() {
     }, refreshDiagnostics.report);
 
     return () => {
+      finishServiceMarker();
       refreshDiagnostics.remove();
       healthKitObserverLifetime.abort();
       teardownBackgroundHealthKitSync(controller);

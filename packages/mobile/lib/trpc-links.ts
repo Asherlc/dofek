@@ -43,6 +43,7 @@ export function createMobileTrpcLinks(
           operation.path === "mobileDashboard.dashboardV2" ||
           operation.path === "mobileDashboard.recovery" ||
           operation.path === "mobileDashboard.trainingV2" ||
+          operation.path === "recovery.sleepAnalytics" ||
           operation.path === "recovery.workloadRatio" ||
           operation.path === "insights.findings" ||
           operation.path === "activitySensorRotation.timelinePage" ||
@@ -52,13 +53,13 @@ export function createMobileTrpcLinks(
   });
 
   return [
-    // Provider stats declares no input: a dedicated batch encodes that
-    // absent input as a JSON body, and keeps counts delivery independent
-    // of provider-detail history and processing status.
+    // A one-item batch sends valid JSON when either query omits input
+    // and keeps each request independent.
     splitLink({
       condition: (operation) =>
-        operation.type === "query" && operation.path === "sync.providerStats",
-      true: httpBatchLink<AppRouter>(options),
+        operation.type === "query" &&
+        (operation.path === "sync.providerStats" || operation.path === "sleep.stagesByDate"),
+      true: httpBatchLink<AppRouter>({ ...options, maxItems: 1 }),
       false: innerSplitLink,
     }),
   ];

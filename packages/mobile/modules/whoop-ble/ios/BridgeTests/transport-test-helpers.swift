@@ -109,15 +109,30 @@ final class WhoopTransportURLProtocol: URLProtocol {
         get { lock.withLock { stopHandler } }
         set { lock.withLock { stopHandler = newValue } }
     }
+    private let diagnosticLabel = String(UUID().uuidString.prefix(8))
+    private var taskObservation: NSKeyValueObservation?
     var isBackground: Bool { request.value(forHTTPHeaderField: "X-Test-Delivery") == "background" }
     override static func canInit(with request: URLRequest) -> Bool { true }
     override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() { Self.handler?(self) }
-    override func stopLoading() { Self.stopped?(self) }
+    override func startLoading() {
+        NSLog("WHOOP bridge transport \(diagnosticLabel) startLoading")
+        if let task {
+            let label = diagnosticLabel
+            taskObservation = task.observe(\.state, options: [.initial, .new]) { observedTask, _ in
+                NSLog("WHOOP bridge transport \(label) taskState=\(observedTask.state.rawValue)")
+            }
+        }
+        Self.handler?(self)
+    }
+    override func stopLoading() {
+        NSLog("WHOOP bridge transport \(diagnosticLabel) stopLoading")
+        Self.stopped?(self)
+    }
     func succeed(_ data: Data, headers: [String: String] = [:]) {
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
+        NSLog("WHOOP bridge transport \(diagnosticLabel) responseFinished")
     }
 }

@@ -29,6 +29,9 @@ const mockUseRefresh = vi.fn((_options: unknown) => ({
 let mockDashboardLoading = false;
 let mockDashboardFetching = false;
 let mockDashboardPaused = false;
+let mockDashboardStatus: "pending" | "success" | "error" = "success";
+let mockDashboardFetchStatus: "fetching" | "paused" | "idle" = "idle";
+let mockDashboardPlaceholder = false;
 let mockUnitSystem: UnitSystem = "metric";
 let mockDashboardData: unknown;
 let mockDashboardError: Error | null = null;
@@ -54,6 +57,11 @@ const mockFindingsQuery = vi.fn(
     refetch: mockFindingsRefetch,
   }),
 );
+const mockCaptureDisplayWait = vi.hoisted(() => vi.fn());
+
+vi.mock("../../lib/telemetry", () => ({
+  captureDisplayWait: mockCaptureDisplayWait,
+}));
 
 vi.mock("../../lib/useTodayQueryDate", () => ({
   useTodayQueryDate: () => mockTodayQueryDate.current || formatDateYmd(),
@@ -61,6 +69,7 @@ vi.mock("../../lib/useTodayQueryDate", () => ({
 
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: mockRouterPush }),
+  useIsFocused: () => true,
   useFocusEffect: (callback: () => void) => {
     capturedFocusEffect = callback;
   },
@@ -92,6 +101,9 @@ vi.mock("../../lib/trpc", async () => {
               data: mockDashboardData,
               isLoading: mockDashboardLoading,
               isFetching: mockDashboardFetching,
+              status: mockDashboardStatus,
+              fetchStatus: mockDashboardFetchStatus,
+              isPlaceholderData: mockDashboardPlaceholder,
               isError: !!mockDashboardError,
               error: mockDashboardError,
               refetch: mockDashboardRefetch,
@@ -107,6 +119,9 @@ vi.mock("../../lib/trpc", async () => {
                   data: mockDashboardData,
                   isLoading: mockDashboardLoading,
                   isFetching: mockDashboardFetching,
+                  status: mockDashboardStatus,
+                  fetchStatus: mockDashboardFetchStatus,
+                  isPlaceholderData: mockDashboardPlaceholder,
                   isPaused: mockDashboardPaused,
                   isError: !!mockDashboardError,
                   error: mockDashboardError,
@@ -218,6 +233,9 @@ describe("TodayScreen independent loading states", () => {
     mockDashboardLoading = false;
     mockDashboardFetching = false;
     mockDashboardPaused = false;
+    mockDashboardStatus = "success";
+    mockDashboardFetchStatus = "idle";
+    mockDashboardPlaceholder = false;
     mockUnitSystem = "metric";
     mockDashboardRefetch.mockClear();
     mockFindingsRefetch.mockClear();
@@ -1000,5 +1018,39 @@ describe("TodayScreen independent loading states", () => {
     render(<TodayScreen />);
 
     expect(screen.getByText("Dashboard failed")).toBeTruthy();
+  });
+
+  it("captures display wait when dashboard loads slowly while visible", async () => {
+    mockCaptureDisplayWait.mockClear();
+    let now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+
+    const dashboardData = mockDashboardData;
+    mockDashboardLoading = true;
+    mockDashboardFetching = true;
+    mockDashboardStatus = "pending";
+    mockDashboardFetchStatus = "fetching";
+    mockDashboardData = undefined;
+
+    const rendered = await renderOverview();
+
+    now = 1500;
+    mockDashboardLoading = false;
+    mockDashboardFetching = false;
+    mockDashboardStatus = "success";
+    mockDashboardFetchStatus = "idle";
+    mockDashboardData = dashboardData;
+
+    rendered.rerender(<rendered.OverviewScreen />);
+
+    expect(mockCaptureDisplayWait).toHaveBeenCalledTimes(1);
+    expect(mockCaptureDisplayWait).toHaveBeenCalledWith({
+      surface: "overview",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    });
+    rendered.unmount();
+    vi.unstubAllGlobals();
   });
 });

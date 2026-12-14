@@ -19,6 +19,23 @@ The endpoint uses Streamable HTTP and supports two authentication paths:
 
 Remote MCP authorization uses an [oidc-provider](https://github.com/panva/node-oidc-provider)-backed OAuth 2.1 authorization server with OAuth discovery, protected-resource metadata ([RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)), exact redirect URI matching, short-lived opaque access tokens, rotating refresh tokens, and per-tool scopes as required by the [MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization). The authorization server emits RFC 8414 discovery (including the authorization-server `iss` and `client_id_metadata_document_supported` for [CIMD](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration)), echoes the issuer into authorization responses ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)), and honours [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) resource indicators. Access tokens use [oidc-provider’s opaque format](https://github.com/panva/node-oidc-provider/blob/v9.12.2/lib/models/formats/opaque.js) and its built-in token lookup. The canonical OAuth adapter owns expiry and revocation state; the MCP resource server checks the token’s audience, scopes, and active grant. Personal (manually created) bearer tokens use their separate token store.
 
+For the fixed authorization (`/authorize`), resume (`/authorize/:uid`), and token (`/token`) callbacks, the server emits one privacy-safe timing line per targeted issuer callback that finishes after passing the rate limiter: `mcp.oidc.timing` with only the enumerated `oidc_route`, `oidc_outcome`, `oidc_duration_ms` (issuer callback), and `oidc_persistence_ms` (local adapter/account time inside that callback). Elapsed time covers only that issuer callback, so it excludes any human wait between callbacks and excludes rate-limited responses, which never reach the issuer callback. Outcomes come only from the pinned oidc-provider v9.12.2 events `interaction.started`, `authorization.success`, and `grant.success` ([upstream events](https://github.com/panva/node-oidc-provider/blob/v9.12.2/docs/events.md)); anything else is `other`, and success is never inferred from a redirect. No URLs, query values, identifiers, or payloads are logged, and the general web completion log and HTTP-duration metric use the same fixed paths for these routes. Malformed paths under the `/authorize/` or `/token/` families get no timing line; the general web completion log and HTTP-duration metric use the fixed `/authorize/:uid` and `/token` labels for them instead of the raw path or query. To check the next slow occurrence, query Axiom in `dofek-logs` for `body == "mcp.oidc.timing"` (the log metadata is under the `attributes.custom` map; see the [Axiom observability runbook](axiom-observability-runbook.md#queries)) and compare the duration fields by route and outcome:
+
+```apl
+['dofek-logs']
+| where _time > ago(1d)
+| where body == 'mcp.oidc.timing'
+| project _time,
+    route = tostring(['attributes.custom']['oidc_route']),
+    outcome = tostring(['attributes.custom']['oidc_outcome']),
+    duration_ms = todouble(['attributes.custom']['oidc_duration_ms']),
+    persistence_ms = todouble(['attributes.custom']['oidc_persistence_ms'])
+| sort by _time desc
+| limit 50
+```
+
+A large remainder (`duration_ms` minus `persistence_ms`) is issuer/metadata/other work inside the callback, while a large persistence share points at local storage calls.
+
 ## Connect With OAuth
 
 Dofek supports [OAuth Client ID Metadata Documents (CIMD)](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration). Configure the client with only:

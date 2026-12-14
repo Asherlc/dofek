@@ -128,7 +128,8 @@ extension WhoopBleConnectionManager {
         if !isRecoveryCancellation {
             if let nativeError = error as NSError?,
                nativeError.domain == CBErrorDomain,
-               nativeError.code == CBError.Code.connectionTimeout.rawValue {
+               nativeError.code == CBError.Code.connectionTimeout.rawValue
+                   || nativeError.code == CBError.Code.encryptionTimedOut.rawValue {
                 finishConnect(.failure(.coreBluetoothTimeout(nativeError.localizedDescription)))
             } else {
                 finishConnect(.failure(.disconnected(error?.localizedDescription)))
