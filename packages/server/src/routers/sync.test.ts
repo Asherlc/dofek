@@ -1199,6 +1199,7 @@ describe("syncRouter", () => {
         mockGetActiveProviderCooldown.mockImplementationOnce(() => delayed(60, null));
         const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
 
+        await vi.advanceTimersByTimeAsync(1000);
         const providersPromise = caller.providers();
         await vi.advanceTimersByTimeAsync(60);
         expect(mockEnsureProvidersRegistered).toHaveBeenCalledTimes(1);
