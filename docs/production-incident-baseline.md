@@ -1,5 +1,15 @@
 # Production Incident Baseline
 
+## 2026-12-14 (UTC) — Slow progress checks during provider sync
+
+- **Evidence and impact.** At 04:57:18 UTC, Axiom recorded a successful
+  531 ms request with two `sync.syncStatus` calls and no matching child
+  spans. The next 19 status-only requests took 7–21 ms. Both apps await
+  status before updating progress. Provider lists can resume existing
+  jobs, so we cannot tell whether someone tapped Sync or saw a delay.
+- **Cause.** Unknown. The affected release predates #3712, so it recorded no slow request summary to attribute the delay. #3712 on main measures whole procedures but lacks per-call phase timings for `sync.syncStatus`.
+- **Follow-up.** `sync.syncStatus` now records bounded per-call phase timings (`lookupMs`, `progressMs`, `invalidateMs`, and normalized `status`) in the slow-request summary, omitting unattempted fields and excluding identifiers, user data, provider names, error messages, and progress values. See the [status handler](../packages/server/src/routers/sync.ts) and [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests). At the next occurrence, compare the two calls against shared setup and siblings.
+
 ## 2026-12-13 (UTC) — PostgreSQL ran out of memory during an Insights read
 
 - **Symptoms and evidence.** At 03:51:44 UTC a 2 GiB memory limit killed a

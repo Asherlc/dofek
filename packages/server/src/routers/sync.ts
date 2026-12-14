@@ -457,6 +457,7 @@ const syncRouterProcedures = {
     // Search the hinted provider queue first (only if configured), then fall back to all queues
     const configuredIds = getAllConfiguredProviderIds();
     let job: Awaited<ReturnType<Queue<SyncJobData>["getJob"]>> | undefined;
+    const lookupStartedAt = Date.now();
     try {
       if (hintProviderId && configuredIds.has(hintProviderId)) {
         job = await getProviderSyncQueue(hintProviderId).getJob(rawId);
@@ -480,6 +481,10 @@ const syncRouterProcedures = {
         message: "Sync status is temporarily unavailable. Please try again.",
         cause: error,
       });
+    } finally {
+      if (ctx.syncStatusTiming) {
+        ctx.syncStatusTiming.lookupMs = Date.now() - lookupStartedAt;
+      }
     }
     if (!job) return null;
 
@@ -488,8 +493,12 @@ const syncRouterProcedures = {
     if (!jobData.success || jobData.data.userId !== ctx.userId) return null;
 
     let operationProgress: Awaited<ReturnType<typeof readOperationProgress>>;
+    const progressStartedAt = Date.now();
     try {
       operationProgress = await readOperationProgress(job);
+      if (ctx.syncStatusTiming) {
+        ctx.syncStatusTiming.status = operationProgress.status;
+      }
     } catch (error: unknown) {
       captureException(error, {
         tags: { procedure: "sync.syncStatus" },
@@ -500,6 +509,10 @@ const syncRouterProcedures = {
         message: "Sync status is temporarily unavailable. Please try again.",
         cause: error,
       });
+    } finally {
+      if (ctx.syncStatusTiming) {
+        ctx.syncStatusTiming.progressMs = Date.now() - progressStartedAt;
+      }
     }
 
     const progressSchema = z.object({
@@ -521,7 +534,14 @@ const syncRouterProcedures = {
     // ClickHouse read models update outside the API server, but the API
     // server's in-memory cache can still hold stale results until TTL expiry.
     if (operationProgress.status === "completed" || operationProgress.status === "failed") {
-      await invalidateAllUserQueries(ctx.userId);
+      const invalidateStartedAt = Date.now();
+      try {
+        await invalidateAllUserQueries(ctx.userId);
+      } finally {
+        if (ctx.syncStatusTiming) {
+          ctx.syncStatusTiming.invalidateMs = Date.now() - invalidateStartedAt;
+        }
+      }
     }
 
     return {

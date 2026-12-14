@@ -352,6 +352,7 @@ For tRPC requests that take at least 150 ms, the server writes one
   its `offsetMs` from request start, `durationMs` and `outcome`. Compare
   intervals because calls can overlap. The first 32 completions appear in
   order and `omittedCount` counts the rest.
+- For `sync.syncStatus` entries, a nested `syncStatus` object may contain bounded phase timings when the procedure was timed. `lookupMs` covers the queue search. `progressMs` covers `readOperationProgress`. `invalidateMs` covers terminal cache invalidation. `status` is the normalized status (`queued`/`running`/`completed`/`failed`) set after ownership is confirmed. Unattempted fields are omitted. This attributes slow status polls to their dominant phase without exposing job identifiers, user data, or progress values. A failed job can still have a successful status check.
 - `tailMs` measures time from the last completion to response finish, or
   from the end of setup if no procedure completed. It excludes client delivery.
 

@@ -1,13 +1,22 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
 
 export const activeProcedure = new AsyncLocalStorage<string>();
+
+export interface SyncStatusTiming {
+  lookupMs?: number;
+  progressMs?: number;
+  invalidateMs?: number;
+  status?: OperationStatus["status"];
+}
 
 interface CompletedProcedure {
   procedure: string;
   startedAt: number;
   durationMs: number;
   outcome: "ok" | "error";
+  syncStatus?: SyncStatusTiming;
 }
 
 export class TrpcTiming {
@@ -23,7 +32,12 @@ export class TrpcTiming {
     this.contextMs = Date.now() - this.contextStartedAt;
   }
 
-  recordProcedure(procedure: string, startedAt: number, ok: boolean): void {
+  recordProcedure(
+    procedure: string,
+    startedAt: number,
+    ok: boolean,
+    syncStatus?: SyncStatusTiming,
+  ): void {
     const completedAt = Date.now();
     this.#lastCompletionAt = completedAt;
     if (this.#procedures.length >= 32) {
@@ -35,6 +49,7 @@ export class TrpcTiming {
       startedAt,
       durationMs: completedAt - startedAt,
       outcome: ok ? "ok" : "error",
+      syncStatus,
     });
   }
 
@@ -51,11 +66,12 @@ export class TrpcTiming {
       omittedCount: this.#omittedCount,
       procedures: JSON.stringify(
         this.#procedures.map(
-          ({ procedure, startedAt: procedureStartedAt, durationMs, outcome }) => ({
+          ({ procedure, startedAt: procedureStartedAt, durationMs, outcome, syncStatus }) => ({
             procedure,
             offsetMs: procedureStartedAt - startedAt,
             durationMs,
             outcome,
+            syncStatus,
           }),
         ),
       ),
