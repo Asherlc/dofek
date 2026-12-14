@@ -37,20 +37,6 @@ struct WhoopStoredBatch {
 /// transaction avoids a second encoding pass for a freshly generated batch.
 typealias WhoopReservation = (batch: WhoopStoredBatch, body: Data)
 
-struct WhoopSQLiteWriteMeasurement: Equatable {
-    let walPagesWritten: Int
-    let walPagesSpilled: Int
-
-    func delta(since previous: Self) -> Self? {
-        guard walPagesWritten >= previous.walPagesWritten,
-              walPagesSpilled >= previous.walPagesSpilled else { return nil }
-        return Self(
-            walPagesWritten: walPagesWritten - previous.walPagesWritten,
-            walPagesSpilled: walPagesSpilled - previous.walPagesSpilled
-        )
-    }
-}
-
 enum WhoopCleanupAttribute {
     case string(String)
     case integer(Int)
@@ -280,8 +266,20 @@ final class WhoopBleSampleStore {
     }
 
     @discardableResult
-    func acknowledge(id: String, generation: String) throws -> Bool {
-        try transaction {
+    func acknowledge(
+        id: String, generation: String,
+        reportWrites: ((WhoopSQLiteWriteMeasurement?) -> Void)? = nil
+    ) throws -> Bool {
+        var retired = false
+        let measurementCallback: ((WhoopSQLiteWriteMeasurement?) -> Void)?
+        if let reportWrites {
+            measurementCallback = { measurement in
+                if retired { reportWrites(measurement) }
+            }
+        } else {
+            measurementCallback = nil
+        }
+        return try transaction(reportWrites: measurementCallback) {
             guard try currentGeneration() == generation,
                   let batch = try readBatches().first(where: { $0.id == id && $0.generation == generation }) else { return false }
             try execute("DELETE FROM samples WHERE batch = ?", [id])
@@ -290,6 +288,7 @@ final class WhoopBleSampleStore {
                 "UPDATE stats SET confirmed = confirmed + ?, lastConfirmed = ? WHERE stream = ?",
                 [batch.sampleCount, Date().timeIntervalSince1970, batch.stream.rawValue]
             )
+            retired = true
             return true
         }
     }
@@ -388,6 +387,28 @@ final class WhoopBleSampleStore {
             return nil
         }
         return WhoopSQLiteWriteMeasurement(walPagesWritten: Int(cacheWrites), walPagesSpilled: Int(cacheSpills))
+    }
+
+    /// Observe the WAL checkpoint state after a commit. Call only with the
+    /// store lock held, for example from a `reportWrites` callback, which
+    /// `transaction` invokes under the lock after COMMIT. Returns nil for a
+    /// missing measurement or one that wrote no WAL pages. A NOOP checkpoint
+    /// copies nothing and only reports log and checkpointed frame counts. A
+    /// successful read with log > 0 is known: fully checkpointed when the
+    /// counts are equal, known not-full when log > checkpointed >= 0. An
+    /// empty 0/0 pair is unavailable because it cannot establish full
+    /// checkpoint activity after a nonzero write.
+    func checkpointObservation(for measurement: WhoopSQLiteWriteMeasurement?) -> WhoopCheckpointObservation? {
+        guard let measurement, measurement.walPagesWritten > 0 else { return nil }
+        guard let database, sqlite3_libversion_number() >= 3_053_000 else { return .unavailable }
+        var log: Int32 = 0
+        var checkpointed: Int32 = 0
+        // -1 is SQLITE_CHECKPOINT_NOOP, spelled literally for SDKs whose
+        // headers predate it. The conservative 3.53 floor stays above the
+        // first NOOP release because early C-API builds rejected the mode.
+        guard sqlite3_wal_checkpoint_v2(database, "main", -1, &log, &checkpointed) == SQLITE_OK,
+              log > 0, checkpointed >= 0, checkpointed <= log else { return .unavailable }
+        return log == checkpointed ? .fullyCheckpointed : .notFullyCheckpointed
     }
     func transactionLocked<T>(onStage: WhoopCleanupStageHandler = { _ in }, _ action: () throws -> T) throws -> T {
         onStage(WhoopCleanupStage("store_begin"))

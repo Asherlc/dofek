@@ -368,14 +368,16 @@ function emitLog(
         ? { ...data, route: currentTelemetryRoute }
         : data;
   const sanitizedData = sanitizeLogAttributes(correlateContext(logData));
-  const breadcrumbData = sanitizedData ? { ...sanitizedData } : undefined;
-  if (breadcrumbData) delete breadcrumbData.userId;
-  Sentry.addBreadcrumb({
-    category,
-    message,
-    level: sentryBreadcrumbLevel(severityText),
-    ...(breadcrumbData ? { data: breadcrumbData } : {}),
-  });
+  if (data?.anonymous !== true) {
+    const breadcrumbData = sanitizedData ? { ...sanitizedData } : undefined;
+    if (breadcrumbData) delete breadcrumbData.userId;
+    Sentry.addBreadcrumb({
+      category,
+      message,
+      level: sentryBreadcrumbLevel(severityText),
+      ...(breadcrumbData ? { data: breadcrumbData } : {}),
+    });
+  }
 
   if (loggerProvider) {
     const otelLogger = loggerProvider.getLogger(category);

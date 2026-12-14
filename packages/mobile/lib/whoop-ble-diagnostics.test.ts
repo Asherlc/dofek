@@ -50,6 +50,79 @@ describe("WhoopBleDiagnostics", () => {
       }),
     );
   });
+  it("reports the anonymous queue write window only with a native build and work", () => {
+    const queueWriteSummary = {
+      appendTransactionCount: 3,
+      appendSampleCount: 900,
+      appendWalPagesWritten: 40,
+      appendWalPagesSpilled: 2,
+      appendMeasurementFailureCount: 0,
+      appendCheckpointFullObservations: 1,
+      appendCheckpointNotFullObservations: 1,
+      appendCheckpointUnavailableReads: 1,
+      acknowledgeTransactionCount: 2,
+      acknowledgeSampleCount: 800,
+      acknowledgeWalPagesWritten: 20,
+      acknowledgeWalPagesSpilled: 0,
+      acknowledgeMeasurementFailureCount: 1,
+      acknowledgeCheckpointFullObservations: 0,
+      acknowledgeCheckpointNotFullObservations: 1,
+      acknowledgeCheckpointUnavailableReads: 1,
+      reservationTransactionCount: 2,
+      reservationWalPagesWritten: 18,
+      reservationWalPagesSpilled: 1,
+      reservationMeasurementFailureCount: 0,
+      reservationCheckpointFullObservations: 0,
+      reservationCheckpointNotFullObservations: 1,
+      reservationCheckpointUnavailableReads: 1,
+      nativeBuild: "123",
+    };
+    const calls = () =>
+      vi
+        .mocked(logger.info)
+        .mock.calls.filter(([, message]) => message === "whoop_queue_write_window");
+
+    const stats = makeWhoopCaptureStats();
+    Object.assign(stats.buffers, {
+      queueWriteSummary: {
+        ...queueWriteSummary,
+        syntheticUnrecognizedAttribute: "synthetic-private-value",
+      },
+    });
+    new WhoopBleDiagnostics().snapshot(stats, "foreground", "active");
+    expect(calls()).toHaveLength(1);
+    expect(calls()[0]?.[2]).toEqual({
+      ...queueWriteSummary,
+      event: "whoop_queue_write_window",
+      anonymous: true,
+      windowDurationMs: 3_600_000,
+    });
+
+    vi.mocked(logger.info).mockClear();
+    const { nativeBuild: _nativeBuild, ...withoutBuild } = queueWriteSummary;
+    Object.assign(stats.buffers, { queueWriteSummary: withoutBuild });
+    new WhoopBleDiagnostics().snapshot(stats, "foreground", "active");
+    expect(calls()).toHaveLength(0);
+
+    Object.assign(stats.buffers, {
+      queueWriteSummary: {
+        ...queueWriteSummary,
+        appendTransactionCount: 0,
+        acknowledgeTransactionCount: 0,
+        reservationTransactionCount: 0,
+        acknowledgeMeasurementFailureCount: 0,
+      },
+    });
+    new WhoopBleDiagnostics().snapshot(stats, "foreground", "active");
+    expect(calls()).toHaveLength(0);
+
+    Object.assign(stats.buffers, {
+      queueWriteSummary,
+      checkpointAt: "2026-10-22T23:00:00.000Z",
+    });
+    new WhoopBleDiagnostics().snapshot(stats, "foreground", "active");
+    expect(calls()).toHaveLength(0);
+  });
   it("correlates the latest outcome and longest IMU timing with their own batches", () => {
     const stats = makeWhoopCaptureStats();
     const latest = {

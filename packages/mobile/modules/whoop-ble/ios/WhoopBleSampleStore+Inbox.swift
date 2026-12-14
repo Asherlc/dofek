@@ -25,9 +25,10 @@ extension WhoopBleSampleStore {
         deviceId: String,
         samplesByStream: [WhoopUploadStream: [[String: Any]]],
         sensorRecords: [WhoopBleSensorRecord] = [],
-        historicalImuIndices: IndexSet = []
+        historicalImuIndices: IndexSet = [],
+        reportWrites: ((WhoopSQLiteWriteMeasurement?) -> Void)? = nil
     ) throws -> WhoopBleHistoricalAppendResult? {
-        try transaction {
+        try transaction(reportWrites: reportWrites) {
             guard try readBinding() != nil else { throw StoreError("Configure an authenticated WHOOP account before capture") }
             var historicalResult: WhoopBleHistoricalAppendResult?
             for stream in WhoopUploadStream.allCases {

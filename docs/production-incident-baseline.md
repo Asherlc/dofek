@@ -512,6 +512,38 @@ server pause still needs independent confirmation.
   · [Rendered-stack validation](../.github/workflows/deploy-web-stack.yml#L701)
   · [Catalog readiness probe](../.github/workflows/deploy-web-stack.yml#L1181).
 
+## 2026-12-13 (UTC) — WHOOP capture disk-write warning recurred and matched write attribution is diagnostic only
+
+- **Warning.** [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/)
+  recorded another handled MetricKit disk-write warning at
+  2026-12-13 05:27:46.860 UTC on reporting build `1797058697` (`8691ee9bb`).
+  The reported stack again showed a WAL frame write (`walWriteOneFrame`/`pwrite`)
+  through append and store transaction code. No thread was marked crashed and
+  capture completeness for the reported window remains unverified. The
+  [2026-12-11 investigation](incidents/2026-12-11-dofek-mobile-2q.md) is
+  historical background only.
+- **Sentry Logs.** Four daily records with
+  `operation=whoop_queue_write_summary` and `report_build=1797058697` have
+  `period_start` and `period_end` values covering 2026-12-11 08:00 UTC
+  through 2026-12-12 08:00 UTC. No record proves a matching window for the
+  December 13 warning. MetricKit diagnostic periods need not align with the
+  report timestamp.
+- **Axiom.** Two records in dataset `dofek-logs` with
+  `service.name=dofek-mobile`, body `[whoop-ble] capture_snapshot` and
+  `attributes.custom.appBuild` `1797058697` fall in 2026-12-13 04:00–05:00 UTC
+  with `reservationWalPagesWritten` present. They carry reservation pages
+  only and cannot attribute writes to append or acknowledge on the reporting
+  build.
+- **Cause and diagnostic.** The root cause remains unresolved. The anonymous
+  `whoop_queue_write_window` report compares capture, reservation and
+  acknowledgement over the same interval. It records page writes, checkpoint
+  observations and missing measurements without changing how the queue saves
+  data. See
+  [TestFlight queue write diagnostics](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics).
+- **Follow-up.** Run a matched physical-iPhone capture before claiming any
+  reduction or cause because local SwiftPM and simulator runs cannot prove
+  physical disk-write behavior.
+
 ## 2026-12-09 (UTC) — WHOOP disk-write warnings recur after direct chunk uploads
 
 - **Impact and evidence.** DOFEK-MOBILE-2Z reached five handled MetricKit

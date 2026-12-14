@@ -35,7 +35,7 @@ final class WhoopBleBackgroundUploader: NSObject {
     private var submissionSequence = 0
     private var authRetriedEpoch: [String: Int] = [:]
     private var lastCaptureSchedule: Date?
-    private var reservationWriteSummary = WhoopReservationWriteSummary()
+    private var queueWriteSummary = WhoopQueueWriteSummary()
     private let createdAt = Date()
 
     init(store: WhoopBleSampleStore, directory: URL, transport: WhoopUploadTransport,
@@ -117,10 +117,14 @@ final class WhoopBleBackgroundUploader: NSObject {
         historicalImuIndices: IndexSet = []
     ) throws -> WhoopBleHistoricalAppendResult? {
         try queue.sync {
+            let sampleCount = samplesByStream.values.reduce(0) { $0 + $1.count } + sensorRecords.count
             let history = try measureWhoopQueueWrite(.stageSamples, begin: writeIntervalBegin) {
                 try store.append(
                     deviceId: deviceId, samplesByStream: samplesByStream,
-                    sensorRecords: sensorRecords, historicalImuIndices: historicalImuIndices
+                    sensorRecords: sensorRecords, historicalImuIndices: historicalImuIndices,
+                    reportWrites: { measurement in
+                        self.queueWriteSummary.recordAppend(measurement: measurement, sampleCount: sampleCount,
+                            checkpointObservation: self.store.checkpointObservation(for: measurement)) }
                 )
             }
             for (stream, samples) in samplesByStream where !samples.isEmpty && firstArrival[stream] == nil {
@@ -212,7 +216,8 @@ final class WhoopBleBackgroundUploader: NSObject {
                 "activeUploadCount": active.count, "blockedUploadStreams": blocked.map(\.rawValue)
             ]
             result.merge(metrics.counters) { _, count in count }
-            result["reservationWriteSummary"] = reservationWriteSummary.asDictionary
+            result["reservationWriteSummary"] = queueWriteSummary.reservationAsDictionary
+            result["queueWriteSummary"] = queueWriteSummary.dictionary()
             result["lastUploadError"] = lastError.map { $0 as Any } ?? NSNull()
             result["lastUploadOutcome"] = lastUploadOutcome?.sentryData ?? NSNull()
             result["longestImuUploadTiming"] = metrics.longestImuUploadTiming?.sentryData
@@ -288,7 +293,9 @@ final class WhoopBleBackgroundUploader: NSObject {
                 let since = lastSubmission[stream] ?? firstArrival[stream] ?? now()
                 guard count >= stream.batchLimit || partial || now().timeIntervalSince(since) >= 30 else { continue }
                 guard let reservation = try measureWhoopQueueWrite(.reserveBatch, begin: writeIntervalBegin, {
-                    try store.reserve(stream: stream, reportWrites: recordReservationWrites)
+                    try store.reserve(stream: stream, reportWrites: { measurement in
+                        self.queueWriteSummary.recordReservation(measurement: measurement,
+                            checkpointObservation: self.store.checkpointObservation(for: measurement)) })
                 }) else { continue }
                 let batch = reservation.batch
                 let identity = identity(batch)
@@ -347,7 +354,9 @@ final class WhoopBleBackgroundUploader: NSObject {
                 outcome: &outcome, nextPartial: &nextPartial) else { return }
             gzipSupport[batch.stream] = context.acceptsGzip && context.responseURL?.path == "/api/trpc/" + batch.stream.route
             let retired = try measureWhoopQueueWrite(.acknowledgeBatch, begin: writeIntervalBegin) {
-                try store.acknowledge(id: batch.id, generation: batch.generation)
+                try store.acknowledge(id: batch.id, generation: batch.generation, reportWrites: { measurement in
+                    self.queueWriteSummary.recordAcknowledge(measurement: measurement, sampleCount: batch.sampleCount,
+                        checkpointObservation: self.store.checkpointObservation(for: measurement)) })
             }
             outcome?.stage = retired ? "outbox_retired" : "outbox_already_absent"
             outcome?.outboxState = retired ? "retired" : "absent"
@@ -383,9 +392,6 @@ final class WhoopBleBackgroundUploader: NSObject {
         } else {
             reportError(error)
         }
-    }
-    private func recordReservationWrites(_ measurement: WhoopSQLiteWriteMeasurement?) {
-        reservationWriteSummary.record(measurement)
     }
     private func identity(_ batch: WhoopStoredBatch) -> String { batch.generation + "." + batch.id }
     private func removeBodies() throws {

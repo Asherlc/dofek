@@ -197,6 +197,36 @@ const WhoopBufferCheckpointSchema = z.object({
       measurementFailureCount: DiagnosticCountSchema,
     })
     .optional(),
+  // Matched append/reserve/acknowledge cache-write totals for one uploader
+  // lifetime; absent on older native builds.
+  queueWriteSummary: z
+    .object({
+      appendTransactionCount: DiagnosticCountSchema,
+      appendSampleCount: DiagnosticCountSchema,
+      appendWalPagesWritten: DiagnosticCountSchema,
+      appendWalPagesSpilled: DiagnosticCountSchema,
+      appendMeasurementFailureCount: DiagnosticCountSchema,
+      appendCheckpointFullObservations: DiagnosticCountSchema,
+      appendCheckpointNotFullObservations: DiagnosticCountSchema,
+      appendCheckpointUnavailableReads: DiagnosticCountSchema,
+      acknowledgeTransactionCount: DiagnosticCountSchema,
+      acknowledgeSampleCount: DiagnosticCountSchema,
+      acknowledgeWalPagesWritten: DiagnosticCountSchema,
+      acknowledgeWalPagesSpilled: DiagnosticCountSchema,
+      acknowledgeMeasurementFailureCount: DiagnosticCountSchema,
+      acknowledgeCheckpointFullObservations: DiagnosticCountSchema,
+      acknowledgeCheckpointNotFullObservations: DiagnosticCountSchema,
+      acknowledgeCheckpointUnavailableReads: DiagnosticCountSchema,
+      reservationTransactionCount: DiagnosticCountSchema,
+      reservationWalPagesWritten: DiagnosticCountSchema,
+      reservationWalPagesSpilled: DiagnosticCountSchema,
+      reservationMeasurementFailureCount: DiagnosticCountSchema,
+      reservationCheckpointFullObservations: DiagnosticCountSchema,
+      reservationCheckpointNotFullObservations: DiagnosticCountSchema,
+      reservationCheckpointUnavailableReads: DiagnosticCountSchema,
+      nativeBuild: z.string().min(1).optional(),
+    })
+    .optional(),
 });
 
 const WhoopUploadOutcomeSchema = z.object({
