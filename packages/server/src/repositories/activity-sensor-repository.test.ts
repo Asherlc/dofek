@@ -1,5 +1,7 @@
 import { PgDialect } from "drizzle-orm/pg-core";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { logger } from "../logger.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import * as hardwareRepository from "./activity-hardware-repository.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { ActivitySensorRepository, StreamPoint } from "./activity-sensor-repository.ts";
@@ -441,5 +443,83 @@ describe("StreamPoint", () => {
     expect(detail.speed).toBe(5.0);
     expect(detail.cadence).toBeNull();
     expect(detail.altitude).toBe(200);
+  });
+});
+
+describe("ActivitySensorRepository chart read telemetry", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { label: "selected source", sources: { heartRate: "whoop" } },
+    { label: "empty sources", sources: {} },
+  ])("logs one stream read with $label in activity.stream", async ({ sources }) => {
+    const loggerInfo = vi.spyOn(logger, "info").mockReturnValue(logger);
+    vi.useFakeTimers();
+    const { repository } = makeSensorRepository();
+    const sensorStore = makeSensorStore();
+    vi.mocked(sensorStore.getStream).mockResolvedValueOnce([]);
+
+    const pending = activeProcedure.run("activity.stream", () =>
+      repository.getStream(sensorStore, window, 50, sources),
+    );
+    vi.advanceTimersByTime(20);
+    await expect(pending).resolves.toEqual([]);
+    expect(loggerInfo.mock.calls).toEqual([
+      ["activity.chart_read", { procedure: "activity.stream", durationMs: 20 }],
+    ]);
+  });
+
+  it.each([
+    { label: "default", sourceId: undefined },
+    { label: "selected source", sourceId: "whoop" },
+  ])("logs one heart-rate zone read for $label in activity.hrZones", async ({ sourceId }) => {
+    const loggerInfo = vi.spyOn(logger, "info").mockReturnValue(logger);
+    vi.useFakeTimers();
+    const { repository } = makeSensorRepository();
+    const sensorStore = makeSensorStore();
+
+    const pending = activeProcedure.run("activity.hrZones", () =>
+      repository.getHrZones(sensorStore, window, sourceId),
+    );
+    vi.advanceTimersByTime(20);
+    await pending;
+    expect(loggerInfo.mock.calls).toEqual([
+      ["activity.chart_read", { procedure: "activity.hrZones", durationMs: 20 }],
+    ]);
+  });
+
+  it("propagates a stream failure unchanged and logs it", async () => {
+    const loggerInfo = vi.spyOn(logger, "info").mockReturnValue(logger);
+    vi.useFakeTimers();
+    const { repository } = makeSensorRepository();
+    const sensorStore = makeSensorStore();
+    const error = new Error("synthetic stream store failure");
+    vi.mocked(sensorStore.getStream).mockRejectedValueOnce(error);
+
+    const pending = activeProcedure.run("activity.stream", () =>
+      repository.getStream(sensorStore, window, 50, { heartRate: "whoop" }),
+    );
+    vi.advanceTimersByTime(20);
+    await expect(pending).rejects.toBe(error);
+    expect(loggerInfo.mock.calls).toEqual([
+      ["activity.chart_read", { procedure: "activity.stream", durationMs: 20 }],
+    ]);
+  });
+
+  it("emits nothing for unrelated or unscoped calls", async () => {
+    const loggerInfo = vi.spyOn(logger, "info").mockReturnValue(logger);
+    const { repository } = makeSensorRepository();
+    const sensorStore = makeSensorStore();
+
+    await activeProcedure.run("activity.detail", () =>
+      repository.getStream(sensorStore, window, 50, { heartRate: "whoop" }),
+    );
+    await activeProcedure.run("other", () => repository.getHrZones(sensorStore, window));
+    await repository.getHrZones(sensorStore, window, "whoop");
+
+    expect(loggerInfo.mock.calls).toEqual([]);
   });
 });

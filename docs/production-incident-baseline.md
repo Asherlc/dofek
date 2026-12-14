@@ -43922,6 +43922,24 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   visibility with overlapping totals and types (including queue time). See
   the [loading performance runbook](performance/loading-performance-runbook.md).
 
+## 2026-12-14 (UTC) — Activity Detail chart reads lacked final-read timing
+
+- **Evidence.** Axiom recorded three uncached Activity Detail batches at 04:40:30, 04:57:13, and 04:59:54 UTC on
+  sample `3d96bacbb`, which preceded [#3712](https://github.com/Asherlc/dofek/pull/3712) merging later on main. Batch
+  totals were 2,233 ms and 1,342 ms, with stream, hrZones, and heartRateContext durations of 2,202/946/1,743 ms
+  (3 acquisitions, max wait 467 ms) and 1,304/1,311/813 ms (3 acquisitions, max 615 ms). The third group is a mixed
+  trace with stream, hrZones, and heartRateContext durations of 1,978/1,845/1,440 ms and 14 acquisitions across the
+  trace (max 1,179 ms), with no batch total supplied. Nearby hits were 16 ms.
+  Both clients gate initial charts on source selection and retain previous data, so rendering impact is unknown. No
+  child spans or Axiom slow summaries were retained.
+- **Cause unresolved.** Queueing is established, but time cannot yet be attributed to the final chart read versus
+  preceding work.
+- **Measurement added.** The server now emits one `activity.chart_read` per attempted final chart store read in
+  `activity.stream`, `activity.hrZones`, and `activity.heartRateContext`, carrying only `procedure` and `durationMs`,
+  with failures logged and still rejecting unchanged. See the [Axiom runbook](axiom-observability-runbook.md#activity-detail-chart-reads).
+- **Follow-up.** After release, correlate `activity.chart_read` by `trace_id` and `procedure` against
+  `trpc.slow_request` totals and `clickhouse.queue_wait` on the same trace, following the runbook.
+
 ## 2026-12-13 (UTC) — iPhone provider counts rejected before the count read
 
 - **Impact and evidence.** DOFEK-MOBILE-38. Two standalone mobile

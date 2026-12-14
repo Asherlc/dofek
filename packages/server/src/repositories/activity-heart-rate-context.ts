@@ -2,6 +2,7 @@ import type {
   ActivityHeartRateContext,
   ActivityMetricSourceSelection,
 } from "../contracts/activity-metric-sources.ts";
+import { measureActivityChartRead } from "./activity-chart-read-timing.ts";
 import type { ActivitySensorWindow } from "./activity-sensor-types.ts";
 
 interface HeartRateStreamStore {
@@ -25,9 +26,11 @@ export async function getActivityHeartRateContext(
     endedAt: window.endedAt ? new Date(Date.parse(window.endedAt) + marginMs).toISOString() : null,
   };
   const points = heartRateSourceId
-    ? await store.getStream({ ...window, ...chartWindow }, maxPoints, {
-        heartRate: heartRateSourceId,
-      })
+    ? await measureActivityChartRead(() =>
+        store.getStream({ ...window, ...chartWindow }, maxPoints, {
+          heartRate: heartRateSourceId,
+        }),
+      )
     : [];
   return {
     window: chartWindow,
