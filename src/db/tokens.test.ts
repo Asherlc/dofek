@@ -1,6 +1,7 @@
 import { SQL } from "drizzle-orm";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reportProviderAuthDiagnostic } from "../lib/provider-diagnostics.ts";
+import { logger } from "../logger.ts";
 import { createMockDatabase } from "../providers/test-helpers.ts";
 import {
   decryptCredentialValue,
@@ -49,6 +50,15 @@ describe("ensureProvider", () => {
   beforeEach(() => {
     mock = createMockDatabase();
   });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const stubTiming = (endNs: bigint) => {
+    vi.spyOn(process.hrtime, "bigint").mockReturnValueOnce(0n).mockReturnValueOnce(endNs);
+    return vi.spyOn(logger, "info");
+  };
 
   it("atomically ensures the provider catalog row and user connection", async () => {
     const result = await ensureProvider(
@@ -108,6 +118,57 @@ describe("ensureProvider", () => {
     ).rejects.toThrow(
       `ensureProvider(wahoo) failed for user ${TEST_USER_ID}: database unavailable`,
     );
+  });
+
+  it.each([
+    {
+      endNs: 1_000_000_000n,
+      timing: { throughFenceMs: 500, catalogMs: 250, connectionMs: 250 },
+      totalMs: 1000,
+    },
+    {
+      endNs: 1_000_500_000n,
+      timing: { throughFenceMs: 500.5, catalogMs: 250.25, connectionMs: 249.75 },
+      totalMs: 1000.5,
+    },
+  ])(
+    "logs Slow provider setup with precise telemetry when execute takes >=1s",
+    async ({ endNs, timing, totalMs }) => {
+      const infoSpy = stubTiming(endNs);
+      mock.spies.execute.mockResolvedValueOnce([{ ...timing, providerId: "wahoo" }]);
+
+      const result = await ensureProvider(mock.db, "wahoo", "Wahoo", undefined, TEST_USER_ID);
+
+      expect(result).toBe("wahoo");
+      expect(infoSpy).toHaveBeenCalledExactlyOnceWith("Slow provider setup", {
+        ...timing,
+        totalMs,
+      });
+    },
+  );
+
+  it("does not log when execute takes <1s", async () => {
+    const infoSpy = stubTiming(999_000_000n);
+    mock.spies.execute.mockResolvedValueOnce([
+      { throughFenceMs: 500, catalogMs: 250, connectionMs: 249 },
+    ]);
+
+    const result = await ensureProvider(mock.db, "wahoo", "Wahoo", undefined, TEST_USER_ID);
+
+    expect(result).toBe("wahoo");
+    expect(infoSpy).not.toHaveBeenCalledWith("Slow provider setup", expect.anything());
+  });
+
+  it("preserves success and skips logging when timing rows are malformed", async () => {
+    const infoSpy = stubTiming(1_000_000_000n);
+    mock.spies.execute.mockResolvedValueOnce([
+      { throughFenceMs: "bad", catalogMs: 250, connectionMs: 250 },
+    ]);
+
+    await expect(ensureProvider(mock.db, "wahoo", "Wahoo", undefined, TEST_USER_ID)).resolves.toBe(
+      "wahoo",
+    );
+    expect(infoSpy).not.toHaveBeenCalledWith("Slow provider setup", expect.anything());
   });
 });
 

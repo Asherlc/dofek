@@ -7,6 +7,14 @@
 - **Diagnostics added.** [`activity.merge`](../packages/server/src/routers/activity.ts) now logs one `activity.merge.timing` record per committed merge with `transactionMs` and `refreshSchedulingMs`. The fields are rounded `performance.now` durations with no user, activity, or job identifiers. A null analytics job still emits the record. [`activity.test.ts`](../packages/server/src/routers/activity.test.ts) covers distinct durations and the committed timeout/null-job path.
 - **Follow-up.** After release, compare the two fields with `trpc.slow_request` on the same trace. The record does not include queue execution or worker time. Behavior is unchanged and no performance improvement is claimed. See [Slow tRPC requests](axiom-observability-runbook.md#slow-trpc-requests).
 
+## 2026-12-14 (UTC) — Delayed background uploads lacked provider setup attribution
+
+- **Evidence.** Axiom recorded six provider setup delays exceeding five seconds between 01:15 and 01:35 UTC. At 01:22:27 UTC the setup took 39.52 seconds while the batch took 166 milliseconds. A sampled combined statement reached 43.11 seconds.
+- **Attribution limits.** The evidence does not attribute network loss to the database and does not establish client receipt for any batch.
+- **Local tests.** PostgreSQL waited separately for an account check, another account rewriting identical provider details, and a pending connection deletion. The production cause remains unresolved.
+- **New measurements.** A successful [provider setup](../src/db/tokens.ts) taking at least one second logs `Slow provider setup` with four durations and no identifiers. `throughFenceMs` includes planning and the account deletion check. `catalogMs` covers the provider write. `connectionMs` covers the connection insert or conflict check through result projection. These use [PostgreSQL wall time](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT).
+- **Next check.** After release, compare the three intervals with `totalMs`, the elapsed time around the database call. If the intervals are short, inspect pool checkout and server delays on the same trace. The intervals alone cannot identify the blocking transaction. Locks, retries, and receipts are unchanged.
+
 ## 2026-12-14 (UTC) — PostgreSQL memory pressure interrupted an analytics build
 
 - **Impact and evidence.** At 04:40:43 UTC the kernel killed a PostgreSQL
