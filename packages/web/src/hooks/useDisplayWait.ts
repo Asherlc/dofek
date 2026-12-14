@@ -20,12 +20,12 @@ export function useDisplayWait(
   const focused = useSyncExternalStore(focusManager.subscribe, isFocused, isFocused);
   const tracker = useMemo(() => createDisplayWait(surface, captureDisplayWait), [surface]);
   const state = focused ? (usable ? "refresh" : "waiting") : "inactive";
-  const { status, fetchStatus, isPlaceholderData } = query ?? {};
   useEffect(() => {
-    if (status === undefined || fetchStatus === undefined || isPlaceholderData === undefined) {
+    if (query === undefined) {
       tracker.close();
       return;
     }
+    const { status, fetchStatus, isPlaceholderData } = query;
     tracker.update({
       state,
       status,
@@ -33,6 +33,6 @@ export function useDisplayWait(
       isPlaceholderData,
       mode,
     });
-  }, [tracker, state, mode, status, fetchStatus, isPlaceholderData]);
+  }, [tracker, state, query, mode]);
   useEffect(() => () => tracker.close(), [tracker]);
 }

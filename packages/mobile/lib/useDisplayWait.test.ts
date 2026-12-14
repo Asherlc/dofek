@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type { DisplayWaitQuery, DisplayWaitSurface } from "@dofek/telemetry/display-wait";
+import * as displayWait from "@dofek/telemetry/display-wait";
 import { focusManager } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,6 +52,7 @@ describe("useDisplayWait", () => {
   afterEach(() => {
     act(() => focusManager.setFocused(undefined));
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it.each([
@@ -138,23 +140,43 @@ describe("useDisplayWait", () => {
   });
 
   it("skips undefined query, tracks fetching, interrupts when undefined again", () => {
+    const tracker = displayWait.createDisplayWait("activity-detail", mockCaptureDisplayWait);
+    const update = vi.spyOn(tracker, "update");
+    const close = vi.spyOn(tracker, "close");
+    vi.spyOn(displayWait, "createDisplayWait").mockReturnValueOnce(tracker);
     let query: DisplayWaitQuery | undefined;
     const hook = renderHook(() => useDisplayWait("activity-detail", query, false));
+    expect(update).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
     expect(mockCaptureDisplayWait.mock.calls).toEqual([]);
     query = { status: "pending", fetchStatus: "fetching", isPlaceholderData: false };
+    hook.rerender();
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({
+      state: "waiting",
+      status: "pending",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+    });
+    expect(close).toHaveBeenCalledTimes(1);
     now = 1500;
+    query = { status: "pending", fetchStatus: "fetching", isPlaceholderData: false };
     hook.rerender();
     expect(mockCaptureDisplayWait.mock.calls).toEqual([]);
-    now = 2000;
+    update.mockClear();
+    close.mockClear();
+    now = 1900;
     query = undefined;
     hook.rerender();
+    expect(update).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
     expect(mockCaptureDisplayWait.mock.calls).toEqual([
       [
         {
           surface: "activity-detail",
           state: "waiting",
           outcome: "interrupted",
-          duration: "0.1-1s",
+          duration: "1-2s",
         },
       ],
     ]);
