@@ -43978,6 +43978,12 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   statement finishing 8 ms earlier ran 1266.604 ms and matches that resolver's
   per-user `MAX(synced_at)` scheduled-success aggregation; it has no request id.
   A second warning at 04:59:37.572 UTC (632 ms resolver) remains unconfirmed.
+  For future calls lasting over 500 ms, the resolver emits one
+  `sync.providers.timing` event with stage durations and fixed read
+  labels. Match the next occurrence to its `trpc.slow_request` entry by
+  `trace_id` to attribute registration, the parallel reads, or cooldowns.
+  The seven read completion offsets share one common batch start and
+  must not be added together.
 - **Cause and fix.**
   [getLastSuccessfulSyncTimes](../packages/server/src/repositories/sync-repository.ts)
   aggregated all scheduled-success history. It now uses a per-provider lateral

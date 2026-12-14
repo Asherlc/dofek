@@ -29,6 +29,7 @@ import { getAllProviders } from "dofek/providers/registry";
 import { z } from "zod";
 import { operationStatusOutputSchema, readOperationProgress } from "../lib/operation-progress.ts";
 import { hasCurrentProviderAuthFailure } from "../lib/provider-auth-state.ts";
+import { logger } from "../logger.ts";
 import { SyncRepository } from "../repositories/sync-repository.ts";
 import { evaluateProviderSyncFreshness } from "../services/provider-sync-freshness.ts";
 import {
@@ -282,134 +283,185 @@ const syncRouterProcedures = {
   providers: cachedProtectedQuery({ maxAge: CacheTTL.SHORT })
     .output(z.array(syncProviderRowOutputSchema))
     .query(async ({ ctx }) => {
-      const requestTime = new Date();
-      await ensureProvidersRegistered();
-      const all = getAllProviders();
-      const repo = new SyncRepository(ctx.db, ctx.userId, ctx.sensorStore);
+      const handlerStart = performance.now();
+      type ReadTimingKey =
+        | "connectedProviderIdsMs"
+        | "lastSyncTimesMs"
+        | "latestErrorsMs"
+        | "lastSuccessfulSyncTimesMs"
+        | "recentLogsByProviderMs"
+        | "lastProcessedUpdateTimesMs"
+        | "recentPushUpdatesByProviderMs";
+      const timing: {
+        registrationMs?: number;
+        readsMs?: number;
+        cooldownMs?: number;
+        lastCompletedRead?: ReadTimingKey;
+        failedRead?: ReadTimingKey;
+      } & Partial<Record<ReadTimingKey, number>> = {};
+      const timed = async <T>(
+        key: "registrationMs" | "readsMs" | "cooldownMs",
+        operation: () => Promise<T>,
+      ): Promise<T> => {
+        const start = performance.now();
+        try {
+          return await operation();
+        } finally {
+          timing[key] = Math.round(performance.now() - start);
+        }
+      };
+      try {
+        const requestTime = new Date();
+        await timed("registrationMs", () => ensureProvidersRegistered());
+        const all = getAllProviders();
+        const repo = new SyncRepository(ctx.db, ctx.userId, ctx.sensorStore);
 
-      // Batch: load connections, latest attempts, recent auth errors, successes, and history.
-      const [
-        allConnections,
-        lastSyncs,
-        latestErrors,
-        lastSuccessfulSyncs,
-        recentLogsByProvider,
-        lastProcessedUpdates,
-        recentPushUpdates,
-      ] = await Promise.all([
-        repo.getConnectedProviderIds(),
-        repo.getLastSyncTimes(),
-        repo.getLatestErrors(),
-        repo.getLastSuccessfulSyncTimes(),
-        repo.getRecentLogsByProvider(3),
-        repo.getLastProcessedUpdateTimes(),
-        repo.getRecentPushUpdatesByProvider(3),
-      ]);
+        const readsStart = performance.now();
+        const trackRead = async <T>(key: ReadTimingKey, operation: Promise<T>): Promise<T> => {
+          try {
+            return await operation;
+          } catch (error) {
+            timing.failedRead ??= key;
+            throw error;
+          } finally {
+            timing[key] = Math.round(performance.now() - readsStart);
+            timing.lastCompletedRead = key;
+          }
+        };
 
-      const connectionSet = new Set(allConnections.map((row) => row.providerId));
-      const credentialedConnectionSet = new Set(
-        allConnections.filter((row) => row.hasTokens).map((row) => row.providerId),
-      );
-      const connectionUpdatedAtMap = new Map(
-        allConnections.map((row) => [row.providerId, row.updatedAt]),
-      );
-      const lastSyncMap = new Map(lastSyncs.map((r) => [r.providerId, r.lastSynced]));
-      const lastSuccessfulSyncMap = new Map(
-        lastSuccessfulSyncs.map((row) => [row.providerId, row.lastSynced]),
-      );
-      const lastProcessedUpdateMap = new Map(
-        lastProcessedUpdates.map((row) => [row.providerId, row.lastSynced]),
-      );
-      const authErrorProviders = new Set(
-        latestErrors
-          .filter((r) =>
-            hasCurrentProviderAuthFailure(
-              r.authFailureReason,
-              r.syncedAt,
-              connectionUpdatedAtMap.get(r.providerId),
-              r.errorMessage,
+        // Batch: load connections, latest attempts, recent auth errors, successes, and history.
+        const [
+          allConnections,
+          lastSyncs,
+          latestErrors,
+          lastSuccessfulSyncs,
+          recentLogsByProvider,
+          lastProcessedUpdates,
+          recentPushUpdates,
+        ] = await timed("readsMs", () =>
+          Promise.all([
+            trackRead("connectedProviderIdsMs", repo.getConnectedProviderIds()),
+            trackRead("lastSyncTimesMs", repo.getLastSyncTimes()),
+            trackRead("latestErrorsMs", repo.getLatestErrors()),
+            trackRead("lastSuccessfulSyncTimesMs", repo.getLastSuccessfulSyncTimes()),
+            trackRead("recentLogsByProviderMs", repo.getRecentLogsByProvider(3)),
+            trackRead("lastProcessedUpdateTimesMs", repo.getLastProcessedUpdateTimes()),
+            trackRead("recentPushUpdatesByProviderMs", repo.getRecentPushUpdatesByProvider(3)),
+          ]),
+        );
+
+        const connectionSet = new Set(allConnections.map((row) => row.providerId));
+        const credentialedConnectionSet = new Set(
+          allConnections.filter((row) => row.hasTokens).map((row) => row.providerId),
+        );
+        const connectionUpdatedAtMap = new Map(
+          allConnections.map((row) => [row.providerId, row.updatedAt]),
+        );
+        const lastSyncMap = new Map(lastSyncs.map((r) => [r.providerId, r.lastSynced]));
+        const lastSuccessfulSyncMap = new Map(
+          lastSuccessfulSyncs.map((row) => [row.providerId, row.lastSynced]),
+        );
+        const lastProcessedUpdateMap = new Map(
+          lastProcessedUpdates.map((row) => [row.providerId, row.lastSynced]),
+        );
+        const authErrorProviders = new Set(
+          latestErrors
+            .filter((r) =>
+              hasCurrentProviderAuthFailure(
+                r.authFailureReason,
+                r.syncedAt,
+                connectionUpdatedAtMap.get(r.providerId),
+                r.errorMessage,
+              ),
+            )
+            .map((r) => r.providerId),
+        );
+        const registeredProviderModels = all
+          .filter((p) => p.validate() === null)
+          .map((p) => {
+            return new ProviderModel(
+              p,
+              credentialedConnectionSet,
+              lastSyncMap,
+              CUSTOM_AUTH_PROVIDERS,
+            );
+          });
+        const cooldowns = new Map(
+          await timed("cooldownMs", () =>
+            Promise.all(
+              registeredProviderModels
+                .filter((model) => model.isConnected && !model.importOnly && !model.pushOnly)
+                .map(
+                  async (model) =>
+                    [
+                      model.id,
+                      await providerRateLimitCooldownStore.getActive(model.id, ctx.userId),
+                    ] as const,
+                ),
             ),
-          )
-          .map((r) => r.providerId),
-      );
-      const registeredProviderModels = all
-        .filter((p) => p.validate() === null)
-        .map((p) => {
-          return new ProviderModel(
-            p,
-            credentialedConnectionSet,
-            lastSyncMap,
-            CUSTOM_AUTH_PROVIDERS,
-          );
-        });
-      const cooldowns = new Map(
-        await Promise.all(
-          registeredProviderModels
-            .filter((model) => model.isConnected && !model.importOnly && !model.pushOnly)
-            .map(
-              async (model) =>
-                [
-                  model.id,
-                  await providerRateLimitCooldownStore.getActive(model.id, ctx.userId),
-                ] as const,
-            ),
-        ),
-      );
-      const registeredProviders = registeredProviderModels.map((model) => {
-        const lastSuccessfulSyncAt = lastSuccessfulSyncMap.get(model.id) ?? null;
-        const cadence = getProviderPollingCadence(model.id);
-        return {
-          id: model.id,
-          name: model.name,
-          description: null,
-          authType: model.authType,
-          tokenAuth: model.tokenAuth,
-          authorized: model.isConnected,
-          lastSyncedAt: model.lastSyncedAt,
-          lastSuccessfulSyncAt,
-          lastProcessedUpdateAt: model.pushOnly
-            ? (lastProcessedUpdateMap.get(model.id) ?? null)
-            : null,
-          syncFreshness:
-            model.isConnected && !model.importOnly && !model.pushOnly && cadence
-              ? evaluateProviderSyncFreshness({
-                  now: requestTime,
-                  lastSuccessfulSyncAt: lastSuccessfulSyncAt
-                    ? new Date(lastSuccessfulSyncAt)
-                    : null,
-                  intervalMinutes: providerPollingIntervalMinutes(cadence),
-                  cooldownUntil: cooldowns.get(model.id)?.expiresAt ?? null,
-                  cooldownReason: cooldowns.get(model.id)?.reason,
-                })
+          ),
+        );
+        const registeredProviders = registeredProviderModels.map((model) => {
+          const lastSuccessfulSyncAt = lastSuccessfulSyncMap.get(model.id) ?? null;
+          const cadence = getProviderPollingCadence(model.id);
+          return {
+            id: model.id,
+            name: model.name,
+            description: null,
+            authType: model.authType,
+            tokenAuth: model.tokenAuth,
+            authorized: model.isConnected,
+            lastSyncedAt: model.lastSyncedAt,
+            lastSuccessfulSyncAt,
+            lastProcessedUpdateAt: model.pushOnly
+              ? (lastProcessedUpdateMap.get(model.id) ?? null)
               : null,
-          importOnly: model.importOnly,
-          pushOnly: model.pushOnly,
-          needsReauth: authErrorProviders.has(model.id),
-          recentLogs:
-            (model.pushOnly ? recentPushUpdates : recentLogsByProvider).get(model.id) ?? [],
-        };
-      });
+            syncFreshness:
+              model.isConnected && !model.importOnly && !model.pushOnly && cadence
+                ? evaluateProviderSyncFreshness({
+                    now: requestTime,
+                    lastSuccessfulSyncAt: lastSuccessfulSyncAt
+                      ? new Date(lastSuccessfulSyncAt)
+                      : null,
+                    intervalMinutes: providerPollingIntervalMinutes(cadence),
+                    cooldownUntil: cooldowns.get(model.id)?.expiresAt ?? null,
+                    cooldownReason: cooldowns.get(model.id)?.reason,
+                  })
+                : null,
+            importOnly: model.importOnly,
+            pushOnly: model.pushOnly,
+            needsReauth: authErrorProviders.has(model.id),
+            recentLogs:
+              (model.pushOnly ? recentPushUpdates : recentLogsByProvider).get(model.id) ?? [],
+          };
+        });
 
-      const pushProviders = PUSH_PROVIDERS.map((provider) => {
-        return {
-          id: provider.id,
-          name: provider.name,
-          description: provider.description,
-          authType: provider.authType,
-          tokenAuth: null,
-          authorized: connectionSet.has(provider.id),
-          lastSyncedAt: null,
-          lastSuccessfulSyncAt: null,
-          lastProcessedUpdateAt: null,
-          syncFreshness: null,
-          importOnly: false,
-          pushOnly: true,
-          needsReauth: false,
-          recentLogs: recentLogsByProvider.get(provider.id) ?? [],
-        };
-      });
+        const pushProviders = PUSH_PROVIDERS.map((provider) => {
+          return {
+            id: provider.id,
+            name: provider.name,
+            description: provider.description,
+            authType: provider.authType,
+            tokenAuth: null,
+            authorized: connectionSet.has(provider.id),
+            lastSyncedAt: null,
+            lastSuccessfulSyncAt: null,
+            lastProcessedUpdateAt: null,
+            syncFreshness: null,
+            importOnly: false,
+            pushOnly: true,
+            needsReauth: false,
+            recentLogs: recentLogsByProvider.get(provider.id) ?? [],
+          };
+        });
 
-      return [...registeredProviders, ...pushProviders];
+        return [...registeredProviders, ...pushProviders];
+      } finally {
+        const elapsedMs = performance.now() - handlerStart;
+        if (elapsedMs > 500) {
+          logger.info("sync.providers.timing", { totalMs: Math.round(elapsedMs), ...timing });
+        }
+      }
     }),
 
   /** Trigger sync — enqueues a BullMQ job, returns immediately with jobId */
