@@ -115,7 +115,7 @@ const CDC_ENVIRONMENT_KEYS = [
   "PEERDB_CDC_POSTGRES_HOST",
   "PEERDB_CDC_POSTGRES_PORT",
   "PEERDB_CDC_SQL_TEMPLATE_PATH",
-  "PEERDB_PASSWORD",
+  "PEERDB_SQL_PASSWORD",
   "PEERDB_UI_PORT",
   "POSTGRES_PASSWORD",
 ] as const;
@@ -137,7 +137,7 @@ const WORKER_ONLY_ENVIRONMENT_KEYS = [
   "PEERDB_STAGE_S3_ACCESS_KEY_ID",
   "PEERDB_STAGE_S3_BUCKET",
   "PEERDB_STAGE_S3_ENDPOINT",
-  "POSTGRES_PASSWORD",
+  "PEERDB_STAGE_S3_SECRET_ACCESS_KEY",
   "POSTHOG_API_HOST",
   "POSTHOG_PERSONAL_API_KEY",
   "POSTHOG_PROJECT_ID",
@@ -400,6 +400,11 @@ describe("renderDeployServiceEnvironmentFiles", () => {
       [...APPLICATION_ENVIRONMENT_KEYS, ...WORKER_ONLY_ENVIRONMENT_KEYS].sort(),
     );
     expect(worker).not.toHaveProperty("CLOUDFLARE_API_TOKEN");
+    expect(worker).not.toHaveProperty("POSTGRES_PASSWORD");
+    expect(worker).toHaveProperty(
+      "PEERDB_STAGE_S3_SECRET_ACCESS_KEY",
+      "peerdb_stage_s3_secret_access_key-value",
+    );
     expect(worker).not.toHaveProperty("APP_STORE_PRIVATE_KEY");
     expect(worker).not.toHaveProperty("OTA_PRIVATE_KEY_B64");
     for (const producer of [web, worker]) {
@@ -679,6 +684,21 @@ describe("renderDeployServiceEnvironmentFiles", () => {
     expect(() =>
       renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services")),
     ).toThrow("GHOST_MAP_LABELS_REGION");
+  });
+
+  it.each([
+    ["worker", "PEERDB_STAGE_S3_SECRET_ACCESS_KEY"],
+    ["cdcHealth", "PEERDB_SQL_PASSWORD"],
+  ])("fails before %s startup when %s is missing", (service, key) => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    const environment = completeDeployEnvironment();
+    delete environment[key];
+    writeFileSync(sourcePath, dotenv(environment));
+
+    expect(() =>
+      renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services")),
+    ).toThrow(`${service} deploy environment is missing required keys: ${key}`);
   });
 
   it("fails before worker startup when a worker-only contract is incomplete", () => {

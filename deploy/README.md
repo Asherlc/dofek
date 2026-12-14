@@ -303,6 +303,52 @@ ssh dofek-server 'docker system df'
 
 If direct SSH fails with `Permission denied`, verify you are using the matching host alias and user (`ubuntu` for production OCI) or pass `-i ~/.ssh/id_ed25519_infisical` explicitly.
 
+#### Production SSH host verification
+
+The [SSH action](../.github/actions/setup-ssh-host/action.yml) pins the production Ed25519 host key.
+Obtain a replacement **public** key through the authenticated OCI console of the new instance.
+Verify its fingerprint independently with a second operator before updating the action.
+Review and land that change before deploying. A mismatched host must fail
+[OpenSSH strict checking](https://man.openbsd.org/ssh_config#StrictHostKeyChecking).
+Never enroll a key learned solely from the deployment connection.
+
+#### Infrastructure and application releases
+
+[Terraform](../.github/workflows/deploy-terraform.yml) runs from main. Manual plans
+and applies use the triggering main SHA. A server release can select its validated
+first-parent ancestor for the deploy tree. Credential loaders and the SSH pin come
+from the workflow revision.
+
+The first release requires a successful apply. Subsequent routine
+releases reuse the newest `terraform-apply`
+[deployment record](https://docs.github.com/en/rest/deployments/deployments)
+only when that record is successful and the root Terraform files,
+lockfile, input files, workflow, server address, Cloudflare account
+and Expo app ID match. Never search back for an older successful
+record. Use **Operations / Terraform** on main for drift checks,
+credential rotations or an explicit apply. If a new root module
+reads additional files or external inputs, include them in the comparison.
+A failed prerequisite independently rechecks the pending server record against
+the source, task, environment, run and attempt before marking it inactive.
+If GitHub cannot confirm ownership or pending status, the record stays in
+place. Once apply starts, inspect Terraform and Swarm state before recovery.
+
+#### PeerDB credentials
+
+Provision independent random hex values for `PEERDB_CATALOG_PASSWORD`,
+`PEERDB_SQL_PASSWORD` and `PEERDB_STAGE_S3_SECRET_ACCESS_KEY` in production Infisical.
+Keep them distinct from `POSTGRES_PASSWORD`. The [stack workflow](../.github/workflows/deploy-web-stack.yml)
+rejects an older manifest that uses the application password for the catalog
+before draining publishers. It checks both rendered stacks. After deployment,
+it waits for one running catalog task matching the desired service specification,
+then checks that container's configured password and verifies TCP authentication.
+For an existing volume with a stale login, it uses the local PostgreSQL socket and
+[psql password command](https://www.postgresql.org/docs/current/app-psql.html#APP-PSQL-META-COMMAND-PASSWORD)
+before migration and verifies TCP again. On failure, stop and inspect the catalog
+task and volume. Never reinitialize the catalog to change a password.
+Require successful SQL readiness, CDC verification and the staging lifecycle job
+before treating the rotation as complete.
+
 ### Release Unit (Important)
 
 - A web deploy is a **single swarm stack release**, not separate app/ML rollouts.
@@ -369,7 +415,26 @@ Required app, database, ClickHouse, PeerDB, export, and mobile pipeline keys are
 listed in the deploy steps and mobile CI sections below. Missing required keys
 must fail the workflow before rollout.
 
-CI credentials also come directly from Infisical through
+Swarm uses the [GitHub job token for registry login](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+Keep the app and OTA packages linked to this repository with Actions read
+access. Check both private image pulls during the release. Rerunning the
+canonical release does not refresh registry authorization for the same
+candidate. Server admission in
+[deploy-web-environment.yml](../.github/workflows/deploy-web-environment.yml)
+returns `unchanged` and skips the stack when the requested source and
+digest are already live and verified. A live stack with no verified
+identity blocks promotion. An ordinary forward deploy refreshes
+authorization during its actual stack apply. For the same image, use
+[registry access recovery](#refresh-registry-access).
+
+Keep the server and Expo [Axiom tokens](https://axiom.co/docs/restapi/endpoints/createToken)
+separate. Grant the mobile token ingest only on the log dataset. The server
+needs ingest on logs, traces and host metrics plus dataset metadata access
+for retention verification. Confirm ingestion and retention after release
+before retiring the previous token. Existing mobile binaries need a compatible
+OTA update or new build to receive the new telemetry configuration.
+
+Other CI credentials come directly from Infisical through
 [the shared OIDC action](../.github/actions/load-infisical-secrets/action.yml),
 which masks each selected value before exporting it to subsequent steps.
 Each consuming job and its reusable-workflow callers require
@@ -759,6 +824,47 @@ uncertain attempt based only on its job conclusion. An unresolved record remains
 a visible release blocker until this reconciliation is complete. Absence from
 App Store Connect while processing is uncertain does not establish that no upload
 occurred; retain the pending record when the evidence is inconclusive.
+
+### Refresh registry access
+
+When a replacement task cannot pull after the
+[job token expires](https://docs.github.com/en/actions/concepts/security/github_token),
+check package linkage and Actions read access. Registry refreshes and
+automatic and manual server releases share one lock with
+[`queue: max`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idconcurrency).
+A refresh waits behind pending work. GitHub allows up to 100 pending jobs
+in the group and cancels additional arrivals when full.
+Dispatch the canonical workflow from `main` with the image tag and recovery
+ID blank.
+
+```sh
+gh workflow run deploy-web.yml --ref main -f target=refresh-registry
+```
+
+The job uses the newest successful server publication on the first-parent
+history of `main`. It compares the pinned Swarm service images with the receipt
+and the stack file at that revision. This works even with no running tasks.
+Both application and OTA pulls and the application's revision label must
+verify before any service update.
+
+An interrupted finalizer can leave a single older receipt pending after its
+replacement succeeds. Only registry refresh can proceed in that case.
+The successful receipt must explicitly identify the pending predecessor
+through `recovery_from_deployment_id`. Both identities must validate and the
+predecessor must precede the replacement on the first-parent chain. Any
+other unresolved publication blocks refresh. Once tasks recover, complete
+[receipt finalization](#publication-recovery) before another release.
+
+The job [updates registry authorization](https://docs.docker.com/reference/cli/docker/service/update/)
+on all matching services before checking their images again. It reports
+replica counts without waiting for convergence. A successful refresh verifies
+that Swarm accepted the updates and the pinned images stayed unchanged.
+Check for missing replicas and pull errors separately. The job never
+forces a restart, deploys the stack, runs migrations, applies Terraform or
+writes a receipt.
+If interrupted, check which services completed and repeat the same target
+after correcting the failure. On any identity mismatch, stop and escalate.
+Never change services by hand. The refreshed token also expires.
 
 ### Publication Recovery
 

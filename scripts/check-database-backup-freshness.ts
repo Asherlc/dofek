@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import { ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { parseManagedDatabaseBackupKey } from "../src/account-erasure/backup-retention.ts";
 import { createR2Client } from "../src/r2-storage.ts";
@@ -44,18 +45,36 @@ interface DatabaseBackupFreshness {
 }
 
 interface SnapshotGroup {
-  hasMetadata: boolean;
-  key: string;
+  baseKey: string;
+  metadataLastModified?: Date;
   payloadLastModified?: Date;
   startedAt: Date;
+}
+
+type ManagedDatabaseBackupKey = NonNullable<ReturnType<typeof parseManagedDatabaseBackupKey>>;
+
+interface ManagedDatabaseBackupObject {
+  object: DatabaseBackupObject;
+  parsed: ManagedDatabaseBackupKey;
+}
+
+function parseManagedBackupKey(key: string): ManagedDatabaseBackupKey | undefined {
+  try {
+    return parseManagedDatabaseBackupKey(key);
+  } catch {
+    throw new Error("Database backup object has an invalid embedded snapshot timestamp");
+  }
+}
+
+function hasPositiveIntegerSize(size: number | undefined): boolean {
+  return size !== undefined && Number.isInteger(size) && size > 0;
 }
 
 export async function checkDatabaseBackupFreshness({
   listObjectsPage,
   now: injectedNow,
 }: DatabaseBackupFreshnessCheckOptions): Promise<DatabaseBackupFreshness> {
-  let now: Date;
-  const snapshots = new Map<string, SnapshotGroup>();
+  const managedObjects: ManagedDatabaseBackupObject[] = [];
   let continuationToken: string | undefined;
 
   while (true) {
@@ -63,46 +82,16 @@ export async function checkDatabaseBackupFreshness({
       bucket: databaseBackupBucket,
       continuationToken,
     });
-    now = injectedNow ?? new Date();
-
     for (const object of page.objects) {
       if (!object.key) {
         throw new Error("Database backup object is missing its key");
       }
-      const parsed = parseManagedDatabaseBackupKey(object.key);
+      const parsed = parseManagedBackupKey(object.key);
       if (!parsed) {
         // Metadata files, manual dumps, and stray files are never payloads.
         continue;
       }
-      if (parsed.startedAt > now) {
-        throw new Error(`Database backup object ${object.key} has a future snapshot timestamp`);
-      }
-      if (!object.lastModified || Number.isNaN(object.lastModified.getTime())) {
-        throw new Error(
-          `Database backup object ${object.key} is missing a valid LastModified timestamp`,
-        );
-      }
-      if (object.lastModified > now) {
-        throw new Error(`Database backup object ${object.key} has a future LastModified timestamp`);
-      }
-
-      let snapshot = snapshots.get(parsed.baseKey);
-      if (!snapshot) {
-        snapshot = {
-          hasMetadata: false,
-          key: parsed.baseKey,
-          startedAt: parsed.startedAt,
-        };
-        snapshots.set(parsed.baseKey, snapshot);
-      }
-
-      if (parsed.kind === "payload" && object.size !== undefined && object.size > 0) {
-        if (!snapshot.payloadLastModified || object.lastModified > snapshot.payloadLastModified) {
-          snapshot.payloadLastModified = object.lastModified;
-        }
-      } else if (parsed.kind === "metadata" && object.size !== undefined && object.size > 0) {
-        snapshot.hasMetadata = true;
-      }
+      managedObjects.push({ object, parsed });
     }
 
     if (!page.isTruncated) {
@@ -114,6 +103,45 @@ export async function checkDatabaseBackupFreshness({
     continuationToken = page.nextContinuationToken;
   }
 
+  const now = injectedNow ?? new Date();
+  if (Number.isNaN(now.getTime())) {
+    throw new Error("Database backup check current time is invalid");
+  }
+
+  const snapshots = new Map<string, SnapshotGroup>();
+  for (const { object, parsed } of managedObjects) {
+    if (parsed.startedAt > now) {
+      throw new Error("Database backup object has a future snapshot timestamp");
+    }
+
+    const lastModified = object.lastModified;
+    if (!lastModified || Number.isNaN(lastModified.getTime())) {
+      throw new Error("Database backup object is missing a valid LastModified timestamp");
+    }
+    if (lastModified > now) {
+      throw new Error("Database backup object has a future LastModified timestamp");
+    }
+
+    let snapshot = snapshots.get(parsed.baseKey);
+    if (!snapshot) {
+      snapshot = {
+        baseKey: parsed.baseKey,
+        startedAt: parsed.startedAt,
+      };
+      snapshots.set(parsed.baseKey, snapshot);
+    }
+
+    if (parsed.kind === "payload" && hasPositiveIntegerSize(object.size)) {
+      if (!snapshot.payloadLastModified || lastModified > snapshot.payloadLastModified) {
+        snapshot.payloadLastModified = lastModified;
+      }
+    } else if (parsed.kind === "metadata" && hasPositiveIntegerSize(object.size)) {
+      if (!snapshot.metadataLastModified || lastModified > snapshot.metadataLastModified) {
+        snapshot.metadataLastModified = lastModified;
+      }
+    }
+  }
+
   if (snapshots.size === 0) {
     throw new Error(`No database backups found in R2 bucket ${databaseBackupBucket}`);
   }
@@ -121,7 +149,10 @@ export async function checkDatabaseBackupFreshness({
   const allSnapshots = [...snapshots.values()];
   const newest = allSnapshots.reduce((selected, snapshot) => {
     const startedAtDifference = snapshot.startedAt.getTime() - selected.startedAt.getTime();
-    if (startedAtDifference > 0 || (startedAtDifference === 0 && snapshot.key > selected.key)) {
+    if (
+      startedAtDifference > 0 ||
+      (startedAtDifference === 0 && snapshot.baseKey > selected.baseKey)
+    ) {
       return snapshot;
     }
     return selected;
@@ -132,14 +163,19 @@ export async function checkDatabaseBackupFreshness({
     if (snapshot.startedAt.getTime() !== latestStartedAtMilliseconds) {
       continue;
     }
-    if (!snapshot.payloadLastModified || !snapshot.hasMetadata) {
+    if (!snapshot.payloadLastModified || !snapshot.metadataLastModified) {
       throw new Error(
-        `Newest database backup snapshot ${snapshot.key} is incomplete: it requires a nonempty payload object and a matching nonempty .metadata companion`,
+        "Newest database backup snapshot is incomplete: it requires a nonempty payload object and a matching nonempty .metadata companion",
       );
     }
     if (now.getTime() - snapshot.payloadLastModified.getTime() >= maximumBackupAgeMilliseconds) {
       throw new Error(
-        `Newest database backup snapshot ${snapshot.key} is stale: payload LastModified is at least 24 hours old; required age is under 24 hours`,
+        "Newest database backup snapshot is stale: payload LastModified is at least 24 hours old; required age is under 24 hours",
+      );
+    }
+    if (now.getTime() - snapshot.metadataLastModified.getTime() >= maximumBackupAgeMilliseconds) {
+      throw new Error(
+        "Newest database backup snapshot is stale: metadata LastModified is at least 24 hours old; required age is under 24 hours",
       );
     }
   }
@@ -148,13 +184,13 @@ export async function checkDatabaseBackupFreshness({
   if (ageMilliseconds >= maximumBackupAgeMilliseconds) {
     const ageHours = ageMilliseconds / (60 * 60 * 1_000);
     throw new Error(
-      `Newest database backup snapshot ${newest.key} is stale: ${ageHours.toFixed(
+      `Newest database backup snapshot is stale: ${ageHours.toFixed(
         2,
       )} hours old; required age is under 24 hours`,
     );
   }
 
-  return { ageMilliseconds, key: newest.key, startedAt: newest.startedAt };
+  return { ageMilliseconds, key: newest.baseKey, startedAt: newest.startedAt };
 }
 
 export async function main(): Promise<void> {
@@ -182,7 +218,7 @@ export async function main(): Promise<void> {
     });
     const ageHours = result.ageMilliseconds / (60 * 60 * 1_000);
     console.log(
-      `[database-backup-freshness] ok: ${result.key} snapshot started at ${result.startedAt.toISOString()} (${ageHours.toFixed(
+      `[database-backup-freshness] ok: snapshot started at ${result.startedAt.toISOString()} (${ageHours.toFixed(
         2,
       )} hours ago)`,
     );
@@ -192,8 +228,7 @@ export async function main(): Promise<void> {
 }
 
 const isDirectExecution =
-  typeof process.argv[1] === "string" &&
-  import.meta.url.endsWith(process.argv[1].replace(/.*\//, ""));
+  typeof process.argv[1] === "string" && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isDirectExecution) {
   await main();

@@ -82,7 +82,18 @@ variable "boot_volume_size_gb" {
 }
 
 variable "data_volume_size_gb" {
-  description = "Dedicated data volume size in GB, mounted at /mnt/dofek-data (set 0 to keep everything on the boot disk)"
+  description = "Dedicated data volume size in GB at /mnt/dofek-data. Production requires this volume."
   type        = number
   default     = 150
+}
+
+variable "data_filesystem_uuid" {
+  description = "UUID of the preformatted ext4 filesystem on the data volume. Cloud-init waits for a device with this UUID and refuses to format blank or mismatched devices."
+  type        = string
+  default     = "450afc84-97ef-4dfe-9b31-cd6d639a5ba2"
+
+  validation {
+    condition     = var.data_volume_size_gb == 0 || can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.data_filesystem_uuid))
+    error_message = "data_filesystem_uuid must be a valid UUID when data_volume_size_gb > 0."
+  }
 }
