@@ -1223,6 +1223,34 @@ server pause still needs independent confirmation.
   [Passing CI job](https://github.com/Asherlc/dofek/actions/runs/45409126832/job/138499652967)
   · [Host attribution query](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs)
 
+## 2026-12-13 (UTC) — Mobile Sleep screen cold-load delay from a shared tRPC batch
+
+A sanitized Axiom trace at 03:51:22 UTC showed the first slow parent at 4989 ms
+with five child handlers starting 8 ms later. Processing took 300 ms, stages
+1912 ms, analytics 2018 ms, consistency 3158 ms, and late workouts 4968 ms.
+The spans recorded [ClickHouse query slot acquisition](../packages/server/src/repositories/limited-activity-sensor-store.ts)
+before each operation. Late workouts waited 1954 ms and 807 ms while both slots
+were occupied and one request was queued. The child POSTs took 989 ms and 580 ms,
+and a 1948 ms HTTP span sat under analytics. Device frame and cache state were
+not observed.
+
+The user impact is a potential cold-load delay for the Sleep stage chart and
+the trend. Cached data follows normal loading rules. Web already streams its
+queries. The mobile link used one non-streamed batch for all five reads. The
+single response waited for the slowest read.
+
+The direct mobile fix routes recovery.sleepAnalytics and sleep.stagesByDate
+through the individual path in [trpc-links.ts](../packages/mobile/lib/trpc-links.ts)
+and keeps the other reads batched. Its [regression test](../packages/mobile/lib/trpc-links.test.ts)
+holds the late-workouts batch and asserts both chart records arrive first.
+In a synthetic replay stages moved from 4990 ms to 1929 ms and the trend from
+4990 ms to 2033 ms, with all 20 synthetic records identical in one replay per
+version. Three Sleep reads remain batched and finish near 5 s. The split adds
+two HTTP requests per cold load.
+
+Production follow-up should measure device cold-load timings and decide whether
+the remaining three reads need separate routing.
+
 ## 2026-11-23 — Sleep heart-rate refresh consumes ClickHouse CPU
 
 - **Impact.** The scheduled sleep refresh competed with other work on the
