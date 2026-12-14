@@ -43827,3 +43827,11 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
 - **Follow-up.** Pending native release and field verification: after
   release, confirm code 15 is classified as the existing link timeout
   and that streaming is reached after such an interruption.
+
+## 2026-12-14 (UTC) — Delayed background uploads lacked provider setup attribution
+
+- **Evidence.** Axiom recorded six provider setup delays exceeding five seconds between 01:15 and 01:35 UTC. At 01:22:27 UTC the setup took 39.52 seconds while the batch took 166 milliseconds. A sampled combined statement reached 43.11 seconds.
+- **Attribution limits.** The evidence does not attribute network loss to the database and does not establish client receipt for any batch.
+- **Local tests.** PostgreSQL waited separately for an account check, another account rewriting identical provider details, and a pending connection deletion. The production cause remains unresolved.
+- **New measurements.** A successful [provider setup](../src/db/tokens.ts) taking at least one second logs `Slow provider setup` with four durations and no identifiers. `throughFenceMs` includes planning and the account deletion check. `catalogMs` covers the provider write. `connectionMs` covers the connection insert or conflict check through result projection. These use [PostgreSQL wall time](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT).
+- **Next check.** After release, compare the three intervals with `totalMs`, the elapsed time around the database call. If the intervals are short, inspect pool checkout and server delays on the same trace. The intervals alone cannot identify the blocking transaction. Locks, retries, and receipts are unchanged.

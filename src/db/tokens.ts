@@ -1,6 +1,8 @@
 import { and, eq, type SQLWrapper, sql } from "drizzle-orm";
+import { z } from "zod";
 import type { TokenSet } from "../auth/oauth.ts";
 import { reportProviderAuthDiagnostic } from "../lib/provider-diagnostics.ts";
+import { logger } from "../logger.ts";
 import {
   decryptCredentialValue,
   deriveCredentialIdentifier,
@@ -9,6 +11,14 @@ import {
 import type { SyncDatabase } from "./index.ts";
 import { oauthToken, providerConnection, webhookSubscription } from "./schema/reference.ts";
 import { getTokenUserId } from "./token-user-context.ts";
+
+const providerTimingSchema = z.tuple([
+  z.object({
+    throughFenceMs: z.number().nonnegative(),
+    catalogMs: z.number().nonnegative(),
+    connectionMs: z.number().nonnegative(),
+  }),
+]);
 
 function resolveUserId(userId?: string): string {
   const scopedUserId = userId ?? getTokenUserId();
@@ -93,26 +103,49 @@ export async function ensureProvider(
   userId?: string,
 ): Promise<string> {
   const resolvedUserId = resolveUserId(userId);
+  const startNs = process.hrtime.bigint();
   try {
     // Take the user fence before the provider row, matching user-owned writes.
-    await db.execute(
+    // Left join keeps the final row even when the per-account insert is skipped on conflict.
+    const executeResult = await db.execute(
       sql`WITH user_write_fence AS MATERIALIZED (
             SELECT fitness.lock_and_reject_account_erasure_write(${resolvedUserId}::uuid)
+          ), timed_fence AS MATERIALIZED (
+            SELECT clock_timestamp() AS fenced_at
+            FROM user_write_fence
           ), ensured_provider AS (
             INSERT INTO fitness.provider (id, name, api_base_url, user_id)
             SELECT ${id}, ${name}, ${apiBaseUrl ?? null}, NULL
-            FROM user_write_fence
+            FROM timed_fence
             WHERE true
             ON CONFLICT (id) DO UPDATE
               SET name = EXCLUDED.name,
                   api_base_url = EXCLUDED.api_base_url
-            RETURNING id
+            RETURNING id, clock_timestamp() AS catalog_at
+          ), ensured_connection AS (
+            INSERT INTO fitness.provider_connection (user_id, provider_id)
+            SELECT ${resolvedUserId}, id
+            FROM ensured_provider
+            ON CONFLICT (user_id, provider_id) DO NOTHING
+            RETURNING 1
           )
-          INSERT INTO fitness.provider_connection (user_id, provider_id)
-          SELECT ${resolvedUserId}, id
-          FROM ensured_provider
-          ON CONFLICT (user_id, provider_id) DO NOTHING`,
+          SELECT
+            (EXTRACT(epoch FROM (fenced_at - statement_timestamp())) * 1000)::double precision AS "throughFenceMs",
+            (EXTRACT(epoch FROM (ensured_provider.catalog_at - fenced_at)) * 1000)::double precision AS "catalogMs",
+            (EXTRACT(epoch FROM (clock_timestamp() - ensured_provider.catalog_at)) * 1000)::double precision AS "connectionMs"
+          FROM timed_fence
+          CROSS JOIN ensured_provider
+          LEFT JOIN ensured_connection ON true`,
     );
+
+    const totalMs = Number(process.hrtime.bigint() - startNs) / 1_000_000;
+
+    if (totalMs >= 1000) {
+      const parsed = providerTimingSchema.safeParse(executeResult);
+      if (parsed.success) {
+        logger.info("Slow provider setup", { ...parsed.data[0], totalMs });
+      }
+    }
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`ensureProvider(${id}) failed for user ${resolvedUserId}: ${message}`, {
