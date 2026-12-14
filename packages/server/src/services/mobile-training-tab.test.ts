@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { logger } from "../logger.ts";
 import {
   ClimbingGradeProgression,
   ClimbingGradeProgressionV2,
@@ -16,6 +17,14 @@ import {
 
 vi.mock("dofek/personalization/storage", () => ({
   loadPersonalizedParams: vi.fn(async () => null),
+}));
+
+vi.mock("../logger.ts", () => ({
+  logger: {
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  },
 }));
 
 function deferred<T>() {
@@ -288,14 +297,18 @@ describe("loadMobileTrainingTabV2", () => {
     expect(gradeProgressionSpy).not.toHaveBeenCalled();
   });
 
-  it("caps how many repository reads run at the same time so the pool is never over-demanded", async () => {
+  it("caps how many repository reads run at the same time and emits structured timing", async () => {
+    let currentTimeMs = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => currentTimeMs);
     let active = 0;
     let peak = 0;
     const release = deferred<void>();
+    const fourthAdmitted = deferred<void>();
     function track<T>(value: T): () => Promise<T> {
       return async () => {
         active += 1;
         peak = Math.max(peak, active);
+        if (active === 4) fourthAdmitted.resolve();
         await release.promise;
         active -= 1;
         return value;
@@ -332,17 +345,76 @@ describe("loadMobileTrainingTabV2", () => {
     volumeByGradeSpy.mockImplementation(track([]));
     sessionSummarySpy.mockImplementation(track([]));
 
-    const resultPromise = loadMobileTrainingTabV2(makeCtx(makeQuery()), 30, "2026-03-28");
-    // Let every read that is allowed to start reach its running slot before any finish.
-    for (let microtaskTurn = 0; microtaskTurn < 20; microtaskTurn += 1) {
-      await new Promise((resolve) => setImmediate(resolve));
-    }
+    const gradePreferenceAdmitted = deferred<void>();
+    const gradePreferenceRelease = deferred<void>();
+    const strainAdmitted = deferred<void>();
+    const strainRelease = deferred<void>();
+    const query = makeQuery();
+    query.mockImplementation(async (_schema: unknown, sqlText: unknown) => {
+      if (String(sqlText).includes("analytics.daily_strain")) {
+        strainAdmitted.resolve();
+        await strainRelease.promise;
+      }
+      return [];
+    });
+    const ctx = makeCtx(query);
+    vi.mocked(ctx.db.execute).mockImplementation(async () => {
+      gradePreferenceAdmitted.resolve();
+      await gradePreferenceRelease.promise;
+      return [];
+    });
+    vi.mocked(logger.info).mockClear();
+    const resultPromise = loadMobileTrainingTabV2(ctx, 30, "2026-03-28");
+    await Promise.all([gradePreferenceAdmitted.promise, strainAdmitted.promise]);
+    currentTimeMs = 1010;
+    gradePreferenceRelease.resolve();
+    strainRelease.resolve();
+    await fourthAdmitted.promise;
 
-    expect(peak).toBeGreaterThan(0);
-    expect(peak).toBeLessThanOrEqual(4);
+    expect(peak).toBe(4);
 
+    currentTimeMs = 1110;
     release.resolve();
     await resultPromise;
+
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(logger.info).toHaveBeenCalledTimes(1);
+    expect(logger.info).toHaveBeenCalledWith("mobileDashboard.trainingV2.timing", {
+      totalMs: 110,
+      phases: JSON.stringify([
+        { phase: "strain_rows", offsetMs: 0, waitMs: 0, durationMs: 10 },
+        { phase: "climbing_grade_preference", offsetMs: 0, waitMs: 0, durationMs: 10 },
+        {
+          phase: "activity_stats_and_weekly_volume",
+          offsetMs: 10,
+          waitMs: 0,
+          durationMs: 100,
+        },
+        { phase: "cycling_analytics", offsetMs: 10, waitMs: 0, durationMs: 100 },
+        { phase: "volume_by_grade", offsetMs: 10, waitMs: 0, durationMs: 100 },
+        { phase: "grade_progression", offsetMs: 10, waitMs: 0, durationMs: 100 },
+        { phase: "session_summaries", offsetMs: 110, waitMs: 100, durationMs: 0 },
+        { phase: "hangboarding_summary", offsetMs: 110, waitMs: 100, durationMs: 0 },
+        { phase: "progressive_overload", offsetMs: 110, waitMs: 100, durationMs: 0 },
+      ]),
+    });
+  });
+
+  it("does not emit a timing event when a branch fails", async () => {
+    vi.mocked(logger.info).mockClear();
+    const { trainingSpy } = await mockTrainingRepos();
+    await mockClimbingRepos();
+    const failure = new Error("synthetic training read failure");
+    trainingSpy.mockRejectedValue(failure);
+
+    await expect(loadMobileTrainingTabV2(makeCtx(makeQuery()), 30, "2026-03-28")).rejects.toBe(
+      failure,
+    );
+
+    const timingCalls = vi
+      .mocked(logger.info)
+      .mock.calls.filter((call) => call[0] === "mobileDashboard.trainingV2.timing");
+    expect(timingCalls).toHaveLength(0);
   });
 
   it("returns empty workload ratio defaults when no strain rows exist", async () => {
