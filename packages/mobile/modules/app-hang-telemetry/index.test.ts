@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const nativeModule = vi.hoisted(() => ({
   recordRoute: vi.fn(),
+  recordPhase: vi.fn(),
 }));
 
 const expoState = vi.hoisted(() => ({ throwOnRequire: false, requireCalls: 0 }));
@@ -24,7 +25,7 @@ vi.mock("../../lib/telemetry", () => ({
 vi.unmock("./index");
 
 import { captureException } from "../../lib/telemetry";
-import { recordHangTelemetryRoute } from "./index";
+import { recordHangTelemetryPhase, recordHangTelemetryRoute } from "./index";
 
 describe("recordHangTelemetryRoute", () => {
   const originalOS = Platform.OS;
@@ -107,6 +108,107 @@ describe("recordHangTelemetryRoute", () => {
       source: "app-hang-telemetry-route",
       route: "(tabs)/index",
     });
+    expect(nativeModule.recordRoute).not.toHaveBeenCalled();
+  });
+});
+
+describe("recordHangTelemetryPhase", () => {
+  const originalOS = Platform.OS;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    expoState.throwOnRequire = false;
+    expoState.requireCalls = 0;
+    Platform.OS = "ios";
+  });
+
+  afterEach(() => {
+    Platform.OS = originalOS;
+  });
+
+  it("forwards allowlisted phase boundaries with only phase and started", () => {
+    recordHangTelemetryPhase("authentication", "start");
+    recordHangTelemetryPhase("authentication", "end");
+    recordHangTelemetryPhase("foreground-focus", "start");
+
+    expect(nativeModule.recordPhase.mock.calls).toEqual([
+      ["authentication", true],
+      ["authentication", false],
+      ["foreground-focus", true],
+    ]);
+  });
+
+  it("drops arbitrary runtime phase values without reflecting them anywhere", () => {
+    // Simulate an untyped JS caller passing a value outside the phase union.
+    const arbitraryPhase = "private-user-state";
+
+    expect(() =>
+      Reflect.apply(recordHangTelemetryPhase, undefined, [arbitraryPhase, "start"]),
+    ).not.toThrow();
+    expect(() =>
+      Reflect.apply(recordHangTelemetryPhase, undefined, [arbitraryPhase, "end"]),
+    ).not.toThrow();
+
+    expect(nativeModule.recordPhase).not.toHaveBeenCalled();
+    expect(captureException).not.toHaveBeenCalled();
+    expect(JSON.stringify(vi.mocked(captureException).mock.calls)).not.toContain(
+      "private-user-state",
+    );
+  });
+
+  it("sanitizes arbitrary native failure messages and phase values", () => {
+    nativeModule.recordPhase.mockImplementationOnce(() => {
+      throw new Error("SENTINEL_SECRET native detail");
+    });
+
+    expect(() => recordHangTelemetryPhase("authentication", "start")).not.toThrow();
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+      source: "app-hang-telemetry-phase",
+    });
+    const reported = JSON.stringify(vi.mocked(captureException).mock.calls);
+    expect(reported).not.toContain("SENTINEL_SECRET");
+    expect(reported).not.toContain("authentication");
+    expect(vi.mocked(captureException).mock.calls[0]?.[0]).toMatchObject({
+      message: "App hang telemetry phase recording failed",
+    });
+  });
+
+  it("is a no-op off iOS", () => {
+    Platform.OS = "android";
+
+    recordHangTelemetryPhase("authentication", "start");
+    recordHangTelemetryPhase("authentication", "end");
+
+    expect(nativeModule.recordPhase).not.toHaveBeenCalled();
+  });
+
+  it("memoizes a missing native module shared with route recording", async () => {
+    vi.resetModules();
+    const { Platform: freshPlatform } = await import("react-native");
+    freshPlatform.OS = "ios";
+    expoState.throwOnRequire = true;
+    expoState.requireCalls = 0;
+
+    const freshTelemetry = await import("../../lib/telemetry");
+    const fresh = await import("./index");
+
+    fresh.recordHangTelemetryPhase("authentication", "start");
+    fresh.recordHangTelemetryRoute("(tabs)/index");
+    fresh.recordHangTelemetryPhase("authentication", "end");
+
+    expect(expoState.requireCalls).toBe(1);
+    expect(freshTelemetry.captureException).toHaveBeenCalledTimes(1);
+    expect(freshTelemetry.captureException).toHaveBeenCalledWith(expect.any(Error), {
+      source: "app-hang-telemetry-phase",
+    });
+    expect(freshTelemetry.captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "App hang telemetry phase recording failed" }),
+      expect.anything(),
+    );
+    expect(JSON.stringify(vi.mocked(freshTelemetry.captureException).mock.calls)).not.toContain(
+      "native module unavailable",
+    );
+    expect(nativeModule.recordPhase).not.toHaveBeenCalled();
     expect(nativeModule.recordRoute).not.toHaveBeenCalled();
   });
 });

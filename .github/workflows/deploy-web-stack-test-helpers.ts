@@ -57,7 +57,14 @@ docker() {
 `;
   return spawnSync("bash", ["-e", "-o", "pipefail", "-c", `${dockerFixture}\n${runScript}`], {
     encoding: "utf8",
-    env: { ...process.env, STACK_NAME: "dofek", FIXTURE_CLICKHOUSE_CHANGE: change },
+    env: {
+      ...process.env,
+      STACK_NAME: "dofek",
+      FIXTURE_CLICKHOUSE_CHANGE: change,
+      TASK_SPEC_FILTER:
+        webStackSteps().find((step) => step.name === "Wait for ClickHouse")?.env
+          ?.TASK_SPEC_FILTER ?? "",
+    },
   });
 }
 
@@ -88,7 +95,7 @@ export async function runPipedashVerificationFixture(
       http.get(`${base}/redirected`, ({ request }) => respond(request, 200)),
     ]),
   );
-  server.listen({ onUnhandledRequest: "error" });
+  server.listen({ onUnhandledFrame: "error" });
   try {
     await runInNewContext(script, {
       require: (module: string) => {
@@ -130,14 +137,18 @@ export function runPeerdbMigrationFixture(script: string, image: string, migrati
   const passwordFile = join(directory, "database.env");
   try {
     writeFileSync(trace, "");
-    writeFileSync(passwordFile, "POSTGRES_PASSWORD=fixture-catalog-password\n", { mode: 0o600 });
+    writeFileSync(passwordFile, "PEERDB_CATALOG_PASSWORD=fixture-catalog-password\n", { mode: 0o600 });
     const docker = join(directory, "docker");
     writeFileSync(docker, `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.MIGRATION_TRACE, JSON.stringify(args) + '\\n');
 if (args[0] === 'service' && args[1] === 'inspect') console.log(process.env.MIGRATION_IMAGE);
-else if (args[0] === 'run') process.exit(Number(process.env.MIGRATION_STATUS));
+else if (args[0] === 'run') {
+  if (!args.includes('PEERDB_CATALOG_PASSWORD') || args.includes('--env-file') ||
+      process.env.PEERDB_CATALOG_PASSWORD !== 'fixture-catalog-password') process.exit(64);
+  process.exit(Number(process.env.MIGRATION_STATUS));
+}
 else process.exit(65);
 `);
     chmodSync(docker, 0o755);
@@ -145,7 +156,7 @@ else process.exit(65);
       cwd: directory, encoding: "utf8", timeout: 30_000,
       env: {
         ...process.env, PATH: `${directory}:${process.env.PATH}`, STACK_NAME: "fixture",
-        DATABASE_OPERATIONS_ENV_FILE: passwordFile,
+        INFISICAL_ENV_FILE: passwordFile,
         MIGRATION_TRACE: trace, MIGRATION_IMAGE: image, MIGRATION_STATUS: String(migrationStatus),
       },
     });
@@ -687,7 +698,7 @@ export function webStackSteps() {
       if: z.string().optional(),
       uses: z.string().optional(),
       env: z.record(z.string(), z.string()).optional(),
-      with: z.record(z.unknown()).optional(),
+      with: z.record(z.string(), z.unknown()).optional(),
       run: z.string().optional(),
     })),
   }) }) }).parse(parse(workflowText)).jobs["web-stack"].steps;
