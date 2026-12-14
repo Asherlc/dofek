@@ -367,6 +367,12 @@ matching stage time. Visibility uses Postgres. Only the acquiring read gets
 a queue log. Coalesced and unlabeled reads cannot be split by stage. Match
 within the same trace and procedure. A repeated stage may be ambiguous.
 
+After a committed [activity merge](../packages/server/src/routers/activity.ts),
+compare `activity.merge.timing` with `trpc.slow_request` on the same trace.
+In `attributes.custom`, `transactionMs` includes the write fence and commit.
+`refreshSchedulingMs` measures cache invalidation and scheduling, even if
+scheduling times out. The server does not wait for the worker to finish.
+
 ## Traefik server-error access logs
 
 Traefik sends only `500`–`599` access-log records as OTLP logs to `dofek-logs`
