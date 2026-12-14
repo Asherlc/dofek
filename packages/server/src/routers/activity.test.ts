@@ -1340,8 +1340,23 @@ describe("activityRouter", () => {
     });
 
     it("merge schedules refreshes for source members and group IDs and invalidates activity caches", async () => {
+      const { logger } = await import("../logger.ts");
+      vi.mocked(logger.info).mockClear();
       mockEnqueueActivityRecomputeAnalyticsRefresh.mockClear();
-      mockEnqueueActivityRecomputeAnalyticsRefresh.mockResolvedValueOnce("merge-job-1");
+      mockWithUserWriteFence.mockImplementationOnce(
+        async (
+          db: unknown,
+          _userId: string,
+          operation: (transaction: unknown) => Promise<unknown>,
+        ) => {
+          vi.advanceTimersByTime(30);
+          return operation(db);
+        },
+      );
+      mockEnqueueActivityRecomputeAnalyticsRefresh.mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(150);
+        return "merge-job-1";
+      });
       vi.mocked(queryCache.invalidateByPrefix).mockClear();
       const groupIds = [
         "00000000-0000-0000-0000-000000000001",
@@ -1367,7 +1382,7 @@ describe("activityRouter", () => {
         .mockResolvedValue([]);
       const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
 
-      vi.useFakeTimers();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       try {
         await expect(caller.merge({ ids: groupIds })).resolves.toEqual({
           success: true,
@@ -1394,6 +1409,9 @@ describe("activityRouter", () => {
         mockEnqueueActivityRecomputeAnalyticsRefresh.mock.invocationCallOrder[0] ??
           Number.NEGATIVE_INFINITY,
       );
+      expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+        ["activity.merge.timing", { transactionMs: 30, refreshSchedulingMs: 150 }],
+      ]);
     });
 
     it("returns success with null analyticsJobId when post-merge analytics enqueue fails after caches are invalidated", async () => {
@@ -1454,10 +1472,12 @@ describe("activityRouter", () => {
     });
 
     it("returns the committed merge with null analyticsJobId when cache invalidation does not settle within five seconds", async () => {
+      const { logger } = await import("../logger.ts");
       const Sentry = await import("@sentry/node");
+      vi.mocked(logger.info).mockClear();
       vi.mocked(Sentry.captureException).mockClear();
       mockEnqueueActivityRecomputeAnalyticsRefresh.mockClear();
-      vi.useFakeTimers();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       try {
         let releaseInvalidation!: () => void;
         vi.mocked(queryCache.invalidateByPrefix).mockClear();
@@ -1515,6 +1535,9 @@ describe("activityRouter", () => {
             extra: { userId: "user-1", activityCount: 4 },
           },
         );
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+          ["activity.merge.timing", { transactionMs: 0, refreshSchedulingMs: 5000 }],
+        ]);
 
         releaseInvalidation();
         await vi.advanceTimersByTimeAsync(0);
