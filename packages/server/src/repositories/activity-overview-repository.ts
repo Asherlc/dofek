@@ -210,6 +210,7 @@ export class ActivityOverviewRepository extends BaseRepository {
             AND activity_date < toDate({endDateExclusive:String})
             ${activityTypeFilter}`,
           queryParams,
+          { readStage: "totals" },
         ),
       ),
       currentVisibleActivityIds.length === 0
@@ -229,6 +230,7 @@ export class ActivityOverviewRepository extends BaseRepository {
             AND activity_date < toDate({endDateExclusive:String})
           ORDER BY canonical_type ASC`,
               typeQueryParams,
+              { readStage: "types" },
             ),
           ),
     ]);

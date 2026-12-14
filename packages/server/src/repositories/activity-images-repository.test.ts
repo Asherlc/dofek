@@ -1,10 +1,17 @@
 import { captureException } from "dofek/lib/error-reporting";
 import sharp from "sharp";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("dofek/lib/error-reporting", () => ({ captureException: vi.fn() }));
+vi.mock("../logger.ts", () => ({ logger: { info: vi.fn() } }));
 
+import { logger } from "../logger.ts";
 import { getOwnedActivityImages } from "./activity-images-repository.ts";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.mocked(logger.info).mockClear();
+});
 
 describe("owned activity image access", () => {
   it("does not query media or sign URLs before resolving visible owned members", async () => {
@@ -57,6 +64,8 @@ describe("owned activity image access", () => {
     expect(result.images[0]).not.toHaveProperty("objectKey");
   });
   it("shows one photo for PNG and JPEG provider copies while retaining both sources", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
     const original = await sharp({
       create: { width: 64, height: 64, channels: 3, background: "#446688" },
     })
@@ -71,48 +80,66 @@ describe("owned activity image access", () => {
       caption: "Ride",
       position: 0,
     };
-    const sign = vi.fn(async (key: string) => `https://private.test/${key}`);
+    const sign = vi.fn(async (key: string) => {
+      now += 37;
+      return `https://private.test/${key}`;
+    });
     const result = await getOwnedActivityImages("group", {
-      members: async () => ["peloton-ride", "strava-ride"],
-      read: async () => ({
-        images: [
-          {
-            id: "original",
-            objectKey: "original",
-            width: 64,
-            height: 64,
-            mimeType: "image/png",
-            sizeBytes: original.length,
-            sources: [source],
-          },
-          {
-            id: "exported",
-            objectKey: "exported",
-            width: 64,
-            height: 64,
-            mimeType: "image/jpeg",
-            sizeBytes: exported.length,
-            sources: [
-              {
-                ...source,
-                activityId: "strava-ride",
-                providerId: "strava",
-                sourceId: "photo",
-                kind: "photo",
-              },
-            ],
-          },
-        ],
-        coverage: [],
-        acquisition: [],
-      }),
+      members: async () => {
+        now += 11;
+        return ["peloton-ride", "strava-ride"];
+      },
+      read: async () => {
+        now += 23;
+        return {
+          images: [
+            {
+              id: "original",
+              objectKey: "original",
+              width: 64,
+              height: 64,
+              mimeType: "image/png",
+              sizeBytes: original.length,
+              sources: [source],
+            },
+            {
+              id: "exported",
+              objectKey: "exported",
+              width: 64,
+              height: 64,
+              mimeType: "image/jpeg",
+              sizeBytes: exported.length,
+              sources: [
+                {
+                  ...source,
+                  activityId: "strava-ride",
+                  providerId: "strava",
+                  sourceId: "photo",
+                  kind: "photo",
+                },
+              ],
+            },
+          ],
+          coverage: [],
+          acquisition: [],
+        };
+      },
       sign,
-      readImage: async (key: string) => (key === "original" ? original : exported),
+      readImage: async (key: string) => {
+        now += key === "original" ? 3 : 4;
+        return key === "original" ? original : exported;
+      },
     });
     expect(result.images).toHaveLength(1);
     expect(result.images[0]?.sources.map((item) => item.providerId)).toEqual(["peloton", "strava"]);
     expect(sign).toHaveBeenCalledTimes(1);
     expect(result.images[0]).not.toHaveProperty("objectKey");
+    expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+      [
+        "activity.images.timing",
+        { memberLookupMs: 11, imageRecordsMs: 23, comparisonMs: 7, signingMs: 37 },
+      ],
+    ]);
   });
   it("returns an actionable error when stored photos cannot be signed", async () => {
     const failure = new Error("R2 unavailable");
@@ -147,6 +174,7 @@ describe("owned activity image access", () => {
     expect(captureException).toHaveBeenCalledWith(failure, {
       tags: { context: "activity-photos" },
     });
+    expect(vi.mocked(logger.info).mock.calls).toStrictEqual([]);
   });
 });
 
@@ -247,4 +275,28 @@ it("reports an actionable ascent-photo signing failure", async () => {
     message: "Stored ascent photos could not be loaded. Refresh photos to retry.",
   });
   expect(captureException).toHaveBeenCalledWith(failure, { tags: { context: "climbing-photos" } });
+});
+
+it("emits a single timing event for a successful empty activity image result", async () => {
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const result = await getOwnedActivityImages("group", {
+    members: async () => {
+      now += 11;
+      return ["member"];
+    },
+    read: async () => {
+      now += 23;
+      return { images: [], coverage: [], acquisition: [] };
+    },
+    sign: vi.fn(),
+    readImage: vi.fn(),
+  });
+  expect(result).toStrictEqual({ images: [], coverage: [], acquisition: [] });
+  expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+    [
+      "activity.images.timing",
+      { memberLookupMs: 11, imageRecordsMs: 23, comparisonMs: 0, signingMs: 0 },
+    ],
+  ]);
 });

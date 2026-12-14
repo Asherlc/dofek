@@ -188,6 +188,34 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   runner DNS cause remains unresolved. Verify the hosted `pod install`.
   No bypass was used.
 
+## 2026-12-13 (UTC) — Activity image request lacked a phase breakdown
+
+- **Impact.** At 03:51:30 UTC two standalone `activity.images` requests were reported at 281 ms and 241 ms. Initial group resolution precedes the remaining owned lookup. That left 263 ms and 232 ms after resolution. Axiom had one group resolution and one HTTP completion per request. The delay source is unresolved. A user could have waited for visible photos.
+- **Evidence.** A structured log search over 03:51:28–34 UTC found two records with aggregate durations only. Trace and error-reporting searches had no phase breakdown. No earlier phase signal was available.
+- **Change.** Successful activity image requests now emit one structured timing event. The event records elapsed time for member lookup, image records, storage comparison and signing. It carries no request, image or metadata values. Response and error behavior are unchanged.
+- **Next check.** After release, search dofek-logs for body equal to activity.images.timing and compare memberLookupMs, imageRecordsMs, comparisonMs and signingMs under attributes.custom with the aggregate durations. This is a diagnostic signal only. No speedup is claimed.
+
+## 2026-12-13 (UTC) — Slow findings requests during and outside a queue burst
+
+- **Impact.** Unknown. Axiom covered standalone `insights.findings` from
+  Dec 12 08:00 to Dec 13 16:06 UTC, with under 5 ms queue waits on the seven
+  outside the burst. Four slow successful Findings completions of
+  1779–2008 ms arrived between 03:51:18.937 and 03:51:29.831 UTC, with a peak
+  queue wait of 811.5 ms. Seven other slow successes of 126–339 ms outside
+  the interruption remain unexplained, and two HTTP 500s in the interruption
+  have a separate owner. No child spans were recorded on the 11 slow
+  successes, so the branch holding each response was not identifiable.
+- **Telemetry.** The [findings service](../packages/server/src/services/insights-findings.ts)
+  emits one `insights.findings.timing` record per successful evaluation
+  with fixed numeric offsets from a single monotonic start for each launched
+  branch. The checks run concurrently. Compare the offsets without adding
+  them. The largest value shows which check finished last. `sharedInputMs`
+  marks the common read used by `anomalyMs` and `healthStatusMs`, and its
+  wait is included in each dependent offset.
+- **Follow-up.** After release, compare each record's highest offset with
+  the existing queue logs for the same trace. The cause of the remaining
+  slow cases is unresolved until that evidence exists.
+
 ## 2026-12-11 (UTC) — Overview nutrition read was slow
 
 - **Impact and attribution.** At 17:26 UTC, the Overview nutrition read took about
@@ -206,6 +234,27 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   bounds repeated processing of unrelated rows without a timing assertion.
 - **Remaining risk.** Query plans for all-history reads can vary, and production
   follow-up is pending.
+
+## 2026-12-13 (UTC) — Overview spent time calculating unused sleep onset
+
+Six successful iPhone Overview batches took 867–1,625 ms. Axiom logged
+833–1,412 ms for `dailyMetrics.trends` and at most 78 ms of queueing.
+In the matching windows on December 12 at 23:33 and December 13 at 06:33
+and 10:34 UTC, the ClickHouse query log showed the sleep duration read took
+763–1,251 ms. The other matched database reads took at most 62 ms.
+
+The [episode query](../src/db/clickhouse-sleep-episodes.ts) also looked up
+individual sleep stages to estimate when sleep began. Overview uses the
+recorded duration and stage totals. Its query now skips the onset calculation.
+The [duration regression](../packages/server/src/routers/daily-metrics-sleep-duration.integration.test.ts)
+checks the result without the stage detail table. Full sleep analysis still
+[tests onset evidence](../packages/server/src/repositories/sleep-episode-onset.integration.test.ts).
+
+After a warm-up, ten pairs of local ClickHouse reads on the same synthetic
+records alternated which query ran first. Median query time fell from 356 ms
+to 237 ms. Production impact remains unverified. After release, compare
+uncached trends times and matching duration reads with the windows above.
+Other work in the same batch can still delay Overview.
 
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength requests still built source links for every group
 
@@ -350,6 +399,22 @@ measure database and Node.js time within each traced lookup. Local tests
 distinguished a held table lock from a blocked event loop. After release,
 check the next slow trace for the same pattern. A specific database wait or
 server pause still needs independent confirmation.
+
+## 2026-12-13 (UTC) — Slow tRPC requests lacked per-procedure attribution
+
+- **Evidence.** One HTTP request took 156 ms, but its resolver measured only
+  36 ms. No sampled trace was available. The slow query warning covered
+  only cache misses with over 500 ms of handler work. A separate 8143 ms
+  request had four queue waits of up to 4030 ms. The queue logs identified
+  the batch but omitted the name of the waiting procedure.
+- **Impact and cause.** User-visible impact and the underlying cause remain
+  unknown.
+- **Follow-up.** After the request-local timing in
+  [trpc-timing.ts](../packages/server/src/trpc-timing.ts) is released, check
+  the next occurrence with the
+  [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests)
+  (`trpc.slow_request`, per-procedure offsets and durations, `tailMs`, and
+  the `trace_id` join) before attributing a cause.
 
 ## 2026-12-11 (UTC) — Daily pace curve timed out in ClickHouse
 
@@ -737,6 +802,30 @@ server pause still needs independent confirmation.
   blocks later versions until an operator resolves it in App Store Connect.
   [Deployment runbook](../deploy/README.md#app-store-submission) ·
   [Apple's new-version requirements](https://developer.apple.com/help/app-store-connect/update-your-app/create-a-new-version).
+
+## 2026-12-13 — WHOOP mobile upload disconnects and timeouts
+
+- **Impact and evidence.** DOFEK-MOBILE-2K lost connection with `-1005` and
+  DOFEK-MOBILE-2M timed out with `-1001`. In the [Sentry aggregate] window
+  from 2026-11-29 16:16 UTC (inclusive) through 2026-12-13 16:16 UTC
+  (exclusive), there were 192 connection losses and 30 timeouts, and 4 of
+  those timeouts had no request start. The cause remains unknown.
+
+[Sentry aggregate]: https://east-bay-software.sentry.io/explore/logs/?logsQuery=operation%3Awhoop_upload_attempt+timestamp%3A%3E%3D2026-11-29T16%3A16%3A00Z+timestamp%3A%3C2026-12-13T16%3A16%3A00Z&project=4511073386627073&aggregateField=%7B%22groupBy%22%3A%22tags%5BtransportErrorCode%2Cnumber%5D%22%7D&aggregateField=%7B%22yAxes%22%3A%5B%22count%28%29%22%2C%22count%28tags%5BrequestStartedAtMs%2Cnumber%5D%29%22%2C%22count%28tags%5BfetchStartedAtMs%2Cnumber%5D%29%22%5D%7D&mode=aggregate&logsAggregateSortBys=-count%28%29&start=2026-11-29T16%3A16%3A00&end=2026-12-13T16%3A16%3A00
+- **Change and validation.** The final URLSession transaction now also reports
+  domain-lookup, connect, and secure-connection start/end times in Unix
+  milliseconds plus request/response header byte totals (including preserved
+  zeros) on the existing failed/recovered attempt log only. Ordinary success
+  stays quiet. Focused synthetic interrupted, recovered, partial, and reused
+  projections were validated in XCTest ([422 tests, 0 failures][xctest-422]
+  from the full `swift test` run) before release. See
+  [correlating an interrupted upload](whoop-ble-protocol.md#correlating-an-interrupted-upload).
+
+[xctest-422]: https://github.com/Asherlc/dofek/actions/runs/49142712546/job/151174471077#step:7:1
+- **Remaining risk and follow-up.** Verify in the next release by joining
+  `uploadAttemptId` phase gaps to origin/Cloudflare response evidence and
+  server publication for the same attempts. Do not classify a cause from
+  absent client phases alone.
 
 ## 2026-12-07 — WHOOP uploads recovered after iOS connection loss
 
@@ -43044,6 +43133,31 @@ Local qualification and CI are separate from production throughput acceptance. T
   Bluetooth outage. Count samples inside that interval and record whether
   Dofek initiated the request.
   [WHOOP history telemetry](whoop-ble-protocol.md#reconnect-history-telemetry)
+
+## 2026-12-13 (UTC) — Activities list readiness read the full location table
+
+- **Symptoms.** Two `calendar.weekListV2` requests finished at 03:51:22.960
+  and 03:51:30.364 UTC. They took 1,615 and 2,553 ms, with 1,595 and
+  2,534 ms inside the procedure. Actual client display time is unknown.
+- **Evidence and cause.** For each request, the start of the
+  [map check](../packages/server/src/repositories/activity-route-preview.ts)
+  in ClickHouse query history was within 15 ms of its queue admission log.
+  The checks took 841 and 688 ms and each read 22,651,631 rows
+  (362,482,370 bytes). Queue waits totaled about zero and 445 ms respectively.
+  Other work also contributed to the delay. Joining on `(user_id, activity_id)`
+  alone did not restrict the scan to the requested routes. A
+  synthetic comparison on 2,097,152 rows returned identical results while
+  reading 2,097,154 rows before and 8,194 rows after an explicit key
+  restriction.
+- **Fix.** `getActivityMapReadiness` now adds `location.user_id = {userId:UUID}`
+  and `location.activity_id IN {routeActivityIds:Array(UUID)}` in `route_state`
+  while preserving `FINAL`. The original joins still enforce the same history
+  and hidden-entry rules. No settings changed. The
+  [integration regression](../packages/server/src/repositories/activity-route-preview.integration.test.ts)
+  reproduced the excessive read with TOO_MANY_ROWS at 8,192 rows over a 1,024
+  row bound before this predicate.
+- **Follow-up.** Release is pending. After rollout compare queue wait and
+  matching database rows read and procedure timing under comparable load.
 
 ## 2026-12-10 (UTC) — Climbing map hydration delays uncached Activities loads
 

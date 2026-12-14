@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import type { ActivitySensorStore, ActivitySensorWindow } from "./activity-repository.ts";
+import type {
+  ActivitySensorQueryOptions,
+  ActivitySensorStore,
+  ActivitySensorWindow,
+} from "./activity-repository.ts";
 import type { StreamPointRow } from "./activity-sensor-types.ts";
 
 const { mockLoggerInfo, mockSpan, mockStartActiveSpan } = vi.hoisted(() => {
@@ -29,6 +33,7 @@ vi.mock("../logger.ts", () => ({
   },
 }));
 
+import { activeProcedure } from "../trpc-timing.ts";
 import { LimitedActivitySensorStore } from "./limited-activity-sensor-store.ts";
 
 function deferred<T>() {
@@ -198,7 +203,7 @@ describe("LimitedActivitySensorStore", () => {
     expect(queryStartedBeforeRegularRelease).toBe(false);
   });
 
-  it("deduplicates identical in-flight queries with the same priority", async () => {
+  it("deduplicates identical in-flight queries with the same priority regardless of read stage", async () => {
     const rows = deferred<Array<{ value: number }>>();
     const delegate = makeDelegate({
       query: vi.fn(() => rows.promise),
@@ -208,8 +213,14 @@ describe("LimitedActivitySensorStore", () => {
     const query = "SELECT value FROM analytics.daily_recovery WHERE user_id = {userId:String}";
     const params = { userId: "user-1" };
 
-    const dashboardPromise = store.query(schema, query, params, { priority: "dashboard" });
-    const secondDashboardPromise = store.query(schema, query, params, { priority: "dashboard" });
+    const dashboardPromise = store.query(schema, query, params, {
+      priority: "dashboard",
+      readStage: "totals",
+    });
+    const secondDashboardPromise = store.query(schema, query, params, {
+      priority: "dashboard",
+      readStage: "types",
+    });
     for (let microtaskTurn = 0; microtaskTurn < 5; microtaskTurn += 1) {
       await Promise.resolve();
     }
@@ -220,6 +231,71 @@ describe("LimitedActivitySensorStore", () => {
 
     await expect(dashboardPromise).resolves.toEqual([{ value: 1 }]);
     await expect(secondDashboardPromise).resolves.toEqual([{ value: 1 }]);
+    expect(mockLoggerInfo).toHaveBeenCalledTimes(1);
+    expect(mockLoggerInfo.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({ stage: "totals", waitMs: expect.any(Number) }),
+    );
+  });
+
+  it("attributes overlapping read stages to the active procedure", async () => {
+    let now = 0;
+    const performanceNow = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const otherRows = deferred<Array<{ value: number }>>();
+    const totalsRows = deferred<Array<{ value: number }>>();
+    const totalsStarted = deferred<boolean>();
+    const delegateQuery = vi
+      .fn()
+      .mockReturnValueOnce(otherRows.promise)
+      .mockImplementationOnce(() => {
+        totalsStarted.resolve(true);
+        return totalsRows.promise;
+      })
+      .mockResolvedValue([{ value: 2 }]);
+    const delegate = makeDelegate({ query: delegateQuery });
+    const store = new LimitedActivitySensorStore(delegate, 2);
+    const schema = z.object({ value: z.number() });
+
+    try {
+      const otherPromise = activeProcedure.run("other", () => store.query(schema, "other"));
+
+      const exampleReads = activeProcedure.run("example", () => ({
+        totals: store.query(schema, "totals", {}, { readStage: "totals" }),
+        types: store.query(schema, "types", {}, { readStage: "types" }),
+      }));
+      await totalsStarted.promise;
+
+      now = 40;
+      otherRows.resolve([{ value: 0 }]);
+      await expect(exampleReads.types).resolves.toEqual([{ value: 2 }]);
+
+      totalsRows.resolve([{ value: 1 }]);
+      await expect(exampleReads.totals).resolves.toEqual([{ value: 1 }]);
+      await otherPromise;
+
+      const queueWaits = mockLoggerInfo.mock.calls
+        .filter(([event]) => event === "clickhouse.queue_wait")
+        .map(([, attributes]) => attributes);
+      expect(queueWaits).toEqual([
+        expect.objectContaining({ procedure: "other", waitMs: 0 }),
+        expect.objectContaining({ procedure: "example", stage: "totals", waitMs: 0 }),
+        expect.objectContaining({ procedure: "example", stage: "types", waitMs: 40 }),
+      ]);
+      expect(queueWaits[0]).not.toHaveProperty("stage");
+
+      const unrecognizedStage = "unrecognized";
+      const unknownOptions: ActivitySensorQueryOptions = {};
+      Object.assign(unknownOptions, { readStage: unrecognizedStage });
+      await activeProcedure.run("example", () =>
+        store.query(schema, "unknown", {}, unknownOptions),
+      );
+      expect(mockLoggerInfo.mock.calls.at(-1)?.[0]).toBe("clickhouse.queue_wait");
+      const unknownWait = mockLoggerInfo.mock.calls.at(-1)?.[1];
+      expect(unknownWait).toEqual(expect.objectContaining({ procedure: "example" }));
+      expect(unknownWait).not.toHaveProperty("stage");
+      expect(unknownWait).not.toHaveProperty("readStage");
+    } finally {
+      performanceNow.mockRestore();
+    }
   });
 
   it("does not create an unhandled rejection when a cached in-flight query rejects", async () => {

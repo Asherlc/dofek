@@ -448,4 +448,29 @@ describe("dailyMetrics.trends sleep duration status", () => {
     expect(status.value).toBe(450);
     expect(status.valueText).toBe("7h 30m");
   });
+
+  it("returns correct duration and provenance without the sleep_stage detail table", async () => {
+    const clickhouse = getClickHouseTestClient(testCtx);
+    const renamedTable = "postgres_fitness.sleep_stage_renamed_test";
+    await clickhouse.command({
+      query: `RENAME TABLE postgres_fitness.sleep_stage TO ${renamedTable}`,
+    });
+    try {
+      const result = await queryTrends(fullAccessCookie, {
+        days: 30,
+        endDate,
+        includeSleepDuration: true,
+      });
+      const status = sleepStatus(result);
+
+      expect(status.value).toBe(465);
+      expect(status.provenance).toMatchObject({ windowDays: 30 });
+      expect(status.provenance?.sourceProviders).toContain("whoop");
+      expect(status.baselineProgress.observedObservationDays).toBeGreaterThanOrEqual(3);
+    } finally {
+      await clickhouse.command({
+        query: `RENAME TABLE ${renamedTable} TO postgres_fitness.sleep_stage`,
+      });
+    }
+  });
 });

@@ -341,7 +341,15 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
                 responseBodyBytesReceived: $0.countOfResponseBodyBytesReceived,
                 networkProtocol: $0.networkProtocolName,
                 reusedConnection: $0.isReusedConnection,
-                cellular: $0.isCellular
+                cellular: $0.isCellular,
+                domainLookupStartedAtMs: $0.domainLookupStartDate.map(Self.milliseconds),
+                domainLookupEndedAtMs: $0.domainLookupEndDate.map(Self.milliseconds),
+                connectStartedAtMs: $0.connectStartDate.map(Self.milliseconds),
+                connectEndedAtMs: $0.connectEndDate.map(Self.milliseconds),
+                secureConnectionStartedAtMs: $0.secureConnectionStartDate.map(Self.milliseconds),
+                secureConnectionEndedAtMs: $0.secureConnectionEndDate.map(Self.milliseconds),
+                requestHeaderBytesSent: $0.countOfRequestHeaderBytesSent,
+                responseHeaderBytesReceived: $0.countOfResponseHeaderBytesReceived
             )
         }
         let taskCreatedAtMs = Self.milliseconds(metrics.taskInterval.start)
