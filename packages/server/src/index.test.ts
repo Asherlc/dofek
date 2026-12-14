@@ -745,6 +745,46 @@ describe("createApp", () => {
     expect(lookupSession).not.toHaveBeenCalled();
   });
 
+  it("creates a fresh sensor-window request map for each signed-in request", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    vi.mocked(getSessionCredentialFromRequest).mockReturnValue({
+      sessionId: "session-id",
+      source: "bearer",
+    });
+    vi.mocked(lookupSession).mockResolvedValue({
+      kind: "valid",
+      userId: "user-1",
+      authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
+    });
+    vi.mocked(getAccessWindowForUser).mockResolvedValue(undefined);
+    createApp(createDatabaseFromEnv(), makeMockSensorStore());
+    const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
+
+    const first = await middlewareOptions?.createContext({
+      req: { headers: {} },
+      res: { locals: {} },
+    });
+    const second = await middlewareOptions?.createContext({
+      req: { headers: {} },
+      res: { locals: {} },
+    });
+
+    expect(first?.sensorWindowRequests).toBeInstanceOf(Map);
+    expect(second?.sensorWindowRequests).toBeInstanceOf(Map);
+    expect(first?.sensorWindowRequests).not.toBe(second?.sensorWindowRequests);
+
+    vi.mocked(getSessionCredentialFromRequest).mockReturnValueOnce({
+      sessionId: undefined,
+      source: "none",
+    });
+    const anonymous = await middlewareOptions?.createContext({
+      req: { headers: {} },
+      res: { locals: {} },
+    });
+
+    expect(anonymous?.sensorWindowRequests).toBeUndefined();
+  });
+
   it("returns ready when Postgres, ClickHouse, and queues are reachable", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const fakeDb = createDatabaseFromEnv();

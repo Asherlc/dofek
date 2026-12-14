@@ -38,6 +38,7 @@ import { getQueryErrorMessage, QueryStatePanel } from "../../components/QuerySta
 import { WhoopSensorPanel } from "../../components/WhoopSensorDetails";
 import { useAuth } from "../../lib/auth-context";
 import { trpc } from "../../lib/trpc";
+import { useDisplayWait } from "../../lib/useDisplayWait";
 import { useProcessingStatus } from "../../lib/useProcessingStatus";
 import { useRefresh } from "../../lib/useRefresh";
 import { colors } from "../../theme";
@@ -83,6 +84,7 @@ function RecordsTable({ providerId, dataType }: { providerId: string; dataType: 
     filters: activeFilters,
   });
 
+  useDisplayWait("provider-records", records, records.data != null);
   const rows = records.data?.rows ?? [];
 
   if (records.isLoading && records.data === undefined) {

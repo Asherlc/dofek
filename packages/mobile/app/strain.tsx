@@ -48,6 +48,7 @@ import { captureException } from "../lib/telemetry";
 import type { TrainingSection } from "../lib/training-sections";
 import { trpc } from "../lib/trpc";
 import { useUnitConverter } from "../lib/units";
+import { useDisplayWait } from "../lib/useDisplayWait";
 import { useProcessingStatus } from "../lib/useProcessingStatus";
 import { useRefresh } from "../lib/useRefresh";
 import { useTimeRangePreference } from "../lib/useTimeRangePreference";
@@ -320,6 +321,16 @@ export function TrainingAnalysis({
     ? formatPmcTrainingLoadWarning(trainingLoadWarning)
     : null;
   const hasCachedTrainingData = trainingData != null;
+  useDisplayWait(
+    "training",
+    isHydrated && showTrainingData ? trainingQuery : undefined,
+    hasCachedTrainingData,
+  );
+  useDisplayWait(
+    "training-load",
+    isHydrated && isOverview ? workloadQuery : undefined,
+    workloadQuery.data != null,
+  );
   const hasCachedClimbingData = trainingData?.climbing != null;
   const shouldShowTrainingQueryError = trainingQuery.isError && !hasCachedTrainingData;
   const shouldShowOverviewWorkloadLoading =

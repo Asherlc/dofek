@@ -2,7 +2,7 @@
 
 import { formatTableCellValue } from "@dofek/format/format";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   climbingClimbFixture,
   climbingLogEntryFixture,
@@ -17,6 +17,10 @@ const mocks = vi.hoisted(() => ({
   recordsUseQuery: vi.fn(),
   recordDetailUseQuery: vi.fn(),
 }));
+
+const mockCaptureDisplayWait = vi.hoisted(() => vi.fn());
+
+vi.mock("../lib/posthog.ts", () => ({ captureDisplayWait: mockCaptureDisplayWait }));
 
 vi.mock("../lib/trpc.ts", () => ({
   trpc: {
@@ -48,6 +52,10 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 
 describe("RecordsBrowser", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   beforeEach(() => {
     mocks.recordDetailUseQuery.mockReset();
     mocks.recordDetailUseQuery.mockReturnValue({
@@ -196,6 +204,68 @@ describe("RecordsBrowser", () => {
     render(<RecordsBrowser providerId="wahoo" stats={undefined} />);
 
     expect(screen.getByTestId("query-state-loading")).toBeTruthy();
+  });
+
+  it.each([
+    {
+      label: "captures a provider-records wait when records load slowly to an empty result",
+      state: "waiting",
+      showsLoading: true,
+      initial: {
+        data: undefined,
+        isError: false,
+        isLoading: true,
+        error: null,
+        status: "pending",
+        fetchStatus: "fetching",
+        isPlaceholderData: false,
+      },
+    },
+    {
+      label: "captures a provider-records refresh when placeholder records refetch slowly",
+      state: "refresh",
+      showsLoading: false,
+      initial: {
+        data: { rows: [], columns: [], filterColumns: [] },
+        isError: false,
+        isLoading: false,
+        error: null,
+        status: "success",
+        fetchStatus: "fetching",
+        isPlaceholderData: true,
+      },
+    },
+  ] as const)("$label", ({ initial, state, showsLoading }) => {
+    mockCaptureDisplayWait.mockClear();
+    let now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+    mocks.recordsUseQuery.mockReturnValue(initial);
+    const rendered = render(<RecordsBrowser providerId="wahoo" stats={undefined} />);
+    if (showsLoading) {
+      expect(screen.getByTestId("query-state-loading")).toBeTruthy();
+    } else {
+      expect(screen.getByText("No records found.")).toBeTruthy();
+    }
+    now = 150;
+    mocks.recordsUseQuery.mockReturnValue({
+      data: { rows: [], columns: [], filterColumns: [] },
+      isError: false,
+      isLoading: false,
+      error: null,
+      status: "success",
+      fetchStatus: "idle",
+      isPlaceholderData: false,
+    });
+    rendered.rerender(<RecordsBrowser providerId="wahoo" stats={undefined} />);
+
+    expect(mockCaptureDisplayWait).toHaveBeenCalledTimes(1);
+    expect(mockCaptureDisplayWait).toHaveBeenCalledWith({
+      surface: "provider-records",
+      state,
+      outcome: "ready",
+      duration: "0.1-1s",
+    });
+    rendered.unmount();
   });
 
   it("shows the records table error after data-type availability succeeds", () => {

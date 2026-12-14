@@ -469,6 +469,7 @@ function setupRoutes(
             accountErasureRestoreLedger,
             db,
             sensorStore,
+            sensorWindowRequests: session ? new Map() : undefined,
             metricStreamPublisher: options.metricStreamPublisher,
             userId: session?.userId ?? null,
             authenticatedAt: session?.authenticatedAt,
