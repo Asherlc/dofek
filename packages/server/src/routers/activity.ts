@@ -23,6 +23,7 @@ import {
 import type { CyclingThresholdEvidence } from "../contracts/cycling-threshold.ts";
 import { selectedChartCustomRangeQuery, selectedChartRangeSchema } from "../lib/chart-range.ts";
 import { endDateSchema } from "../lib/date-window.ts";
+import { logger } from "../logger.ts";
 import { Activity, type ActivityDetail } from "../models/activity.ts";
 import { getActivityHeartRateContext } from "../repositories/activity-heart-rate-context.ts";
 import {
@@ -666,6 +667,7 @@ export const activityRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       try {
+        const transactionStart = performance.now();
         const merged = await withAccountErasureUserWriteFence(
           ctx.db,
           ctx.userId,
@@ -679,9 +681,13 @@ export const activityRouter = router({
             return repo.mergeActivities(input.ids, input.originalActivityId);
           },
         );
+        const transactionMs = Math.round(performance.now() - transactionStart);
+        const refreshSchedulingStart = performance.now();
         const analyticsJobId = await scheduleActivityMergeAnalyticsRefresh(ctx.userId, [
           ...new Set([...merged.memberActivityIds, ...merged.affectedGroupIds]),
         ]);
+        const refreshSchedulingMs = Math.round(performance.now() - refreshSchedulingStart);
+        logger.info("activity.merge.timing", { transactionMs, refreshSchedulingMs });
         return { success: true, groupId: merged.groupId, analyticsJobId };
       } catch (error) {
         if (isRelationMissingError(error)) {
