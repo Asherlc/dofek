@@ -257,7 +257,6 @@ export const climbingRouter = router({
           ctx.userId,
           ctx.timezone,
           ctx.accessWindow,
-          ctx.sensorStore,
         ).findById(input.activityId);
         if (!activity) {
           throw new TRPCError({ code: "NOT_FOUND", message: "Activity not found" });

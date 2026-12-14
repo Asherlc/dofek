@@ -21,10 +21,10 @@ import {
   seedClimbingActivity,
   seedClimbingLog,
 } from "../repositories/climbing-integration-test-helpers.ts";
-import { CacheTTL, requestCacheKey } from "../trpc.ts";
+import { CacheTTL, requestCacheKey, router } from "../trpc.ts";
 import { activityRouter } from "./activity.ts";
 import { climbingRouter } from "./climbing.ts";
-import { createTestCallerFactory } from "./test-helpers.ts";
+import { createTestCallerFactory, makeMockSensorStore } from "./test-helpers.ts";
 
 const createCaller = createTestCallerFactory(climbingRouter);
 const createActivityCaller = createTestCallerFactory(activityRouter);
@@ -355,21 +355,36 @@ describe("climbing log router PostgreSQL integration", () => {
       ]);
   });
   it("matches and attaches one same-day log while preserving the source date", async () => {
+    const sensorStore = makeMockSensorStore();
+    const { climbing } = createTestCallerFactory(router({ climbing: climbingRouter }))({
+      db: context.db,
+      userId: TEST_USER_ID,
+      timezone: "UTC",
+      sensorStore,
+    });
     const outing = await seedClimbingActivity(context.db, "kaya-export", "session");
     const id = await log("v4", "V4");
-    expect(await caller().unattachedClimbingLogEntries({ activityId: outing.groupId })).toEqual([
+    const input = { activityId: outing.groupId, responseVersion: 5 as const };
+    expect(await climbing.activityLogEntries(input)).toEqual([]);
+    expect(await climbing.unattachedClimbingLogEntries(input)).toEqual([
       expect.objectContaining({ id, displayGrade: "V4" }),
     ]);
     await expect(
-      caller().attachClimbingLogEntry({ activityId: outing.groupId, climbingLogEntryId: id }),
+      climbing.attachClimbingLogEntry({ activityId: outing.groupId, climbingLogEntryId: id }),
     ).resolves.toEqual({ attached: true });
     await expect(
-      caller().attachClimbingLogEntry({ activityId: outing.groupId, climbingLogEntryId: id }),
+      climbing.attachClimbingLogEntry({ activityId: outing.groupId, climbingLogEntryId: id }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
-    expect(await caller().unattachedClimbingLogEntries({ activityId: outing.groupId })).toEqual([]);
-    expect((await caller().activityLogEntries({ activityId: outing.groupId }))[0]?.climbedOn).toBe(
-      await climbingTestDate(context.db),
-    );
+    expect(await climbing.unattachedClimbingLogEntries(input)).toEqual([]);
+    expect(await climbing.activityLogEntries(input)).toEqual([
+      expect.objectContaining({
+        id,
+        displayGrade: "V4",
+        climbedOn: await climbingTestDate(context.db),
+      }),
+    ]);
+    expect(sensorStore.getActivitySummaries).not.toHaveBeenCalled();
+    expect(sensorStore.query).not.toHaveBeenCalled();
   });
   it("allows a mountaineering log on a hiking activity", async () => {
     const outing = await seedClimbingActivity(context.db, "strava", "hike");

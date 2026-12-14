@@ -43935,6 +43935,29 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   release, confirm code 15 is classified as the existing link timeout
   and that streaming is reached after such an interruption.
 
+## 2026-12-14 (UTC) — Climbing log lookup waited on sensor enrichment
+
+- **User impact.** Activity Detail on web waited on the attached-log panel
+  refresh after an attachment. Whether rendering was blocked or merely stale
+  was not reported and no user-visible error was demonstrated.
+- **Evidence.** The 05:00:01 UTC trace showed the attached-list procedure
+  was the slowest sibling in a 609 ms request at 601 ms. Three outgoing
+  ClickHouse requests spanned about 270 ms including the parallel pair. Its
+  longest stage was unused enrichment.
+- **Cause.** The [router](../packages/server/src/routers/climbing.ts) passed the
+  sensor store into `ActivityRepository.findById` for `activityLogEntries`.
+  That enrichment runs previews and map checks even though the handler uses
+  only the resolved activity id. The associator already omits the store.
+- **Fix.** Removed only the optional sensor-store argument in
+  `activityLogEntries` so `findById` skips enrichment while preserving group
+  membership resolution and the exact log response. The
+  [regression](../packages/server/src/routers/climbing.integration.test.ts)
+  primes the attached list empty under regular caching then refreshes both
+  lists at response version 5 and asserts zero sensor calls.
+- **Remaining risk and follow-up.** The map query was narrowed separately on
+  main, so the time saved is still unknown. After release, compare uncached
+  list times and verify that these three reads are gone.
+
 ## 2026-12-14 (UTC) — Processing status read sorted all recent operations
 
 - **Evidence.** On Dec 14 at 04:59:54 UTC, `processing.status` took 542 ms
