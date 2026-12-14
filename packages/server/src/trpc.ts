@@ -22,7 +22,10 @@ import {
   trpcSlowQueriesTotal,
 } from "./lib/metrics.ts";
 import { logger } from "./logger.ts";
-import type { ActivitySensorStore } from "./repositories/activity-repository.ts";
+import type {
+  ActivitySensorStore,
+  ActivitySensorWindowRequests,
+} from "./repositories/activity-repository.ts";
 import { activeProcedure, type SyncStatusTiming, type TrpcTiming } from "./trpc-timing.ts";
 
 export interface Context {
@@ -53,6 +56,8 @@ export interface Context {
   trpcTiming?: TrpcTiming;
   /** Per-call syncStatus timing data (only for sync.syncStatus when trpcTiming exists). */
   syncStatusTiming?: SyncStatusTiming;
+  /** In-flight sensor-window lookups shared by identical reads in this request. */
+  sensorWindowRequests?: ActivitySensorWindowRequests;
 }
 
 /** Context after auth middleware — userId is guaranteed non-null. */

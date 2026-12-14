@@ -61,6 +61,17 @@ import {
   successfulDemonstratedGradeResult,
 } from "./strain-test-helpers";
 
+const mockUseDisplayWait = vi.hoisted(() =>
+  vi.fn<(surface: string, query: unknown, usable: boolean) => void>(() => undefined),
+);
+
+vi.mock("../../lib/useDisplayWait", () => ({
+  useDisplayWait: mockUseDisplayWait,
+}));
+
+const lastCallFor = (surface: string) =>
+  mockUseDisplayWait.mock.calls.filter(([callSurface]) => callSurface === surface).at(-1);
+
 describe("StrainScreen", () => {
   it("loads strength progression rows for the Strength section", async () => {
     const { TrainingAnalysis } = await import("../../app/strain");
@@ -1126,6 +1137,69 @@ describe("StrainScreen", () => {
     render(<TrainingAnalysis section="overview" isFocused />);
     await mockQueryState.refreshInvalidate?.();
     expect(mockWorkloadRatioInvalidate).toHaveBeenCalledOnce();
+  });
+
+  it("reports training display wait as usable only with cached training data", async () => {
+    const { TrainingAnalysis } = await import("../../app/strain");
+    mockUseDisplayWait.mockClear();
+    Object.assign(mockTrainingState, { data: undefined, isLoading: true, isFetching: true });
+    Object.assign(mockWorkloadRatioState, { data: undefined });
+    const view = render(<TrainingAnalysis section="strength" isFocused />);
+
+    expect(screen.getByTestId("query-state-loading")).toBeTruthy();
+    expect(lastCallFor("training")).toEqual([
+      "training",
+      expect.objectContaining({ data: undefined, isLoading: true }),
+      false,
+    ]);
+    expect(lastCallFor("training-load")?.[1]).toBeUndefined();
+
+    mockTrainingState.data = defaultMockTrainingData();
+    view.rerender(<TrainingAnalysis section="strength" isFocused />);
+    expect(lastCallFor("training")).toEqual([
+      "training",
+      expect.objectContaining({ data: mockTrainingState.data, isLoading: true }),
+      true,
+    ]);
+  });
+
+  it("reports training-load display wait independently of trainingV2", async () => {
+    const { TrainingAnalysis } = await import("../../app/strain");
+    mockUseDisplayWait.mockClear();
+    Object.assign(mockTrainingState, { data: undefined, isLoading: true, isFetching: true });
+    const view = render(<TrainingAnalysis section="overview" isFocused />);
+
+    expect(screen.getByText("Training Load")).toBeTruthy();
+    expect(screen.getByTestId("query-state-loading")).toBeTruthy();
+    expect(lastCallFor("training")?.[2]).toBe(false);
+    expect(lastCallFor("training-load")).toEqual([
+      "training-load",
+      expect.objectContaining({ data: mockWorkloadRatioState.data }),
+      true,
+    ]);
+
+    Object.assign(mockWorkloadRatioState, {
+      data: undefined,
+      isLoading: true,
+      isFetching: true,
+    });
+    view.rerender(<TrainingAnalysis section="overview" isFocused />);
+    expect(lastCallFor("training-load")).toEqual([
+      "training-load",
+      expect.objectContaining({ data: undefined, isLoading: true }),
+      false,
+    ]);
+  });
+
+  it("ignores training display waits for unselected sections", async () => {
+    const { TrainingAnalysis } = await import("../../app/strain");
+    mockUseDisplayWait.mockClear();
+    render(<TrainingAnalysis section="running" isFocused />);
+
+    expect(lastCallFor("training")?.[0]).toBe("training");
+    expect(lastCallFor("training")?.[1]).toBeUndefined();
+    expect(lastCallFor("training-load")?.[0]).toBe("training-load");
+    expect(lastCallFor("training-load")?.[1]).toBeUndefined();
   });
 });
 

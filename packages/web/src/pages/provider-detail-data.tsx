@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { ProviderSyncHistoryEntry } from "../components/ProviderSyncHistoryEntry.tsx";
 import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
+import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { toFilterOptions } from "../lib/provider-detail-filter-options.ts";
 import { trpc } from "../lib/trpc.ts";
 import {
@@ -281,6 +282,7 @@ function RecordsTable({ providerId, dataType }: { providerId: string; dataType: 
     offset: page * pageSize,
     filters: activeFilters,
   });
+  useDisplayWait("provider-records", records, records.data != null);
 
   const rows = records.data?.rows ?? [];
   const visibleColumns = records.data?.columns ?? [];

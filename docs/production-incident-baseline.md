@@ -1214,6 +1214,19 @@ Each event carries only surface, state, outcome and a duration bucket as its mea
 Those four properties are the measurement itself while SDK transport metadata remains separate delivery context around the event.
 After release, group web PostHog and mobile Axiom events primarily by state and then by surface, outcome and duration to see visible waiting separately from refresh and inactive time.
 
+## 2026-12-14 (UTC) — Detail and provider visible waits were not attributable from server timing
+
+Both web servers ran [3d96bacbb](https://github.com/Asherlc/dofek/commit/3d96bacbbc4ac1f42b7a4dd8f540fc1ea2f10f75), which predates [the first display measurements](https://github.com/Asherlc/dofek/pull/3722).
+Between 04:40 and 05:00 UTC, Axiom showed Activity Detail batches taking 574–2854 ms, Data Sources 1563 ms and provider records 119 ms.
+A training request took 321 ms at 03:18 UTC. Its exact mobile build is unknown.
+Server timings cannot tell us whether viewers saw a loading screen, so the original impact remains unknown.
+
+The [display tracker](../packages/telemetry/src/display-wait.ts) measures segments over 100 ms for activity details, the displayed performance stream, Data Sources, provider details, provider records and mobile training.
+On the Training overview, it measures the Training Load card separately from weekly volume.
+It skips polling queries and unselected sections. Overview, Sleep and the Activities list retain their one-second threshold.
+After release, group web PostHog and mobile Axiom `client_display_wait` events by surface, state, outcome and duration bucket.
+Compare `waiting` with `refresh` and `inactive`. These measurements do not change loading speed.
+
 ## 2026-12-04 — iOS dashboard connection loss triggered an issue alert
 
 - **Impact.** One production iOS user had a dashboard query fail on the
@@ -43913,6 +43926,32 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   the next mobile release and that no further 400 responses occur
   for this procedure.
 
+## 2026-12-14 (UTC) — Activity Detail batch repeated identical sensor-window reads
+
+- **Impact and evidence.** Activity Detail batches were slow while
+  several procedures in one request each repeated the same identity
+  resolution and visible sensor-window read for one activity.
+  Aggregated traces showed four overlapping consumers issuing four
+  resolutions and four view reads for a single requested id.
+- **Cause.** Each procedure created its own repository, so the
+  per-instance resolution cache never spanned the procedures in one
+  HTTP request.
+- **Fix.** Identical in-flight sensor-window lookups now share one
+  promise within a single authenticated request, keyed by the exact
+  requested id within the same user, timezone, and access scope.
+  Entries are removed when the read settles, including on error, so
+  nothing is retained across requests or after completion. Identity
+  resolution, access predicates, and hidden/absent behavior are
+  unchanged, and repositories without the shared map behave as before.
+- **Validation and follow-up.** The regression measures statement
+  counts on real PostgreSQL with synthetic data. Four overlapping
+  identical consumers without sharing performed four resolutions plus
+  four window reads and sharing one request performed one plus one with
+  equal results. Alias, member, and group ids remain separate lookups,
+  and cross-user or absent activities still return no window. After
+  release, confirm repeated reads per sampled mixed request drop in
+  aggregate telemetry. No page-speed claim is made from local counts.
+
 ## 2026-12-13 (UTC) — WHOOP encryption timeout misclassified as disconnect
 
 - **Impact and evidence.** An active init joined an automatic connection.
@@ -43931,6 +43970,29 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
 - **Follow-up.** Pending native release and field verification: after
   release, confirm code 15 is classified as the existing link timeout
   and that streaming is reached after such an interruption.
+
+## 2026-12-14 (UTC) — Climbing log lookup waited on sensor enrichment
+
+- **User impact.** Activity Detail on web waited on the attached-log panel
+  refresh after an attachment. Whether rendering was blocked or merely stale
+  was not reported and no user-visible error was demonstrated.
+- **Evidence.** The 05:00:01 UTC trace showed the attached-list procedure
+  was the slowest sibling in a 609 ms request at 601 ms. Three outgoing
+  ClickHouse requests spanned about 270 ms including the parallel pair. Its
+  longest stage was unused enrichment.
+- **Cause.** The [router](../packages/server/src/routers/climbing.ts) passed the
+  sensor store into `ActivityRepository.findById` for `activityLogEntries`.
+  That enrichment runs previews and map checks even though the handler uses
+  only the resolved activity id. The associator already omits the store.
+- **Fix.** Removed only the optional sensor-store argument in
+  `activityLogEntries` so `findById` skips enrichment while preserving group
+  membership resolution and the exact log response. The
+  [regression](../packages/server/src/routers/climbing.integration.test.ts)
+  primes the attached list empty under regular caching then refreshes both
+  lists at response version 5 and asserts zero sensor calls.
+- **Remaining risk and follow-up.** The map query was narrowed separately on
+  main, so the time saved is still unknown. After release, compare uncached
+  list times and verify that these three reads are gone.
 
 ## 2026-12-14 (UTC) — Processing status read sorted all recent operations
 
@@ -43967,3 +44029,22 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   the pre-change samples of 2,372 and 2,419 touches. Check sparse provider
   filters separately. The history read deliberately keeps its existing
   order.
+
+## 2026-12-14 (UTC) — Connected-providers list read scanned all sync history
+
+- **Evidence.** At 04:57:19.310 UTC a `[trpc] Slow query` warning for
+  `sync.providers` recorded a 1517 ms resolver (1554 ms total). A PostgreSQL
+  statement finishing 8 ms earlier ran 1266.604 ms and matches that resolver's
+  per-user `MAX(synced_at)` scheduled-success aggregation; it has no request id.
+  A second warning at 04:59:37.572 UTC (632 ms resolver) remains unconfirmed.
+- **Cause and fix.**
+  [getLastSuccessfulSyncTimes](../packages/server/src/repositories/sync-repository.ts)
+  aggregated all scheduled-success history. It now uses a per-provider lateral
+  latest-row lookup over `fitness.provider`
+  (`ORDER BY synced_at DESC, id DESC LIMIT 1`), matching
+  `getRecentLogsByProvider` and the user/provider index. No schema change.
+- **Validation.** Real-Postgres regression seeds 10,000 dense rows and bounds
+  scanned rows below 100: 10,010 before, passing on first attempt with
+  `--retry=0` after, with exact historical, missing, and cross-user results.
+- **Follow-up.** No production speedup is claimed. After release, compare
+  `sync.providers` resolver and PostgreSQL durations to the values above.

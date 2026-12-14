@@ -76,6 +76,11 @@ import {
   setCyclingPowerZoneResult,
 } from "./ActivityDetailPage.test-helpers.tsx";
 
+const displayWaitMocks = vi.hoisted(() => ({ useDisplayWait: vi.fn() }));
+vi.mock("../hooks/useDisplayWait.ts", () => ({
+  useDisplayWait: displayWaitMocks.useDisplayWait,
+}));
+
 function getQueryEnabledFlag(value: unknown): boolean | undefined {
   if (!value || typeof value !== "object") {
     return undefined;
@@ -92,6 +97,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   resetActivityDetailPageMocks();
+  displayWaitMocks.useDisplayWait.mockClear();
   vi.useRealTimers();
 });
 
@@ -370,6 +376,11 @@ describe("ActivityDetailPage", () => {
     expect(busyStatuses()).toHaveLength(0);
     expect(within(performance()).getByText("Chart controls")).toBeTruthy();
     expect(within(performance()).getByTestId("echarts")).toBeTruthy();
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activity-performance",
+      expect.objectContaining({ data: mockStreamPoints }),
+      true,
+    );
   });
   it("shows route processing instead of drawing cached partial GPS", async () => {
     mockRouteUseQuery.mockReturnValue(queryResult({ status: "processing" }));
@@ -772,7 +783,14 @@ describe("ActivityDetailPage", () => {
         },
       }),
     );
-    mockStreamUseQuery.mockReturnValue(queryResult<typeof mockStreamPoints>([]));
+    mockStreamUseQuery.mockReturnValue(
+      Object.assign(queryResult<typeof mockStreamPoints>([]), {
+        fetchStatus: "fetching",
+        isFetching: true,
+        status: "success",
+        isPlaceholderData: false,
+      }),
+    );
 
     renderWithUnits(<ActivityDetailPage />);
 
@@ -784,6 +802,11 @@ describe("ActivityDetailPage", () => {
     expect(within(performance).queryByText("Cadence")).toBeNull();
     expect(within(performance).queryByText(/km|mi/)).toBeNull();
     expect(capturedOptions).toHaveLength(0);
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activity-performance",
+      undefined,
+      expect.any(Boolean),
+    );
   });
 
   it("shows cadence coverage in Running Form without a duplicate header cadence", () => {
