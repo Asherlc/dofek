@@ -711,7 +711,7 @@ export async function listScopedProcessingOperations(
             ${kind ? sql`AND operation.kind = ${kind}` : sql``}
             ${datasetPredicate}
             AND operation.created_at >= now() - interval '90 days'
-          ORDER BY operation.created_at DESC, operation.id DESC
+          ORDER BY operation.created_at DESC NULLS LAST, operation.id DESC
           LIMIT ${limit}
         )
         SELECT operation.*,
