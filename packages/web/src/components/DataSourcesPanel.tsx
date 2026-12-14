@@ -10,6 +10,7 @@ import type { ProviderManualConnectionMetadata } from "@dofek/providers/provider
 import { ROUTINE_SYNC_DAYS } from "@dofek/providers/sync-actions";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
+import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { useProcessingStatus } from "../hooks/useProcessingStatus.ts";
 import { pollSyncJob } from "../lib/poll-sync-job.ts";
 import { locallyReportedErrorMeta } from "../lib/query-client.ts";
@@ -44,6 +45,7 @@ const providerGridClassName = "grid gap-3 sm:grid-cols-2 lg:grid-cols-3";
 
 export function DataSourcesPanel() {
   const providers = trpc.sync.providers.useQuery();
+  useDisplayWait("data-sources", providers, providers.data != null);
   const stats = trpc.sync.providerStats.useQuery();
   const logs = trpc.sync.logs.useQuery({ limit: 100 });
   const processingStatus = useProcessingStatus({ datasets: ["providers"] });

@@ -1204,6 +1204,19 @@ Each event carries only surface, state, outcome and a duration bucket as its mea
 Those four properties are the measurement itself while SDK transport metadata remains separate delivery context around the event.
 After release, group web PostHog and mobile Axiom events primarily by state and then by surface, outcome and duration to see visible waiting separately from refresh and inactive time.
 
+## 2026-12-14 (UTC) — Detail and provider visible waits were not attributable from server timing
+
+Both web servers ran [3d96bacbb](https://github.com/Asherlc/dofek/commit/3d96bacbbc4ac1f42b7a4dd8f540fc1ea2f10f75), which predates [the first display measurements](https://github.com/Asherlc/dofek/pull/3722).
+Between 04:40 and 05:00 UTC, Axiom showed Activity Detail batches taking 574–2854 ms, Data Sources 1563 ms and provider records 119 ms.
+A training request took 321 ms at 03:18 UTC. Its exact mobile build is unknown.
+Server timings cannot tell us whether viewers saw a loading screen, so the original impact remains unknown.
+
+The [display tracker](../packages/telemetry/src/display-wait.ts) measures segments over 100 ms for activity details, the displayed performance stream, Data Sources, provider details, provider records and mobile training.
+On the Training overview, it measures the Training Load card separately from weekly volume.
+It skips polling queries and unselected sections. Overview, Sleep and the Activities list retain their one-second threshold.
+After release, group web PostHog and mobile Axiom `client_display_wait` events by surface, state, outcome and duration bucket.
+Compare `waiting` with `refresh` and `inactive`. These measurements do not change loading speed.
+
 ## 2026-12-04 — iOS dashboard connection loss triggered an issue alert
 
 - **Impact.** One production iOS user had a dashboard query fail on the

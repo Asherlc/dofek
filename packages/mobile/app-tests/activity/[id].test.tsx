@@ -70,6 +70,13 @@ const testHelpers = vi.hoisted(
   () => import("../../components/activity/activity-detail-test-helpers"),
 );
 const unitMode = vi.hoisted(() => ({ imperial: false }));
+const mockUseDisplayWait = vi.hoisted(() =>
+  vi.fn<(surface: string, query: unknown, usable: boolean) => void>(() => undefined),
+);
+
+vi.mock("../../lib/useDisplayWait", () => ({
+  useDisplayWait: mockUseDisplayWait,
+}));
 
 vi.mock("react-native", async () => ({
   ...(await testHelpers).createReactNativeMock(),
@@ -895,8 +902,17 @@ describe("ActivityDetailScreen", () => {
   });
 
   it("reserves no idle metrics status space in Performance", () => {
+    const performanceQuery = () =>
+      mockUseDisplayWait.mock.calls
+        .filter(([surface]) => surface === "activity-performance")
+        .at(-1)?.[1];
+    mockUseDisplayWait.mockClear();
     renderActivityDetail();
+    expect(performanceQuery()).toBeUndefined();
     openPerformance();
+    expect(performanceQuery()).toEqual(
+      expect.objectContaining({ data: streamPointsWithHrAndPower }),
+    );
     expect(screen.queryByText("Updating metrics…")).toBeNull();
   });
 

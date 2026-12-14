@@ -58,6 +58,7 @@ import {
 } from "../../lib/share-import";
 import { captureException } from "../../lib/telemetry";
 import { trpc } from "../../lib/trpc";
+import { useDisplayWait } from "../../lib/useDisplayWait";
 import { useProcessingStatus } from "../../lib/useProcessingStatus";
 import { useRefresh } from "../../lib/useRefresh";
 import { colors } from "../../theme";
@@ -98,6 +99,7 @@ export default function ProvidersScreen() {
   const { serverUrl, sessionToken } = useAuth();
   const params = useLocalSearchParams<{ sharedFile?: string | string[] }>();
   const providers = trpc.sync.providers.useQuery();
+  useDisplayWait("data-sources", providers, providers.data != null);
   const stats = trpc.sync.providerStats.useQuery();
   const logs = trpc.sync.logs.useQuery({ limit: 50 });
   const processingStatus = useProcessingStatus({});
