@@ -1,5 +1,11 @@
 # Production Incident Baseline
 
+## 2026-12-14 (UTC) — Climbing log attachment lacked a phase breakdown
+
+- **Evidence.** Three successful `attachClimbingLogEntry` completions on release `3d96bacbb` took 108 ms, 113 ms and 112 ms with no retained child spans. That release predates main's 150 ms shared slow-request timing, so the totals were not measured with it. The cause and the actual client wait are unknown. Clients keep the action pending through the mutation and the following refresh by design.
+- **Diagnostics added.** [`attachClimbingLogEntry`](../packages/server/src/routers/climbing.ts) now logs one successful-only `climbing.attachClimbingLogEntry.timing` record. `associationMs` covers the eligibility check plus write and `invalidationMs` is wall time waiting for the parallel clears. No identifiers are logged. [`climbing.test.ts`](../packages/server/src/routers/climbing.test.ts) covers distinct durations and the association and cache failure paths.
+- **Follow-up.** After release, compare both fields with the matching completion on the same trace in Axiom. The list read in #3729 is part of the client refresh that follows the mutation. Behavior is unchanged and no performance improvement is claimed.
+
 ## 2026-12-14 (UTC) — Activity merge wait lacked a phase breakdown
 
 - **Symptoms.** A `dofek-logs` query for `activity.merge` over 04:40:20–04:40:48Z found one successful request at 04:40:24.139Z taking 307 ms. The same trace had one log and no retained spans. The client platform, loading state, filters, and end-to-end wait are unknown. A database pressure spike about 19 seconds later does not establish cause. No user-visible delay was established.
