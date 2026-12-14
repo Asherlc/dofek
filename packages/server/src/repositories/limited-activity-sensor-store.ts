@@ -5,6 +5,7 @@ import type { ActivityMetricSourceSelection } from "../contracts/activity-metric
 import { ConcurrencyLimiter, type LimitedOperation } from "../lib/concurrency-limiter.ts";
 import type { RangeDays } from "../lib/date-window.ts";
 import { logger } from "../logger.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import type {
   ActivitySensorQueryOptions,
   ActivitySensorStore,
@@ -33,7 +34,11 @@ class ClickHouseQueueLimiter {
     this.#limiter = new ConcurrencyLimiter(concurrency);
   }
 
-  async run<T>(operation: LimitedOperation<T>): Promise<T> {
+  async run<T>(
+    operation: LimitedOperation<T>,
+    readStage?: ActivitySensorQueryOptions["readStage"],
+  ): Promise<T> {
+    const procedure = activeProcedure.getStore();
     const activeBeforeAcquire = this.#limiter.active;
     const queuedBeforeAcquire = this.#limiter.queueDepth;
     const waitStartedAt = performance.now();
@@ -51,6 +56,8 @@ class ClickHouseQueueLimiter {
           depth: queuedBeforeAcquire,
           queue: this.#name,
           waitMs,
+          ...(procedure ? { procedure } : {}),
+          ...(readStage === "totals" || readStage === "types" ? { stage: readStage } : {}),
         });
         span.end();
         return operation();
@@ -92,7 +99,10 @@ export class LimitedActivitySensorStore implements ActivitySensorStore {
 
     const limiter =
       options.priority === "dashboard" ? this.#dashboardLimiter : this.#regularLimiter;
-    const promise = limiter.run(() => this.#delegate.query(schema, query, params, options));
+    const promise = limiter.run(
+      () => this.#delegate.query(schema, query, params, options),
+      options.readStage,
+    );
     if (!options.abortSignal) {
       this.#inFlightQueries.set(key, promise);
     }

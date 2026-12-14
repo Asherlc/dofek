@@ -58,6 +58,7 @@ describe("ActivityOverviewRepository", () => {
         activityIds: ["running-activity", "cycling-activity"],
         activityType: "running",
       }),
+      { readStage: "totals" },
     );
     expect(sensorStore.query).toHaveBeenCalledTimes(2);
     expect(database.execute).toHaveBeenCalledTimes(2);
@@ -117,6 +118,7 @@ describe("ActivityOverviewRepository", () => {
         currentWindowStart: "2026-02-21",
         endDateExclusive: "2026-03-21",
       }),
+      { readStage: "totals" },
     );
     expect(normalizeSql(vi.mocked(sensorStore.query).mock.calls[0]?.[1])).toContain(
       "activity_date < toDate({endDateExclusive:String})",
@@ -133,6 +135,7 @@ describe("ActivityOverviewRepository", () => {
         endDateExclusive: "2026-03-21",
         activityIds: ["running-activity"],
       }),
+      { readStage: "types" },
     );
   });
 
@@ -171,12 +174,14 @@ describe("ActivityOverviewRepository", () => {
       expect.objectContaining({
         activityIds: ["current-activity", "previous-only-activity"],
       }),
+      { readStage: "totals" },
     );
     expect(sensorStore.query).toHaveBeenNthCalledWith(
       2,
       expect.anything(),
       expect.stringContaining("SELECT DISTINCT"),
       expect.objectContaining({ activityIds: ["current-activity"] }),
+      { readStage: "types" },
     );
   });
 

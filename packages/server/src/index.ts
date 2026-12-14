@@ -77,6 +77,7 @@ import {
   whoopUploadResponseMeta,
 } from "./routes/whoop-upload-encoding.ts";
 import type { Context } from "./trpc.ts";
+import { TrpcTiming } from "./trpc-timing.ts";
 
 export function onUnhandledRejection(reason: unknown): void {
   const error = reason instanceof Error ? reason : new Error(String(reason));
@@ -290,6 +291,7 @@ function setupRoutes(
         durationMs / 1000,
       );
       logger.info(`[web] ${req.method} ${logPathSearch} ${res.statusCode} ${durationMs}ms`);
+      res.locals.trpcTiming?.finish(start, durationMs);
     });
     next();
   });
@@ -422,51 +424,66 @@ function setupRoutes(
     createExpressMiddleware({
       router: appRouter,
       createContext: async ({ req, res }): Promise<Context> => {
-        const { sessionId, source: healthKitAuthSessionSource } =
-          getSessionCredentialFromRequest(req);
-        const lookup = sessionId ? await lookupSession(db, sessionId) : null;
-        const session = lookup?.kind === "valid" ? lookup : null;
-        const uploadAttemptId: unknown = res.locals.uploadAttemptId;
-        const sessionRejectionReason =
-          lookup === null ? "missing" : lookup.kind === "rejected" ? lookup.reason : undefined;
-        if (sessionRejectionReason !== undefined && typeof uploadAttemptId === "string") {
-          res.locals.sessionRejectionReason = sessionRejectionReason;
-        }
-        const timezoneResult = requestTimezoneSchema.safeParse(
-          getSingleHeaderValue(req.headers["x-timezone"]),
-        );
-        if (!timezoneResult.success) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid x-timezone header" });
-        }
-        const timezone = timezoneResult.data;
-        const appVersion = getSingleHeaderValue(req.headers["x-app-version"]);
-        const assetsVersion = getSingleHeaderValue(req.headers["x-assets-version"]);
-        let accessWindow: Context["accessWindow"];
+        const trpcTiming = new TrpcTiming();
+        res.locals.trpcTiming = trpcTiming;
         try {
-          accessWindow = session
-            ? await getAccessWindowForUser(db, session.userId, timezone)
-            : undefined;
-        } catch (error) {
-          if (error instanceof BillingProfileNotFoundError) {
-            throw new TRPCError({ code: "NOT_FOUND", message: error.message });
+          const { sessionId, source: healthKitAuthSessionSource } =
+            getSessionCredentialFromRequest(req);
+          let lookup: Awaited<ReturnType<typeof lookupSession>> | null = null;
+          if (sessionId) {
+            const sessionStartedAt = Date.now();
+            try {
+              lookup = await lookupSession(db, sessionId);
+            } finally {
+              trpcTiming.sessionMs = Date.now() - sessionStartedAt;
+            }
           }
-          throw error;
+          const session = lookup?.kind === "valid" ? lookup : null;
+          const uploadAttemptId: unknown = res.locals.uploadAttemptId;
+          const sessionRejectionReason =
+            lookup === null ? "missing" : lookup.kind === "rejected" ? lookup.reason : undefined;
+          if (sessionRejectionReason !== undefined && typeof uploadAttemptId === "string") {
+            res.locals.sessionRejectionReason = sessionRejectionReason;
+          }
+          const timezoneResult = requestTimezoneSchema.safeParse(
+            getSingleHeaderValue(req.headers["x-timezone"]),
+          );
+          if (!timezoneResult.success) {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid x-timezone header" });
+          }
+          const timezone = timezoneResult.data;
+          const appVersion = getSingleHeaderValue(req.headers["x-app-version"]);
+          const assetsVersion = getSingleHeaderValue(req.headers["x-assets-version"]);
+          let accessWindow: Context["accessWindow"];
+          try {
+            accessWindow = session
+              ? await getAccessWindowForUser(db, session.userId, timezone)
+              : undefined;
+          } catch (error) {
+            if (error instanceof BillingProfileNotFoundError) {
+              throw new TRPCError({ code: "NOT_FOUND", message: error.message });
+            }
+            throw error;
+          }
+          return {
+            accountErasureRestoreLedger,
+            db,
+            sensorStore,
+            metricStreamPublisher: options.metricStreamPublisher,
+            userId: session?.userId ?? null,
+            authenticatedAt: session?.authenticatedAt,
+            timezone,
+            appVersion,
+            assetsVersion,
+            uploadAttemptId: typeof uploadAttemptId === "string" ? uploadAttemptId : undefined,
+            accessWindow,
+            healthKitAuthRejectionReason: sessionRejectionReason,
+            healthKitAuthSessionSource,
+            trpcTiming,
+          };
+        } finally {
+          trpcTiming.finishContext();
         }
-        return {
-          accountErasureRestoreLedger,
-          db,
-          sensorStore,
-          metricStreamPublisher: options.metricStreamPublisher,
-          userId: session?.userId ?? null,
-          authenticatedAt: session?.authenticatedAt,
-          timezone,
-          appVersion,
-          assetsVersion,
-          uploadAttemptId: typeof uploadAttemptId === "string" ? uploadAttemptId : undefined,
-          accessWindow,
-          healthKitAuthRejectionReason: sessionRejectionReason,
-          healthKitAuthSessionSource,
-        };
       },
       onError: ({ path, error }) => {
         logger.error(`[trpc] ${path}: ${error.message}`);

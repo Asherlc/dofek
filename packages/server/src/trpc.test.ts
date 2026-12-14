@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { InvalidCredentialsError } from "./auth/password-credential.ts";
 import { logger } from "./logger.ts";
+import { LimitedActivitySensorStore } from "./repositories/limited-activity-sensor-store.ts";
+import { makeMockSensorStore } from "./routers/test-helpers.ts";
 import {
   CacheTTL,
   type Context,
@@ -20,6 +22,7 @@ import {
   requestCacheTtl,
   router,
 } from "./trpc.ts";
+import { activeProcedure, TrpcTiming } from "./trpc-timing.ts";
 
 vi.mock("dofek/lib/error-reporting", () => ({ captureException: vi.fn() }));
 vi.mock("./logger.ts", () => ({
@@ -690,5 +693,132 @@ describe("HealthKit auth rejection telemetry", () => {
     expect(result.body.error.data.code).toBe("FORBIDDEN");
     expect(result.body.error.data.healthKitRejectionId).toBeUndefined();
     expect(healthKitRejectionLogs()).toHaveLength(0);
+  });
+});
+
+describe("clickhouse.queue_wait procedure attribution", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("attributes queued concurrent siblings and omits procedure outside tRPC", async () => {
+    const delegate = makeMockSensorStore();
+    const limitedStore = new LimitedActivitySensorStore(delegate, 1);
+    const testRouter = router({
+      first: publicProcedure.query(({ ctx }) => ctx.sensorStore.getActivitySummaries([])),
+      second: publicProcedure.query(({ ctx }) => ctx.sensorStore.getActivitySummaries([])),
+    });
+    const caller = testRouter.createCaller(
+      testContext({ userId: "user-1", timezone: "UTC", sensorStore: limitedStore }),
+    );
+
+    await Promise.all([caller.first(), caller.second()]);
+
+    const queueLogs = vi
+      .mocked(logger.info)
+      .mock.calls.filter(([message]) => message === "clickhouse.queue_wait");
+    expect(queueLogs.map(([, attributes]) => attributes?.procedure)).toEqual(["first", "second"]);
+    expect(queueLogs[1]?.[1]?.active).toBe(1);
+
+    vi.mocked(logger.info).mockClear();
+    await limitedStore.getActivitySummaries([]);
+    const directLog = vi.mocked(logger.info).mock.calls[0];
+    expect(directLog?.[0]).toBe("clickhouse.queue_wait");
+    expect(directLog?.[1]).not.toHaveProperty("procedure");
+  });
+});
+
+describe("slow-request timing for overlapping siblings", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await queryCache.invalidateAll();
+  });
+
+  it("records overlapping cache hits and live calls without input or metadata", async () => {
+    const secret = "synthetic-sensitive-input";
+    const metadata = "synthetic-sensitive-metadata";
+    const input = { secret, metadata };
+    const inputSchema = z.object({ secret: z.string(), metadata: z.string() });
+    await queryCache.set(
+      requestCacheKey("user-1", "cached", input, "UTC"),
+      "cached-value",
+      CacheTTL.SHORT,
+    );
+
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    now = 1010;
+    timing.finishContext();
+    let releaseLive!: () => void;
+    const liveGate = new Promise<void>((resolve) => {
+      releaseLive = resolve;
+    });
+    const cachedResolver = vi.fn(() => "resolver-ran");
+    const caller = router({
+      cached: cachedProtectedQuery({ maxAge: CacheTTL.SHORT })
+        .input(inputSchema)
+        .query(cachedResolver),
+      live: protectedProcedure.input(inputSchema).query(async () => {
+        now = 1080;
+        await liveGate;
+        now = 1150;
+        return "live-value";
+      }),
+    }).createCaller(
+      testContext({
+        db: {},
+        sensorStore: {},
+        userId: "user-1",
+        timezone: "UTC",
+        trpcTiming: timing,
+      }),
+    );
+
+    const cachedPromise = caller.cached(input);
+    const livePromise = caller.live(input);
+    const pair = Promise.all([cachedPromise, livePromise]);
+    await expect(cachedPromise).resolves.toBe("cached-value");
+    releaseLive();
+    await expect(pair).resolves.toEqual(["cached-value", "live-value"]);
+    expect(cachedResolver).not.toHaveBeenCalled();
+
+    timing.finish(1000, 200);
+
+    const slowLogs = vi
+      .mocked(logger.info)
+      .mock.calls.filter(([message]) => message === "trpc.slow_request");
+    expect(slowLogs).toHaveLength(1);
+    expect(slowLogs[0]?.[1]).toEqual({
+      totalMs: 200,
+      contextMs: 10,
+      sessionMs: 0,
+      tailMs: 50,
+      omittedCount: 0,
+      procedures: JSON.stringify([
+        { procedure: "cached", offsetMs: 10, durationMs: 70, outcome: "ok" },
+        { procedure: "live", offsetMs: 10, durationMs: 140, outcome: "ok" },
+      ]),
+    });
+    const emitted = JSON.stringify(slowLogs[0]?.[1]);
+    expect(emitted).not.toContain(secret);
+    expect(emitted).not.toContain(metadata);
+  });
+
+  it("records a rejected procedure execution as an error", async () => {
+    const timing = new TrpcTiming();
+    const record = vi.spyOn(timing, "recordProcedure");
+    vi.spyOn(activeProcedure, "run").mockRejectedValueOnce(
+      new Error("synthetic execution failure"),
+    );
+    const caller = router({
+      example: publicProcedure.query(() => "unreachable"),
+    }).createCaller(testContext({ trpcTiming: timing }));
+    await expect(caller.example()).rejects.toThrow("synthetic execution failure");
+    expect(record).toHaveBeenCalledExactlyOnceWith("example", expect.any(Number), false);
   });
 });
