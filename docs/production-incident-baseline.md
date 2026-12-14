@@ -188,6 +188,27 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   runner DNS cause remains unresolved. Verify the hosted `pod install`.
   No bypass was used.
 
+## 2026-12-13 (UTC) — Slow findings requests during and outside a queue burst
+
+- **Impact.** Unknown. Axiom covered standalone `insights.findings` from
+  Dec 12 08:00 to Dec 13 16:06 UTC, with under 5 ms queue waits on the seven
+  outside the burst. Four slow successful Findings completions of
+  1779–2008 ms arrived between 03:51:18.937 and 03:51:29.831 UTC, with a peak
+  queue wait of 811.5 ms. Seven other slow successes of 126–339 ms outside
+  the interruption remain unexplained, and two HTTP 500s in the interruption
+  have a separate owner. No child spans were recorded on the 11 slow
+  successes, so the branch holding each response was not identifiable.
+- **Telemetry.** The [findings service](../packages/server/src/services/insights-findings.ts)
+  emits one `insights.findings.timing` record per successful evaluation
+  with fixed numeric offsets from a single monotonic start for each launched
+  branch. The checks run concurrently. Compare the offsets without adding
+  them. The largest value shows which check finished last. `sharedInputMs`
+  marks the common read used by `anomalyMs` and `healthStatusMs`, and its
+  wait is included in each dependent offset.
+- **Follow-up.** After release, compare each record's highest offset with
+  the existing queue logs for the same trace. The cause of the remaining
+  slow cases is unresolved until that evidence exists.
+
 ## 2026-12-11 (UTC) — Overview nutrition read was slow
 
 - **Impact and attribution.** At 17:26 UTC, the Overview nutrition read took about
