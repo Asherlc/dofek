@@ -6,12 +6,17 @@ import type {
   ActivityOverviewMeasurementChange,
 } from "@dofek/format/activity-overview";
 import type { Database } from "dofek/db";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { BaseRepository } from "../lib/base-repository.ts";
 import { dateWindowEndExclusiveString, dateWindowStartString } from "../lib/date-window.ts";
+import { logger } from "../logger.ts";
 import type { WeekListInput } from "./activity-calendar-entry.ts";
-import { clickHouseActivityCalendarDate } from "./activity-local-date.ts";
-import { type ActivitySensorStore, activityRepositoryFor } from "./activity-repository.ts";
+import {
+  clickHouseActivityCalendarDate,
+  postgresActivityCalendarDate,
+} from "./activity-local-date.ts";
+import type { ActivitySensorStore } from "./activity-repository.ts";
 
 export interface ActivityOverview {
   activityCount: number;
@@ -43,6 +48,21 @@ const activityTypeRowSchema = z.object({
   canonical_type: z.string(),
 });
 
+async function measureActivityOverviewStage<T>(
+  stage: "visibility" | "totals" | "types",
+  operation: () => Promise<T>,
+): Promise<T> {
+  const start = performance.now();
+  try {
+    return await operation();
+  } finally {
+    logger.info("calendar.activityOverview.stage", {
+      stage,
+      durationMs: performance.now() - start,
+    });
+  }
+}
+
 export class ActivityOverviewRepository extends BaseRepository {
   readonly #sensorStore: ActivitySensorStore;
 
@@ -63,16 +83,20 @@ export class ActivityOverviewRepository extends BaseRepository {
     const currentWindowStart = dateWindowStartString(input.endDate, days - 1);
     const previousWindowStart = dateWindowStartString(input.endDate, days * 2 - 1);
     const endDateExclusive = dateWindowEndExclusiveString(input.endDate);
-    const activityRepository = activityRepositoryFor(
-      this.db,
-      this.userId,
-      this.timezone,
-      this.accessWindow,
+    const postgresActivityDate = postgresActivityCalendarDate(sql`a`, this.timezone);
+    const visibleActivities = await measureActivityOverviewStage("visibility", () =>
+      this.query(
+        z.object({ id: z.string(), is_current: z.boolean() }),
+        sql`SELECT a.id::text AS id, ${postgresActivityDate} >= ${currentWindowStart}::date AS is_current
+            FROM fitness.v_activity_group a
+            WHERE a.user_id = ${this.userId}::uuid
+              AND ${postgresActivityDate} >= ${previousWindowStart}::date
+              AND ${postgresActivityDate} < ${endDateExclusive}::date
+              ${this.dateAccessPredicate(postgresActivityDate)}
+            ORDER BY a.started_at DESC`,
+      ),
     );
-    const visibleActivityIds = await activityRepository.listVisibleActivityIdsInRange(
-      previousWindowStart,
-      endDateExclusive,
-    );
+    const visibleActivityIds = visibleActivities.map((activity) => activity.id);
     if (visibleActivityIds.length === 0) {
       return createActivityOverview(
         emptyActivityOverviewPeriod(),
@@ -81,10 +105,9 @@ export class ActivityOverviewRepository extends BaseRepository {
         input.weeks,
       );
     }
-    const currentVisibleActivityIds = await activityRepository.listVisibleActivityIdsInRange(
-      currentWindowStart,
-      endDateExclusive,
-    );
+    const currentVisibleActivityIds = visibleActivities
+      .filter((activity) => activity.is_current)
+      .map((activity) => activity.id);
 
     const activityTypeFilter = input.activityType
       ? "AND activity.canonical_type = {activityType:String}"
@@ -106,9 +129,10 @@ export class ActivityOverviewRepository extends BaseRepository {
       activityIds: currentVisibleActivityIds,
     };
     const [overviewRows, activityTypeRows] = await Promise.all([
-      this.#sensorStore.query(
-        overviewRowSchema,
-        `WITH ${activityDate} AS activity_date
+      measureActivityOverviewStage("totals", () =>
+        this.#sensorStore.query(
+          overviewRowSchema,
+          `WITH ${activityDate} AS activity_date
           SELECT
             countIf(
               activity_date >= toDate({currentWindowStart:String})
@@ -185,12 +209,16 @@ export class ActivityOverviewRepository extends BaseRepository {
             AND activity_date >= toDate({previousWindowStart:String})
             AND activity_date < toDate({endDateExclusive:String})
             ${activityTypeFilter}`,
-        queryParams,
-        { readStage: "totals" },
+          queryParams,
+          { readStage: "totals" },
+        ),
       ),
-      this.#sensorStore.query(
-        activityTypeRowSchema,
-        `WITH ${activityDate} AS activity_date
+      currentVisibleActivityIds.length === 0
+        ? []
+        : measureActivityOverviewStage("types", () =>
+            this.#sensorStore.query(
+              activityTypeRowSchema,
+              `WITH ${activityDate} AS activity_date
           SELECT DISTINCT
             activity.canonical_type AS canonical_type
           FROM analytics.deduped_activities AS activity FINAL
@@ -201,9 +229,10 @@ export class ActivityOverviewRepository extends BaseRepository {
             AND activity_date >= toDate({currentWindowStart:String})
             AND activity_date < toDate({endDateExclusive:String})
           ORDER BY canonical_type ASC`,
-        typeQueryParams,
-        { readStage: "types" },
-      ),
+              typeQueryParams,
+              { readStage: "types" },
+            ),
+          ),
     ]);
 
     const overview = overviewRows[0] ?? {

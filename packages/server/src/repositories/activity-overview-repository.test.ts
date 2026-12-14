@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
+import { logger } from "../logger.ts";
 import { makeDatabase, makeSensorStore, normalizeSql } from "./activity-calendar-test-helpers.ts";
 import { ActivityOverviewRepository } from "./activity-overview-repository.ts";
 
 describe("ActivityOverviewRepository", () => {
   it("returns activity overview totals from authorized ClickHouse activity rows", async () => {
     const database = makeDatabase([
-      [{ id: "running-activity" }, { id: "cycling-activity" }],
-      [{ id: "running-activity" }, { id: "cycling-activity" }],
+      [
+        { id: "running-activity", is_current: true },
+        { id: "cycling-activity", is_current: true },
+      ],
     ]);
     const sensorStore = makeSensorStore([
       [
@@ -61,13 +64,15 @@ describe("ActivityOverviewRepository", () => {
       { readStage: "totals" },
     );
     expect(sensorStore.query).toHaveBeenCalledTimes(2);
-    expect(database.execute).toHaveBeenCalledTimes(2);
+    expect(database.execute).toHaveBeenCalledTimes(1);
   });
 
   it("returns server-computed changes from the immediately preceding comparable period", async () => {
     const database = makeDatabase([
-      [{ id: "running-activity" }, { id: "prior-activity" }],
-      [{ id: "running-activity" }],
+      [
+        { id: "running-activity", is_current: true },
+        { id: "prior-activity", is_current: false },
+      ],
     ]);
     const sensorStore = makeSensorStore([
       [
@@ -141,8 +146,10 @@ describe("ActivityOverviewRepository", () => {
 
   it("uses only current-period visible IDs for the activity-types query", async () => {
     const database = makeDatabase([
-      [{ id: "current-activity" }, { id: "previous-only-activity" }],
-      [{ id: "current-activity" }],
+      [
+        { id: "current-activity", is_current: true },
+        { id: "previous-only-activity", is_current: false },
+      ],
     ]);
     const sensorStore = makeSensorStore([
       [
@@ -186,10 +193,7 @@ describe("ActivityOverviewRepository", () => {
   });
 
   it("preserves unavailable overview measurements as null", async () => {
-    const database = makeDatabase([
-      [{ id: "activity-without-measurements" }],
-      [{ id: "activity-without-measurements" }],
-    ]);
+    const database = makeDatabase([[{ id: "activity-without-measurements", is_current: true }]]);
     const sensorStore = makeSensorStore([
       [
         {
@@ -252,7 +256,7 @@ describe("ActivityOverviewRepository", () => {
   });
 
   it("returns available zero measurements for an empty current period", async () => {
-    const database = makeDatabase([[{ id: "previous-activity" }], [{ id: "current-activity" }]]);
+    const database = makeDatabase([[{ id: "previous-activity", is_current: false }]]);
     const sensorStore = makeSensorStore([
       [
         {
@@ -270,7 +274,6 @@ describe("ActivityOverviewRepository", () => {
           previous_elevation_measurement_count: 0,
         },
       ],
-      [],
     ]);
     const repository = new ActivityOverviewRepository(database, "user-1", "UTC", sensorStore);
 
@@ -283,6 +286,7 @@ describe("ActivityOverviewRepository", () => {
       totalDistanceState: { status: "available" },
       totalElevationGainM: 0,
       totalElevationState: { status: "available" },
+      activityTypes: [],
       comparison: {
         totalDistanceMeters: {
           magnitude: 0,
@@ -296,12 +300,16 @@ describe("ActivityOverviewRepository", () => {
         },
       },
     });
+    expect(sensorStore.query).toHaveBeenCalledTimes(1);
   });
 
   it("authors lower, unchanged, and previous-period unavailable comparisons", async () => {
     const database = makeDatabase([
-      [{ id: "current" }, { id: "previous-1" }, { id: "previous-2" }],
-      [{ id: "current" }],
+      [
+        { id: "current", is_current: true },
+        { id: "previous-1", is_current: false },
+        { id: "previous-2", is_current: false },
+      ],
     ]);
     const sensorStore = makeSensorStore([
       [
@@ -349,8 +357,10 @@ describe("ActivityOverviewRepository", () => {
 
   it("reports partial overview totals as available", async () => {
     const database = makeDatabase([
-      [{ id: "run" }, { id: "ride" }],
-      [{ id: "run" }, { id: "ride" }],
+      [
+        { id: "run", is_current: true },
+        { id: "ride", is_current: true },
+      ],
     ]);
     const sensorStore = makeSensorStore([
       [
@@ -386,8 +396,12 @@ describe("ActivityOverviewRepository", () => {
 
   it("compares partial totals when both periods have measurements", async () => {
     const database = makeDatabase([
-      [{ id: "current-1" }, { id: "current-2" }],
-      [{ id: "previous-1" }, { id: "previous-2" }],
+      [
+        { id: "current-1", is_current: true },
+        { id: "current-2", is_current: true },
+        { id: "previous-1", is_current: false },
+        { id: "previous-2", is_current: false },
+      ],
     ]);
     const sensorStore = makeSensorStore([
       [
@@ -434,8 +448,10 @@ describe("ActivityOverviewRepository", () => {
 
   it("counts indoor and virtual zero distance as measured with outdoor totals", async () => {
     const database = makeDatabase([
-      [{ id: "indoor" }, { id: "run" }],
-      [{ id: "indoor" }, { id: "run" }],
+      [
+        { id: "indoor", is_current: true },
+        { id: "run", is_current: true },
+      ],
     ]);
     const sensorStore = makeSensorStore([
       [
@@ -507,7 +523,7 @@ describe("ActivityOverviewRepository", () => {
   });
 
   it("uses empty aggregate rows to author available zero comparisons", async () => {
-    const database = makeDatabase([[{ id: "activity" }], [{ id: "activity" }]]);
+    const database = makeDatabase([[{ id: "activity", is_current: true }]]);
     const sensorStore = makeSensorStore([[], [{ canonical_type: "running" }]]);
     const repository = new ActivityOverviewRepository(database, "user-1", "UTC", sensorStore);
 
@@ -529,10 +545,8 @@ describe("ActivityOverviewRepository", () => {
 
   it("excludes unauthorized activities from overview totals, types, and type-filter paths", async () => {
     const database = makeDatabase([
-      [{ id: "authorized-run" }],
-      [{ id: "authorized-run" }],
-      [{ id: "authorized-run" }],
-      [{ id: "authorized-run" }],
+      [{ id: "authorized-run", is_current: true }],
+      [{ id: "authorized-run", is_current: true }],
     ]);
     const sensorStore = makeSensorStore([
       [
@@ -612,7 +626,7 @@ describe("ActivityOverviewRepository", () => {
   });
 
   it("computes overview totals from canonical one-row-per-activity summaries", async () => {
-    const database = makeDatabase([]);
+    const database = makeDatabase([[{ id: "activity-1", is_current: true }]]);
     const sensorStore = makeSensorStore([
       [
         {
@@ -654,7 +668,7 @@ describe("ActivityOverviewRepository", () => {
   });
 
   it("uses deduped activities as the activity overview identity source", async () => {
-    const database = makeDatabase([]);
+    const database = makeDatabase([[{ id: "activity-1", is_current: true }]]);
     const sensorStore = makeSensorStore([
       [
         {
@@ -685,5 +699,56 @@ describe("ActivityOverviewRepository", () => {
     );
     expect(normalizedOverviewQuery).not.toContain("analytics.v_activity");
     expect(normalizedOverviewQuery).toContain("activity.activity_id IN {activityIds:Array(UUID)}");
+  });
+
+  it("logs visibility, types, and totals stage timing in finish order", async () => {
+    const loggerInfo = vi.spyOn(logger, "info");
+    try {
+      vi.useFakeTimers();
+      const database = makeDatabase([[{ id: "activity-1", is_current: true }]]);
+      vi.mocked(database.execute).mockImplementationOnce(
+        () =>
+          new Promise((resolve) =>
+            setTimeout(() => resolve([{ id: "activity-1", is_current: true }]), 20),
+          ),
+      );
+      const sensorStore = makeSensorStore([]);
+      vi.mocked(sensorStore.query)
+        .mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve([]), 50)))
+        .mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve([]), 30)));
+      const repository = new ActivityOverviewRepository(database, "user-1", "UTC", sensorStore);
+      const pending = repository.getActivityOverview({ weeks: 4, endDate: "2026-03-20" });
+      await vi.advanceTimersByTimeAsync(70);
+      await expect(pending).resolves.toMatchObject({ activityCount: 0 });
+      expect(loggerInfo.mock.calls).toEqual([
+        ["calendar.activityOverview.stage", { stage: "visibility", durationMs: 20 }],
+        ["calendar.activityOverview.stage", { stage: "types", durationMs: 30 }],
+        ["calendar.activityOverview.stage", { stage: "totals", durationMs: 50 }],
+      ]);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("logs visibility timing and propagates a visibility failure", async () => {
+    const loggerInfo = vi.spyOn(logger, "info");
+    try {
+      vi.useFakeTimers();
+      const error = new Error("synthetic");
+      const database = makeDatabase([[{ id: "activity-1", is_current: true }]]);
+      vi.mocked(database.execute).mockRejectedValueOnce(error);
+      const sensorStore = makeSensorStore([]);
+      const repository = new ActivityOverviewRepository(database, "user-1", "UTC", sensorStore);
+      await expect(
+        repository.getActivityOverview({ weeks: 4, endDate: "2026-03-20" }),
+      ).rejects.toBe(error);
+      expect(loggerInfo.mock.calls).toEqual([
+        ["calendar.activityOverview.stage", { stage: "visibility", durationMs: 0 }],
+      ]);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 });

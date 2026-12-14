@@ -43723,6 +43723,32 @@ and background delivery until configuration succeeds. [Overlap tests](../package
 reproduced the false error and verified that only the current setup proceeds.
 Check the next iOS build for recurrence and confirm genuine failures remain visible.
 
+## 2026-12-13 (UTC) — Activities summary delay
+
+- **Symptoms and evidence.** Axiom `dofek-logs` recorded
+  `calendar.activityOverview` at 03:51:21 and 03:51:29 UTC taking 528 ms and
+  1,939 ms, with resolver durations of 522 ms and 1,928 ms. Child spans were
+  absent.
+- **User impact.** A fresh summary waits for a visibility check. If neither
+  period has visible activities, the server skips both analytics reads. If
+  only the previous period has visible activities, it loads totals only.
+  Otherwise it loads totals and types in parallel. Skipped reads produce no
+  timing events. The logs do not show how long people waited on screen or
+  whether a cached summary was already visible.
+- **Cause.** Postgres checked overlapping date ranges twice for the same
+  summary. We reproduced that work in isolation. The logs cannot tell us how
+  much of the original delay it explains.
+- **Fix and validation.** The
+  [activity overview repository](../packages/server/src/repositories/activity-overview-repository.ts)
+  reads permissions once for both periods and marks current records using
+  the same date and access rules. With 2,500 synthetic groups and stubbed
+  analytics, the median of seven warm runs fell from 43.7 ms to 26.8 ms. The
+  host load varied. Production performance remains unverified.
+- **Follow-up.** After release, correlate `calendar.activityOverview.stage`
+  by trace with the slow procedure and existing queue waits, and compare
+  visibility with overlapping totals and types (including queue time). See
+  the [loading performance runbook](performance/loading-performance-runbook.md).
+
 ## 2026-12-13 (UTC) — iPhone provider counts rejected before the count read
 
 - **Impact and evidence.** DOFEK-MOBILE-38. Two standalone mobile
