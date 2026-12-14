@@ -61,8 +61,9 @@ describe("activity heart-rate context chart read telemetry", () => {
     vi.useFakeTimers();
     const getStream = vi.fn().mockResolvedValue([]);
 
-    const pending = activeProcedure.run("activity.heartRateContext", () =>
-      getActivityHeartRateContext({ getStream }, window, 500, "whoop"),
+    const pending = activeProcedure.run(
+      { path: "activity.heartRateContext", startedAt: Date.now(), isQuery: true },
+      () => getActivityHeartRateContext({ getStream }, window, 500, "whoop"),
     );
     vi.advanceTimersByTime(20);
     await expect(pending).resolves.toMatchObject({ points: [] });
@@ -77,8 +78,9 @@ describe("activity heart-rate context chart read telemetry", () => {
     const error = new Error("synthetic context store failure");
     const getStream = vi.fn().mockRejectedValueOnce(error);
 
-    const pending = activeProcedure.run("activity.heartRateContext", () =>
-      getActivityHeartRateContext({ getStream }, window, 500, "whoop"),
+    const pending = activeProcedure.run(
+      { path: "activity.heartRateContext", startedAt: Date.now(), isQuery: true },
+      () => getActivityHeartRateContext({ getStream }, window, 500, "whoop"),
     );
     vi.advanceTimersByTime(20);
     await expect(pending).rejects.toBe(error);
@@ -91,12 +93,14 @@ describe("activity heart-rate context chart read telemetry", () => {
     const loggerInfo = vi.spyOn(logger, "info").mockReturnValue(logger);
     const getStream = vi.fn().mockResolvedValue([]);
 
-    const missing = await activeProcedure.run("activity.heartRateContext", () =>
-      getActivityHeartRateContext({ getStream }, window, 500, undefined),
+    const missing = await activeProcedure.run(
+      { path: "activity.heartRateContext", startedAt: Date.now(), isQuery: true },
+      () => getActivityHeartRateContext({ getStream }, window, 500, undefined),
     );
     expect(missing.points).toEqual([]);
-    await activeProcedure.run("activity.detail", () =>
-      getActivityHeartRateContext({ getStream }, window, 500, "whoop"),
+    await activeProcedure.run(
+      { path: "activity.detail", startedAt: Date.now(), isQuery: true },
+      () => getActivityHeartRateContext({ getStream }, window, 500, "whoop"),
     );
     await getActivityHeartRateContext({ getStream }, window, 500, "whoop");
 

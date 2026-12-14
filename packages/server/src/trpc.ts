@@ -26,7 +26,12 @@ import type {
   ActivitySensorStore,
   ActivitySensorWindowRequests,
 } from "./repositories/activity-repository.ts";
-import { activeProcedure, type SyncStatusTiming, type TrpcTiming } from "./trpc-timing.ts";
+import {
+  activeProcedure,
+  type ProcedureTiming,
+  type SyncStatusTiming,
+  type TrpcTiming,
+} from "./trpc-timing.ts";
 
 export interface Context {
   accountErasureRestoreLedger: AccountErasureRestoreLedger;
@@ -260,8 +265,15 @@ const traceProcedure = trpc.middleware(async ({ ctx, path, type, next }) =>
       let ok = false;
       const syncStatusTiming: SyncStatusTiming | undefined =
         path === "sync.syncStatus" && ctx.trpcTiming ? {} : undefined;
+      const state: ProcedureTiming = {
+        path,
+        startedAt,
+        isQuery: type === "query",
+        timing: ctx.trpcTiming,
+        syncStatus: syncStatusTiming,
+      };
       try {
-        const result = await activeProcedure.run(path, () =>
+        const result = await activeProcedure.run(state, () =>
           syncStatusTiming ? next({ ctx: { syncStatusTiming } }) : next(),
         );
         ok = result.ok;
@@ -280,7 +292,7 @@ const traceProcedure = trpc.middleware(async ({ ctx, path, type, next }) =>
         }
         throw error;
       } finally {
-        ctx.trpcTiming?.recordProcedure(path, startedAt, ok, syncStatusTiming);
+        ctx.trpcTiming?.recordProcedure(state, ok);
         span.end();
       }
     },

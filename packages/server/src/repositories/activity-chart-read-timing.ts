@@ -6,7 +6,7 @@ import { activeProcedure } from "../trpc-timing.ts";
  * procedures. Unscoped callers and reads outside those procedures are not logged.
  */
 export async function measureActivityChartRead<T>(operation: () => Promise<T>): Promise<T> {
-  const procedure = activeProcedure.getStore();
+  const procedure = activeProcedure.getStore()?.path;
   if (
     procedure !== "activity.stream" &&
     procedure !== "activity.hrZones" &&

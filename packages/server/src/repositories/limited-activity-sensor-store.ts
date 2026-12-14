@@ -38,7 +38,10 @@ class ClickHouseQueueLimiter {
     operation: LimitedOperation<T>,
     readStage?: ActivitySensorQueryOptions["readStage"],
   ): Promise<T> {
-    const procedure = activeProcedure.getStore();
+    const state = activeProcedure.getStore();
+    state?.timing?.readStarted();
+    const procedure = state?.path;
+    const offsetMs = state ? Date.now() - state.startedAt : 0;
     const activeBeforeAcquire = this.#limiter.active;
     const queuedBeforeAcquire = this.#limiter.queueDepth;
     const waitStartedAt = performance.now();
@@ -47,7 +50,7 @@ class ClickHouseQueueLimiter {
       span.setAttribute("clickhouse.queue.concurrency", this.#concurrency);
       span.setAttribute("clickhouse.queue.active", activeBeforeAcquire);
       span.setAttribute("clickhouse.queue.depth", queuedBeforeAcquire);
-      return this.#limiter.run(() => {
+      return this.#limiter.run(async () => {
         const waitMs = performance.now() - waitStartedAt;
         span.setAttribute("clickhouse.queue.wait_ms", waitMs);
         logger.info("clickhouse.queue_wait", {
@@ -60,7 +63,19 @@ class ClickHouseQueueLimiter {
           ...(readStage === "totals" || readStage === "types" ? { stage: readStage } : {}),
         });
         span.end();
-        return operation();
+        if (!state?.timing) {
+          return operation();
+        }
+        const postAdmissionStartedAt = performance.now();
+        try {
+          return await operation();
+        } finally {
+          state.timing.recordRead(state, {
+            offsetMs,
+            waitMs,
+            postAdmissionMs: performance.now() - postAdmissionStartedAt,
+          });
+        }
       });
     });
   }

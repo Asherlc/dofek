@@ -462,8 +462,9 @@ describe("ActivitySensorRepository chart read telemetry", () => {
     const sensorStore = makeSensorStore();
     vi.mocked(sensorStore.getStream).mockResolvedValueOnce([]);
 
-    const pending = activeProcedure.run("activity.stream", () =>
-      repository.getStream(sensorStore, window, 50, sources),
+    const pending = activeProcedure.run(
+      { path: "activity.stream", startedAt: Date.now(), isQuery: true },
+      () => repository.getStream(sensorStore, window, 50, sources),
     );
     vi.advanceTimersByTime(20);
     await expect(pending).resolves.toEqual([]);
@@ -481,8 +482,9 @@ describe("ActivitySensorRepository chart read telemetry", () => {
     const { repository } = makeSensorRepository();
     const sensorStore = makeSensorStore();
 
-    const pending = activeProcedure.run("activity.hrZones", () =>
-      repository.getHrZones(sensorStore, window, sourceId),
+    const pending = activeProcedure.run(
+      { path: "activity.hrZones", startedAt: Date.now(), isQuery: true },
+      () => repository.getHrZones(sensorStore, window, sourceId),
     );
     vi.advanceTimersByTime(20);
     await pending;
@@ -499,8 +501,9 @@ describe("ActivitySensorRepository chart read telemetry", () => {
     const error = new Error("synthetic stream store failure");
     vi.mocked(sensorStore.getStream).mockRejectedValueOnce(error);
 
-    const pending = activeProcedure.run("activity.stream", () =>
-      repository.getStream(sensorStore, window, 50, { heartRate: "whoop" }),
+    const pending = activeProcedure.run(
+      { path: "activity.stream", startedAt: Date.now(), isQuery: true },
+      () => repository.getStream(sensorStore, window, 50, { heartRate: "whoop" }),
     );
     vi.advanceTimersByTime(20);
     await expect(pending).rejects.toBe(error);
@@ -514,10 +517,13 @@ describe("ActivitySensorRepository chart read telemetry", () => {
     const { repository } = makeSensorRepository();
     const sensorStore = makeSensorStore();
 
-    await activeProcedure.run("activity.detail", () =>
-      repository.getStream(sensorStore, window, 50, { heartRate: "whoop" }),
+    await activeProcedure.run(
+      { path: "activity.detail", startedAt: Date.now(), isQuery: true },
+      () => repository.getStream(sensorStore, window, 50, { heartRate: "whoop" }),
     );
-    await activeProcedure.run("other", () => repository.getHrZones(sensorStore, window));
+    await activeProcedure.run({ path: "other", startedAt: Date.now(), isQuery: true }, () =>
+      repository.getHrZones(sensorStore, window),
+    );
     await repository.getHrZones(sensorStore, window, "whoop");
 
     expect(loggerInfo.mock.calls).toEqual([]);

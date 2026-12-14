@@ -342,30 +342,64 @@ Use the custom trace attribute syntax above.
 
 ## Slow tRPC requests
 
-For tRPC requests that take at least 150 ms, the server writes one
-`trpc.slow_request` record to `dofek-logs`. Read these fields in
-`attributes.custom` even when tracing skipped the request.
+The server writes at most one `trpc.slow_request` record per HTTP request
+to `dofek-logs`. A request at 150 ms or more writes one record. A request
+in the 101–149 ms range writes one record when it contained at least one
+registered query procedure. The registered query type is a proxy for
+interactive work and includes polling queries. The record carries no
+visibility signal. A mutation-only request in the 101–149 ms range writes
+no record. Mutation-only uploads gain no additional records in that range.
+Read these fields in `attributes.custom` when tracing skipped the request.
+See [request-local timing](../packages/server/src/trpc-timing.ts).
 
 - `totalMs` measures time from the HTTP request logger to response finish.
   Shared setup takes `contextMs`, including `sessionMs` for session lookup.
 - Parse `procedures` as JSON. Each entry gives the registered `procedure`,
-  its `offsetMs` from request start, `durationMs` and `outcome`. Compare
-  intervals because calls can overlap. The first 32 completions appear in
-  order and `omittedCount` counts the rest.
+  its `offsetMs` from request start, `durationMs` and `outcome`. Separate
+  invocations of the same procedure name remain separate entries, listed
+  in completion order. Compare intervals because calls can overlap. The
+  first 32 completions appear and `omittedCount` counts the rest.
+- A procedure entry can carry optional numeric `clickhouseReads` intervals
+  recorded through the [limited ClickHouse store](../packages/server/src/repositories/limited-activity-sensor-store.ts).
+  Read intervals are listed in completion order. Each interval has
+  `offsetMs` from that procedure's start to enqueue, `waitMs` spent waiting
+  for a limiter slot, and `postAdmissionMs`, the elapsed time from just
+  before the delegate operation until it succeeds or fails.
+  `postAdmissionMs` includes network, downstream processing, and parsing
+  inside the delegate. It is not CPU time.
+- At most 32 read intervals are retained across the whole request.
+  `omittedReadCount`, present only when positive, counts intervals that
+  had completed by HTTP response finish but were not retained in the
+  emitted procedures, including intervals on procedures omitted after the
+  first 32 completions because those procedures do not appear.
 - For each `sync.syncStatus` call, the [status handler](../packages/server/src/routers/sync.ts#L452-L551)
   measures the queue search (`lookupMs`), progress read (`progressMs`) and
   terminal cache invalidation (`invalidateMs`). It records `status` only
   after verifying ownership and reading the job state. A failed job can
-  have a successful status check. The [timing serializer](../packages/server/src/trpc-timing.ts#L56-L80)
+  have a successful status check. The [timing serializer](../packages/server/src/trpc-timing.ts#L82-L111)
   places these fields under `syncStatus` and omits skipped steps.
   No identifiers, progress values or messages are added.
+- The record is a snapshot taken at HTTP response finish. It does not wait
+  for reads that are still outstanding, and a read that completes after
+  finish adds no extra record. `pendingReadCount`, present only when
+  positive, counts reads started but not yet recorded at finish. Pending
+  reads are not counted as omitted.
 - `tailMs` measures time from the last completion to response finish, or
   from the end of setup if no procedure completed. It excludes client delivery.
 
 Match `clickhouse.queue_wait` logs by `trace_id` in the same dataset.
 Check `procedure` and `waitMs` to see which call waited for a slot.
-Coalesced reads have one acquisition. Procedure time includes work outside
-the database.
+Intervals can overlap each other and other waits, so never add overlapping
+read or procedure durations together as elapsed time. Coalesced reads have
+one acquisition by the owner read. Joining callers get no extra queue log
+or read interval. Procedure time includes work outside the database.
+
+After a release containing this instrumentation, validate it by checking
+the 101–149 ms query band for one record per candidate request. Compare
+each retained interval with the matching `clickhouse.queue_wait` record by
+trace and procedure. Confirm that mutation-only requests in that band
+produce no record. Confirm that requests at 150 ms or more produce one
+record.
 
 For `calendar.activityOverview`, match queue `stage` values `totals` and
 `types` to the stage timings where available. Compare `waitMs` with the
