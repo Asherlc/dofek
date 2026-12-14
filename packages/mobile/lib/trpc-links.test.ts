@@ -204,7 +204,7 @@ describe("createMobileTrpcLinks", () => {
         methodOverride: "POST",
       }),
     });
-    const stats = client.query("sync.providerStats", {});
+    const stats = client.query("sync.providerStats");
     const logs = client.query("providerDetail.logs", { providerId: "wahoo" });
     const status = client.query("processing.status");
     const statsFinished = vi.fn();
@@ -213,13 +213,26 @@ describe("createMobileTrpcLinks", () => {
     try {
       await statsStarted.promise;
       await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
-      const urls = fetchImpl.mock.calls.map(([input]) => new URL(String(input)));
-      expect(
-        urls.filter((url) => !url.searchParams.has("batch")).map((url) => url.pathname),
-      ).toEqual(["/api/trpc/sync.providerStats"]);
-      expect(
-        urls.filter((url) => url.searchParams.has("batch")).map((url) => url.pathname),
-      ).toEqual(["/api/trpc/providerDetail.logs,processing.status"]);
+      const requests = fetchImpl.mock.calls.map(([input, init]) => new Request(input, init));
+      const statsRequest = requests.find(
+        (request) => new URL(request.url).pathname === "/api/trpc/sync.providerStats",
+      );
+      if (!statsRequest) {
+        throw new Error("Expected a provider stats request");
+      }
+      await expect(statsRequest.json()).resolves.toEqual({});
+      expect(statsRequest.method).toBe("POST");
+      expect(new URL(statsRequest.url).searchParams.has("input")).toBe(false);
+      const batchPathnames = requests
+        .filter((request) => new URL(request.url).searchParams.has("batch"))
+        .map((request) => new URL(request.url).pathname);
+      expect(batchPathnames).toHaveLength(2);
+      expect(batchPathnames).toEqual(
+        expect.arrayContaining([
+          "/api/trpc/sync.providerStats",
+          "/api/trpc/providerDetail.logs,processing.status",
+        ]),
+      );
 
       await expect(logs).resolves.toEqual(logsData);
       await expect(status).resolves.toEqual(statusData);
@@ -308,5 +321,81 @@ describe("createMobileTrpcLinks", () => {
       await Promise.allSettled([feed, siblings]);
     }
     expect(siblingsFinished).toHaveBeenCalledOnce();
+  });
+
+  it("delivers sleep chart reads while the late-workouts batch is held", async () => {
+    const releaseGate = Promise.withResolvers<void>();
+    const chartsDelivered = vi.fn();
+    const batchPaths = vi.fn();
+    const analyticsPath = "recovery.sleepAnalytics";
+    const stagesPath = "sleep.stagesByDate";
+    const consistencyPath = "recovery.sleepConsistency";
+    const statusPath = "processing.status";
+    const latePath = "sleep.lateWorkouts";
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
+      if (paths.includes("sync.providerStats")) {
+        await releaseGate.promise;
+      }
+      if (paths.includes(latePath)) {
+        batchPaths(paths);
+        await releaseGate.promise;
+      }
+      const results = paths.map((path) => ({ result: { data: path } }));
+      return Response.json(url.searchParams.has("batch") ? results : results[0]);
+    });
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({
+        url: "https://dofek.test/api/trpc",
+        fetch: fetchImpl,
+        methodOverride: "POST",
+      }),
+    });
+    const days = 90;
+    const endDate = "2026-12-13";
+    const analytics = client.query(analyticsPath, { days });
+    const stageWithoutInput = client.query(stagesPath);
+    const stages = client.query(stagesPath, { date: endDate });
+    const consistency = client.query(consistencyPath, { days });
+    const status = client.query(statusPath);
+    const providerStats = client.query("sync.providerStats");
+    const lateWorkouts = client.query(latePath, { days, endDate });
+    void Promise.all([analytics, stageWithoutInput, stages]).then(chartsDelivered);
+
+    try {
+      await vi.waitFor(() => {
+        expect(chartsDelivered).toHaveBeenCalledWith([analyticsPath, stagesPath, stagesPath]);
+        expect(batchPaths).toHaveBeenCalledWith([consistencyPath, statusPath, latePath]);
+      });
+
+      const requests = fetchImpl.mock.calls.map(([input, init]) => new Request(input, init));
+      const stageRequests = requests.filter(
+        (request) => new URL(request.url).pathname === `/api/trpc/${stagesPath}`,
+      );
+      expect(stageRequests).toHaveLength(2);
+      expect(
+        stageRequests.map((request) => new URL(request.url).searchParams.has("batch")),
+      ).toEqual([true, true]);
+      const stageBodies = await Promise.all(stageRequests.map((request) => request.json()));
+      expect(stageBodies).toEqual(expect.arrayContaining([{}, { "0": { date: endDate } }]));
+    } finally {
+      releaseGate.resolve();
+      await Promise.allSettled([
+        analytics,
+        stageWithoutInput,
+        stages,
+        consistency,
+        status,
+        providerStats,
+        lateWorkouts,
+      ]);
+    }
+
+    await expect(stageWithoutInput).resolves.toEqual(stagesPath);
+    await expect(consistency).resolves.toEqual(consistencyPath);
+    await expect(status).resolves.toEqual(statusPath);
+    await expect(providerStats).resolves.toEqual("sync.providerStats");
+    await expect(lateWorkouts).resolves.toEqual(latePath);
   });
 });

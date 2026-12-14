@@ -19,7 +19,11 @@ type MockInsightsQueryResult = {
 type MockQueryResult<TData> = {
   data: TData | undefined;
   isLoading: boolean;
+  isFetching?: boolean;
   isFetched?: boolean;
+  status?: "pending" | "success" | "error";
+  fetchStatus?: "fetching" | "paused" | "idle";
+  isPlaceholderData?: boolean;
   error: Error | null;
   refetch?: () => Promise<unknown>;
 };
@@ -52,6 +56,12 @@ const mockTrainingProgressionStrengthQuery = vi.hoisted(() =>
 );
 const mockDashboardEvidenceOverview = vi.hoisted(() => vi.fn());
 const mockHealthStatusBar = vi.hoisted(() => vi.fn());
+const mockCaptureDisplayWait = vi.hoisted(() => vi.fn());
+
+vi.mock("../lib/posthog.ts", () => ({
+  captureDisplayWait: mockCaptureDisplayWait,
+  capturePageLoad: vi.fn(),
+}));
 
 vi.mock("../components/DashboardEvidenceOverview.tsx", () => ({
   DashboardEvidenceOverview: (props: {
@@ -793,5 +803,64 @@ describe("Dashboard", () => {
 
     expect(screen.getByText("Health status bar")).toBeTruthy();
     expect(screen.getByText("Health status refresh failed.")).toBeTruthy();
+  });
+
+  it("captures display wait when trends load slowly while visible", () => {
+    mockCaptureDisplayWait.mockClear();
+    let now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+
+    mockTrendsQuery.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isFetching: true,
+      status: "pending",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+      error: null,
+    });
+    const rendered = render(<Dashboard />);
+    now = 1500;
+    mockTrendsQuery.mockReturnValue({
+      data: {
+        avg_hrv: 43.8,
+        avg_resting_hr: 56.2,
+        avg_spo2: null,
+        avg_steps: null,
+        avg_skin_temp: null,
+        stddev_hrv: 7.5,
+        stddev_resting_hr: 3.1,
+        stddev_spo2: null,
+        stddev_steps: null,
+        stddev_skin_temp: null,
+        latest_hrv: 48,
+        latest_resting_hr: 55,
+        latest_spo2: null,
+        latest_steps: null,
+        latest_skin_temp: null,
+        latest_date: "2026-05-27",
+        restingHeartRateTrendLabel: "below average",
+        baselineRelative: [],
+        healthStatus: [],
+      },
+      isLoading: false,
+      isFetching: false,
+      status: "success",
+      fetchStatus: "idle",
+      isPlaceholderData: false,
+      error: null,
+    });
+
+    rendered.rerender(<Dashboard />);
+
+    expect(mockCaptureDisplayWait).toHaveBeenCalledTimes(1);
+    expect(mockCaptureDisplayWait).toHaveBeenCalledWith({
+      surface: "overview",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    });
+    rendered.unmount();
+    vi.unstubAllGlobals();
   });
 });

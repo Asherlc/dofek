@@ -1,3 +1,4 @@
+import { SeverityNumber } from "@opentelemetry/api-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import type { LogRecordExporter, ReadableLogRecord } from "@opentelemetry/sdk-logs";
@@ -1241,5 +1242,36 @@ describe("ios telemetry", () => {
 
     // No OTel calls
     expect(mocks.mockGetLogger).not.toHaveBeenCalled();
+  });
+
+  it("emits client_display_wait with only the allowlisted attributes", async () => {
+    process.env.EXPO_PUBLIC_SENTRY_DSN = "https://key@sentry.example/789";
+    process.env.EXPO_PUBLIC_OTEL_ENDPOINT = "https://api.axiom.co/v1/logs";
+    const mod = await import("./telemetry");
+    mod.initTelemetry();
+
+    const event = {
+      surface: "overview" as const,
+      state: "waiting" as const,
+      outcome: "ready" as const,
+      duration: "1-2s" as const,
+      userId: "private-user",
+      route: "/private-route",
+    };
+    mod.captureDisplayWait(event);
+
+    expect(mocks.mockGetLogger).toHaveBeenCalledExactlyOnceWith("client_display_wait");
+    expect(mocks.mockEmit).toHaveBeenCalledExactlyOnceWith({
+      severityNumber: SeverityNumber.INFO,
+      severityText: "INFO",
+      body: "client_display_wait",
+      attributes: {
+        surface: "overview",
+        state: "waiting",
+        outcome: "ready",
+        duration: "1-2s",
+      },
+    });
+    expect(mocks.mockAddBreadcrumb).not.toHaveBeenCalled();
   });
 });

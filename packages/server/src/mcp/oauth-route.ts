@@ -9,6 +9,7 @@ import { createProtectedResourceMetadata } from "./oauth-metadata.ts";
 import { MCP_OAUTH_SUPPORTED_SCOPES } from "./oauth-provider.ts";
 import { createOidcProvider } from "./oidc/config.ts";
 import { createInteractionHandler } from "./oidc/interactions.ts";
+import { classifyOidcTimingPath, runOidcTiming } from "./oidc/timing.ts";
 
 export type McpAuthRateLimitOptions = Partial<RateLimitOptions> | false;
 
@@ -90,7 +91,14 @@ export function createMcpOAuthRouter(
       next();
       return;
     }
-    oidcRateLimit(request, response, () => oidcCallback(request, response));
+    const classified = classifyOidcTimingPath(request.path);
+    oidcRateLimit(request, response, () => {
+      if (!classified) {
+        oidcCallback(request, response);
+        return;
+      }
+      runOidcTiming(classified.route, response, () => oidcCallback(request, response));
+    });
   });
 
   const interactionRateLimit = createRateLimiter({

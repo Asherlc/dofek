@@ -105,7 +105,9 @@ by the [WHOOP effect](lib/useWhoopBleSync.ts) after rendering, following
 Failure retains the marker and reaches the existing capture-stop alert and error
 reporting; another initialization in the same JavaScript lifetime does not
 automatically repeat failed cleanup. Normal restarts without a pending marker
-preserve queued samples.
+preserve queued samples. Back-to-back WHOOP initializations cancel the
+superseded setup at its generation guard before native configuration, listeners,
+or delivery start, so only the winning session owns uploads.
 The separate standard Bluetooth heart-rate monitor still uses an in-memory
 [buffer](modules/ble-heart-rate/ios/BleHeartRateSampleBuffer.swift).
 
@@ -596,6 +598,13 @@ bundled table. When qualifying dependency updates, run the online check with
 [dependency validation guidance](https://docs.expo.dev/more/expo-cli/#configuring-dependency-validation).
 The native dependency set also includes ExpoNetwork, the pnpm patch to
 `expo-apple-authentication@58.0.3`, and [MapLibre Native](https://maplibre.org/maplibre-react-native/docs/setup/expo/).
+
+Expo Updates depends on ReachabilitySwift. The iOS [extraPods](https://docs.expo.dev/versions/latest/sdk/build-properties/#extraiospoddependency)
+entry in [app.json](./app.json) pins the [5.2.4 release](https://github.com/ashleymills/Reachability.swift/releases/tag/v5.2.4)
+by [Git commit](https://guides.cocoapods.org/syntax/podfile.html#pod).
+This lets CocoaPods read the podspec from that checkout without fetching
+historical ReachabilitySwift specs from the CDN. When updating Expo Updates,
+check its podspec and verify the resolved commit in the generated Podfile.lock.
 
 The [Haptics patch](../../patches/expo-haptics@58.0.8.patch) declares
 `HapticsModule` for Apple autolinking. The

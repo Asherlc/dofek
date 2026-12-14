@@ -7,6 +7,11 @@ on:
         description: "Commit SHA to deploy"
         required: false
         type: string
+      server_deployment_id:
+        description: Pending server publication. Only routine server releases may reuse a verified apply.
+        required: false
+        type: string
+        default: ""
       dispatching_run_id:
         description: "Run ID of the workflow run that dispatched this workflow"
         required: false
@@ -20,10 +25,6 @@ on:
         required: false
   workflow_dispatch:
     inputs:
-      commit_sha:
-        description: "Commit SHA to check out (defaults to workflow ref HEAD)"
-        required: false
-        type: string
       operation:
         description: "plan = readonly human terraform plan (default); apply = terraform apply -auto-approve"
         required: false
@@ -44,6 +45,7 @@ jobs:
     # workflow_call declares no operation input → empty → apply. Dispatch choice
     # default plan supplies plan when omitted.
     name: ${{ inputs.operation == 'plan' && 'Terraform Plan' || 'Terraform Apply' }}
+    if: github.ref == 'refs/heads/main' && github.repository == 'Asherlc/dofek'
     runs-on: ubuntu-latest
     # The R2 Terraform token is managed separately in this GitHub environment.
     # https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#using-secrets-in-a-workflow
@@ -51,9 +53,12 @@ jobs:
     permissions:
       contents: read
       actions: read
+      deployments: write
       id-token: write
     env:
       TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform-plugin-cache
+      SOURCE_SHA: ${{ inputs.commit_sha || github.sha }}
+      SERVER_DEPLOYMENT_ID: ${{ inputs.server_deployment_id }}
       TF_OPERATION: ${{ inputs.operation || 'apply' }}
     outputs:
       server_host: ${{ steps.tf_outputs.outputs.server_host }}
@@ -61,23 +66,102 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.commit_sha != '' && inputs.commit_sha || github.sha }}
-      - name: Load credentials through Infisical OIDC
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Require the tested main lineage before running repository actions
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/main || ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+             ! git rev-list --first-parent "$GITHUB_SHA" | grep -Fx "$SOURCE_SHA" >/dev/null; then
+            echo "::error::Terraform requires a full commit on the triggering main history"
+            exit 1
+          fi
+          # Keep workflow controls and credential loaders on the trusted revision.
+          git restore --source="$SOURCE_SHA" --staged --worktree -- deploy
+      - name: Read the latest infrastructure apply
+        id: prior
+        if: env.SERVER_DEPLOYMENT_ID != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFY_PENDING_SERVER: &verify-pending-server |
+            repo="repos/$GITHUB_REPOSITORY/deployments"
+            [[ "$SERVER_DEPLOYMENT_ID" =~ ^[1-9][0-9]*$ ]]
+            gh api "$repo/$SERVER_DEPLOYMENT_ID" | jq -e --arg sha "$SOURCE_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --argjson id "$SERVER_DEPLOYMENT_ID" \
+              '.task == "server-stack-publish" and .environment == "server-production" and .sha == $sha and .payload.source_sha == $sha and .payload.run_id == $run and .payload.run_attempt == $attempt and .id == $id' >/dev/null
+            status=$(gh api "$repo/$SERVER_DEPLOYMENT_ID/statuses?per_page=1" --jq '.[0].state')
+            [ "$status" = pending ]
+        run: |
+          set -euo pipefail
+          bash -euo pipefail -c "$VERIFY_PENDING_SERVER"
+          repo="repos/$GITHUB_REPOSITORY/deployments"
+          prior=$(gh api "$repo?environment=terraform&task=terraform-apply&per_page=1" | jq -ec 'if type == "array" then .[0] // {} else error("Invalid deployment history") end')
+          if [ "$prior" != '{}' ]; then
+            id=$(jq -er '.id | numbers' <<<"$prior")
+            status=$(gh api "$repo/$id/statuses?per_page=1" --jq '.[0].state // "pending"')
+            digest=$(jq -er '.payload.digest | select(test("^[a-f0-9]{64}$"))' <<<"$prior")
+            echo "status=$status" >> "$GITHUB_OUTPUT"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Load the infrastructure input identifiers
         uses: ./.github/actions/load-infisical-secrets
         with:
-          keys: EXPO_APP_ID,TF_API_TOKEN,CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID,AIVEN_TOKEN
+          keys: EXPO_APP_ID,CLOUDFLARE_ACCOUNT_ID
+
+      - name: Compare the complete primary root and non-secret inputs with the last apply
+        id: selection
+        env:
+          ORACLE_SERVER_HOST: ${{ vars.ORACLE_SERVER_HOST }}
+          PREVIOUS_STATUS: ${{ steps.prior.outputs.status }}
+          PREVIOUS_DIGEST: ${{ steps.prior.outputs.digest }}
+        run: |
+          set -euo pipefail
+          digest=$(
+            {
+              git ls-files --stage -z -- ':(glob)deploy/*.tf' ':(glob)deploy/*.tf.json' ':(glob)deploy/*.tfvars*' \
+                deploy/.terraform.lock.hcl .github/workflows/deploy-terraform.yml
+              printf '%s\0' "${ORACLE_SERVER_HOST:?}" "${CLOUDFLARE_ACCOUNT_ID:?}" "${EXPO_APP_ID:?}"
+            } | shasum -a 256 | cut -d' ' -f1
+          )
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          if [[ -n "$SERVER_DEPLOYMENT_ID" && "$PREVIOUS_STATUS" == success && "$PREVIOUS_DIGEST" == "$digest" ]]; then
+            echo "apply=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "apply=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Load credentials through Infisical OIDC
+        if: steps.selection.outputs.apply == 'true'
+        uses: ./.github/actions/load-infisical-secrets
+        with:
+          keys: TF_API_TOKEN,CLOUDFLARE_API_TOKEN,AIVEN_TOKEN
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+        if: steps.selection.outputs.apply == 'true'
         with:
           cli_config_credentials_token: ${{ env.TF_API_TOKEN }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.selection.outputs.apply == 'true'
         with:
           path: ${{ env.TF_PLUGIN_CACHE_DIR }}
           key: terraform-provider-v1-${{ runner.os }}-${{ hashFiles('deploy/.terraform.lock.hcl') }}
           restore-keys: terraform-provider-v1-${{ runner.os }}-
+      - name: Initialize the locked Terraform workspace
+        if: steps.selection.outputs.apply == 'true'
+        working-directory: deploy
+        run: |
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          terraform init -input=false -lockfile=readonly -lock-timeout=5m
+
       - name: Terraform ${{ env.TF_OPERATION == 'plan' && 'Plan' || 'Apply' }}
+        if: steps.selection.outputs.apply == 'true'
+        id: execute
         working-directory: deploy
         env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_DIGEST: ${{ steps.selection.outputs.digest }}
           TF_VAR_cloudflare_api_token: ${{ env.CLOUDFLARE_API_TOKEN }}
           TF_VAR_cloudflare_terraform_r2_api_token: ${{ secrets.CLOUDFLARE_TERRAFORM_R2_API_TOKEN }}
           TF_VAR_cloudflare_account_id: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
@@ -108,9 +192,6 @@ jobs:
           # is benign in CI and avoids spurious "workspace already locked" failures.
           # Init/plugin download can exceed GitHub OIDC JWT lifetime (~5m), so mint the JWT
           # only after init succeeds and immediately before plan/apply.
-          mkdir -p "$TF_PLUGIN_CACHE_DIR"
-          terraform init -lock-timeout=5m
-
           if [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
             echo "ERROR: Missing GitHub OIDC request env; ensure id-token: write" >&2
             exit 1
@@ -132,9 +213,28 @@ jobs:
               terraform plan -lock-timeout=5m
               ;;
             apply)
-              terraform apply -auto-approve -lock-timeout=5m
+              repo="repos/$GITHUB_REPOSITORY/deployments"
+              deployment=$(jq -n --arg ref "$SOURCE_SHA" --arg digest "$INPUT_DIGEST" \
+                '{ref:$ref,environment:"terraform",task:"terraform-apply",auto_merge:false,required_contexts:[],payload:{digest:$digest}}' |
+                gh api --method POST "$repo" --input - | jq -er '.id | numbers')
+              echo "started=true" >> "$GITHUB_OUTPUT"
+              terraform apply -input=false -auto-approve -lock-timeout=5m
+              gh api --method POST "$repo/$deployment/statuses" -f state=success -F auto_inactive=false --silent
               ;;
           esac
+
+      - name: Release this attempt's pending server record only before apply
+        if: failure() && env.SERVER_DEPLOYMENT_ID != '' && steps.execute.outputs.started != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFY_PENDING_SERVER: *verify-pending-server
+        run: |
+          set -euo pipefail
+          bash -euo pipefail -c "$VERIFY_PENDING_SERVER"
+          statuses="repos/$GITHUB_REPOSITORY/deployments/$SERVER_DEPLOYMENT_ID/statuses"
+          gh api --method POST "$statuses" -f state=inactive -F auto_inactive=false \
+            -f description='Terraform prerequisite failed before apply or stack publication' \
+            -f log_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" --silent
 
       - name: Terraform Outputs
         id: tf_outputs

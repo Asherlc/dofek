@@ -124,6 +124,120 @@ final class AppHangTimelineTests: XCTestCase {
         XCTAssertEqual(update.context["last_accessibility_notification"] as? String, "voice_over_status_changed")
     }
 
+    func testJavaScriptPhaseBoundariesOverlapAndRepeatWithLatestOffsets() {
+        let start = ContinuousClock().now
+        let timeline = AppHangTimeline(baseline: start)
+
+        let javascriptStarted = timeline.recordPhase(
+            .javascript, started: true, at: start + .milliseconds(100))
+        let authenticationStarted = timeline.recordPhase(
+            .authentication, started: true, at: start + .milliseconds(200))
+        let authenticationFinished = timeline.recordPhase(
+            .authentication, started: false, at: start + .milliseconds(350))
+
+        XCTAssertEqual(javascriptStarted.breadcrumbData["event"] as? String, "javascript_phase_started")
+        XCTAssertEqual(javascriptStarted.breadcrumbData["phase"] as? String, "javascript")
+        XCTAssertEqual(javascriptStarted.breadcrumbData["elapsed_ms"] as? Int, 100)
+        XCTAssertEqual(javascriptStarted.context["javascript_start_ms"] as? Int, 100)
+        XCTAssertNil(javascriptStarted.context["authentication_start_ms"])
+        XCTAssertEqual(authenticationStarted.context["javascript_start_ms"] as? Int, 100)
+        XCTAssertEqual(authenticationStarted.context["authentication_start_ms"] as? Int, 200)
+        XCTAssertNil(authenticationStarted.context["authentication_end_ms"])
+        XCTAssertEqual(authenticationFinished.breadcrumbData["event"] as? String, "javascript_phase_finished")
+        XCTAssertEqual(authenticationFinished.breadcrumbData["phase"] as? String, "authentication")
+        XCTAssertEqual(authenticationFinished.breadcrumbData["elapsed_ms"] as? Int, 350)
+        XCTAssertEqual(authenticationFinished.context["javascript_start_ms"] as? Int, 100)
+        XCTAssertNil(authenticationFinished.context["javascript_end_ms"])
+        XCTAssertEqual(authenticationFinished.context["authentication_start_ms"] as? Int, 200)
+        XCTAssertEqual(authenticationFinished.context["authentication_end_ms"] as? Int, 350)
+
+        let repeatedStart = timeline.recordPhase(.authentication, started: true, at: start + .milliseconds(500))
+        // A repeat start clears the stale end from the previous run.
+        XCTAssertEqual(repeatedStart.context["authentication_start_ms"] as? Int, 500)
+        XCTAssertNil(repeatedStart.context["authentication_end_ms"])
+        let repeatedFinished = timeline.recordPhase(
+            .authentication, started: false, at: start + .milliseconds(650))
+        // The earlier snapshot is a value copy: later repeats must not mutate it.
+        XCTAssertEqual(authenticationFinished.context["authentication_end_ms"] as? Int, 350)
+        XCTAssertEqual(repeatedFinished.context["authentication_start_ms"] as? Int, 500)
+        XCTAssertEqual(repeatedFinished.context["authentication_end_ms"] as? Int, 650)
+
+        let forbiddenKeys = ["outcome", "state", "status", "result"]
+        for key in forbiddenKeys {
+            XCTAssertNil(authenticationFinished.breadcrumbData[key], "breadcrumb must not carry \(key)")
+            XCTAssertNil(authenticationFinished.context[key], "context must not carry \(key)")
+        }
+    }
+
+    func testJavaScriptPhaseEndWithoutStartRecordsOnlyLatestEnd() {
+        let start = ContinuousClock().now
+        let timeline = AppHangTimeline(baseline: start)
+
+        let update = timeline.recordPhase(
+            .serviceBootstrap, started: false, at: start + .milliseconds(40))
+
+        XCTAssertEqual(update.context["service_bootstrap_end_ms"] as? Int, 40)
+        XCTAssertNil(update.context["service_bootstrap_start_ms"])
+    }
+
+    func testSecondTimelineDoesNotMutateFirstLaunchSnapshot() {
+        let start = ContinuousClock().now
+        let first = AppHangTimeline(baseline: start)
+        let second = AppHangTimeline(baseline: start)
+
+        let firstSnapshot = first.recordPhase(
+            .authentication, started: true, at: start + .milliseconds(10))
+        _ = second.recordPhase(.authentication, started: true, at: start + .milliseconds(999))
+        let lateReport = second.recordPhase(
+            .foregroundFocus, started: false, at: start + .milliseconds(1_000))
+
+        XCTAssertNotEqual(first.launchId, second.launchId)
+        XCTAssertEqual(firstSnapshot.context["launch_id"] as? String, first.launchId)
+        XCTAssertEqual(firstSnapshot.context["authentication_start_ms"] as? Int, 10)
+        XCTAssertNil(firstSnapshot.context["authentication_end_ms"])
+        XCTAssertNil(firstSnapshot.context["foreground_focus_end_ms"])
+        XCTAssertEqual(lateReport.context["launch_id"] as? String, second.launchId)
+        XCTAssertEqual(lateReport.context["authentication_start_ms"] as? Int, 999)
+        XCTAssertEqual(lateReport.context["foreground_focus_end_ms"] as? Int, 1_000)
+    }
+
+    func testJavaScriptPhaseContextStaysBoundedToAllowlistedKeys() {
+        let start = ContinuousClock().now
+        let timeline = AppHangTimeline(baseline: start)
+        let phases: [AppHangJavaScriptPhase] = [
+            .javascript, .authentication, .splashHide, .serviceBootstrap, .foregroundFocus,
+        ]
+        var update = timeline.recordLifecycle(.willEnterForeground, at: start)
+        _ = timeline.recordRoute("activity/[id]", at: start)
+        update = timeline.recordAccessibilityNotification(.voiceOverStatusChanged, at: start)
+
+        for index in 0..<50 {
+            let receipt = start + .seconds(index)
+            for phase in phases {
+                _ = timeline.recordPhase(phase, started: true, at: receipt)
+                update = timeline.recordPhase(phase, started: false, at: receipt)
+            }
+        }
+
+        let allowedKeys: Set<String> = [
+            "launch_id",
+            "will_enter_foreground_ms", "did_become_active_ms", "did_enter_background_ms",
+            "current_route", "route_changed_ms",
+            "last_accessibility_notification", "last_accessibility_notification_ms",
+            "javascript_start_ms", "javascript_end_ms",
+            "authentication_start_ms", "authentication_end_ms",
+            "splash_hide_start_ms", "splash_hide_end_ms",
+            "service_bootstrap_start_ms", "service_bootstrap_end_ms",
+            "foreground_focus_start_ms", "foreground_focus_end_ms",
+        ]
+        XCTAssertLessThanOrEqual(update.context.count, allowedKeys.count)
+        XCTAssertTrue(Set(update.context.keys).isSubset(of: allowedKeys))
+        for key in ["outcome", "state", "status", "result"] {
+            XCTAssertNil(update.context[key])
+            XCTAssertNil(update.breadcrumbData[key])
+        }
+    }
+
     func testReceiptBeforeBaselineIsClampedToZero() {
         let start = ContinuousClock().now
         let timeline = AppHangTimeline(baseline: start)

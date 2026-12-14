@@ -27,16 +27,41 @@ enum AppHangAccessibilityNotification: String {
     case switchControlStatusChanged = "switch_control_status_changed"
 }
 
+/// JavaScript startup/foreground phases reported by the JS bridge. The raw
+/// value is the stable kebab-case phase name carried by the breadcrumb;
+/// the scope context keys normalize dashes to underscores and append
+/// `_start_ms` / `_end_ms`, keeping only the latest offset per boundary.
+enum AppHangJavaScriptPhase: String {
+    case javascript
+    case authentication
+    case splashHide = "splash-hide"
+    case serviceBootstrap = "service-bootstrap"
+    case foregroundFocus = "foreground-focus"
+
+    private var contextPrefix: String {
+        rawValue.replacingOccurrences(of: "-", with: "_")
+    }
+
+    var startContextKey: String { "\(contextPrefix)_start_ms" }
+    var endContextKey: String { "\(contextPrefix)_end_ms" }
+}
+
+private struct PhaseOffsets {
+    var startMs: Int?
+    var endMs: Int?
+}
+
 /// Foundation-only timeline for the current app launch.
 ///
 /// Callers serialize every write (the runtime uses one serial queue), so
 /// this type carries no synchronization of its own. Every update carries
 /// the same per-process `launchId` and a monotonic `elapsed_ms` measured
 /// from timeline creation with `ContinuousClock`, which keeps counting
-/// across system sleep. The context snapshot is bounded to 8 keys: the
+/// across system sleep. The context snapshot is bounded to 18 keys: the
 /// launch ID, the three most recent lifecycle timestamps after launch
-/// completion, the current file-template route and its change time, and
-/// the last accessibility notification type and time. Launch completion
+/// completion, the current file-template route and its change time, the
+/// last accessibility notification type and time, and the latest
+/// start/end offsets for each JavaScript phase. Launch completion
 /// is measured from the app-delegate baseline and is therefore near
 /// zero, so it is carried only by its breadcrumb. The specific event is
 /// carried by the breadcrumb payload, not duplicated into the context.
@@ -50,6 +75,7 @@ final class AppHangTimeline {
     private var routeChangedMilliseconds: Int?
     private var lastAccessibilityNotification: String?
     private var lastAccessibilityNotificationMs: Int?
+    private var phaseOffsets: [AppHangJavaScriptPhase: PhaseOffsets] = [:]
 
     init(baseline: ContinuousClock.Instant) {
         self.baseline = baseline
@@ -103,6 +129,32 @@ final class AppHangTimeline {
         return makeUpdate(event: notification.rawValue, elapsedMilliseconds: elapsed)
     }
 
+    /// Records the latest boundary for a JavaScript phase. Phases may
+    /// overlap and repeat; each start overwrites the previous start and
+    /// clears any stale end, so an open interval never pairs with an
+    /// earlier run's end.
+    func recordPhase(
+        _ phase: AppHangJavaScriptPhase,
+        started: Bool,
+        at receipt: ContinuousClock.Instant
+    ) -> AppHangTimelineUpdate {
+        let elapsed = elapsedMilliseconds(at: receipt)
+        var offsets = phaseOffsets[phase] ?? PhaseOffsets()
+        if started {
+            offsets.startMs = elapsed
+            offsets.endMs = nil
+        } else {
+            offsets.endMs = elapsed
+        }
+        phaseOffsets[phase] = offsets
+
+        return makeUpdate(
+            event: started ? "javascript_phase_started" : "javascript_phase_finished",
+            elapsedMilliseconds: elapsed,
+            extraBreadcrumbData: ["phase": phase.rawValue]
+        )
+    }
+
     private func makeUpdate(
         event: String,
         elapsedMilliseconds elapsed: Int,
@@ -147,6 +199,14 @@ final class AppHangTimeline {
         }
         if let lastAccessibilityNotificationMs {
             context["last_accessibility_notification_ms"] = lastAccessibilityNotificationMs
+        }
+        for (phase, offsets) in phaseOffsets {
+            if let startMs = offsets.startMs {
+                context[phase.startContextKey] = startMs
+            }
+            if let endMs = offsets.endMs {
+                context[phase.endContextKey] = endMs
+            }
         }
         return context
     }

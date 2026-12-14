@@ -1084,6 +1084,7 @@ describe("RootLayout background cleanup", () => {
 
   it("initializes authenticated background sync after interactions settle", async () => {
     const RootLayout = await importRootLayout();
+    const { recordHangTelemetryPhase } = await import("../modules/app-hang-telemetry");
 
     render(<RootLayout />);
 
@@ -1095,7 +1096,48 @@ describe("RootLayout background cleanup", () => {
       expect(mockUseBleHeartRateSync).toHaveBeenCalled();
       expect(mockStartStartupPhase).toHaveBeenCalledWith("service-bootstrap");
       expect(mockFinishStartupPhase).toHaveBeenCalledWith("service-bootstrap", "ready");
+      // Startup functions are mocked here, so these markers can only come
+      // from the actual service-bootstrap work in _layout itself.
+      expect(recordHangTelemetryPhase).toHaveBeenCalledWith("service-bootstrap", "start");
+      expect(recordHangTelemetryPhase).toHaveBeenCalledWith("service-bootstrap", "end");
+      expect(recordHangTelemetryPhase).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("ends the service-bootstrap marker on cleanup without finishing the startup phase", async () => {
+    let resolveHealthKitBootstrap: () => void = () => {};
+    mockInitBackgroundHealthKitSync.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveHealthKitBootstrap = resolve;
+      }),
+    );
+    const RootLayout = await importRootLayout();
+    const { recordHangTelemetryPhase } = await import("../modules/app-hang-telemetry");
+    const phaseMock = vi.mocked(recordHangTelemetryPhase);
+    const serviceBootstrapEnds = () =>
+      phaseMock.mock.calls.filter(
+        ([phase, boundary]) => phase === "service-bootstrap" && boundary === "end",
+      );
+
+    const rendered = render(<RootLayout />);
+    await waitFor(() => {
+      expect(mockInitBackgroundHealthKitSync).toHaveBeenCalledOnce();
+      expect(recordHangTelemetryPhase).toHaveBeenCalledWith("service-bootstrap", "start");
+    });
+    expect(serviceBootstrapEnds()).toHaveLength(0);
+    expect(mockFinishStartupPhase).not.toHaveBeenCalledWith("service-bootstrap", expect.anything());
+
+    rendered.unmount();
+
+    expect(serviceBootstrapEnds()).toHaveLength(1);
+    expect(mockFinishStartupPhase).not.toHaveBeenCalledWith("service-bootstrap", expect.anything());
+
+    await act(async () => {
+      resolveHealthKitBootstrap();
+    });
+
+    expect(serviceBootstrapEnds()).toHaveLength(1);
+    expect(mockFinishStartupPhase).toHaveBeenCalledWith("service-bootstrap", "ready");
   });
 
   it("opens navigation and starts Bluetooth collection while server queries are offline", async () => {
@@ -1192,9 +1234,9 @@ describe("RootLayout background cleanup", () => {
       expect(mockCreateClient).toHaveBeenCalledOnce();
     });
 
-    expect(mockHttpBatchLink).toHaveBeenCalledOnce();
+    expect(mockHttpBatchLink).toHaveBeenCalledTimes(2);
     expect(mockHttpLink).toHaveBeenCalledOnce();
-    expect(mockSplitLink).toHaveBeenCalledOnce();
+    expect(mockSplitLink).toHaveBeenCalledTimes(2);
 
     const splitOptions = mockSplitLink.mock.calls[0]?.[0];
     if (typeof splitOptions !== "object" || splitOptions == null) {

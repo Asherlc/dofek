@@ -33,24 +33,34 @@ export function createMobileTrpcLinks(
     },
   });
 
+  const innerSplitLink = splitLink({
+    condition: (operation) =>
+      (operation.type === "mutation" &&
+        (operation.path === "inertialMeasurementUnitSync.pushSamples" ||
+          operation.path === "whoopBleSync.pushRealtimeData")) ||
+      (operation.type === "query" &&
+        (operation.path === "mobileDashboard.dashboard" ||
+          operation.path === "mobileDashboard.dashboardV2" ||
+          operation.path === "mobileDashboard.recovery" ||
+          operation.path === "mobileDashboard.trainingV2" ||
+          operation.path === "recovery.sleepAnalytics" ||
+          operation.path === "recovery.workloadRatio" ||
+          operation.path === "insights.findings" ||
+          operation.path === "activitySensorRotation.timelinePage" ||
+          operation.path === "calendar.weekListV2")),
+    true: individualLink,
+    false: batchLink,
+  });
+
   return [
+    // A one-item batch sends valid JSON when either query omits input
+    // and keeps each request independent.
     splitLink({
       condition: (operation) =>
-        (operation.type === "mutation" &&
-          (operation.path === "inertialMeasurementUnitSync.pushSamples" ||
-            operation.path === "whoopBleSync.pushRealtimeData")) ||
-        (operation.type === "query" &&
-          (operation.path === "mobileDashboard.dashboard" ||
-            operation.path === "mobileDashboard.dashboardV2" ||
-            operation.path === "mobileDashboard.recovery" ||
-            operation.path === "mobileDashboard.trainingV2" ||
-            operation.path === "recovery.workloadRatio" ||
-            operation.path === "insights.findings" ||
-            operation.path === "activitySensorRotation.timelinePage" ||
-            operation.path === "sync.providerStats" ||
-            operation.path === "calendar.weekListV2")),
-      true: individualLink,
-      false: batchLink,
+        operation.type === "query" &&
+        (operation.path === "sync.providerStats" || operation.path === "sleep.stagesByDate"),
+      true: httpBatchLink<AppRouter>({ ...options, maxItems: 1 }),
+      false: innerSplitLink,
     }),
   ];
 }

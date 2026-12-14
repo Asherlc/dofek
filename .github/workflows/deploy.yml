@@ -164,6 +164,7 @@ jobs:
       contents: read
       actions: read
       id-token: write
+      deployments: write
     if: inputs.target == 'infra'
     uses: ./.github/workflows/deploy-terraform.yml
     with:
@@ -190,7 +191,7 @@ jobs:
     needs: [resolve-source, check-repository, check-shared, check-server, docker, terraform]
     concurrency:
       group: deploy-web-stack-dofek-${{ vars.ORACLE_SERVER_HOST }}
-      cancel-in-progress: false
+      queue: max
     if: >-
       always() && needs.resolve-source.result == 'success' &&
       needs.check-repository.result == 'success' && needs.check-shared.result == 'success' &&
