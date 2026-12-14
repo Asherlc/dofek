@@ -826,6 +826,40 @@ validated acknowledgment and outbox retirement confirm the device applied the
 response. Check publication on both sides of the error timestamp before counting
 repeat publications or missing samples.
 
+The attempt log also carries the final transaction's connection phases as Unix
+milliseconds. `domainLookupStartedAtMs`/`domainLookupEndedAtMs`,
+`connectStartedAtMs`/`connectEndedAtMs`, and
+`secureConnectionStartedAtMs`/`secureConnectionEndedAtMs` cover those phases.
+`requestHeaderBytesSent` and `responseHeaderBytesReceived` give header totals
+for that same final transaction. These follow Apple's
+[transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics).
+
+Header totals are only available for attempts with final transaction metrics on
+new builds. They include header bytes even when the body is absent or the
+count is `0`. A phase timestamp is omitted when the final transaction did not
+report it.
+
+On a new connection the fetch can precede domain lookup and the secure
+handshake is nested within the connect interval. On a reused connection the
+lookup, connect, and secure phases are normally absent. If `connectStartedAtMs` is present but `connectEndedAtMs` and
+`requestStartedAtMs` are both missing, the phone recorded setup starting
+without recording a request start.
+
+A request end with no response start means the phone recorded no first response byte.
+Check the origin logs for a matching receipt or publication.
+A missing match is inconclusive.
+
+Only the last transaction is described. When `transactionCount` exceeds 1,
+earlier transactions for the same attempt are neither reported nor summed into
+the header totals. Ordinary successful uploads emit no attempt log.
+
+In Sentry, filter timed-out attempts with the numeric tag syntax
+`tags[transportErrorCode,number]:-1001` and connection-loss attempts with
+`tags[transportErrorCode,number]:-1005`. Correlate `uploadAttemptId` with the
+origin response times, Ray ID, and publication events before attributing a
+stall to DNS, connection establishment, TLS, or the server. The client phases
+alone cannot make that attribution.
+
 When Cloudflare request logs are available, use the Ray ID recorded at the
 origin to look up the edge and origin response statuses. The origin can only
 record requests that reach it. Traefik access logs cover server errors.

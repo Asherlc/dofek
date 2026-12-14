@@ -787,6 +787,30 @@ server pause still needs independent confirmation.
   [Deployment runbook](../deploy/README.md#app-store-submission) ·
   [Apple's new-version requirements](https://developer.apple.com/help/app-store-connect/update-your-app/create-a-new-version).
 
+## 2026-12-13 — WHOOP mobile upload disconnects and timeouts
+
+- **Impact and evidence.** DOFEK-MOBILE-2K lost connection with `-1005` and
+  DOFEK-MOBILE-2M timed out with `-1001`. In the [Sentry aggregate] window
+  from 2026-11-29 16:16 UTC (inclusive) through 2026-12-13 16:16 UTC
+  (exclusive), there were 192 connection losses and 30 timeouts, and 4 of
+  those timeouts had no request start. The cause remains unknown.
+
+[Sentry aggregate]: https://east-bay-software.sentry.io/explore/logs/?logsQuery=operation%3Awhoop_upload_attempt+timestamp%3A%3E%3D2026-11-29T16%3A16%3A00Z+timestamp%3A%3C2026-12-13T16%3A16%3A00Z&project=4511073386627073&aggregateField=%7B%22groupBy%22%3A%22tags%5BtransportErrorCode%2Cnumber%5D%22%7D&aggregateField=%7B%22yAxes%22%3A%5B%22count%28%29%22%2C%22count%28tags%5BrequestStartedAtMs%2Cnumber%5D%29%22%2C%22count%28tags%5BfetchStartedAtMs%2Cnumber%5D%29%22%5D%7D&mode=aggregate&logsAggregateSortBys=-count%28%29&start=2026-11-29T16%3A16%3A00&end=2026-12-13T16%3A16%3A00
+- **Change and validation.** The final URLSession transaction now also reports
+  domain-lookup, connect, and secure-connection start/end times in Unix
+  milliseconds plus request/response header byte totals (including preserved
+  zeros) on the existing failed/recovered attempt log only. Ordinary success
+  stays quiet. Focused synthetic interrupted, recovered, partial, and reused
+  projections were validated in XCTest ([422 tests, 0 failures][xctest-422]
+  from the full `swift test` run) before release. See
+  [correlating an interrupted upload](whoop-ble-protocol.md#correlating-an-interrupted-upload).
+
+[xctest-422]: https://github.com/Asherlc/dofek/actions/runs/49142712546/job/151174471077#step:7:1
+- **Remaining risk and follow-up.** Verify in the next release by joining
+  `uploadAttemptId` phase gaps to origin/Cloudflare response evidence and
+  server publication for the same attempts. Do not classify a cause from
+  absent client phases alone.
+
 ## 2026-12-07 — WHOOP uploads recovered after iOS connection loss
 
 - **Symptoms and impact.** Sentry grouped 176 lifetime `NSURLErrorDomain -1005`
