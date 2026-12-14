@@ -727,6 +727,7 @@ describe.each(["training", "trainingV2"] as const)("mobileDashboard.%s", (proced
       },
     });
 
+    vi.mocked(logger.info).mockClear();
     const result = await caller[procedure]({ days: 30, endDate: "2026-03-28" });
 
     expect(result.workloadRatio.timeSeries).toHaveLength(1);
@@ -756,15 +757,23 @@ describe.each(["training", "trainingV2"] as const)("mobileDashboard.%s", (proced
           ? "training-vertical-ascent-links-v9"
           : "training-combined-climbing-ascent-links-v3",
     });
-    const timingCall = vi
-      .mocked(logger.info)
-      .mock.calls.find((call) =>
-        String(call[0]).includes(`[mobile-dashboard] ${procedure} timings`),
+    if (procedure === "training") {
+      const timingCall = vi
+        .mocked(logger.info)
+        .mock.calls.find((call) =>
+          String(call[0]).includes(`[mobile-dashboard] ${procedure} timings`),
+        );
+      expect(timingCall?.[0]).toEqual(
+        expect.stringContaining(`[mobile-dashboard] ${procedure} timings`),
       );
-    expect(timingCall?.[0]).toEqual(
-      expect.stringContaining(`[mobile-dashboard] ${procedure} timings`),
-    );
-    expect(parseTimingTotalMs(timingCall?.[0])).toBeLessThan(60_000);
+      expect(parseTimingTotalMs(timingCall?.[0])).toBeLessThan(60_000);
+    } else {
+      expect(logger.info).toHaveBeenCalledTimes(1);
+      expect(logger.info).toHaveBeenCalledWith("mobileDashboard.trainingV2.timing", {
+        totalMs: expect.any(Number),
+        phases: expect.any(String),
+      });
+    }
   });
 
   it("defaults timezone when omitted", async () => {

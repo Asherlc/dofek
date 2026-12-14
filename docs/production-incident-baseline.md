@@ -400,6 +400,26 @@ distinguished a held table lock from a blocked event loop. After release,
 check the next slow trace for the same pattern. A specific database wait or
 server pause still needs independent confirmation.
 
+## 2026-12-14 (UTC) — Training V2 handler time lacked per-branch attribution
+
+A single standalone response at 03:18:44 UTC took 321 ms with 312 ms inside
+the handler and a maximum ClickHouse queue wait of 3 ms. The separate 368 ms
+response combined four chart calls. Its longest ClickHouse queue wait was
+51 ms. Neither total identifies the slowest read. The cause and screen
+impact remain unknown.
+
+The V2 handler now emits one structured `mobileDashboard.trainingV2.timing`
+event with `totalMs` and a serialized `phases` list for the nine fixed
+branches. Each phase records `offsetMs` from handler start, `waitMs` for a
+local limiter slot and `durationMs` of admitted work. The private-field
+text log was removed and execution is unchanged.
+
+After release, check the next slow `trainingV2` event by trace. Compare
+`offsetMs + durationMs` within each wave without summing overlapping
+branches. Cross-check `clickhouse.queue_wait` for database queueing, #3712
+for mixed-batch attribution and #3736 for screen visibility before assigning
+cause.
+
 ## 2026-12-13 (UTC) — Slow tRPC requests lacked per-procedure attribution
 
 - **Evidence.** One HTTP request took 156 ms, but its resolver measured only

@@ -15,8 +15,9 @@ import {
   clickHouseDateAccessWindowClause,
   clickHouseDateAccessWindowParams,
 } from "../lib/clickhouse-date-access-window.ts";
-import { ConcurrencyLimiter } from "../lib/concurrency-limiter.ts";
+import { ConcurrencyLimiter, type LimitedOperation } from "../lib/concurrency-limiter.ts";
 import { dateWindowStartString } from "../lib/date-window.ts";
+import { logger } from "../logger.ts";
 import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
 import { ClimbingRepository } from "../repositories/climbing-repository.ts";
 import { CyclingAnalyticsRepository } from "../repositories/cycling-analytics-repository.ts";
@@ -39,6 +40,29 @@ export {
  * it leaves connections free for other requests on the same process pool.
  */
 const TRAINING_TAB_READ_CONCURRENCY = 4;
+
+type TrainingTabPhaseLabel =
+  | "climbing_grade_preference"
+  | "strain_rows"
+  | "activity_stats_and_weekly_volume"
+  | "cycling_analytics"
+  | "grade_progression"
+  | "volume_by_grade"
+  | "session_summaries"
+  | "hangboarding_summary"
+  | "progressive_overload";
+
+interface TrainingTabPhaseTiming {
+  phase: TrainingTabPhaseLabel;
+  offsetMs: number;
+  waitMs: number;
+  durationMs: number;
+}
+
+interface TrainingTabTimingCollector {
+  startedAtMs: number;
+  phases: TrainingTabPhaseTiming[];
+}
 
 interface MobileTrainingTabContext {
   db: Pick<Database, "execute">;
@@ -89,14 +113,22 @@ export async function loadMobileTrainingTabV2(
   endDate: string,
   climbingFilters: ClimbingFilters = {},
 ): Promise<MobileTrainingTabV2Result> {
-  return loadMobileTrainingTabProjection(
+  const startedAtMs = performance.now();
+  const timing: TrainingTabTimingCollector = { startedAtMs, phases: [] };
+  const result = await loadMobileTrainingTabProjection(
     ctx,
     days,
     endDate,
     climbingFilters,
     async (repository) =>
       (await repository.getGradeProgressionV2(days, climbingFilters))?.toDetail() ?? null,
+    timing,
   );
+  logger.info("mobileDashboard.trainingV2.timing", {
+    totalMs: Math.round(performance.now() - startedAtMs),
+    phases: JSON.stringify(timing.phases),
+  });
+  return result;
 }
 
 async function loadMobileTrainingTabProjection<T>(
@@ -105,6 +137,7 @@ async function loadMobileTrainingTabProjection<T>(
   endDate: string,
   climbingFilters: ClimbingFilters,
   loadGradeProgression: (repository: ClimbingRepository) => Promise<T>,
+  timing?: TrainingTabTimingCollector,
 ) {
   const trainingRepo = new TrainingRepository(
     ctx.db,
@@ -134,9 +167,31 @@ async function loadMobileTrainingTabProjection<T>(
 
   const limiter = new ConcurrencyLimiter(TRAINING_TAB_READ_CONCURRENCY);
 
+  function runTimed<Value>(
+    phase: TrainingTabPhaseLabel,
+    operation: LimitedOperation<Value>,
+  ): Promise<Value> {
+    if (!timing) {
+      return limiter.run(operation);
+    }
+    const collector = timing;
+    const enqueuedAtMs = performance.now();
+    return limiter.run(async () => {
+      const admittedAtMs = performance.now();
+      const value = await operation();
+      collector.phases.push({
+        phase,
+        offsetMs: Math.round(admittedAtMs - collector.startedAtMs),
+        waitMs: Math.round(admittedAtMs - enqueuedAtMs),
+        durationMs: Math.round(performance.now() - admittedAtMs),
+      });
+      return value;
+    });
+  }
+
   const [climbingGradePreference, strainRows] = await Promise.all([
-    limiter.run(() => loadClimbingGradePreference(ctx.db, ctx.userId)),
-    limiter.run(() =>
+    runTimed("climbing_grade_preference", () => loadClimbingGradePreference(ctx.db, ctx.userId)),
+    runTimed("strain_rows", () =>
       ctx.sensorStore.query(
         strainRowSchema,
         `SELECT
@@ -181,8 +236,10 @@ async function loadMobileTrainingTabProjection<T>(
     hangboardingSummary,
     progressiveOverloadModels,
   ] = await Promise.all([
-    limiter.run(() => trainingRepo.getActivityStatsAndWeeklyVolume(days)),
-    limiter.run(() =>
+    runTimed("activity_stats_and_weekly_volume", () =>
+      trainingRepo.getActivityStatsAndWeeklyVolume(days),
+    ),
+    runTimed("cycling_analytics", () =>
       cyclingRepo.getActivities(ChartRange.fromDays(days), {
         activityLimit: 1,
         activityOffset: 0,
@@ -190,11 +247,11 @@ async function loadMobileTrainingTabProjection<T>(
         variabilityOffset: 0,
       }),
     ),
-    limiter.run(() => loadGradeProgression(climbingRepo)),
-    limiter.run(() => climbingRepo.getVolumeByGrade(days, climbingFilters)),
-    limiter.run(() => climbingRepo.getSessionSummaries(days, climbingFilters)),
-    limiter.run(() => hangboardingRepo.getSummary(days)),
-    limiter.run(() => strengthRepo.getProgressiveOverload(days)),
+    runTimed("grade_progression", () => loadGradeProgression(climbingRepo)),
+    runTimed("volume_by_grade", () => climbingRepo.getVolumeByGrade(days, climbingFilters)),
+    runTimed("session_summaries", () => climbingRepo.getSessionSummaries(days, climbingFilters)),
+    runTimed("hangboarding_summary", () => hangboardingRepo.getSummary(days)),
+    runTimed("progressive_overload", () => strengthRepo.getProgressiveOverload(days)),
   ]);
 
   return {
