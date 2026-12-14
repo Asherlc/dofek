@@ -94,6 +94,46 @@ describe("SyncRepository integration", () => {
     );
   });
 
+  async function seedProviders(): Promise<void> {
+    await testContext.db.execute(
+      sql`INSERT INTO fitness.provider (id, name, user_id)
+          VALUES
+            ('sync-repository-provider', 'Sync Repository Provider', NULL),
+            (
+              'sync-repository-historical-provider',
+              'Historical Provider',
+              ${SECOND_SYNC_REPOSITORY_TEST_USER_ID}
+            ),
+            ('sync-repository-other-provider', 'Other Provider', NULL)`,
+    );
+  }
+
+  async function runRepositoryQuery<T>(
+    run: (repository: SyncRepository) => Promise<T>,
+  ): Promise<{ result: T; plan: QueryPlanNode }> {
+    let repositoryQuery: Parameters<TestContext["db"]["execute"]>[0] | undefined;
+    const execute: TestContext["db"]["execute"] = (query) => {
+      repositoryQuery = query;
+      return testContext.db.execute(query);
+    };
+    const repository = new SyncRepository(
+      { execute, select: testContext.db.select },
+      SYNC_REPOSITORY_TEST_USER_ID,
+    );
+    const result = await run(repository);
+    if (repositoryQuery === undefined || typeof repositoryQuery === "string") {
+      throw new Error("Expected the repository to execute a parameterized query");
+    }
+    const [explained] = await executeWithSchema(
+      testContext.db,
+      explainPlanRowSchema,
+      sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${repositoryQuery}`,
+    );
+    const plan = explained?.["QUERY PLAN"][0]?.Plan;
+    if (!plan) throw new Error("PostgreSQL did not return a query plan");
+    return { result, plan };
+  }
+
   describe("push update evidence", () => {
     async function seedOperation(input: {
       at: string;
@@ -222,20 +262,6 @@ describe("SyncRepository integration", () => {
   });
 
   describe("getRecentLogsByProvider", () => {
-    async function seedProviders(): Promise<void> {
-      await testContext.db.execute(
-        sql`INSERT INTO fitness.provider (id, name, user_id)
-            VALUES
-              ('sync-repository-provider', 'Sync Repository Provider', NULL),
-              (
-                'sync-repository-historical-provider',
-                'Historical Provider',
-                ${SECOND_SYNC_REPOSITORY_TEST_USER_ID}
-              ),
-              ('sync-repository-other-provider', 'Other Provider', NULL)`,
-      );
-    }
-
     it("returns the latest limit for each provider with descending timestamp and id ties", async () => {
       await seedProviders();
       await testContext.db.execute(
@@ -363,30 +389,13 @@ describe("SyncRepository integration", () => {
       );
       await testContext.db.execute(sql`ANALYZE fitness.provider, fitness.sync_log`);
 
-      let repositoryQuery: Parameters<TestContext["db"]["execute"]>[0] | undefined;
-      const execute: TestContext["db"]["execute"] = (query) => {
-        repositoryQuery = query;
-        return testContext.db.execute(query);
-      };
-      const repository = new SyncRepository(
-        { execute, select: testContext.db.select },
-        SYNC_REPOSITORY_TEST_USER_ID,
+      const { result: logs, plan } = await runRepositoryQuery((repository) =>
+        repository.getRecentLogsByProvider(3),
       );
-      const logs = await repository.getRecentLogsByProvider(3);
 
       expect(logs.get("sync-repository-provider")?.map((log) => log.recordCount)).toEqual([
         10000, 9999, 9998,
       ]);
-      if (repositoryQuery === undefined || typeof repositoryQuery === "string") {
-        throw new Error("Expected the repository to execute a parameterized history query");
-      }
-      const [explained] = await executeWithSchema(
-        testContext.db,
-        explainPlanRowSchema,
-        sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${repositoryQuery}`,
-      );
-      const plan = explained?.["QUERY PLAN"][0]?.Plan;
-      if (!plan) throw new Error("PostgreSQL did not return a history query plan");
 
       const scannedRows = scannedSyncLogRows(plan);
       expect(scannedRows).toBeGreaterThan(0);
@@ -474,6 +483,63 @@ describe("SyncRepository integration", () => {
           lastSynced: "2026-07-09T12:00:00.000Z",
         },
       ]);
+    });
+
+    it("bounds rows scanned for the latest scheduled success per provider over dense history", async () => {
+      await seedProviders();
+      await testContext.db.execute(
+        sql`INSERT INTO fitness.sync_log (id, provider_id, user_id, data_type, status, origin, synced_at)
+            SELECT ('00000000-0000-4000-8000-' || lpad(entry::text, 12, '0'))::uuid,
+                   'sync-repository-provider', ${SYNC_REPOSITORY_TEST_USER_ID}, 'sync',
+                   'success', 'scheduled',
+                   '2026-07-01T00:00:00Z'::timestamptz + entry * INTERVAL '1 second'
+            FROM generate_series(1, 10000) AS entry`,
+      );
+      // The quiet provider's only scheduled success for this user is historical
+      // (its catalog owner is the second user); newer manual/error rows must
+      // not advance it, and the second user's newer scheduled success must
+      // not leak. The other provider has only a manual row for this user, so
+      // it has no qualifying row and is excluded.
+      await testContext.db.execute(
+        sql`INSERT INTO fitness.sync_log (provider_id, user_id, data_type, status, origin, synced_at)
+            VALUES
+              ('sync-repository-historical-provider', ${SYNC_REPOSITORY_TEST_USER_ID},
+               'sync', 'success', 'scheduled', '2026-01-15T12:00:00Z'),
+              ('sync-repository-historical-provider', ${SYNC_REPOSITORY_TEST_USER_ID},
+               'sync', 'success', 'manual', '2026-07-09T13:00:00Z'),
+              ('sync-repository-historical-provider', ${SYNC_REPOSITORY_TEST_USER_ID},
+               'sync', 'error', 'scheduled', '2026-07-09T14:00:00Z'),
+              ('sync-repository-other-provider', ${SYNC_REPOSITORY_TEST_USER_ID},
+               'sync', 'success', 'manual', '2026-07-09T13:00:00Z'),
+              ('sync-repository-historical-provider', ${SECOND_SYNC_REPOSITORY_TEST_USER_ID},
+               'sync', 'success', 'scheduled', '2026-07-09T15:00:00Z')`,
+      );
+      await testContext.db.execute(sql`ANALYZE fitness.provider, fitness.sync_log`);
+
+      const { result, plan } = await runRepositoryQuery((repository) =>
+        repository.getLastSuccessfulSyncTimes(),
+      );
+
+      const sortedResult = [...result].sort((left, right) =>
+        left.providerId.localeCompare(right.providerId),
+      );
+      expect(sortedResult).toEqual([
+        {
+          providerId: "sync-repository-historical-provider",
+          lastSynced: "2026-01-15T12:00:00.000Z",
+        },
+        {
+          providerId: "sync-repository-provider",
+          lastSynced: "2026-07-01T02:46:40.000Z",
+        },
+      ]);
+
+      const scannedRows = scannedSyncLogRows(plan);
+      expect(scannedRows).toBeGreaterThan(0);
+      expect(
+        scannedRows,
+        `Latest scheduled success per provider must not scan all historical logs: ${JSON.stringify(plan)}`,
+      ).toBeLessThan(100);
     });
   });
 

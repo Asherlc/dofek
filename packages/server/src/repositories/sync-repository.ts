@@ -240,12 +240,19 @@ export class SyncRepository {
     const rows = await executeWithSchema(
       this.#db,
       lastSyncRowSchema,
-      sql`SELECT provider_id, MAX(synced_at) AS last_synced
-          FROM fitness.sync_log
-          WHERE user_id = ${this.#userId}
-            AND status = 'success'
-            AND origin = 'scheduled'
-          GROUP BY provider_id`,
+      sql`SELECT provider.id AS provider_id, latest.synced_at AS last_synced
+          FROM fitness.provider provider
+          CROSS JOIN LATERAL (
+            SELECT synced_at
+            FROM fitness.sync_log
+            WHERE user_id = ${this.#userId}
+              AND provider_id = provider.id
+              AND status = 'success'
+              AND origin = 'scheduled'
+            ORDER BY synced_at DESC, id DESC
+            LIMIT 1
+          ) latest
+          ORDER BY provider.id`,
     );
     return rows.map((row) => ({
       providerId: row.provider_id,
