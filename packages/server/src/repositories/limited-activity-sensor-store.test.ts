@@ -366,6 +366,67 @@ describe("LimitedActivitySensorStore", () => {
     }
   });
 
+  it("reports a separate in-flight read as pending at finish and logs nothing when it resolves", async () => {
+    let elapsed = 0;
+    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => 1000 + elapsed);
+    const performanceNow = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const timing = new TrpcTiming();
+    const firstState = { path: "example", timing, startedAt: 1000, isQuery: true };
+    const secondState = { path: "example", timing, startedAt: 1010, isQuery: true };
+    const secondRows = deferred<Array<{ value: number }>>();
+    const secondStarted = deferred<boolean>();
+    const delegate = makeDelegate({
+      query: vi
+        .fn()
+        .mockResolvedValueOnce([{ value: 1 }])
+        .mockImplementationOnce(() => {
+          secondStarted.resolve(true);
+          return secondRows.promise;
+        }),
+    });
+    const store = new LimitedActivitySensorStore(delegate, 1);
+    const schema = z.object({ value: z.number() });
+
+    try {
+      await activeProcedure.run(firstState, () => store.query(schema, "first"));
+      elapsed = 50;
+      timing.recordProcedure(firstState, true);
+
+      const secondPromise = activeProcedure.run(secondState, () => store.query(schema, "second"));
+      await secondStarted.promise;
+
+      timing.finish(1000, 150);
+
+      const slowCalls = () =>
+        mockLoggerInfo.mock.calls.filter(([event]) => event === "trpc.slow_request");
+      expect(slowCalls()).toHaveLength(1);
+      expect(slowCalls()[0]?.[1]).toEqual({
+        totalMs: 150,
+        contextMs: 0,
+        sessionMs: 0,
+        tailMs: 100,
+        omittedCount: 0,
+        pendingReadCount: 1,
+        procedures: JSON.stringify([
+          {
+            procedure: "example",
+            offsetMs: 0,
+            durationMs: 50,
+            outcome: "ok",
+            clickhouseReads: [{ offsetMs: 0, waitMs: 0, postAdmissionMs: 0 }],
+          },
+        ]),
+      });
+
+      secondRows.resolve([{ value: 2 }]);
+      await expect(secondPromise).resolves.toEqual([{ value: 2 }]);
+      expect(slowCalls()).toHaveLength(1);
+    } finally {
+      dateNow.mockRestore();
+      performanceNow.mockRestore();
+    }
+  });
+
   it("records overlapping dashboard success and regular rejection reads without a coalesced duplicate", async () => {
     let elapsed = 0;
     const dateNow = vi.spyOn(Date, "now").mockImplementation(() => 1000 + elapsed);

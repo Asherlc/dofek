@@ -39,6 +39,7 @@ class ClickHouseQueueLimiter {
     readStage?: ActivitySensorQueryOptions["readStage"],
   ): Promise<T> {
     const state = activeProcedure.getStore();
+    state?.timing?.readStarted();
     const procedure = state?.path;
     const offsetMs = state ? Date.now() - state.startedAt : 0;
     const activeBeforeAcquire = this.#limiter.active;

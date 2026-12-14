@@ -54,6 +54,7 @@ describe("TrpcTiming", () => {
       timing.recordProcedure({ path: `p${position}`, startedAt: now - 1, isQuery: false }, true);
     }
     const queryState = { path: "query", startedAt: 1096, isQuery: true };
+    timing.readStarted();
     timing.recordRead(queryState, { offsetMs: 0, waitMs: 0, postAdmissionMs: 5 });
     now = 1101;
     timing.recordProcedure(queryState, true);
@@ -88,9 +89,11 @@ describe("TrpcTiming", () => {
     const first = { path: "example", startedAt: 1000, isQuery: true };
     const second = { path: "example", startedAt: 1010, isQuery: true };
     for (let index = 0; index < 20; index += 1) {
+      timing.readStarted();
       timing.recordRead(first, { offsetMs: index, waitMs: 0, postAdmissionMs: index + 1 });
     }
     for (let index = 0; index < 20; index += 1) {
+      timing.readStarted();
       timing.recordRead(second, { offsetMs: index, waitMs: 1, postAdmissionMs: index + 2 });
     }
     now = 1050;
@@ -133,6 +136,79 @@ describe("TrpcTiming", () => {
             })),
           },
         ]),
+      },
+    ]);
+  });
+
+  it("includes a read recorded after a failed procedure completes, with no earlier read", () => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    timing.finishContext();
+    now = 1010;
+    const state = { path: "example", startedAt: 1010, isQuery: true };
+    timing.readStarted();
+    now = 1050;
+    timing.recordProcedure(state, false);
+    now = 1060;
+    timing.recordRead(state, { offsetMs: 0, waitMs: 5, postAdmissionMs: 45 });
+
+    timing.finish(1000, 150);
+
+    expect(vi.mocked(logger.info).mock.calls[0]).toEqual([
+      "trpc.slow_request",
+      {
+        totalMs: 150,
+        contextMs: 0,
+        sessionMs: 0,
+        tailMs: 100,
+        omittedCount: 0,
+        procedures: JSON.stringify([
+          {
+            procedure: "example",
+            offsetMs: 10,
+            durationMs: 40,
+            outcome: "error",
+            clickhouseReads: [{ offsetMs: 0, waitMs: 5, postAdmissionMs: 45 }],
+          },
+        ]),
+      },
+    ]);
+  });
+
+  it("counts a late read on a dropped procedure as omitted", () => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    timing.finishContext();
+    for (let position = 1; position <= 32; position += 1) {
+      now = 1000 + position;
+      timing.recordProcedure({ path: `p${position}`, startedAt: now - 1, isQuery: false }, true);
+    }
+    const droppedState = { path: "dropped", startedAt: 1096, isQuery: true };
+    timing.readStarted();
+    now = 1101;
+    timing.recordProcedure(droppedState, true);
+    timing.recordRead(droppedState, { offsetMs: 0, waitMs: 0, postAdmissionMs: 5 });
+
+    timing.finish(1000, 101);
+
+    const expectedProcedures = Array.from({ length: 32 }, (_, position) => ({
+      procedure: `p${position + 1}`,
+      offsetMs: position,
+      durationMs: 1,
+      outcome: "ok",
+    }));
+    expect(vi.mocked(logger.info).mock.calls[0]).toEqual([
+      "trpc.slow_request",
+      {
+        totalMs: 101,
+        contextMs: 0,
+        sessionMs: 0,
+        tailMs: 0,
+        omittedCount: 1,
+        omittedReadCount: 1,
+        procedures: JSON.stringify(expectedProcedures),
       },
     ]);
   });

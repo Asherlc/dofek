@@ -369,8 +369,14 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   inside the delegate. It is not CPU time.
 - At most 32 read intervals are retained across the whole request.
   `omittedReadCount`, present only when positive, counts intervals that
-  were not retained, including intervals on procedures omitted after the
+  had completed by HTTP response finish but were not retained in the
+  emitted procedures, including intervals on procedures omitted after the
   first 32 completions because those procedures do not appear.
+- The record is a snapshot taken at HTTP response finish. It does not wait
+  for reads that are still outstanding, and a read that completes after
+  finish adds no extra record. `pendingReadCount`, present only when
+  positive, counts reads started but not yet recorded at finish. Pending
+  reads are not counted as omitted.
 - `tailMs` measures time from the last completion to response finish, or
   from the end of setup if no procedure completed. It excludes client delivery.
 

@@ -547,7 +547,8 @@ cause.
   150 ms cutoff. No confirmed user impact or cause was established. See the
   [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests)
   in the runbook. Check the next occurrence after release before attributing
-  a cause.
+  a cause. The summary now covers requests above 100 ms that contain a registered query.
+  Mutation-only requests still need at least 150 ms.
 
 ## 2026-12-11 (UTC) — Daily pace curve timed out in ClickHouse
 
