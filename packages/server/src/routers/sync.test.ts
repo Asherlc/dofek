@@ -13,6 +13,8 @@ const {
   mockGetAllProviders,
   mockRegisterProvider,
   mockLoggerWarn,
+  mockLoggerInfo,
+  mockEnsureProvidersRegistered,
   mockCaptureException,
   mockInvalidateByPrefix,
   mockCachedProtectedQuery,
@@ -35,6 +37,8 @@ const {
   mockGetAllProviders: vi.fn(() => []),
   mockRegisterProvider: vi.fn(),
   mockLoggerWarn: vi.fn(),
+  mockLoggerInfo: vi.fn(),
+  mockEnsureProvidersRegistered: vi.fn(),
   mockCaptureException: vi.fn(),
   mockInvalidateByPrefix: vi.fn().mockResolvedValue(undefined),
   mockCachedProtectedQuery: vi.fn(),
@@ -173,8 +177,17 @@ vi.mock("../lib/typed-sql.ts", async (importOriginal) => ({
 }));
 
 vi.mock("../logger.ts", () => ({
-  logger: { warn: mockLoggerWarn, info: vi.fn() },
+  logger: { warn: mockLoggerWarn, info: mockLoggerInfo },
 }));
+
+vi.mock("./sync-helpers.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./sync-helpers.ts")>();
+  mockEnsureProvidersRegistered.mockImplementation(() => actual.ensureProvidersRegistered());
+  return {
+    ...actual,
+    ensureProvidersRegistered: () => mockEnsureProvidersRegistered(),
+  };
+});
 
 vi.mock("@sentry/node", () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
@@ -254,6 +267,28 @@ function createProvidersDbMock() {
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([]),
   };
+}
+
+function delayed<T>(delayMs: number, value: T): Promise<T> {
+  return new Promise((resolve) => setTimeout(() => resolve(value), delayMs));
+}
+
+function createDelayedProvidersDb(
+  reads: Array<{ delayMs: number; rows: unknown[] } | { delayMs: number; error: unknown }>,
+) {
+  const execute = vi.fn();
+  for (const read of reads) {
+    execute.mockImplementationOnce(
+      () =>
+        new Promise<unknown[]>((resolve, reject) => {
+          setTimeout(() => {
+            if ("error" in read) reject(read.error);
+            else resolve(read.rows);
+          }, read.delayMs);
+        }),
+    );
+  }
+  return execute;
 }
 
 describe("syncRouter", () => {
@@ -1135,6 +1170,199 @@ describe("syncRouter", () => {
       expect(result[0]?.authType).toBe("none");
       expect(result[1]?.id).toBe("whoop_ble");
       expect(result[2]?.id).toBe("ble_heart_rate");
+    });
+
+    it("logs one timing event with registration, overlapping read offsets, and cooldown duration when slow", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        mockGetAllProviders.mockReturnValue([
+          {
+            id: "wahoo",
+            name: "Wahoo",
+            validate: () => null,
+            authSetup: () => oauthAuthSetup("https://example.com"),
+          },
+        ]);
+        mockEnsureProvidersRegistered.mockImplementationOnce(() => delayed(60, undefined));
+        const execute = createDelayedProvidersDb([
+          {
+            delayMs: 70,
+            rows: [
+              {
+                provider_id: "wahoo",
+                updated_at: new Date("2026-01-01T00:00:00Z"),
+                has_tokens: true,
+              },
+            ],
+          },
+          { delayMs: 140, rows: [] },
+          { delayMs: 210, rows: [] },
+          // Not the last read in the batch, but finishes last.
+          { delayMs: 490, rows: [] },
+          { delayMs: 280, rows: [] },
+          { delayMs: 350, rows: [] },
+          { delayMs: 420, rows: [] },
+        ]);
+        mockGetActiveProviderCooldown.mockImplementationOnce(() => delayed(60, null));
+        const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+        await vi.advanceTimersByTimeAsync(1000);
+        const providersPromise = caller.providers();
+        await vi.advanceTimersByTimeAsync(60);
+        expect(mockEnsureProvidersRegistered).toHaveBeenCalledTimes(1);
+        expect(execute).toHaveBeenCalledTimes(7);
+
+        await vi.advanceTimersByTimeAsync(490);
+        expect(mockGetActiveProviderCooldown).toHaveBeenCalledWith("wahoo", "user-1");
+
+        await vi.advanceTimersByTimeAsync(60);
+        const result = await providersPromise;
+        expect(result.find((provider) => provider.id === "wahoo")?.authorized).toBe(true);
+        expect(mockLoggerInfo.mock.calls).toStrictEqual([
+          [
+            "sync.providers.timing",
+            {
+              totalMs: 610,
+              registrationMs: 60,
+              readsMs: 490,
+              connectedProviderIdsMs: 70,
+              lastSyncTimesMs: 140,
+              latestErrorsMs: 210,
+              lastSuccessfulSyncTimesMs: 490,
+              recentLogsByProviderMs: 280,
+              lastProcessedUpdateTimesMs: 350,
+              recentPushUpdatesByProviderMs: 420,
+              lastCompletedRead: "lastSuccessfulSyncTimesMs",
+              cooldownMs: 60,
+            },
+          ],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not log timing at exactly the 500ms threshold", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        mockEnsureProvidersRegistered.mockResolvedValueOnce(undefined);
+        const execute = createDelayedProvidersDb(
+          Array.from({ length: 7 }, () => ({ delayMs: 500, rows: [] })),
+        );
+        const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+        const providersPromise = caller.providers();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(execute).toHaveBeenCalledTimes(7);
+
+        await vi.advanceTimersByTimeAsync(500);
+        const result = await providersPromise;
+        expect(result.length).toBeGreaterThan(0);
+        expect(
+          mockLoggerInfo.mock.calls.filter(([event]) => event === "sync.providers.timing"),
+        ).toStrictEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("logs partial timing once and propagates a slow read failure without waiting for siblings", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        mockEnsureProvidersRegistered.mockResolvedValueOnce(undefined);
+        const readError = new Error("read failed");
+        const execute = createDelayedProvidersDb([
+          { delayMs: 100, rows: [] },
+          { delayMs: 200, rows: [] },
+          { delayMs: 600, error: readError },
+          { delayMs: 900, rows: [] },
+          { delayMs: 900, rows: [] },
+          { delayMs: 900, rows: [] },
+          { delayMs: 900, rows: [] },
+        ]);
+        const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+        const providersPromise = caller.providers();
+        const rejection = expect(providersPromise).rejects.toMatchObject({ cause: readError });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(execute).toHaveBeenCalledTimes(7);
+
+        await vi.advanceTimersByTimeAsync(600);
+        await rejection;
+
+        const expectedLog = [
+          [
+            "sync.providers.timing",
+            {
+              totalMs: 600,
+              registrationMs: 0,
+              readsMs: 600,
+              connectedProviderIdsMs: 100,
+              lastSyncTimesMs: 200,
+              latestErrorsMs: 600,
+              lastCompletedRead: "latestErrorsMs",
+              failedRead: "latestErrorsMs",
+            },
+          ],
+        ] as const;
+        expect(mockLoggerInfo.mock.calls).toStrictEqual(expectedLog);
+
+        await vi.advanceTimersByTimeAsync(300);
+        expect(mockLoggerInfo.mock.calls).toStrictEqual(expectedLog);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps the first failed read when two reads reject simultaneously", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        mockEnsureProvidersRegistered.mockResolvedValueOnce(undefined);
+        const readError = new Error("read failed");
+        const failingRead = new Promise<unknown[]>((_resolve, reject) => {
+          setTimeout(() => reject(readError), 600);
+        });
+        const execute = vi
+          .fn()
+          .mockResolvedValueOnce([])
+          .mockReturnValueOnce(failingRead)
+          .mockReturnValueOnce(failingRead)
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([]);
+        const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+        const providersPromise = caller.providers();
+        const rejection = expect(providersPromise).rejects.toMatchObject({ cause: readError });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(execute).toHaveBeenCalledTimes(7);
+
+        await vi.advanceTimersByTimeAsync(600);
+        await rejection;
+
+        expect(mockLoggerInfo.mock.calls).toStrictEqual([
+          [
+            "sync.providers.timing",
+            {
+              totalMs: 600,
+              registrationMs: 0,
+              readsMs: 600,
+              connectedProviderIdsMs: 0,
+              lastSyncTimesMs: 600,
+              latestErrorsMs: 600,
+              lastSuccessfulSyncTimesMs: 0,
+              recentLogsByProviderMs: 0,
+              lastProcessedUpdateTimesMs: 0,
+              recentPushUpdatesByProviderMs: 0,
+              lastCompletedRead: "latestErrorsMs",
+              failedRead: "lastSyncTimesMs",
+            },
+          ],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
