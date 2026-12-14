@@ -48,6 +48,7 @@ vi.mock("./lib/posthog.ts", () => ({
   initPostHog: vi.fn(),
   capturePageView: vi.fn(),
   capturePageLoad: vi.fn(),
+  captureDisplayWait: vi.fn(),
 }));
 vi.mock("./lib/trpc.ts", () => ({
   createTRPCClient: () => ({}),

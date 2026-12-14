@@ -38,6 +38,7 @@ import { PaginationControls } from "../components/PaginationControls.tsx";
 import { PlannedWorkoutCard } from "../components/PlannedWorkoutCard.tsx";
 import { ProcessingStatusWidget } from "../components/ProcessingStatusWidget.tsx";
 import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
+import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { useProcessingStatus } from "../hooks/useProcessingStatus.ts";
 import { useTodayQueryDate } from "../hooks/useTodayQueryDate.ts";
 import { trpc } from "../lib/trpc.ts";
@@ -323,6 +324,12 @@ export function ActivitiesPage() {
   const hasActivities = agendaDays.some((day) => day.activities.length > 0);
   const sportTypes = overviewQuery.data?.activityTypes ?? lastSportTypes.current;
   const activeQuery = futureOnly ? upcomingQuery : listQuery;
+  useDisplayWait(
+    "activities",
+    activeQuery,
+    futureOnly ? !!upcomingQuery.data : hasListData,
+    futureOnly ? "upcoming" : searching ? searchSelection?.kind : "completed",
+  );
   const showAgendaLoading = agendaDays.length === 0 && activeQuery.isLoading;
   const showRangeEmpty =
     agendaDays.length === 0 &&

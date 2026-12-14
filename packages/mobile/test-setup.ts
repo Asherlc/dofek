@@ -683,6 +683,7 @@ vi.mock("expo-router", () => ({
     back: vi.fn(),
     canGoBack: vi.fn(() => false),
   }),
+  useIsFocused: () => true,
   useLocalSearchParams: () => ({}),
   useGlobalSearchParams: () => ({}),
   Stack: ({ children }: { children: ReactNode }) => createElement("Stack", null, children),
@@ -771,6 +772,7 @@ vi.mock("./modules/background-refresh", () => ({
 // ── App hang telemetry native module mock ──────────────────────────
 vi.mock("./modules/app-hang-telemetry", () => ({
   recordHangTelemetryRoute: vi.fn(),
+  recordHangTelemetryPhase: vi.fn(),
 }));
 
 // ── App Store billing native module mock ───────────────────────────

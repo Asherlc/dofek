@@ -66,6 +66,12 @@ enum AppHangTelemetryRuntime {
         }
     }
 
+    static func recordPhase(_ phase: AppHangJavaScriptPhase, started: Bool) {
+        enqueue { receipt in
+            timeline.recordPhase(phase, started: started, at: receipt)
+        }
+    }
+
     private static func recordAccessibilityNotification(
         _ notification: AppHangAccessibilityNotification
     ) {

@@ -463,9 +463,12 @@ describe("verifyPeerDbStagingRetention", () => {
   });
 
   it("rejects a whitespace-only MinIO secret before worker startup", () => {
-    vi.stubEnv("POSTGRES_PASSWORD", " ");
+    vi.stubEnv("POSTGRES_PASSWORD", "password");
+    vi.stubEnv("PEERDB_STAGE_S3_SECRET_ACCESS_KEY", " ");
 
-    expect(() => createPeerDbStagingStorageFromEnv()).toThrow("POSTGRES_PASSWORD is required");
+    expect(() => createPeerDbStagingStorageFromEnv()).toThrow(
+      "PEERDB_STAGE_S3_SECRET_ACCESS_KEY is required",
+    );
   });
 
   it("rejects missing boundary marker PUT identity evidence", async () => {
@@ -714,7 +717,7 @@ describe("S3PeerDbStagingStorage", () => {
       ).createBoundaryMarker("account-erasure-boundaries/request"),
     ).resolves.toEqual({ eTag: '"boundary-etag"', lastModified: cutoff });
 
-    vi.stubEnv("POSTGRES_PASSWORD", "password");
+    vi.stubEnv("PEERDB_STAGE_S3_SECRET_ACCESS_KEY", "password");
     vi.stubEnv("PEERDB_STAGE_S3_ACCESS_KEY_ID", "access");
     vi.stubEnv("PEERDB_STAGE_S3_ENDPOINT", "http://minio:9000");
     vi.stubEnv("PEERDB_STAGE_S3_BUCKET", "bucket");
