@@ -227,4 +227,79 @@ describe("TrpcTiming", () => {
       { totalMs: 200, contextMs: 12, sessionMs: 0, tailMs: 188, omittedCount: 0, procedures: "[]" },
     ]);
   });
+
+  it("includes bounded syncStatus timing only on the entry that recorded it", () => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    now = 1010;
+    timing.finishContext();
+    now = 1040;
+    timing.recordProcedure(
+      {
+        path: "sync.syncStatus",
+        startedAt: 1015,
+        isQuery: true,
+        syncStatus: {
+          lookupMs: 10,
+          progressMs: 5,
+          invalidateMs: 8,
+          status: "completed",
+        },
+      },
+      true,
+    );
+    now = 1040;
+    timing.recordProcedure({ path: "sync.providers", startedAt: 1016, isQuery: true }, true);
+
+    timing.finish(1000, 200);
+
+    expect(vi.mocked(logger.info).mock.calls[0]).toEqual([
+      "trpc.slow_request",
+      {
+        totalMs: 200,
+        contextMs: 10,
+        sessionMs: 0,
+        tailMs: 160,
+        omittedCount: 0,
+        procedures: JSON.stringify([
+          {
+            procedure: "sync.syncStatus",
+            offsetMs: 15,
+            durationMs: 25,
+            outcome: "ok",
+            syncStatus: { lookupMs: 10, progressMs: 5, invalidateMs: 8, status: "completed" },
+          },
+          { procedure: "sync.providers", offsetMs: 16, durationMs: 24, outcome: "ok" },
+        ]),
+      },
+    ]);
+  });
+
+  it("omits unset syncStatus fields from the serialized summary", () => {
+    let now = 3000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    now = 3010;
+    timing.finishContext();
+    now = 3020;
+    timing.recordProcedure(
+      { path: "sync.syncStatus", startedAt: 3012, isQuery: true, syncStatus: { lookupMs: 5 } },
+      false,
+    );
+
+    timing.finish(3000, 200);
+
+    const attributes = vi.mocked(logger.info).mock.calls[0]?.[1];
+    const procedures = JSON.parse(String(attributes?.procedures));
+    expect(procedures).toEqual([
+      {
+        procedure: "sync.syncStatus",
+        offsetMs: 12,
+        durationMs: 8,
+        outcome: "error",
+        syncStatus: { lookupMs: 5 },
+      },
+    ]);
+  });
 });

@@ -26,7 +26,12 @@ import type {
   ActivitySensorStore,
   ActivitySensorWindowRequests,
 } from "./repositories/activity-repository.ts";
-import { activeProcedure, type ProcedureTiming, type TrpcTiming } from "./trpc-timing.ts";
+import {
+  activeProcedure,
+  type ProcedureTiming,
+  type SyncStatusTiming,
+  type TrpcTiming,
+} from "./trpc-timing.ts";
 
 export interface Context {
   accountErasureRestoreLedger: AccountErasureRestoreLedger;
@@ -54,6 +59,8 @@ export interface Context {
   healthKitAuthSessionSource?: SessionSource;
   /** Request-local timing collector for the slow-request summary log. */
   trpcTiming?: TrpcTiming;
+  /** Per-call syncStatus timing data (only for sync.syncStatus when trpcTiming exists). */
+  syncStatusTiming?: SyncStatusTiming;
   /** In-flight sensor-window lookups shared by identical reads in this request. */
   sensorWindowRequests?: ActivitySensorWindowRequests;
 }
@@ -255,15 +262,20 @@ const traceProcedure = trpc.middleware(async ({ ctx, path, type, next }) =>
     },
     async (span) => {
       const startedAt = Date.now();
+      let ok = false;
+      const syncStatusTiming: SyncStatusTiming | undefined =
+        path === "sync.syncStatus" && ctx.trpcTiming ? {} : undefined;
       const state: ProcedureTiming = {
         path,
         startedAt,
         isQuery: type === "query",
         timing: ctx.trpcTiming,
+        syncStatus: syncStatusTiming,
       };
-      let ok = false;
       try {
-        const result = await activeProcedure.run(state, () => next());
+        const result = await activeProcedure.run(state, () =>
+          syncStatusTiming ? next({ ctx: { syncStatusTiming } }) : next(),
+        );
         ok = result.ok;
         if (result.ok) {
           span.setStatus({ code: SpanStatusCode.OK });

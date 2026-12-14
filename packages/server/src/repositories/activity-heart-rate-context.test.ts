@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { logger } from "../logger.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import { getActivityHeartRateContext } from "./activity-heart-rate-context.ts";
 import { activityMetricWindow as window } from "./activity-metric-source-test-helpers.ts";
 
@@ -45,5 +47,63 @@ describe("activity heart-rate context", () => {
     const result = await getActivityHeartRateContext({ getStream }, window, 500, "whoop");
 
     expect(result.points).toEqual([{ recordedAt: "2026-10-20T12:11:00.000Z", value: 120 }]);
+  });
+});
+
+describe("activity heart-rate context chart read telemetry", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("logs one context read in activity.heartRateContext", async () => {
+    const loggerInfo = vi.spyOn(logger, "info").mockReturnValue(logger);
+    vi.useFakeTimers();
+    const getStream = vi.fn().mockResolvedValue([]);
+
+    const pending = activeProcedure.run(
+      { path: "activity.heartRateContext", startedAt: Date.now(), isQuery: true },
+      () => getActivityHeartRateContext({ getStream }, window, 500, "whoop"),
+    );
+    vi.advanceTimersByTime(20);
+    await expect(pending).resolves.toMatchObject({ points: [] });
+    expect(loggerInfo.mock.calls).toEqual([
+      ["activity.chart_read", { procedure: "activity.heartRateContext", durationMs: 20 }],
+    ]);
+  });
+
+  it("propagates a context failure unchanged and logs it", async () => {
+    const loggerInfo = vi.spyOn(logger, "info").mockReturnValue(logger);
+    vi.useFakeTimers();
+    const error = new Error("synthetic context store failure");
+    const getStream = vi.fn().mockRejectedValueOnce(error);
+
+    const pending = activeProcedure.run(
+      { path: "activity.heartRateContext", startedAt: Date.now(), isQuery: true },
+      () => getActivityHeartRateContext({ getStream }, window, 500, "whoop"),
+    );
+    vi.advanceTimersByTime(20);
+    await expect(pending).rejects.toBe(error);
+    expect(loggerInfo.mock.calls).toEqual([
+      ["activity.chart_read", { procedure: "activity.heartRateContext", durationMs: 20 }],
+    ]);
+  });
+
+  it("emits nothing without a source or for an unscoped caller", async () => {
+    const loggerInfo = vi.spyOn(logger, "info").mockReturnValue(logger);
+    const getStream = vi.fn().mockResolvedValue([]);
+
+    const missing = await activeProcedure.run(
+      { path: "activity.heartRateContext", startedAt: Date.now(), isQuery: true },
+      () => getActivityHeartRateContext({ getStream }, window, 500, undefined),
+    );
+    expect(missing.points).toEqual([]);
+    await activeProcedure.run(
+      { path: "activity.detail", startedAt: Date.now(), isQuery: true },
+      () => getActivityHeartRateContext({ getStream }, window, 500, "whoop"),
+    );
+    await getActivityHeartRateContext({ getStream }, window, 500, "whoop");
+
+    expect(loggerInfo.mock.calls).toEqual([]);
   });
 });

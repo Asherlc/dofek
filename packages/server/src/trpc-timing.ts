@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
 
 interface ClickHouseReadTiming {
@@ -7,12 +8,20 @@ interface ClickHouseReadTiming {
   postAdmissionMs: number;
 }
 
+export interface SyncStatusTiming {
+  lookupMs?: number;
+  progressMs?: number;
+  invalidateMs?: number;
+  status?: OperationStatus["status"];
+}
+
 export interface ProcedureTiming {
   path: string;
   startedAt: number;
   isQuery: boolean;
   timing?: TrpcTiming;
   clickhouseReads?: ClickHouseReadTiming[];
+  syncStatus?: SyncStatusTiming;
 }
 
 export const activeProcedure = new AsyncLocalStorage<ProcedureTiming>();
@@ -95,6 +104,7 @@ export class TrpcTiming {
           durationMs,
           outcome,
           clickhouseReads: state.clickhouseReads,
+          syncStatus: state.syncStatus,
         })),
       ),
     });

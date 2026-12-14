@@ -862,4 +862,86 @@ describe("slow-request timing for overlapping siblings", () => {
       ]);
     }
   });
+
+  it.each([149, 200])(
+    "isolates syncStatusTiming between overlapping calls and emits sanitized summary (%sms)",
+    async (total) => {
+      let now = 1000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const timing = new TrpcTiming();
+      now = 1010;
+      timing.finishContext();
+
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+
+      const caller = router({
+        sync: router({
+          syncStatus: protectedProcedure
+            .input(z.object({ id: z.string() }))
+            .query(async ({ ctx, input }) => {
+              const timingObj = ctx.syncStatusTiming;
+              if (!timingObj) throw new Error("syncStatusTiming should be provided");
+              if (input.id === "first") {
+                const state = activeProcedure.getStore();
+                if (!state) throw new Error("activeProcedure store should be present");
+                expect(state.timing).toBe(timing);
+                timing.readStarted();
+                timing.recordRead(state, { offsetMs: 0, waitMs: 1, postAdmissionMs: 2 });
+                await firstGate;
+                timingObj.lookupMs = 111;
+                timingObj.status = "completed";
+              } else {
+                timingObj.lookupMs = 0;
+                timingObj.status = "running";
+              }
+              return input.id;
+            }),
+          other: protectedProcedure.query(({ ctx }) => {
+            expect(ctx.syncStatusTiming).toBeUndefined();
+            return "other";
+          }),
+        }),
+      }).createCaller(testContext({ trpcTiming: timing, userId: "user-1", timezone: "UTC" }));
+
+      const firstPromise = caller.sync.syncStatus({ id: "first" });
+      await caller.sync.other();
+      const secondPromise = caller.sync.syncStatus({ id: "second" });
+      await secondPromise;
+      now = 1000 + total;
+      releaseFirst();
+      await firstPromise;
+
+      timing.finish(1000, total);
+
+      const slowLogs = vi
+        .mocked(logger.info)
+        .mock.calls.filter(([message]) => message === "trpc.slow_request");
+      expect(slowLogs).toHaveLength(1);
+      const procedures = JSON.parse(String(slowLogs[0]?.[1]?.procedures));
+      expect(procedures).toEqual([
+        { procedure: "sync.other", offsetMs: 10, durationMs: 0, outcome: "ok" },
+        {
+          procedure: "sync.syncStatus",
+          offsetMs: 10,
+          durationMs: 0,
+          outcome: "ok",
+          syncStatus: { lookupMs: 0, status: "running" },
+        },
+        {
+          procedure: "sync.syncStatus",
+          offsetMs: 10,
+          durationMs: total - 10,
+          outcome: "ok",
+          syncStatus: { lookupMs: 111, status: "completed" },
+          clickhouseReads: [{ offsetMs: 0, waitMs: 1, postAdmissionMs: 2 }],
+        },
+      ]);
+      const emitted = JSON.stringify(slowLogs[0]?.[1]);
+      expect(emitted).not.toContain("first");
+      expect(emitted).not.toContain("second");
+    },
+  );
 });

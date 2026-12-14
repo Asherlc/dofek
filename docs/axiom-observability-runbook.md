@@ -372,6 +372,13 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   had completed by HTTP response finish but were not retained in the
   emitted procedures, including intervals on procedures omitted after the
   first 32 completions because those procedures do not appear.
+- For each `sync.syncStatus` call, the [status handler](../packages/server/src/routers/sync.ts#L452-L551)
+  measures the queue search (`lookupMs`), progress read (`progressMs`) and
+  terminal cache invalidation (`invalidateMs`). It records `status` only
+  after verifying ownership and reading the job state. A failed job can
+  have a successful status check. The [timing serializer](../packages/server/src/trpc-timing.ts#L82-L111)
+  places these fields under `syncStatus` and omits skipped steps.
+  No identifiers, progress values or messages are added.
 - The record is a snapshot taken at HTTP response finish. It does not wait
   for reads that are still outstanding, and a read that completes after
   finish adds no extra record. `pendingReadCount`, present only when
@@ -405,6 +412,35 @@ compare `activity.merge.timing` with `trpc.slow_request` on the same trace.
 In `attributes.custom`, `transactionMs` includes the write fence and commit.
 `refreshSchedulingMs` measures cache invalidation and scheduling, even if
 scheduling times out. The server does not wait for the worker to finish.
+
+### Activity Detail chart reads
+
+The server emits one `activity.chart_read` log for each attempted final chart store read in
+`activity.stream`, `activity.hrZones`, and `activity.heartRateContext`. Each record carries
+`procedure` and `durationMs` for the interval from immediately before the awaited read until it
+resolves or rejects. The duration includes queue wait and result decoding. A failed read is logged and
+still rejects unchanged. Source discovery runs outside the timer. No source means no context read.
+[Chart read helper](../packages/server/src/repositories/activity-chart-read-timing.ts) · [Stream and zone reads](../packages/server/src/repositories/activity-sensor-repository.ts) · [Context read](../packages/server/src/repositories/activity-heart-rate-context.ts)
+
+```apl
+['dofek-logs']
+| where _time > ago(1d)
+| where ['service.name'] == 'dofek-web'
+| where body startswith 'activity.chart_read'
+| project _time, trace_id,
+    procedure = tostring(['attributes.custom']['procedure']),
+    duration_ms = todouble(['attributes.custom']['durationMs'])
+| sort by _time asc
+```
+
+Match each record by `trace_id` and `procedure` against the parsed `trpc.slow_request` summary
+and the queue attribution in [#3712](https://github.com/Asherlc/dofek/pull/3712). Subtract a queue
+wait from a chart read duration only when that wait is uniquely matched to that read. Context
+source discovery can also queue before the timer starts. Coalesced reads share one queue
+acquisition.
+
+A missing record is inconclusive. It may reflect a cache hit or a denied request before the store
+read, an older serving build, or missing logs.
 
 ## Traefik server-error access logs
 

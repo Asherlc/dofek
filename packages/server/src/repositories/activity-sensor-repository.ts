@@ -6,6 +6,7 @@ import { BaseRepository } from "../lib/base-repository.ts";
 import { activityOriginFromColumns } from "../models/activity-origin.ts";
 import { ActivitySourceAttribution } from "../models/activity-source-attribution.ts";
 import { buildActivitySourceTree } from "../models/activity-source-tree.ts";
+import { measureActivityChartRead } from "./activity-chart-read-timing.ts";
 import { listActivityHardware } from "./activity-hardware-repository.ts";
 import { getActivityMetricSources } from "./activity-metric-sources-repository.ts";
 import { activityDetailRowSchema, streamPointRowSchema } from "./activity-repository-schemas.ts";
@@ -55,9 +56,11 @@ export class ActivitySensorRepository extends BaseRepository {
     maxPoints: number,
     sources?: ActivityMetricSourceSelection,
   ): Promise<StreamPoint[]> {
-    const rows = await (sources && Object.keys(sources).length > 0
-      ? store.getStream(window, maxPoints, sources)
-      : store.getStream(window, maxPoints));
+    const rows = await measureActivityChartRead(() =>
+      sources && Object.keys(sources).length > 0
+        ? store.getStream(window, maxPoints, sources)
+        : store.getStream(window, maxPoints),
+    );
     return rows.map((row) => new StreamPoint(streamPointRowSchema.parse(row)));
   }
 
@@ -111,9 +114,13 @@ export class ActivitySensorRepository extends BaseRepository {
     window: ActivitySensorWindow,
     heartRateSourceId?: string,
   ): Promise<import("@dofek/zones/zones").ActivityHrZone[]> {
-    return heartRateSourceId
-      ? getActivitySourceHrZones(store, window, heartRateSourceId)
-      : mapHrZones(await store.getHeartRateZoneSeconds(window));
+    if (heartRateSourceId) {
+      return measureActivityChartRead(() =>
+        getActivitySourceHrZones(store, window, heartRateSourceId),
+      );
+    }
+    const rows = await measureActivityChartRead(() => store.getHeartRateZoneSeconds(window));
+    return mapHrZones(rows);
   }
 
   async getPowerZones(

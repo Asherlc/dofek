@@ -108,6 +108,20 @@
   correct, the next cycle is fresh and has a new reservation, readiness is
   healthy and sink offsets keep moving.
 
+## 2026-12-14 (UTC) — Slow progress checks during provider sync
+
+- **Evidence and impact.** At 04:57:18 UTC, Axiom recorded a successful
+  531 ms request with two `sync.syncStatus` calls and no matching child
+  spans. The next 19 status-only requests took 7–21 ms. When resuming a job, the
+  [web](../packages/web/src/components/DataSourcesPanel.tsx#L264-L285) and
+  [mobile](../packages/mobile/app/providers/index.tsx#L351-L387) provider
+  lists show initial progress from `activeSyncs`. Later updates wait for
+  `syncStatus`. We cannot tell whether someone tapped Sync or saw a delay.
+- **Cause.** Unknown. The affected release predates #3712, so it recorded no slow request summary to attribute the delay. #3712 on main measures whole procedures but lacks per-call phase timings for `sync.syncStatus`.
+- **Remaining risk.** These timings help diagnose future delays. No mitigation
+  has been applied, so the delay may recur.
+- **Follow-up.** `sync.syncStatus` now records bounded per-call phase timings (`lookupMs`, `progressMs`, `invalidateMs`, and normalized `status`) in the slow-request summary, omitting unattempted fields and excluding identifiers, user data, provider names, error messages, and progress values. See the [status handler](../packages/server/src/routers/sync.ts) and [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests). At the next occurrence, compare the two calls against shared setup and siblings.
+
 ## 2026-12-13 (UTC) — PostgreSQL ran out of memory during an Insights read
 
 - **Symptoms and evidence.** At 03:51:44 UTC a 2 GiB memory limit killed a
@@ -43927,6 +43941,24 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   by trace with the slow procedure and existing queue waits, and compare
   visibility with overlapping totals and types (including queue time). See
   the [loading performance runbook](performance/loading-performance-runbook.md).
+
+## 2026-12-14 (UTC) — Activity Detail chart reads lacked final-read timing
+
+- **Evidence.** Axiom recorded three uncached Activity Detail batches at 04:40:30, 04:57:13, and 04:59:54 UTC on
+  sample `3d96bacbb`, which preceded [#3712](https://github.com/Asherlc/dofek/pull/3712) merging later on main. Batch
+  totals were 2,233 ms and 1,342 ms, with stream, hrZones, and heartRateContext durations of 2,202/946/1,743 ms
+  (3 acquisitions, max wait 467 ms) and 1,304/1,311/813 ms (3 acquisitions, max 615 ms). The third group is a mixed
+  trace with stream, hrZones, and heartRateContext durations of 1,978/1,845/1,440 ms and 14 acquisitions across the
+  trace (max 1,179 ms), with no batch total supplied. Nearby hits were 16 ms.
+  Both clients gate initial charts on source selection and retain previous data, so rendering impact is unknown. No
+  child spans or Axiom slow summaries were retained.
+- **Cause unresolved.** Queueing is established, but time cannot yet be attributed to the final chart read versus
+  preceding work.
+- **Measurement added.** The server now emits one `activity.chart_read` per attempted final chart store read in
+  `activity.stream`, `activity.hrZones`, and `activity.heartRateContext`, carrying only `procedure` and `durationMs`,
+  with failures logged and still rejecting unchanged. See the [Axiom runbook](axiom-observability-runbook.md#activity-detail-chart-reads).
+- **Follow-up.** After release, correlate `activity.chart_read` by `trace_id` and `procedure` against
+  `trpc.slow_request` totals and `clickhouse.queue_wait` on the same trace, following the runbook.
 
 ## 2026-12-13 (UTC) — iPhone provider counts rejected before the count read
 
