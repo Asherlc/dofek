@@ -1,6 +1,7 @@
 import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it, vi } from "vitest";
-import { ActivityRepository } from "./activity-repository.ts";
+import type { AccessWindow } from "../billing/entitlement.ts";
+import { ActivityRepository, type ActivitySensorWindowRequests } from "./activity-repository.ts";
 import { getActivityMapReadiness } from "./activity-route-preview.ts";
 import { ActivitySensorRepository } from "./activity-sensor-repository.ts";
 
@@ -557,6 +558,128 @@ describe("ActivityRepository", () => {
       const windowQuery = dialect.sqlToQuery(execute.mock.calls[1]?.[0]);
       expect(windowQuery.sql).toContain("WHERE a.id =");
       expect(windowQuery.params).toEqual(expect.arrayContaining(["canonical-id", "user-1"]));
+    });
+  });
+
+  describe("shared sensor window requests", () => {
+    const limitedAccess: AccessWindow = {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2024-01-01",
+      endDateExclusive: "2024-02-01",
+    };
+
+    function makeSharedRepository(
+      execute: ReturnType<typeof vi.fn>,
+      requests?: ActivitySensorWindowRequests,
+      options: { userId?: string; timezone?: string; accessWindow?: AccessWindow } = {},
+    ) {
+      return new ActivityRepository(
+        { execute },
+        options.userId ?? "user-1",
+        options.timezone ?? "UTC",
+        options.accessWindow,
+        undefined,
+        requests,
+      );
+    }
+
+    it("shares one in-flight lookup for identical concurrent consumers in one request", async () => {
+      const execute = vi.fn().mockResolvedValue([]);
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      const results = await Promise.all([
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+        makeSharedRepository(execute, requests).getActivityMemberIds("member-id"),
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+      ]);
+
+      expect(results).toEqual([null, null, null, null]);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(requests.size).toBe(0);
+
+      await expect(
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+      ).resolves.toBeNull();
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(requests.size).toBe(0);
+    });
+
+    it("does not share across separate request maps", async () => {
+      const execute = vi.fn().mockResolvedValue([]);
+
+      const results = await Promise.all([
+        makeSharedRepository(execute, new Map()).findSensorWindow("member-id"),
+        makeSharedRepository(execute, new Map()).findSensorWindow("member-id"),
+      ]);
+
+      expect(results).toEqual([null, null]);
+      expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not conflate distinct requested ids", async () => {
+      const execute = vi.fn().mockResolvedValue([]);
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      const results = await Promise.all([
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+        makeSharedRepository(execute, requests).findSensorWindow("alias-id"),
+      ]);
+
+      expect(results).toEqual([null, null]);
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(requests.size).toBe(0);
+    });
+
+    it("does not share across users, timezones, or access windows sharing one map", async () => {
+      const execute = vi.fn().mockResolvedValue([]);
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      const results = await Promise.all([
+        makeSharedRepository(execute, requests, { userId: "user-1" }).findSensorWindow("member-id"),
+        makeSharedRepository(execute, requests, { userId: "user-2" }).findSensorWindow("member-id"),
+        makeSharedRepository(execute, requests, { timezone: "Europe/Berlin" }).findSensorWindow(
+          "member-id",
+        ),
+        makeSharedRepository(execute, requests, {
+          accessWindow: limitedAccess,
+        }).findSensorWindow("member-id"),
+      ]);
+
+      expect(results).toEqual([null, null, null, null]);
+      expect(execute).toHaveBeenCalledTimes(4);
+      expect(requests.size).toBe(0);
+    });
+
+    it("propagates a shared failure to all waiters and retries after cleanup", async () => {
+      const failure = new Error("synthetic lookup failure");
+      const execute = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue([]);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const repos = [0, 1, 2, 3].map(() => makeSharedRepository(execute, requests));
+
+      const settled = await Promise.allSettled(
+        repos.map((repo) => repo.findSensorWindow("member-id")),
+      );
+
+      expect(settled.map((result) => result.status)).toEqual([
+        "rejected",
+        "rejected",
+        "rejected",
+        "rejected",
+      ]);
+      for (const result of settled) {
+        if (result.status === "rejected") expect(result.reason).toBe(failure);
+      }
+      expect(execute).toHaveBeenCalledOnce();
+      expect(requests.size).toBe(0);
+
+      await expect(
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+      ).resolves.toBeNull();
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(requests.size).toBe(0);
     });
   });
 

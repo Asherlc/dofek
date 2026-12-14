@@ -175,6 +175,7 @@ vi.mock("react-native", () => ({
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: mockPush, replace: mockReplace }),
   useLocalSearchParams: (...args: unknown[]) => mockUseLocalSearchParams(...args),
+  useIsFocused: () => true,
 }));
 
 vi.mock("../../theme", () => ({
@@ -313,6 +314,7 @@ vi.mock("../../lib/expo-uploadable-file", () => ({
 
 vi.mock("../../lib/telemetry", () => ({
   captureException: vi.fn(),
+  captureDisplayWait: vi.fn(),
 }));
 
 const mockIsHealthKitAvailable = vi.fn().mockReturnValue(true);

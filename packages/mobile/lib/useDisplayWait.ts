@@ -14,7 +14,7 @@ function isFocused() {
 
 export function useDisplayWait(
   surface: DisplayWaitSurface,
-  query: DisplayWaitQuery,
+  query: DisplayWaitQuery | undefined,
   usable: boolean,
   mode?: string,
 ): void {
@@ -22,9 +22,19 @@ export function useDisplayWait(
   const screenFocused = useIsFocused();
   const tracker = useMemo(() => createDisplayWait(surface, captureDisplayWait), [surface]);
   const state = focused && screenFocused ? (usable ? "refresh" : "waiting") : "inactive";
-  const { status, fetchStatus, isPlaceholderData } = query;
   useEffect(() => {
-    tracker.update({ state, status, fetchStatus, isPlaceholderData, mode });
-  }, [tracker, state, status, fetchStatus, isPlaceholderData, mode]);
+    if (query === undefined) {
+      tracker.close();
+      return;
+    }
+    const { status, fetchStatus, isPlaceholderData } = query;
+    tracker.update({
+      state,
+      status,
+      fetchStatus,
+      isPlaceholderData,
+      mode,
+    });
+  }, [tracker, state, query, mode]);
   useEffect(() => () => tracker.close(), [tracker]);
 }

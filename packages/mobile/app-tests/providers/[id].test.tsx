@@ -257,6 +257,7 @@ vi.mock("expo-router", () => ({
     push: mockPush,
   }),
   useLocalSearchParams: (...args: unknown[]) => mockUseLocalSearchParams(...args),
+  useIsFocused: () => true,
 }));
 
 vi.mock("../../lib/health-kit-manual-sync-context", async () => {
@@ -461,6 +462,7 @@ vi.mock("../../lib/trpc", () => ({
 
 vi.mock("../../lib/telemetry", () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
+  captureDisplayWait: vi.fn(),
 }));
 
 vi.mock("../../modules/health-kit", async () => {

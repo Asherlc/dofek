@@ -483,6 +483,7 @@ vi.mock("../../lib/useTodayQueryDate", () => ({
 
 vi.mock("../../lib/telemetry", () => ({
   captureException: mockCaptureException,
+  captureDisplayWait: vi.fn(),
 }));
 
 vi.mock("../../lib/units", () => ({
