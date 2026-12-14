@@ -1,6 +1,6 @@
 import { getOAuthRedirectUri } from "dofek/auth/oauth";
 import { ProviderConnectionError } from "dofek/providers/auth-errors";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   getMobileAuthExchangeStoreRef,
   getPendingEmailSignupStoreRef,
@@ -3913,13 +3913,16 @@ describe("createAuthRouter", () => {
 
     it("returns 500 when validateNativeAppleCallback throws", async () => {
       vi.mocked(isNativeAppleConfigured).mockReturnValue(true);
-      vi.mocked(validateNativeAppleCallback).mockRejectedValue(new Error("Invalid code"));
+      const testError = new Error("Invalid code with sensitive data");
+      vi.mocked(validateNativeAppleCallback).mockRejectedValueOnce(testError);
       const { app } = createTestApp();
       const res = await request(app, "post", "/auth/apple/native", {
         formBody: { authorizationCode: "bad-code" },
       });
       expect(res.status).toBe(500);
       expect(res.body).toContain("Apple Sign In failed");
+      expect(vi.mocked(logger.error).mock.calls).toEqual([["[auth] Native Apple Sign In failed"]]);
+      expect(vi.mocked(captureException).mock.calls).toEqual([[testError]]);
       vi.mocked(isNativeAppleConfigured).mockReturnValue(false);
     });
 
@@ -3932,6 +3935,83 @@ describe("createAuthRouter", () => {
       });
       expect(res.status).toBe(400);
       expect(res.body).toContain("authorizationCode");
+      vi.mocked(isNativeAppleConfigured).mockReturnValue(false);
+    });
+
+    it.each([
+      {
+        name: "slow Apple validation",
+        appleValidationMs: 1000.4,
+        identityLookupMs: 10,
+        transactionNonSessionMs: 30,
+        sessionCreationMs: 20.6,
+        transactionMs: 51,
+      },
+      {
+        name: "slow local processing",
+        appleValidationMs: 10,
+        identityLookupMs: 500,
+        transactionNonSessionMs: 500,
+        sessionCreationMs: 300,
+        transactionMs: 800,
+      },
+    ])("logs timing breakdown with $name", async (profile) => {
+      vi.mocked(isNativeAppleConfigured).mockReturnValue(true);
+
+      let currentTime = 1000;
+      const performanceNow = vi.spyOn(performance, "now").mockImplementation(() => currentTime);
+      onTestFinished(() => {
+        performanceNow.mockRestore();
+      });
+
+      vi.mocked(validateNativeAppleCallback).mockImplementationOnce(async () => {
+        currentTime += profile.appleValidationMs;
+        return {
+          revocationCredential: { clientId: "id", refreshToken: "ref" },
+          user: {
+            sub: "apple-1",
+            email: "alice@icloud.com",
+            emailVerified: true,
+            name: null,
+            groups: null,
+          },
+        };
+      });
+
+      vi.mocked(findExistingUserId).mockImplementationOnce(async () => {
+        currentTime += profile.identityLookupMs;
+        return "user-1";
+      });
+
+      vi.mocked(resolveOrCreateUser).mockImplementationOnce(async () => {
+        currentTime += profile.transactionNonSessionMs;
+        return { userId: "user-1", isNewUser: false };
+      });
+
+      vi.mocked(createSession).mockImplementationOnce(async () => {
+        currentTime += profile.sessionCreationMs;
+        return { sessionId: "sess-1", userId: "user-1", expiresAt: new Date("2027-01-01") };
+      });
+
+      const { app } = createTestApp();
+      const res = await request(app, "post", "/auth/apple/native", {
+        formBody: { authorizationCode: "native-code" },
+      });
+
+      expect(res.status).toBe(200);
+      expect(JSON.parse(res.body)).toEqual({ session: "sess-1", isNewUser: false });
+      expect(vi.mocked(logger.info).mock.calls).toEqual([
+        [
+          "[auth] Native Apple Sign In succeeded",
+          {
+            appleValidationMs: Math.round(profile.appleValidationMs),
+            identityLookupMs: profile.identityLookupMs,
+            transactionMs: profile.transactionMs,
+            sessionCreationMs: Math.round(profile.sessionCreationMs),
+          },
+        ],
+      ]);
+
       vi.mocked(isNativeAppleConfigured).mockReturnValue(false);
     });
   });

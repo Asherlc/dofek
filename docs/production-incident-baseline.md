@@ -1,5 +1,36 @@
 # Production Incident Baseline
 
+## 2026-12-13 (UTC) — PostgreSQL ran out of memory during an Insights read
+
+- **Symptoms and evidence.** At 03:51:44 UTC a 2 GiB memory limit killed a
+  PostgreSQL backend using 780792 KiB anonymous RSS while a second backend used
+  528392 KiB anonymous RSS. The kernel reported `CONSTRAINT_MEMCG` and
+  PostgreSQL reported signal 9. Connection losses followed before recovery.
+  People lost web queries and background jobs were interrupted. At 03:51:45 UTC
+  Sentry recorded 10 issues on `3d96bacbb`. Axiom recorded worker and live sink
+  terminations and two overlapping `insights.compute` calls lasting 27831 ms
+  and 17264 ms.
+- **Cause.** The failed projection and its two date bounds match the nutrition
+  read in [InsightsRepository](../packages/server/src/repositories/insights-repository.ts).
+  The exact backend to request association and the work behind the second
+  backend remain unknown. A local PostgreSQL 18.3 reproduction of the
+  [0207](../drizzle/0207_nutrition_resolution_work.sql) per-entry count that
+  expands field and visibility edit history produced 44,648 Recursive Union
+  loops for 40 entries and 40 targets in the
+  [integration test](../packages/server/src/repositories/insights-nutrition.integration.test.ts).
+- **Fix.** The targeted forward-only
+  [migration 0210](../drizzle/0210_nutrition_nutrient_identity.sql) narrows the
+  nutrient view source. The nutrient lookup now matches each food entry to its
+  edit history by account, provider and record key. It no longer walks
+  unrelated field and visibility edits for every lookup. Nutrient overrides and
+  source attribution remain unchanged. After the migration, the previously
+  failing test passed locally within the 3,440 loop ceiling and all 41 focused
+  integration tests passed locally.
+- **Follow-up.** After `release`, verify the Axiom `insights.nutrition_read`
+  `durationMs` and `outcome` values. Subtract `durationMs` from completion time
+  to compare outstanding reads and note that duration includes pool wait. Check
+  memory kills and connection losses.
+
 2026-12-12 18:12:46 UTC. [Terraform Apply](https://github.com/Asherlc/dofek/actions/runs/49008206224/job/150741532020)
 failed with first fatal "Failed to request discovery document" while getting
 https://app.terraform.io/.well-known/terraform.json after 4 attempts. The stack
@@ -14,6 +45,80 @@ receipt 8499735804 was marked inactive using the
 118 records were rechecked with none unresolved. HCP reachability remains open
 before infrastructure releases. The data PR had no infrastructure diff from the
 live release, and the canonical web-stack is available if HCP is unavailable.
+
+## 2026-12-13 (UTC) — WHOOP simulator bridge test missed callbacks in CI
+
+- **Impact and evidence.** The mobile gate and overall CI gate failed. No
+  production impact was demonstrated. The **Test WHOOP Expo bridge in
+  Simulator** step ran `pnpm --filter dofek-mobile test:ios:bridge 27.2`.
+  The first fatal line was `WhoopURLSessionTransportTests.swift:209`
+  "Asynchronous wait failed" after 1 second for the Account task canceled
+  case. Four consecutive tests missed callbacks.
+  [Failed job](https://github.com/Asherlc/dofek/actions/runs/49134038910/job/151144180118) ·
+  [Result artifact](https://github.com/Asherlc/dofek/actions/runs/49134038910/artifacts/16685912374).
+  The run passed 47 of 51 tests.
+- **Timing.** All five SDK fixture DNS errors happened before the transport
+  tests. Only the final task errors clustered 22–42 seconds later near
+  callback recovery.
+- **What is proven.** Five cleanup tests attempted SDK network traffic.
+  The log-only recorder let two synthetic errors reach the SDK transport
+  and the guard prevented external delivery.
+- **Cause unresolved.** The cause of the callback delay remains unknown.
+- **Fix and validation.** The SDK test fixture is now isolated so it
+  captures both errors and fails on any unexpected network send.
+  [Sentry test helpers](../packages/mobile/modules/whoop-ble/ios/BridgeTests/sentry-test-helpers.swift) ·
+  [Transport test helpers](../packages/mobile/modules/whoop-ble/ios/BridgeTests/transport-test-helpers.swift) ·
+  [Transport tests](../packages/mobile/modules/whoop-ble/ios/BridgeTests/WhoopURLSessionTransportTests.swift).
+  Locally on 27.0 all 51 tests passed with no SDK requests. Production
+  code and timeout limits are unchanged.
+- **Next occurrence.** Filter exported test stdout for only the
+  `WHOOP bridge transport` markers. Group them by the random test-only
+  label. Compare `startLoading`, `taskState=2` for cancellation or
+  `taskState=3` for completed, `responseFinished` as protocol handoff
+  only, and `stopLoading` with the XCTest failures. Do not record raw
+  request URLs or payloads or identifiers.
+
+## 2026-12-12 (UTC) — MCP tools/call latency lacked a stage breakdown
+
+- **Evidence.** Between 08:02 and 16:03 UTC, 12 completed MCP `tools/call`
+  calls recorded HTTP durations of 513–1,713 ms. The `mcp.request` log range
+  for the same calls was 513–1,710 ms. The observed queue waits were at most
+  1 ms and no matching spans were retained. Caller purpose and user impact
+  are unknown.
+- **Instrumentation.** Terminal `mcp.request` logs now add only reached
+  `pre_tool_ms`, `tool_ms` and `post_tool_ms` stages for `tools/call`. Marks
+  wrap the shared tool callback in
+  [authorized-tool.ts](../packages/server/src/mcp/authorized-tool.ts) and use
+  the existing finish/abort logging in
+  [route.ts](../packages/server/src/mcp/route.ts). Regression coverage is in
+  [route-lifecycle.test.ts](../packages/server/src/mcp/route-lifecycle.test.ts).
+- **Next check.** After release, inspect the next slow completed `tools/call`
+  events to classify whether time fell before, inside or after the callback.
+  An abort inside the callback should show elapsed `tool_ms` without
+  `post_tool_ms`.
+
+## 2026-12-12–13 (UTC) — MCP OAuth callback timing was opaque
+
+- **Symptoms and impact.** Axiom web completions recorded three authorization
+  redirects at 209 ms (2026-12-12 11:19:21 UTC), 290 ms (21:42:30 UTC), and
+  234 ms (2026-12-13 05:15:07 UTC), and one successful token exchange at
+  188 ms (2026-12-12 15:26:52 UTC). No user-visible delay was reported; the
+  only gap was that these totals could not be split between issuer work and
+  local persistence.
+- **Root cause.** Unresolved. No matching persisted spans were found, and the
+  callback remainder includes issuer middleware and external metadata work, so
+  neither a storage nor an issuer bottleneck is proven.
+- **Fix.** Added privacy-safe `mcp.oidc.timing` telemetry for the fixed
+  `/authorize`, `/authorize/:uid`, and `/token` callbacks (see
+  [MCP authorization timing](mcp.md)). For the general web completion log,
+  those paths no longer have their query string parsed or carried into the
+  log; for the HTTP-duration metric, which already excluded the query
+  string, the route label is now the same fixed path instead of the raw
+  resume path, so the dynamic `:uid` value no longer becomes a label. No
+  authorization, protocol, session, or database behavior changed.
+- **Remaining risk and follow-up.** Compare `oidc_duration_ms` with
+  `oidc_persistence_ms` by route and outcome at the next slow occurrence; do
+  not tune storage or issuer settings from the pre-telemetry totals alone.
 
 ## 2026-12-12 (UTC) — Analytics worker blocked the live sink and provider inventory counts diverged
 
@@ -212,6 +317,25 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   waited in the dashboard queue. After a release, compare foreground delivery,
   the same count query's wait and execution time, and dashboard queue wait.
   [Loading performance runbook](performance/loading-performance-runbook.md).
+
+## 2026-12-13 (UTC) — Slow native Apple sign-in, bottleneck unknown
+
+- **Evidence.** A native Apple sign-in succeeded in 1024 ms at 03:51:16.811 UTC
+  with no retained child spans. A later success at 06:32:57 UTC took 375 ms
+  logged (376 ms trace, 298 ms outbound). Existing logs timed only the whole
+  operation, so the slow stage was not identifiable. No client-side cause
+  beyond the server wait was established.
+- **Diagnostics added.** The [native Apple handler](../packages/server/src/routes/auth/apple-native.ts)
+  now logs rounded `appleValidationMs` (Apple exchange plus local signing and
+  parsing), `identityLookupMs`, `transactionMs`, and `sessionCreationMs`
+  on success, with fixed messages that carry no account ID or raw error text.
+  `transactionMs` covers the whole fenced transaction including both
+  write-fence locks, user resolution, session creation, and commit, and
+  `sessionCreationMs` is the nested session portion of it.
+- **Follow-up.** The bottleneck is still unknown. After release, check the
+  next slow occurrence in `dofek-web` success events by projecting the four
+  numeric fields from `attributes.custom` and comparing them with a normal
+  sign-in.
 
 ## 2026-12-11 UTC — Slow session check during a mobile Settings load
 
@@ -488,6 +612,35 @@ server pause still needs independent confirmation.
   · [PR #3655](https://github.com/Asherlc/dofek/pull/3655)
   · [Verified production rollout](https://github.com/Asherlc/dofek/actions/runs/48378622779/job/148583057417).
 
+## 2026-12-13 — iPhone freeze telemetry for DOFEK-MOBILE-1P and DOFEK-MOBILE-3G
+
+- **Reported behavior.** During each reported freeze, the iPhone app briefly
+  stopped responding to input. The reports do not establish which action was
+  interrupted. No mitigation or fix for either freeze is verified. This
+  change adds diagnostics only.
+- **Evidence and unresolved cause.** No root cause is established for either
+  freeze. DOFEK-MOBILE-1P on 1d0ccca98 surfaced a system event-loop wait
+  about six seconds after app start before #3634. DOFEK-MOBILE-3G on
+  386218351 included app_hang_timeline and a roughly 1.07 s MetricKit hang,
+  with UI frames but no confirmed blocking operation. DOFEK-MOBILE-1P
+  predates the lifecycle/route timeline, and DOFEK-MOBILE-3G's report window
+  and timeline use different clocks, so overlap cannot be inferred from the
+  existing reports.
+- **Telemetry added.** Startup phases (`javascript`, `authentication`,
+  `splash-hide`), real `service-bootstrap` work from the root layout, and
+  actual foreground-focus processing now record bounded latest start/end
+  offsets on the existing per-launch hang timeline. Generic startup
+  telemetry excludes `service-bootstrap`, and the synthetic skipped
+  service bootstrap emits nothing. See [app hang telemetry](../packages/mobile/modules/app-hang-telemetry/README.md#javascript-phases).
+- **Interpretation limits.** A start with no end at capture is a lead, not
+  proof of a blocked phase; writes are receipt-ordered but queued, only the
+  latest interval per phase is kept, and previous-process MetricKit reports
+  omit the timeline under Sentry Cocoa 9.34.0's scope guard
+  ([module README](../packages/mobile/modules/app-hang-telemetry/README.md#interpretation-limits)).
+- **Follow-up.** A new native build is required; do not ship this JavaScript
+  to older runtimes via OTA. After release, check the next DOFEK-MOBILE-1P/3G
+  event for same-process phase intervals before attributing a cause.
+
 ## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
 
 - **Impact and evidence.** The **Run SwiftLint** step for PR #3634 ran
@@ -584,6 +737,25 @@ server pause still needs independent confirmation.
   blocks later versions until an operator resolves it in App Store Connect.
   [Deployment runbook](../deploy/README.md#app-store-submission) ·
   [Apple's new-version requirements](https://developer.apple.com/help/app-store-connect/update-your-app/create-a-new-version).
+
+## 2026-12-13 — WHOOP mobile upload disconnects and timeouts
+
+- **Impact and evidence.** DOFEK-MOBILE-2K lost connection with `-1005` and
+  DOFEK-MOBILE-2M timed out with `-1001`. In the 14-day logs, there were 192
+  connection losses and 30 timeouts, and 4 of those timeouts had no request
+  start. The cause remains unknown.
+- **Change and validation.** The final URLSession transaction now also reports
+  domain-lookup, connect, and secure-connection start/end times in Unix
+  milliseconds plus request/response header byte totals (including preserved
+  zeros) on the existing failed/recovered attempt log only. Ordinary success
+  stays quiet. Focused synthetic interrupted, recovered, partial, and reused
+  projections were validated in XCTest (full `swift test`, 422 tests) before
+  release. See
+  [correlating an interrupted upload](whoop-ble-protocol.md#correlating-an-interrupted-upload).
+- **Remaining risk and follow-up.** Verify in the next release by joining
+  `uploadAttemptId` phase gaps to origin/Cloudflare response evidence and
+  server publication for the same attempts. Do not classify a cause from
+  absent client phases alone.
 
 ## 2026-12-07 — WHOOP uploads recovered after iOS connection loss
 
@@ -43258,24 +43430,17 @@ mutation score to 100%. Both real migration tests passed.
   of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
   during the next peak and compare them with the pool gauges.
 
-## 2026-12-13 — WHOOP mobile upload disconnects and timeouts
+## 2026-12-13 (UTC) — WHOOP startup reported a cancelled setup
 
-- **Impact and evidence.** DOFEK-MOBILE-2K lost connection with `-1005` and
-  DOFEK-MOBILE-2M timed out with `-1001`. In the 14-day logs, there were 192
-  connection losses and 30 timeouts, and 4 of those timeouts had no request
-  start. The cause remains unknown.
-- **Change and validation.** The final URLSession transaction now also reports
-  domain-lookup, connect, and secure-connection start/end times in Unix
-  milliseconds plus request/response header byte totals (including preserved
-  zeros) on the existing failed/recovered attempt log only. Ordinary success
-  stays quiet. Focused synthetic interrupted, recovered, partial, and reused
-  projections were validated in XCTest (full `swift test`, 422 tests) before
-  release. See
-  [correlating an interrupted upload](whoop-ble-protocol.md#correlating-an-interrupted-upload).
-- **Remaining risk and follow-up.** Verify in the next release by joining
-  `uploadAttemptId` phase gaps to origin/Cloudflare response evidence and
-  server publication for the same attempts. Do not classify a cause from
-  absent client phases alone.
+One iOS error came from a retired WHOOP startup. No user impact was confirmed.
+The [upload session](../packages/mobile/lib/whoop-upload-session.ts) threw when
+a newer setup or cleanup took over. The report cannot distinguish those triggers.
+
+The app now checks for cancellation before and after native setup. The
+[caller](../packages/mobile/lib/background-whoop-ble-sync.ts) skips collection
+and background delivery until configuration succeeds. [Overlap tests](../packages/mobile/lib/background-whoop-ble-sync.test.ts)
+reproduced the false error and verified that only the current setup proceeds.
+Check the next iOS build for recurrence and confirm genuine failures remain visible.
 
 ## 2026-12-13 (UTC) — iPhone provider counts rejected before the count read
 
@@ -43304,3 +43469,22 @@ mutation score to 100%. Both real migration tests passed.
   status while counts are held. Verify provider counts load after
   the next mobile release and that no further 400 responses occur
   for this procedure.
+
+## 2026-12-13 (UTC) — WHOOP encryption timeout misclassified as disconnect
+
+- **Impact and evidence.** An active init joined an automatic connection.
+  The native journal showed `CBErrorDomain` code 15 while `connecting`,
+  before service discovery, and streaming was subsequently reached.
+  The handler classified code 15 as `DISCONNECTED` instead of the
+  existing link-timeout classification. No sustained streaming is claimed.
+- **Cause.** Apple defines this code as
+  [encryption timeout](https://developer.apple.com/documentation/corebluetooth/cberror-swift.struct/code/encryptiontimedout),
+  but the handler mapped only connection-timeout code 6 in
+  `CBErrorDomain` to `.coreBluetoothTimeout`.
+- **Fix.** Map code 15 in `CBErrorDomain` to the existing
+  `.coreBluetoothTimeout` classification in
+  [WhoopBleConnectionManager+CoreBluetooth.swift](../packages/mobile/modules/whoop-ble/ios/WhoopBleConnectionManager+CoreBluetooth.swift),
+  preserving other errors, timing, and recovery.
+- **Follow-up.** Pending native release and field verification: after
+  release, confirm code 15 is classified as the existing link timeout
+  and that streaming is reached after such an interruption.

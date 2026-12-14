@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { sql } from "drizzle-orm";
 import type express from "express";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { createApp } from "../index.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
+import { logger } from "../logger.ts";
 import { makeMockSensorStore } from "../routers/test-helpers.ts";
 import { createMcpOidcAdapter } from "./oidc/adapter.ts";
 
@@ -103,7 +104,17 @@ describe("MCP oidc-provider authorization server", () => {
       code_challenge_method: "S256",
     }).toString();
 
-    const response = await fetch(authorizeUrl, { redirect: "manual" });
+    const timingSpy = vi.spyOn(logger, "info");
+    let response: Response;
+    try {
+      response = await fetch(authorizeUrl, { redirect: "manual" });
+      expect(timingSpy).toHaveBeenCalledWith(
+        "mcp.oidc.timing",
+        expect.objectContaining({ oidc_route: "authorize", oidc_outcome: "interaction_started" }),
+      );
+    } finally {
+      timingSpy.mockRestore();
+    }
     expect(response.status).toBe(303);
     const interactions = await executeWithSchema(
       context.db,
@@ -159,22 +170,33 @@ describe("MCP oidc-provider authorization server", () => {
         600,
       );
       try {
-        const response = await fetch(`${baseUrl}/token`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/x-www-form-urlencoded",
-            "x-forwarded-proto": "https",
-          },
-          body: new URLSearchParams({
-            grant_type: "authorization_code",
-            client_id: clientId,
-            code,
-            code_verifier: verifier,
-            redirect_uri: redirectUri,
-            resource,
-          }),
-        });
-        const body = await response.json();
+        const timingSpy = vi.spyOn(logger, "info");
+        let response: Response;
+        let body: unknown;
+        try {
+          response = await fetch(`${baseUrl}/token`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/x-www-form-urlencoded",
+              "x-forwarded-proto": "https",
+            },
+            body: new URLSearchParams({
+              grant_type: "authorization_code",
+              client_id: clientId,
+              code,
+              code_verifier: verifier,
+              redirect_uri: redirectUri,
+              resource,
+            }),
+          });
+          body = await response.json();
+          expect(timingSpy).toHaveBeenCalledWith(
+            "mcp.oidc.timing",
+            expect.objectContaining({ oidc_route: "token", oidc_outcome: "grant_success" }),
+          );
+        } finally {
+          timingSpy.mockRestore();
+        }
         expect(response.status, JSON.stringify(body)).toBe(200);
         const { access_token, refresh_token } = z
           .object({ access_token: z.string(), refresh_token: z.string() })
