@@ -557,12 +557,16 @@ cause.
   [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests)
   (`trpc.slow_request`, per-procedure offsets and durations, `tailMs`, and
   the `trace_id` join) before attributing a cause.
-- **2026-12-14 follow-up.** Ten candidate requests fell below the planned
-  150 ms cutoff. No confirmed user impact or cause was established. See the
-  [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests)
-  in the runbook. Check the next occurrence after release before attributing
-  a cause. The summary now covers requests above 100 ms that contain a registered query.
-  Mutation-only requests still need at least 150 ms.
+- **2026-12-14 follow-up.** The
+  [Axiom completion log review](https://github.com/Asherlc/dofek/pull/3740)
+  found ten possible screen requests in the 101–149 ms range. User impact
+  and cause remain unconfirmed. In this range the summary requires a
+  recorded query. Mutation-only requests and requests that fail during
+  [context creation](../packages/server/src/index.ts#L426-L487) have no
+  summary in this range. At 150 ms or more,
+  [both are included](../packages/server/src/trpc-timing.ts#L81-L111).
+  After release, check the next occurrence using the
+  [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests).
 
 ## 2026-12-11 (UTC) — Daily pace curve timed out in ClickHouse
 
