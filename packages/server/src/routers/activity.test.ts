@@ -1384,6 +1384,7 @@ describe("activityRouter", () => {
 
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       try {
+        vi.advanceTimersByTime(100);
         await expect(caller.merge({ ids: groupIds })).resolves.toEqual({
           success: true,
           groupId: groupIds[0],
