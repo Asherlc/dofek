@@ -189,7 +189,14 @@ export const activityRouter = router({
     .input(z.object({ id: z.guid() }))
     .output(activityImagesOutputSchema)
     .query(async ({ ctx, input }) => {
-      const repository = new ActivityRepository(ctx.db, ctx.userId, ctx.timezone, ctx.accessWindow);
+      const repository = new ActivityRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        ctx.accessWindow,
+        undefined,
+        ctx.sensorWindowRequests,
+      );
       return getOwnedActivityImages(input.id, {
         members: (id) => repository.getActivityMemberIds(id),
         read: (ids) => listActivityImages(ctx.db, { userId: ctx.userId, memberActivityIds: ids }),
@@ -303,6 +310,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       );
       const points = await repo.getStream(input.id, input.maxPoints, input.sources);
       return points.map((point) => point.toDetail());
@@ -331,6 +339,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       );
       const window = await repo.findSensorWindow(input.id);
       if (!window) throw new TRPCError({ code: "NOT_FOUND", message: "Activity not found" });
@@ -362,6 +371,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       );
       const window = await repo.findSensorWindow(input.id);
       if (!window) {
@@ -380,6 +390,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       ).getHardware(input.id),
     ),
 
@@ -398,6 +409,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       ).getMetricSources(input.id, input.responseVersion),
     ),
 
@@ -417,6 +429,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       );
       return repo.getHrZones(input.id, input.heartRateSourceId);
     }),
@@ -431,6 +444,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       );
       const activity = await activityRepo.findById(input.id);
       if (!activity) {
@@ -484,6 +498,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       );
       const activity = await repository.findById(input.id);
       if (!activity) throw new TRPCError({ code: "NOT_FOUND", message: "Activity not found" });

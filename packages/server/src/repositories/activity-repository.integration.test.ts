@@ -1,5 +1,5 @@
-import { eq, sql } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { eq, type SQL, sql } from "drizzle-orm";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { persistClimbingLogEntries } from "../../../../src/db/climbing-log-sync.ts";
 import { activity } from "../../../../src/db/schema/activity.ts";
@@ -7,14 +7,29 @@ import { climb, climbingAttempt, climbingLogEntry } from "../../../../src/db/sch
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { ensureProvider } from "../../../../src/db/tokens.ts";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
 import { Activity } from "../models/activity.ts";
+import { activityRouter } from "../routers/activity.ts";
+import { activitySensorRotationRouter } from "../routers/activity-sensor-rotation.ts";
 import {
   createClickHouseTestActivitySensorReaderStore,
   getClickHouseTestClient,
 } from "../routers/clickhouse-integration-test-helpers.ts";
+import { ghostSessionsRouter } from "../routers/ghost-sessions.ts";
 import { makeMockSensorStore } from "../routers/test-helpers.ts";
-import { ActivityRepository, type ActivitySensorStore } from "./activity-repository.ts";
+import { router } from "../trpc.ts";
+import {
+  ActivityRepository,
+  type ActivitySensorStore,
+  type ActivitySensorWindowRequests,
+} from "./activity-repository.ts";
+
+const wiringRouter = router({
+  activity: activityRouter,
+  activitySensorRotation: activitySensorRotationRouter,
+  ghostSessions: ghostSessionsRouter,
+});
 
 describe("ActivityRepository detail source-tree evidence", () => {
   let context: TestContext;
@@ -784,5 +799,196 @@ describe("ActivityRepository stable activity id resolution", () => {
         resolved_from: ABSENT_ALIAS_ID,
       },
     ]);
+  });
+
+  describe("shared sensor window requests", () => {
+    const limitedAccess: AccessWindow = {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-01-01",
+      endDateExclusive: "2026-02-01",
+    };
+    const missingId = "70000000-0000-4000-8000-000000000099";
+    const otherMissingId = "70000000-0000-4000-8000-000000000098";
+
+    function countingDatabase() {
+      const counts = { execute: 0 };
+      const db = {
+        execute: (query: SQL) => {
+          counts.execute += 1;
+          return testContext.db.execute(query);
+        },
+      };
+      return { db, counts };
+    }
+
+    function sharedRepository(
+      db: ReturnType<typeof countingDatabase>["db"],
+      requests?: ActivitySensorWindowRequests,
+      accessWindow?: AccessWindow,
+    ) {
+      return new ActivityRepository(db, TEST_USER_ID, "UTC", accessWindow, undefined, requests);
+    }
+
+    function missingActivityCaller(requests: ActivitySensorWindowRequests) {
+      return wiringRouter.createCaller({
+        accountErasureRestoreLedger: {
+          findIntent: async () => null,
+          listIntentReferences: async () => [],
+          listIntentsForIdentities: async () => [],
+          recordIntent: async () => undefined,
+        },
+        db: testContext.db,
+        sensorStore: makeMockSensorStore(),
+        sensorWindowRequests: requests,
+        userId: TEST_USER_ID,
+        timezone: "UTC",
+      });
+    }
+
+    it("reads four times unshared but once shared for identical concurrent consumers", async () => {
+      const baseline = countingDatabase();
+      const baselineResults = await Promise.all([
+        sharedRepository(baseline.db).findSensorWindow(RESOLUTION_MEMBER_ID),
+        sharedRepository(baseline.db).findSensorWindow(RESOLUTION_MEMBER_ID),
+        sharedRepository(baseline.db).getActivityMemberIds(RESOLUTION_MEMBER_ID),
+        sharedRepository(baseline.db).findSensorWindow(RESOLUTION_MEMBER_ID),
+      ]);
+      expect(baseline.counts.execute).toBe(8);
+
+      const shared = countingDatabase();
+      const requests: ActivitySensorWindowRequests = new Map();
+      const sharedResults = await Promise.all([
+        sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_MEMBER_ID),
+        sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_MEMBER_ID),
+        sharedRepository(shared.db, requests).getActivityMemberIds(RESOLUTION_MEMBER_ID),
+        sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_MEMBER_ID),
+      ]);
+
+      expect(shared.counts.execute).toBe(2);
+      expect(sharedResults[0]).toMatchObject({
+        activityId: RESOLUTION_GROUP_ID,
+        userId: TEST_USER_ID,
+      });
+      expect(sharedResults[0]?.memberActivityIds).toEqual(
+        expect.arrayContaining([RESOLUTION_MEMBER_ID, RESOLUTION_SECOND_MEMBER_ID]),
+      );
+      expect(sharedResults[1]).toEqual(sharedResults[0]);
+      expect(sharedResults[3]).toEqual(sharedResults[0]);
+      expect(sharedResults[0]).toEqual(baselineResults[0]);
+      expect(sharedResults[2]).toEqual(baselineResults[2]);
+      expect(requests.size).toBe(0);
+
+      await sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_MEMBER_ID);
+      expect(shared.counts.execute).toBe(4);
+      expect(requests.size).toBe(0);
+    });
+
+    it("keys by exact requested id so member, alias, and group reads stay separate but equal", async () => {
+      const shared = countingDatabase();
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      const results = await Promise.all([
+        sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_GROUP_ID),
+        sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_MEMBER_ID),
+        sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_ALIAS_ID),
+      ]);
+      expect(shared.counts.execute).toBe(6);
+      expect(results[0]?.activityId).toBe(RESOLUTION_GROUP_ID);
+      expect(results[1]).toEqual(results[0]);
+      expect(results[2]).toEqual(results[0]);
+      expect(requests.size).toBe(0);
+    });
+
+    it("shares hidden cross-user and absent-group null results without leaking a window", async () => {
+      const crossUser = countingDatabase();
+      const crossUserRequests: ActivitySensorWindowRequests = new Map();
+      await expect(
+        Promise.all([
+          sharedRepository(crossUser.db, crossUserRequests).findSensorWindow(OTHER_MEMBER_ID),
+          sharedRepository(crossUser.db, crossUserRequests).findSensorWindow(OTHER_MEMBER_ID),
+        ]),
+      ).resolves.toEqual([null, null]);
+      expect(crossUser.counts.execute).toBe(1);
+
+      const absent = countingDatabase();
+      const absentRequests: ActivitySensorWindowRequests = new Map();
+      await expect(
+        Promise.all([
+          sharedRepository(absent.db, absentRequests).findSensorWindow(ABSENT_GROUP_ID),
+          sharedRepository(absent.db, absentRequests).getActivityMemberIds(ABSENT_GROUP_ID),
+        ]),
+      ).resolves.toEqual([null, null]);
+      expect(absent.counts.execute).toBe(2);
+      expect(absentRequests.size).toBe(0);
+    });
+
+    it("does not share between full and limited access windows in one map", async () => {
+      const shared = countingDatabase();
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      const results = await Promise.all([
+        sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_MEMBER_ID),
+        sharedRepository(shared.db, requests, limitedAccess).findSensorWindow(RESOLUTION_MEMBER_ID),
+      ]);
+      expect(shared.counts.execute).toBe(4);
+      expect(results[0]?.activityId).toBe(RESOLUTION_GROUP_ID);
+      expect(results[1]).toBeNull();
+      expect(requests.size).toBe(0);
+    });
+
+    it("shares one identity lookup across images, route, devices, and ghostSessions.get for a missing activity", async () => {
+      const requests: ActivitySensorWindowRequests = new Map();
+      const caller = missingActivityCaller(requests);
+      const execute = vi.spyOn(testContext.db, "execute");
+      try {
+        const settled = await Promise.allSettled([
+          caller.activity.images({ id: missingId }),
+          caller.activity.route({ id: missingId }),
+          caller.activitySensorRotation.devices({ id: missingId }),
+          caller.ghostSessions.get({ activityId: missingId }),
+        ]);
+
+        expect(settled.map((result) => result.status)).toEqual([
+          "rejected",
+          "rejected",
+          "rejected",
+          "rejected",
+        ]);
+        for (const result of settled) {
+          if (result.status === "rejected") {
+            expect(result.reason).toMatchObject({ code: "NOT_FOUND" });
+          }
+        }
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(requests.size).toBe(0);
+      } finally {
+        execute.mockRestore();
+      }
+    });
+
+    it("keeps distinct missing activity ids independent across images calls in one request", async () => {
+      const requests: ActivitySensorWindowRequests = new Map();
+      const caller = missingActivityCaller(requests);
+      const execute = vi.spyOn(testContext.db, "execute");
+      try {
+        const settled = await Promise.allSettled([
+          caller.activity.images({ id: missingId }),
+          caller.activity.images({ id: otherMissingId }),
+        ]);
+
+        expect(settled.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+        for (const result of settled) {
+          if (result.status === "rejected") {
+            expect(result.reason).toMatchObject({ code: "NOT_FOUND" });
+          }
+        }
+        expect(execute).toHaveBeenCalledTimes(2);
+        expect(requests.size).toBe(0);
+      } finally {
+        execute.mockRestore();
+      }
+    });
   });
 });
