@@ -20,7 +20,7 @@ function structuredError(code: string) {
 }
 
 async function expectReported(
-  error: Error,
+  error: unknown,
   queryKey: readonly unknown[],
   tags: Record<string, string>,
 ) {
@@ -106,6 +106,24 @@ describe("createAppQueryClient", () => {
     });
   });
 
+  it("structured error with data lacking code is OTHER_TRPC_ERROR", async () => {
+    const error = TRPCClientError.from({
+      error: { code: -32603, message: "synthetic", data: {} },
+    });
+    await expectReported(error, [["dailySummary", "summary2"], { type: "query", input: INPUT }], {
+      queryFailure: "OTHER_TRPC_ERROR",
+      trpcPath: "dailySummary.summary2",
+    });
+  });
+
+  it("non-Error thrown value is UNKNOWN", async () => {
+    await expectReported(
+      "synthetic thrown string",
+      [["dailySummary", "summary2"], { type: "query", input: INPUT }],
+      { queryFailure: "UNKNOWN", trpcPath: "dailySummary.summary2" },
+    );
+  });
+
   it("retains a boundary 64-character segment", async () => {
     const segment = "a".repeat(64);
     await expectReported(structuredError("FORBIDDEN"), [[segment, "summary"], { type: "query" }], {
@@ -128,15 +146,21 @@ describe("createAppQueryClient", () => {
       [["daily", "sum-mary"], { type: "query" }],
       [["daily", "sum.mary"], { type: "query" }],
       [["2daily", "summary"], { type: "query" }],
+      [["daily", "2summary"], { type: "query" }],
       [[42, "summary"], { type: "query" }],
       [["daily", 42], { type: "query" }],
       [sparsePath, { type: "query" }],
+      [sparsePath.slice().reverse(), { type: "query" }],
+      [["", "summary"], { type: "query" }],
+      [["daily", ""], { type: "query" }],
       [["a".repeat(65), "summary"], { type: "query" }],
       [["daily", "a".repeat(65)], { type: "query" }],
       [["daily$summary", "summary"], { type: "query" }],
       ["daily.summary", { type: "query" }],
       [["daily", "summary"], ["query"]],
       [["daily", "summary"], null],
+      [["daily", "summary"], "query"],
+      [["daily", "summary"], 42],
     ].map((queryKey) => ({ queryKey })),
   )("invalid key %# has no trpcPath tag", async ({ queryKey }) => {
     await expectReported(structuredError("FORBIDDEN"), queryKey, { queryFailure: "FORBIDDEN" });
