@@ -358,6 +358,7 @@ describe("climbingRouter", () => {
   });
   it("attaches a log and invalidates every affected climbing cache", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    vi.advanceTimersByTime(10);
     const attach = vi
       .spyOn(ClimbingLogEntryAssociator.prototype, "attachLogEntry")
       .mockImplementation(async () => void vi.advanceTimersByTime(30));
