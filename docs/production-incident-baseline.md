@@ -43615,6 +43615,10 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   `calendar.activityOverview` at 03:51:21 and 03:51:29 UTC taking 528 ms and
   1,939 ms, with resolver durations of 522 ms and 1,928 ms. Child spans were
   absent.
+- **User impact.** A fresh summary waits for the server to check which
+  activities are visible and load totals and activity types. The logs do not
+  show how long people waited on screen or whether a cached summary was
+  already visible.
 - **Cause.** Postgres checked overlapping date ranges twice for the same
   summary. We reproduced that work in isolation. The logs cannot tell us how
   much of the original delay it explains.
