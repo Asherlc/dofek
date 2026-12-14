@@ -11,10 +11,9 @@ Production is healthy only when all of these conditions hold:
   task.
 - Every snapshot tied at the most recent embedded `startedAt` in
   `dofek-db-backups` is complete — a nonempty payload object plus its matching
-  nonempty `.metadata` companion — and each such latest snapshot's `startedAt`
-  and payload `LastModified` are strictly newer than 24 hours ago, with no
-  future snapshot or `LastModified` timestamp on its managed objects. Metadata
-  `LastModified` does not determine freshness.
+  nonempty `.metadata` companion. The snapshot start and both objects'
+  `LastModified` times must be less than 24 hours old. No managed object can
+  have a future snapshot start or modification time.
 - A real restore verification has succeeded after a backup-system incident or
   configuration change.
 
@@ -30,6 +29,13 @@ can be delayed during periods of high Actions load, so the production deploy
 workflow runs the same check after every successful full-stack rollout:
 <https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule>.
 
+The [scheduled job](../.github/workflows/database-backup-freshness.yml) uses
+the [Sentry cron monitor](https://docs.sentry.io/platforms/javascript/guides/node/crons/)
+`database-backup-freshness`. Verify the first check-in and alert route after
+rollout. Investigate explicit failures immediately. An 18-hour interval plus
+30 minutes of grace allows for delayed runs. If a check-in is missed, check
+the latest backup independently and follow the restore drill below.
+
 ## Freshness Check
 
 Run the same check locally with Infisical-provided R2 credentials:
@@ -42,18 +48,12 @@ The command lists every page in `dofek-db-backups` and groups objects by
 Databasus snapshot key (`Health-YYYYMMDD-HHmmss-<uuid>`, named from the UTC
 snapshot start:
 <https://github.com/databasus/databasus/blob/v3.32.1/backend/internal/features/backups/backups/core/model.go#L50-L58>).
-Newest-snapshot selection groups by that embedded start time. As an
-additional integrity check, every managed snapshot object must carry a
-valid, non-future `LastModified` timestamp. Freshness requires each snapshot
-tied at the newest `startedAt` to be complete (nonempty payload plus matching
-nonempty `.metadata` companion) and to have both its `startedAt` and its
-payload `LastModified` strictly newer than 24 hours ago; metadata
-`LastModified` is not a freshness indicator. The check fails closed when the
-bucket has no snapshots, when a snapshot key carries a malformed calendar
-timestamp, when a managed object has a future snapshot or `LastModified`
-timestamp or a missing/malformed `LastModified`, when any tied newest
-snapshot is incomplete, or when any latest snapshot started at least 24 hours
-ago or has a payload `LastModified` at least 24 hours old. A `.metadata` file,
+The checker samples the clock once after the final page so objects written
+during pagination can be evaluated against the same reference time. It rejects
+missing snapshots, invalid calendar dates, missing or invalid modification
+times, and future timestamps. It checks every snapshot tied for the newest
+start against the recovery contract above and omits object keys from logs.
+A `.metadata` file,
 a `manual/...dump` operator snapshot, or any other stray object is never
 accepted as a payload.
 Databasus uploads through S3 multipart upload and completes to the single

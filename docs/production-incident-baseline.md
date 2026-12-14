@@ -43438,6 +43438,114 @@ mutation score to 100%. Both real migration tests passed.
   uncached procedure durations with standalone HTTP requests using the
   [loading runbook](performance/loading-performance-runbook.md).
 
+## 2026-12-12 (UTC) — HCP Terraform discovery blocked the server release
+
+- **Impact.** The automatic release for `3d96bacbb` stopped before the stack
+  update. Existing services were left in place.
+- **Evidence.** At 23:12 UTC the [Terraform job](https://github.com/Asherlc/dofek/actions/runs/49038553339/job/150839719546)
+  ran `terraform init -lock-timeout=5m`. Its first error was “Failed to request
+  discovery document” after four attempts to reach
+  `https://app.terraform.io/.well-known/terraform.json` timed out before
+  response headers. A read-only workstation request also timed out.
+- **Cause.** [HashiCorp](https://status.hashicorp.com/) reported suspending HCP
+  Terraform during its [security investigation](https://discuss.hashicorp.com/t/78844).
+  The timeout alone cannot establish customer data exposure.
+- **Mitigation and follow-up.** The release owner checked the live revision
+  and initiated a [stack-only release](https://github.com/Asherlc/dofek/actions/runs/49038905969)
+  for an unchanged infrastructure root. Keep infrastructure changes blocked
+  until service recovery, check for tenant notifications and review a fresh
+  plan against the authoritative state. Reconcile any pending deployment
+  against its originating attempt and live services before another release.
+- **Stack-only outcome.** The stack-only release's
+  [Login to GHCR step](https://github.com/Asherlc/dofek/actions/runs/49038905969/job/150847541381)
+  failed at 23:43:42 UTC with first fatal `Error response from daemon: Get
+  "https://ghcr.io/v2/": denied: denied`. The release owner confirmed GitHub
+  returned HTTP 401 for the configured `GHCR_TOKEN`. The reason remains
+  unknown. No stack apply or migrations ran.
+  Live web and worker remained `8691ee9bb`, and only the never-live
+  `8503954388` was marked inactive. The intended fix is a job-scoped
+  `GITHUB_TOKEN` with `packages: read`, validating a real image pull before
+  release per GitHub's
+  [container registry authentication guidance](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry).
+- **2026-12-13 UTC follow-up.** [Release 49044047951](https://github.com/Asherlc/dofek/actions/runs/49044047951)
+  used the job token from #3706 and successfully pulled and deployed
+  `3d96bacbb`. A repeat release skips an unchanged image. The proposed
+  [registry recovery procedure](../deploy/README.md#refresh-registry-access)
+  covers later pull failures after token expiry. It has not been run live.
+
+## 2026-12-12 (UTC) — PR cleanup failed to start on `pull_request_target`
+
+- The affected runs are
+  [PR cleanup](https://github.com/Asherlc/dofek/actions/runs/49038775138) and
+  [Dependabot](https://github.com/Asherlc/dofek/actions/runs/49040999776).
+  Both runs reported `startup_failure` before a job started, so there is no
+  failing command or log line. Four recent PR
+  cleanup runs failed to start on this event. Earlier `pull_request` runs
+  succeeded. The cause is unconfirmed. Check policy insights for GitHub's
+  [default event policy for affected public repositories](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+  before attributing these failures to it. No settings changed.
+- **Impact.** Previews may be retained and auto-merge may not run. The final
+  cleanup covers PRs closed during publication. Later closes still depend on
+  the close trigger. Verify end-to-end close cleanup before relying on it.
+- **2026-12-13 UTC follow-up.** [Another close run](https://github.com/Asherlc/dofek/actions/runs/49044032856)
+  reported `startup_failure` with zero jobs. The proposed [preview workflow](../.github/workflows/preview-closed.yml)
+  uses a permissionless `pull_request` close signal and verifies the live PR
+  on the default branch before deletion. Because GitHub can
+  [skip conflicted PRs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request),
+  the [publisher](../.github/workflows/publish-previews.yml) also checks
+  for missed closes every six hours. The read-only selector found two
+  candidates during validation. No objects were deleted. After merge, verify
+  removal of both preview prefixes for a conflicted close and retention for
+  a reopened PR. The
+  separate Dependabot workflow still uses `pull_request_target`.
+
+## 2026-12-13 UTC — Preview sweep test failed on Linux
+
+[Server unit tests](https://github.com/Asherlc/dofek/actions/runs/49150021891/job/151195008917)
+blocked PR #3702 during `pnpm exec vitest run --project unit --coverage`.
+The first fatal error was `bash: line 29: /dev/stdout: No such device or address`.
+The test pointed `GITHUB_OUTPUT` at the [Node child process pipe](https://nodejs.org/api/child_process.html#optionsstdio).
+Bash on Linux could not reopen it for append. The same test passed locally on
+macOS and reproduced the error in a Linux container. With a temporary file
+matching [GitHub step outputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-output-parameter),
+all six preview tests passed in the same Linux environment. Verify future
+shell fixture changes on Linux. No production objects were affected.
+
+## 2026-12-12 — iOS CI failed during ReachabilitySwift resolution
+
+The [iOS Native Build](https://github.com/Asherlc/dofek/actions/runs/49006720946/job/150736496810)
+blocked the mobile and overall CI gates before compilation. There was no
+production rollout. During `cd packages/mobile/ios && pod install`, CocoaPods
+reported `[!] CDN: trunk Repo update failed - 21 error(s):`. All 21 failures
+were DNS errors resolving `cdn.jsdelivr.net` for ReachabilitySwift podspecs.
+The cause of the runner's DNS failure remains unknown.
+
+[Expo Updates 58.0.23](https://github.com/expo/expo/blob/e9871f12a66edbf77a7ea798d81903483fc40069/packages/expo-updates/ios/EXUpdates.podspec#L51)
+declares ReachabilitySwift without a source, so a cold
+[CocoaPods resolver](https://github.com/CocoaPods/Core/blob/1.16.2/lib/cocoapods-core/cdn_source.rb#L107-L142)
+requested every missing version. The [Expo configuration](../packages/mobile/app.json)
+now selects the [5.2.4 source commit](https://github.com/ashleymills/Reachability.swift/commit/21d1dc412cfecbe6e34f1f4c4eb88d3f912654a6).
+A clean prebuild and empty CocoaPods cache resolved that commit without
+fetching ReachabilitySwift specs from the CDN. GitHub access is still required.
+Recheck the source pin when upgrading Expo Updates.
+
+## 2026-12-12 — Historical infrastructure artifacts in version control
+
+The deployment audit found saved Terraform plans and a state backup in public
+Git history. Saved operational files had been committed without a tracked-file
+gate. Credential exposure is confirmed. Unauthorized use and user impact are
+unknown. Removed saved artifacts and obsolete encrypted configuration on the
+remediation branch. CI now rejects these files. An offline comparison with
+verified historical snapshots confirmed that some credentials remained in
+use. GitHub acknowledged revocation requests. Production OIDC access was
+restricted at the issuer. Two main CI runs authenticated after the change.
+New telemetry credentials were provisioned. Confirm issuer-side retirement,
+verify the first rollout, rotate remaining credentials and audit access logs.
+Treat earlier configuration encrypted with a compromised key as exposed.
+Deleting files from the branch leaves historical copies accessible. Coordinate
+any history cleanup separately after rotation. See GitHub's
+[sensitive data remediation guidance](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository).
+
 ## 2026-12-11 (Pacific, 2026-12-12 UTC) — First-release latency and repeated discovery failure
 
 - **Latency.** At 01:17–01:18 UTC the first release `f3fbe6ea1` produced five
