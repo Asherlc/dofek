@@ -43827,3 +43827,39 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
 - **Follow-up.** Pending native release and field verification: after
   release, confirm code 15 is classified as the existing link timeout
   and that streaming is reached after such an interruption.
+
+## 2026-12-14 (UTC) — Processing status read sorted all recent operations
+
+- **Evidence.** On Dec 14 at 04:59:54 UTC, `processing.status` took 542 ms
+  of a 993 ms request. The scoped read took 330 ms while other PostgreSQL
+  reads reached 536 ms. On Dec 11 at 19:16:45 UTC, a mixed trace showed the
+  scoped read at 267 ms with other PostgreSQL reads at most 9.1 ms. The
+  checks ran alongside visible screen loads. The traces cannot tell us how
+  long someone waited for the screen.
+- **Cause.** The processing index from
+  [migration 0056](../drizzle/0056_processing_status.sql) orders
+  `created_at DESC NULLS LAST`. Descending order defaults to nulls first in
+  PostgreSQL according to the [index ordering documentation](https://www.postgresql.org/docs/18/indexes-ordering.html).
+  The inner top-20 selection in
+  [listScopedProcessingOperations](../src/processing/processing-event-store.ts)
+  used plain `created_at DESC`, so the planner could not use the index order
+  and sorted matching recent operations. `created_at` is NOT NULL, so the
+  explicit null order does not change results.
+- **Fix and validation.** The inner order now states
+  `created_at DESC NULLS LAST` with `id DESC` unchanged. Filters, limit,
+  outer order, and joins are untouched. A synthetic PostgreSQL probe with
+  45,000 operations tied in threes went from 45,000 rows visited (13.698 ms)
+  to 21 rows (0.089 ms), and from 9,000 matching plus 36,000 filtered rows
+  (7.118 ms) to 21 plus 78 (0.035 ms) for a single provider. The
+  [regression test](../src/processing/processing-event-store-scoped.integration.test.ts)
+  seeds 10,000 tied operations, checks the exact 20 newest IDs including
+  tie order, and bounds rows visited on the real statement below 100. It
+  scanned all 10,000 rows before the fix. The existing event-store and
+  processing-repository integration suites pass with it.
+- **Remaining risk and follow-up.** Release is pending and no production
+  savings are claimed. The probe covers only this selection on synthetic
+  data, and sparse filters may behave differently. After release, compare
+  mixed-request timings and average buffer touches per scoped query against
+  the pre-change samples of 2,372 and 2,419 touches. Check sparse provider
+  filters separately. The history read deliberately keeps its existing
+  order.
