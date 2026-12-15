@@ -3,12 +3,29 @@ import Foundation
 /// Result of one post-commit NOOP WAL checkpoint read. A successful read
 /// with log > 0 is known. It is fully checkpointed when log frames equal
 /// checkpointed frames and known not-full when log > checkpointed >= 0.
-/// Errors, unsupported runtimes, invalid pairs, and an empty 0/0 pair are
-/// unavailable.
+/// The four bounded unavailable reasons each also count toward the preserved
+/// aggregate: an unsupported runtime, an empty 0/0 pair, a failed read, and
+/// an invalid pair or missing handle.
 enum WhoopCheckpointObservation: Equatable {
     case fullyCheckpointed
     case notFullyCheckpointed
-    case unavailable
+    case unsupported
+    case empty
+    case error
+    case invalid
+
+    /// Classify only the frame pair from a successful NOOP read: log above
+    /// zero with checkpointed between zero and log is known, 0/0 is empty,
+    /// and every other pair is invalid.
+    init(log: Int32, checkpointed: Int32) {
+        if log > 0, checkpointed >= 0, checkpointed <= log {
+            self = log == checkpointed ? .fullyCheckpointed : .notFullyCheckpointed
+        } else if log == 0, checkpointed == 0 {
+            self = .empty
+        } else {
+            self = .invalid
+        }
+    }
 }
 
 struct WhoopSQLiteWriteMeasurement: Equatable {
@@ -41,6 +58,10 @@ struct WhoopQueueWriteSummary {
         var measurementFailureCount = 0
         var checkpointFullObservations = 0
         var checkpointNotFullObservations = 0
+        var checkpointUnsupportedReads = 0
+        var checkpointEmptyReads = 0
+        var checkpointErrorReads = 0
+        var checkpointInvalidReads = 0
         var checkpointUnavailableReads = 0
 
         mutating func record(
@@ -61,7 +82,17 @@ struct WhoopQueueWriteSummary {
                 checkpointFullObservations = Self.saturatingAdd(checkpointFullObservations, 1)
             case .notFullyCheckpointed:
                 checkpointNotFullObservations = Self.saturatingAdd(checkpointNotFullObservations, 1)
-            case .unavailable:
+            case .unsupported:
+                checkpointUnsupportedReads = Self.saturatingAdd(checkpointUnsupportedReads, 1)
+                checkpointUnavailableReads = Self.saturatingAdd(checkpointUnavailableReads, 1)
+            case .empty:
+                checkpointEmptyReads = Self.saturatingAdd(checkpointEmptyReads, 1)
+                checkpointUnavailableReads = Self.saturatingAdd(checkpointUnavailableReads, 1)
+            case .error:
+                checkpointErrorReads = Self.saturatingAdd(checkpointErrorReads, 1)
+                checkpointUnavailableReads = Self.saturatingAdd(checkpointUnavailableReads, 1)
+            case .invalid:
+                checkpointInvalidReads = Self.saturatingAdd(checkpointInvalidReads, 1)
                 checkpointUnavailableReads = Self.saturatingAdd(checkpointUnavailableReads, 1)
             case nil:
                 break
@@ -142,6 +173,10 @@ struct WhoopQueueWriteSummary {
         result["\(prefix)MeasurementFailureCount"] = stage.measurementFailureCount
         result["\(prefix)CheckpointFullObservations"] = stage.checkpointFullObservations
         result["\(prefix)CheckpointNotFullObservations"] = stage.checkpointNotFullObservations
+        result["\(prefix)CheckpointUnsupportedReads"] = stage.checkpointUnsupportedReads
+        result["\(prefix)CheckpointEmptyReads"] = stage.checkpointEmptyReads
+        result["\(prefix)CheckpointErrorReads"] = stage.checkpointErrorReads
+        result["\(prefix)CheckpointInvalidReads"] = stage.checkpointInvalidReads
         result["\(prefix)CheckpointUnavailableReads"] = stage.checkpointUnavailableReads
     }
 }

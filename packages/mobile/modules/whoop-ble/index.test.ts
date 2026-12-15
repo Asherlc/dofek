@@ -193,7 +193,7 @@ describe("WhoopBle native bridge", () => {
 
   it("preserves the optional queue write summary with or without a native build", async () => {
     const stats = makeDataPathStats();
-    const withoutBuild = {
+    const legacySummary = {
       appendTransactionCount: 3,
       appendSampleCount: 900,
       appendWalPagesWritten: 40,
@@ -218,6 +218,27 @@ describe("WhoopBle native bridge", () => {
       reservationCheckpointNotFullObservations: 1,
       reservationCheckpointUnavailableReads: 1,
     };
+    const withoutBuild = {
+      ...legacySummary,
+      appendTransactionCount: 52,
+      appendCheckpointUnavailableReads: 50,
+      appendCheckpointUnsupportedReads: 11,
+      appendCheckpointEmptyReads: 12,
+      appendCheckpointErrorReads: 13,
+      appendCheckpointInvalidReads: 14,
+      acknowledgeTransactionCount: 91,
+      acknowledgeCheckpointUnavailableReads: 90,
+      acknowledgeCheckpointUnsupportedReads: 21,
+      acknowledgeCheckpointEmptyReads: 22,
+      acknowledgeCheckpointErrorReads: 23,
+      acknowledgeCheckpointInvalidReads: 24,
+      reservationTransactionCount: 131,
+      reservationCheckpointUnavailableReads: 130,
+      reservationCheckpointUnsupportedReads: 31,
+      reservationCheckpointEmptyReads: 32,
+      reservationCheckpointErrorReads: 33,
+      reservationCheckpointInvalidReads: 34,
+    };
     nativeModule.getDataPathStats.mockResolvedValue({
       ...stats,
       buffers: { ...stats.buffers, queueWriteSummary: { ...withoutBuild, nativeBuild: "42" } },
@@ -233,6 +254,15 @@ describe("WhoopBle native bridge", () => {
     await expect(getDataPathStats()).resolves.toMatchObject({
       buffers: { queueWriteSummary: withoutBuild },
     });
+
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      buffers: { ...stats.buffers, queueWriteSummary: legacySummary },
+    });
+    const parsed = await getDataPathStats();
+    expect(parsed.buffers.queueWriteSummary).toMatchObject(legacySummary);
+    expect(parsed.buffers.queueWriteSummary?.appendCheckpointEmptyReads).toBeUndefined();
+    expect(parsed.buffers.queueWriteSummary?.reservationCheckpointInvalidReads).toBeUndefined();
   });
 
   it("accepts a native history reconnect summary with bounded metadata", async () => {
