@@ -269,7 +269,9 @@ function setupRoutes(
         ? "/authorize/:uid"
         : req.path.startsWith("/token/")
           ? "/token"
-          : null);
+          : /^\/interaction(?:\/|$)/i.test(req.path)
+            ? "/interaction/:uid"
+            : null);
     let logPathSearch = oidcWebPath ?? req.originalUrl;
     if (!oidcWebPath) {
       try {
