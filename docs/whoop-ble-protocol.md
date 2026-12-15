@@ -936,6 +936,32 @@ Only builds emitting these events produce them. Missing events for an
 earlier incident that predates this telemetry are inconclusive: they cannot
 attribute that incident or establish its batches' final disposition.
 
+#### Diagnosing validated HTTP 409 upload rejections
+
+A validated HTTP 409 outcome carries one finite `conflictEvidence` value in
+the existing Sentry upload outcome and attempt log.
+
+| Value | Interpretation |
+| --- | --- |
+| `cloudflare_dns_1001` | Paired Cloudflare error markers with a nonblank `cf-error-origin` and `cf-error-type` exactly `1001`. |
+| `cloudflare_error` | Paired nonblank Cloudflare error markers with another type. |
+| `trpc_conflict` | An exact bounded tRPC conflict envelope (`code` `CONFLICT`, integer `httpStatus` 409, bare `path` matching the submitted route) on the exact request URL, with no Cloudflare marker. |
+| `unknown` | Signals were missing, partial, blank, conflicting, or malformed. |
+
+Cloudflare documents these error headers and HTTP 409 responses in
+[Cloudflare error headers](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-error-headers/)
+and [Error 409](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-409/).
+The bounded classification is implemented in
+[WhoopUploadResponse.swift](../packages/mobile/modules/whoop-ble/ios/WhoopUploadResponse.swift).
+Read `conflictEvidence` beside `stage=http_status_rejected`, `statusCode`,
+`responseOriginValidated`, the outbox state, and the blocked stream. For
+`trpc_conflict`, check the existing origin `upload_response` for a matching
+409 to corroborate the tRPC conflict. For `cloudflare_dns_1001`,
+investigate DNS. Use the label as a clue. It cannot explain earlier
+incidents. An oversized transport error omits the field. No raw header
+values, response bodies, or URLs are stored. The reservation stays pending
+and delivery behavior is unchanged.
+
 ### Verify six-axis motion on fresh recordings
 
 Record UTC intervals for a workout, a phone lock, and a real Bluetooth
