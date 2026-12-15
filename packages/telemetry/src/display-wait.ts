@@ -1,10 +1,4 @@
-export type DisplayWaitSurface =
-  | "overview"
-  | "overview-findings"
-  | "sleep"
-  | "sleep-findings"
-  | "activities"
-  | ShortWaitSurface;
+export type DisplayWaitSurface = "sleep" | "sleep-findings" | ShortWaitSurface | VisibleWaitSurface;
 
 export interface DisplayWaitEvent {
   surface: DisplayWaitSurface;
@@ -13,7 +7,7 @@ export interface DisplayWaitEvent {
   duration: "0.1-1s" | "1-2s" | "2-5s" | "5s+";
 }
 
-/** These screens report waits over 100 ms. The original screens retain a one-second minimum. */
+/** These screens report waits over 100 ms in all states. */
 const SHORT_WAIT_SURFACES = [
   "activity-detail",
   "activity-performance",
@@ -26,7 +20,19 @@ const SHORT_WAIT_SURFACES = [
 
 type ShortWaitSurface = (typeof SHORT_WAIT_SURFACES)[number];
 
+/** Report only visible waits over 100 ms on these screens. */
+const VISIBLE_WAIT_SURFACES = [
+  "overview",
+  "overview-findings",
+  "activities",
+  "activities-overview",
+  "activity-photos",
+] as const;
+
+type VisibleWaitSurface = (typeof VISIBLE_WAIT_SURFACES)[number];
+
 const SHORT_WAIT_SURFACE_SET: ReadonlySet<DisplayWaitSurface> = new Set(SHORT_WAIT_SURFACES);
+const VISIBLE_WAIT_SURFACE_SET: ReadonlySet<DisplayWaitSurface> = new Set(VISIBLE_WAIT_SURFACES);
 
 /** The committed TanStack query scalars a display wait is measured against. */
 export interface DisplayWaitQuery {
@@ -56,7 +62,12 @@ export function createDisplayWait(
     const { state, startedAt } = active;
     active = undefined;
     const durationMs = now - startedAt;
-    if (SHORT_WAIT_SURFACE_SET.has(surface) ? durationMs <= 100 : durationMs < 1000) return;
+    // Report only visible waits over 100 ms on these screens; refresh
+    // and inactive are always suppressed there.
+    const visibleOnly = VISIBLE_WAIT_SURFACE_SET.has(surface);
+    if (visibleOnly && state !== "waiting") return;
+    const isShortWait = SHORT_WAIT_SURFACE_SET.has(surface) || visibleOnly;
+    if (isShortWait ? durationMs <= 100 : durationMs < 1000) return;
     const durationBucket =
       durationMs < 1000
         ? "0.1-1s"
