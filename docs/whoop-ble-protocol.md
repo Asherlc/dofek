@@ -707,7 +707,11 @@ The native uploader accepts the receipt during a `-1005` completion
 the exact percent-encoded route with no query or fragment when the
 acknowledgment parses completely, both identifiers match the reserved batch,
 and `inserted` equals the reserved sample count. Acceptance retires the
-reservation through the existing transaction and reports the transport error once.
+reservation through the existing transaction. The uploader keeps diagnostics
+for lost connections (`-1005`) and offline transfers (`-1009`) without sending
+Sentry errors. Only pending batches retry. Only a matching complete sensor
+receipt under `-1005` can retire the reservation. Unexpected transport
+errors and cleanup failures still report.
 A missing, malformed, mismatched, or wrong-origin/path/status/stream receipt
 leaves the reservation pending. A different transport error or a missing
 response body also leaves the reservation pending. Clean success without a

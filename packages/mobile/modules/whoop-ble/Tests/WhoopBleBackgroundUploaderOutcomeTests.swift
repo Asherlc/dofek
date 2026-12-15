@@ -173,10 +173,8 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(outcomes.last?.attemptLogData?["uploadAttemptId"] as? String, failedAttempt.id)
         XCTAssertEqual(outcomes.filter(\.transportConnectionLost).count, 1)
         XCTAssertTrue(outcomes.compactMap(\.connectionLossRecoveryDuration).isEmpty)
-        XCTAssertEqual(errors.count, 1)
-        let capturedError = try XCTUnwrap(errors.first as NSError?)
-        let exceptionContext = try XCTUnwrap(capturedError.userInfo[WhoopUploadTelemetry.contextKey] as? [String: Any])
-        XCTAssertNil(exceptionContext["uploadAttemptId"])
+        XCTAssertTrue(errors.isEmpty)
+        XCTAssertNil(outcomes.first?.sentryData["uploadAttemptId"])
 
         try uploader.append(deviceId: "a", samplesByStream: [.sensorRecords: rows])
         try uploader.configure(userId: "alice", serverURL: "https://example.com", token: "refreshed", headers: [:])
@@ -198,7 +196,7 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(outcomes.last?.attemptLogData?["recoveredFromUploadAttemptId"] as? String, failedAttempt.id)
         XCTAssertEqual(outcomes.compactMap(\.connectionLossRecoveryDuration), [.milliseconds(19_250)])
         XCTAssertEqual(outcomes.filter(\.transportConnectionLost).count, 1)
-        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue(errors.isEmpty)
     }
 
     func testCancelledAttemptRetainsReservationWhileAnotherStreamCompletes() throws {
@@ -323,7 +321,7 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertTrue(outcome.transportConnectionLost)
         XCTAssertNil(outcome.connectionLossRecoveryDuration)
         XCTAssertEqual(try store.pendingBatches().count, 1)
-        XCTAssertEqual(reportOrder, ["outcome", "error"])
+        XCTAssertEqual(reportOrder, ["outcome"])
     }
 
     func testValidAcknowledgmentReportsOutboxRetirement() throws {
@@ -384,7 +382,7 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(outcomes.compactMap(\.connectionLossRecoveryDuration), [.seconds(4)])
         XCTAssertEqual(try uploader.diagnostics()["http408RecoveredBatchCount"] as? Int, 1)
         XCTAssertTrue(try store.pendingBatches().isEmpty)
-        XCTAssertEqual(reportOrder, ["outcome", "error", "outcome", "outcome", "error"])
+        XCTAssertEqual(reportOrder, ["outcome", "outcome", "outcome", "error"])
     }
 
     func testOnlyValidatedHttp5xxIsExcludedFromOutcomeBreadcrumbs() {

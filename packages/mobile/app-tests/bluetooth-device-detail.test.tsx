@@ -383,7 +383,24 @@ describe("BluetoothDeviceDetailScreen", () => {
 
     expect(await screen.findByText("Connection timed out")).toBeTruthy();
     expect(mocks.captureException).toHaveBeenCalledWith(failure, {
-      source: "bluetooth-device-detail-connect",
+      source: "whoop-ble-manual-connect",
+      deviceKind: "whoop",
+    });
+  });
+
+  it("shows the error panel and reports a DISCONNECTED WHOOP manual connect interruption", async () => {
+    const failure = Object.assign(new Error("Peripheral disconnected"), { code: "DISCONNECTED" });
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices.mockResolvedValue([{ ...whoop, connectionState: "disconnected" }]);
+    mocks.whoopConnect.mockRejectedValueOnce(failure);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect WHOOP" }));
+
+    expect(await screen.findByText("Peripheral disconnected")).toBeTruthy();
+    expect(mocks.captureException).toHaveBeenCalledWith(failure, {
+      source: "whoop-ble-manual-connect",
       deviceKind: "whoop",
     });
   });

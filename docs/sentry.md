@@ -125,7 +125,10 @@ The native handler maps both codes in the existing classification in
 [WhoopBleConnectionManager+CoreBluetooth.swift](../packages/mobile/modules/whoop-ble/ios/WhoopBleConnectionManager+CoreBluetooth.swift).
 Sources `whoop-ble-init-sync` and `whoop-ble-foreground-sync` emit an
 informational log for each classified timeout and a PostHog `handled_failure`
-event for current sessions. Other Bluetooth failures, unrelated sources, and
+event for current sessions. A typed `DISCONNECTED` error is handled as
+`bluetooth_disconnected` on WHOOP init, foreground, and manual connect through
+`whoop-ble-manual-connect`. Interrupted manual actions keep visible status.
+Other Bluetooth failures, unrelated sources, and
 unexpected underlying causes still reach exception reporting. The PostHog
 total counts rejected JavaScript connection calls. The public Swift client
 reports the OS timeout as `WhoopBleError.disconnected` with the native message.

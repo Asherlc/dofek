@@ -43908,6 +43908,23 @@ any history cleanup separately after rotation. See GitHub's
   of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
   during the next peak and compare them with the pool gauges.
 
+## 2026-12-14 (UTC) — WHOOP interruptions triggered extra alerts
+
+- **Impact and evidence.** Routine iPhone connection losses raised error
+  reports. One confirmed upload had already left the queue. Another stayed
+  queued while offline. Regression tests also reproduced an alert when a
+  strap disconnected during a connection attempt.
+- **Cause and fix.** The [uploader](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift)
+  reported both the interrupted transfer and any separate cleanup failure.
+  It now keeps diagnostics for lost connections and offline transfers while
+  reporting real failures. The [classifier](../packages/telemetry/src/handled-failure.ts)
+  recognizes disconnects only during WHOOP connection attempts.
+- **Verification and follow-up.** Tests confirmed receipt handling, retry
+  and queue persistence across SQLite reopen, and a single report for failed
+  cleanup. Older
+  builds can still alert. After a native release, check the connection
+  journal for reconnection and upload outcomes for successful retries.
+
 ## 2026-12-13 (UTC) — WHOOP startup reported a cancelled setup
 
 One iOS error came from a retired WHOOP startup. No user impact was confirmed.

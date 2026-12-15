@@ -179,6 +179,11 @@ describe("ios telemetry", () => {
       "whoop-ble-init-sync",
     ],
     [
+      Object.assign(new Error("Peripheral disconnected"), { code: "DISCONNECTED" }),
+      "bluetooth_disconnected",
+      "whoop-ble-manual-connect",
+    ],
+    [
       new Error("fetch failed: The network connection was lost."),
       "connection_lost",
       "auth-state-restore",

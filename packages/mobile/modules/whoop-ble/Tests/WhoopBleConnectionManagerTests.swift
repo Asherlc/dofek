@@ -103,6 +103,7 @@ final class WhoopBleConnectionManagerTests: XCTestCase {
             (CBErrorDomain, CBError.Code.peripheralDisconnected.rawValue, "DISCONNECTED", .discoveringServices),
             (CBATTErrorDomain, CBError.Code.connectionTimeout.rawValue, "DISCONNECTED", .discoveringServices),
             (CBErrorDomain, CBError.Code.encryptionTimedOut.rawValue, "WHOOP_BLE_CONNECTION_TIMEOUT", .connecting),
+            (CBErrorDomain, CBError.Code.peripheralDisconnected.rawValue, "DISCONNECTED", .connecting),
             (CBATTErrorDomain, CBError.Code.encryptionTimedOut.rawValue, "DISCONNECTED", .connecting),
         ]
         for (domain, code, expectedRejectionCode, state) in cases {
@@ -111,11 +112,10 @@ final class WhoopBleConnectionManagerTests: XCTestCase {
                 manager.setState(state)
                 manager.autoReconnect = true
                 var rejectionCode: String?
+                var reconnects = 0
                 manager.connectCompletion = { result in
                     if case .failure(let error) = result { rejectionCode = error.rejection.code }
                 }
-
-                var reconnects = 0
                 manager.handleDisconnection(peripheralId: "strap-id", error: NSError(domain: domain, code: code)) { reconnects += 1 }
 
                 XCTAssertEqual(rejectionCode, expectedRejectionCode, "\(domain) \(code)")
