@@ -44143,6 +44143,11 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   `sync.providers` resolver and PostgreSQL durations to the values above.
 
 ## 2026-12-15 (UTC) — Slow logo request
+
+- **Evidence.** Axiom `dofek-logs`, service `dofek-web`, logo GET completions from 2026-12-14
+  01:35 through 2026-12-15 01:35 UTC. The slow completion was at 01:34:57.883 UTC on December
+  15. See the [Axiom observability runbook](axiom-observability-runbook.md).
+
 One of 106 logo requests in the day ending at 01:35 UTC took 232 ms. It succeeded, but no matching
 spans showed where the time went. User impact and cause remain unknown.
 

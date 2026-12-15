@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import type http from "node:http";
-import { extname, join } from "node:path";
+import { extname, join, normalize } from "node:path";
+import { unescape as decodePath } from "node:querystring";
 import { fileURLToPath } from "node:url";
 import { constants as zlibConstants } from "node:zlib";
 import { createBullBoard } from "@bull-board/api";
@@ -271,7 +272,14 @@ function setupRoutes(
           : null);
     // Logo paths carry a provider-derived filename, so logs and metrics use a
     // fixed route label for every method to keep request detail out of both.
-    const fixedPath = req.path.startsWith("/logos/") ? "/logos/*" : oidcWebPath;
+    // Encoded or dot-segment spellings still serve the same static files, so
+    // classify on the decoded, normalized path as well as the raw prefix.
+    const isLogo =
+      req.path.startsWith("/logos/") || normalize(decodePath(req.path)).startsWith("/logos/");
+    const fixedPath = isLogo ? "/logos/*" : oidcWebPath;
+    if (isLogo) {
+      res.locals.logoStaticEnteredAt = null;
+    }
     let logPathSearch = fixedPath ?? req.originalUrl;
     if (!fixedPath) {
       try {
@@ -536,8 +544,8 @@ function setupRoutes(
     // Other static files (favicon, manifest, etc.)
     // Marks when logo requests enter static serving so the request logger can
     // report bounded phase timings for slow successful GETs (see above).
-    app.use((req, res, next) => {
-      if (req.path.startsWith("/logos/")) {
+    app.use((_req, res, next) => {
+      if (res.locals.logoStaticEnteredAt === null) {
         res.locals.logoStaticEnteredAt = Date.now();
       }
       next();
@@ -546,7 +554,7 @@ function setupRoutes(
       express.static(webDistPath, {
         index: false,
         setHeaders: (res) => {
-          if (res.locals.logoStaticEnteredAt !== undefined) {
+          if (typeof res.locals.logoStaticEnteredAt === "number") {
             res.locals.logoHeadersAt = Date.now();
           }
         },
