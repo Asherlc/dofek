@@ -1275,6 +1275,10 @@ It skips polling queries and unselected sections. Overview, Sleep and the Activi
 After release, group web PostHog and mobile Axiom `client_display_wait` events by surface, state, outcome and duration bucket.
 Compare `waiting` with `refresh` and `inactive`. These measurements do not change loading speed.
 
+## 2026-12-15 (UTC) — Overview and Activities visible waits now report over 100 ms
+
+The [display tracker](../packages/telemetry/src/display-wait.ts) now reports `waiting` segments over 100 ms for Overview, Overview findings, Activities, the Activities summary and activity photos. Refresh and inactive segments on those screens are excluded, so background polling and hidden time do not count as visible waits. On Dec 15 UTC, the dashboard request took 117 ms (26 ms handler), the shared summary and status request took 375 ms without separate attribution, and photo requests took 101 and 118 ms. The prior one-second cutoff and missing summary and photo timers left visible impact unknown; these are request timings, not display durations. This telemetry-only change does not alter loading behavior. After release, group `client_display_wait` events by surface, state, outcome and duration bucket and verify the visible waits.
+
 ## 2026-12-04 — iOS dashboard connection loss triggered an issue alert
 
 - **Impact.** One production iOS user had a dashboard query fail on the

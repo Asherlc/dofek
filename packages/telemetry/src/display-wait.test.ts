@@ -10,7 +10,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function setup(surface: DisplayWaitSurface = "overview") {
+function setup(surface: DisplayWaitSurface = "sleep") {
   const events: DisplayWaitEvent[] = [];
   let now = 0;
   vi.stubGlobal("performance", { now: () => now });
@@ -25,6 +25,14 @@ function setup(surface: DisplayWaitSurface = "overview") {
     },
   };
 }
+
+const visibleWaitSurfaces = [
+  "overview",
+  "overview-findings",
+  "activities",
+  "activities-overview",
+  "activity-photos",
+] as const;
 
 const waitingFetch = {
   state: "waiting",
@@ -50,7 +58,7 @@ describe("createDisplayWait", () => {
     setNow(1500);
     tracker.update({ state: "waiting", ...readySettle });
     expect(events).toEqual([
-      { surface: "overview", state: "waiting", outcome: "ready", duration: "1-2s" },
+      { surface: "sleep", state: "waiting", outcome: "ready", duration: "1-2s" },
     ]);
   });
 
@@ -71,7 +79,7 @@ describe("createDisplayWait", () => {
       expect(events, `${ms}ms`).toEqual(
         duration === null
           ? []
-          : [{ surface: "overview", state: "waiting", outcome: "ready", duration }],
+          : [{ surface: "sleep", state: "waiting", outcome: "ready", duration }],
       );
     }
   });
@@ -82,7 +90,7 @@ describe("createDisplayWait", () => {
     setNow(2500);
     tracker.update({ state: "waiting", ...errorSettle });
     expect(events).toEqual([
-      { surface: "overview", state: "waiting", outcome: "failure", duration: "2-5s" },
+      { surface: "sleep", state: "waiting", outcome: "failure", duration: "2-5s" },
     ]);
   });
 
@@ -92,7 +100,7 @@ describe("createDisplayWait", () => {
     setNow(1500);
     tracker.update({ state: "inactive", ...readySettle });
     expect(events).toEqual([
-      { surface: "overview", state: "inactive", outcome: "ready", duration: "1-2s" },
+      { surface: "sleep", state: "inactive", outcome: "ready", duration: "1-2s" },
     ]);
   });
 
@@ -106,7 +114,7 @@ describe("createDisplayWait", () => {
     setNow(3000);
     tracker.update({ state: "waiting", ...readySettle });
     expect(events).toEqual([
-      { surface: "overview", state: "inactive", outcome: "interrupted", duration: "2-5s" },
+      { surface: "sleep", state: "inactive", outcome: "interrupted", duration: "2-5s" },
     ]);
   });
 
@@ -118,8 +126,8 @@ describe("createDisplayWait", () => {
     setNow(3000);
     tracker.update({ state: "refresh", ...readySettle });
     expect(events).toEqual([
-      { surface: "overview", state: "waiting", outcome: "interrupted", duration: "1-2s" },
-      { surface: "overview", state: "refresh", outcome: "ready", duration: "1-2s" },
+      { surface: "sleep", state: "waiting", outcome: "interrupted", duration: "1-2s" },
+      { surface: "sleep", state: "refresh", outcome: "ready", duration: "1-2s" },
     ]);
   });
 
@@ -134,7 +142,7 @@ describe("createDisplayWait", () => {
     setNow(1500);
     tracker.update({ state: "refresh", ...readySettle });
     expect(events).toEqual([
-      { surface: "overview", state: "refresh", outcome: "ready", duration: "1-2s" },
+      { surface: "sleep", state: "refresh", outcome: "ready", duration: "1-2s" },
     ]);
   });
 
@@ -144,7 +152,7 @@ describe("createDisplayWait", () => {
     setNow(1500);
     tracker.update({ state: "refresh", ...readySettle });
     expect(events).toEqual([
-      { surface: "overview", state: "waiting", outcome: "ready", duration: "1-2s" },
+      { surface: "sleep", state: "waiting", outcome: "ready", duration: "1-2s" },
     ]);
   });
 
@@ -180,7 +188,7 @@ describe("createDisplayWait", () => {
     setNow(1500);
     tracker.update({ state: initial.state, ...settle });
     expect(events).toEqual([
-      { surface: "overview", state: initial.state, outcome: "interrupted", duration: "1-2s" },
+      { surface: "sleep", state: initial.state, outcome: "interrupted", duration: "1-2s" },
     ]);
   });
 
@@ -192,8 +200,8 @@ describe("createDisplayWait", () => {
     setNow(3000);
     tracker.update({ state: "waiting", ...readySettle, mode: "upcoming" });
     expect(events).toEqual([
-      { surface: "overview", state: "waiting", outcome: "interrupted", duration: "1-2s" },
-      { surface: "overview", state: "waiting", outcome: "ready", duration: "1-2s" },
+      { surface: "sleep", state: "waiting", outcome: "interrupted", duration: "1-2s" },
+      { surface: "sleep", state: "waiting", outcome: "ready", duration: "1-2s" },
     ]);
   });
 
@@ -204,7 +212,7 @@ describe("createDisplayWait", () => {
     tracker.update({ state: "waiting", ...readySettle, mode: "upcoming" });
     tracker.close();
     expect(events).toEqual([
-      { surface: "overview", state: "waiting", outcome: "interrupted", duration: "1-2s" },
+      { surface: "sleep", state: "waiting", outcome: "interrupted", duration: "1-2s" },
     ]);
   });
 
@@ -214,7 +222,7 @@ describe("createDisplayWait", () => {
     setNow(1200);
     tracker.close();
     expect(events).toEqual([
-      { surface: "overview", state: "waiting", outcome: "interrupted", duration: "1-2s" },
+      { surface: "sleep", state: "waiting", outcome: "interrupted", duration: "1-2s" },
     ]);
   });
 
@@ -284,7 +292,7 @@ describe("createDisplayWait short wait thresholds", () => {
   });
 
   it("keeps prior surfaces at the 1s threshold including fractional durations", () => {
-    const { events, tracker, setNow } = setup("overview");
+    const { events, tracker, setNow } = setup("sleep");
     tracker.update(waitingFetch);
     setNow(999.5);
     tracker.update({ state: "waiting", ...readySettle });
@@ -391,5 +399,55 @@ describe("createLogoLoadTimer", () => {
     advance(150);
     finish();
     expect(events).toHaveLength(2);
+  });
+});
+
+describe("createDisplayWait visible wait surfaces", () => {
+  it.each(
+    visibleWaitSurfaces.flatMap((surface) =>
+      (
+        [
+          [150, "0.1-1s"],
+          [100.5, "0.1-1s"],
+          [999, "0.1-1s"],
+          [1000, "1-2s"],
+          [1999, "1-2s"],
+          [2000, "2-5s"],
+        ] as const
+      ).map(([ms, duration]) => [surface, ms, duration] as const),
+    ),
+  )("emits %s at %ims in %s bucket", (surface, ms, duration) => {
+    const { events, tracker, setNow } = setup(surface);
+    tracker.update(waitingFetch);
+    setNow(ms);
+    tracker.update({ state: "waiting", ...readySettle });
+    expect(events).toEqual([{ surface, state: "waiting", outcome: "ready", duration }]);
+  });
+
+  it.each(visibleWaitSurfaces)("suppresses %s at exactly 100ms", (surface) => {
+    const { events, tracker, setNow } = setup(surface);
+    tracker.update(waitingFetch);
+    setNow(100);
+    tracker.update({ state: "waiting", ...readySettle });
+    expect(events).toEqual([]);
+  });
+
+  it.each(visibleWaitSurfaces)("suppresses %s refresh and inactive even above 1s", (surface) => {
+    const refresh = setup(surface);
+    refresh.tracker.update({
+      state: "refresh",
+      status: "success",
+      fetchStatus: "fetching",
+      isPlaceholderData: true,
+    });
+    refresh.setNow(1500);
+    refresh.tracker.update({ state: "refresh", ...readySettle });
+    expect(refresh.events).toEqual([]);
+
+    const inactive = setup(surface);
+    inactive.tracker.update({ ...waitingFetch, state: "inactive" });
+    inactive.setNow(1500);
+    inactive.tracker.update({ state: "inactive", ...readySettle });
+    expect(inactive.events).toEqual([]);
   });
 });
