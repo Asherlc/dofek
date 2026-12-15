@@ -137,7 +137,8 @@ struct WhoopUploadResponse {
     func classifyConflictEvidence(
         expectedRoute: String,
         cloudflareMarker: WhoopUploadConflictEvidence?
-    ) -> WhoopUploadConflictEvidence {
+    ) -> WhoopUploadConflictEvidence? {
+        guard status == 409 else { return nil }
         let errorData = conflictErrorData
         if errorData?["code"] as? String == "CONFLICT" {
             guard cloudflareMarker == nil,

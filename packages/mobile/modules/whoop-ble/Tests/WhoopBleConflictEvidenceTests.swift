@@ -201,6 +201,9 @@ extension WhoopBleBackgroundUploaderTests {
     }
 
     func testConflictClassifierRejectsFractionalHTTPStatusAndConflictingMarker() throws {
+        XCTAssertNil(
+            try conflictResponse(body: validConflictBody, status: 500)
+                .classifyConflictEvidence(expectedRoute: conflictRoute, cloudflareMarker: .cloudflareDns1001))
         let fractionalBody =
             #"{"error":{"message":"conflict","data":{"code":"CONFLICT","httpStatus":409.5,"path":"whoopBleSync.pushRealtimeData"}}}"#
         XCTAssertEqual(
