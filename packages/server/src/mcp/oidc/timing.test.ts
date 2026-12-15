@@ -1,9 +1,12 @@
 import { EventEmitter } from "node:events";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   classifyOidcTimingPath,
   markOidcTimingOutcome,
   measureOidcPersistence,
+  oidcTimingFetch,
   runOidcTiming,
 } from "./timing.ts";
 
@@ -124,6 +127,7 @@ describe("runOidcTiming", () => {
       {
         oidc_route: "authorize",
         oidc_outcome: "other",
+        oidc_navigation: "unknown",
         oidc_duration_ms: 25,
         oidc_persistence_ms: 25,
       },
@@ -193,6 +197,7 @@ describe("runOidcTiming", () => {
       {
         oidc_route: "authorize",
         oidc_outcome: "interaction_started",
+        oidc_navigation: "unknown",
         oidc_duration_ms: 60,
         oidc_persistence_ms: 60,
       },
@@ -202,6 +207,123 @@ describe("runOidcTiming", () => {
   it("ignores marks and runs unmeasured work outside a scope", async () => {
     expect(() => markOidcTimingOutcome("grant_success")).not.toThrow();
     await expect(measureOidcPersistence(async () => 7)).resolves.toBe(7);
+    expect(timingLogs()).toEqual([]);
+  });
+});
+
+describe("oidcTimingFetch", () => {
+  const metadataUrl = "https://client.example.test/metadata.json";
+  const server = setupServer();
+
+  beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+  afterEach(() => server.resetHandlers());
+  afterAll(() => server.close());
+
+  it("records the CIMD fetch on authorize and forwards identical request options", async () => {
+    const observed: Array<{ method: string; accept: string | null }> = [];
+    server.use(
+      http.get(metadataUrl, ({ request }) => {
+        observed.push({
+          method: request.method,
+          accept: request.headers.get("accept"),
+        });
+        now += 40;
+        return HttpResponse.json({ client_name: "synthetic-client" });
+      }),
+    );
+    const response = new EventEmitter();
+
+    const result = await runOidcTiming("authorize", response, async () => {
+      now += 15;
+      return oidcTimingFetch(metadataUrl, {
+        method: "GET",
+        headers: { accept: "application/json" },
+        redirect: "manual",
+      });
+    });
+    now += 5;
+
+    expect(result.status).toBe(200);
+    expect(observed).toEqual([{ method: "GET", accept: "application/json" }]);
+    response.emit("finish");
+    const log = timingLogs()[0];
+    expect(log).toEqual({
+      oidc_route: "authorize",
+      oidc_outcome: "other",
+      oidc_duration_ms: 60,
+      oidc_persistence_ms: 0,
+      oidc_navigation: "unknown",
+      oidc_cimd_fetch_ms: 40,
+    });
+    const serialized = JSON.stringify(timingLogs());
+    expect(serialized).not.toContain(metadataUrl);
+    expect(serialized).not.toContain("synthetic-client");
+  });
+
+  it("preserves a failed CIMD fetch and still records the observed duration", async () => {
+    server.use(http.get(metadataUrl, () => HttpResponse.error()));
+    const response = new EventEmitter();
+
+    const failure = await runOidcTiming("authorize", response, () =>
+      oidcTimingFetch(metadataUrl, { method: "GET", redirect: "manual" }),
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(Error);
+    response.emit("finish");
+    expect(timingLogs()[0]).toMatchObject({
+      oidc_route: "authorize",
+      oidc_navigation: "unknown",
+      oidc_cimd_fetch_ms: 0,
+    });
+  });
+
+  it.each([
+    {
+      label: "a GET without a manual redirect",
+      route: "authorize",
+      post: false,
+      init: { method: "GET" },
+    },
+    {
+      label: "a manual-redirect POST",
+      route: "authorize",
+      post: true,
+      init: { method: "POST", redirect: "manual" },
+    },
+    {
+      label: "a manual-redirect fetch without an explicit GET method",
+      route: "authorize",
+      post: false,
+      init: { redirect: "manual" },
+    },
+    {
+      label: "a CIMD fetch outside the authorize route",
+      route: "token",
+      post: false,
+      init: { method: "GET", redirect: "manual" },
+    },
+  ] as const)("does not measure $label", async ({ route, post, init }) => {
+    server.use((post ? http.post : http.get)(metadataUrl, () => HttpResponse.json({ ok: true })));
+    const response = new EventEmitter();
+
+    await runOidcTiming(route, response, () => oidcTimingFetch(metadataUrl, init));
+
+    response.emit("finish");
+    expect(timingLogs()[0]).not.toHaveProperty("oidc_cimd_fetch_ms");
+  });
+
+  it("leaves fetch unchanged outside a timing scope", async () => {
+    server.use(http.get(metadataUrl, () => HttpResponse.json({ ok: true })));
+
+    const result = await oidcTimingFetch(metadataUrl, {
+      method: "GET",
+      redirect: "manual",
+    });
+
+    expect(result.status).toBe(200);
     expect(timingLogs()).toEqual([]);
   });
 });

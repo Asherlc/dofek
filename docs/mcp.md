@@ -21,7 +21,9 @@ Remote MCP authorization uses an [oidc-provider](https://github.com/panva/node-o
 
 Consent interaction paths use the fixed `/interaction/:uid` label in the general web completion log and HTTP-duration metric without an `mcp.oidc.timing` line. After release, compare aggregate durations and counts for that label by method and status.
 
-For the fixed authorization (`/authorize`), resume (`/authorize/:uid`), and token (`/token`) callbacks, the server emits one privacy-safe timing line per targeted issuer callback that finishes after passing the rate limiter: `mcp.oidc.timing` with only the enumerated `oidc_route`, `oidc_outcome`, `oidc_duration_ms` (issuer callback), and `oidc_persistence_ms` (local adapter/account time inside that callback). Elapsed time covers only that issuer callback, so it excludes any human wait between callbacks and excludes rate-limited responses, which never reach the issuer callback. Outcomes come only from the pinned oidc-provider v9.12.2 events `interaction.started`, `authorization.success`, and `grant.success` ([upstream events](https://github.com/panva/node-oidc-provider/blob/v9.12.2/docs/events.md)); anything else is `other`, and success is never inferred from a redirect. No URLs, query values, identifiers, or payloads are logged, and the general web completion log and HTTP-duration metric use the same fixed paths for these routes. Malformed paths under the `/authorize/` or `/token/` families get no timing line; the general web completion log and HTTP-duration metric use the fixed `/authorize/:uid` and `/token` labels for them instead of the raw path or query. To check the next slow occurrence, query Axiom in `dofek-logs` for `body == "mcp.oidc.timing"` (the log metadata is under the `attributes.custom` map; see the [Axiom observability runbook](axiom-observability-runbook.md#queries)) and compare the duration fields by route and outcome:
+For the fixed authorization (`/authorize`), resume (`/authorize/:uid`), and token (`/token`) callbacks, the server emits one privacy-safe timing line per targeted issuer callback that finishes after passing the rate limiter: `mcp.oidc.timing` with only the enumerated `oidc_route`, `oidc_outcome`, `oidc_duration_ms` (issuer callback), and `oidc_persistence_ms` (local adapter/account time inside that callback). On the authorize route only, the log also includes `oidc_navigation` (`navigation`, `automation`, or `unknown`) and, when a CIMD metadata fetch is observed, `oidc_cimd_fetch_ms`. Elapsed time covers only that issuer callback, so it excludes any human wait between callbacks and excludes rate-limited responses, which never reach the issuer callback. Outcomes come only from the pinned oidc-provider v9.12.2 events `interaction.started`, `authorization.success`, and `grant.success` ([upstream events](https://github.com/panva/node-oidc-provider/blob/v9.12.2/docs/events.md)); anything else is `other`, and success is never inferred from a redirect.
+
+Navigation is classified from [W3C Fetch Metadata](https://www.w3.org/TR/fetch-metadata/) headers (`Sec-Fetch-Mode`, `Sec-Fetch-Dest`, `Sec-Fetch-User`) with automation signals (bot/crawler/spider/Node/program user agents, prefetch indicators) excluded first; it never infers a person or influences security decisions. CIMD fetch timing measures only the outbound GET with `redirect: "manual"` that oidc-provider v9.12.2 uses for client metadata documents ([upstream CIMD fetch](https://github.com/panva/node-oidc-provider/blob/v9.12.2/lib/helpers/client_id_metadata_document.js)); other fetches (JWKS, sector identifiers) lack manual redirect, and other manual-redirect calls are POSTs. The timing covers the shared `fetch` call through response headers or rejection; body consumption time is not included. A missing `oidc_cimd_fetch_ms` can also mean the provider coalesced onto an in-flight fetch started by a concurrent request, not that a fetch was rejected (rejections are measured). No URLs, query values, identifiers, raw headers, or payloads are logged, and the general web completion log and HTTP-duration metric use the same fixed paths for these routes. Malformed paths under the `/authorize/` or `/token/` families get no timing line; the general web completion log and HTTP-duration metric use the fixed `/authorize/:uid` and `/token` labels for them instead of the raw path or query. To check the next slow occurrence, query Axiom in `dofek-logs` for `body == "mcp.oidc.timing"` (the log metadata is under the `attributes.custom` map; see the [Axiom observability runbook](axiom-observability-runbook.md#queries)) and compare the duration fields by route and outcome:
 
 ```apl
 ['dofek-logs']
@@ -30,13 +32,19 @@ For the fixed authorization (`/authorize`), resume (`/authorize/:uid`), and toke
 | project _time,
     route = tostring(['attributes.custom']['oidc_route']),
     outcome = tostring(['attributes.custom']['oidc_outcome']),
+    navigation = tostring(['attributes.custom']['oidc_navigation']),
     duration_ms = todouble(['attributes.custom']['oidc_duration_ms']),
-    persistence_ms = todouble(['attributes.custom']['oidc_persistence_ms'])
+    persistence_ms = todouble(['attributes.custom']['oidc_persistence_ms']),
+    cimd_fetch_ms = todouble(['attributes.custom']['oidc_cimd_fetch_ms'])
 | sort by _time desc
 | limit 50
 ```
 
 A large remainder (`duration_ms` minus `persistence_ms`) is issuer/metadata/other work inside the callback, while a large persistence share points at local storage calls.
+
+On authorize, a large `cimd_fetch_ms` isolates time spent fetching the client's metadata document from the remote client host. When it is absent, no CIMD fetch was initiated in that callback: the client may be cached or pre-registered, or the provider coalesced onto an in-flight fetch started by a concurrent request. Rejected fetches still record timing, so absence does not indicate rejection.
+
+Filter by `navigation == 'navigation'` to focus on browser-initiated authorize requests versus `automation` (programmatic clients) or `unknown` (missing/incomplete fetch metadata).
 
 ## Connect With OAuth
 

@@ -236,6 +236,13 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   An abort inside the callback should show elapsed `tool_ms` without
   `post_tool_ms`.
 
+## 2026-12-15 (UTC) — MCP authorize lacked navigation and CIMD fetch breakdown
+
+- **Symptoms.** Slow `/authorize` starts on release `3d96bacbb` could not be attributed: no timing event was live to separate local storage, issuer processing, and the outbound CIMD metadata fetch, nor browser navigation from programmatic automation.
+- **Evidence.** Release `3d96bacbb` predates #3716 (`3155a1dd1`), so no `mcp.oidc.timing` event existed in production. Axiom web logs showed four slow starts, one with an outbound trace: a programmatic client at 1043 ms including a ~997 ms outbound GET (each local SQL under 15 ms). Two starts (236 ms, 253 ms) had no sampled server spans, class unknown; one crawler excluded. A nearby interaction 400 cannot establish a person. No linked human wait or platform evidence exists, so user impact and human cause are unresolved. A seven-day scan found no slow sampled browser-like start, but sampling and user agents do not establish absence of impact.
+- **Diagnostics added.** [`timing.ts`](../packages/server/src/mcp/oidc/timing.ts) logs on authorize only: `oidc_navigation` (`navigation` for a [W3C Fetch Metadata](https://www.w3.org/TR/fetch-metadata/) top-level document navigation, `automation` for bot/program/prefetch signals, else `unknown`) and `oidc_cimd_fetch_ms` when authorize initiates the outbound CIMD GET with `redirect: "manual"` ([oidc-provider v9.12.2](https://github.com/panva/node-oidc-provider/blob/v9.12.2/lib/helpers/client_id_metadata_document.js)). [`oauth-route.ts`](../packages/server/src/mcp/oauth-route.ts) classifies headers; [`config.ts`](../packages/server/src/mcp/oidc/config.ts) wires the fetch. Raw headers, URLs, and identifiers are never stored. Tests cover classification, CIMD boundaries, errors, and a real `Client.find` through MSW.
+- **Follow-up.** Query Axiom for `body == 'mcp.oidc.timing'` with `oidc_route == 'authorize'`; filter by `oidc_navigation` and compare `oidc_cimd_fetch_ms` against `oidc_duration_ms` and `oidc_persistence_ms`. Absence of `oidc_cimd_fetch_ms` means no CIMD fetch was initiated in that callback — the client may be cached or pre-registered, or the provider coalesced onto an in-flight fetch started by a concurrent request. Rejected fetches are still measured, so absence does not indicate rejection. See [Remote MCP](mcp.md#remote-mcp) for the query. Diagnostics only: no auth, caching, security, or speedup claim.
+
 ## 2026-12-12–13 (UTC) — MCP OAuth callback timing was opaque
 
 - **Symptoms and impact.** Axiom web completions recorded three authorization

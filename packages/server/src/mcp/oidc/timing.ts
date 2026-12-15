@@ -4,14 +4,17 @@ import { logger } from "../../logger.ts";
 
 type OidcRoute = "authorize" | "resume" | "token";
 type OidcOutcome = "interaction_started" | "authorization_success" | "grant_success" | "other";
+export type OidcNavigation = "unknown" | "navigation" | "automation";
 
 interface OidcScope {
   route: OidcRoute;
   outcome: OidcOutcome;
+  navigation: OidcNavigation;
   startedAt: number;
   persistenceMs: number;
   persistenceDepth: number;
   persistenceStartedAt: number | undefined;
+  cimdFetchMs: number | undefined;
 }
 
 export function classifyOidcTimingPath(
@@ -64,14 +67,17 @@ export function runOidcTiming<T>(
   route: OidcRoute,
   response: Pick<EventEmitter, "once">,
   callback: () => T,
+  navigation: OidcNavigation = "unknown",
 ): T {
   const scope: OidcScope = {
     route,
     outcome: "other",
+    navigation,
     startedAt: performance.now(),
     persistenceMs: 0,
     persistenceDepth: 0,
     persistenceStartedAt: undefined,
+    cimdFetchMs: undefined,
   };
   response.once("finish", () => {
     const finishedAt = performance.now();
@@ -82,9 +88,38 @@ export function runOidcTiming<T>(
     logger.info("mcp.oidc.timing", {
       oidc_route: scope.route,
       oidc_outcome: scope.outcome,
+      ...(scope.route === "authorize" ? { oidc_navigation: scope.navigation } : {}),
       oidc_duration_ms: Math.round(finishedAt - scope.startedAt),
       oidc_persistence_ms: Math.round(scope.persistenceMs + ongoing),
+      ...(scope.cimdFetchMs !== undefined
+        ? { oidc_cimd_fetch_ms: Math.round(scope.cimdFetchMs) }
+        : {}),
     });
   });
   return timingStorage.run(scope, callback);
+}
+
+export async function oidcTimingFetch(
+  input: Parameters<typeof globalThis.fetch>[0],
+  init?: Parameters<typeof globalThis.fetch>[1],
+): Promise<Response> {
+  const scope = timingStorage.getStore();
+  // In pinned oidc-provider v9.12.2 the CIMD metadata fetch is the only
+  // explicit GET with redirect: "manual"; JWKS/sector GETs lack manual and
+  // the other manual-redirect calls (backchannel) are POSTs.
+  const shouldMeasure =
+    scope?.route === "authorize" &&
+    init?.method?.toUpperCase() === "GET" &&
+    init?.redirect === "manual";
+
+  if (!shouldMeasure) {
+    return globalThis.fetch(input, init);
+  }
+
+  const startedAt = performance.now();
+  try {
+    return await globalThis.fetch(input, init);
+  } finally {
+    scope.cimdFetchMs = performance.now() - startedAt;
+  }
 }

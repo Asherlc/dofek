@@ -7,7 +7,7 @@ import { MCP_OAUTH_OFFLINE_ACCESS_SCOPE, MCP_OAUTH_SCOPES } from "../oauth-provi
 import { findAccount } from "./account.ts";
 import { createMcpOidcAdapter } from "./adapter.ts";
 import { escapeHtml, interactionUrl } from "./interactions.ts";
-import { markOidcTimingOutcome } from "./timing.ts";
+import { markOidcTimingOutcome, oidcTimingFetch } from "./timing.ts";
 
 /**
  * oidc-provider-backed OAuth 2.1 authorization server for Dofek's MCP endpoint.
@@ -187,6 +187,7 @@ export function createOidcProvider(
     scopes: [...MCP_OAUTH_SCOPES, MCP_OAUTH_OFFLINE_ACCESS_SCOPE],
     clientAuthMethods: ["none"],
     issueRefreshToken: (_ctx, client) => client.grantTypeAllowed("refresh_token"),
+    fetch: oidcTimingFetch,
 
     features: {
       ciba: { enabled: false },
