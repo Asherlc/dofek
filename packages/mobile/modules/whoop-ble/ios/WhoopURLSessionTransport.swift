@@ -412,7 +412,8 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
             transportPath: key.legacy ? "background" : "live",
             acceptsGzip: acceptsGzip,
             sentGzip: task.originalRequest?.value(forHTTPHeaderField: "Content-Encoding") == "gzip",
-            timing: timing, uploadAttempt: uploadAttempt
+            timing: timing, uploadAttempt: uploadAttempt,
+            cloudflareMarker: WhoopUploadConflictEvidence.extract(from: response)
         )
         let interruption: Error? = (error as? URLError)?.code == .cancelled ? executionInterruption?.reason : nil
         onCompletion?(identity, response?.statusCode, data, context,

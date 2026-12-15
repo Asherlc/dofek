@@ -235,6 +235,9 @@ const WhoopUploadOutcomeSchema = z.object({
   route: z.string().min(1),
   stage: z.string().min(1),
   statusCode: z.number().int().optional(),
+  conflictEvidence: z
+    .enum(["unknown", "cloudflare_dns_1001", "cloudflare_error", "trpc_conflict"])
+    .optional(),
   responseOriginValidated: z.boolean().nullable().optional(),
   acknowledgmentValidated: z.boolean(),
   outboxState: z.enum(["pending", "retired", "absent", "unknown"]),

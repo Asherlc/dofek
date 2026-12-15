@@ -88,6 +88,7 @@ struct WhoopUploadCompletionContext {
     var sentGzip = false
     var timing: WhoopUploadTiming?
     var uploadAttempt: WhoopUploadAttempt?
+    var cloudflareMarker: WhoopUploadConflictEvidence?
 }
 typealias WhoopUploadCompletion = (
     String, Int?, Data, WhoopUploadCompletionContext, Error?
@@ -114,6 +115,7 @@ struct WhoopUploadOutcome {
     var recoveredFromUploadAttemptId: String?
     var transportErrorDomain: String?
     var transportErrorCode: Int?
+    var conflictEvidence: WhoopUploadConflictEvidence?
 
     var reportsFailedUploadAttempt: Bool {
         uploadAttempt != nil && (outboxState == "pending" || outboxState == "unknown")
@@ -159,6 +161,7 @@ struct WhoopUploadOutcome {
         if let attempt { data["attempt"] = attempt }
         if let taskIdentifier { data["taskIdentifier"] = taskIdentifier }
         if let transportPath { data["transportPath"] = transportPath }
+        if let conflictEvidence { data["conflictEvidence"] = conflictEvidence.rawValue }
         if let timing {
             data["taskCreatedAtMs"] = timing.taskCreatedAtMs
             if let fetchStartedAtMs = timing.fetchStartedAtMs { data["fetchStartedAtMs"] = fetchStartedAtMs }
