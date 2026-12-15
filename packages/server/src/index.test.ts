@@ -566,20 +566,21 @@ describe("createApp", () => {
     },
   );
 
-  it("retains standard request logging for unmatched interaction-like path", async () => {
-    const { createDatabaseFromEnv } = await import("dofek/db");
-    const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
-    const response = await request(app, "POST", "/interactions/synthetic-path?foo=visible");
-    expect(mockLoggerInfo).toHaveBeenCalledWith(
-      expect.stringContaining(
-        `[web] POST /interactions/synthetic-path?foo=visible ${response.status} `,
-      ),
-    );
-    expect(mockHttpRequestDurationObserve).toHaveBeenCalledWith(
-      { method: "POST", route: "/interactions/synthetic-path", status_code: response.status },
-      expect.any(Number),
-    );
-  });
+  it.each(["/interactions/synthetic-path", "/api/interaction/synthetic-uid"])(
+    "retains standard request logging for unmatched interaction-like paths",
+    async (path) => {
+      const { createDatabaseFromEnv } = await import("dofek/db");
+      const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+      const response = await request(app, "POST", `${path}?foo=visible`);
+      expect(mockLoggerInfo).toHaveBeenCalledWith(
+        expect.stringContaining(`[web] POST ${path}?foo=visible ${response.status} `),
+      );
+      expect(mockHttpRequestDurationObserve).toHaveBeenCalledWith(
+        { method: "POST", route: path, status_code: response.status },
+        expect.any(Number),
+      );
+    },
+  );
 
   it("reports malformed request URLs and continues logging", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
