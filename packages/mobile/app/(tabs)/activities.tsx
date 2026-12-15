@@ -115,7 +115,7 @@ export default function ActivitiesScreen() {
   const agendaRange = useMemo(() => activityAgendaRange(preset, today), [preset, today]);
   const dateOrder = "newest" as const;
   const futureOnly = view === "upcoming";
-  const showOverview = !futureOnly;
+  const showOverview = !futureOnly && !searching;
   const upcomingRange = useMemo(() => upcomingActivityAgendaRange(today), [today]);
   const agendaSpanKey = `${agendaRange.startDate}:${agendaRange.endDate}`;
   const [observedAgendaSpanKey, setObservedAgendaSpanKey] = useState(agendaSpanKey);
@@ -207,7 +207,7 @@ export default function ActivitiesScreen() {
       ...(selectedActivityType ? { activityType: selectedActivityType } : {}),
     },
     {
-      enabled: showOverview && !searching,
+      enabled: showOverview,
       placeholderData: (previousData) => previousData,
     },
   );
@@ -236,7 +236,7 @@ export default function ActivitiesScreen() {
   const calendarQuery = trpc.calendar.calendarData.useQuery(
     { days: agendaRange.weeks * 7 },
     {
-      enabled: showOverview && !searching && trainingTimeExpanded,
+      enabled: showOverview && trainingTimeExpanded,
       placeholderData: (previousData) =>
         previousData && previousData.length > 0 ? previousData : undefined,
     },
@@ -382,18 +382,18 @@ export default function ActivitiesScreen() {
     futureOnly ? !!upcomingQuery.data : hasListData,
     futureOnly ? "upcoming" : searching ? searchSelection?.kind : "completed",
   );
+  const visibleOverview = showOverview ? overviewQuery : undefined;
+  useDisplayWait("activities-overview", visibleOverview, trainingTotals != null);
   const showAgendaLoading = agendaDays.length === 0 && activeQuery.isLoading;
   const showRangeEmpty =
     agendaDays.length === 0 &&
     activeQuery.isSuccess &&
     !activeQuery.isFetching &&
     (futureOnly || pageData?.totalCount === 0);
-  // Only count failures the person can actually see: overview and calendar are
-  // hidden while searching or browsing Upcoming, and the calendar is
-  // hidden while collapsed.
+  // Exclude hidden queries from connection errors. The calendar is visible only when expanded.
   const visibleQueries = [
-    ...(!searching && showOverview ? [overviewQuery] : []),
-    ...(!searching && showOverview && trainingTimeExpanded ? [calendarQuery] : []),
+    ...(showOverview ? [overviewQuery] : []),
+    ...(showOverview && trainingTimeExpanded ? [calendarQuery] : []),
     activeQuery,
     processingStatus,
     ...(!futureOnly && placeLookup ? [places] : []),
@@ -803,7 +803,7 @@ export default function ActivitiesScreen() {
         <QueryStatePanel variant="error" message={userFacingErrorMessage(bulkDelete.error)} />
       ) : null}
 
-      {!searching && showOverview ? (
+      {showOverview ? (
         <>
           <View style={styles.trainingSummary}>
             <TouchableOpacity

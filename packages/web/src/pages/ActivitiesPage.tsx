@@ -106,7 +106,7 @@ export function ActivitiesPage() {
   const agendaRange = useMemo(() => activityAgendaRange(preset, today), [preset, today]);
   const dateOrder = "newest" as const;
   const futureOnly = view === "upcoming";
-  const showOverview = !futureOnly;
+  const showOverview = !futureOnly && !searching;
   const upcomingRange = useMemo(() => upcomingActivityAgendaRange(today), [today]);
   const agendaSpanKey = `${agendaRange.startDate}:${agendaRange.endDate}`;
   const [observedAgendaSpanKey, setObservedAgendaSpanKey] = useState(agendaSpanKey);
@@ -199,7 +199,7 @@ export function ActivitiesPage() {
       ...(showHidden ? { includeProviderAbsent: true } : {}),
     },
     {
-      enabled: showOverview && !searching,
+      enabled: showOverview,
       placeholderData: (previousData) => previousData,
     },
   );
@@ -330,17 +330,18 @@ export function ActivitiesPage() {
     futureOnly ? !!upcomingQuery.data : hasListData,
     futureOnly ? "upcoming" : searching ? searchSelection?.kind : "completed",
   );
+  useDisplayWait(
+    "activities-overview",
+    showOverview ? overviewQuery : undefined,
+    overviewQuery.data != null,
+  );
   const showAgendaLoading = agendaDays.length === 0 && activeQuery.isLoading;
   const showRangeEmpty =
     agendaDays.length === 0 &&
     activeQuery.isSuccess &&
     !activeQuery.isFetching &&
     (futureOnly || pageData?.totalCount === 0);
-  const visibleQueries = [
-    ...(!searching && showOverview ? [overviewQuery] : []),
-    activeQuery,
-    processingStatus,
-  ];
+  const visibleQueries = [...(showOverview ? [overviewQuery] : []), activeQuery, processingStatus];
   const connectionFailures = visibleQueries.filter(
     (query) => query.error != null && isConnectionFailure(query.error),
   );
@@ -661,8 +662,7 @@ export function ActivitiesPage() {
                 {!futureOnly && restoreProviderAbsent.error ? (
                   <QueryStatePanel error={restoreProviderAbsent.error} height={80} />
                 ) : null}
-                {searching || !showOverview ? null : overviewQuery.isLoading &&
-                  !overviewQuery.data ? (
+                {!showOverview ? null : overviewQuery.isLoading && !overviewQuery.data ? (
                   <QueryStatePanel variant="loading" height={120} />
                 ) : overviewQuery.isError && !overviewQuery.data ? (
                   isSharedConnectionFailure(overviewQuery.error) ? null : (

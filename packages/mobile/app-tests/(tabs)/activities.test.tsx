@@ -23,6 +23,11 @@ import { branchingActivitySourceTree } from "../../app-fixtures/activity-source-
 import { activityImageFixture } from "../../components/activity-images-test-helpers";
 import { samplePlannedWorkout } from "../../components/PlannedWorkoutCard.fixtures.ts";
 
+const mockUseDisplayWait = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/useDisplayWait", () => ({
+  useDisplayWait: mockUseDisplayWait,
+}));
+
 const { default: ActivitiesScreen } = await import("../../app/(tabs)/activities");
 const connectionMessage = "We couldn't reach the server. Check your connection and try again.";
 
@@ -76,6 +81,61 @@ describe("ActivitiesScreen", () => {
     render(<ActivitiesScreen />);
     expect(screen.getByRole("tab", { name: "Completed" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Upcoming" })).toBeTruthy();
+  });
+
+  it("tracks activities-overview against the overview query when it has data", () => {
+    mockUseDisplayWait.mockClear();
+    render(<ActivitiesScreen />);
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "activities-overview",
+      activityMocks.mockOverviewQuery,
+      true,
+    );
+  });
+
+  it("tracks activities-overview as waiting while the overview has no data", () => {
+    activityMocks.mockOverviewQuery = {
+      data: undefined,
+      isLoading: true,
+      isError: false,
+      error: null,
+    };
+    mockUseDisplayWait.mockClear();
+    render(<ActivitiesScreen />);
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "activities-overview",
+      activityMocks.mockOverviewQuery,
+      false,
+    );
+  });
+
+  it("tracks activities-overview with undefined while searching", () => {
+    mockUseDisplayWait.mockClear();
+    render(<ActivitiesScreen />);
+    fireEvent.change(screen.getByLabelText("Search activity titles"), {
+      target: { value: "Ride" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "activities-overview",
+      undefined,
+      expect.any(Boolean),
+    );
+  });
+
+  it("tracks activities-overview with undefined while browsing Upcoming", () => {
+    mockUseDisplayWait.mockClear();
+    render(<ActivitiesScreen />);
+    fireEvent.click(screen.getByRole("tab", { name: "Upcoming" }));
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "activities-overview",
+      undefined,
+      expect.any(Boolean),
+    );
   });
 
   it("renders planned rows in Upcoming beside an empty completed list", () => {

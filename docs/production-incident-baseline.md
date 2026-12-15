@@ -1,5 +1,13 @@
 # Production Incident Baseline
 
+## 2026-12-15 (UTC) — Overview request had no completion record
+
+- **Symptoms.** During 01:34:46–01:35:23 UTC, `insights.compute` errored after 36,948 ms with no matching HTTP completion or sampled spans. A separate completion taking 51,588 ms at 05:04:21 UTC shows the same path can finish normally. Client state and any database contribution are unknown, and user impact is not established.
+- **Evidence.** A filtered Axiom lookup on the matching slow record and trace over 01:30–01:50 UTC returned 15 records (6 slow, including the 36,948 ms error) with no `[web]` completion. Direct container logs for the same window held the slow record and 420 HTTP completions but none for `insights.compute`. The 51,588 ms completion is a positive control. Release `3d96bacbb` on both web replicas logged slow requests only at response finish, so a connection that closed first left no request summary. This proves the observation gap, not a close or its cause. Root cause remains unresolved.
+- **Diagnostics added.** Query procedures now register when they start, and a `res.once("close")` listener guarded by `res.writableFinished` emits one trace-correlated `trpc.slow_request` record at close for requests over 100 ms with a started query. It sets `closedBeforeFinish: true`, uses close time as `totalMs`, omits `tailMs`, and retains the first 32 completed and pending invocations separately with omitted counts. Fast and mutation-only requests emit nothing. No URLs, inputs, or errors are logged, and nothing attributes the close to the client. Query, cancellation, and upload behavior are unchanged. See [`TrpcTiming.finish`](../packages/server/src/trpc-timing.ts) and [Slow tRPC requests](axiom-observability-runbook.md#slow-trpc-requests).
+- **Tests.** [`index.test.ts`](../packages/server/src/index.test.ts), [`trpc-timing.test.ts`](../packages/server/src/trpc-timing.test.ts), and [`trpc.test.ts`](../packages/server/src/trpc.test.ts) cover normal finish, early close, and suppression.
+- **Remaining risk and follow-up.** The signal covers only requests over 100 ms in which a query started. Mutation-only early closes stay silent, and a close record does not establish who closed the connection or why. After release, check `closedBeforeFinish` records on the affected trace and interpret `pendingProcedures` as work in flight at close, not as proof of cause.
+
 ## 2026-12-15 (UTC) — WHOOP HTTP 409 upload rejections lacked conflict evidence
 
 - **Background.** The [2026-12-11 DOFEK-MOBILE-2B incident](incidents/2026-12-11-dofek-mobile-2b.md)
@@ -1293,6 +1301,10 @@ On the Training overview, it measures the Training Load card separately from wee
 It skips polling queries and unselected sections. Overview, Sleep and the Activities list retain their one-second threshold.
 After release, group web PostHog and mobile Axiom `client_display_wait` events by surface, state, outcome and duration bucket.
 Compare `waiting` with `refresh` and `inactive`. These measurements do not change loading speed.
+
+## 2026-12-15 (UTC) — Overview and Activities visible waits now report over 100 ms
+
+The [display tracker](../packages/telemetry/src/display-wait.ts) now reports `waiting` segments over 100 ms for Overview, Overview findings, Activities, the Activities summary and activity photos. Refresh and inactive segments on those screens are excluded, so background polling and hidden time do not count as visible waits. On Dec 15 UTC, the dashboard request took 117 ms (26 ms handler), the shared summary and status request took 375 ms without separate attribution, and photo requests took 101 and 118 ms. The prior one-second cutoff and missing summary and photo timers left visible impact unknown; these are request timings, not display durations. This telemetry-only change does not alter loading behavior. After release, group `client_display_wait` events by surface, state, outcome and duration bucket and verify the visible waits.
 
 ## 2026-12-04 — iOS dashboard connection loss triggered an issue alert
 

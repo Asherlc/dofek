@@ -368,10 +368,12 @@ function ActivityDetailScreen({ id }: { id: string }) {
     handleHoverTime: handleHeartRateHoverTime,
   } = useActivityMapHover(points);
   const chartInteraction = useActivityChartInteraction();
-  useDisplayWait("activity-detail", detail, detail.data != null && !detail.error);
+  const headerVisible = detail.data != null && !detail.error;
+  useDisplayWait("activity-detail", detail, headerVisible);
+  useDisplayWait("activity-photos", headerVisible ? images : undefined, images.data != null);
   useDisplayWait(
     "activity-performance",
-    detail.data != null && !detail.error && section === "performance" ? stream : undefined,
+    headerVisible && section === "performance" ? stream : undefined,
     !initialChartPending && stream.data != null,
   );
 

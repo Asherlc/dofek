@@ -58,17 +58,17 @@ describe("useDisplayWait", () => {
       usable: false,
       initial: { status: "pending", fetchStatus: "fetching", isPlaceholderData: false },
       settle: { status: "error", fetchStatus: "idle" },
-      expected: { surface: "overview", state: "waiting", outcome: "failure", duration: "1-2s" },
+      expected: { surface: "sleep", state: "waiting", outcome: "failure", duration: "1-2s" },
     },
     {
       label: "cached placeholder refresh",
       usable: true,
       initial: { status: "success", fetchStatus: "fetching", isPlaceholderData: true },
       settle: { status: "success", fetchStatus: "idle", isPlaceholderData: false },
-      expected: { surface: "overview", state: "refresh", outcome: "ready", duration: "1-2s" },
+      expected: { surface: "sleep", state: "refresh", outcome: "ready", duration: "1-2s" },
     },
   ] as const)("emits $label on settle", ({ usable, initial, settle, expected }) => {
-    const wait = renderWait({ surface: "overview", query: { ...initial }, usable });
+    const wait = renderWait({ surface: "sleep", query: { ...initial }, usable });
     now = 1500;
     wait.update({ query: settle });
     expect(mockCaptureDisplayWait.mock.calls).toEqual([[expected]]);
@@ -77,7 +77,7 @@ describe("useDisplayWait", () => {
 
   it("measures hidden time as inactive and resumes on refocus", () => {
     const wait = renderWait({
-      surface: "overview",
+      surface: "sleep",
       query: { status: "pending", fetchStatus: "fetching", isPlaceholderData: false },
       usable: false,
     });
@@ -88,7 +88,7 @@ describe("useDisplayWait", () => {
     now = 3000;
     wait.update({ query: { status: "success", fetchStatus: "idle" } });
     expect(mockCaptureDisplayWait.mock.calls).toEqual([
-      [{ surface: "overview", state: "inactive", outcome: "interrupted", duration: "2-5s" }],
+      [{ surface: "sleep", state: "inactive", outcome: "interrupted", duration: "2-5s" }],
     ]);
     wait.unmount();
   });
@@ -125,6 +125,24 @@ describe("useDisplayWait", () => {
       [{ surface: "overview", state: "waiting", outcome: "interrupted", duration: "1-2s" }],
       [{ surface: "sleep", state: "waiting", outcome: "interrupted", duration: "2-5s" }],
     ]);
+  });
+
+  it("reports a short overview wait split by hidden time", () => {
+    const wait = renderWait({
+      surface: "overview",
+      query: { status: "pending", fetchStatus: "fetching", isPlaceholderData: false },
+      usable: false,
+    });
+    now = 100;
+    act(() => focusManager.setFocused(false));
+    now = 2100;
+    act(() => focusManager.setFocused(undefined));
+    now = 2200.5;
+    wait.update({ query: { status: "success", fetchStatus: "idle" } });
+    expect(mockCaptureDisplayWait.mock.calls).toEqual([
+      [{ surface: "overview", state: "waiting", outcome: "ready", duration: "0.1-1s" }],
+    ]);
+    wait.unmount();
   });
 
   it("skips undefined query, tracks fetching, interrupts when undefined again", () => {

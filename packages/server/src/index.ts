@@ -6,6 +6,7 @@ import { constants as zlibConstants } from "node:zlib";
 import { createBullBoard } from "@bull-board/api";
 import { BullMQAdapter } from "@bull-board/api/bullMQAdapter";
 import { ExpressAdapter } from "@bull-board/express";
+import { context } from "@opentelemetry/api";
 import { TRPCError } from "@trpc/server";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import compression from "compression";
@@ -293,6 +294,13 @@ function setupRoutes(
       logger.info(`[web] ${req.method} ${logPathSearch} ${res.statusCode} ${durationMs}ms`);
       res.locals.trpcTiming?.finish(start, durationMs);
     });
+    res.once(
+      "close",
+      context.bind(context.active(), () => {
+        if (res.writableFinished) return;
+        res.locals.trpcTiming?.finish(start, Date.now() - start, true);
+      }),
+    );
     next();
   });
 

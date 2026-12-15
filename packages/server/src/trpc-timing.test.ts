@@ -302,4 +302,154 @@ describe("TrpcTiming", () => {
       },
     ]);
   });
+
+  it("emits one closed-before-finish summary with pending queries and no tail", () => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    now = 1010;
+    timing.finishContext();
+
+    const completed = { path: "done", startedAt: 1020, isQuery: true };
+    timing.procedureStarted(completed);
+    now = 1030;
+    timing.recordProcedure(completed, true);
+
+    const firstPending = { path: "insights.compute", startedAt: 1040, isQuery: true };
+    const secondPending = { path: "insights.compute", startedAt: 1050, isQuery: true };
+    timing.procedureStarted(firstPending);
+    timing.procedureStarted(secondPending);
+    timing.readStarted();
+
+    timing.finish(1000, 101, true);
+
+    expect(vi.mocked(logger.info).mock.calls[0]).toEqual([
+      "trpc.slow_request",
+      {
+        totalMs: 101,
+        contextMs: 10,
+        sessionMs: 0,
+        closedBeforeFinish: true,
+        omittedCount: 0,
+        pendingReadCount: 1,
+        procedures: JSON.stringify([
+          { procedure: "done", offsetMs: 20, durationMs: 10, outcome: "ok" },
+        ]),
+        pendingProcedures: JSON.stringify([
+          { procedure: "insights.compute", offsetMs: 40 },
+          { procedure: "insights.compute", offsetMs: 50 },
+        ]),
+      },
+    ]);
+  });
+
+  it.each([
+    { name: "fast", totalMs: 100, isQuery: true },
+    { name: "mutation-only", totalMs: 200, isQuery: false },
+  ])("suppresses early close for a $name request", ({ totalMs, isQuery }) => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    now = 1010;
+    timing.finishContext();
+    timing.procedureStarted({ path: "work", startedAt: 1010, isQuery });
+
+    timing.finish(1000, totalMs, true);
+
+    expect(vi.mocked(logger.info)).not.toHaveBeenCalled();
+  });
+
+  it("bounds pending procedures and counts the rest", () => {
+    const now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    timing.finishContext();
+    timing.recordProcedure({ path: "done", startedAt: 1000, isQuery: true }, true);
+    const first = { path: "same", startedAt: 1001, isQuery: true };
+    const pending = [
+      first,
+      ...Array.from({ length: 32 }, (_, index) => ({
+        path: "same",
+        startedAt: 1002 + index,
+        isQuery: true,
+      })),
+    ];
+    for (const state of pending) {
+      timing.procedureStarted(state);
+    }
+    timing.recordProcedure(first, true);
+
+    timing.finish(1000, 200, true);
+
+    const attributes = vi.mocked(logger.info).mock.calls[0]?.[1];
+    expect(JSON.parse(String(attributes?.pendingProcedures))).toEqual(
+      Array.from({ length: 31 }, (_, index) => ({ procedure: "same", offsetMs: index + 2 })),
+    );
+    expect(attributes?.pendingOmittedCount).toBe(1);
+  });
+
+  it("stops counting an overflow query as pending once it completes", () => {
+    const now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    timing.finishContext();
+    const pending = Array.from({ length: 32 }, (_, index) => ({
+      path: "same",
+      startedAt: 1001 + index,
+      isQuery: true,
+    }));
+    const overflow = { path: "same", startedAt: 1033, isQuery: true };
+    for (const state of [...pending, overflow]) {
+      timing.procedureStarted(state);
+    }
+    timing.recordProcedure(overflow, true);
+
+    timing.finish(1000, 200, true);
+
+    const attributes = vi.mocked(logger.info).mock.calls[0]?.[1];
+    expect(JSON.parse(String(attributes?.pendingProcedures))).toEqual(
+      Array.from({ length: 32 }, (_, index) => ({ procedure: "same", offsetMs: index + 1 })),
+    );
+    expect(attributes?.pendingOmittedCount).toBeUndefined();
+  });
+
+  it("leaves no pending procedures after every started query completes", () => {
+    const now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    timing.finishContext();
+    const pending = Array.from({ length: 32 }, (_, index) => ({
+      path: "same",
+      startedAt: 1001 + index,
+      isQuery: true,
+    }));
+    const overflow = { path: "same", startedAt: 1033, isQuery: true };
+    for (const state of [...pending, overflow]) {
+      timing.procedureStarted(state);
+    }
+    for (const state of [...pending, overflow]) {
+      timing.recordProcedure(state, true);
+    }
+
+    timing.finish(1000, 200, true);
+
+    const attributes = vi.mocked(logger.info).mock.calls[0]?.[1];
+    expect(attributes?.pendingProcedures).toBe("[]");
+    expect(attributes?.pendingOmittedCount).toBeUndefined();
+    expect(attributes?.omittedCount).toBe(1);
+    expect(JSON.parse(String(attributes?.procedures))).toHaveLength(32);
+  });
+
+  it("does not emit a normal finish after an early close", () => {
+    const now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    timing.finishContext();
+    timing.procedureStarted({ path: "pending", startedAt: 1000, isQuery: true });
+
+    timing.finish(1000, 200, true);
+    timing.finish(1000, 250);
+
+    expect(vi.mocked(logger.info)).toHaveBeenCalledTimes(1);
+  });
 });
