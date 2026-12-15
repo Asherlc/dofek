@@ -44137,3 +44137,16 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   `--retry=0` after, with exact historical, missing, and cross-user results.
 - **Follow-up.** No production speedup is claimed. After release, compare
   `sync.providers` resolver and PostgreSQL durations to the values above.
+
+## 2026-12-15 (UTC) — DOFEK-MOBILE-2Q disk-write warning on a8e908471
+
+DOFEK-MOBILE-2Q recorded a handled disk-write warning on December 15 at 04:25 UTC
+on build a8e908471. No data loss was confirmed. A later snapshot at 05:33 UTC on
+the same build showed successful page measurements with no known checkpoint
+reads in any stage. We cannot tell whether the two reports cover the same period.
+Each stage now also records reason counts for unsupported,
+empty, failed and invalid checkpoint reads. These counts add up to the existing
+unavailable total. The checkpoint observation and durability behavior are
+unchanged. Local tests exercised real SQLite. The cause of the disk writes is
+still unknown. See the [whoop-ble module README](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
+for details on reading a single snapshot.

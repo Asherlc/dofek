@@ -543,7 +543,12 @@ for that uploader lifetime and a restart resets it.
 - `append`, `acknowledge` and `reservation` each carry
   `TransactionCount`, `WalPagesWritten`, `WalPagesSpilled`,
   `MeasurementFailureCount`, `CheckpointFullObservations`,
-  `CheckpointNotFullObservations` and `CheckpointUnavailableReads`.
+  `CheckpointNotFullObservations`, the preserved aggregate
+  `CheckpointUnavailableReads`, and the four reason counts
+  `CheckpointUnsupportedReads`, `CheckpointEmptyReads`,
+  `CheckpointErrorReads` and `CheckpointInvalidReads`. Every unavailable
+  read also increments the aggregate, so the four reason counts sum to it.
+  Older builds omit the reason counts.
   Transaction and page totals cover measured transactions only.
   `MeasurementFailureCount` counts committed transactions without a page
   measurement so zero pages beside failures means unmeasured rather than
@@ -557,14 +562,23 @@ for that uploader lifetime and a restart resets it.
   only on runtime 3.53 or newer and older runtimes record unavailable.
   A successful read with log above zero is known. Full means log equals
   checkpointed frames. Not-full means log is above checkpointed frames
-  with checkpointed at zero or more. Unavailable covers errors and
-  unsupported runtimes and invalid pairs including log at zero or
-  checkpointed above log. Zero-page transactions record none of the
-  three. These fields count observations and not bytes copied.
+  with checkpointed at zero or more. Every other outcome is unavailable
+  and lands in exactly one reason count. Unsupported covers the runtime
+  below the 3.53 floor. Empty covers a successful 0/0 pair. Error covers
+  a non-OK checkpoint result. Invalid covers any other frame pair
+  (negative counts or checkpointed above log) or a missing database handle.
+  Zero-page transactions record none of these fields. These fields count
+  observations and not bytes copied.
 
 Take a single `whoop_queue_write_window` record and confirm the relevant
-measurement failure counts are zero. Divide the append WAL pages in that
-record by `appendSampleCount` only when `appendSampleCount` is positive.
+measurement failure counts are zero. Treat the SQLite checkpoint fields
+in that record as the primary source for checkpoint state. MetricKit
+signpost totals carry no checkpoint outcome. When all stages show page
+measurements but no known checkpoint reads, attribute the unavailable
+reads by confirming each stage's four reason counts sum to its
+`CheckpointUnavailableReads` aggregate. Divide the append WAL pages in
+that record by `appendSampleCount` only when `appendSampleCount` is
+positive.
 Compare reservation and acknowledgement totals in the same report. No
 reservation sample count is available. Do not sum
 successive cumulative records because later records supersede earlier

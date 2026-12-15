@@ -51,7 +51,7 @@ describe("WhoopBleDiagnostics", () => {
     );
   });
   it("reports the anonymous queue write window only with a native build and work", () => {
-    const queueWriteSummary = {
+    const legacySummary = {
       appendTransactionCount: 3,
       appendSampleCount: 900,
       appendWalPagesWritten: 40,
@@ -75,6 +75,27 @@ describe("WhoopBleDiagnostics", () => {
       reservationCheckpointFullObservations: 0,
       reservationCheckpointNotFullObservations: 1,
       reservationCheckpointUnavailableReads: 1,
+    };
+    const queueWriteSummary = {
+      ...legacySummary,
+      appendTransactionCount: 52,
+      appendCheckpointUnavailableReads: 50,
+      appendCheckpointUnsupportedReads: 11,
+      appendCheckpointEmptyReads: 12,
+      appendCheckpointErrorReads: 13,
+      appendCheckpointInvalidReads: 14,
+      acknowledgeTransactionCount: 91,
+      acknowledgeCheckpointUnavailableReads: 90,
+      acknowledgeCheckpointUnsupportedReads: 21,
+      acknowledgeCheckpointEmptyReads: 22,
+      acknowledgeCheckpointErrorReads: 23,
+      acknowledgeCheckpointInvalidReads: 24,
+      reservationTransactionCount: 131,
+      reservationCheckpointUnavailableReads: 130,
+      reservationCheckpointUnsupportedReads: 31,
+      reservationCheckpointEmptyReads: 32,
+      reservationCheckpointErrorReads: 33,
+      reservationCheckpointInvalidReads: 34,
       nativeBuild: "123",
     };
     const calls = () =>
@@ -122,6 +143,27 @@ describe("WhoopBleDiagnostics", () => {
     });
     new WhoopBleDiagnostics().snapshot(stats, "foreground", "active");
     expect(calls()).toHaveLength(0);
+
+    vi.mocked(logger.info).mockClear();
+    const legacyWithBuild = { ...legacySummary, nativeBuild: "123" };
+    Object.assign(stats.buffers, {
+      queueWriteSummary: legacyWithBuild,
+      checkpointAt: "2026-10-23T01:00:00.000Z",
+    });
+    new WhoopBleDiagnostics().snapshot(stats, "foreground", "active");
+    expect(calls()).toHaveLength(1);
+    expect(calls()[0]?.[2]).toEqual({
+      ...legacyWithBuild,
+      event: "whoop_queue_write_window",
+      anonymous: true,
+      windowDurationMs: 3_600_000,
+    });
+    const attributes = calls()[0]?.[2];
+    for (const stage of ["append", "acknowledge", "reservation"]) {
+      for (const reason of ["Unsupported", "Empty", "Error", "Invalid"]) {
+        expect(attributes[`${stage}Checkpoint${reason}Reads`]).toBeUndefined();
+      }
+    }
   });
   it("correlates the latest outcome and longest IMU timing with their own batches", () => {
     const stats = makeWhoopCaptureStats();

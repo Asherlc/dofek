@@ -400,15 +400,16 @@ final class WhoopBleSampleStore {
     /// checkpoint activity after a nonzero write.
     func checkpointObservation(for measurement: WhoopSQLiteWriteMeasurement?) -> WhoopCheckpointObservation? {
         guard let measurement, measurement.walPagesWritten > 0 else { return nil }
-        guard let database, sqlite3_libversion_number() >= 3_053_000 else { return .unavailable }
+        guard let database else { return .invalid }
+        guard sqlite3_libversion_number() >= 3_053_000 else { return .unsupported }
         var log: Int32 = 0
         var checkpointed: Int32 = 0
         // -1 is SQLITE_CHECKPOINT_NOOP, spelled literally for SDKs whose
         // headers predate it. The conservative 3.53 floor stays above the
         // first NOOP release because early C-API builds rejected the mode.
-        guard sqlite3_wal_checkpoint_v2(database, "main", -1, &log, &checkpointed) == SQLITE_OK,
-              log > 0, checkpointed >= 0, checkpointed <= log else { return .unavailable }
-        return log == checkpointed ? .fullyCheckpointed : .notFullyCheckpointed
+        let result = sqlite3_wal_checkpoint_v2(database, "main", -1, &log, &checkpointed)
+        guard result == SQLITE_OK else { return .error }
+        return WhoopCheckpointObservation(log: log, checkpointed: checkpointed)
     }
     func transactionLocked<T>(onStage: WhoopCleanupStageHandler = { _ in }, _ action: () throws -> T) throws -> T {
         onStage(WhoopCleanupStage("store_begin"))
