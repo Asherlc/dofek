@@ -32,6 +32,8 @@ interface CompletedProcedure {
   outcome: "ok" | "error";
 }
 
+const MAX_PENDING_PROCEDURES = 32;
+
 export class TrpcTiming {
   readonly contextStartedAt = Date.now();
   sessionMs = 0;
@@ -41,11 +43,27 @@ export class TrpcTiming {
   #procedures: CompletedProcedure[] = [];
   #omittedCount = 0;
   #hasQuery = false;
+  #pendingProcedures = new Set<ProcedureTiming>();
+  #pendingOmittedCount = 0;
   #completedReadCount = 0;
   #pendingReadCount = 0;
+  #emitted = false;
 
   finishContext(): void {
     this.contextMs = Date.now() - this.contextStartedAt;
+  }
+
+  /** Registers a procedure as soon as it starts, so a query still in flight at close is visible. */
+  procedureStarted(state: ProcedureTiming): void {
+    if (!state.isQuery) {
+      return;
+    }
+    this.#hasQuery = true;
+    if (this.#pendingProcedures.size >= MAX_PENDING_PROCEDURES) {
+      this.#pendingOmittedCount += 1;
+      return;
+    }
+    this.#pendingProcedures.add(state);
   }
 
   readStarted(): void {
@@ -66,6 +84,9 @@ export class TrpcTiming {
 
   recordProcedure(state: ProcedureTiming, ok: boolean): void {
     this.#hasQuery ||= state.isQuery;
+    if (!this.#pendingProcedures.delete(state) && state.isQuery && this.#pendingOmittedCount > 0) {
+      this.#pendingOmittedCount -= 1;
+    }
     const completedAt = Date.now();
     this.#lastCompletionAt = completedAt;
     if (this.#procedures.length >= 32) {
@@ -79,34 +100,60 @@ export class TrpcTiming {
     });
   }
 
-  finish(startedAt: number, totalMs: number): void {
-    if (totalMs <= 100 || (!this.#hasQuery && totalMs < 150)) {
-      return;
-    }
-    const lastCompletionAt = this.#lastCompletionAt ?? this.contextStartedAt + this.contextMs;
+  #serializedProcedures(startedAt: number): string {
+    return JSON.stringify(
+      this.#procedures.map(({ state, durationMs, outcome }) => ({
+        procedure: state.path,
+        offsetMs: state.startedAt - startedAt,
+        durationMs,
+        outcome,
+        clickhouseReads: state.clickhouseReads,
+        syncStatus: state.syncStatus,
+      })),
+    );
+  }
+
+  #omittedReadCount(): number {
     const visibleReadCount = this.#procedures.reduce(
       (total, { state }) => total + (state.clickhouseReads?.length ?? 0),
       0,
     );
-    const omittedReadCount = this.#completedReadCount - visibleReadCount;
+    return this.#completedReadCount - visibleReadCount;
+  }
+
+  finish(startedAt: number, totalMs: number, closedBeforeFinish = false): void {
+    if (
+      this.#emitted ||
+      totalMs <= 100 ||
+      (!this.#hasQuery && (closedBeforeFinish || totalMs < 150))
+    ) {
+      return;
+    }
+    this.#emitted = true;
+    const lastCompletionAt = this.#lastCompletionAt ?? this.contextStartedAt + this.contextMs;
+    const omittedReadCount = this.#omittedReadCount();
     logger.info("trpc.slow_request", {
       totalMs,
       contextMs: this.contextMs,
       sessionMs: this.sessionMs,
-      tailMs: startedAt + totalMs - lastCompletionAt,
+      ...(closedBeforeFinish
+        ? {
+            closedBeforeFinish: true,
+            ...(this.#pendingOmittedCount > 0
+              ? { pendingOmittedCount: this.#pendingOmittedCount }
+              : {}),
+            pendingProcedures: JSON.stringify(
+              [...this.#pendingProcedures].map((state) => ({
+                procedure: state.path,
+                offsetMs: state.startedAt - startedAt,
+              })),
+            ),
+          }
+        : { tailMs: startedAt + totalMs - lastCompletionAt }),
       omittedCount: this.#omittedCount,
       ...(omittedReadCount > 0 ? { omittedReadCount } : {}),
       ...(this.#pendingReadCount > 0 ? { pendingReadCount: this.#pendingReadCount } : {}),
-      procedures: JSON.stringify(
-        this.#procedures.map(({ state, durationMs, outcome }) => ({
-          procedure: state.path,
-          offsetMs: state.startedAt - startedAt,
-          durationMs,
-          outcome,
-          clickhouseReads: state.clickhouseReads,
-          syncStatus: state.syncStatus,
-        })),
-      ),
+      procedures: this.#serializedProcedures(startedAt),
     });
   }
 }

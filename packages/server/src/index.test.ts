@@ -1,8 +1,9 @@
 import http from "node:http";
 import { TRPCError } from "@trpc/server";
 import express from "express";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import type { Context } from "./trpc.ts";
+import type { TrpcTiming } from "./trpc-timing.ts";
 
 const mockDbExecute = vi.fn(async () => [{ ok: 1 }]);
 const mockQueueWaitUntilReady = vi.fn(async () => undefined);
@@ -258,6 +259,44 @@ function request(
   });
 }
 
+function requestClosingBeforeResponse(
+  app: express.Express,
+  procedureStarted: Promise<void>,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        server.close();
+        reject(new Error("unexpected address"));
+        return;
+      }
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: addr.port,
+          path: "/api/trpc/synthetic?input=private-url-sentinel&token=private-token-sentinel",
+          method: "GET",
+        },
+        () => reject(new Error("unexpected response")),
+      );
+      req.on("error", (error) => {
+        if (error instanceof Error && "code" in error && error.code === "ECONNRESET") {
+          return;
+        }
+        reject(error);
+      });
+      req.once("close", () => {
+        server.close(() => resolve());
+      });
+      req.end();
+      void procedureStarted.then(() => {
+        req.destroy();
+      });
+    });
+  });
+}
+
 describe("createApp", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -284,6 +323,8 @@ describe("createApp", () => {
     const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000 + elapsed);
     let firstOutcome: unknown;
     let failOutcome: PromiseSettledResult<unknown> | undefined;
+    let finishSpy: MockInstance<TrpcTiming["finish"]> | undefined;
+    const closed = Promise.withResolvers<void>();
     try {
       vi.mocked(getSessionCredentialFromRequest).mockReturnValueOnce({
         sessionId: "session-id",
@@ -314,6 +355,10 @@ describe("createApp", () => {
       mockCreateExpressMiddleware.mockImplementationOnce(({ createContext }) =>
         express.Router().use(async (req, res) => {
           const context = await createContext({ req, res });
+          const timing = context.trpcTiming;
+          if (!timing) throw new Error("expected trpcTiming in context");
+          finishSpy = vi.spyOn(timing, "finish");
+          res.once("close", () => closed.resolve());
           const caller = testRouter.createCaller(context);
           firstOutcome = await caller.ok();
           [failOutcome] = await Promise.allSettled([caller.fail()]);
@@ -323,8 +368,10 @@ describe("createApp", () => {
       );
       const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
       const response = await request(app, "GET", "/api/trpc/synthetic");
+      await closed.promise;
 
       expect(response.status).toBe(200);
+      expect(finishSpy).toHaveBeenCalledTimes(1);
       expect(firstOutcome).toBe("ok");
       expect(failOutcome?.status).toBe("rejected");
       const slowRequestLogs = mockLoggerInfo.mock.calls.filter(
@@ -353,6 +400,153 @@ describe("createApp", () => {
       expect(JSON.stringify(slowRequestLogs)).not.toContain("private-sentinel");
     } finally {
       dateSpy.mockRestore();
+    }
+  });
+
+  it("records one early-close summary at socket close with pending and completed procedures", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const { router, publicProcedure } = await import("./trpc.ts");
+    let elapsed = 0;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000 + elapsed);
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<string>();
+    try {
+      const testRouter = router({
+        done: publicProcedure.query(() => {
+          elapsed = 60;
+          return "done";
+        }),
+        deferred: publicProcedure.query(async () => {
+          elapsed = 200;
+          started.resolve();
+          await gate.promise;
+          return "private-deferred-result";
+        }),
+      });
+      mockCreateExpressMiddleware.mockImplementationOnce(({ createContext }) =>
+        express.Router().use(async (req, res) => {
+          const context = await createContext({ req, res });
+          const caller = testRouter.createCaller(context);
+          await caller.done();
+          res.once("close", () => closed.resolve());
+          void caller.deferred().then(result.resolve, result.reject);
+        }),
+      );
+      const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+
+      await requestClosingBeforeResponse(app, started.promise);
+      await closed.promise;
+
+      const slowLogs = () =>
+        mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request");
+      expect(slowLogs()).toEqual([
+        [
+          "trpc.slow_request",
+          {
+            totalMs: 200,
+            contextMs: 0,
+            sessionMs: 0,
+            closedBeforeFinish: true,
+            omittedCount: 0,
+            procedures: JSON.stringify([
+              { procedure: "done", offsetMs: 0, durationMs: 60, outcome: "ok" },
+            ]),
+            pendingProcedures: JSON.stringify([{ procedure: "deferred", offsetMs: 60 }]),
+          },
+        ],
+      ]);
+
+      gate.resolve();
+      await expect(result.promise).resolves.toBe("private-deferred-result");
+      expect(slowLogs()).toHaveLength(1);
+      const serialized = JSON.stringify(mockLoggerInfo.mock.calls);
+      for (const sentinel of [
+        "private-url-sentinel",
+        "private-token-sentinel",
+        "private-deferred-result",
+      ]) {
+        expect(serialized).not.toContain(sentinel);
+      }
+    } finally {
+      gate.resolve();
+      dateSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    { name: "fast query", totalMs: 90, isQuery: true },
+    { name: "slow mutation-only", totalMs: 200, isQuery: false },
+  ])("suppresses early-close logging for a $name", async ({ totalMs, isQuery }) => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const { router, publicProcedure } = await import("./trpc.ts");
+    let elapsed = 0;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000 + elapsed);
+    const started = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<string>();
+    try {
+      const resolver = async () => {
+        elapsed = totalMs;
+        started.resolve();
+        return "ok";
+      };
+      const testRouter = isQuery
+        ? router({ deferred: publicProcedure.query(resolver) })
+        : router({ deferred: publicProcedure.mutation(resolver) });
+      mockCreateExpressMiddleware.mockImplementationOnce(({ createContext }) =>
+        express.Router().use(async (req, res) => {
+          const context = await createContext({ req, res });
+          res.once("close", () => closed.resolve());
+          void testRouter.createCaller(context).deferred().then(result.resolve, result.reject);
+        }),
+      );
+      const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+
+      await requestClosingBeforeResponse(app, started.promise);
+      await closed.promise;
+      await expect(result.promise).resolves.toBe("ok");
+
+      expect(
+        mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request"),
+      ).toEqual([]);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+
+  it("does not throw or log when a response closes before tRPC context creation", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let closeError: unknown;
+    let sawTiming: unknown = "unset";
+    try {
+      mockCreateExpressMiddleware.mockImplementationOnce(() =>
+        express.Router().use(async (_req, res) => {
+          // Deliberately skip createContext so res.locals.trpcTiming stays unset.
+          sawTiming = res.locals.trpcTiming;
+          try {
+            res.emit("close");
+          } catch (error) {
+            closeError = error;
+          }
+          started.resolve();
+          await gate.promise;
+        }),
+      );
+      const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+
+      await requestClosingBeforeResponse(app, started.promise);
+
+      expect(sawTiming).toBeUndefined();
+      expect(closeError).toBeUndefined();
+      expect(
+        mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request"),
+      ).toEqual([]);
+    } finally {
+      gate.resolve();
     }
   });
 
