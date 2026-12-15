@@ -916,6 +916,54 @@ describe("ActivityDetailScreen", () => {
     expect(screen.queryByText("Updating metrics…")).toBeNull();
   });
 
+  it("tracks activity-photos against the images query while it is still pending", () => {
+    const pendingImages = {
+      ...defaultObserver(undefined),
+      isLoading: true,
+      isFetching: true,
+      refetch: vi.fn(),
+    };
+    mocks.imagesQuery.mockReturnValue(pendingImages);
+    mockUseDisplayWait.mockClear();
+    renderActivityDetail();
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("activity-photos", pendingImages, false);
+  });
+
+  it("tracks activity-photos with undefined until the header detail is available", () => {
+    mocks.byIdQuery.mockReturnValue({ ...defaultObserver(undefined), isLoading: true });
+    mocks.imagesQuery.mockReturnValue({
+      ...defaultObserver(undefined),
+      isLoading: true,
+      isFetching: true,
+      refetch: vi.fn(),
+    });
+    mockUseDisplayWait.mockClear();
+    renderActivityDetail();
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "activity-photos",
+      undefined,
+      expect.any(Boolean),
+    );
+  });
+
+  it("tracks activity-photos as usable when image data is present, even while polling", () => {
+    const pollingImages = {
+      data: { images: [], coverage: [], acquisition: [] },
+      isLoading: false,
+      isFetching: true,
+      isPlaceholderData: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+    mocks.imagesQuery.mockReturnValue(pollingImages);
+    mockUseDisplayWait.mockClear();
+    renderActivityDetail();
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("activity-photos", pollingImages, true);
+  });
+
   it("reserves chart loading until source controls and their readings are ready together", () => {
     mocks.metricSourcesQuery.mockReturnValue({
       ...defaultObserver(undefined),

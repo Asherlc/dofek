@@ -809,6 +809,65 @@ describe("ActivityDetailPage", () => {
     );
   });
 
+  it("tracks activity-photos against the images query while it is still pending", () => {
+    const pendingImages = {
+      data: undefined,
+      error: null,
+      isLoading: true,
+      isFetching: true,
+      refetch: vi.fn(),
+    };
+    mockImagesUseQuery.mockReturnValue(pendingImages);
+    displayWaitMocks.useDisplayWait.mockClear();
+    renderWithUnits(<ActivityDetailPage />);
+
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activity-photos",
+      pendingImages,
+      false,
+    );
+  });
+
+  it("tracks activity-photos with undefined until the header detail is available", () => {
+    mockActivityByIdUseQuery.mockReturnValue(
+      queryResult<typeof mockActivity>(undefined, { isLoading: true }),
+    );
+    mockImagesUseQuery.mockReturnValue({
+      data: undefined,
+      error: null,
+      isLoading: true,
+      isFetching: true,
+      refetch: vi.fn(),
+    });
+    displayWaitMocks.useDisplayWait.mockClear();
+    renderWithUnits(<ActivityDetailPage />);
+
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activity-photos",
+      undefined,
+      false,
+    );
+  });
+
+  it("tracks activity-photos as usable when image data is present, even while polling", () => {
+    const pollingImages = {
+      data: { images: [], coverage: [], acquisition: [] },
+      error: null,
+      isLoading: false,
+      isFetching: true,
+      refetch: vi.fn(),
+    };
+    mockImagesUseQuery.mockReturnValue(pollingImages);
+    displayWaitMocks.useDisplayWait.mockClear();
+    renderWithUnits(<ActivityDetailPage />);
+
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activity-photos",
+      pollingImages,
+      true,
+    );
+  });
+
   it("shows cadence coverage in Running Form without a duplicate header cadence", () => {
     mockActivityByIdUseQuery.mockReturnValue(
       queryResult({

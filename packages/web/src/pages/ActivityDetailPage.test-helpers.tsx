@@ -361,7 +361,15 @@ export const mockHardwareUseQuery = vi.fn(
     refetch: () => void;
   } => ({ data: { items: [], power: [] }, isLoading: false, error: null, refetch: vi.fn() }),
 );
-export const mockImagesUseQuery = vi.fn(() => ({
+export const mockImagesUseQuery = vi.fn<
+  () => {
+    data: { images: unknown[]; coverage: unknown[]; acquisition: unknown[] } | undefined;
+    error: Error | null;
+    isLoading: boolean;
+    isFetching: boolean;
+    refetch: () => void;
+  }
+>(() => ({
   data: { images: [], coverage: [], acquisition: [] },
   error: null,
   isLoading: false,
@@ -520,6 +528,14 @@ export function resetActivityDetailPageMocks() {
     data: { items: [], power: [] },
     isLoading: false,
     error: null,
+    refetch: vi.fn(),
+  });
+  mockImagesUseQuery.mockReset();
+  mockImagesUseQuery.mockReturnValue({
+    data: { images: [], coverage: [], acquisition: [] },
+    error: null,
+    isLoading: false,
+    isFetching: false,
     refetch: vi.fn(),
   });
   mockMetricSourcesUseQuery.mockReset();
