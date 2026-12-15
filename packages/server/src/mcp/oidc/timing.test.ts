@@ -315,7 +315,7 @@ describe("oidcTimingFetch", () => {
     expect(timingLogs()[0]).not.toHaveProperty("oidc_cimd_fetch_ms");
   });
 
-  it("leaves an untimed fetch unchanged outside a timing scope", async () => {
+  it("leaves fetch unchanged outside a timing scope", async () => {
     server.use(http.get(metadataUrl, () => HttpResponse.json({ ok: true })));
 
     const result = await oidcTimingFetch(metadataUrl, {
