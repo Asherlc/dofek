@@ -87,6 +87,7 @@ enum WhoopBleUploadRuntime {
         breadcrumb.data = outcome.sentryData
         SentrySDK.addBreadcrumb(breadcrumb)
         reportConnectionLossMetrics(outcome)
+        reportTransportTimeoutMetric(outcome)
     }
 
     /// Builds the lifecycle log for a JS auth event, or nil for an unknown
@@ -129,6 +130,18 @@ enum WhoopBleUploadRuntime {
             attributes["configurationDisposition"] = .init(string: configurationDisposition)
         }
         SentrySDK.logger.info("WHOOP upload auth", attributes: attributes)
+    }
+
+    private static func reportTransportTimeoutMetric(_ outcome: WhoopUploadOutcome) {
+        guard outcome.isTransportTimeout else { return }
+        var attributes: [String: SentryAttributeValue] = [
+            "stream": outcome.stream,
+        ]
+        if let path = outcome.transportPath, path == "live" || path == "background" {
+            attributes["transport_path"] = path
+        }
+        SentrySDK.metrics.count("whoop.upload.timeout", value: 1,
+                                options: SentryMetricOptions(attributes: attributes))
     }
 
     private static func reportConnectionLossMetrics(_ outcome: WhoopUploadOutcome) {

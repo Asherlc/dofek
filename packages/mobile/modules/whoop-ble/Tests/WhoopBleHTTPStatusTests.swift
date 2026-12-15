@@ -4,7 +4,9 @@ import XCTest
 extension WhoopBleBackgroundUploaderTests {
     func testHTTP408KeepsDurableSensorReservationWithoutException() throws {
         var errors: [Error] = []
-        let (uploader, store, transport) = try setup(reportError: { errors.append($0) })
+        var outcomes: [WhoopUploadOutcome] = []
+        let (uploader, store, transport) = try setup(
+            reportError: { errors.append($0) }, reportUploadOutcome: { outcomes.append($0) })
         try uploader.append(deviceId: "a", samplesByStream: [.sensorRecords: rows])
         try uploader.flush()
         try settle(uploader)
@@ -16,6 +18,7 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(try store.pendingBatches().map { $0.generation + "." + $0.id }, [identity])
         XCTAssertEqual(try uploader.diagnostics()["blockedUploadStreams"] as? [String], [])
         XCTAssertEqual(errors.count, 0, "A retriable HTTP 408 should not report an exception")
+        XCTAssertEqual(outcomes.filter(\.isTransportTimeout).count, 0)
     }
 
     func testHTTP408CountsAttemptsAndRecoversOnlyTheSameBatch() throws {
@@ -183,9 +186,11 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(try store.pendingBatches().count, 1)
     }
 
-    func testNon5xxHTTPStatusesAndTransportTimeoutRemainSentryErrors() throws {
+    func testNon5xxHTTPStatusesRemainSentryErrorsAndTransportTimeoutDoesNotAlert() throws {
         var errors: [Error] = []
-        let (uploader, _, transport) = try setup(reportError: { errors.append($0) })
+        var outcomes: [WhoopUploadOutcome] = []
+        let (uploader, _, transport) = try setup(
+            reportError: { errors.append($0) }, reportUploadOutcome: { outcomes.append($0) })
         try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
         try uploader.flush(); try settle(uploader)
 
@@ -204,7 +209,8 @@ extension WhoopBleBackgroundUploaderTests {
         try uploader.flush(); try settle(uploader)
         transport.fail(try XCTUnwrap(transport.requests.indices.last), error: URLError(.timedOut))
         try settle(uploader)
-        XCTAssertEqual(errors.count, 3, "A timeout without an HTTP 5xx response remains an exception")
+        XCTAssertEqual(errors.count, 2, "An upload timeout should not send an exception")
+        XCTAssertEqual(outcomes.filter(\.isTransportTimeout).count, 1)
         XCTAssertEqual(try uploader.diagnostics()["http5xxResponseCount"] as? Int, 0)
     }
 }

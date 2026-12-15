@@ -215,8 +215,9 @@ validation, and whether the reservation remains pending or was retired. This let
 statusless URLSession errors be correlated with their batch and later outcome.
 Breadcrumbs omit credentials, account identifiers, and sample bodies. Validated
 HTTP 5xx outcomes remain in the existing operational counter and are omitted
-from these breadcrumbs. Transport and origin-validation errors remain reportable
-even if the task exposes a raw 5xx status.
+from these breadcrumbs. Transport and origin-validation errors remain
+reportable even if the task exposes a raw 5xx status, unless they are expected
+interruptions such as connection loss, an offline transfer, or a timeout.
 
 All streams decoded from one BLE notification commit to
 [SQLite](ios/WhoopBleSampleStore.swift) in a single FULL synchronous
@@ -509,6 +510,16 @@ includes time when the phone is asleep. A process restart resets the timing
 so a restored reservation can be measured from a newly observed drop. The
 metrics use the
 [Sentry Cocoa metrics API](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Integrations/Metrics/SentryMetricsApiProtocol.swift).
+
+A `transport_error` outcome in `NSURLErrorDomain` with
+[`NSURLErrorTimedOut`](https://developer.apple.com/documentation/foundation/NSURLErrorTimedOut)
+(-1001) increments `whoop.upload.timeout` once, sends no Sentry exception, and
+keeps the reservation pending for the existing retry. The metric has only
+`stream` and, when known, `live` or `background` `transport_path` labels, so
+it cannot identify a specific batch. Join a timeout to its batch by attempt
+ID in the `whoop_upload_attempt` log instead, as described under
+[Correlating an interrupted upload](../../../../docs/whoop-ble-protocol.md#correlating-an-interrupted-upload).
+Recovery is proven only when that batch is acknowledged and retired.
 
 Upload acknowledgments use partial indexes on the chunk and legacy sample
 batch identities to retire the data for one reservation. Unreserved rows are
