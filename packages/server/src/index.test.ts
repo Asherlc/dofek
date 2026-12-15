@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import http from "node:http";
 import { TRPCError } from "@trpc/server";
 import express from "express";
@@ -834,6 +835,63 @@ describe("createApp", () => {
       },
     });
   });
+
+  it("collapses logo requests to the fixed route in logs and metrics for every method", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+
+    await request(app, "HEAD", "/logos/synthetic-logo.svg?v=synthetic-secret");
+
+    expect(mockLoggerInfo).toHaveBeenCalledWith(
+      expect.stringMatching(/^\[web\] HEAD \/logos\/\* \d+ \d+ms$/),
+    );
+    expect(mockHttpRequestDurationObserve).toHaveBeenCalledWith(
+      { method: "HEAD", route: "/logos/*", status_code: expect.any(Number) },
+      expect.any(Number),
+    );
+  });
+
+  it.each([100, 101])(
+    "logs exact logo phase timings only above 100ms total (%sms)",
+    async (total) => {
+      const { createDatabaseFromEnv } = await import("dofek/db");
+      let elapsed = 0;
+      const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000 + elapsed);
+      const staticSpy = vi
+        .spyOn(express, "static")
+        .mockImplementation((_root, options) => (_req: express.Request, res: express.Response) => {
+          elapsed = 60;
+          options?.setHeaders?.(res, _req.url, statSync(import.meta.filename));
+          elapsed = total;
+          res.status(200).end();
+        });
+      try {
+        const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+        const res = await request(app, "GET", "/logos/synthetic-logo.svg?v=synthetic-secret");
+        expect(res.status).toBe(200);
+      } finally {
+        staticSpy.mockRestore();
+        dateSpy.mockRestore();
+      }
+      const logoLog = mockLoggerInfo.mock.calls.find(
+        ([message]) => typeof message === "string" && message.startsWith("[web] GET /logos/*"),
+      );
+      expect(logoLog?.[0]).toMatch(/^\[web\] GET \/logos\/\* 200 \d+ms$/);
+      if (total > 100) {
+        expect(logoLog?.[1]).toEqual({
+          logo_to_static_ms: 0,
+          logo_lookup_ms: 60,
+          logo_transfer_ms: total - 60,
+        });
+      } else {
+        expect(logoLog).toHaveLength(1);
+      }
+      expect(mockHttpRequestDurationObserve).toHaveBeenCalledWith(
+        { method: "GET", route: "/logos/*", status_code: 200 },
+        expect.any(Number),
+      );
+    },
+  );
 });
 
 describe("main", () => {

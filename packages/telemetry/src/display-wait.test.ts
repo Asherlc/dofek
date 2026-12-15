@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createDisplayWait,
+  createLogoLoadTimer,
   type DisplayWaitEvent,
   type DisplayWaitSurface,
 } from "./display-wait.ts";
@@ -288,5 +289,107 @@ describe("createDisplayWait short wait thresholds", () => {
     setNow(999.5);
     tracker.update({ state: "waiting", ...readySettle });
     expect(events).toEqual([]);
+  });
+});
+
+describe("createLogoLoadTimer", () => {
+  // The rate limit is shared per client runtime, so each setup starts well
+  // beyond the previous one's one-minute window.
+  let timeBase = 0;
+
+  function setup() {
+    timeBase += 120_000;
+    const events: DisplayWaitEvent[] = [];
+    let now = timeBase;
+    let visible = true;
+    vi.stubGlobal("performance", { now: () => now });
+    const timer = createLogoLoadTimer((event) => {
+      events.push(event);
+    });
+    return {
+      events,
+      start: () => timer.start(),
+      finish: () => timer.finish(() => visible),
+      advance: (ms: number) => {
+        now += ms;
+      },
+      setVisible: (next: boolean) => {
+        visible = next;
+      },
+    };
+  }
+
+  it("emits one fixed-surface waiting event for a slow first-party logo load", () => {
+    const { events, start, finish, advance } = setup();
+    start();
+    advance(150);
+    finish();
+    expect(events).toEqual([
+      { surface: "provider-logo", state: "waiting", outcome: "ready", duration: "0.1-1s" },
+    ]);
+  });
+
+  it("suppresses a load at the 100ms boundary", () => {
+    const { events, start, finish, advance } = setup();
+    start();
+    advance(100);
+    finish();
+    expect(events).toEqual([]);
+  });
+
+  it.each([
+    [150, "0.1-1s"],
+    [1500, "1-2s"],
+    [3000, "2-5s"],
+    [6000, "5s+"],
+  ] as const)("reuses the existing duration bucket for %sms", (durationMs, duration) => {
+    const { events, start, finish, advance } = setup();
+    start();
+    advance(durationMs);
+    finish();
+    expect(events).toEqual([
+      { surface: "provider-logo", state: "waiting", outcome: "ready", duration },
+    ]);
+  });
+
+  it("reports inactive when the client is not visible at completion", () => {
+    const { events, start, finish, advance, setVisible } = setup();
+    start();
+    setVisible(false);
+    advance(150);
+    finish();
+    expect(events).toEqual([
+      { surface: "provider-logo", state: "inactive", outcome: "ready", duration: "0.1-1s" },
+    ]);
+  });
+
+  it("ignores a finish after cleanup and a second finish", () => {
+    const { events, start, finish, advance } = setup();
+    const cleanup = start();
+    cleanup();
+    advance(150);
+    finish();
+    expect(events).toEqual([]);
+    start();
+    advance(150);
+    finish();
+    finish();
+    expect(events).toHaveLength(1);
+  });
+
+  it("rate-limits bursts to one slow load per client runtime per minute", () => {
+    const { events, start, finish, advance } = setup();
+    start();
+    advance(150);
+    finish();
+    start();
+    advance(150);
+    finish();
+    expect(events).toHaveLength(1);
+    advance(60_000);
+    start();
+    advance(150);
+    finish();
+    expect(events).toHaveLength(2);
   });
 });

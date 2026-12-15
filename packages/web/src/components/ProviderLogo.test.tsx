@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { captureDisplayWait } from "../lib/posthog";
 import { captureException } from "../lib/telemetry";
 import { ProviderLogo, providerLabel } from "./ProviderLogo";
 
 vi.mock("../lib/telemetry", () => ({ captureException: vi.fn() }));
+vi.mock("../lib/posthog", () => ({ captureDisplayWait: vi.fn() }));
 
 afterEach(cleanup);
 
@@ -200,5 +202,147 @@ describe("Apple Health source icons", () => {
     );
     expect(getByText("N")).toBeTruthy();
     expect(container.querySelectorAll("img")).toHaveLength(1);
+  });
+});
+
+describe("ProviderLogo load telemetry", () => {
+  // The one-per-minute rate limit is shared per client runtime, so each test
+  // starts beyond the previous one's window.
+  let timeBase = 0;
+  let now = 0;
+  let restoreNow: () => void = () => {};
+
+  beforeEach(() => {
+    timeBase += 120_000;
+    now = timeBase;
+    const spy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    restoreNow = () => spy.mockRestore();
+    vi.mocked(captureDisplayWait).mockClear();
+  });
+
+  afterEach(() => {
+    restoreNow();
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+  });
+
+  function advance(ms: number) {
+    now += ms;
+  }
+
+  function stubRect(image: HTMLImageElement, rect: Partial<DOMRect>) {
+    image.getBoundingClientRect = () => ({
+      x: rect.x ?? 0,
+      y: rect.y ?? 0,
+      width: rect.width ?? 20,
+      height: rect.height ?? 20,
+      top: rect.top ?? rect.y ?? 0,
+      left: rect.left ?? rect.x ?? 0,
+      bottom: rect.bottom ?? (rect.y ?? 0) + (rect.height ?? 20),
+      right: rect.right ?? (rect.x ?? 0) + (rect.width ?? 20),
+      toJSON: () => ({}),
+    });
+  }
+
+  function visibleImage(container: HTMLElement): HTMLImageElement {
+    const image = queryImg(container);
+    stubRect(image, {});
+    return image;
+  }
+
+  it("reports a slow first-party logo load with only fixed labels", () => {
+    const { container } = render(<ProviderLogo provider="strava" />);
+    advance(150);
+    fireEvent.load(visibleImage(container));
+    expect(captureDisplayWait).toHaveBeenCalledWith({
+      surface: "provider-logo",
+      state: "waiting",
+      outcome: "ready",
+      duration: "0.1-1s",
+    });
+  });
+
+  it("does not report a load at the 100ms boundary", () => {
+    const { container } = render(<ProviderLogo provider="strava" />);
+    advance(100);
+    fireEvent.load(visibleImage(container));
+    expect(captureDisplayWait).not.toHaveBeenCalled();
+  });
+
+  it("reports inactive when the document is hidden at completion", () => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    const { container } = render(<ProviderLogo provider="strava" />);
+    advance(150);
+    fireEvent.load(visibleImage(container));
+    expect(captureDisplayWait).toHaveBeenCalledWith({
+      surface: "provider-logo",
+      state: "inactive",
+      outcome: "ready",
+      duration: "0.1-1s",
+    });
+  });
+
+  it("reports inactive when the image is outside the viewport at completion", () => {
+    const { container } = render(<ProviderLogo provider="strava" />);
+    const image = queryImg(container);
+    stubRect(image, { top: 5000, bottom: 5020 });
+    advance(150);
+    fireEvent.load(image);
+    expect(captureDisplayWait).toHaveBeenCalledWith({
+      surface: "provider-logo",
+      state: "inactive",
+      outcome: "ready",
+      duration: "0.1-1s",
+    });
+  });
+
+  it("keeps the original start time across rerenders of the same source", () => {
+    const { container, rerender } = render(<ProviderLogo provider="strava" />);
+    rerender(<ProviderLogo provider="strava" size={32} />);
+    advance(150);
+    fireEvent.load(visibleImage(container));
+    expect(captureDisplayWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a late load from a source replaced by a rerender", () => {
+    const { container, rerender } = render(<ProviderLogo provider="strava" />);
+    const staleImage = queryImg(container);
+    rerender(<ProviderLogo provider="wahoo" />);
+    stubRect(staleImage, {});
+    advance(150);
+    fireEvent.load(staleImage);
+    expect(captureDisplayWait).not.toHaveBeenCalled();
+    fireEvent.load(visibleImage(container));
+    expect(captureDisplayWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not report letter fallbacks or third-party thumbnails", () => {
+    const letter = render(<ProviderLogo provider="dofek" />);
+    advance(150);
+    expect(captureDisplayWait).not.toHaveBeenCalled();
+    letter.unmount();
+    const thumbnail = render(<ProviderLogo provider="garmin" sourceName="Forerunner 965" />);
+    advance(150);
+    fireEvent.load(queryImg(thumbnail.container));
+    expect(captureDisplayWait).not.toHaveBeenCalled();
+  });
+
+  it("reports a slow first-party badge with the same fixed surface", () => {
+    const { container } = render(
+      <ProviderLogo provider="apple_health" sourceName="Strong" size={32} />,
+    );
+    const badge = container.querySelectorAll("img")[1];
+    if (!(badge instanceof HTMLImageElement)) throw new Error("Expected a badge <img>");
+    stubRect(badge, {});
+    advance(150);
+    fireEvent.load(badge);
+    expect(captureDisplayWait).toHaveBeenCalledWith({
+      surface: "provider-logo",
+      state: "waiting",
+      outcome: "ready",
+      duration: "0.1-1s",
+    });
   });
 });

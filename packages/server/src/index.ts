@@ -269,8 +269,11 @@ function setupRoutes(
         : req.path.startsWith("/token/")
           ? "/token"
           : null);
-    let logPathSearch = oidcWebPath ?? req.originalUrl;
-    if (!oidcWebPath) {
+    // Logo paths carry a provider-derived filename, so logs and metrics use a
+    // fixed route label for every method to keep request detail out of both.
+    const fixedPath = req.path.startsWith("/logos/") ? "/logos/*" : oidcWebPath;
+    let logPathSearch = fixedPath ?? req.originalUrl;
+    if (!fixedPath) {
       try {
         const logUrl = new URL(req.originalUrl, "http://localhost");
         for (const sensitiveParameter of ["session", "code", "token", "input"]) {
@@ -284,13 +287,31 @@ function setupRoutes(
       }
     }
     res.on("finish", () => {
-      const durationMs = Date.now() - start;
-      const route = oidcWebPath ?? req.route?.path ?? req.originalUrl.split("?")[0];
+      const finishedAt = Date.now();
+      const durationMs = finishedAt - start;
+      const route = fixedPath ?? req.route?.path ?? req.originalUrl.split("?")[0];
       httpRequestDuration.observe(
         { method: req.method, route, status_code: res.statusCode },
         durationMs / 1000,
       );
-      logger.info(`[web] ${req.method} ${logPathSearch} ${res.statusCode} ${durationMs}ms`);
+      const message = `[web] ${req.method} ${logPathSearch} ${res.statusCode} ${durationMs}ms`;
+      const staticEnteredAt: unknown = res.locals.logoStaticEnteredAt;
+      const headersAt: unknown = res.locals.logoHeadersAt;
+      if (
+        req.method === "GET" &&
+        res.statusCode === 200 &&
+        durationMs > 100 &&
+        typeof staticEnteredAt === "number" &&
+        typeof headersAt === "number"
+      ) {
+        logger.info(message, {
+          logo_to_static_ms: staticEnteredAt - start,
+          logo_lookup_ms: headersAt - staticEnteredAt,
+          logo_transfer_ms: finishedAt - headersAt,
+        });
+      } else {
+        logger.info(message);
+      }
       res.locals.trpcTiming?.finish(start, durationMs);
     });
     next();
@@ -513,7 +534,24 @@ function setupRoutes(
     });
 
     // Other static files (favicon, manifest, etc.)
-    app.use(express.static(webDistPath, { index: false }));
+    // Marks when logo requests enter static serving so the request logger can
+    // report bounded phase timings for slow successful GETs (see above).
+    app.use((req, res, next) => {
+      if (req.path.startsWith("/logos/")) {
+        res.locals.logoStaticEnteredAt = Date.now();
+      }
+      next();
+    });
+    app.use(
+      express.static(webDistPath, {
+        index: false,
+        setHeaders: (res) => {
+          if (res.locals.logoStaticEnteredAt !== undefined) {
+            res.locals.logoHeadersAt = Date.now();
+          }
+        },
+      }),
+    );
 
     if (indexHtml) {
       // SPA fallback — serve the built index shell for non-API GET requests.

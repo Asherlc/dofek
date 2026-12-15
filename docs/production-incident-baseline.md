@@ -44137,3 +44137,15 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   `--retry=0` after, with exact historical, missing, and cross-user results.
 - **Follow-up.** No production speedup is claimed. After release, compare
   `sync.providers` resolver and PostgreSQL durations to the values above.
+
+## 2026-12-15 (UTC) — Slow logo request
+One of 106 logo requests in the day ending at 01:35 UTC took 232 ms. It succeeded, but no matching
+spans showed where the time went. User impact and cause remain unknown.
+
+For successful logo reads over 100 ms, compare `logo_to_static_ms`, `logo_lookup_ms` and
+`logo_transfer_ms` on the existing completion log. Logs and metrics use a fixed logo label. After
+release, compare these totals with anonymous `provider-logo` display waits, limited to one per
+minute per client. Web checks the viewport and mobile checks foreground state. Neither proves
+exactly when pixels appeared.
+
+Synthetic tests cover timing, redaction and both clients. Caching is unchanged.
