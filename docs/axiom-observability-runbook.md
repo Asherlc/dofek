@@ -343,17 +343,42 @@ Use the custom trace attribute syntax above.
 ## Slow tRPC requests
 
 The server writes at most one `trpc.slow_request` record per HTTP request
-to `dofek-logs`. A request at 150 ms or more writes one record. A request
-in the 101–149 ms range writes one record when it contained at least one
-registered query procedure. The registered query type is a proxy for
-interactive work and includes polling queries. The record carries no
-visibility signal. A mutation-only request in the 101–149 ms range writes
-no record. Mutation-only uploads gain no additional records in that range.
+to `dofek-logs`. Count records per HTTP request. A batch can contain several
+procedures. Several HTTP requests can share one trace. On a normal finish, a
+request at 150 ms or more writes a record. A request that finishes in the
+101–149 ms range writes one only when it contained at least one query
+procedure. That query flag is a proxy for interactive work and includes
+polling queries, and the record carries no visibility signal. A
+mutation-only request under 150 ms writes no record on a normal finish.
 Read these fields in `attributes.custom` when tracing skipped the request.
 See [request-local timing](../packages/server/src/trpc-timing.ts).
 
-- `totalMs` measures time from the HTTP request logger to response finish.
+- `totalMs` measures time from the HTTP request logger to response finish,
+  or to connection close when `closedBeforeFinish` is present (below).
   Shared setup takes `contextMs`, including `sessionMs` for session lookup.
+- If the connection closes before the response finishes, the server writes
+  its one record at close instead, but only past 100 ms with at least one
+  started query procedure. The close listener runs only while the response
+  is unfinished and keeps the request trace context, so the record stays on
+  the same trace. Fast requests and mutation-only requests write no
+  early-close record, and an early-close record suppresses any later finish
+  record for that request. `closedBeforeFinish: true` marks these records.
+  They carry no `tailMs` because there is no finish time to measure a tail
+  from, and a close-time gap must not be read as post-completion work.
+  Parse `pendingProcedures` as JSON for query invocations still in flight
+  at close, up to 32. Each entry gives `procedure` and `offsetMs` from
+  request start, and repeated invocations of one name stay separate.
+  `pendingOmittedCount`, present only when positive, counts started
+  invocations still pending past the retained 32. An invocation leaves the
+  pending list when it completes, so an overflow invocation that finishes
+  before close no longer counts as pending. `procedures` keeps its usual
+  meaning for invocations completed before close, and `pendingReadCount`
+  still counts reads started but not yet recorded. See
+  [`TrpcTiming.finish`](../packages/server/src/trpc-timing.ts) and
+  [`traceProcedure`](../packages/server/src/trpc.ts). A `closedBeforeFinish`
+  record proves the server saw the connection close before finishing the
+  response and shows which queries were in flight then. It does not prove
+  who closed the connection, why, or that a pending query caused the close.
 - Parse `procedures` as JSON. Each entry gives the registered `procedure`,
   its `offsetMs` from request start, `durationMs` and `outcome`. Separate
   invocations of the same procedure name remain separate entries, listed
@@ -369,19 +394,20 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   inside the delegate. It is not CPU time.
 - At most 32 read intervals are retained across the whole request.
   `omittedReadCount`, present only when positive, counts intervals that
-  had completed by HTTP response finish but were not retained in the
+  had completed by the record snapshot but were not retained in the
   emitted procedures, including intervals on procedures omitted after the
   first 32 completions because those procedures do not appear.
-- For each `sync.syncStatus` call, the [status handler](../packages/server/src/routers/sync.ts#L452-L551)
+- For each `sync.syncStatus` call, the [status handler](../packages/server/src/routers/sync.ts)
   measures the queue search (`lookupMs`), progress read (`progressMs`) and
   terminal cache invalidation (`invalidateMs`). It records `status` only
   after verifying ownership and reading the job state. A failed job can
-  have a successful status check. The [timing serializer](../packages/server/src/trpc-timing.ts#L82-L111)
+  have a successful status check. The [timing serializer](../packages/server/src/trpc-timing.ts)
   places these fields under `syncStatus` and omits skipped steps.
   No identifiers, progress values or messages are added.
-- The record is a snapshot taken at HTTP response finish. It does not wait
+- The record is a snapshot taken at HTTP response finish, or at connection
+  close for a `closedBeforeFinish` record. It does not wait
   for reads that are still outstanding, and a read that completes after
-  finish adds no extra record. `pendingReadCount`, present only when
+  finish (or after close) adds no extra record. `pendingReadCount`, present only when
   positive, counts reads started but not yet recorded at finish. Pending
   reads are not counted as omitted.
 - `tailMs` measures time from the last completion to response finish, or
@@ -394,12 +420,14 @@ read or procedure durations together as elapsed time. Coalesced reads have
 one acquisition by the owner read. Joining callers get no extra queue log
 or read interval. Procedure time includes work outside the database.
 
-After a release containing this instrumentation, validate it by checking
-the 101–149 ms query band for one record per candidate request. Compare
-each retained interval with the matching `clickhouse.queue_wait` record by
-trace and procedure. Confirm that mutation-only requests in that band
-produce no record. Confirm that requests at 150 ms or more produce one
-record.
+After a release containing this instrumentation, check the 101–149 ms query
+band for one record per candidate HTTP request. Compare each retained
+interval with the matching `clickhouse.queue_wait` record by trace and
+procedure. Confirm that mutation-only requests in that band produce no
+record and that requests finishing at 150 ms or more produce one. For early
+closes, filter on `closedBeforeFinish` and confirm at most one record per
+HTTP request, `totalMs` measured at close, no `tailMs`, and any queries
+still in flight under `pendingProcedures`.
 
 For `calendar.activityOverview`, match queue `stage` values `totals` and
 `types` to the stage timings where available. Compare `waitMs` with the
