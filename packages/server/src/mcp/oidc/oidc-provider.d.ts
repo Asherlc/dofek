@@ -62,6 +62,7 @@ declare module "oidc-provider" {
   interface ProviderConfiguration {
     scopes?: string[];
     clientAuthMethods?: string[];
+    fetch?: typeof globalThis.fetch;
     features?: {
       ciba?: ConfigurableFeature;
       clientCredentials?: ConfigurableFeature;
@@ -101,11 +102,13 @@ declare module "oidc-provider" {
 
   export class Provider {
     constructor(issuer: string, configuration: ProviderConfiguration);
-    Client: new (
+    Client: (new (
       metadata: Record<string, unknown>,
       ctx?: unknown,
       options?: { cimd: boolean },
-    ) => { clientAuthMethod: string };
+    ) => { clientAuthMethod: string }) & {
+      find(id: string): Promise<{ clientAuthMethod: string } | undefined>;
+    };
     proxy: boolean;
     callback(): (request: Request, response: Response, next?: () => void) => void;
     interactionDetails(request: Request, response: Response): Promise<Record<string, unknown>>;
