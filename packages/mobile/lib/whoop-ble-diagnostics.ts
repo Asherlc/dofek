@@ -238,6 +238,10 @@ export class WhoopBleDiagnostics {
         appendCheckpointFullObservations: queueWrite.appendCheckpointFullObservations,
         appendCheckpointNotFullObservations: queueWrite.appendCheckpointNotFullObservations,
         appendCheckpointUnavailableReads: queueWrite.appendCheckpointUnavailableReads,
+        appendCheckpointUnsupportedReads: queueWrite.appendCheckpointUnsupportedReads,
+        appendCheckpointEmptyReads: queueWrite.appendCheckpointEmptyReads,
+        appendCheckpointErrorReads: queueWrite.appendCheckpointErrorReads,
+        appendCheckpointInvalidReads: queueWrite.appendCheckpointInvalidReads,
         acknowledgeTransactionCount: queueWrite.acknowledgeTransactionCount,
         acknowledgeSampleCount: queueWrite.acknowledgeSampleCount,
         acknowledgeWalPagesWritten: queueWrite.acknowledgeWalPagesWritten,
@@ -247,6 +251,10 @@ export class WhoopBleDiagnostics {
         acknowledgeCheckpointNotFullObservations:
           queueWrite.acknowledgeCheckpointNotFullObservations,
         acknowledgeCheckpointUnavailableReads: queueWrite.acknowledgeCheckpointUnavailableReads,
+        acknowledgeCheckpointUnsupportedReads: queueWrite.acknowledgeCheckpointUnsupportedReads,
+        acknowledgeCheckpointEmptyReads: queueWrite.acknowledgeCheckpointEmptyReads,
+        acknowledgeCheckpointErrorReads: queueWrite.acknowledgeCheckpointErrorReads,
+        acknowledgeCheckpointInvalidReads: queueWrite.acknowledgeCheckpointInvalidReads,
         reservationTransactionCount: queueWrite.reservationTransactionCount,
         reservationWalPagesWritten: queueWrite.reservationWalPagesWritten,
         reservationWalPagesSpilled: queueWrite.reservationWalPagesSpilled,
@@ -255,6 +263,10 @@ export class WhoopBleDiagnostics {
         reservationCheckpointNotFullObservations:
           queueWrite.reservationCheckpointNotFullObservations,
         reservationCheckpointUnavailableReads: queueWrite.reservationCheckpointUnavailableReads,
+        reservationCheckpointUnsupportedReads: queueWrite.reservationCheckpointUnsupportedReads,
+        reservationCheckpointEmptyReads: queueWrite.reservationCheckpointEmptyReads,
+        reservationCheckpointErrorReads: queueWrite.reservationCheckpointErrorReads,
+        reservationCheckpointInvalidReads: queueWrite.reservationCheckpointInvalidReads,
       });
     }
   }

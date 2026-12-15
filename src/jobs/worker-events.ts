@@ -1,5 +1,6 @@
 import { CatalogueSearchError } from "@dofek/climbing-catalogue";
 import { Job, UnrecoverableError, type Worker } from "bullmq";
+import { ANALYTICS_REFRESH_ABORTED_MESSAGE } from "../analytics-worker.ts";
 import type { createDatabaseFromEnv } from "../db/index.ts";
 import { markProviderDataDeletionFailed } from "../db/provider-data-deletion.ts";
 import { captureException } from "../lib/error-reporting.ts";
@@ -14,6 +15,8 @@ import { isImportValidationError } from "./import-validation-error.ts";
 import { WhoopAlarmNetworkFailure } from "./process-whoop-alarm-job.ts";
 import {
   ACCOUNT_ERASURE_QUEUE,
+  ACTIVITY_DELETE_ANALYTICS_QUEUE,
+  type ActivityAnalyticsJobData,
   FIT_FILE_IMPORT_QUEUE,
   IMPORT_QUEUE,
   POST_SYNC_QUEUE,
@@ -21,6 +24,27 @@ import {
   SYNC_QUEUE,
   SYNC_QUEUE_PREFIX,
 } from "./queues.ts";
+
+const ACTIVITY_ANALYTICS_JOB_TYPES = [
+  "activity-delete-analytics-refresh",
+  "activity-restore-analytics-refresh",
+  "activity-recompute-analytics-refresh",
+  "provider-delete-analytics-refresh",
+] as const satisfies readonly ActivityAnalyticsJobData["type"][];
+const ACTIVITY_ANALYTICS_ABORT_HEADER = `Error: ${ANALYTICS_REFRESH_ABORTED_MESSAGE}\n`;
+const ACTIVITY_ANALYTICS_FOLLOW_UP_SIGNAL = "Activity analytics follow-up queue outcome";
+
+type ActivityAnalyticsOutcome =
+  | "aborted_retrying"
+  | "aborted_terminal"
+  | "terminal_after_abort"
+  | "queue_completed";
+
+function hasActivityAnalyticsAbortHistory(job: Job): boolean {
+  return (
+    job.stacktrace?.some((trace) => trace.startsWith(ACTIVITY_ANALYTICS_ABORT_HEADER)) ?? false
+  );
+}
 
 export function attachWorkerEvents(
   allWorkers: Worker[],
@@ -70,6 +94,24 @@ export function attachWorkerEvents(
         await persistProviderDataDeletionFailure(job, error);
       });
   });
+  function reportActivityAnalyticsFollowUp(job: Job, outcome: ActivityAnalyticsOutcome): void {
+    const jobType = ACTIVITY_ANALYTICS_JOB_TYPES.find((type) => type === job.name) ?? "unknown";
+    const signal = `[worker] Activity analytics follow-up: type=${jobType} outcome=${outcome}`;
+    if (outcome === "queue_completed") {
+      logger.info(signal);
+      return;
+    }
+    captureException(new Error(ACTIVITY_ANALYTICS_FOLLOW_UP_SIGNAL), {
+      tags: {
+        bullmqEvent: "failed",
+        queue: ACTIVITY_DELETE_ANALYTICS_QUEUE,
+        jobType,
+        outcome,
+      },
+    });
+    logger.warn(signal);
+  }
+
   function reportAccountErasureWorkerEvent(
     event: "error" | "failed" | "lockRenewalFailed" | "stalled",
     message: string,
@@ -84,10 +126,32 @@ export function attachWorkerEvents(
   }
 
   for (const worker of allWorkers) {
+    if (worker.name === ACTIVITY_DELETE_ANALYTICS_QUEUE) {
+      // BullMQ reconstructs each failed attempt's Error as `Error: <message>\n` at the head of
+      // job.stacktrace, and sets finishedOn only for terminal (non-retried) failures.
+      worker.on("completed", (job) => {
+        if (!hasActivityAnalyticsAbortHistory(job)) return;
+        reportActivityAnalyticsFollowUp(job, "queue_completed");
+      });
+    }
+
     worker.on("failed", (job, err) => {
       if (worker.name === ACCOUNT_ERASURE_QUEUE) {
         reportAccountErasureWorkerEvent("failed", "Account erasure job failed");
         return;
+      }
+      if (worker.name === ACTIVITY_DELETE_ANALYTICS_QUEUE && job) {
+        if (err.message === ANALYTICS_REFRESH_ABORTED_MESSAGE) {
+          reportActivityAnalyticsFollowUp(
+            job,
+            job.finishedOn ? "aborted_terminal" : "aborted_retrying",
+          );
+          return;
+        }
+        if (job.finishedOn && hasActivityAnalyticsAbortHistory(job)) {
+          reportActivityAnalyticsFollowUp(job, "terminal_after_abort");
+          return;
+        }
       }
       // FIT file import batch children fail as UnrecoverableError — that's expected
       // for invalid files. Suppress per-file capture to avoid flooding Sentry and

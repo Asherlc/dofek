@@ -81,9 +81,18 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertGreaterThan(try queueWriteValue(summary, "acknowledgeWalPagesWritten"), 0)
         if sqlite3_libversion_number() >= 3_053_000 {
             XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointUnavailableReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointUnsupportedReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointEmptyReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointErrorReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointInvalidReads"), 0)
             XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "reservationCheckpointNotFullObservations"), 1)
         } else {
             XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "reservationCheckpointUnavailableReads"), 1)
+            XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointUnsupportedReads"),
+                           try queueWriteValue(summary, "reservationCheckpointUnavailableReads"))
+            XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointEmptyReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointErrorReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointInvalidReads"), 0)
             XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointFullObservations"), 0)
             XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointNotFullObservations"), 0)
         }
@@ -98,12 +107,21 @@ extension WhoopBleBackgroundUploaderTests {
         let summary = try queueWriteSummary(uploader)
         if sqlite3_libversion_number() >= 3_053_000 {
             XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointUnavailableReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointUnsupportedReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointEmptyReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointErrorReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointInvalidReads"), 0)
             XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointFullObservations"), 0)
             XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "appendCheckpointNotFullObservations"), 1)
         } else {
             XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointFullObservations"), 0)
             XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointNotFullObservations"), 0)
             XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "appendCheckpointUnavailableReads"), 1)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointUnsupportedReads"),
+                           try queueWriteValue(summary, "appendCheckpointUnavailableReads"))
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointEmptyReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointErrorReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointInvalidReads"), 0)
         }
     }
 
@@ -118,10 +136,19 @@ extension WhoopBleBackgroundUploaderTests {
         if sqlite3_libversion_number() >= 3_053_000 {
             XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "appendCheckpointFullObservations"), 1)
             XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointUnavailableReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointUnsupportedReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointEmptyReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointErrorReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointInvalidReads"), 0)
         } else {
             XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointFullObservations"), 0)
             XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointNotFullObservations"), 0)
             XCTAssertGreaterThanOrEqual(try queueWriteValue(summary, "appendCheckpointUnavailableReads"), 1)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointUnsupportedReads"),
+                           try queueWriteValue(summary, "appendCheckpointUnavailableReads"))
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointEmptyReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointErrorReads"), 0)
+            XCTAssertEqual(try queueWriteValue(summary, "appendCheckpointInvalidReads"), 0)
         }
     }
 
@@ -160,7 +187,7 @@ extension WhoopBleBackgroundUploaderTests {
             sampleCount: 0, checkpointObservation: nil)
         summary.recordAppend(
             measurement: WhoopSQLiteWriteMeasurement(walPagesWritten: 2, walPagesSpilled: 0),
-            sampleCount: 1, checkpointObservation: .unavailable)
+            sampleCount: 1, checkpointObservation: .invalid)
         summary.recordAppend(
             measurement: WhoopSQLiteWriteMeasurement(walPagesWritten: 1, walPagesSpilled: 0),
             sampleCount: 1, checkpointObservation: .notFullyCheckpointed)
@@ -176,10 +203,71 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(dictionary["appendCheckpointFullObservations"], 0)
         XCTAssertEqual(dictionary["appendCheckpointNotFullObservations"], 1)
         XCTAssertEqual(dictionary["appendCheckpointUnavailableReads"], 1)
+        XCTAssertEqual(dictionary["appendCheckpointUnsupportedReads"], 0)
+        XCTAssertEqual(dictionary["appendCheckpointEmptyReads"], 0)
+        XCTAssertEqual(dictionary["appendCheckpointErrorReads"], 0)
+        XCTAssertEqual(dictionary["appendCheckpointInvalidReads"], 1)
         XCTAssertEqual(dictionary["reservationTransactionCount"], 1)
         XCTAssertEqual(dictionary["reservationCheckpointNotFullObservations"], 1)
+        XCTAssertEqual(dictionary["reservationCheckpointUnsupportedReads"], 0)
+        XCTAssertEqual(dictionary["reservationCheckpointEmptyReads"], 0)
+        XCTAssertEqual(dictionary["reservationCheckpointErrorReads"], 0)
+        XCTAssertEqual(dictionary["reservationCheckpointInvalidReads"], 0)
         XCTAssertNil(dictionary["reservationSampleCount"])
         XCTAssertEqual(summary.reservationAsDictionary["measuredReservationCount"], 1)
         XCTAssertEqual(summary.reservationAsDictionary["maxWalPagesWritten"], 3)
+    }
+
+    func testQueueWriteSummaryCountsEachUnavailableReasonInItsBucketAndAggregate() {
+        var summary = WhoopQueueWriteSummary()
+        let measurement = WhoopSQLiteWriteMeasurement(walPagesWritten: 1, walPagesSpilled: 0)
+        for observation in [WhoopCheckpointObservation.unsupported, .empty, .error, .invalid] {
+            summary.recordAppend(measurement: measurement, sampleCount: 1, checkpointObservation: observation)
+            summary.recordAcknowledge(measurement: measurement, sampleCount: 1, checkpointObservation: observation)
+            summary.recordReservation(measurement: measurement, checkpointObservation: observation)
+        }
+
+        let dictionary = summary.asDictionary
+        for stage in ["append", "acknowledge", "reservation"] {
+            for reason in ["Unsupported", "Empty", "Error", "Invalid"] {
+                XCTAssertEqual(dictionary["\(stage)Checkpoint\(reason)Reads"], 1)
+            }
+            XCTAssertEqual(dictionary["\(stage)CheckpointUnavailableReads"], 4)
+            XCTAssertEqual(dictionary["\(stage)TransactionCount"], 4)
+        }
+    }
+
+    func testCheckpointObservationSkipsMissingAndZeroPageMeasurements() throws {
+        let (_, store, _) = try setup()
+        store.synchronized {
+            XCTAssertNil(store.checkpointObservation(for: nil))
+            XCTAssertNil(
+                store.checkpointObservation(
+                    for: WhoopSQLiteWriteMeasurement(walPagesWritten: 0, walPagesSpilled: 1)))
+        }
+    }
+
+    func testCheckpointObservationClassifiesFramePairsWithoutActiveCheckpoints() {
+        XCTAssertEqual(WhoopCheckpointObservation(log: 0, checkpointed: 0), .empty)
+        XCTAssertEqual(WhoopCheckpointObservation(log: -1, checkpointed: -1), .invalid)
+        XCTAssertEqual(WhoopCheckpointObservation(log: 0, checkpointed: 1), .invalid)
+        XCTAssertEqual(WhoopCheckpointObservation(log: 1, checkpointed: -1), .invalid)
+        XCTAssertEqual(WhoopCheckpointObservation(log: 1, checkpointed: 2), .invalid)
+        XCTAssertEqual(WhoopCheckpointObservation(log: 1, checkpointed: 0), .notFullyCheckpointed)
+        XCTAssertEqual(WhoopCheckpointObservation(log: 2, checkpointed: 1), .notFullyCheckpointed)
+        XCTAssertEqual(WhoopCheckpointObservation(log: 1, checkpointed: 1), .fullyCheckpointed)
+    }
+
+    func testCheckpointObservationClassifiesLockedReadAsErrorOnRealSQLite() throws {
+        guard sqlite3_libversion_number() >= 3_053_000 else { return }
+        let (_, store, _) = try setup()
+        let measurement = WhoopSQLiteWriteMeasurement(walPagesWritten: 1, walPagesSpilled: 0)
+        try store.synchronized {
+            try store.transactionLocked {
+                // The same connection holds the write transaction, so the
+                // NOOP read cannot take its lock and reports a bounded error.
+                XCTAssertEqual(store.checkpointObservation(for: measurement), .error)
+            }
+        }
     }
 }
