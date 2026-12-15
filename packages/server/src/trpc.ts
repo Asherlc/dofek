@@ -272,6 +272,7 @@ const traceProcedure = trpc.middleware(async ({ ctx, path, type, next }) =>
         timing: ctx.trpcTiming,
         syncStatus: syncStatusTiming,
       };
+      ctx.trpcTiming?.procedureStarted(state);
       try {
         const result = await activeProcedure.run(state, () =>
           syncStatusTiming ? next({ ctx: { syncStatusTiming } }) : next(),

@@ -158,6 +158,7 @@ function ActivityDetail({ id }: { id: string }) {
     hasCadence ||
     sourceControls.some((metric) => metric.key !== "altitude");
   useDisplayWait("activity-detail", detail, detail.data != null);
+  useDisplayWait("activity-photos", detail.data != null ? images : undefined, images.data != null);
   // Keep the stream query on the render where an empty result hides the
   // Performance section so its ready outcome is not replaced by an interrupt.
   useDisplayWait(

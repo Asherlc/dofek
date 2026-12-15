@@ -322,6 +322,11 @@ vi.mock("../lib/trpc.ts", () => ({
   },
 }));
 
+const displayWaitMocks = vi.hoisted(() => ({ useDisplayWait: vi.fn() }));
+vi.mock("../hooks/useDisplayWait.ts", () => ({
+  useDisplayWait: displayWaitMocks.useDisplayWait,
+}));
+
 vi.mock("../lib/unitContext.ts", () => ({
   useUnitConverter: () => ({
     formatDistance: (km: number) => ({ text: `${km.toFixed(1)} km`, parts: [] }),
@@ -430,6 +435,56 @@ describe("ActivitiesPage", () => {
     fireEvent.keyDown(upcoming, { key: "Home" });
     expect(document.activeElement).toBe(completed);
     expect(completed.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("tracks activities-overview against the overview query when it has data", () => {
+    displayWaitMocks.useDisplayWait.mockClear();
+    render(<ActivitiesPage />);
+
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activities-overview",
+      mockOverviewQuery,
+      true,
+    );
+  });
+
+  it("tracks activities-overview as waiting while the overview has no data", () => {
+    mockOverviewQuery = { data: undefined, isLoading: true, isError: false, error: null };
+    displayWaitMocks.useDisplayWait.mockClear();
+    render(<ActivitiesPage />);
+
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activities-overview",
+      mockOverviewQuery,
+      false,
+    );
+  });
+
+  it("tracks activities-overview with undefined while searching", () => {
+    displayWaitMocks.useDisplayWait.mockClear();
+    render(<ActivitiesPage />);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity titles" }), {
+      target: { value: "Ride" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activities-overview",
+      undefined,
+      expect.any(Boolean),
+    );
+  });
+
+  it("tracks activities-overview with undefined while browsing Upcoming", () => {
+    displayWaitMocks.useDisplayWait.mockClear();
+    render(<ActivitiesPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "Upcoming" }));
+
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activities-overview",
+      undefined,
+      expect.any(Boolean),
+    );
   });
 
   it("uses the group type for unnamed activity links and selection labels", () => {
