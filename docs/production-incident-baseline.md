@@ -44140,13 +44140,19 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
 
 ## 2026-12-15 (UTC) — DOFEK-MOBILE-2Q disk-write warning on a8e908471
 
-DOFEK-MOBILE-2Q recorded a handled disk-write warning on December 15 at 04:25 UTC
-on build a8e908471. No data loss was confirmed. A later snapshot at 05:33 UTC on
-the same build showed successful page measurements with no known checkpoint
-reads in any stage. We cannot tell whether the two reports cover the same period.
-Each stage now also records reason counts for unsupported,
-empty, failed and invalid checkpoint reads. These counts add up to the existing
-unavailable total. The checkpoint observation and durability behavior are
-unchanged. Local tests exercised real SQLite. The cause of the disk writes is
-still unknown. See the [whoop-ble module README](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
+[DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) recorded a
+handled disk-write warning on December 15 at 04:25 UTC on build a8e908471. No data
+loss was confirmed. A later snapshot at 05:33 UTC on the same build showed
+successful page measurements with no known checkpoint reads in any stage. We cannot
+tell whether the two reports cover the same period. The anonymous 05:33 UTC report
+in dofek-logs is available through the [Axiom query](https://app.axiom.co/asherlc-9e63/query?initForm=%7B%22apl%22%3A%22%5B%27dofek-logs%27%5D%20%7C%20where%20_time%20%3E%3D%20datetime%282026-12-15T05%3A33%3A00Z%29%20and%20_time%20%3C%20datetime%282026-12-15T05%3A34%3A00Z%29%20and%20%5B%27service.name%27%5D%20%3D%3D%20%27dofek-mobile%27%20and%20body%20%3D%3D%20%27%5Bwhoop-ble%5D%20whoop_queue_write_window%27%20%7C%20project%20_time%2C%20build%3Dtostring%28%5B%27attributes.custom%27%5D%5B%27nativeBuild%27%5D%29%2C%20appendMeasurementFailureCount%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27appendMeasurementFailureCount%27%5D%29%2C%20appendCheckpointFullObservations%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27appendCheckpointFullObservations%27%5D%29%2C%20appendCheckpointNotFullObservations%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27appendCheckpointNotFullObservations%27%5D%29%2C%20appendCheckpointUnavailableReads%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27appendCheckpointUnavailableReads%27%5D%29%2C%20reservationMeasurementFailureCount%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27reservationMeasurementFailureCount%27%5D%29%2C%20reservationCheckpointFullObservations%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27reservationCheckpointFullObservations%27%5D%29%2C%20reservationCheckpointNotFullObservations%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27reservationCheckpointNotFullObservations%27%5D%29%2C%20reservationCheckpointUnavailableReads%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27reservationCheckpointUnavailableReads%27%5D%29%2C%20acknowledgeMeasurementFailureCount%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27acknowledgeMeasurementFailureCount%27%5D%29%2C%20acknowledgeCheckpointFullObservations%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27acknowledgeCheckpointFullObservations%27%5D%29%2C%20acknowledgeCheckpointNotFullObservations%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27acknowledgeCheckpointNotFullObservations%27%5D%29%2C%20acknowledgeCheckpointUnavailableReads%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27acknowledgeCheckpointUnavailableReads%27%5D%29%22%2C%22queryOptions%22%3A%7B%22quickRange%22%3A%227d%22%7D%7D). If you open it
+later you may need to adjust the time range to include 05:33 UTC on December 15.
+
+Each stage now also records reason counts for unsupported, empty, failed and invalid
+checkpoint reads. These counts add up to the existing unavailable total. The
+checkpoint observation and durability behavior are unchanged. This change adds
+measurement only and does not mitigate the writes so the warning may repeat. Local
+tests exercised real SQLite. The cause of the disk writes is still unknown. After a
+new native release check one report and test on a physical iPhone before drawing
+conclusions. See the [whoop-ble module README](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
 for details on reading a single snapshot.
