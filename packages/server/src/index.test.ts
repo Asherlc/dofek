@@ -1,8 +1,9 @@
 import http from "node:http";
 import { TRPCError } from "@trpc/server";
 import express from "express";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import type { Context } from "./trpc.ts";
+import type { TrpcTiming } from "./trpc-timing.ts";
 
 const mockDbExecute = vi.fn(async () => [{ ok: 1 }]);
 const mockQueueWaitUntilReady = vi.fn(async () => undefined);
@@ -322,6 +323,8 @@ describe("createApp", () => {
     const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000 + elapsed);
     let firstOutcome: unknown;
     let failOutcome: PromiseSettledResult<unknown> | undefined;
+    let finishSpy: MockInstance<TrpcTiming["finish"]> | undefined;
+    const closed = Promise.withResolvers<void>();
     try {
       vi.mocked(getSessionCredentialFromRequest).mockReturnValueOnce({
         sessionId: "session-id",
@@ -352,6 +355,10 @@ describe("createApp", () => {
       mockCreateExpressMiddleware.mockImplementationOnce(({ createContext }) =>
         express.Router().use(async (req, res) => {
           const context = await createContext({ req, res });
+          const timing = context.trpcTiming;
+          if (!timing) throw new Error("expected trpcTiming in context");
+          finishSpy = vi.spyOn(timing, "finish");
+          res.once("close", () => closed.resolve());
           const caller = testRouter.createCaller(context);
           firstOutcome = await caller.ok();
           [failOutcome] = await Promise.allSettled([caller.fail()]);
@@ -361,8 +368,10 @@ describe("createApp", () => {
       );
       const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
       const response = await request(app, "GET", "/api/trpc/synthetic");
+      await closed.promise;
 
       expect(response.status).toBe(200);
+      expect(finishSpy).toHaveBeenCalledTimes(1);
       expect(firstOutcome).toBe("ok");
       expect(failOutcome?.status).toBe("rejected");
       const slowRequestLogs = mockLoggerInfo.mock.calls.filter(
@@ -504,6 +513,40 @@ describe("createApp", () => {
       ).toEqual([]);
     } finally {
       dateSpy.mockRestore();
+    }
+  });
+
+  it("does not throw or log when a response closes before tRPC context creation", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let closeError: unknown;
+    let sawTiming: unknown = "unset";
+    try {
+      mockCreateExpressMiddleware.mockImplementationOnce(() =>
+        express.Router().use(async (_req, res) => {
+          // Deliberately skip createContext so res.locals.trpcTiming stays unset.
+          sawTiming = res.locals.trpcTiming;
+          try {
+            res.emit("close");
+          } catch (error) {
+            closeError = error;
+          }
+          started.resolve();
+          await gate.promise;
+        }),
+      );
+      const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+
+      await requestClosingBeforeResponse(app, started.promise);
+
+      expect(sawTiming).toBeUndefined();
+      expect(closeError).toBeUndefined();
+      expect(
+        mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request"),
+      ).toEqual([]);
+    } finally {
+      gate.resolve();
     }
   });
 

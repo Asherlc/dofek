@@ -364,15 +364,26 @@ describe("TrpcTiming", () => {
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const timing = new TrpcTiming();
     timing.finishContext();
-    for (let position = 1; position <= 33; position += 1) {
-      timing.procedureStarted({ path: "same", startedAt: 1000 + position, isQuery: true });
+    timing.recordProcedure({ path: "done", startedAt: 1000, isQuery: true }, true);
+    const first = { path: "same", startedAt: 1001, isQuery: true };
+    const pending = [
+      first,
+      ...Array.from({ length: 32 }, (_, index) => ({
+        path: "same",
+        startedAt: 1002 + index,
+        isQuery: true,
+      })),
+    ];
+    for (const state of pending) {
+      timing.procedureStarted(state);
     }
+    timing.recordProcedure(first, true);
 
     timing.finish(1000, 200, true);
 
     const attributes = vi.mocked(logger.info).mock.calls[0]?.[1];
     expect(JSON.parse(String(attributes?.pendingProcedures))).toEqual(
-      Array.from({ length: 32 }, (_, index) => ({ procedure: "same", offsetMs: index + 1 })),
+      Array.from({ length: 31 }, (_, index) => ({ procedure: "same", offsetMs: index + 2 })),
     );
     expect(attributes?.pendingOmittedCount).toBe(1);
   });
