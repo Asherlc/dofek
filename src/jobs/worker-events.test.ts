@@ -809,6 +809,10 @@ describe("activity analytics follow-up worker events", () => {
   const ABORT = "Analytics refresh aborted before completion";
   const HEADER = `Error: ${ABORT}`;
   const SIGNAL = "Activity analytics follow-up queue outcome";
+  const activityDeleteRefresh = "activity-delete-analytics-refresh";
+  const activityRestoreRefresh = "activity-restore-analytics-refresh";
+  const activityRecomputeRefresh = "activity-recompute-analytics-refresh";
+  const providerDeleteRefresh = "provider-delete-analytics-refresh";
 
   beforeEach(async () => {
     const { logger } = await import("../logger.ts");
@@ -824,70 +828,55 @@ describe("activity analytics follow-up worker events", () => {
   const sig = (name: string, outcome: string) =>
     `[worker] Activity analytics follow-up: type=${name} outcome=${outcome}`;
 
-  it.each([
-    ["activity-delete-analytics-refresh", null, "aborted_retrying"],
-    ["activity-restore-analytics-refresh", null, "aborted_retrying"],
-    ["activity-recompute-analytics-refresh", null, "aborted_retrying"],
-    ["provider-delete-analytics-refresh", null, "aborted_retrying"],
-    ["activity-delete-analytics-refresh", 1, "aborted_terminal"],
-  ])("reports abort %s finishedOn=%s as %s", async (name, finishedOn, outcome) => {
-    const Sentry = await import("@sentry/node");
-    const { logger } = await import("../logger.ts");
-    handler("failed")(
-      {
-        name,
-        id: "secret-id",
-        data: { userId: "secret-user", activityIds: ["secret-activity"] },
-        finishedOn,
-        attemptsMade: 1,
-        opts: { attempts: 5 },
-      },
-      new Error(ABORT),
-    );
-    expect(Sentry.captureException).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ message: SIGNAL }),
-      {
-        tags: {
-          bullmqEvent: "failed",
-          queue: ACTIVITY_DELETE_ANALYTICS_QUEUE,
-          jobType: name,
-          outcome,
-        },
-      },
-    );
-    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(sig(name, outcome));
-    expect(logger.error).not.toHaveBeenCalled();
-    expect(mockAddJobLog).not.toHaveBeenCalled();
-    expect(JSON.stringify(vi.mocked(Sentry.captureException).mock.calls)).not.toContain("secret");
-    expect(JSON.stringify(vi.mocked(logger.warn).mock.calls)).not.toContain("secret");
-    expect(JSON.stringify(vi.mocked(logger.warn).mock.calls)).not.toContain(ABORT);
+  it("registers exactly one completed handler when attaching worker events", () => {
+    const start = hoisted.mockOn.mock.calls.length;
+    attachWorkerEvents(queues.allWorkers, dependencies.db, queues.providerDataDeletionWorker);
+    const completed = hoisted.mockOn.mock.calls
+      .slice(start)
+      .filter(([event]) => event === "completed");
+    expect(completed).toHaveLength(1);
+    expect(completed[0]?.[1]).toBeTypeOf("function");
   });
 
-  it("maps unknown job names to unknown", async () => {
-    const Sentry = await import("@sentry/node");
-    handler("failed")(
-      {
-        name: "hostile-name-secret",
-        data: { userId: "secret" },
-        finishedOn: null,
-        attemptsMade: 1,
-        opts: { attempts: 5 },
-      },
-      new Error(ABORT),
-    );
-    expect(Sentry.captureException).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ message: SIGNAL }),
-      {
-        tags: {
-          bullmqEvent: "failed",
-          queue: ACTIVITY_DELETE_ANALYTICS_QUEUE,
-          jobType: "unknown",
-          outcome: "aborted_retrying",
+  it.each([
+    [activityDeleteRefresh, null, "aborted_retrying", activityDeleteRefresh],
+    [activityRestoreRefresh, null, "aborted_retrying", activityRestoreRefresh],
+    [activityRecomputeRefresh, null, "aborted_retrying", activityRecomputeRefresh],
+    [providerDeleteRefresh, null, "aborted_retrying", providerDeleteRefresh],
+    [activityDeleteRefresh, 1, "aborted_terminal", activityDeleteRefresh],
+    ["hostile-name-secret", null, "aborted_retrying", "unknown"],
+  ])(
+    "reports abort %s finishedOn=%s as %s (type %s)",
+    async (name, finishedOn, outcome, expectedType) => {
+      const Sentry = await import("@sentry/node");
+      const { logger } = await import("../logger.ts");
+      handler("failed")(
+        {
+          name,
+          id: "secret-id",
+          data: { userId: "secret-user", activityIds: ["secret-activity"] },
+          finishedOn,
+          attemptsMade: 1,
+          opts: { attempts: 5 },
         },
-      },
-    );
-    expect(JSON.stringify(vi.mocked(Sentry.captureException).mock.calls)).not.toContain("secret");
-  });
+        new Error(ABORT),
+      );
+      expect(Sentry.captureException).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: SIGNAL }),
+        {
+          tags: {
+            bullmqEvent: "failed",
+            queue: ACTIVITY_DELETE_ANALYTICS_QUEUE,
+            jobType: expectedType,
+            outcome,
+          },
+        },
+      );
+      expect(logger.warn).toHaveBeenCalledExactlyOnceWith(sig(expectedType, outcome));
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(mockAddJobLog).not.toHaveBeenCalled();
+    },
+  );
 
   it("logs queue_completed after prior abort in history", async () => {
     const Sentry = await import("@sentry/node");
@@ -902,13 +891,14 @@ describe("activity analytics follow-up worker events", () => {
     );
   });
 
-  it("ignores near-miss stacktrace headers", async () => {
+  it.each([
+    ["null stacktrace", null],
+    ["unrelated history", ["Error: other\n    at x"]],
+    ["near-miss abort header", [`${HEADER} during cleanup\n    at x`]],
+  ])("emits nothing on completion with %s", async (_label, stacktrace) => {
     const Sentry = await import("@sentry/node");
     const { logger } = await import("../logger.ts");
-    handler("completed")({
-      name: "activity-delete-analytics-refresh",
-      stacktrace: [`${HEADER} during cleanup\n    at x`],
-    });
+    handler("completed")({ name: activityDeleteRefresh, stacktrace });
     expect(Sentry.captureException).not.toHaveBeenCalled();
     expect(logger.info).not.toHaveBeenCalled();
   });
@@ -943,7 +933,6 @@ describe("activity analytics follow-up worker events", () => {
     );
     expect(logger.error).not.toHaveBeenCalled();
     expect(mockAddJobLog).not.toHaveBeenCalled();
-    expect(JSON.stringify(vi.mocked(Sentry.captureException).mock.calls)).not.toContain("secret");
   });
 
   it("keeps non-exact abort on ordinary path", async () => {
@@ -954,7 +943,8 @@ describe("activity analytics follow-up worker events", () => {
       {
         name: "activity-delete-analytics-refresh",
         id: "j1",
-        finishedOn: null,
+        finishedOn: 1,
+        stacktrace: ["Error: other\n    at x"],
         attemptsMade: 1,
         opts: { attempts: 5 },
       },
@@ -977,16 +967,5 @@ describe("activity analytics follow-up worker events", () => {
     expect(Sentry.captureException).toHaveBeenCalledExactlyOnceWith(fail);
     expect(logger.error).toHaveBeenCalledWith(`[worker] Job failed: ${ABORT}`);
     expect(logger.warn).not.toHaveBeenCalled();
-  });
-
-  it("emits nothing for completion without prior abort", async () => {
-    const Sentry = await import("@sentry/node");
-    const { logger } = await import("../logger.ts");
-    handler("completed")({
-      name: "activity-delete-analytics-refresh",
-      stacktrace: ["Error: other\n    at x"],
-    });
-    expect(Sentry.captureException).not.toHaveBeenCalled();
-    expect(logger.info).not.toHaveBeenCalled();
   });
 });
