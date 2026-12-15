@@ -1,7 +1,9 @@
 import "./worker-test/test-helpers.ts";
 import { describe, expect, it, vi } from "vitest";
+import { ACTIVITY_DELETE_ANALYTICS_QUEUE, FIT_FILE_IMPORT_QUEUE } from "./queues.ts";
 import {
   EXPECTED_WORKER_COUNT,
+  getQueueWorkerHandler,
   hoisted,
   invokeProcessor,
   mockClickHouseClient,
@@ -109,10 +111,14 @@ describe("worker startup", () => {
     expect(initProductionPostHog).toHaveBeenCalledWith("dofek-worker");
   });
 
-  it("registers standard handlers plus FIT progress observers", () => {
-    expect(mockOn).toHaveBeenCalledTimes(4 * EXPECTED_WORKER_COUNT + 3);
+  it("registers standard handlers plus FIT progress and analytics observers", () => {
+    expect(mockOn).toHaveBeenCalledTimes(4 * EXPECTED_WORKER_COUNT + 4);
     const events = mockOn.mock.calls.map((call) => String(call[0]));
-    expect(events.filter((e: string) => e === "completed")).toHaveLength(1);
+    expect(events.filter((e: string) => e === "completed")).toHaveLength(2);
+    expect(getQueueWorkerHandler(FIT_FILE_IMPORT_QUEUE, "completed")).toBeTypeOf("function");
+    expect(getQueueWorkerHandler(ACTIVITY_DELETE_ANALYTICS_QUEUE, "completed")).toBeTypeOf(
+      "function",
+    );
     expect(events.filter((e: string) => e === "failed")).toHaveLength(EXPECTED_WORKER_COUNT + 2);
     expect(events.filter((e: string) => e === "stalled")).toHaveLength(EXPECTED_WORKER_COUNT);
     expect(events.filter((e: string) => e === "lockRenewalFailed")).toHaveLength(

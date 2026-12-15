@@ -108,6 +108,7 @@ After release, compare aggregate durations and counts for that fixed label by me
   `insights.nutrition_read` duration and outcome in Axiom, then check memory
   kills, connection losses and SERVER-83 admission failures. No production
   changes were made for this entry.
+- **Analytics abort follow-up.** Axiom recorded four worker failures from 04:53 to 05:38 UTC on `3d96bacbb`. The generic error left the kind of follow-up and its final outcome unknown. After rollout, check the [worker's](../src/jobs/worker-events.ts) Sentry tags `jobType` and `outcome` for `aborted_retrying`, `aborted_terminal` or `terminal_after_abort`. Search the worker logs for `Activity analytics follow-up` and `queue_completed` to count later completions by type. Erasure can skip work, so verify refresh and cache state separately.
 - **Operator checks (separately authorized only).** Capture the exact current
   owner privately. Fence all publishers, including standalone processes. Verify
   the old executor, its dbt child and the recorded backend are gone. Confirm no
