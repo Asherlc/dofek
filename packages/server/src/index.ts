@@ -7,6 +7,7 @@ import { constants as zlibConstants } from "node:zlib";
 import { createBullBoard } from "@bull-board/api";
 import { BullMQAdapter } from "@bull-board/api/bullMQAdapter";
 import { ExpressAdapter } from "@bull-board/express";
+import { context } from "@opentelemetry/api";
 import { TRPCError } from "@trpc/server";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import compression from "compression";
@@ -269,7 +270,9 @@ function setupRoutes(
         ? "/authorize/:uid"
         : req.path.startsWith("/token/")
           ? "/token"
-          : null);
+          : /^\/interaction(?:\/|$)/i.test(req.path)
+            ? "/interaction/:uid"
+            : null);
     // Logo paths carry a provider-derived filename, so logs and metrics use a
     // fixed route label for every method to keep request detail out of both.
     // Encoded or dot-segment spellings still serve the same static files, so
@@ -322,6 +325,13 @@ function setupRoutes(
       }
       res.locals.trpcTiming?.finish(start, durationMs);
     });
+    res.once(
+      "close",
+      context.bind(context.active(), () => {
+        if (res.writableFinished) return;
+        res.locals.trpcTiming?.finish(start, Date.now() - start, true);
+      }),
+    );
     next();
   });
 

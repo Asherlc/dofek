@@ -1,10 +1,26 @@
 # Production Incident Baseline
 
+## 2026-12-15 (UTC) — Overview request had no completion record
+
+- **Symptoms.** During 01:34:46–01:35:23 UTC, `insights.compute` errored after 36,948 ms with no matching HTTP completion or sampled spans. A separate completion taking 51,588 ms at 05:04:21 UTC shows the same path can finish normally. Client state and any database contribution are unknown, and user impact is not established.
+- **Evidence.** A filtered Axiom lookup on the matching slow record and trace over 01:30–01:50 UTC returned 15 records (6 slow, including the 36,948 ms error) with no `[web]` completion. Direct container logs for the same window held the slow record and 420 HTTP completions but none for `insights.compute`. The 51,588 ms completion is a positive control. Release `3d96bacbb` on both web replicas logged slow requests only at response finish, so a connection that closed first left no request summary. This proves the observation gap, not a close or its cause. Root cause remains unresolved.
+- **Diagnostics added.** Query procedures now register when they start, and a `res.once("close")` listener guarded by `res.writableFinished` emits one trace-correlated `trpc.slow_request` record at close for requests over 100 ms with a started query. It sets `closedBeforeFinish: true`, uses close time as `totalMs`, omits `tailMs`, and retains the first 32 completed and pending invocations separately with omitted counts. Fast and mutation-only requests emit nothing. No URLs, inputs, or errors are logged, and nothing attributes the close to the client. Query, cancellation, and upload behavior are unchanged. See [`TrpcTiming.finish`](../packages/server/src/trpc-timing.ts) and [Slow tRPC requests](axiom-observability-runbook.md#slow-trpc-requests).
+- **Tests.** [`index.test.ts`](../packages/server/src/index.test.ts), [`trpc-timing.test.ts`](../packages/server/src/trpc-timing.test.ts), and [`trpc.test.ts`](../packages/server/src/trpc.test.ts) cover normal finish, early close, and suppression.
+- **Remaining risk and follow-up.** The signal covers only requests over 100 ms in which a query started. Mutation-only early closes stay silent, and a close record does not establish who closed the connection or why. After release, check `closedBeforeFinish` records on the affected trace and interpret `pendingProcedures` as work in flight at close, not as proof of cause.
+
 ## 2026-12-14 (UTC) — Climbing log attachment lacked a phase breakdown
 
 - **Evidence.** Three successful `attachClimbingLogEntry` completions on release `3d96bacbb` took 108 ms, 113 ms and 112 ms with no retained child spans. That release predates main's 150 ms shared slow-request timing, so the totals were not measured with it. The cause and the actual client wait are unknown. Clients keep the action pending through the mutation and the following refresh by design.
 - **Diagnostics added.** [`attachClimbingLogEntry`](../packages/server/src/routers/climbing.ts) now logs one successful-only `climbing.attachClimbingLogEntry.timing` record. `associationMs` covers the eligibility check plus write and `invalidationMs` is wall time waiting for the parallel clears. No identifiers are logged. [`climbing.test.ts`](../packages/server/src/routers/climbing.test.ts) covers distinct durations and the association and cache failure paths.
 - **Follow-up.** After release, compare both fields with the matching completion on the same trace in Axiom. The list read in #3729 is part of the client refresh that follows the mutation. Behavior is unchanged and no performance improvement is claimed.
+
+## 2026-12-15 (UTC) — MCP consent interaction lacked a safe aggregate duration/status label
+
+At 08:15 UTC an authorization start took 1043 ms. A nearby consent request returned 400. We cannot tell whether they came from the same visit or whether consent was slow.
+
+The [server](../packages/server/src/index.ts) could log the interaction identifier and query values. Its duration metric could include the identifier when no route template was available. [Synthetic tests](../packages/server/src/index.test.ts) reproduced both problems. Both outputs now use `/interaction/:uid`, even for malformed consent paths. Consent behavior is unchanged.
+
+After release, compare aggregate durations and counts for that fixed label by method and status.
 
 ## 2026-12-14 (UTC) — Activity merge wait lacked a phase breakdown
 
