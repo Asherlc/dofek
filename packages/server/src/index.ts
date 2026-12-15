@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import type http from "node:http";
-import { extname, join, normalize } from "node:path";
+import { extname, join, posix } from "node:path";
 import { unescape as decodePath } from "node:querystring";
 import { fileURLToPath } from "node:url";
 import { constants as zlibConstants } from "node:zlib";
@@ -278,7 +278,7 @@ function setupRoutes(
     // Encoded or dot-segment spellings still serve the same static files, so
     // classify on the decoded, normalized path as well as the raw prefix.
     const isLogo =
-      req.path.startsWith("/logos/") || normalize(decodePath(req.path)).startsWith("/logos/");
+      req.path.startsWith("/logos/") || posix.normalize(decodePath(req.path)).startsWith("/logos/");
     const fixedPath = isLogo ? "/logos/*" : oidcWebPath;
     if (isLogo) {
       res.locals.logoStaticEnteredAt = null;
