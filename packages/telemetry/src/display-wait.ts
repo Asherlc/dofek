@@ -1,4 +1,9 @@
-export type DisplayWaitSurface = "sleep" | "sleep-findings" | ShortWaitSurface | VisibleWaitSurface;
+export type DisplayWaitSurface =
+  | "sleep"
+  | "sleep-findings"
+  | ShortWaitSurface
+  | VisibleWaitSurface
+  | "provider-logo";
 
 export interface DisplayWaitEvent {
   surface: DisplayWaitSurface;
@@ -46,6 +51,17 @@ interface DisplayWaitUpdate extends DisplayWaitQuery {
   mode?: string;
 }
 
+/** Buckets shared by query waits and first-party logo load waits. */
+function durationBucket(durationMs: number): DisplayWaitEvent["duration"] {
+  return durationMs < 1000
+    ? "0.1-1s"
+    : durationMs < 2000
+      ? "1-2s"
+      : durationMs < 5000
+        ? "2-5s"
+        : "5s+";
+}
+
 /**
  * Tracks one fetch segment at a time using a monotonic clock. A settle
  * wins over a simultaneous state flip (arriving data flips `waiting` to
@@ -68,19 +84,11 @@ export function createDisplayWait(
     if (visibleOnly && state !== "waiting") return;
     const isShortWait = SHORT_WAIT_SURFACE_SET.has(surface) || visibleOnly;
     if (isShortWait ? durationMs <= 100 : durationMs < 1000) return;
-    const durationBucket =
-      durationMs < 1000
-        ? "0.1-1s"
-        : durationMs < 2000
-          ? "1-2s"
-          : durationMs < 5000
-            ? "2-5s"
-            : "5s+";
     capture({
       surface,
       state,
       outcome,
-      duration: durationBucket,
+      duration: durationBucket(durationMs),
     });
   };
 
@@ -106,6 +114,41 @@ export function createDisplayWait(
     },
     close() {
       finish("interrupted", performance.now());
+    },
+  };
+}
+
+let lastLogoCaptureAt = Number.NEGATIVE_INFINITY;
+
+/**
+ * Tracks one first-party logo load. `finish` consumes the start time once,
+ * applies the >100 ms threshold, shared duration buckets, and the 60s rate
+ * limit, then captures a fixed-label event. This measures loading, not
+ * exact paint.
+ */
+export function createLogoLoadTimer(capture: (event: DisplayWaitEvent) => void) {
+  let startedAt: number | undefined;
+
+  return {
+    start() {
+      startedAt = performance.now();
+      return () => {
+        startedAt = undefined;
+      };
+    },
+    finish(isVisible: () => boolean) {
+      if (startedAt === undefined) return;
+      const now = performance.now();
+      const durationMs = now - startedAt;
+      startedAt = undefined;
+      if (durationMs <= 100 || now - lastLogoCaptureAt < 60_000) return;
+      lastLogoCaptureAt = now;
+      capture({
+        surface: "provider-logo",
+        state: isVisible() ? "waiting" : "inactive",
+        outcome: "ready",
+        duration: durationBucket(durationMs),
+      });
     },
   };
 }

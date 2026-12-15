@@ -44166,6 +44166,23 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
 - **Follow-up.** No production speedup is claimed. After release, compare
   `sync.providers` resolver and PostgreSQL durations to the values above.
 
+## 2026-12-15 (UTC) — Slow logo request
+
+- **Evidence.** Axiom `dofek-logs`, service `dofek-web`, logo GET completions from 2026-12-14
+  01:35 through 2026-12-15 01:35 UTC. The slow completion was at 01:34:57.883 UTC on December
+  15. See the [Axiom observability runbook](axiom-observability-runbook.md).
+
+One of 106 logo requests in the day ending at 01:35 UTC took 232 ms. It succeeded, but no matching
+spans showed where the time went. User impact and cause remain unknown.
+
+For successful logo reads over 100 ms, compare `logo_to_static_ms`, `logo_lookup_ms` and
+`logo_transfer_ms` on the existing completion log. Logs and metrics use a fixed logo label. After
+release, compare these totals with anonymous `provider-logo` display waits, limited to one per
+minute per client. Web checks the viewport and mobile checks foreground state. Neither proves
+exactly when pixels appeared.
+
+Synthetic tests cover timing, redaction and both clients. Caching is unchanged.
+
 ## 2026-12-15 (UTC) — DOFEK-MOBILE-2Q disk-write warning on a8e908471
 
 [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) recorded a
