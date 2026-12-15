@@ -1096,10 +1096,14 @@ describe("createApp", () => {
     { label: "plain 101ms", path: "/logos/synthetic-logo.svg?v=synthetic-secret", total: 101 },
     {
       label: "encoded separator",
-      path: "/logos%2fsynthetic-logo.svg?v=synthetic-secret",
+      path: `/logos${encodeURIComponent("/")}synthetic-logo.svg?v=synthetic-secret`,
       total: 101,
     },
-    { label: "encoded prefix", path: "/%6cogos/synthetic-logo.svg?v=synthetic-secret", total: 101 },
+    {
+      label: "encoded prefix",
+      path: "/%6C%6F%67%6F%73/synthetic-logo.svg?v=synthetic-secret",
+      total: 101,
+    },
     {
       label: "parent segment",
       path: "/synthetic/../logos/synthetic-logo.svg?v=synthetic-secret",
