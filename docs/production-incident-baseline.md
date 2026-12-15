@@ -14,6 +14,14 @@
 - **Diagnostics added.** [`attachClimbingLogEntry`](../packages/server/src/routers/climbing.ts) now logs one successful-only `climbing.attachClimbingLogEntry.timing` record. `associationMs` covers the eligibility check plus write and `invalidationMs` is wall time waiting for the parallel clears. No identifiers are logged. [`climbing.test.ts`](../packages/server/src/routers/climbing.test.ts) covers distinct durations and the association and cache failure paths.
 - **Follow-up.** After release, compare both fields with the matching completion on the same trace in Axiom. The list read in #3729 is part of the client refresh that follows the mutation. Behavior is unchanged and no performance improvement is claimed.
 
+## 2026-12-15 (UTC) — MCP consent interaction lacked a safe aggregate duration/status label
+
+At 08:15 UTC an authorization start took 1043 ms. A nearby consent request returned 400. We cannot tell whether they came from the same visit or whether consent was slow.
+
+The [server](../packages/server/src/index.ts) could log the interaction identifier and query values. Its duration metric could include the identifier when no route template was available. [Synthetic tests](../packages/server/src/index.test.ts) reproduced both problems. Both outputs now use `/interaction/:uid`, even for malformed consent paths. Consent behavior is unchanged.
+
+After release, compare aggregate durations and counts for that fixed label by method and status.
+
 ## 2026-12-14 (UTC) — Activity merge wait lacked a phase breakdown
 
 - **Symptoms.** A `dofek-logs` query for `activity.merge` over 04:40:20–04:40:48Z found one successful request at 04:40:24.139Z taking 307 ms. The same trace had one log and no retained spans. The client platform, loading state, filters, and end-to-end wait are unknown. A database pressure spike about 19 seconds later does not establish cause. No user-visible delay was established.

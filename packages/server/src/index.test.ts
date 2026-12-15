@@ -703,21 +703,51 @@ describe("createApp", () => {
     ["GET", "/authorize//?code=synthetic-secret&state=synthetic-state", "/authorize/:uid"],
     ["POST", "/token/synthetic-extra?code=synthetic-secret&state=synthetic-state", "/token"],
     ["POST", "/token//?code=synthetic-secret", "/token"],
+    [
+      "GET",
+      "/interaction/synthetic-uid?code=synthetic-secret&state=synthetic-state",
+      "/interaction/:uid",
+    ],
+    [
+      "POST",
+      "/interaction/synthetic-uid?code=synthetic-secret&state=synthetic-state",
+      "/interaction/:uid",
+    ],
+    [
+      "GET",
+      "/Interaction/synthetic-uid?code=synthetic-secret&state=synthetic-state",
+      "/interaction/:uid",
+    ],
+    [
+      "GET",
+      "/interaction/synthetic-uid/synthetic-extra?code=synthetic-secret&state=synthetic-state",
+      "/interaction/:uid",
+    ],
+    ["GET", "/interaction?code=synthetic-secret&state=synthetic-state", "/interaction/:uid"],
+    ["GET", "/interaction/?code=synthetic-secret&state=synthetic-state", "/interaction/:uid"],
+    ["GET", "/interaction//?code=synthetic-secret&state=synthetic-state", "/interaction/:uid"],
+    [
+      "POST",
+      "/interaction//synthetic-uid?code=synthetic-secret&state=synthetic-state",
+      "/interaction/:uid",
+    ],
   ] as const)(
-    "logs and measures malformed OIDC family path %s with a fixed route",
+    "logs and measures OIDC web paths outside issuer timing %s with a fixed route",
     async (method, path, route) => {
       const { createDatabaseFromEnv } = await import("dofek/db");
       const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
 
-      await request(app, method, path);
+      const response = await request(app, method, path);
 
-      expect(mockLoggerInfo).toHaveBeenCalledWith(
-        expect.stringContaining(`[web] ${method} ${route} `),
-      );
-      expect(mockHttpRequestDurationObserve).toHaveBeenCalledWith(
-        expect.objectContaining({ method, route }),
-        expect.any(Number),
-      );
+      expect
+        .soft(mockLoggerInfo)
+        .toHaveBeenCalledWith(
+          expect.stringContaining(`[web] ${method} ${route} ${response.status} `),
+        );
+      expect.soft(mockLoggerInfo).toHaveBeenCalledWith(expect.stringMatching(/ \d+ms$/));
+      expect
+        .soft(mockHttpRequestDurationObserve)
+        .toHaveBeenCalledWith({ method, route, status_code: response.status }, expect.any(Number));
       expect(mockLoggerInfo).not.toHaveBeenCalledWith("mcp.oidc.timing", expect.anything());
       const serializedLogs = JSON.stringify(mockLoggerInfo.mock.calls);
       const serializedMetrics = JSON.stringify(mockHttpRequestDurationObserve.mock.calls);
@@ -727,6 +757,22 @@ describe("createApp", () => {
         expect(serialized).not.toContain("synthetic-secret");
         expect(serialized).not.toContain("synthetic-state");
       }
+    },
+  );
+
+  it.each(["/interactions/synthetic-path", "/api/interaction/synthetic-uid"])(
+    "retains standard request logging for unmatched interaction-like paths",
+    async (path) => {
+      const { createDatabaseFromEnv } = await import("dofek/db");
+      const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+      const response = await request(app, "POST", `${path}?foo=visible`);
+      expect(mockLoggerInfo).toHaveBeenCalledWith(
+        expect.stringContaining(`[web] POST ${path}?foo=visible ${response.status} `),
+      );
+      expect(mockHttpRequestDurationObserve).toHaveBeenCalledWith(
+        { method: "POST", route: path, status_code: response.status },
+        expect.any(Number),
+      );
     },
   );
 
