@@ -441,6 +441,8 @@ private extension WhoopBleBackgroundUploader {
         outcome?.responseOriginValidated = true
         guard response.status == 200 else {
             outcome?.stage = "http_status_rejected"
+            outcome?.conflictEvidence = response.classifyConflictEvidence(
+                expectedRoute: batch.stream.route, cloudflareMarker: context.cloudflareMarker)
             if context.sentGzip, !context.acceptsGzip, response.status == 400 || response.status == 415 {
                 // The server may have rolled back since it last offered gzip.
                 gzipSupport[batch.stream] = false

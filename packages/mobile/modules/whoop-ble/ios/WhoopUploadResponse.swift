@@ -18,6 +18,24 @@ enum WhoopUploadExecutionError: String, LocalizedError {
     }
 }
 
+enum WhoopUploadConflictEvidence: String {
+    case unknown
+    case cloudflareDns1001 = "cloudflare_dns_1001"
+    case cloudflareError = "cloudflare_error"
+    case trpcConflict = "trpc_conflict"
+
+    static func extract(from response: HTTPURLResponse?) -> Self? {
+        guard let response, response.statusCode == 409 else { return nil }
+        let origin = response.value(forHTTPHeaderField: "cf-error-origin")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let type = response.value(forHTTPHeaderField: "cf-error-type")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard origin != nil || type != nil else { return nil }
+        guard let origin, !origin.isEmpty, let type, !type.isEmpty else { return .unknown }
+        return type == "1001" ? .cloudflareDns1001 : .cloudflareError
+    }
+}
+
 struct WhoopUploadResponse {
     let status: Int?
     let data: Data
@@ -106,5 +124,31 @@ struct WhoopUploadResponse {
         parts.query = nil
         parts.fragment = nil
         return parts.string
+    }
+
+    private var conflictErrorData: [String: Any]? {
+        guard data.count <= 65_536,
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let error = json["error"] as? [String: Any],
+              let dataObj = error["data"] as? [String: Any] else { return nil }
+        return dataObj
+    }
+
+    func classifyConflictEvidence(
+        expectedRoute: String,
+        cloudflareMarker: WhoopUploadConflictEvidence?
+    ) -> WhoopUploadConflictEvidence? {
+        guard status == 409 else { return nil }
+        let errorData = conflictErrorData
+        if errorData?["code"] as? String == "CONFLICT" {
+            guard cloudflareMarker == nil,
+                  errorData?["path"] as? String == expectedRoute,
+                  errorData?["httpStatus"] as? Int == 409,
+                  hasExactPercentEncodedRoute("/api/trpc/" + expectedRoute) else {
+                return .unknown
+            }
+            return .trpcConflict
+        }
+        return cloudflareMarker ?? .unknown
     }
 }

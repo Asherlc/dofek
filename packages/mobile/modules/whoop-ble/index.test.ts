@@ -156,6 +156,12 @@ describe("WhoopBle native bridge", () => {
     const lastUploadOutcome = {
       ...longestImuUploadTiming,
       batchIdentity: `${stats.buffers.bufferInstanceId}.latest`,
+      stage: "http_status_rejected",
+      statusCode: 409,
+      conflictEvidence: "unknown",
+      responseOriginValidated: true,
+      acknowledgmentValidated: false,
+      outboxState: "pending",
       occurredAt: "2026-10-23T03:00:00.000Z",
       taskIdentifier: 43,
       taskCreatedAtMs: Date.parse("2026-10-23T02:59:30.000Z"),
@@ -169,7 +175,9 @@ describe("WhoopBle native bridge", () => {
     };
     nativeModule.getDataPathStats.mockResolvedValue({ ...stats, buffers });
 
-    await expect(getDataPathStats()).resolves.toEqual({ ...stats, buffers });
+    const parsed = await getDataPathStats();
+    expect(parsed.buffers.lastUploadOutcome?.conflictEvidence).toBe("unknown");
+    expect(parsed).toEqual({ ...stats, buffers });
   });
 
   it("preserves the optional reservation write summary", async () => {

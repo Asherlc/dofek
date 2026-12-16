@@ -30,6 +30,25 @@
 - **Tests.** [`index.test.ts`](../packages/server/src/index.test.ts), [`trpc-timing.test.ts`](../packages/server/src/trpc-timing.test.ts), and [`trpc.test.ts`](../packages/server/src/trpc.test.ts) cover normal finish, early close, and suppression.
 - **Remaining risk and follow-up.** The signal covers only requests over 100 ms in which a query started. Mutation-only early closes stay silent, and a close record does not establish who closed the connection or why. After release, check `closedBeforeFinish` records on the affected trace and interpret `pendingProcedures` as work in flight at close, not as proof of cause.
 
+## 2026-12-15 (UTC) — WHOOP HTTP 409 upload rejections lacked conflict evidence
+
+- **Background.** The [2026-12-11 DOFEK-MOBILE-2B incident](incidents/2026-12-11-dofek-mobile-2b.md)
+  recorded validated HTTP 409 upload rejections whose issuer and reason
+  remained unknown. Delivery to the broker was delayed about 58 minutes.
+  That incident is not attributed by this change.
+- **Diagnostics added.** Validated HTTP 409 outcomes now carry one finite
+  `conflictEvidence` value (`cloudflare_dns_1001`, `cloudflare_error`,
+  `trpc_conflict`, or `unknown`) in the existing Sentry upload outcome and
+  attempt log. No raw header values, response bodies, or URLs are stored, and
+  delivery behavior is unchanged. See
+  [Diagnosing validated HTTP 409 upload rejections](whoop-ble-protocol.md#diagnosing-validated-http-409-upload-rejections).
+- **Follow-up.** At the next validated 409, read `conflictEvidence` beside the
+  stage, status, origin-validation, outbox state, and blocked stream before
+  choosing remediation. For `trpc_conflict`, check the existing origin
+  `upload_response` for a matching 409. For `cloudflare_dns_1001`,
+  investigate DNS. Use the label as a clue. It cannot explain earlier
+  incidents. Oversized transport errors omit the field.
+
 ## 2026-12-14 (UTC) — Climbing log attachment lacked a phase breakdown
 
 - **Evidence.** Three successful `attachClimbingLogEntry` completions on release `3d96bacbb` took 108 ms, 113 ms and 112 ms with no retained child spans. That release predates main's 150 ms shared slow-request timing, so the totals were not measured with it. The cause and the actual client wait are unknown. Clients keep the action pending through the mutation and the following refresh by design.

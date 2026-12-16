@@ -135,6 +135,7 @@ final class TestWhoopUploadTransport: WhoopUploadTransport {
         acceptsGzip: Bool = false,
         timing: WhoopUploadTiming? = nil,
         uploadAttempt: WhoopUploadAttempt? = nil,
+        cloudflareMarker: WhoopUploadConflictEvidence? = nil,
         error: Error? = nil
     ) {
         let task = requests[index]
@@ -148,7 +149,7 @@ final class TestWhoopUploadTransport: WhoopUploadTransport {
                 attempt: attempts[task.2], responseURL: responseURL ?? task.0.url,
                 taskIdentifier: index + 1, transportPath: "test", acceptsGzip: acceptsGzip,
                 sentGzip: task.0.value(forHTTPHeaderField: "Content-Encoding") == "gzip",
-                timing: timing, uploadAttempt: uploadAttempt
+                timing: timing, uploadAttempt: uploadAttempt, cloudflareMarker: cloudflareMarker
             ),
             error
         )
