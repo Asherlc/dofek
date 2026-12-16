@@ -44242,3 +44242,54 @@ tests exercised real SQLite. The cause of the disk writes is still unknown. Afte
 new native release check one report and test on a physical iPhone before drawing
 conclusions. See the [whoop-ble module README](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
 for details on reading a single snapshot.
+
+## 2026-12-16 (UTC) — Activity processing still blocked after PostgreSQL memory kills
+
+- **Impact.** At 05:16 UTC the processing ledger showed 99 activity
+  operations with metric replication running, six with it queued, and four
+  with analytics queued. The live Kafka-to-ClickHouse consumer's committed
+  offset stayed at `325290159`, the same offset observed on December 14. Two
+  checks measured 24,916,110 and 24,918,220 records of lag while the R2 archive
+  had zero and 516 records of lag. The affected-user count and any data loss
+  remain unverified. See the [processing diagnosis](processing-status-runbook.md#diagnosis)
+  and [Kafka freshness checks](metric-stream-redpanda-r2-runbook.md#freshness-checks).
+- **Cause.** The analytics build reserved at 04:37:19.670365 UTC on December
+  14 lost its PostgreSQL session before its dbt child had a verified terminal
+  outcome. Axiom recorded the session loss at 04:43:59.599 UTC. The December 16
+  read-only snapshot found the same `analytics-build` reservation with
+  `quiescent=false` and `query_terminal=false`, no individual ClickHouse
+  query ID, and its PostgreSQL backend absent. At 05:07:40.269 UTC the worker failed before
+  starting dbt with
+  `Analytics resource metric-stream-source is BLOCKED: verified recovery must establish that the previous executor and ClickHouse requests terminated`.
+  The live sink also uses that publication guard. See the
+  [December 14 incident](#2026-12-14-utc--postgresql-memory-pressure-interrupted-an-analytics-build),
+  [ownership guard](../src/analytics/analytics-query-owner.ts), and
+  [sink implementation](../src/metric-stream/clickhouse-sink.ts).
+- **Recurring database failure.** The kernel logged three PostgreSQL
+  memory-cgroup kills at 05:11:02, 05:12:28, and 05:14:50 UTC. The database
+  service had a 2 GiB memory limit. PostgreSQL logged the `fitness.v_nutrition_daily`
+  read on the killed backends at 05:12 and 05:14 UTC, then accepted connections
+  again at 05:14:51 UTC. Production web and worker still ran `3d96bacbb`, which
+  predates the merged [nutrition read change](https://github.com/Asherlc/dofek/pull/3720).
+  Server publication stopped at
+  `Error: unresolved server publication 8515752423 (PENDING); verify the original deploy job before rerunning its receipt finalizer`.
+  The original run failed during Terraform Apply with
+  `Failed to request discovery document` after a timeout reaching HCP Terraform.
+  GitHub skipped the stack and receipt finalizer. The latest successful
+  release skipped the server deploy.
+  See the [original failure](https://github.com/Asherlc/dofek/actions/runs/49135073241/job/151147426366),
+  [blocked release](https://github.com/Asherlc/dofek/actions/runs/49680632503),
+  and [successful mobile release](https://github.com/Asherlc/dofek/actions/runs/49689717882).
+- **Recovery and follow-up.** Diagnosis was read-only. The production block
+  remains. The verified handoff requires approval for a controlled publisher
+  pause, proof that the old executor and ClickHouse work have stopped, and
+  preservation of the original intent and reservation. Verify that the
+  reservation retires, sink offsets advance, and activity analytics and cache
+  stages complete. The pending release also requires reconciliation against
+  the original failed job and live image before the nutrition change can ship.
+  Comparing both broker offsets confirmed that archive ingestion continued
+  while serving lag grew. The proposed runbook wording is “When activity
+  processing stalls, compare both consumer offsets and inspect the analytics
+  reservation before interpreting a running replica as healthy.”
+  See the [verified handoff](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention)
+  and [publication recovery](../deploy/README.md#publication-recovery).
