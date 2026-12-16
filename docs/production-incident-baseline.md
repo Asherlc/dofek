@@ -44258,6 +44258,20 @@ whether the pool was busy or the application was delayed. It also did not
 show whether someone was waiting. The affected revision predates the
 [session timing change](https://github.com/Asherlc/dofek/pull/3701).
 
+To reproduce the timings in Axiom while the trace is retained, select a
+time range covering 05:10:22 UTC on December 16, 2026. This query groups
+the two spans by trace and returns only durations.
+
+```apl
+['dofek-traces']
+| where _time >= datetime(2026-12-16T05:10:22.403Z) and _time < datetime(2026-12-16T05:10:22.405Z)
+| where ['service.name'] == 'dofek-web'
+| where ['attributes.http.response.status_code'] == 304 or name == 'pg-pool.connect'
+| summarize request = maxif(duration, ['attributes.http.response.status_code'] == 304),
+            checkout = maxif(duration, name == 'pg-pool.connect') by trace_id
+| project request, checkout
+```
+
 After the mobile update, filter Axiom mobile logs for `mobile_session_validation`
 and group `attributes.custom` by `path` and `foreground`. The
 [authentication provider](../packages/mobile/lib/auth-context.tsx) measures
