@@ -94,9 +94,10 @@ describe("loadingPerformanceMonitors", () => {
     expect(monitor.aplQuery).toContain("['dofek-logs']");
     expect(monitor.aplQuery).toContain("['service.name'] == 'dofek-analytics-worker'");
     expect(monitor.aplQuery).toContain(
-      "body contains 'Analytics resource metric-stream-source is BLOCKED:'",
+      `body contains 'Analytics resource metric-stream-source is BLOCKED:'
+  or body contains 'Analytics resource metric-stream-source has pending intent '
+  or body contains 'Analytics query owner lost its session'`,
     );
-    expect(monitor.aplQuery).toContain("body contains 'Analytics query owner lost its session'");
     expect(monitor.aplQuery).toContain("summarize interruptions=count()");
   });
 });

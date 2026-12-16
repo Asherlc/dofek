@@ -78,6 +78,118 @@ After release, compare aggregate durations and counts for that fixed label by me
 - **New measurements.** A successful [provider setup](../src/db/tokens.ts) taking at least one second logs `Slow provider setup` with four durations and no identifiers. `throughFenceMs` includes planning and the account deletion check. `catalogMs` covers the provider write. `connectionMs` covers the connection insert or conflict check through result projection. These use [PostgreSQL wall time](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT).
 - **Next check.** After release, compare the three intervals with `totalMs`, the elapsed time around the database call. If the intervals are short, inspect pool checkout and server delays on the same trace. The intervals alone cannot identify the blocking transaction. Locks, retries, and receipts are unchanged.
 
+## 2026-12-16 (UTC) — Activity processing still blocked after PostgreSQL memory kills
+
+- **Impact.** At 05:16 UTC the processing ledger showed 99 activity
+  operations with metric replication running, six with it queued, and four
+  with analytics queued. The live Kafka-to-ClickHouse consumer's committed
+  offset stayed at `325290159`, the same offset observed on December 14. Two
+  checks measured 24,916,110 and 24,918,220 records of lag while the R2 archive
+  had zero and 516 records of lag. The affected-user count and any data loss
+  remain unverified. See the [processing diagnosis](processing-status-runbook.md#diagnosis)
+  and [Kafka freshness checks](metric-stream-redpanda-r2-runbook.md#freshness-checks).
+- **Cause.** The analytics build reserved at 04:37:19.670365 UTC on December
+  14 lost its PostgreSQL session before its dbt child had a verified terminal
+  outcome. Axiom recorded the session loss at 04:43:59.599 UTC. The December 16
+  read-only snapshot found the same `analytics-build` reservation with
+  `quiescent=false` and `query_terminal=false`, no individual ClickHouse
+  query ID, and its PostgreSQL backend absent. At 05:07:40.269 UTC the worker failed before
+  starting dbt with
+  `Analytics resource metric-stream-source is BLOCKED: verified recovery must establish that the previous executor and ClickHouse requests terminated`.
+  The live sink also uses that publication guard. See the
+  [December 14 incident](#2026-12-14-utc--postgresql-memory-pressure-interrupted-an-analytics-build),
+  [ownership guard](../src/analytics/analytics-query-owner.ts), and
+  [sink implementation](../src/metric-stream/clickhouse-sink.ts).
+- **Recurring database failure.** The kernel logged three PostgreSQL
+  memory-cgroup kills at 05:11:02, 05:12:28, and 05:14:50 UTC. The database
+  service had a 2 GiB memory limit. PostgreSQL logged the `fitness.v_nutrition_daily`
+  read on the killed backends at 05:12 and 05:14 UTC, then accepted connections
+  again at 05:14:51 UTC. Production web and worker still ran `3d96bacbb`, which
+  predates the merged [nutrition read change](https://github.com/Asherlc/dofek/pull/3720).
+  Server publication stopped at
+  `Error: unresolved server publication 8515752423 (PENDING); verify the original deploy job before rerunning its receipt finalizer`.
+  The original run failed during Terraform Apply with
+  `Failed to request discovery document` after a timeout reaching HCP Terraform.
+  GitHub skipped the stack and receipt finalizer. The latest successful
+  release skipped the server deploy.
+  See the [original failure](https://github.com/Asherlc/dofek/actions/runs/49135073241/job/151147426366),
+  [blocked release](https://github.com/Asherlc/dofek/actions/runs/49680632503),
+  and [successful mobile release](https://github.com/Asherlc/dofek/actions/runs/49689717882).
+- **Recovery and follow-up.** Diagnosis was read-only. The production block
+  remains. The verified handoff requires approval for a controlled publisher
+  pause, proof that the old executor and ClickHouse work have stopped, and
+  preservation of the original intent and reservation. Verify that the
+  reservation retires, sink offsets advance, and activity analytics and cache
+  stages complete. The pending release also requires reconciliation against
+  the original failed job and live image before the nutrition change can ship.
+  Comparing both broker offsets confirmed that archive ingestion continued
+  while serving lag grew. The proposed runbook wording is “When activity
+  processing stalls, compare both consumer offsets and inspect the analytics
+  reservation before interpreting a running replica as healthy.”
+  See the [verified handoff](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention)
+  and [publication recovery](../deploy/README.md#publication-recovery).
+- **December 16 follow-up.** At 14:57 UTC the December 14 reservation still
+  blocked publication. The live sink remained at offset `325290159` with
+  31,153,071 records pending. R2 lag was 516. At 15:02 UTC the earliest
+  Kafka live offset was `279381131`, so the next record was still within
+  the [seven-day retention window](../deploy/kafka/topic-policy.json).
+  The [reconciler](../src/processing/processing-reconciler.ts) closes
+  outstanding work after 12 hours without fresh output. At 15:03 UTC, 269
+  activity operations started since the reservation had a metric-stream
+  `processing_stalled` failure and none had an open reconciliation job.
+  After recovery, recheck those operations against exact batch receipts
+  and counts, then verify analytics and cache completion.
+- **Prevention.** At 15:00 UTC the production nutrient view still used the
+  old lookup. [PR #3720](https://github.com/Asherlc/dofek/pull/3720) awaits
+  deployment. [PR #3702](https://github.com/Asherlc/dofek/pull/3702) added
+  ownership checks and cleanup for future failures before Terraform apply.
+  The older pending release still needs separate reconciliation.
+  The [batch lag query](../scripts/loading-performance-monitors.ts) returned
+  no rows in an hour with four blocked builds. A trial Axiom query for
+  session loss or blocked publication detected the December 14 session loss
+  by 04:45 UTC and had zero matches from 04:05 to 04:35 UTC. The proposed
+  alert and production recovery await approval.
+- **December 16, approved recovery (UTC).** Web and worker matched the last
+  verified release. The failed Terraform initialization had skipped the
+  stack, so we marked only publication `8515752423` inactive. The
+  [server release](https://github.com/Asherlc/dofek/actions/runs/49832746160)
+  deployed `d0e37365a` with the nutrition fix. The production view now looks
+  up record identity. Publication `8604951017` succeeded at 16:22.
+- **Verified replay.** We paused the independent resync and drained publishers
+  including web. The recorded PostgreSQL backend was gone. We verified no
+  remaining executor, ClickHouse requests, unfinished writes or pending
+  erasures. Under the publication lock we marked only the abandoned execution
+  terminal and quiescent, retaining the original intent and timestamp.
+  Analytics admitted that reservation at 16:26:38. Web was healthy again at
+  16:26:55. All 49 main models and subsequent passes succeeded. The worker
+  recorded 847 datasets without failures and reported success at 16:39:33.
+  We restored all original replicas and the independent resync by 16:39:41.
+  A fresh reservation at 16:41:33 confirmed the old one had retired.
+- **Detection and remaining work.** The [publication alert](performance/loading-monitors.md)
+  fired on its first check and delivered email at 15:36. It cleared at 16:42.
+  The live consumer passed offset `325290159` without a reset. At 16:50 it
+  still trailed by 32,197,070 records while R2 had caught up. At 16:41,
+  285 operations had recorded the metric stall. Recheck exact receipts and
+  counts, then follow the latest activity analytics and cache facts through
+  completion. [PR #3755](https://github.com/Asherlc/dofek/pull/3755) covers
+  future late receipts separately from the deployed nutrition fix.
+- **Historical receipts.** For 15 stalled operations, all 252 batch IDs and
+  counts matched across Postgres and ClickHouse. We checked the account
+  fences and requested one existing reconciliation job per operation. The
+  reconciler verified both activity paths. The first 12 were ready before
+  the 16:56 build. All 12 recorded successful activity and sensor summaries
+  at 17:02. The [cache check](../src/processing/cache-processing.ts) at
+  17:04 explicitly skipped all 12 because no cached view needed refreshing.
+  Verify subsequent arrivals and watch retention until the live queue drains.
+  No new PostgreSQL memory kill was observed during recovery. The cost of a
+  live nutrition read remains unverified.
+- **Regression checks.** The [initial PR checks](https://github.com/Asherlc/dofek/actions/runs/49843454682)
+  failed at `Run Stryker` with `Final mutation score 0.00 under breaking threshold 75`
+  on the live consumer. The reconciler scored 71.43. Exercising a completed
+  marker through the real callback covered both paths. The consumer releases
+  the publication intent before requesting reconciliation so a dispatch
+  failure can retry without retaining that intent.
+
 ## 2026-12-14 (UTC) — PostgreSQL memory pressure interrupted an analytics build
 
 - **Impact and evidence.** At 04:40:43 UTC the kernel killed a PostgreSQL
@@ -44242,115 +44354,3 @@ tests exercised real SQLite. The cause of the disk writes is still unknown. Afte
 new native release check one report and test on a physical iPhone before drawing
 conclusions. See the [whoop-ble module README](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
 for details on reading a single snapshot.
-
-## 2026-12-16 (UTC) — Activity processing still blocked after PostgreSQL memory kills
-
-- **Impact.** At 05:16 UTC the processing ledger showed 99 activity
-  operations with metric replication running, six with it queued, and four
-  with analytics queued. The live Kafka-to-ClickHouse consumer's committed
-  offset stayed at `325290159`, the same offset observed on December 14. Two
-  checks measured 24,916,110 and 24,918,220 records of lag while the R2 archive
-  had zero and 516 records of lag. The affected-user count and any data loss
-  remain unverified. See the [processing diagnosis](processing-status-runbook.md#diagnosis)
-  and [Kafka freshness checks](metric-stream-redpanda-r2-runbook.md#freshness-checks).
-- **Cause.** The analytics build reserved at 04:37:19.670365 UTC on December
-  14 lost its PostgreSQL session before its dbt child had a verified terminal
-  outcome. Axiom recorded the session loss at 04:43:59.599 UTC. The December 16
-  read-only snapshot found the same `analytics-build` reservation with
-  `quiescent=false` and `query_terminal=false`, no individual ClickHouse
-  query ID, and its PostgreSQL backend absent. At 05:07:40.269 UTC the worker failed before
-  starting dbt with
-  `Analytics resource metric-stream-source is BLOCKED: verified recovery must establish that the previous executor and ClickHouse requests terminated`.
-  The live sink also uses that publication guard. See the
-  [December 14 incident](#2026-12-14-utc--postgresql-memory-pressure-interrupted-an-analytics-build),
-  [ownership guard](../src/analytics/analytics-query-owner.ts), and
-  [sink implementation](../src/metric-stream/clickhouse-sink.ts).
-- **Recurring database failure.** The kernel logged three PostgreSQL
-  memory-cgroup kills at 05:11:02, 05:12:28, and 05:14:50 UTC. The database
-  service had a 2 GiB memory limit. PostgreSQL logged the `fitness.v_nutrition_daily`
-  read on the killed backends at 05:12 and 05:14 UTC, then accepted connections
-  again at 05:14:51 UTC. Production web and worker still ran `3d96bacbb`, which
-  predates the merged [nutrition read change](https://github.com/Asherlc/dofek/pull/3720).
-  Server publication stopped at
-  `Error: unresolved server publication 8515752423 (PENDING); verify the original deploy job before rerunning its receipt finalizer`.
-  The original run failed during Terraform Apply with
-  `Failed to request discovery document` after a timeout reaching HCP Terraform.
-  GitHub skipped the stack and receipt finalizer. The latest successful
-  release skipped the server deploy.
-  See the [original failure](https://github.com/Asherlc/dofek/actions/runs/49135073241/job/151147426366),
-  [blocked release](https://github.com/Asherlc/dofek/actions/runs/49680632503),
-  and [successful mobile release](https://github.com/Asherlc/dofek/actions/runs/49689717882).
-- **Recovery and follow-up.** Diagnosis was read-only. The production block
-  remains. The verified handoff requires approval for a controlled publisher
-  pause, proof that the old executor and ClickHouse work have stopped, and
-  preservation of the original intent and reservation. Verify that the
-  reservation retires, sink offsets advance, and activity analytics and cache
-  stages complete. The pending release also requires reconciliation against
-  the original failed job and live image before the nutrition change can ship.
-  Comparing both broker offsets confirmed that archive ingestion continued
-  while serving lag grew. The proposed runbook wording is “When activity
-  processing stalls, compare both consumer offsets and inspect the analytics
-  reservation before interpreting a running replica as healthy.”
-  See the [verified handoff](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention)
-  and [publication recovery](../deploy/README.md#publication-recovery).
-- **December 16 follow-up.** At 14:57 UTC the December 14 reservation still
-  blocked publication. The live sink remained at offset `325290159` with
-  31,153,071 records pending. R2 lag was 516. At 15:02 UTC the earliest
-  Kafka live offset was `279381131`, so the next record was still within
-  the [seven-day retention window](../deploy/kafka/topic-policy.json).
-  The [reconciler](../src/processing/processing-reconciler.ts) closes
-  outstanding work after 12 hours without fresh output. At 15:03 UTC, 269
-  activity operations started since the reservation had a metric-stream
-  `processing_stalled` failure and none had an open reconciliation job.
-  After recovery, recheck those operations against exact batch receipts
-  and counts, then verify analytics and cache completion.
-- **Prevention.** At 15:00 UTC the production nutrient view still used the
-  old lookup. [PR #3720](https://github.com/Asherlc/dofek/pull/3720) awaits
-  deployment. [PR #3702](https://github.com/Asherlc/dofek/pull/3702) added
-  ownership checks and cleanup for future failures before Terraform apply.
-  The older pending release still needs separate reconciliation.
-  The [batch lag query](../scripts/loading-performance-monitors.ts) returned
-  no rows in an hour with four blocked builds. A trial Axiom query for
-  session loss or blocked publication detected the December 14 session loss
-  by 04:45 UTC and had zero matches from 04:05 to 04:35 UTC. The proposed
-  alert and production recovery await approval.
-- **December 16, approved recovery (UTC).** Web and worker matched the last
-  verified release. The failed Terraform initialization had skipped the
-  stack, so we marked only publication `8515752423` inactive. The
-  [server release](https://github.com/Asherlc/dofek/actions/runs/49832746160)
-  deployed `d0e37365a` with the nutrition fix. The production view now looks
-  up record identity. Publication `8604951017` succeeded at 16:22.
-- **Verified replay.** We paused the independent resync and drained publishers
-  including web. The recorded PostgreSQL backend was gone. We verified no
-  remaining executor, ClickHouse requests, unfinished writes or pending
-  erasures. Under the publication lock we marked only the abandoned execution
-  terminal and quiescent, retaining the original intent and timestamp.
-  Analytics admitted that reservation at 16:26:38. Web was healthy again at
-  16:26:55. All 49 main models and subsequent passes succeeded. The worker
-  recorded 847 datasets without failures and reported success at 16:39:33.
-  We restored all original replicas and the independent resync by 16:39:41.
-  A fresh reservation at 16:41:33 confirmed the old one had retired.
-- **Detection and remaining work.** The [publication alert](performance/loading-monitors.md)
-  fired on its first check and delivered email at 15:36. It cleared at 16:42.
-  The live consumer passed offset `325290159` without a reset. At 16:50 it
-  still trailed by 32,197,070 records while R2 had caught up. At 16:41,
-  285 operations had recorded the metric stall. Recheck exact receipts and
-  counts, then follow the latest activity analytics and cache facts through
-  completion. [PR #3755](https://github.com/Asherlc/dofek/pull/3755) covers
-  future late receipts separately from the deployed nutrition fix.
-- **Historical receipts.** For 15 stalled operations, all 252 batch IDs and
-  counts matched across Postgres and ClickHouse. We checked the account
-  fences and requested one existing reconciliation job per operation. The
-  reconciler verified both activity paths. The first 12 were ready before
-  the 16:56 build. All 12 recorded successful activity and sensor summaries
-  at 17:02. The [cache check](../src/processing/cache-processing.ts) at
-  17:04 explicitly skipped all 12 because no cached view needed refreshing.
-  Verify subsequent arrivals and watch retention until the live queue drains.
-  No new PostgreSQL memory kill was observed during recovery. The cost of a
-  live nutrition read remains unverified.
-- **Regression checks.** The [initial PR checks](https://github.com/Asherlc/dofek/actions/runs/49843454682)
-  failed at `Run Stryker` with `Final mutation score 0.00 under breaking threshold 75`
-  on the live consumer. The reconciler scored 71.43. Exercising a completed
-  marker through the real callback covered both paths. The consumer releases
-  the publication intent before requesting reconciliation so a dispatch
-  failure can retry without retaining that intent.

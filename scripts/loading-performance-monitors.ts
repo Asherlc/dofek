@@ -179,6 +179,7 @@ export const loadingPerformanceMonitors: LoadingPerformanceMonitorSpec[] = [
     aplQuery: `['${logsDataset}']
 | where ['service.name'] == 'dofek-analytics-worker'
 | where body contains 'Analytics resource metric-stream-source is BLOCKED:'
+  or body contains 'Analytics resource metric-stream-source has pending intent '
   or body contains 'Analytics query owner lost its session'
 | summarize interruptions=count()`,
     operator: "Above",
@@ -187,6 +188,6 @@ export const loadingPerformanceMonitors: LoadingPerformanceMonitorSpec[] = [
     intervalMinutes: 5,
     owner: "On-call engineer",
     response:
-      "Compare live and archive consumer offsets. Inspect the recorded owner and follow verified recovery. Never clear ownership automatically.",
+      "Compare live and archive offsets. Replay a confirmed terminal, quiescent pending intent. For session loss or an unverified executor, follow verified recovery. Never clear ownership automatically.",
   },
 ];

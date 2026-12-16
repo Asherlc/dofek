@@ -19,7 +19,7 @@ the [tRPC logger](../../packages/server/src/trpc.ts) writes them as message text
 The metric-stream monitors read structured metadata emitted by the
 [consumer](../../src/metric-stream/redpanda-consumer.ts), while queue wait uses
 the [ClickHouse limiter's span attributes](../../packages/server/src/repositories/limited-activity-sensor-store.ts).
-When publication is blocked, the live sink emits no completed batches, so lag queries can return no rows. The analytics publication monitor checks `dofek-analytics-worker` logs every five minutes. Its 30-minute window spans periodic worker attempts. A single session loss or blocked publication triggers the alert. Compare live and archive offsets and inspect the recorded owner before following the [verified recovery procedure](../incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
+When publication is blocked, the live sink emits no completed batches, so lag queries can return no rows. The analytics publication monitor checks `dofek-analytics-worker` logs every five minutes. Its 30-minute window spans periodic worker attempts. A single session loss, blocked publication or pending intent triggers the alert. Compare live and archive offsets. Inspect the [recorded owner](../../src/analytics/analytics-query-owner.ts). If the executor is terminal and quiescent with a pending intent, replay that exact delivery. For an unverified executor use the [verified recovery procedure](../incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
 
 ## Required monitors
 
@@ -32,7 +32,7 @@ When publication is blocked, the live sink emits no completed batches, so lag qu
 | Metric stream: ClickHouse sink lag growth | Maximum `consumer_lag_growth_per_second` by partition | Above 100 offsets/second for 2 of 3 runs | Compare producer rate, event mix, and sink latency. |
 | Metric stream: slow ClickHouse sink events | p95 `average_batch_event_cost_ms` by partition | Above 100 ms for 2 of 3 runs | Inspect the event class and ClickHouse query cost. |
 | Metric stream: elevated deletion-event rate | Maximum `deletion_events_per_second` by partition | Above 50/second for 2 of 3 runs | Confirm whether a deliberate replacement sync is running and correlate with external-ID lookup latency. |
-| Metric stream: analytics publication blocked | `dofek-analytics-worker` messages reporting a blocked `metric-stream-source` or a lost analytics query owner | Above 0 interruptions on the first positive result, no grouping | Follow verified recovery. Never clear the owner automatically. |
+| Metric stream: analytics publication blocked | `dofek-analytics-worker` messages reporting a blocked `metric-stream-source`, a lost analytics query owner, or a pending intent | Above 0 interruptions on the first positive result, no grouping | Replay the pending delivery or follow verified recovery. Never clear the owner automatically. |
 
 ## Creation workflow
 
