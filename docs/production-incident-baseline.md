@@ -44288,8 +44288,11 @@ the two spans by trace and returns only durations.
 After the mobile update, filter Axiom mobile logs for `mobile_session_validation`
 and group `attributes.custom` by `path` and `foreground`. The
 [authentication provider](../packages/mobile/lib/auth-context.tsx) measures
-only the validation call. Current checks over 100 ms report `durationMs`
-rounded and capped at 60,000. Sign-in (`sign_in`) and restore without a user
+only the validation call. It skips checks that take 100 ms or less. If another
+restore, sign-in, or sign-out supersedes a check before it finishes, the app
+omits that check even if it was slow. For the remaining checks, `durationMs`
+is rounded to the nearest millisecond and capped at 60,000.
+Sign-in (`sign_in`) and restore without a user
 (`uncached_restore`) wait for the response. A `cached_refresh` leaves the
 session usable. Foreground means active when the request started and finished.
 The app may have been inactive in between. These anonymous samples cannot identify the original request.
