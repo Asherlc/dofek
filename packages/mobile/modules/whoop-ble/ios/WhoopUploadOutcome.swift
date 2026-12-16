@@ -125,7 +125,13 @@ struct WhoopUploadOutcome {
         return networkError.domain == NSURLErrorDomain && networkError.code == NSURLErrorNetworkConnectionLost
     }
 
+    var isTransportTimeout: Bool {
+        stage == "transport_error" && transportErrorDomain == NSURLErrorDomain
+            && transportErrorCode == NSURLErrorTimedOut
+    }
+
     var isExpectedConnectionInterruption: Bool {
+        if isTransportTimeout { return true }
         guard let domain = transportErrorDomain,
               let code = transportErrorCode,
               stage == "transport_error",

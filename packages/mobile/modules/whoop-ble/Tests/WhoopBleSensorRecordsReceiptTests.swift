@@ -237,14 +237,9 @@ extension WhoopBleBackgroundUploaderTests {
             XCTAssertEqual(outcome.outboxState, "pending", rejection.name)
             XCTAssertFalse(outcome.acknowledgmentValidated, rejection.name)
             let expectedError = rejection.error as NSError
-            if expectedError.code == NSURLErrorTimedOut {
-                XCTAssertEqual(errors.count, 1, rejection.name)
-                let capturedError = try XCTUnwrap(errors.first as NSError?, rejection.name)
-                XCTAssertEqual(capturedError.domain, expectedError.domain, rejection.name)
-                XCTAssertEqual(capturedError.code, expectedError.code, rejection.name)
-            } else {
-                XCTAssertTrue(errors.isEmpty, rejection.name)
-            }
+            // Every case stays pending; a timeout is counted without an
+            // exception even though its receipt body is not accepted.
+            XCTAssertTrue(errors.isEmpty, rejection.name)
             XCTAssertEqual(outcome.transportErrorDomain, expectedError.domain, rejection.name)
             XCTAssertEqual(outcome.transportErrorCode, expectedError.code, rejection.name)
 

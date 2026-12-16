@@ -1,5 +1,27 @@
 # Production Incident Baseline
 
+## 2026-12-15 (UTC) — DOFEK-MOBILE-2M WHOOP upload timeout alerted instead of counting
+
+- **Impact.** Delayed upload only. No data loss was proven. The reservation
+  stayed pending and later retried.
+- **Evidence.** On build `a8e908471` at 05:10:12 UTC, URLSession reported
+  `NSURLErrorDomain` -1001 after the request started, with no reply. Only the
+  retry had a matching server receipt. The phone acknowledged and retired the
+  batch at 05:10:56 UTC. Attempt timing and recovery logs already existed,
+  but `-1001` was missing from the expected transport-error policy, so it
+  alerted as an exception. The lower-level network trigger remains unknown.
+- **Fix.** [`WhoopUploadOutcome`](../packages/mobile/modules/whoop-ble/ios/WhoopUploadOutcome.swift)
+  now gates `transport_error` outcomes in `NSURLErrorDomain` with
+  `NSURLErrorTimedOut` as expected interruptions. The reservation stays
+  pending for retry, and `lastUploadError`, the breadcrumb, and the
+  failed-attempt log are preserved. [`reportNativeUploadOutcome`](../packages/mobile/modules/whoop-ble/ios/WhoopBleUploadRuntime.swift)
+  emits one bounded `whoop.upload.timeout` count per timeout and no
+  exception. HTTP 408 handling and `-1005`-only sensor-receipt acceptance are
+  unchanged. See the [module README](../packages/mobile/modules/whoop-ble/README.md#automatic-recovery-and-queue-diagnostics).
+- **Limitations.** This counts timeouts without alerts and does not fix the
+  underlying stall. Recovery is proven only by acknowledgment and retirement
+  of the same batch.
+
 ## 2026-12-15 (UTC) — Overview request had no completion record
 
 - **Symptoms.** During 01:34:46–01:35:23 UTC, `insights.compute` errored after 36,948 ms with no matching HTTP completion or sampled spans. A separate completion taking 51,588 ms at 05:04:21 UTC shows the same path can finish normally. Client state and any database contribution are unknown, and user impact is not established.

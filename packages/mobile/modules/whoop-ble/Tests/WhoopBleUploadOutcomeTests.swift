@@ -185,14 +185,71 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertFalse(outcome(stage: "transport_error", status: 503, originValidated: nil).isValidatedHttp5xxRejection)
     }
 
-    func testTransportTimeoutReportsDurableBatchAndTaskContext() throws {
+    func testTransportTimeoutKeepsReservationForRetryWithoutExceptionAndRetainsContext() throws {
         var errors: [Error] = []
-        let (uploader, store, transport) = try setup(reportError: { errors.append($0) })
+        var outcomes: [WhoopUploadOutcome] = []
+        let (uploader, store, transport) = try setup(
+            reportError: { errors.append($0) },
+            reportUploadOutcome: { outcomes.append($0) })
         try uploader.append(deviceId: "a", samplesByStream: [.imu: rows])
         try uploader.flush(); try settle(uploader)
         let identity = try XCTUnwrap(transport.requests.first?.2)
-        let error = NSError(domain: NSURLErrorDomain, code: -1001, userInfo: [
+        let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut, userInfo: [
             NSLocalizedDescriptionKey: "The request timed out.",
+        ])
+        let failedAttempt = WhoopUploadAttempt(id: "attempt-timeout")
+
+        transport.fail(0, error: error, uploadAttempt: failedAttempt)
+        try settle(uploader)
+
+        XCTAssertTrue(errors.isEmpty, "An upload timeout should not send an exception")
+        let outcome = try XCTUnwrap(outcomes.first)
+        XCTAssertTrue(outcome.isTransportTimeout)
+        XCTAssertTrue(outcome.isExpectedConnectionInterruption)
+        XCTAssertEqual(outcome.sentryData["batchIdentity"] as? String, identity)
+        XCTAssertEqual(outcome.attemptLogData?["uploadAttemptId"] as? String, failedAttempt.id)
+        XCTAssertEqual(outcome.attemptLogData?["transportErrorDomain"] as? String, NSURLErrorDomain)
+        XCTAssertEqual(outcome.attemptLogData?["transportErrorCode"] as? Int, NSURLErrorTimedOut)
+        XCTAssertEqual(try store.pendingBatches().map { $0.generation + "." + $0.id }, [identity])
+        XCTAssertNotNil(try uploader.diagnostics()["lastUploadError"] as? String)
+
+        // The metric gate does not depend on attempt metadata, and an
+        // HTTP 408 stage is not a transport timeout.
+        var withoutAttempt = outcome
+        withoutAttempt.uploadAttempt = nil
+        XCTAssertTrue(withoutAttempt.isTransportTimeout)
+        XCTAssertNil(withoutAttempt.attemptLogData)
+        var http408 = outcome
+        http408.stage = "http_status_rejected"
+        XCTAssertFalse(http408.isTransportTimeout)
+
+        try uploader.flush(); try settle(uploader)
+        let retryIndex = try XCTUnwrap(transport.requests.indices.dropFirst().first)
+        XCTAssertEqual(transport.requests[retryIndex].2, identity)
+        let retryAttempt = WhoopUploadAttempt(id: "attempt-retry")
+        transport.complete(retryIndex, uploadAttempt: retryAttempt)
+        try settle(uploader)
+
+        XCTAssertTrue(errors.isEmpty, "An upload timeout should not send an exception")
+        XCTAssertEqual(outcomes.filter(\.isTransportTimeout).count, 1)
+        XCTAssertEqual(outcomes.last?.stage, "outbox_retired")
+        XCTAssertEqual(outcomes.last?.recoveredFromUploadAttemptId, failedAttempt.id)
+        XCTAssertEqual(outcomes.last?.attemptLogData?["uploadAttemptId"] as? String, retryAttempt.id)
+        XCTAssertEqual(outcomes.last?.attemptLogData?["recoveredFromUploadAttemptId"] as? String, failedAttempt.id)
+        XCTAssertTrue(try store.pendingBatches().isEmpty)
+    }
+
+    func testTimedOutCodeInWrongDomainStillReportsExceptionWithContext() throws {
+        var errors: [Error] = []
+        var outcomes: [WhoopUploadOutcome] = []
+        let (uploader, store, transport) = try setup(
+            reportError: { errors.append($0) },
+            reportUploadOutcome: { outcomes.append($0) })
+        try uploader.append(deviceId: "a", samplesByStream: [.imu: rows])
+        try uploader.flush(); try settle(uploader)
+        let identity = try XCTUnwrap(transport.requests.first?.2)
+        let error = NSError(domain: "WhoopUploadTestDomain", code: NSURLErrorTimedOut, userInfo: [
+            NSLocalizedDescriptionKey: "Unexpected timed-out code.",
         ])
 
         transport.fail(0, error: error)
@@ -200,8 +257,8 @@ extension WhoopBleBackgroundUploaderTests {
 
         let capturedError = try XCTUnwrap(errors.first as NSError?)
         let context = try XCTUnwrap(capturedError.userInfo["com.dofek.whoop_upload_context"] as? [String: Any])
-        XCTAssertEqual(capturedError.domain, NSURLErrorDomain)
-        XCTAssertEqual(capturedError.code, -1001)
+        XCTAssertEqual(capturedError.domain, "WhoopUploadTestDomain")
+        XCTAssertEqual(capturedError.code, NSURLErrorTimedOut)
         XCTAssertEqual(context["batchIdentity"] as? String, identity)
         XCTAssertEqual(context["stream"] as? String, "imu")
         XCTAssertEqual(context["batchSampleCount"] as? Int, 1)
@@ -211,6 +268,8 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(context["stage"] as? String, "transport_error")
         XCTAssertEqual(context["route"] as? String, "inertialMeasurementUnitSync.pushSamples")
         XCTAssertEqual(context["outboxState"] as? String, "pending")
+        XCTAssertEqual(outcomes.first?.isTransportTimeout, false)
+        XCTAssertEqual(outcomes.first?.isExpectedConnectionInterruption, false)
         XCTAssertEqual(try store.pendingBatches().map { $0.generation + "." + $0.id }, [identity])
     }
 
