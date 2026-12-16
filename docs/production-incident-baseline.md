@@ -44255,11 +44255,6 @@ in dofek-logs is available through the [Axiom query](https://app.axiom.co/asherl
 later you may need to adjust the time range to include 05:33 UTC on December 15.
 
 Each stage now also records reason counts for unsupported, empty, failed and invalid
-
-## 2026-12-16 (UTC) — DOFEK-MOBILE-39 mixed mobile connection failures
-
-- **Impact and evidence.** [Individual events](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-39) show a query timeout on December 1 (361014009) and a secure connection failure saving observer sync history on December 15 (a8e908471). The latter failed during the request. The sync result is unknown.
-- **Cause and follow-up.** Both underlying causes remain open. Two history catches shared one label and Expo lost the native error code. The [mobile diagnostics](../packages/mobile/README.md#mobile-telemetry) distinguish the attempted result and available security category. Check both on the next compatible build. A generic failure still leaves the cause unresolved.
 checkpoint reads. These counts add up to the existing unavailable total. The
 checkpoint observation and durability behavior are unchanged. This change adds
 measurement only and does not mitigate the writes so the warning may repeat. Local
@@ -44267,6 +44262,11 @@ tests exercised real SQLite. The cause of the disk writes is still unknown. Afte
 new native release check one report and test on a physical iPhone before drawing
 conclusions. See the [whoop-ble module README](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
 for details on reading a single snapshot.
+
+## 2026-12-16 (UTC) — DOFEK-MOBILE-39 mixed mobile connection failures
+
+- **Impact and evidence.** [Individual events](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-39) show a query timeout on December 1 (361014009) and a secure connection failure saving observer sync history on December 15 (a8e908471). The latter failed during the request. The sync result is unknown.
+- **Cause and follow-up.** Both underlying causes remain open. Two history catches shared one label and Expo lost the native error code. The [mobile diagnostics](../packages/mobile/README.md#mobile-telemetry) distinguish the attempted result and available security category. Check both on the next compatible build. A generic failure still leaves the cause unresolved.
 
 ## 2026-12-16 (UTC) — Activity image connection timeouts (DOFEK-SERVER-9Q and 9R)
 
