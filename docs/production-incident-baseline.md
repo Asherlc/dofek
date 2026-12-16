@@ -44263,6 +44263,11 @@ new native release check one report and test on a physical iPhone before drawing
 conclusions. See the [whoop-ble module README](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
 for details on reading a single snapshot.
 
+## 2026-12-16 (UTC) — DOFEK-MOBILE-39 mixed mobile connection failures
+
+- **Impact and evidence.** [Individual events](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-39) show a query timeout on December 1 (361014009) and a secure connection failure saving observer sync history on December 15 (a8e908471). The latter failed during the request. The sync result is unknown.
+- **Cause and follow-up.** Both underlying causes remain open. Two history catches shared one label and Expo lost the native error code. The [mobile diagnostics](../packages/mobile/README.md#mobile-telemetry) distinguish the attempted result and available security category. Check both on the next compatible build. A generic failure still leaves the cause unresolved.
+
 ## 2026-12-16 (UTC) — Activity image connection timeouts (DOFEK-SERVER-9Q and 9R)
 
 - **Impact.** Dispatch and backfill each failed once. The effect on users is unknown.
