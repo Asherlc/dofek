@@ -67,6 +67,7 @@ const outputPathSchema = z.enum(PROCESSING_OUTPUT_PATHS);
 const pendingOperationRowSchema = z.object({
   operation_id: z.uuid(),
   last_output_at: z.coerce.date(),
+  checked_at: z.string().min(1),
 });
 const outputRowSchema = z.object({
   dataset_key: datasetKeySchema,
@@ -107,6 +108,12 @@ export interface ReconcilePendingProcessingOperationsInput {
   limit?: number;
 }
 
+export interface WakePendingProcessingBatchInput {
+  operationId: string;
+  batchId: string;
+  expectedEventCount: number;
+}
+
 export interface ProcessingReconciliationResult {
   checked: number;
   completed: number;
@@ -126,6 +133,53 @@ export const STALE_OPERATION_THRESHOLD_MS = 12 * 60 * 60 * 1_000;
 
 export function createProcessingReconciliationDatabaseFromEnv(): SchemaExecutionDatabase {
   return createDatabaseFromEnv();
+}
+
+export async function wakePendingProcessingBatch({
+  database,
+  operationId,
+  batchId,
+  expectedEventCount,
+}: {
+  database: SchemaExecutionDatabase;
+} & WakePendingProcessingBatchInput): Promise<void> {
+  await database.execute(sql`
+    UPDATE fitness.processing_queue_outbox AS outbox
+      SET status = 'dispatched',
+          dispatched_at = clock_timestamp()
+      FROM fitness.processing_metric_stream_batch AS batch
+      WHERE outbox.operation_id = ${operationId}::uuid
+        AND outbox.job_id = ${`${operationId}:${batchId}`}
+        AND outbox.queue_name = 'processing-reconcile'
+        AND outbox.status IN ('pending', 'dispatched', 'failed', 'completed')
+        AND outbox.created_at <= now() - (${STALE_OPERATION_THRESHOLD_MS} * interval '1 millisecond')
+        AND batch.operation_id = outbox.operation_id
+        AND batch.batch_id = ${batchId}
+        AND batch.expected_event_count = ${expectedEventCount}
+        AND EXISTS (
+          SELECT 1
+          FROM unnest(batch.dataset_keys) AS key(dataset_key)
+          CROSS JOIN LATERAL (
+            SELECT cdc.status, cdc.error_code
+            FROM fitness.processing_stage_event AS cdc
+            WHERE cdc.operation_id = outbox.operation_id
+              AND cdc.dataset_key = key.dataset_key
+              AND cdc.stage = 'cdc'
+              AND cdc.output_path = 'metric_stream'
+              AND cdc.model_name IS NULL
+            ORDER BY cdc.sequence DESC NULLS LAST
+            LIMIT 1
+          ) AS cdc
+          WHERE (
+            outbox.status <> 'completed'
+            AND cdc.status IN ('queued', 'running')
+          )
+          OR (
+            cdc.status = 'failed'
+            AND cdc.error_code = 'processing_stalled'
+          )
+        )
+  `);
 }
 
 function evidenceDecision(
@@ -369,6 +423,7 @@ async function abandonStalledOperation(
   database: SchemaExecutionDatabase,
   operationId: string,
   staleDecisions: readonly ProcessingEvidenceDecision[],
+  checkedAt: string,
 ): Promise<void> {
   for (const decision of staleDecisions) {
     await appendProcessingStageEvent(database, {
@@ -389,6 +444,7 @@ async function abandonStalledOperation(
       SET status = 'completed', dispatched_at = coalesce(dispatched_at, now())
       WHERE operation_id = ${operationId}::uuid
         AND queue_name = 'processing-reconcile'
+        AND (dispatched_at IS NULL OR dispatched_at <= ${checkedAt}::timestamptz)
         AND status IN ('pending', 'dispatched', 'failed')`);
 }
 
@@ -402,7 +458,8 @@ export async function reconcilePendingProcessingOperations({
   const pendingOperations = await executeWithSchema(
     database,
     pendingOperationRowSchema,
-    sql`SELECT outbox.operation_id AS operation_id, MAX(outbox.created_at) AS last_output_at
+    sql`SELECT outbox.operation_id AS operation_id, MAX(outbox.created_at) AS last_output_at,
+            statement_timestamp()::text AS checked_at
         FROM fitness.processing_queue_outbox outbox
         JOIN fitness.processing_operation operation ON operation.id = outbox.operation_id
         WHERE outbox.queue_name = 'processing-reconcile'
@@ -414,7 +471,6 @@ export async function reconcilePendingProcessingOperations({
 
   let completed = 0;
   let abandoned = 0;
-  const now = Date.now();
   for (const pendingOperation of pendingOperations) {
     // Ingestion success must be observed before loading its final output manifest.
     const latestEvents = [
@@ -452,11 +508,17 @@ export async function reconcilePendingProcessingOperations({
       ingestionFinished;
 
     if (!allSucceeded) {
+      const checkedAtMs = new Date(pendingOperation.checked_at).getTime();
       const isStale =
-        now - pendingOperation.last_output_at.getTime() > STALE_OPERATION_THRESHOLD_MS;
+        checkedAtMs - pendingOperation.last_output_at.getTime() > STALE_OPERATION_THRESHOLD_MS;
       if (isStale) {
         const staleDecisions = decisions.filter((decision) => decision.status !== "succeeded");
-        await abandonStalledOperation(database, pendingOperation.operation_id, staleDecisions);
+        await abandonStalledOperation(
+          database,
+          pendingOperation.operation_id,
+          staleDecisions,
+          pendingOperation.checked_at,
+        );
         abandoned += 1;
         continue;
       }
@@ -497,6 +559,7 @@ export async function reconcilePendingProcessingOperations({
           SET status = 'completed', dispatched_at = coalesce(dispatched_at, now())
           WHERE operation_id = ${pendingOperation.operation_id}::uuid
             AND queue_name = 'processing-reconcile'
+            AND (dispatched_at IS NULL OR dispatched_at <= ${pendingOperation.checked_at}::timestamptz)
             AND status IN ('pending', 'dispatched', 'failed')`);
       completed += 1;
     }

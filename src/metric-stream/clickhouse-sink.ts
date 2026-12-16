@@ -793,6 +793,7 @@ export async function applyMetricStreamEventsToClickHouse(
     select(events: readonly MetricStreamRowEvent[]): Promise<ReadonlySet<MetricStreamRowEvent>>;
     archiveInserts?: ReadonlySet<MetricStreamRowEvent>;
   },
+  onReceipt?: (event: MetricStreamBatchCompletedEventV1) => Promise<void>,
 ): Promise<number> {
   let inserted = 0;
   let rowBuffer: MetricStreamRowEvent[] = [];
@@ -910,6 +911,7 @@ export async function applyMetricStreamEventsToClickHouse(
         marker_offset: markerOffset,
       },
     });
+    await onReceipt?.(event);
   };
 
   let eventIndex = 0;

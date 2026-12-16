@@ -15,7 +15,10 @@ import {
   recordCanonicalCommit,
   recordMetricStreamBatchPublished,
 } from "./processing-event-store.ts";
-import { reconcilePendingProcessingOperations } from "./processing-reconciler.ts";
+import {
+  reconcilePendingProcessingOperations,
+  wakePendingProcessingBatch,
+} from "./processing-reconciler.ts";
 
 describe("processing reconciler (integration)", () => {
   let testContext: TestContext;
@@ -375,6 +378,103 @@ describe("processing reconciler (integration)", () => {
               AND status = 'completed'`,
       ),
     ).resolves.toEqual([{ completed_count: 1 }]);
+  });
+
+  it("keeps a concurrent late receipt runnable and requires the complete batch manifest", async () => {
+    const operation = await createProcessingOperation(testContext.db, {
+      userId: null,
+      providerId: "fit-file",
+      kind: "file_import",
+      externalCorrelationKey: "reconciler-late-receipts",
+      datasetKeys: ["recovery"],
+    });
+    operationIds.push(operation.id);
+    const operationId = operation.id;
+    await appendProcessingStageEvent(testContext.db, {
+      operationId,
+      stage: "ingest",
+      status: "succeeded",
+      idempotencyKey: "ingest-succeeded",
+    });
+    for (const batchId of ["first", "last"]) {
+      await recordMetricStreamBatchPublished(testContext.db, {
+        operationId,
+        batchId,
+        datasetKeys: ["recovery"],
+        expectedEventCount: 2,
+      });
+    }
+    await testContext.db.execute(sql`UPDATE fitness.processing_queue_outbox
+      SET created_at = '2020-01-01T00:00:00Z'
+      WHERE operation_id = ${operationId}::uuid AND queue_name = 'processing-reconcile'`);
+
+    let refreshRequests = 0;
+    const reconcile = (client: Pick<ClickHouseClient, "query"> = clickHouseClient) =>
+      reconcilePendingProcessingOperations({
+        database: testContext.db,
+        clickHouseClient: client,
+        requestAnalyticsRefresh: async () => {
+          refreshRequests += 1;
+        },
+      });
+    const wake = (batchId: string, expectedEventCount = 2) =>
+      wakePendingProcessingBatch({
+        database: testContext.db,
+        operationId,
+        batchId,
+        expectedEventCount,
+      });
+    const receive = async (batchId: string) => {
+      await clickHouseClient.command({
+        query: `INSERT INTO ingest.metric_stream_processing_acknowledgement (
+            operation_id, batch_id, dataset_keys, expected_event_count, topic, topic_partition, marker_offset
+          ) VALUES ({operation_id:UUID}, {batch_id:String}, ['recovery'], 2, 'metric-stream-v1', 0, {offset:UInt64})`,
+        query_params: {
+          operation_id: operationId,
+          batch_id: batchId,
+          offset: batchId === "first" ? 12 : 13,
+        },
+      });
+      await wake(batchId);
+    };
+
+    // Deliver after the empty ClickHouse read but before the stale pass closes its outbox.
+    await expect(
+      reconcile({
+        async query<TRow extends object>(options: Parameters<ClickHouseClient["query"]>[0]) {
+          const result = await clickHouseClient.query<TRow>(options);
+          if (options.query.includes("metric_stream_processing_acknowledgement")) {
+            await receive("first");
+          }
+          return result;
+        },
+      }),
+    ).resolves.toMatchObject({ abandoned: 1 });
+    await expect(reconcile()).resolves.toMatchObject({ checked: 1, abandoned: 1 });
+    await wake("unrelated");
+    await wake("last", 1);
+    await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
+    expect(refreshRequests).toBe(0);
+
+    await receive("last");
+    await expect(
+      executeWithSchema(
+        testContext.db,
+        z.object({ job_id: z.string(), original_time: z.boolean() }),
+        sql`SELECT job_id, created_at = '2020-01-01T00:00:00Z' AS original_time
+            FROM fitness.processing_queue_outbox
+            WHERE operation_id = ${operationId}::uuid
+              AND queue_name = 'processing-reconcile' AND status = 'dispatched'`,
+      ),
+    ).resolves.toEqual([{ job_id: `${operationId}:last`, original_time: true }]);
+    await expect(reconcile()).resolves.toMatchObject({ completed: 1 });
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).toContainEqual({
+      operationId,
+      datasetKey: "recovery",
+    });
+    await wake("last");
+    await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
+    expect(refreshRequests).toBe(1);
   });
 
   it("waits for each applicable PeerDB flow before provider analytics", async () => {

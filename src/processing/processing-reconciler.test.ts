@@ -44,8 +44,13 @@ const staleOutputCreatedAt = new Date(Date.now() - STALE_OPERATION_THRESHOLD_MS 
 function pendingOperationRow(lastOutputAt: Date): {
   operation_id: string;
   last_output_at: Date;
+  checked_at: string;
 } {
-  return { operation_id: operationId, last_output_at: lastOutputAt };
+  return {
+    operation_id: operationId,
+    last_output_at: lastOutputAt,
+    checked_at: new Date().toISOString(),
+  };
 }
 
 function storedStageEvent(
