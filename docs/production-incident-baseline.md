@@ -44293,3 +44293,24 @@ for details on reading a single snapshot.
   reservation before interpreting a running replica as healthy.”
   See the [verified handoff](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention)
   and [publication recovery](../deploy/README.md#publication-recovery).
+- **December 16 follow-up.** At 14:57 UTC the December 14 reservation still
+  blocked publication. The live sink remained at offset `325290159` with
+  31,153,071 records pending. R2 lag was 516. At 15:02 UTC the earliest
+  Kafka live offset was `279381131`, so the next record was still within
+  the [seven-day retention window](../deploy/kafka/topic-policy.json).
+  The [reconciler](../src/processing/processing-reconciler.ts) closes
+  outstanding work after 12 hours without fresh output. At 15:03 UTC, 269
+  activity operations started since the reservation had a metric-stream
+  `processing_stalled` failure and none had an open reconciliation job.
+  After recovery, recheck those operations against exact batch receipts
+  and counts, then verify analytics and cache completion.
+- **Prevention.** At 15:00 UTC the production nutrient view still used the
+  old lookup. [PR #3720](https://github.com/Asherlc/dofek/pull/3720) awaits
+  deployment. [PR #3702](https://github.com/Asherlc/dofek/pull/3702) added
+  ownership checks and cleanup for future failures before Terraform apply.
+  The older pending release still needs separate reconciliation.
+  The [batch lag query](../scripts/loading-performance-monitors.ts) returned
+  no rows in an hour with four blocked builds. A trial Axiom query for
+  session loss or blocked publication detected the December 14 session loss
+  by 04:45 UTC and had zero matches from 04:05 to 04:35 UTC. The proposed
+  alert and production recovery await approval.
