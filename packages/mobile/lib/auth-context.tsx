@@ -192,6 +192,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     writeSleepWidgetSignedOutMarker();
   }, []);
 
+  const verifySession = useCallback(
+    async (token: string, path: "sign_in" | "uncached_restore" | "cached_refresh") => {
+      const generation = sessionGenerationRef.current;
+      const activeAtStart = AppState.currentState === "active";
+      const startedAt = performance.now();
+      try {
+        return await fetchCurrentUser(SERVER_URL, token);
+      } finally {
+        const elapsed = performance.now() - startedAt;
+        if (elapsed > 100 && generation === sessionGenerationRef.current) {
+          try {
+            logger.info("auth", "mobile_session_validation", {
+              anonymous: true,
+              path,
+              foreground: activeAtStart && AppState.currentState === "active",
+              durationMs: Math.min(60_000, Math.round(elapsed)),
+            });
+          } catch {
+            captureException(new Error("Session validation logging failed"), {
+              anonymous: true,
+              retiredLifetime: true,
+              source: "session-validation-logging",
+            });
+          }
+        }
+      }
+    },
+    [],
+  );
+
   const retryBootstrap = useCallback(async () => {
     if (activeCleanupLeaseRef.current) return;
     // Foreground/reconnect must not bump generation over an in-flight interactive login.
@@ -279,7 +309,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         localSessionRestored = true;
       }
 
-      const currentUser = await fetchCurrentUser(SERVER_URL, token);
+      const currentUser = await verifySession(
+        token,
+        userRef.current ? "cached_refresh" : "uncached_restore",
+      );
       if (!isCurrentRestore()) return;
       if (currentUser) {
         await saveSessionUser(token, currentUser);
@@ -376,6 +409,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     updateSessionOwnerNonce,
     updateSessionToken,
     updateUser,
+    verifySession,
   ]);
 
   // On mount, restore auth state from secure storage.
@@ -440,7 +474,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         updateSessionToken(token);
         setVerificationStatus("pendingVerification");
 
-        const currentUser = await fetchCurrentUser(SERVER_URL, token);
+        const currentUser = await verifySession(token, "sign_in");
         if (activeCleanupLeaseRef.current || sessionGenerationRef.current !== loginGeneration) {
           throw new Error(
             "Account deletion cleanup is still in progress. Try signing in again after cleanup finishes.",
@@ -480,7 +514,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [setVerificationStatus, updateSessionOwnerNonce, updateSessionToken, updateUser],
+    [setVerificationStatus, updateSessionOwnerNonce, updateSessionToken, updateUser, verifySession],
   );
 
   const startAccountErasureCleanup = useCallback(

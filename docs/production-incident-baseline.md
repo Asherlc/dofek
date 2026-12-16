@@ -44242,3 +44242,22 @@ tests exercised real SQLite. The cause of the disk writes is still unknown. Afte
 new native release check one report and test on a physical iPhone before drawing
 conclusions. See the [whoop-ble module README](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
 for details on reading a single snapshot.
+
+## 2026-12-16 — Mobile session validation delay
+
+At 05:10:22 UTC, a mobile session check took 267.719 ms on the server.
+Acquiring a database client took 240.951 ms. The trace did not establish
+whether the pool was busy or the application was delayed. It also did not
+show whether someone was waiting. The affected revision predates the
+[session timing change](https://github.com/Asherlc/dofek/pull/3701).
+
+After the mobile update, filter Axiom mobile logs for `mobile_session_validation`
+and group `attributes.custom` by `path` and `foreground`. The
+[authentication provider](../packages/mobile/lib/auth-context.tsx) measures
+only the validation call. Current checks over 100 ms report `durationMs`
+rounded and capped at 60,000. Sign-in (`sign_in`) and restore without a user
+(`uncached_restore`) wait for the response. A `cached_refresh` leaves the
+session usable. Foreground means active when the request started and finished.
+The app may have been inactive in between. These anonymous samples cannot identify the original request.
+Compare with [server session timing](axiom-observability-runbook.md#session-lookup-timing)
+on recurrence. The cause and frequency remain open.

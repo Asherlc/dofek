@@ -388,6 +388,122 @@ describe("auth-context", () => {
       }
     });
 
+    it.each([100, 101, 65_000])(
+      "limits anonymous timing for an inactive failed check at %i ms",
+      async (elapsed) => {
+        const { fetchCurrentUser } = await importAuthApis();
+        let now = 0;
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+        vi.mocked(fetchCurrentUser).mockImplementationOnce(async () => {
+          AppState.currentState = "background";
+          now += elapsed;
+          throw new TypeError("Network request failed");
+        });
+        try {
+          const { result } = renderHook(() => useAuth(), { wrapper });
+          await waitFor(() => expect(fetchCurrentUser).toHaveBeenCalledOnce());
+          expect(result.current.user).toEqual(savedUser);
+          expect(
+            mockLogInfo.mock.calls.filter((call) => call[1] === "mobile_session_validation"),
+          ).toEqual(
+            elapsed === 100
+              ? []
+              : [
+                  [
+                    "auth",
+                    "mobile_session_validation",
+                    {
+                      anonymous: true,
+                      path: "cached_refresh",
+                      foreground: false,
+                      durationMs: elapsed === 101 ? 101 : 60_000,
+                    },
+                  ],
+                ],
+          );
+        } finally {
+          AppState.currentState = "active";
+          clock.mockRestore();
+        }
+      },
+    );
+
+    it("keeps the verified session if timing export fails", async () => {
+      const { fetchCurrentUser } = await importAuthApis();
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.mocked(fetchCurrentUser).mockImplementationOnce(async () => {
+        now += 250;
+        mockLogInfo.mockImplementationOnce(() => {
+          throw new Error("export failed");
+        });
+        return savedUser;
+      });
+      try {
+        const { result } = renderHook(() => useAuth(), { wrapper });
+        await waitFor(() => expect(mockSaveSessionUser).toHaveBeenCalledOnce());
+        expect(result.current.user).toEqual(savedUser);
+        expect(mockCaptureException).toHaveBeenCalledWith(
+          new Error("Session validation logging failed"),
+          { anonymous: true, retiredLifetime: true, source: "session-validation-logging" },
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it.each(["sign_in", "uncached_restore", "cached_refresh"] as const)(
+      "measures %s while preserving access to an already restored session",
+      async (path) => {
+        const { fetchCurrentUser, getSessionToken } = await importAuthApis();
+        if (path === "sign_in") {
+          vi.mocked(getSessionToken).mockResolvedValueOnce(null);
+        }
+        if (path === "uncached_restore") {
+          mockGetSavedSessionUser.mockResolvedValueOnce(null);
+        }
+        let finish: ((user: typeof savedUser) => void) | undefined;
+        vi.mocked(fetchCurrentUser).mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = resolve;
+            }),
+        );
+        let now = 10;
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+        try {
+          const { result } = renderHook(() => useAuth(), { wrapper });
+          let login: Promise<void> | undefined;
+          if (path === "sign_in") {
+            await waitForAuthLoaded(result);
+            act(() => {
+              login = result.current.onLoginSuccess("fixture");
+            });
+          }
+          await waitFor(() => expect(fetchCurrentUser).toHaveBeenCalledOnce());
+          expect(result.current.isLoading).toBe(path === "uncached_restore");
+          expect(result.current.user).toEqual(path === "cached_refresh" ? savedUser : null);
+          now += 268;
+          await act(async () => {
+            finish?.(savedUser);
+            await login;
+          });
+          expect(result.current.user).toEqual(savedUser);
+          expect(
+            mockLogInfo.mock.calls.filter((call) => call[1] === "mobile_session_validation"),
+          ).toEqual([
+            [
+              "auth",
+              "mobile_session_validation",
+              { anonymous: true, path, foreground: true, durationMs: 268 },
+            ],
+          ]);
+        } finally {
+          clock.mockRestore();
+        }
+      },
+    );
+
     it.each(["Network request failed", "fetch failed: The network connection was lost."])(
       "keeps the saved session usable after %s",
       async (message) => {
@@ -535,6 +651,8 @@ describe("auth-context", () => {
     it("lets the current restore finish authentication telemetry after an older restore settles", async () => {
       const { fetchCurrentUser } = await importAuthApis();
       mockGetSavedSessionUser.mockResolvedValue(null);
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
       let finishOlder: ((user: typeof savedUser) => void) | undefined;
       let finishCurrent: ((user: typeof savedUser) => void) | undefined;
       vi.mocked(fetchCurrentUser)
@@ -559,14 +677,28 @@ describe("auth-context", () => {
       await waitFor(() => expect(fetchCurrentUser).toHaveBeenCalledTimes(2));
 
       try {
+        now += 250;
         await act(async () => finishOlder?.(savedUser));
+        expect(
+          mockLogInfo.mock.calls.filter((call) => call[1] === "mobile_session_validation"),
+        ).toEqual([]);
         expect(mockFinishStartupPhase).not.toHaveBeenCalled();
       } finally {
         await act(async () => {
           finishCurrent?.(savedUser);
           await retry;
         });
+        clock.mockRestore();
       }
+      expect(
+        mockLogInfo.mock.calls.filter((call) => call[1] === "mobile_session_validation"),
+      ).toEqual([
+        [
+          "auth",
+          "mobile_session_validation",
+          { anonymous: true, path: "uncached_restore", foreground: true, durationMs: 250 },
+        ],
+      ]);
       expect(mockFinishStartupPhase).toHaveBeenCalledExactlyOnceWith(
         "authentication",
         "authenticated",
