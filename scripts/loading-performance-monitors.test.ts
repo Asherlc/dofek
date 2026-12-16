@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { loadingPerformanceMonitors } from "./loading-performance-monitors.ts";
 
+function thresholdMonitor(id: string) {
+  const monitor = loadingPerformanceMonitors.find((candidate) => candidate.id === id);
+  if (monitor?.type !== "Threshold") throw new Error(`Expected a threshold monitor: ${id}`);
+  return monitor;
+}
+
 describe("loadingPerformanceMonitors", () => {
   it("defines the slow tRPC procedure monitor with percentile and max duration evidence", () => {
-    const monitor = loadingPerformanceMonitors.find(
-      (candidate) => candidate.id === "loading-slow-trpc-procedure",
-    );
+    const monitor = thresholdMonitor("loading-slow-trpc-procedure");
 
     expect(monitor).toBeDefined();
     expect(monitor?.name).toBe("Loading perf: slow tRPC procedure");
@@ -21,9 +25,7 @@ describe("loadingPerformanceMonitors", () => {
   });
 
   it("defines the dashboard ClickHouse queue wait monitor grouped by queue", () => {
-    const monitor = loadingPerformanceMonitors.find(
-      (candidate) => candidate.id === "loading-clickhouse-queue-wait",
-    );
+    const monitor = thresholdMonitor("loading-clickhouse-queue-wait");
 
     expect(monitor).toBeDefined();
     expect(monitor?.name).toBe("Loading perf: ClickHouse queue wait");
@@ -57,7 +59,7 @@ describe("loadingPerformanceMonitors", () => {
   ] satisfies readonly (readonly [string, string, number])[])(
     "defines the %s monitor from sink batch telemetry",
     (id, field, threshold) => {
-      const monitor = loadingPerformanceMonitors.find((candidate) => candidate.id === id);
+      const monitor = thresholdMonitor(id);
 
       expect(monitor).toBeDefined();
       expect(monitor?.type).toBe("Threshold");
@@ -75,5 +77,26 @@ describe("loadingPerformanceMonitors", () => {
     );
     expect(monitor?.aplQuery).toContain("sample_count = count()");
     expect(monitor?.aplQuery).toContain("sample_count >= 3");
+  });
+
+  it("defines the analytics publication blocked monitor for immediate first-positive alerts", () => {
+    const monitor = thresholdMonitor("metric-stream-analytics-publication-blocked");
+
+    expect(monitor.name).toBe("Metric stream: analytics publication blocked");
+    expect(monitor.operator).toBe("Above");
+    expect(monitor.threshold).toBe(0);
+    expect(monitor.rangeMinutes).toBe(30);
+    expect(monitor.intervalMinutes).toBe(5);
+    expect(monitor.owner).toBe("On-call engineer");
+    expect(monitor.notifyByGroup).toBeUndefined();
+    expect(monitor.triggerAfterNPositiveResults).toBeUndefined();
+    expect(monitor.triggerFromNRuns).toBeUndefined();
+    expect(monitor.aplQuery).toContain("['dofek-logs']");
+    expect(monitor.aplQuery).toContain("['service.name'] == 'dofek-analytics-worker'");
+    expect(monitor.aplQuery).toContain(
+      "body contains 'Analytics resource metric-stream-source is BLOCKED:'",
+    );
+    expect(monitor.aplQuery).toContain("body contains 'Analytics query owner lost its session'");
+    expect(monitor.aplQuery).toContain("summarize interruptions=count()");
   });
 });

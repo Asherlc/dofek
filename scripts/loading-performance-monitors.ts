@@ -172,4 +172,21 @@ export const loadingPerformanceMonitors: LoadingPerformanceMonitorSpec[] = [
     response:
       "Confirm whether a deliberate replacement sync is running and correlate delete rate with external-ID lookup latency.",
   },
+  {
+    id: "metric-stream-analytics-publication-blocked",
+    name: "Metric stream: analytics publication blocked",
+    type: "Threshold",
+    aplQuery: `['${logsDataset}']
+| where ['service.name'] == 'dofek-analytics-worker'
+| where body contains 'Analytics resource metric-stream-source is BLOCKED:'
+  or body contains 'Analytics query owner lost its session'
+| summarize interruptions=count()`,
+    operator: "Above",
+    threshold: 0,
+    rangeMinutes: 30,
+    intervalMinutes: 5,
+    owner: "On-call engineer",
+    response:
+      "Compare live and archive consumer offsets. Inspect the recorded owner and follow verified recovery. Never clear ownership automatically.",
+  },
 ];
