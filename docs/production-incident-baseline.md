@@ -44314,3 +44314,43 @@ for details on reading a single snapshot.
   session loss or blocked publication detected the December 14 session loss
   by 04:45 UTC and had zero matches from 04:05 to 04:35 UTC. The proposed
   alert and production recovery await approval.
+- **December 16, approved recovery (UTC).** Web and worker matched the last
+  verified release. The failed Terraform initialization had skipped the
+  stack, so we marked only publication `8515752423` inactive. The
+  [server release](https://github.com/Asherlc/dofek/actions/runs/49832746160)
+  deployed `d0e37365a` with the nutrition fix. The production view now looks
+  up record identity. Publication `8604951017` succeeded at 16:22.
+- **Verified replay.** We paused the independent resync and drained publishers
+  including web. The recorded PostgreSQL backend was gone. We verified no
+  remaining executor, ClickHouse requests, unfinished writes or pending
+  erasures. Under the publication lock we marked only the abandoned execution
+  terminal and quiescent, retaining the original intent and timestamp.
+  Analytics admitted that reservation at 16:26:38. Web was healthy again at
+  16:26:55. All 49 main models and subsequent passes succeeded. The worker
+  recorded 847 datasets without failures and reported success at 16:39:33.
+  We restored all original replicas and the independent resync by 16:39:41.
+  A fresh reservation at 16:41:33 confirmed the old one had retired.
+- **Detection and remaining work.** The [publication alert](performance/loading-monitors.md)
+  fired on its first check and delivered email at 15:36. It cleared at 16:42.
+  The live consumer passed offset `325290159` without a reset. At 16:50 it
+  still trailed by 32,197,070 records while R2 had caught up. At 16:41,
+  285 operations had recorded the metric stall. Recheck exact receipts and
+  counts, then follow the latest activity analytics and cache facts through
+  completion. [PR #3755](https://github.com/Asherlc/dofek/pull/3755) covers
+  future late receipts separately from the deployed nutrition fix.
+- **Historical receipts.** For 15 stalled operations, all 252 batch IDs and
+  counts matched across Postgres and ClickHouse. We checked the account
+  fences and requested one existing reconciliation job per operation. The
+  reconciler verified both activity paths. The first 12 were ready before
+  the 16:56 build. All 12 recorded successful activity and sensor summaries
+  at 17:02. The [cache check](../src/processing/cache-processing.ts) at
+  17:04 explicitly skipped all 12 because no cached view needed refreshing.
+  Verify subsequent arrivals and watch retention until the live queue drains.
+  No new PostgreSQL memory kill was observed during recovery. The cost of a
+  live nutrition read remains unverified.
+- **Regression checks.** The [initial PR checks](https://github.com/Asherlc/dofek/actions/runs/49843454682)
+  failed at `Run Stryker` with `Final mutation score 0.00 under breaking threshold 75`
+  on the live consumer. The reconciler scored 71.43. Exercising a completed
+  marker through the real callback covered both paths. The consumer releases
+  the publication intent before requesting reconciliation so a dispatch
+  failure can retry without retaining that intent.

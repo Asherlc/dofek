@@ -18,6 +18,7 @@ import {
   createMetricStreamConsumerReadinessServer,
   MetricStreamConsumerReadiness,
 } from "./consumer-readiness.ts";
+import type { MetricStreamBatchCompletedEventV1 } from "./events.ts";
 import type { MetricStreamConsumerBatchContext } from "./redpanda-consumer.ts";
 import {
   createKafkaMetricStreamConsumerFromEnv,
@@ -82,8 +83,9 @@ export async function runMetricStreamClickHouseSinkFromEnv(
         const intentId = `metric-stream:${createHash("sha256")
           .update(JSON.stringify([context.topic, context.partition, firstOffset]))
           .digest("hex")}`;
-        await keepMetricStreamHeartbeatAlive(context, () =>
-          withAnalyticsQueryOwner(
+        await keepMetricStreamHeartbeatAlive(context, async () => {
+          const receipts: MetricStreamBatchCompletedEventV1[] = [];
+          await withAnalyticsQueryOwner(
             database,
             client,
             { resourceId: ANALYTICS_PUBLICATION_RESOURCE, intentId },
@@ -95,11 +97,17 @@ export async function runMetricStreamClickHouseSinkFromEnv(
                 {
                   select: (rows) => selectActivityImuEvents(database, rows),
                 },
-                (event) => wakePendingProcessingBatch({ database, ...event }),
+                async (event) => {
+                  receipts.push(event);
+                },
               );
             },
-          ),
-        );
+          );
+          // A failed recheck must leave Kafka retryable without holding the publication intent.
+          for (const event of receipts) {
+            await wakePendingProcessingBatch({ database, ...event });
+          }
+        });
       },
     });
     await shutdownRequested;

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { z } from "zod";
 import type { SchemaExecutionDatabase } from "../db/typed-sql.ts";
 import type { StoredProcessingStageEvent } from "./processing-event-store.ts";
 
@@ -556,6 +557,41 @@ describe("reconcilePendingProcessingOperations", () => {
       }),
     ).rejects.toBe(failure);
     expect(reconciliationDatabase.execute).not.toHaveBeenCalled();
+  });
+
+  it("advances late activity data while an independent provider marker is still missing", async () => {
+    mockExecuteWithSchema
+      .mockImplementationOnce(async (_database: unknown, schema: z.ZodType) => [
+        schema.parse(pendingOperationRow(staleOutputCreatedAt)),
+      ])
+      .mockResolvedValueOnce([
+        { dataset_key: "activity", output_path: "metric_stream" },
+        { dataset_key: "providers", output_path: "relational" },
+      ])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { batch_id: "metric-batch-1", dataset_keys: ["activity"], expected_event_count: 12 },
+      ]);
+    const reconciliationDatabase = database();
+
+    await expect(
+      reconcilePendingProcessingOperations({
+        requestAnalyticsRefresh,
+        database: reconciliationDatabase,
+        clickHouseClient: { query: clickHouseQueryWithEvidence(true) },
+      }),
+    ).resolves.toEqual({ checked: 1, completed: 0, abandoned: 1, waiting: 0 });
+
+    expect(mockAppendProcessingStageEvent.mock.calls.map(([, event]) => event)).toMatchObject([
+      { stage: "cdc", status: "succeeded", datasetKey: "activity", outputPath: "metric_stream" },
+      { stage: "analytics", status: "queued", datasetKey: "activity" },
+      { stage: "cdc", status: "failed", datasetKey: "providers", errorCode: "processing_stalled" },
+    ]);
+    expect(requestAnalyticsRefresh).toHaveBeenCalledOnce();
+    expect(reconciliationDatabase.execute).toHaveBeenCalledOnce();
+    expect(requestAnalyticsRefresh.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(reconciliationDatabase.execute).mock.invocationCallOrder[0] ?? 0,
+    );
   });
 
   it("abandons an operation that has not reconciled within the staleness threshold", async () => {

@@ -173,6 +173,14 @@ and
    producer reconciliation-outbox row, so fresh output keeps an older operation
    active. Reconciliation polls and dispatch bookkeeping do not refresh this
    clock; see the [pending-output selection and cutoff](../src/processing/processing-reconciler.ts).
+   After a late [metric receipt](../src/metric-stream/clickhouse-sink.ts) is durable,
+   the [live consumer](../src/metric-stream/clickhouse-sink-runtime.ts) asks the
+   [reconciler](../src/processing/processing-reconciler.ts) to recheck the
+   matching overdue job. It checks the operation, batch, expected count and
+   latest metric replication state. A receipt dispatched during a stale check
+   stays available for the next pass. The producer timestamp and earlier
+   failure remain intact. Analytics still requires successful ingestion and
+   exact evidence for every emitted path.
 4. Independently, the `cdc-health` service runs
    `scripts/check-clickhouse-cdc.ts` every five minutes and records only the
    bounded CDC result for its health probe.

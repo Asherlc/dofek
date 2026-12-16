@@ -507,24 +507,13 @@ export async function reconcilePendingProcessingOperations({
       decisions.every((decision) => decision.status === "succeeded") &&
       ingestionFinished;
 
-    if (!allSucceeded) {
-      const checkedAtMs = new Date(pendingOperation.checked_at).getTime();
-      const isStale =
-        checkedAtMs - pendingOperation.last_output_at.getTime() > STALE_OPERATION_THRESHOLD_MS;
-      if (isStale) {
-        const staleDecisions = decisions.filter((decision) => decision.status !== "succeeded");
-        await abandonStalledOperation(
-          database,
-          pendingOperation.operation_id,
-          staleDecisions,
-          pendingOperation.checked_at,
-        );
-        abandoned += 1;
-        continue;
-      }
-    }
+    const isStale =
+      !allSucceeded &&
+      new Date(pendingOperation.checked_at).getTime() - pendingOperation.last_output_at.getTime() >
+        STALE_OPERATION_THRESHOLD_MS;
 
     for (const decision of decisions) {
+      if (isStale && decision.status !== "succeeded") continue;
       await persistEvidenceDecision(database, decision, pendingOperation.operation_id);
     }
 
@@ -553,6 +542,18 @@ export async function reconcilePendingProcessingOperations({
     }
 
     if (analyticsReady) await requestAnalyticsRefresh();
+
+    if (isStale) {
+      const staleDecisions = decisions.filter((decision) => decision.status !== "succeeded");
+      await abandonStalledOperation(
+        database,
+        pendingOperation.operation_id,
+        staleDecisions,
+        pendingOperation.checked_at,
+      );
+      abandoned += 1;
+      continue;
+    }
 
     if (allSucceeded) {
       await database.execute(sql`UPDATE fitness.processing_queue_outbox
