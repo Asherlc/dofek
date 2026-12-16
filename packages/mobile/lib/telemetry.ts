@@ -14,6 +14,7 @@ import * as Updates from "expo-updates";
 import PostHog from "posthog-react-native";
 import { Platform } from "react-native";
 import { shouldSuppressBackgroundTransientNetworkError } from "./health-kit-errors";
+import { syncLogDiagnostics } from "./sync-log-diagnostics";
 import { getVersionHeaders } from "./version-headers";
 
 const SENTRY_DSN: string | undefined = process.env.EXPO_PUBLIC_SENTRY_DSN;
@@ -316,6 +317,14 @@ export function captureException(
     });
     return;
   }
+
+  if (source === "apple-health-sync-log") {
+    const diagnostic = syncLogDiagnostics(error, context.syncLogOutcome);
+    error = diagnostic.error;
+    Object.assign(telemetryContext, diagnostic.tags);
+    options = { ...options, tags: { ...options.tags, ...diagnostic.tags } };
+  }
+
   const captureToErrorTracking = options.reportToErrorTracking !== false;
   if (captureToErrorTracking && !options.sentryAlreadyReported) {
     if (retiredLifetime) {

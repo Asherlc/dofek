@@ -29,6 +29,19 @@
   underlying stall. Recovery is proven only by acknowledgment and retirement
   of the same batch.
 
+## 2026-12-16 (UTC) — Account erasure dispatch failures lacked a step
+
+- **Evidence and impact.** [DOFEK-SERVER-8Z](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8Z)
+  recorded nine failed polls on `3d96bacbb`. Axiom worker logs at 05:14:43 and
+  05:14:50 UTC had no linked trace. The earlier report preceded the reported
+  database memory kill by seven seconds. The cause and any delay to users remain unknown.
+- **Follow-up.** The [dispatcher](../src/jobs/account-erasure-outbox.ts) used one
+  generic report for five steps. After release, check `stage` and `failureClass`
+  on the next Sentry event and worker error log. `infrastructure` means the
+  [classifier](../src/lib/retryable-infra-error.ts) recognized a known pattern.
+  Other failures are `unknown`. [Synthetic tests](../src/jobs/account-erasure-outbox.test.ts)
+  cover redaction and polling. Erasure and retry behavior are unchanged.
+
 ## 2026-12-15 (UTC) — Overview request had no completion record
 
 - **Symptoms.** During 01:34:46–01:35:23 UTC, `insights.compute` errored after 36,948 ms with no matching HTTP completion or sampled spans. A separate completion taking 51,588 ms at 05:04:21 UTC shows the same path can finish normally. Client state and any database contribution are unknown, and user impact is not established.
@@ -44282,6 +44295,11 @@ session usable. Foreground means active when the request started and finished.
 The app may have been inactive in between. These anonymous samples cannot identify the original request.
 Compare with [server session timing](axiom-observability-runbook.md#session-lookup-timing)
 on recurrence. The cause and frequency remain open.
+
+## 2026-12-16 (UTC) — DOFEK-MOBILE-39 mixed mobile connection failures
+
+- **Impact and evidence.** [Individual events](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-39) show a query timeout on December 1 (361014009) and a secure connection failure saving observer sync history on December 15 (a8e908471). The latter failed during the request. The sync result is unknown.
+- **Cause and follow-up.** Both underlying causes remain open. Two history catches shared one label and Expo lost the native error code. The [mobile diagnostics](../packages/mobile/README.md#mobile-telemetry) distinguish the attempted result and available security category. Check both on the next compatible build. A generic failure still leaves the cause unresolved.
 
 ## 2026-12-16 (UTC) — Activity image connection timeouts (DOFEK-SERVER-9Q and 9R)
 

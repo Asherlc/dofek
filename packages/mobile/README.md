@@ -737,6 +737,15 @@ The 5 MiB cap measures `TextEncoder` UTF-8 output, matching the
 
 ## Mobile Telemetry
 
+For an apple-health-sync-log alert, check syncLogOutcome to see which
+result the app tried to save (success, degraded or error). The observer
+path sets origin to unknown. The [Expo patch](../../patches/expo@58.1.0.patch)
+requires a new iOS build. It preserves only selected [Apple URL error codes](https://developer.apple.com/documentation/foundation/urlerror/code)
+when a request fails to start. The [reporting code](./lib/sync-log-diagnostics.ts)
+maps them to tlsFailure. A certificate category identifies a specific check.
+Neither secure_connection_failed nor unknown identifies a certificate problem.
+
+
 The [shared telemetry boundary](./lib/telemetry.ts) adds canonical `userId` while
 authenticated, plus `appVersion`, native `appBuild`, `assetsVersion`,
 `runtimeVersion`, and a JavaScript-lifetime `runtimeId` to emitted logs and

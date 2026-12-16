@@ -321,18 +321,21 @@ describe("AppleHealthSyncService", () => {
     const syncFunction = vi.fn<AppleHealthSyncFunction>(async () => result);
     const { controller, deps, checkpoint } = makeManualController(trpcClient, syncFunction);
 
-    await expect(controller.start(7)).rejects.toThrow("sync history could not be saved");
+    await expect(controller.start(7)).rejects.toThrow(
+      /^Apple Health data synced, but sync history could not be saved\.$/,
+    );
 
     expect(syncFunction).toHaveBeenCalledOnce();
     expect(checkpoint()).toBeNull();
     expect(controller.getSnapshot()).toMatchObject({
       status: "error",
-      error: expect.stringContaining("Sync history unavailable"),
+      error: expect.stringMatching(/sync history could not be saved\.$/i),
     });
     expect(deps.completeNative).toHaveBeenCalledWith("service-controller-2", false);
     expect(mockCaptureException).toHaveBeenCalledWith(recordError, {
       source: "apple-health-sync-log",
       origin: "manual",
+      syncLogOutcome: "success",
     });
   });
 
@@ -351,12 +354,17 @@ describe("AppleHealthSyncService", () => {
     expect(syncFunction).toHaveBeenCalledOnce();
     expect(controller.getSnapshot()).toMatchObject({
       status: "error",
-      error: expect.stringContaining("Sync history unavailable"),
+      error: "Apple Health sync failed: HealthKit upload failed. Sync history could not be saved.",
     });
     expect(deps.completeNative).toHaveBeenCalledWith("service-controller-2", false);
+    expect(mockCaptureException).toHaveBeenCalledWith(syncError, {
+      source: "apple-health-sync",
+      origin: "manual",
+    });
     expect(mockCaptureException).toHaveBeenCalledWith(recordError, {
       source: "apple-health-sync-log",
       origin: "manual",
+      syncLogOutcome: "error",
     });
   });
 
@@ -556,6 +564,45 @@ describe("AppleHealthSyncService", () => {
       origin: "unknown",
     });
     expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it("keeps observer success while reporting a failed sync log write", async () => {
+    const trpcClient = createTrpcClient();
+    const recordError = new Error("Sync history unavailable");
+    trpcClient.healthKitSync.recordSync.mutate = vi.fn().mockRejectedValue(recordError);
+    const service = new AppleHealthSyncService({
+      trpcClient,
+      loadDeviceErasureCutoff: vi.fn(async () => null),
+      syncFunction: vi.fn(),
+    });
+
+    const result = await service.syncObserverChanges({ typeIdentifiers: [] });
+
+    expect(result).toEqual({ deleted: 0, inserted: 0, errors: [] });
+    expect(mockCaptureException).toHaveBeenCalledWith(recordError, {
+      source: "apple-health-sync-log",
+      origin: "unknown",
+      syncLogOutcome: "success",
+    });
+  });
+
+  it("keeps the observer failure while reporting a failed sync log write", async () => {
+    const trpcClient = createTrpcClient();
+    const recordError = new Error("Sync history unavailable");
+    trpcClient.healthKitSync.recordSync.mutate = vi.fn().mockRejectedValue(recordError);
+    const syncError = new Error("HealthKit query failed");
+    const service = new AppleHealthSyncService({
+      trpcClient,
+      loadDeviceErasureCutoff: vi.fn().mockRejectedValue(syncError),
+      syncFunction: vi.fn(),
+    });
+
+    await expect(service.syncObserverChanges({ typeIdentifiers: [] })).rejects.toBe(syncError);
+    expect(mockCaptureException).toHaveBeenCalledWith(recordError, {
+      source: "apple-health-sync-log",
+      origin: "unknown",
+      syncLogOutcome: "error",
+    });
   });
 
   it("delegates a resumable sync with the shared native adapter and tRPC client", async () => {
