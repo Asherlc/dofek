@@ -1,5 +1,5 @@
 import * as Sentry from "@sentry/node";
-import { Client } from "pg";
+import { Client, DatabaseError } from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createClickHouseClientFromEnv } from "../src/db/clickhouse.ts";
 import {
@@ -7,6 +7,8 @@ import {
   checkClickHouseCdcHealth,
 } from "../src/db/clickhouse-cdc-health.ts";
 import { main } from "./check-clickhouse-cdc.ts";
+
+let failure: { index: number; phase: "connect" | "query"; error: Error } | undefined;
 
 const pgClientInstances = vi.hoisted<MockPgClient[]>(() => []);
 
@@ -18,15 +20,21 @@ class MockPgClient {
 
   constructor(options: { connectionString: string }) {
     this.connectionString = options.connectionString;
+    if (failure && pgClientInstances.length === failure.index)
+      this[failure.phase].mockRejectedValueOnce(failure.error);
     pgClientInstances.push(this);
   }
 }
 
-vi.mock("pg", () => ({
-  Client: vi.fn(function vitestConstructor(options: { connectionString: string }) {
-    return new MockPgClient(options);
-  }),
-}));
+vi.mock("pg", async () => {
+  const actual = await vi.importActual<typeof import("pg")>("pg");
+  return {
+    ...actual,
+    Client: vi.fn(function vitestConstructor(options: { connectionString: string }) {
+      return new MockPgClient(options);
+    }),
+  };
+});
 
 vi.mock("../src/db/clickhouse.ts", () => ({
   createClickHouseClientFromEnv: vi.fn(),
@@ -86,6 +94,7 @@ describe("check-clickhouse-cdc", () => {
       delete process.env[envName];
     }
     pgClientInstances.length = 0;
+    failure = undefined;
     vi.clearAllMocks();
     vi.spyOn(process, "exit").mockImplementation(() => {
       throw processExitSentinel;
@@ -152,8 +161,8 @@ describe("check-clickhouse-cdc", () => {
     ]);
     expect(mockedCheckClickHouseCdcHealth).toHaveBeenCalledWith({
       clickHouseClient: expect.any(Object),
-      peerDbClient: pgClientInstances[1],
-      postgresClient: pgClientInstances[0],
+      peerDbClient: expect.objectContaining({ query: expect.any(Function) }),
+      postgresClient: expect.objectContaining({ query: expect.any(Function) }),
     });
     expect(mockedSentrySetContext).toHaveBeenCalledWith("clickhouse_cdc_health", {
       evidence: {
@@ -240,4 +249,75 @@ describe("check-clickhouse-cdc", () => {
     );
     expect(process.exit).toHaveBeenCalledWith(1);
   });
+
+  it.each([
+    ["connect", 0, "postgres", "28", "28P01"],
+    ["connect", 1, "peerdb", "28", "28P01"],
+    ["connect", 0, "postgres", "unknown", undefined],
+    ["connect", 1, "peerdb", "unknown", undefined],
+    ["query", 0, "postgres", "28", "28P01"],
+    ["query", 1, "peerdb", "28", "28P01"],
+    ["query", 0, "postgres", "unknown", undefined],
+    ["query", 1, "peerdb", "unknown", "28bad"],
+  ] as const)(
+    "sanitizes Postgres failures from the %s boundary for case $#",
+    async (phase, rejectClientIndex, expectedTarget, expectedSqlstateClass, code) => {
+      process.env.CLICKHOUSE_URL = "http://default:clickhouse-password@clickhouse:8123";
+      process.env.DATABASE_URL = "postgres://health:postgres-password@db:5432/health";
+      process.env.PEERDB_SQL_PASSWORD = "peerdb-password";
+      process.env.PEERDB_CDC_PASSWORD = "ignored-dedicated-password";
+      process.env.POSTGRES_PASSWORD = "ignored-postgres-password";
+      process.env.PEERDB_CDC_HOST = "peerdb";
+      process.env.PEERDB_CDC_PORT = "9900";
+
+      failure = {
+        index: rejectClientIndex,
+        phase,
+        error: Object.assign(new DatabaseError("synthetic private marker", 0, "error"), {
+          code,
+          detail: "catalog lookup failed",
+        }),
+      };
+      if (phase === "query") {
+        const actualHealth = await vi.importActual<
+          typeof import("../src/db/clickhouse-cdc-health.ts")
+        >("../src/db/clickhouse-cdc-health.ts");
+        mockedCheckClickHouseCdcHealth.mockImplementation(actualHealth.checkClickHouseCdcHealth);
+      }
+
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+      await expect(main()).rejects.toBe(processExitSentinel);
+
+      expect(process.exit).toHaveBeenCalledWith(1);
+      expect(mockedSentryCaptureException).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "Postgres CDC health failure" }),
+        {
+          tags: {
+            phase,
+            source: "cdc-health",
+            sqlstate_class: expectedSqlstateClass,
+            target: expectedTarget,
+          },
+        },
+      );
+      expect(consoleError).toHaveBeenCalledWith(
+        `[clickhouse-cdc-health] Postgres CDC health failure: source=cdc-health target=${expectedTarget} phase=${phase} sqlstate_class=${expectedSqlstateClass}`,
+      );
+      expect(mockedSentryClose).toHaveBeenCalledWith(2_000);
+      for (const client of pgClientInstances) expect(client.end).toHaveBeenCalledOnce();
+      expect(clickHouseClient.close).toHaveBeenCalledOnce();
+      expect(mockedSentryCaptureException).toHaveBeenCalledOnce();
+      expect(mockedSentryCaptureException.mock.calls[0]?.[0]).not.toHaveProperty("cause");
+      expect(JSON.stringify(mockedSentryCaptureException.mock.calls[0]?.[0])).not.toContain(
+        "synthetic private marker",
+      );
+      expect(JSON.stringify(mockedSentryCaptureException.mock.calls[0]?.[0])).not.toContain(
+        "catalog lookup failed",
+      );
+      expect(consoleError.mock.calls.flat().join(" ")).not.toContain("synthetic private marker");
+      expect(consoleError.mock.calls.flat().join(" ")).not.toContain("catalog lookup failed");
+      expect(consoleError.mock.calls.flat().join(" ")).not.toContain("28P01");
+    },
+  );
 });
