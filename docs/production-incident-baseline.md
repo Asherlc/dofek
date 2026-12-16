@@ -44263,6 +44263,42 @@ new native release check one report and test on a physical iPhone before drawing
 conclusions. See the [whoop-ble module README](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
 for details on reading a single snapshot.
 
+## 2026-12-16 — Mobile session validation delay
+
+At 05:10:22 UTC, a mobile session check took 267.719 ms on the server.
+Acquiring a database client took 240.951 ms. The trace did not establish
+whether the pool was busy or the application was delayed. It also did not
+show whether someone was waiting. The affected revision predates the
+[session timing change](https://github.com/Asherlc/dofek/pull/3701).
+
+To reproduce the timings in Axiom while the trace is retained, select a
+time range covering 05:10:22 UTC on December 16, 2026. This query groups
+the two spans by trace and returns only durations.
+
+```apl
+['dofek-traces']
+| where _time >= datetime(2026-12-16T05:10:22.403Z) and _time < datetime(2026-12-16T05:10:22.405Z)
+| where ['service.name'] == 'dofek-web'
+| where ['attributes.http.response.status_code'] == 304 or name == 'pg-pool.connect'
+| summarize request = maxif(duration, ['attributes.http.response.status_code'] == 304),
+            checkout = maxif(duration, name == 'pg-pool.connect') by trace_id
+| project request, checkout
+```
+
+After the mobile update, filter Axiom mobile logs for `mobile_session_validation`
+and group `attributes.custom` by `path` and `foreground`. The
+[authentication provider](../packages/mobile/lib/auth-context.tsx) measures
+only the validation call. It skips checks that take 100 ms or less. If another
+restore, sign-in, or sign-out supersedes a check before it finishes, the app
+omits that check even if it was slow. For the remaining checks, `durationMs`
+is rounded to the nearest millisecond and capped at 60,000.
+Sign-in (`sign_in`) and restore without a user
+(`uncached_restore`) wait for the response. A `cached_refresh` leaves the
+session usable. Foreground means active when the request started and finished.
+The app may have been inactive in between. These anonymous samples cannot identify the original request.
+Compare with [server session timing](axiom-observability-runbook.md#session-lookup-timing)
+on recurrence. The cause and frequency remain open.
+
 ## 2026-12-16 (UTC) — DOFEK-MOBILE-39 mixed mobile connection failures
 
 - **Impact and evidence.** [Individual events](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-39) show a query timeout on December 1 (361014009) and a secure connection failure saving observer sync history on December 15 (a8e908471). The latter failed during the request. The sync result is unknown.
