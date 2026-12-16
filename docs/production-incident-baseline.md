@@ -1,5 +1,12 @@
 # Production Incident Baseline
 
+## 2026-12-16 (UTC) — DOFEK-SERVER-9W CDC health failure before catalog reconciliation
+
+- **Symptoms.** The CDC monitor reported a failure during the release `49832746160` live check. The error came from a running replication health check at 16:00:13 UTC. No user impact was established. Both web drains finished normally.
+- **Evidence.** The monitor failure aligned with a same-second PeerDB catalog login rejection in the `28` class before reconciliation completed. The client-facing class and the exact step were not established from the monitor output. Catalog login reconciled at 16:01:46 UTC, and the next monitor passed at 16:04:37 UTC. See the [release job](https://github.com/Asherlc/dofek/actions/runs/49832746160/job/153560683409) and the [PostgreSQL errcodes appendix](https://www.postgresql.org/docs/current/errcodes-appendix.html).
+- **Fix.** The monitor change is diagnostic only and keeps the failure path bounded to `scripts/check-clickhouse-cdc.ts`. It now records only fixed tags for `source`, `target`, `phase`, and validated `sqlstate_class` or `unknown` without copying raw error detail.
+- **Follow-up.** If the monitor fails again, inspect the bounded tags first and compare them with the reconciliation timing before widening diagnosis. No deployment change was made here.
+
 ## 2026-12-15 (UTC) — DOFEK-MOBILE-2M WHOOP upload timeout alerted instead of counting
 
 - **Impact.** Delayed upload only. No data loss was proven. The reservation

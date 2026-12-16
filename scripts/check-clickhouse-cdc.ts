@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url";
 import * as Sentry from "@sentry/node";
-import { Client } from "pg";
+import { Client, DatabaseError } from "pg";
 import { createClickHouseClientFromEnv } from "../src/db/clickhouse.ts";
 import {
   assertClickHouseCdcHealth,
@@ -74,6 +74,52 @@ function buildPeerDbUrl(databaseUrl: string): string {
   return peerDbUrl.toString();
 }
 
+function isStrictSqlStateCode(code: unknown): code is string {
+  return typeof code === "string" && /^[A-Z0-9]{5}$/.test(code);
+}
+
+class PostgresHealthFailure extends Error {
+  readonly tags: {
+    phase: "connect" | "query";
+    source: "cdc-health";
+    sqlstate_class: string;
+    target: "postgres" | "peerdb";
+  };
+
+  constructor(target: "postgres" | "peerdb", phase: "connect" | "query", error: unknown) {
+    super("Postgres CDC health failure");
+    const sqlstateClass =
+      error instanceof DatabaseError && isStrictSqlStateCode(error.code)
+        ? error.code.slice(0, 2)
+        : "unknown";
+    this.tags = {
+      phase,
+      source: "cdc-health",
+      sqlstate_class: sqlstateClass,
+      target,
+    };
+  }
+}
+
+async function runPostgresStep<T>(
+  target: "postgres" | "peerdb",
+  phase: "connect" | "query",
+  operation: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (error: unknown) {
+    throw new PostgresHealthFailure(target, phase, error);
+  }
+}
+
+async function connectHealthClient(client: Client, target: "postgres" | "peerdb") {
+  await runPostgresStep(target, "connect", () => client.connect());
+  return {
+    query: (text: string) => runPostgresStep(target, "query", () => client.query(text)),
+  };
+}
+
 export async function main(): Promise<void> {
   const sentryDsn = process.env.SENTRY_DSN || process.env.SENTRY_DSN_unencrypted;
   if (sentryDsn) {
@@ -99,11 +145,11 @@ export async function main(): Promise<void> {
     });
     clickHouseClient = createClickHouseClientFromEnv();
 
-    await postgresClient.connect();
-    await peerDbClient.connect();
+    const postgresHealthClient = await connectHealthClient(postgresClient, "postgres");
+    const peerDbHealthClient = await connectHealthClient(peerDbClient, "peerdb");
     const report = await checkClickHouseCdcHealth({
-      postgresClient,
-      peerDbClient,
+      postgresClient: postgresHealthClient,
+      peerDbClient: peerDbHealthClient,
       clickHouseClient,
     });
     Sentry.setContext("clickhouse_cdc_health", {
@@ -126,8 +172,15 @@ export async function main(): Promise<void> {
     );
   } catch (error: unknown) {
     exitCode = 1;
-    captureException(error);
-    console.error(`[clickhouse-cdc-health] ${error}`);
+    if (error instanceof PostgresHealthFailure) {
+      captureException(error, { tags: error.tags });
+      console.error(
+        `[clickhouse-cdc-health] ${error.message}: source=${error.tags.source} target=${error.tags.target} phase=${error.tags.phase} sqlstate_class=${error.tags.sqlstate_class}`,
+      );
+    } else {
+      captureException(error);
+      console.error(`[clickhouse-cdc-health] ${error}`);
+    }
   } finally {
     await Sentry.close(2_000);
     await Promise.all([postgresClient?.end(), peerDbClient?.end(), clickHouseClient?.close?.()]);
