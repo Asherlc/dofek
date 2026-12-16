@@ -171,6 +171,12 @@ it("reports a polling failure and recovers on the next tick", async () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(captureException).toHaveBeenCalledWith(error, {
       tags: { source: "activity-image-outbox" },
+      extra: {
+        stepName: "dispatchActivityImageOutbox",
+        timeoutCategory: "unknown",
+        stepDurationMs: expect.any(Number),
+        maxTimerLatenessMs: 0,
+      },
     });
     expect(backfill).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(5000);
@@ -202,4 +208,61 @@ it("dispatches acquisitions and backfills during a cleanup outage without pollin
     await dispatcher.close();
     vi.useRealTimers();
   }
+});
+
+describe("dispatcher diagnostic: step timing and timeout categorization", () => {
+  it("reports exact step, category, duration, and timer lateness via 250ms interval", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-20"));
+    const { captureException } = await import("../lib/error-reporting.ts");
+    let offset = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => Date.now() + offset);
+    const setupCause = new Error("Connection terminated due to connection timeout");
+    const wrappedSetup = new Error("synthetic", { cause: setupCause });
+    const checkoutCause = new Error("timeout exceeded when trying to connect");
+    const wrappedCheckout = new Error("synthetic", { cause: checkoutCause });
+    mocks.pending.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      throw wrappedSetup;
+    });
+    const backfill = vi.fn(async () => {
+      offset += 1000;
+      throw wrappedCheckout;
+    });
+    const { startActivityImageOutboxDispatcher } = await import("./activity-image-outbox.ts");
+    const dispatcher = startActivityImageOutboxDispatcher(
+      db,
+      { add: vi.fn() },
+      async () => {},
+      backfill,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(captureException).toHaveBeenCalledTimes(2);
+      expect(captureException).toHaveBeenNthCalledWith(1, wrappedSetup, {
+        tags: { source: "activity-image-outbox" },
+        extra: {
+          stepName: "dispatchActivityImageOutbox",
+          timeoutCategory: "setup",
+          stepDurationMs: 1000,
+          maxTimerLatenessMs: 0,
+        },
+      });
+      expect(captureException).toHaveBeenNthCalledWith(2, wrappedCheckout, {
+        tags: { source: "activity-image-outbox" },
+        extra: {
+          stepName: "dispatchBackfills",
+          timeoutCategory: "checkout",
+          stepDurationMs: 1000,
+          maxTimerLatenessMs: 750,
+        },
+      });
+      await dispatcher.close();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await dispatcher.close();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
 });
