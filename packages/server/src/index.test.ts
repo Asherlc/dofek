@@ -1093,6 +1093,31 @@ describe("createApp", () => {
   });
 
   it.each([
+    { method: "GET", path: "/synthetic-static-file.svg", added: 0 },
+    { method: "HEAD", path: "/logos/synthetic-logo.svg", added: 0 },
+    { method: "GET", path: "/logos/synthetic-logo.svg", added: 1 },
+  ])("limits logo pipe observers to logo GETs %#", async ({ method, path, added }) => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const pipeListenerDeltas: number[] = [];
+    const staticSpy = vi
+      .spyOn(express, "static")
+      .mockImplementation((_root, options) => (_req: express.Request, res: express.Response) => {
+        const before = res.listenerCount("pipe");
+        options?.setHeaders?.(res, _req.url, statSync(import.meta.filename));
+        pipeListenerDeltas.push(res.listenerCount("pipe") - before);
+        res.status(200).end();
+      });
+    try {
+      const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+      const res = await request(app, method, path);
+      expect(res.status).toBe(200);
+    } finally {
+      staticSpy.mockRestore();
+    }
+    expect(pipeListenerDeltas).toEqual([added]);
+  });
+
+  it.each([
     {
       label: "plain 100ms",
       path: "/logos/synthetic-logo.svg?v=synthetic-secret",
