@@ -16,9 +16,13 @@ import type {
   SearchInput,
 } from "./activity-list-repository.ts";
 import { ActivityListRepository } from "./activity-list-repository.ts";
-import { postgresActivityCalendarDate } from "./activity-local-date.ts";
+import {
+  postgresActivityCalendarDate,
+  postgresActivityCalendarQueries,
+} from "./activity-local-date.ts";
 import {
   type ActivityIdResolution,
+  activityCalendarContextSchema,
   activityDetailRowSchema,
   activityIdResolutionSchema,
   activitySensorWindowRowSchema,
@@ -380,6 +384,21 @@ export class ActivityRepository extends BaseRepository {
     if (!firstRow) return null;
     const { member_activity_ids: _, ...activity } = firstRow;
     return activity;
+  }
+
+  async findCalendarContext(activityId: string) {
+    const resolution = await this.#resolveActivityId(activityId);
+    if (!resolution) return null;
+    const queries = postgresActivityCalendarQueries(
+      resolution.resolved_group_id,
+      this.userId,
+      this.timezone,
+      this.timestampAccessPredicate(sql`a.started_at`),
+    );
+    const [single] = await this.query(activityCalendarContextSchema, queries.single);
+    if (single) return single;
+    const [grouped] = await this.query(activityCalendarContextSchema, queries.grouped);
+    return grouped ?? this.#findProviderAbsentByGroupId(resolution.resolved_group_id);
   }
 
   async #findProviderAbsentByGroupId(groupId: string): Promise<ActivityRow | null> {

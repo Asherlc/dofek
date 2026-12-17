@@ -66,6 +66,35 @@ export function postgresActivityDateIsAuthoritative(activityAlias: SQL): SQL {
   )}) AND ${activityAlias}.start_utc_offset_minutes IS NOT NULL`;
 }
 
+/** Potentially superseded revisions need the canonical view, so skip the direct lookup for rows with metadata. */
+export function postgresActivityCalendarQueries(
+  groupId: string,
+  userId: string,
+  analysisTimezone: string,
+  accessPredicate: SQL,
+): { single: SQL; grouped: SQL } {
+  return {
+    single: sql`SELECT a.group_id::text AS id, a.canonical_type::text AS canonical_type,
+      (${postgresActivityCalendarDate(sql`a`, analysisTimezone)})::text AS displayed_date
+    FROM fitness.activity a
+    JOIN fitness.activity_group g ON g.id = a.group_id AND g.user_id = a.user_id
+    WHERE a.group_id = ${groupId}::uuid AND a.user_id = ${userId}::uuid
+      AND a.deleted_at IS NULL AND a.provider_absent_at IS NULL
+      AND g.manual_merge_canonical_type IS NULL AND a.raw->'metadata' IS NULL
+      ${accessPredicate}
+      AND NOT EXISTS (
+        SELECT 1 FROM fitness.activity other
+        WHERE other.user_id = a.user_id AND other.group_id = a.group_id
+          AND other.id <> a.id AND other.deleted_at IS NULL AND other.provider_absent_at IS NULL
+        )`,
+    grouped: sql`SELECT a.id::text AS id, a.canonical_type::text AS canonical_type,
+      (${postgresActivityCalendarDate(sql`a`, analysisTimezone)})::text AS displayed_date
+      FROM fitness.v_activity_group a
+      WHERE a.id = ${groupId}::uuid AND a.user_id = ${userId}::uuid
+      ${accessPredicate}`,
+  };
+}
+
 export function clickHouseActivityDateIsAuthoritative(activityAlias: string): string {
   if (!/^[a-z_][a-z0-9_]*$/i.test(activityAlias)) throw new Error("Invalid SQL alias");
   const sources = AUTHORITATIVE_LOCAL_TIME_SOURCES.map((source) => `'${source}'`).join(", ");
