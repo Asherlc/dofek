@@ -660,6 +660,84 @@ describe("SyncRepository integration", () => {
     });
   });
 
+  describe("tie-breaking latest sync log entry", () => {
+    it("bounds rows scanned for getLastSyncTimes and getLatestErrors with dense history and ties", async () => {
+      await seedProviders();
+      await testContext.db.execute(
+        sql`INSERT INTO fitness.sync_log (provider_id, user_id, data_type, status, origin, synced_at)
+            SELECT 'sync-repository-provider', ${SYNC_REPOSITORY_TEST_USER_ID}, 'sync',
+                   'success', 'scheduled',
+                   '2026-07-01T00:00:00Z'::timestamptz + entry * INTERVAL '1 second'
+            FROM generate_series(1, 10000) AS entry`,
+      );
+      await testContext.db.execute(
+        sql`INSERT INTO fitness.sync_log
+              (id, provider_id, user_id, data_type, status, error_message, origin,
+               auth_failure_reason, synced_at)
+            VALUES
+              ('00000000-0000-5000-8000-000000000001', 'sync-repository-provider',
+               ${SYNC_REPOSITORY_TEST_USER_ID}, 'sync', 'error', 'first', 'manual', NULL,
+               '2026-07-09T12:00:00Z'),
+              ('00000000-0000-5000-8000-000000000002', 'sync-repository-provider',
+               ${SYNC_REPOSITORY_TEST_USER_ID}, 'sync', 'error', 'winner', 'unknown',
+               'authorization_failed', '2026-07-09T12:00:00Z'),
+              ('00000000-0000-5000-8000-000000000003', 'sync-repository-provider',
+               ${SYNC_REPOSITORY_TEST_USER_ID}, 'sync', 'success', NULL, 'scheduled', NULL,
+               '2026-07-09T12:00:00Z'),
+              ('00000000-0000-6000-8000-000000000001', 'sync-repository-historical-provider',
+               ${SYNC_REPOSITORY_TEST_USER_ID}, 'sync', 'error', 'older error', 'unknown', NULL,
+               '2026-07-09T11:00:00Z'),
+              ('00000000-0000-6000-8000-000000000002', 'sync-repository-historical-provider',
+               ${SYNC_REPOSITORY_TEST_USER_ID}, 'sync', 'success', NULL, 'manual', NULL,
+               '2026-07-09T13:00:00Z'),
+              ('00000000-0000-6000-8000-000000000003', 'sync-repository-historical-provider',
+               ${SECOND_SYNC_REPOSITORY_TEST_USER_ID}, 'sync', 'error', 'other user error',
+               'unknown', NULL, '2026-07-09T14:00:00Z'),
+              ('00000000-0000-6000-8000-000000000004', 'sync-repository-other-provider',
+               ${SECOND_SYNC_REPOSITORY_TEST_USER_ID}, 'sync', 'success', NULL, 'manual', NULL,
+               '2026-07-09T15:00:00Z')`,
+      );
+      await testContext.db.execute(sql`ANALYZE fitness.provider, fitness.sync_log`);
+
+      const { result: lastSyncResult, plan } = await runRepositoryQuery((repository) =>
+        repository.getLastSyncTimes(),
+      );
+
+      const scannedRows = scannedSyncLogRows(plan);
+      expect.soft(scannedRows).toBeGreaterThan(0);
+      expect.soft(scannedRows, JSON.stringify(plan)).toBeLessThan(100);
+
+      const { result: lastSyncErrors, plan: errorsPlan } = await runRepositoryQuery((repository) =>
+        repository.getLatestErrors(),
+      );
+      const errorScannedRows = scannedSyncLogRows(errorsPlan);
+      expect.soft(errorScannedRows).toBeGreaterThan(0);
+      expect.soft(errorScannedRows, JSON.stringify(errorsPlan)).toBeLessThan(100);
+
+      const sortedResult = [...lastSyncResult].sort((left, right) =>
+        left.providerId.localeCompare(right.providerId),
+      );
+      expect(sortedResult).toEqual([
+        {
+          providerId: "sync-repository-historical-provider",
+          lastSynced: "2026-07-09T13:00:00.000Z",
+        },
+        {
+          providerId: "sync-repository-provider",
+          lastSynced: "2026-07-09T12:00:00.000Z",
+        },
+      ]);
+      expect(lastSyncErrors).toEqual([
+        {
+          providerId: "sync-repository-provider",
+          errorMessage: "winner",
+          authFailureReason: "authorization_failed",
+          syncedAt: new Date("2026-07-09T12:00:00Z"),
+        },
+      ]);
+    });
+  });
+
   describe("getConnectedProviderIds", () => {
     it("lists and disconnects the same provider independently for two users", async () => {
       await ensureProvider(

@@ -219,15 +219,25 @@ export class SyncRepository {
     }));
   }
 
+  #latestSyncTimesQuery(): SQL {
+    return sql`SELECT provider.id AS provider_id, latest.synced_at AS last_synced
+               FROM fitness.provider provider
+               CROSS JOIN LATERAL (
+                 SELECT synced_at
+                 FROM fitness.sync_log
+                 WHERE user_id = ${this.#userId}
+                   AND provider_id = provider.id
+                 ORDER BY synced_at DESC, id DESC
+                 LIMIT 1
+               ) latest`;
+  }
+
   /** Get the most recent sync timestamp per provider. */
   async getLastSyncTimes(): Promise<LastSync[]> {
     const rows = await executeWithSchema(
       this.#db,
       lastSyncRowSchema,
-      sql`SELECT provider_id, MAX(synced_at) AS last_synced
-          FROM fitness.sync_log
-          WHERE user_id = ${this.#userId}
-          GROUP BY provider_id`,
+      sql`${this.#latestSyncTimesQuery()} ORDER BY provider_id`,
     );
     return rows.map((row) => ({
       providerId: row.provider_id,
@@ -386,33 +396,26 @@ export class SyncRepository {
    * Only returns rows where the latest sync_log entry for a provider is an error.
    */
   async getLatestErrors(): Promise<LatestError[]> {
+    // Select the newest timestamp across all statuses before looking for an error.
     const rows = await executeWithSchema(
       this.#db,
       latestErrorRowSchema,
-      sql`WITH latest_sync_times AS (
-            SELECT provider_id, MAX(synced_at) AS synced_at
+      sql`SELECT latest.provider_id,
+                 failure.error_message,
+                 failure.auth_failure_reason,
+                 latest.last_synced AS synced_at
+          FROM (${this.#latestSyncTimesQuery()}) latest
+          CROSS JOIN LATERAL (
+            SELECT error_message, auth_failure_reason
             FROM fitness.sync_log
             WHERE user_id = ${this.#userId}
-            GROUP BY provider_id
-          ),
-          latest_sync_log AS (
-            SELECT DISTINCT ON (sync_log.provider_id)
-              sync_log.provider_id,
-              sync_log.status,
-              sync_log.error_message,
-              sync_log.auth_failure_reason,
-              sync_log.synced_at
-            FROM fitness.sync_log
-            INNER JOIN latest_sync_times
-              ON latest_sync_times.provider_id = sync_log.provider_id
-              AND latest_sync_times.synced_at = sync_log.synced_at
-            WHERE sync_log.user_id = ${this.#userId}
-            ORDER BY sync_log.provider_id, (sync_log.status = 'error') DESC, sync_log.id DESC
-          )
-          SELECT provider_id, error_message, auth_failure_reason, synced_at
-          FROM latest_sync_log
-          WHERE latest_sync_log.status = 'error'
-          ORDER BY provider_id`,
+              AND provider_id = latest.provider_id
+              AND synced_at = latest.last_synced
+              AND status = 'error'
+            ORDER BY id DESC
+            LIMIT 1
+          ) failure
+          ORDER BY latest.provider_id`,
     );
     return rows.map((row) => ({
       providerId: row.provider_id,
