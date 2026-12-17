@@ -463,6 +463,26 @@ to 237 ms. Production impact remains unverified. After release, compare
 uncached trends times and matching duration reads with the windows above.
 Other work in the same batch can still delay Overview.
 
+## 2026-12-17 (UTC) — Findings analysis repeated episode joins
+
+Two native `insights.findings` requests at 02:33:32.093 and 02:33:38.148 UTC
+took 2,399 ms and 918 ms. Their `sleepChangeMs` offsets were 2,391 ms and
+900 ms. Admission waits were 3 ms and 2 ms. ClickHouse analysis took 2,093 ms
+and 654 ms. Attachment completion can wait for findings. Overview reads
+findings. The specific screen for these requests is unknown.
+
+Both onset sources independently joined the same episode grouping. The
+[sleep episode query](../src/db/clickhouse-sleep-episodes.ts) now selects onset
+candidates by session and aggregates them in the existing final grouping,
+preserving winner rules. The [findings integration test](../packages/server/src/repositories/sleep-change-findings.integration.test.ts)
+checks the populated plan's join budget. Its plan went from 9 joins to at most
+7, and 18 tests passed. Across the last five matching synthetic reads (one per
+query, excluding retries), median analysis time fell from 327 ms to 168 ms and
+median elapsed time from 398 ms to 205 ms.
+
+Production effect is unverified. After release, compare `sleepChangeMs` and
+ClickHouse query analysis.
+
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength requests still built source links for every group
 
 - **Impact.** At 06:04 UTC the median of three Axiom connector requests each was 605 ms for Trends, 869 ms for activity search
@@ -44315,3 +44335,24 @@ on recurrence. The cause and frequency remain open.
 - **Impact and evidence.** Two native Activities requests waited over a second. Axiom recorded visibility stages of 504 ms and 1,115 ms for calendar.activityOverview at 02:32:39.909 and 02:33:37.650 UTC. The corresponding PostgreSQL reads took 501 ms and 1,113 ms. The first request also encountered separate ClickHouse queueing.
 - **Cause and fix.** The shared view ranked activities across users and history before applying the overview filters. Even joining candidate IDs outside the view left that work in place. [Migration 0211](../drizzle/0211_activity_group_window.sql) lets the [overview](../packages/server/src/repositories/activity-overview-repository.ts) select candidate groups by owner and padded UTC dates before ranking. It keeps whole groups, checks revisions across dates, and applies the original local dates and access rules after grouping.
 - **Validation and follow-up.** With 6,000 synthetic groups across two owners, PostgreSQL ranked 15 rows instead of 6,000 and returned the same 14 groups, seven current. Median database time over seven warm reads fell from 40.1 ms to 6.5 ms with analytics stubbed. After release, compare visibility and database durations separately from queue waits using the [loading runbook](performance/loading-performance-runbook.md). Production improvement remains unverified.
+
+## 2026-12-17 (UTC) — Integration shard 5 timed out
+
+- **Impact.** CI blocked PR #3770. Product behavior was unchanged.
+- **Evidence.** The [failed job](https://github.com/Asherlc/dofek/actions/runs/50158759632/job/154718024410)
+  reported `The action 'Run pnpm exec vitest run --project integration --coverage --shard=5/5' has timed out after 12 minutes.`
+  Only unit assertions changed since the [passing job](https://github.com/Asherlc/dofek/actions/runs/50154148876/job/154663344197).
+  Each of the 62 completed files took longer from module.queued to module.end.
+  Their combined time rose from 438.146s to 729.770s, leaving 30 unfinished.
+  The top three rose from 223.937s to 388.643s. Case time across all 62 rose
+  from 325s to 576s, so module collection alone cannot explain the difference.
+- **Cause unresolved.** Runs 50145296586, 50154148876, 50161787854, 50163149964
+  and 50163584135 assigned the same 454 files. Shard 5 measured 466–651s of
+  suite work against a 545s estimate. Neither consistent imbalance nor runner
+  contention was established. The baseline and time limit remain unchanged.
+- **Follow-up.** The new [runner pressure readings](testing.md#duration-balanced-integration-shards)
+  help compare the next timeout with a passing run. They do not prevent it.
+- **Hosted validation.** In [run 50176834818](https://github.com/Asherlc/dofek/actions/runs/50176834818),
+  all five jobs emitted both readings and uploaded coverage. The timing merger
+  confirmed the same 454 file assignments. Test steps took 452–689 seconds
+  under the unchanged 720-second limit. This verifies the readings only.
