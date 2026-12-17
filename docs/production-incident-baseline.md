@@ -44326,3 +44326,7 @@ on recurrence. The cause and frequency remain open.
   contention was established. The baseline and time limit remain unchanged.
 - **Follow-up.** The new [runner pressure readings](testing.md#duration-balanced-integration-shards)
   help compare the next timeout with a passing run. They do not prevent it.
+- **Hosted validation.** In [run 50176834818](https://github.com/Asherlc/dofek/actions/runs/50176834818),
+  all five jobs emitted both readings and uploaded coverage. The timing merger
+  confirmed the same 454 file assignments. Test steps took 452–689 seconds
+  under the unchanged 720-second limit. This verifies the readings only.
