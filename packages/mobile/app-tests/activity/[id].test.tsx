@@ -236,6 +236,39 @@ function openPerformance(metric?: string) {
 }
 
 describe("ActivityDetailScreen", () => {
+  it("loads performance queries only while Performance is open for climbing", () => {
+    mocks.byIdQuery.mockReturnValue(defaultObserver(climbingActivity));
+    renderActivityDetail();
+    expect(getQueryEnabledFlag(mocks.streamQuery.mock.calls.at(-1)?.[1])).toBe(false);
+    expect(getQueryEnabledFlag(mocks.hrZonesQuery.mock.calls.at(-1)?.[1])).toBe(false);
+    expect(getQueryEnabledFlag(mocks.heartRateContextQuery.mock.calls.at(-1)?.[1])).toBe(false);
+    openPerformance();
+    expect(getQueryEnabledFlag(mocks.streamQuery.mock.calls.at(-1)?.[1])).toBe(true);
+    expect(getQueryEnabledFlag(mocks.hrZonesQuery.mock.calls.at(-1)?.[1])).toBe(true);
+    expect(getQueryEnabledFlag(mocks.heartRateContextQuery.mock.calls.at(-1)?.[1])).toBe(true);
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    expect(getQueryEnabledFlag(mocks.streamQuery.mock.calls.at(-1)?.[1])).toBe(false);
+    expect(getQueryEnabledFlag(mocks.hrZonesQuery.mock.calls.at(-1)?.[1])).toBe(false);
+    expect(getQueryEnabledFlag(mocks.heartRateContextQuery.mock.calls.at(-1)?.[1])).toBe(false);
+  });
+
+  it.each([
+    ["summary power", { ...baseCyclingActivity, avgPower: 180, maxPower: 240 }],
+    ["zero summary power", { ...baseCyclingActivity, avgPower: 0, maxPower: 0 }],
+  ])("keeps Overview stream disabled for cycling with %s", (_label, activity) => {
+    mocks.byIdQuery.mockReturnValue(defaultObserver(activity));
+    renderActivityDetail();
+    expect(getQueryEnabledFlag(mocks.streamQuery.mock.calls.at(-1)?.[1])).toBe(false);
+  });
+
+  it("enables Overview stream for cycling without summary power", () => {
+    mocks.byIdQuery.mockReturnValue(
+      defaultObserver({ ...baseCyclingActivity, avgPower: null, maxPower: null }),
+    );
+    renderActivityDetail();
+    expect(getQueryEnabledFlag(mocks.streamQuery.mock.calls.at(-1)?.[1])).toBe(true);
+  });
+
   it("loads rotation on demand and follows the Performance chart without GPS", async () => {
     mocks.sensorRotationDevicesQuery.mockReturnValue(defaultObserver(rotationDevices));
     mocks.routeQuery.mockReturnValue(defaultObserver({ status: "unavailable" }));

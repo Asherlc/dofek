@@ -154,7 +154,12 @@ describe("useActivityMetrics", () => {
     dependencies.metricSources.mockReturnValue(query(metricSources.slice(0, 2)));
     const { result, rerender } = renderHook(
       ({ id }: { id: string | undefined }) =>
-        useActivityMetrics(id, { isCycling: true, isClimbing: true, hasRecordedPower: false }),
+        useActivityMetrics(id, {
+          isCycling: true,
+          isClimbing: true,
+          hasRecordedPower: false,
+          showPerformance: true,
+        }),
       { initialProps: { id: "activity-a" } },
     );
     expect(dependencies.stream).toHaveBeenLastCalledWith(
@@ -198,6 +203,7 @@ describe("useActivityMetrics", () => {
         isCycling: true,
         isClimbing: false,
         hasRecordedPower: false,
+        showPerformance: true,
       }),
     );
     const selectSource = (metric: "heartRate" | "power" | "altitude", sourceId: string) => {
@@ -251,6 +257,7 @@ describe("useActivityMetrics", () => {
         isCycling: true,
         isClimbing: false,
         hasRecordedPower: false,
+        showPerformance: true,
       }),
     );
     const previousQuery = (family: string, input: Record<string, unknown>) => ({
@@ -280,6 +287,7 @@ describe("useActivityMetrics", () => {
         isCycling: true,
         isClimbing: false,
         hasRecordedPower: false,
+        showPerformance: true,
       }),
     );
     act(() => result.current.sourceControls[0]?.onChange("hr-b"));
@@ -301,6 +309,7 @@ describe("useActivityMetrics", () => {
           isCycling: true,
           isClimbing: false,
           hasRecordedPower,
+          showPerformance: true,
         }),
       );
       expect(result.current.hasPower).toBe(false);
@@ -326,6 +335,7 @@ describe("useActivityMetrics", () => {
         isCycling: false,
         isClimbing: true,
         hasRecordedPower: false,
+        showPerformance: true,
       }),
     );
     expect(result.current.initialChartPending).toBe(false);

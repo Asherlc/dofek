@@ -309,10 +309,12 @@ function ActivityDetailScreen({ id }: { id: string }) {
     detail.data != null && isActivityDetailType(detail.data.activityType, "climbing");
   const hasRecordedPower =
     detail.data != null && (detail.data.avgPower != null || detail.data.maxPower != null);
+  const showPerformance = section === "performance";
   const metrics = useActivityMetrics(id, {
     isCycling,
     isClimbing: isClimbingActivity,
     hasRecordedPower,
+    showPerformance,
   });
   const {
     metricSources,
@@ -426,12 +428,10 @@ function ActivityDetailScreen({ id }: { id: string }) {
       available || sourceControls.some((control) => control.key === metricId),
   );
   const showOverview = section === "overview";
-  const showPerformance = section === "performance";
   const showDetails = section === "details";
   const activeMetric =
     availableMetrics.find((metric) => metric.id === requestedMetric)?.id ?? availableMetrics[0]?.id;
-  // Remember the first metric only once its chart inputs are ready, so a late
-  // HR-zones result cannot replace a metric already being displayed.
+  // Wait for chart inputs so late zone data cannot replace the chosen metric.
   if (showPerformance && !initialChartPending && requestedMetric == null && activeMetric != null) {
     setRequestedMetric(activeMetric);
   }
