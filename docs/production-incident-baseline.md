@@ -1,5 +1,13 @@
 # Production Incident Baseline
 
+## 2026-12-16–17 (UTC) — Overview sleep duration trend was slow
+
+- **Symptoms.** Web and mobile Overview requested `dailyMetrics.trends` with duration. Six slow Axiom batches showed server durations from 623 to 4,383 ms. Both web replicas already included `#3711`.
+- **Evidence.** At 05:04:32 UTC on December 17, a 1,910 ms batch spent 1,904 ms in trends. The matching ClickHouse duration query took 1,802 ms, including 1,473 ms in analysis. CPU contention contributed. The query did not scan sleep stages. The full episode fields and repeated joins were unnecessary.
+- **Fix.** [`clickhouse-sleep-episodes.ts`](../src/db/clickhouse-sleep-episodes.ts) now serves duration through one grouped projection while preserving shared overlap and source-selection rules. [`daily-metrics-sleep-duration.integration.test.ts`](../packages/server/src/routers/daily-metrics-sleep-duration.integration.test.ts) covers the duration path.
+- **Local validation.** The first nine successful synthetic duration reads in the integration suite had median ClickHouse query time of 215 ms before and 65 ms after, and median analysis time of 183 ms before and 45 ms after. All 11 duration tests passed, including priority, provenance, and local wake date.
+- **Follow-up.** Production effect is unverified. After release, compare uncached Axiom and ClickHouse timings.
+
 ## 2026-12-16 (UTC) — DOFEK-SERVER-9W CDC health failure before catalog reconciliation
 
 - **Symptoms.** The CDC monitor reported a failure during the release `49832746160` live check. The error came from a running replication health check at 16:00:13 UTC. No user impact was established. Both web drains finished normally.

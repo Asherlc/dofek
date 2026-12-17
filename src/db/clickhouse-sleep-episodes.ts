@@ -17,15 +17,13 @@ export function buildSleepEpisodeAnalysisSelectSql(
   accessScoped = false,
   lowerBoundScoped = true,
   chartDateScoped = false,
-  recordedAsleepOnly = false,
 ): string {
-  return buildSleepSelectSql(
-    true,
-    accessScoped,
-    lowerBoundScoped,
-    chartDateScoped,
-    recordedAsleepOnly,
-  );
+  return buildSleepSelectSql(true, accessScoped, lowerBoundScoped, chartDateScoped);
+}
+
+/** A bounded wake-date projection for the daily sleep-duration trend. */
+export function buildSleepDurationSelectSql(accessScoped = false): string {
+  return buildSleepSelectSql(true, accessScoped, true, false, true);
 }
 
 function buildSleepSelectSql(
@@ -33,16 +31,13 @@ function buildSleepSelectSql(
   accessScoped = false,
   lowerBoundScoped = true,
   chartDateScoped = false,
-  recordedAsleepOnly = false,
+  durationOnly = false,
 ): string {
   const explicitMain = "('sleep', 'long_sleep', 'main')";
   const explicitNap = "('nap', 'late_nap', 'rest')";
   const materialized = episodeAnalysis ? "MATERIALIZED " : "";
   // The episode query groups a bounded user range without traversing each path in the overlap graph.
   const pairSource = episodeAnalysis ? "ranked_islands" : "ranked";
-  // The recorded-only trends projection needs duration evidence, not sleep
-  // onset, so omit the onset CTEs and their sleep_stage scan entirely.
-  const includeOnset = episodeAnalysis && !recordedAsleepOnly;
   const accessClause = accessScoped
     ? chartDateScoped
       ? `AND toDate(started_at - INTERVAL 6 HOUR)
@@ -96,7 +91,7 @@ function buildSleepSelectSql(
 ) AS chart_bounds,
 `
       : "";
-  return `WITH ${episodeAnalysis ? "" : "RECURSIVE"}
+  const prefix = `WITH ${episodeAnalysis ? "" : "RECURSIVE"}
 ${chartBounds}active_sleep AS ${materialized}(
   SELECT *
   FROM postgres_fitness.sleep_session FINAL
@@ -118,7 +113,7 @@ ${chartBounds}active_sleep AS ${materialized}(
       : ""
   }
   ${
-    recordedAsleepOnly
+    durationOnly
       ? `AND isNotNull(ended_at) AND ended_at > started_at
   AND (
     (
@@ -176,14 +171,18 @@ ranked AS ${materialized}(
     active_sleep.rem_minutes AS rem_minutes,
     active_sleep.light_minutes AS light_minutes,
     active_sleep.awake_minutes AS awake_minutes,
-    active_sleep.efficiency_pct AS efficiency_pct,
     active_sleep.staging_available AS staging_available,
     active_sleep.sleep_type AS sleep_type,
     active_sleep.source_name AS source_name,
+    ${
+      durationOnly
+        ? ""
+        : `active_sleep.efficiency_pct AS efficiency_pct,
     active_sleep.timezone AS timezone,
     active_sleep.start_utc_offset_minutes AS start_utc_offset_minutes,
     active_sleep.end_utc_offset_minutes AS end_utc_offset_minutes,
-    active_sleep.local_time_source AS local_time_source,
+    active_sleep.local_time_source AS local_time_source,`
+    }
     coalesce(device_priority_match.sleep_priority, active_provider_priority.sleep_priority, device_priority_match.priority, active_provider_priority.priority, 100) AS priority,
     ${
       episodeAnalysis
@@ -344,7 +343,11 @@ final_groups AS (
 ),
 `
 }
-best AS (
+`;
+  // The recorded-only trends projection needs duration evidence, not sleep
+  // onset, so omit the onset CTEs and their sleep_stage scan entirely.
+  if (durationOnly) return buildSleepDurationTail(prefix);
+  return `${prefix}best AS (
   SELECT *
   FROM (
     SELECT
@@ -384,7 +387,7 @@ best AS (
   )
   WHERE row_number = 1
 )${
-    includeOnset
+    episodeAnalysis
       ? `,
 onset_candidates AS (
   SELECT
@@ -514,20 +517,14 @@ SELECT
   best.start_utc_offset_minutes AS start_utc_offset_minutes,
   best.end_utc_offset_minutes AS end_utc_offset_minutes,
   best.local_time_source AS local_time_source,
-  ${
-    includeOnset
-      ? "any(onset.sleep_onset) AS sleep_onset,"
-      : episodeAnalysis
-        ? "NULL AS sleep_onset,"
-        : ""
-  }
+  ${episodeAnalysis ? "any(onset.sleep_onset) AS sleep_onset," : ""}
   arraySort(groupUniqArray(ranked.provider_id)) AS source_providers
 FROM best
 INNER JOIN final_groups
   ON final_groups.group_id = best.group_id
 INNER JOIN ranked
   ON ranked.id = final_groups.sleep_id
-${includeOnset ? "LEFT JOIN onset ON onset.group_id = best.group_id" : ""}
+${episodeAnalysis ? "LEFT JOIN onset ON onset.group_id = best.group_id" : ""}
 GROUP BY
   best.id,
   best.provider_id,
@@ -548,4 +545,42 @@ GROUP BY
   best.start_utc_offset_minutes,
   best.end_utc_offset_minutes,
   best.local_time_source`;
+}
+
+function buildSleepDurationTail(prefix: string): string {
+  return `${prefix}
+duration_groups AS (
+  SELECT
+    final_groups.group_id AS group_id,
+    argMin(
+      tuple(
+        ranked.id, ranked.provider_id, ranked.started_at, ranked.ended_at,
+        ranked.duration_minutes, ranked.staging_available, ranked.deep_minutes,
+        ranked.rem_minutes, ranked.light_minutes, ranked.awake_minutes,
+        ranked.is_nap
+      ),
+      (ranked.priority, toString(ranked.id))
+    ) AS winner,
+    arraySort(groupUniqArray(ranked.provider_id)) AS source_providers,
+    countIf(ranked.stored_kind = 'main') AS main_count,
+    countIf(ranked.stored_kind = 'nap') AS nap_count
+  FROM final_groups
+  INNER JOIN ranked ON ranked.id = final_groups.sleep_id
+  GROUP BY final_groups.group_id
+)
+SELECT
+  formatDateTime(tupleElement(winner, 4), '%F', {analysisTimezone:String}) AS wake_date,
+  tupleElement(winner, 2) AS provider_id,
+  source_providers,
+  tupleElement(winner, 5) AS duration_minutes,
+  tupleElement(winner, 6) AS staging_available,
+  if(tupleElement(winner, 6), tupleElement(winner, 7), NULL) AS deep_minutes,
+  if(tupleElement(winner, 6), tupleElement(winner, 8), NULL) AS rem_minutes,
+  if(tupleElement(winner, 6), tupleElement(winner, 9), NULL) AS light_minutes,
+  if(tupleElement(winner, 6), tupleElement(winner, 10), NULL) AS awake_minutes
+FROM duration_groups
+WHERE NOT multiIf(main_count > 0, false, nap_count > 0, true, tupleElement(winner, 11))
+  AND wake_date BETWEEN {startDate:String} AND {endDate:String}
+ORDER BY wake_date, tupleElement(winner, 3), toString(tupleElement(winner, 1))
+SETTINGS enable_materialized_cte = 1`;
 }
