@@ -471,6 +471,26 @@ to 237 ms. Production impact remains unverified. After release, compare
 uncached trends times and matching duration reads with the windows above.
 Other work in the same batch can still delay Overview.
 
+## 2026-12-17 (UTC) — Findings analysis repeated episode joins
+
+Two native `insights.findings` requests at 02:33:32.093 and 02:33:38.148 UTC
+took 2,399 ms and 918 ms. Their `sleepChangeMs` offsets were 2,391 ms and
+900 ms. Admission waits were 3 ms and 2 ms. ClickHouse analysis took 2,093 ms
+and 654 ms. Attachment completion can wait for findings. Overview reads
+findings. The specific screen for these requests is unknown.
+
+Both onset sources independently joined the same episode grouping. The
+[sleep episode query](../src/db/clickhouse-sleep-episodes.ts) now selects onset
+candidates by session and aggregates them in the existing final grouping,
+preserving winner rules. The [findings integration test](../packages/server/src/repositories/sleep-change-findings.integration.test.ts)
+checks the populated plan's join budget. Its plan went from 9 joins to at most
+7, and 18 tests passed. Across the last five matching synthetic reads (one per
+query, excluding retries), median analysis time fell from 327 ms to 168 ms and
+median elapsed time from 398 ms to 205 ms.
+
+Production effect is unverified. After release, compare `sleepChangeMs` and
+ClickHouse query analysis.
+
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength requests still built source links for every group
 
 - **Impact.** At 06:04 UTC the median of three Axiom connector requests each was 605 ms for Trends, 869 ms for activity search
