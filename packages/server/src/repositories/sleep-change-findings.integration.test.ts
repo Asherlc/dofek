@@ -1,6 +1,7 @@
 import { shiftDateYmd } from "@dofek/format/format";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import type { AccessWindow } from "../billing/entitlement.ts";
@@ -177,6 +178,12 @@ describe("loadSleepChangeFindings canonical range", () => {
         sql`, `,
       )}
     `);
+    // Competing stage records for recent nights only, so expectedFindings() detects choosing the wrong onset.
+    await context.db.execute(sql`INSERT INTO fitness.sleep_stage (id, session_id, stage, started_at, ended_at)
+      SELECT gen_random_uuid(), id, 'deep', started_at + interval '15 minutes', started_at + interval '30 minutes'
+      FROM fitness.sleep_session
+      WHERE user_id = ${TEST_USER_ID} AND started_at >= '2026-04-11T20:00:00Z' AND ended_at > started_at + interval '30 minutes'
+    `);
     sensorStore = await createClickHouseTestSleepEpisodeStore(context);
     await syncClickHouseTestSleepEpisodeStore(context);
   }, 120_000);
@@ -195,8 +202,31 @@ describe("loadSleepChangeFindings canonical range", () => {
     });
   }
 
-  it("reports all three changes from the canonical 35 wake dates", async () => {
-    expect(await load()).toEqual(expectedFindings());
+  it("preserves findings without repeating episode joins", async () => {
+    let joinCount = 0;
+    const findings = await loadSleepChangeFindings({
+      userId: TEST_USER_ID,
+      timezone: "UTC",
+      accessWindow: fullAccess,
+      now,
+      sensorStore: {
+        async query(schema, query, params, options) {
+          const plan = await sensorStore.query(
+            z.object({ explain: z.string() }),
+            `EXPLAIN PLAN ${query}`,
+            params,
+            options,
+          );
+          const result = await sensorStore.query(schema, query, params, options);
+          joinCount = plan.filter((row) => row.explain.includes("Join (JOIN ")).length;
+          return result;
+        },
+      },
+    });
+    expect(findings).toEqual(expectedFindings());
+    expect(joinCount).toBeGreaterThan(0);
+    // This fixture measured 9 nodes, including 2 redundant group joins.
+    expect(joinCount).toBeLessThanOrEqual(7);
   });
 
   it("excludes episodes ending after evaluation for every metric", async () => {
