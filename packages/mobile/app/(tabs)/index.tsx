@@ -5,7 +5,7 @@ import { isConnectionFailure, userFacingErrorMessage } from "@dofek/format/user-
 import { shouldShowBlockingLoading } from "@dofek/scoring/loading-policy";
 import { useQueryClient } from "@tanstack/react-query";
 import { getQueryKey } from "@trpc/react-query";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useFocusEffect, useIsFocused, useRouter } from "expo-router";
 import { useCallback, useEffect } from "react";
 import {
   AppState,
@@ -34,6 +34,7 @@ import { useTodayQueryDate } from "../../lib/useTodayQueryDate";
 import { colors, duration } from "../../theme";
 
 export default function OverviewScreen() {
+  const isFocused = useIsFocused();
   const router = useRouter();
   const units = useUnitConverter();
   const providerGuide = useProviderGuide();
@@ -93,7 +94,10 @@ export default function OverviewScreen() {
     trendsQuery.dataUpdatedAt,
     utils,
   ]);
-  const heartRateQuery = trpc.dailyMetrics.hrvBaseline.useQuery(overviewInput, overviewOptions);
+  const heartRateQuery = trpc.dailyMetrics.hrvBaseline.useQuery(overviewInput, {
+    ...overviewOptions,
+    enabled: isFocused,
+  });
 
   // Consolidated dashboard data fetch
   const dashboardQuery = trpc.mobileDashboard.dashboardV2.useQuery(
@@ -111,6 +115,7 @@ export default function OverviewScreen() {
       staleTime: 0,
       refetchOnMount: "always",
       refetchOnWindowFocus: "always",
+      enabled: isFocused,
       refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
     },
   );
