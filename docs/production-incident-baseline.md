@@ -1,5 +1,12 @@
 # Production Incident Baseline
 
+## 2026-12-17 (UTC) — Activity Detail source selection read excessive sensor data
+
+- **Impact.** Activity Detail took about 1–2 seconds to display.
+- **Evidence.** At 02:32:56 UTC, a trace recorded a 1771 ms batch. `activity.metricSources` took 1758 ms with under 1 ms of queue time. Its HTTP child took 1353 ms. The matching ClickHouse query log recorded 307,569,248 bytes read. At 02:33:49 UTC, the same query ran inside the `heartRateContext` default source fallback.
+- **Cause and fix.** The query expanded full historical samples before filtering by measurement time. It now reads measurement timestamps first, expands only matching account/provider/receipt-day groups, and checks exact times so late uploads remain covered.
+- **Follow-up.** Timestamp arrays are still scanned. After release, compare production query bytes and durations for similar uncached requests.
+
 ## 2026-12-16 (UTC) — DOFEK-SERVER-9W CDC health failure before catalog reconciliation
 
 - **Symptoms.** The CDC monitor reported a failure during the release `49832746160` live check. The error came from a running replication health check at 16:00:13 UTC. No user impact was established. Both web drains finished normally.
