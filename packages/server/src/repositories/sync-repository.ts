@@ -312,13 +312,16 @@ export class SyncRepository {
       this.#db,
       recentSyncLogRowSchema,
       sql`
-      SELECT recent.* FROM fitness.provider provider
-      CROSS JOIN LATERAL (
-        SELECT * FROM (${this.#pushUpdatesQuery()}) updates
-        WHERE updates.provider_id = provider.id
-        ORDER BY synced_at DESC, id DESC
-        LIMIT ${limitPerProvider}
-      ) recent
+      SELECT * FROM (
+        SELECT updates.*,
+               ROW_NUMBER() OVER (
+                 PARTITION BY updates.provider_id
+                 ORDER BY updates.synced_at DESC, updates.id DESC
+               ) AS position
+        FROM (${this.#pushUpdatesQuery()}) updates
+        JOIN fitness.provider provider ON provider.id = updates.provider_id
+      ) ranked
+      WHERE position <= ${limitPerProvider}
       ORDER BY provider_id, synced_at DESC, id DESC
     `,
     );

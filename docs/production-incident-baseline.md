@@ -44227,6 +44227,26 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
 - **Follow-up.** No production speedup is claimed. After release, compare
   `sync.providers` resolver and PostgreSQL durations to the values above.
 
+## 2026-12-17 (UTC) — Slow connected-provider push history lookup
+
+- **Evidence.** During foreground Overview startup, `sync.providers.timing`
+  events at 02:32:35.847 and 02:33:37.877 UTC show push history finishing last,
+  1554 and 2138 ms after the parallel reads began. The requests took 1582 and
+  2153 ms in total. Matching PostgreSQL
+  statements took 1467.634 and 1475.926 ms, with no request IDs. Sibling reads
+  may also have contributed.
+- **Cause and fix.** The per-provider lateral lookup reran processing for each
+  provider. Local PostgreSQL 18 validation with 34 providers and 854 synthetic
+  operations reduced operation scans from 34 to 1 and shared buffer hits from
+  1082 to 653, with 9 rows returned in both cases. One local timing fell from
+  1.908 ms to 0.741 ms. The query now ranks qualifying updates once with
+  `ROW_NUMBER()` partitioned by provider and ordered by `synced_at DESC, id
+  DESC`, retaining the existing per-provider limit and provider catalog join.
+  The real regression initially failed at about 17 visited rows against the
+  bound of 12, then 15 tests passed.
+- **Follow-up.** Verify timings and query behavior after release. No live
+  improvement is claimed.
+
 ## 2026-12-15 (UTC) — Slow logo request
 
 - **Evidence.** Axiom `dofek-logs`, service `dofek-web`, logo GET completions from 2026-12-14
