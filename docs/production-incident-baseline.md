@@ -44309,3 +44309,20 @@ on recurrence. The cause and frequency remain open.
 - **Impact.** Dispatch and backfill each failed once. The effect on users is unknown.
 - **Evidence.** On `3d96bacbb`, dispatch failed at 05:14:39.622 UTC and backfill at 05:14:49.626 UTC. Both preceded the database memory kill at 05:14:50.591 UTC tracked in #3720. Both matched the new client timeout in [pg-pool 3.14.0](https://unpkg.com/pg-pool@3.14.0/index.js), distinct from expiration in the checkout queue.
 - **Cause and follow-up.** The trigger is unresolved. Sampled pool counts cannot show whether this worker stalled. The [dispatcher](../src/jobs/activity-image-outbox.ts) adds the step name, timeout category, duration and maximum timer lateness to failure reports. On recurrence, compare the delay with the step duration and corresponding connection trace. A delay can occur anywhere in the step. The diagnostic does not prevent another timeout.
+
+## 2026-12-17 (UTC) — Integration shard 5 timed out
+
+- **Impact.** CI blocked PR #3770. Product behavior was unchanged.
+- **Evidence.** The [failed job](https://github.com/Asherlc/dofek/actions/runs/50158759632/job/154718024410)
+  reported `The action 'Run pnpm exec vitest run --project integration --coverage --shard=5/5' has timed out after 12 minutes.`
+  Only unit assertions changed since the [passing job](https://github.com/Asherlc/dofek/actions/runs/50154148876/job/154663344197).
+  Each of the 62 completed files took longer from module.queued to module.end.
+  Their combined time rose from 438.146s to 729.770s, leaving 30 unfinished.
+  The top three rose from 223.937s to 388.643s. Case time across all 62 rose
+  from 325s to 576s, so module collection alone cannot explain the difference.
+- **Cause unresolved.** Runs 50145296586, 50154148876, 50161787854, 50163149964
+  and 50163584135 assigned the same 454 files. Shard 5 measured 466–651s of
+  suite work against a 545s estimate. Neither consistent imbalance nor runner
+  contention was established. The baseline and time limit remain unchanged.
+- **Follow-up.** The new [runner pressure readings](testing.md#duration-balanced-integration-shards)
+  help compare the next timeout with a passing run. They do not prevent it.
