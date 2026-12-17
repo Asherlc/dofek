@@ -378,11 +378,13 @@ const mockUseRefresh = vi.fn((options: { invalidate?: () => Promise<void> } | un
   refreshing: false,
   onRefresh: vi.fn(() => options?.invalidate?.()),
 }));
+const mockUseDisplayWait = vi.fn();
 
 vi.mock("../../lib/useRefresh", () => ({
   useRefresh: (options: { invalidate?: () => Promise<void> } | undefined) =>
     mockUseRefresh(options),
 }));
+vi.mock("../../lib/useDisplayWait", () => ({ useDisplayWait: mockUseDisplayWait }));
 
 vi.mock("../../lib/trpc", () => ({
   trpc: {
@@ -577,12 +579,14 @@ const appleHealthStats = {
 };
 
 function setupDefaultMocks() {
+  mockProviderStatsQuery.mockReset();
   mockProvidersQuery.mockReturnValue({
     data: [authorizedProvider],
     error: null,
     isLoading: false,
   });
   mockProviderStatsQuery.mockReturnValue({ data: [], error: null, isLoading: false });
+  mockAvailableDataTypesQuery.mockReset();
   mockDataHealthQuery.mockReturnValue({ data: null, isLoading: false, error: null });
   mockAvailableDataTypesQuery.mockReturnValue({
     data: ["activities"],
@@ -590,10 +594,12 @@ function setupDefaultMocks() {
     isError: false,
     error: null,
   });
+  mockRecordsQuery.mockReset();
   mockRecordsQuery.mockReturnValue({
     data: { columns: ["id", "name"], filterColumns: [], rows: [] },
     isLoading: false,
   });
+  mockLogsQuery.mockReset();
   mockLogsQuery.mockReturnValue({ data: [], isLoading: false });
 }
 
@@ -660,7 +666,38 @@ describe("ProviderDetailScreen", () => {
     mockCaptureException.mockReset();
     mockAlertFn.mockReset();
     mockUseRefresh.mockClear();
+    mockUseDisplayWait.mockClear();
     setupDefaultMocks();
+  });
+
+  it("measures only paginated provider history and provider stats", async () => {
+    const paginatedLogs = {
+      data: undefined,
+      isLoading: true,
+      status: "pending",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+    };
+    const auxiliaryLogs = {
+      data: [],
+      isLoading: false,
+      status: "success",
+      fetchStatus: "idle",
+      isPlaceholderData: false,
+    };
+    mockLogsQuery.mockImplementation(({ limit }: { limit: number }) =>
+      limit === 20 ? paginatedLogs : auxiliaryLogs,
+    );
+    const { default: ProviderDetailScreen } = await import("../../app/providers/[id]");
+    render(<ProviderDetailScreen />);
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "provider-stats",
+      expect.objectContaining({ data: [], isLoading: false }),
+      true,
+    );
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("provider-history", paginatedLogs, false);
+    expect(mockUseDisplayWait).not.toHaveBeenCalledWith("provider-history", auxiliaryLogs, true);
   });
 
   describe("Unknown provider", () => {

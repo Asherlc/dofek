@@ -18,6 +18,10 @@ const SHORT_WAIT_SURFACES = [
   "activity-performance",
   "data-sources",
   "provider-detail",
+  "provider-history",
+  "provider-stats",
+  "data-sources-history",
+  "data-sources-stats",
   "provider-records",
   "training",
   "training-load",
@@ -27,6 +31,8 @@ type ShortWaitSurface = (typeof SHORT_WAIT_SURFACES)[number];
 
 /** Report only visible waits over 100 ms on these screens. */
 const VISIBLE_WAIT_SURFACES = [
+  "data-sources-processing",
+  "provider-processing",
   "overview",
   "overview-findings",
   "activities",

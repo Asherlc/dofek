@@ -1,5 +1,11 @@
 # Production Incident Baseline
 
+## 2026-12-16 (UTC) — Provider pages had overlapping request durations without client wait attribution
+
+- **Evidence.** At 18:09:26.927 UTC, `sync.providerStats` took 168 ms within a 205 ms request. ClickHouse took 30 ms after admission. At 18:09:28.008 UTC, `processing.status` took 1,275 ms, `providerDetail.logs` 1,170 ms, `sync.logs` 1,095 ms, and `sync.activeSyncs` 1,090 ms within a 1,286 ms request. A single nearby mobile list sample recorded a provider-logo wait. It does not directly correlate to these requests. The list also requests `providerDetail.logs`.
+- **Impact and cause.** The actual user-visible wait and its underlying cause remain unknown. These server timings do not establish that users waited for the full request duration.
+- **Measurement.** New `client_display_wait` events record fixed `surface`, `state`, `outcome`, and `duration` fields for provider history, stats, and visible processing-status waits. Processing is measured on web, where the widget is visible during its initial load. The mobile widget renders null while loading. After release, compare `waiting`, `refresh`, and `inactive` for `data-sources-history`, `data-sources-stats`, `provider-history`, and `provider-stats` with server traces in matching time windows. `data-sources-processing` and `provider-processing` report only `waiting`. These measurements add attribution. No latency improvement is claimed.
+
 ## 2026-12-16 (UTC) — DOFEK-SERVER-9W CDC health failure before catalog reconciliation
 
 - **Symptoms.** The CDC monitor reported a failure during the release `49832746160` live check. The error came from a running replication health check at 16:00:13 UTC. No user impact was established. Both web drains finished normally.

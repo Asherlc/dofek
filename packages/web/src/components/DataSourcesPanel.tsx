@@ -47,8 +47,13 @@ export function DataSourcesPanel() {
   const providers = trpc.sync.providers.useQuery();
   useDisplayWait("data-sources", providers, providers.data != null);
   const stats = trpc.sync.providerStats.useQuery();
+  const visibleStats = providers.isLoading ? undefined : stats;
+  useDisplayWait("data-sources-stats", visibleStats, visibleStats?.data != null);
   const logs = trpc.sync.logs.useQuery({ limit: 100 });
+  const visibleLogs = providers.isLoading ? undefined : logs;
+  useDisplayWait("data-sources-history", visibleLogs, visibleLogs?.data != null);
   const processingStatus = useProcessingStatus({ datasets: ["providers"] });
+  useDisplayWait("data-sources-processing", processingStatus, processingStatus.data != null);
   const syncMutation = trpc.sync.triggerSync.useMutation({
     meta: locallyReportedErrorMeta,
   });
