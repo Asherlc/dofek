@@ -266,7 +266,7 @@ describe("SyncRepository integration", () => {
       ]);
     });
 
-    it("returns bounded push history per provider without rescanning the full operation history", async () => {
+    it("limits push history per provider without reading all operations repeatedly", async () => {
       await seedProviders();
 
       // Equal timestamps are ordered by descending ID.
