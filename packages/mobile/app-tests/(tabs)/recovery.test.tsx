@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { MobileRecoveryTabResult } from "dofek-server/mobile-dashboard-contracts";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let mockRecoveryData: Record<string, unknown> | undefined;
 let mockRecoveryError: Error | null = null;
@@ -27,6 +28,11 @@ const mockRecoveryRefetch = vi.fn();
 const mockProcessingStatusInvalidate = vi.fn();
 const mockRouterPush = vi.fn();
 let mockRefreshInvalidate: (() => Promise<void> | void) | null | undefined;
+const mockCaptureDisplayWait = vi.hoisted(() => vi.fn());
+const mockScreenFocused = vi.hoisted(() => ({ current: true }));
+let now = 0;
+
+vi.mock("../../lib/telemetry", () => ({ captureDisplayWait: mockCaptureDisplayWait }));
 
 function baselineMetric(
   metric: "hrv" | "resting_heart_rate" | "respiratory_rate" | "sleep_efficiency",
@@ -104,15 +110,19 @@ vi.mock("../../lib/trpc", () => ({
             mockRecoveryData == null
               ? undefined
               : { baselineRelative: [], healthStatus: [], ...mockRecoveryData };
+          const data =
+            input.days === mockRecoveryDataDays
+              ? cachedData
+              : options.placeholderData?.(cachedData);
           return {
-            data:
-              input.days === mockRecoveryDataDays
-                ? cachedData
-                : options.placeholderData?.(cachedData),
+            data,
             error: mockRecoveryError,
             isError: mockRecoveryError !== null,
             isLoading: mockRecoveryLoading,
             isFetching: mockRecoveryFetching,
+            status: mockRecoveryError ? "error" : data == null ? "pending" : "success",
+            fetchStatus: mockRecoveryFetching ? "fetching" : "idle",
+            isPlaceholderData: input.days !== mockRecoveryDataDays && data != null,
             refetch: mockRecoveryRefetch,
           };
         },
@@ -155,6 +165,7 @@ vi.mock("../../components/ProcessingStatusWidget", () => ({
 
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: mockRouterPush }),
+  useIsFocused: () => mockScreenFocused.current,
 }));
 
 vi.mock("../../lib/units", async () => {
@@ -197,6 +208,11 @@ vi.mock("../../theme", () => ({
 }));
 
 describe("RecoveryScreen SpO2 and Skin Temperature cards", () => {
+  afterEach(() => {
+    act(() => focusManager.setFocused(undefined));
+    vi.unstubAllGlobals();
+  });
+
   beforeEach(() => {
     mockRecoveryData = undefined;
     mockRecoveryError = null;
@@ -218,6 +234,11 @@ describe("RecoveryScreen SpO2 and Skin Temperature cards", () => {
     mockRecoveryRefetch.mockResolvedValue(undefined);
     mockProcessingStatusInvalidate.mockResolvedValue(undefined);
     mockRefreshInvalidate = undefined;
+    mockCaptureDisplayWait.mockReset();
+    mockScreenFocused.current = true;
+    now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+    act(() => focusManager.setFocused(undefined));
   });
 
   it("toggles the shared trend card and chart between weight and body fat", async () => {
@@ -834,5 +855,85 @@ describe("RecoveryScreen SpO2 and Skin Temperature cards", () => {
     render(<RecoveryScreen />);
 
     expect(screen.getByText("-0.3 kg/wk").style.color).toBe("rgb(153, 153, 153)");
+  });
+
+  it.each([
+    { body: false, surface: "recovery" },
+    { body: true, surface: "body" },
+  ])("records the visible $surface loading wait", async ({ body, surface }) => {
+    mockRecoveryFetching = true;
+    const { default: RecoveryScreen } = await import("../../app/recovery");
+    const view = render(<RecoveryScreen body={body} />);
+
+    expect(screen.getByTestId("query-state-loading")).toBeTruthy();
+    now = 227;
+    mockRecoveryData = createRecoveryFixture();
+    mockRecoveryFetching = false;
+    view.rerender(<RecoveryScreen body={body} />);
+
+    expect(mockCaptureDisplayWait.mock.calls).toEqual([
+      [{ surface, state: "waiting", outcome: "ready", duration: "0.1-1s" }],
+    ]);
+  });
+
+  it("measures hydrated retained refreshes and ignores unhydrated shared fetches", async () => {
+    mockRecoveryData = createRecoveryFixture();
+    mockTimeRangePreference.isHydrated = false;
+    mockRecoveryFetching = true;
+    const { default: RecoveryScreen } = await import("../../app/recovery");
+    const view = render(<RecoveryScreen />);
+    expect(mockCaptureDisplayWait).not.toHaveBeenCalled();
+
+    now = 1500;
+    mockTimeRangePreference.isHydrated = true;
+    view.rerender(<RecoveryScreen />);
+    expect(mockCaptureDisplayWait).not.toHaveBeenCalled();
+    now = 1727;
+    mockRecoveryFetching = false;
+    view.rerender(<RecoveryScreen />);
+
+    expect(mockCaptureDisplayWait.mock.calls).toEqual([
+      [{ surface: "recovery", state: "refresh", outcome: "ready", duration: "0.1-1s" }],
+    ]);
+
+    mockTimeRangePreference.days = 90;
+    mockRecoveryFetching = true;
+    view.rerender(<RecoveryScreen />);
+    expect(screen.getByText("Heart Rate Variability")).toBeTruthy();
+    expect(screen.queryByTestId("query-state-loading")).toBeNull();
+    now = 1954;
+    mockRecoveryDataDays = 90;
+    mockRecoveryFetching = false;
+    view.rerender(<RecoveryScreen />);
+    expect(mockCaptureDisplayWait.mock.calls).toEqual([
+      [{ surface: "recovery", state: "refresh", outcome: "ready", duration: "0.1-1s" }],
+      [{ surface: "recovery", state: "refresh", outcome: "ready", duration: "0.1-1s" }],
+    ]);
+  });
+
+  it("interrupts a visible wait when the app or screen goes inactive", async () => {
+    mockRecoveryFetching = true;
+    const { default: RecoveryScreen } = await import("../../app/recovery");
+    const view = render(<RecoveryScreen />);
+
+    now = 227;
+    act(() => focusManager.setFocused(false));
+    view.rerender(<RecoveryScreen />);
+    now = 454;
+    act(() => focusManager.setFocused(undefined));
+    view.rerender(<RecoveryScreen />);
+    now = 681;
+    mockScreenFocused.current = false;
+    view.rerender(<RecoveryScreen />);
+    now = 908;
+    mockRecoveryData = createRecoveryFixture();
+    mockRecoveryFetching = false;
+    view.rerender(<RecoveryScreen />);
+    expect(mockCaptureDisplayWait.mock.calls).toEqual([
+      [{ surface: "recovery", state: "waiting", outcome: "interrupted", duration: "0.1-1s" }],
+      [{ surface: "recovery", state: "inactive", outcome: "interrupted", duration: "0.1-1s" }],
+      [{ surface: "recovery", state: "waiting", outcome: "interrupted", duration: "0.1-1s" }],
+      [{ surface: "recovery", state: "inactive", outcome: "ready", duration: "0.1-1s" }],
+    ]);
   });
 });

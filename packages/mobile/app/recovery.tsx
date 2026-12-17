@@ -28,6 +28,7 @@ import {
 } from "../lib/health-status-format";
 import { trpc } from "../lib/trpc";
 import { useUnitConverter } from "../lib/units";
+import { useDisplayWait } from "../lib/useDisplayWait";
 import { useProcessingStatus } from "../lib/useProcessingStatus";
 import { useRefresh } from "../lib/useRefresh";
 import { useTimeRangePreference } from "../lib/useTimeRangePreference";
@@ -74,6 +75,11 @@ export default function RecoveryScreen({ body = false }: { body?: boolean }) {
   );
   const processingStatus = useProcessingStatus({ datasets: ["activity", "sleep", "recovery"] });
   const recoveryData = isHydrated ? recoveryQuery.data : undefined;
+  useDisplayWait(
+    body ? "body" : "recovery",
+    isHydrated ? recoveryQuery : undefined,
+    recoveryData != null,
+  );
 
   const hrvData = recoveryData?.hrvVariability ?? [];
   const hrvBaselineData = recoveryData?.hrvBaseline ?? [];

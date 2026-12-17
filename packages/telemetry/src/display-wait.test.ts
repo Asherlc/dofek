@@ -239,6 +239,8 @@ describe("createDisplayWait", () => {
 });
 
 const shortWaitSurfaces = [
+  "recovery",
+  "body",
   "activity-detail",
   "activity-performance",
   "data-sources",

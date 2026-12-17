@@ -14,6 +14,8 @@ export interface DisplayWaitEvent {
 
 /** These screens report waits over 100 ms in all states. */
 const SHORT_WAIT_SURFACES = [
+  "recovery",
+  "body",
   "activity-detail",
   "activity-performance",
   "data-sources",
