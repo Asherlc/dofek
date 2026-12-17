@@ -585,16 +585,93 @@ describe("ActivityRepository", () => {
       );
     }
 
+    const resolution = {
+      requested_id: "member-id",
+      resolved_group_id: "group-id",
+      resolution_kind: "member",
+    };
+    const windowRow = {
+      id: "group-id",
+      user_id: "user-1",
+      started_at: "2024-01-15T10:00:00.000Z",
+      ended_at: "2024-01-15T11:00:00.000Z",
+      member_activity_ids: ["member-a", "member-b"],
+      provider_type: "cycling",
+    };
+    const windowCases = [
+      { label: "present", rows: [windowRow], expected: windowRow.member_activity_ids },
+      { label: "missing", rows: [], expected: null },
+    ] as const;
+
+    it.each(windowCases)("shares a $label window", async ({ rows, expected }) => {
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce([resolution])
+        .mockResolvedValueOnce([...rows]);
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      const [memberIds, sensorWindow] = await Promise.all([
+        makeSharedRepository(execute, requests).getActivityMemberIds("member-id"),
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+      ]);
+
+      expect(memberIds).toEqual(expected);
+      expect(sensorWindow?.memberActivityIds ?? null).toEqual(expected);
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(requests.size).toBe(0);
+    });
+
+    it.each(windowCases)("falls back to a $label window", async ({ rows, expected }) => {
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce([resolution])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([...rows]);
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      await expect(
+        makeSharedRepository(execute, requests).getActivityMemberIds("member-id"),
+      ).resolves.toEqual(expected);
+      expect(execute).toHaveBeenCalledTimes(3);
+      expect(requests.size).toBe(0);
+    });
+
+    it("keeps a pending member lookup shared while the sensor window completes", async () => {
+      const simpleEntered = Promise.withResolvers<void>();
+      const simpleResult = Promise.withResolvers<Array<{ member_activity_ids: string[] }>>();
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce([resolution])
+        .mockImplementationOnce(() => {
+          simpleEntered.resolve();
+          return simpleResult.promise;
+        })
+        .mockResolvedValueOnce([windowRow]);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const memberRepository = makeSharedRepository(execute, requests);
+      const memberPromise = memberRepository.getActivityMemberIds("member-id");
+      await simpleEntered.promise;
+
+      const sensorRepository = makeSharedRepository(execute, requests);
+      const sensorWindow = await sensorRepository.findSensorWindow("member-id");
+      expect(sensorWindow?.memberActivityIds).toEqual(windowRow.member_activity_ids);
+      expect(requests.size).toBe(1);
+      const anotherMemberPromise = makeSharedRepository(execute, requests).getActivityMemberIds(
+        "member-id",
+      );
+      expect(execute).toHaveBeenCalledTimes(3);
+
+      simpleResult.resolve([{ member_activity_ids: windowRow.member_activity_ids }]);
+      await expect(memberPromise).resolves.toEqual(windowRow.member_activity_ids);
+      await expect(anotherMemberPromise).resolves.toEqual(windowRow.member_activity_ids);
+      expect(execute).toHaveBeenCalledTimes(3);
+      expect(requests.size).toBe(0);
+    });
+
     it("shares concurrent membership-only requests and cleans up", async () => {
       const execute = vi
         .fn()
-        .mockResolvedValueOnce([
-          {
-            requested_id: "member-id",
-            resolved_group_id: "group-id",
-            resolution_kind: "member",
-          },
-        ])
+        .mockResolvedValueOnce([resolution])
         .mockResolvedValueOnce([{ member_activity_ids: ["member-a", "member-b"] }]);
       const requests: ActivitySensorWindowRequests = new Map();
 
@@ -615,13 +692,7 @@ describe("ActivityRepository", () => {
       const failure = new Error("synthetic membership failure");
       const execute = vi
         .fn()
-        .mockResolvedValueOnce([
-          {
-            requested_id: "member-id",
-            resolved_group_id: "group-id",
-            resolution_kind: "member",
-          },
-        ])
+        .mockResolvedValueOnce([resolution])
         .mockRejectedValueOnce(failure)
         .mockResolvedValueOnce([{ member_activity_ids: ["member-a", "member-b"] }]);
       const requests: ActivitySensorWindowRequests = new Map();
