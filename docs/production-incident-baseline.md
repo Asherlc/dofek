@@ -1,5 +1,20 @@
 # Production Incident Baseline
 
+## 2026-12-16 (UTC) — Recovery reads queued in separate waves
+
+- **Evidence.** Axiom recorded the `mobileDashboard.recovery`
+  `trpc.slow_request` event at 18:09:30.943 UTC: 227 ms response, 219 ms
+  procedure, three reads enqueued at 52 ms and finished by 133 ms, then three
+  enqueued at 150–151 ms and finished by 215 ms. Maximum wait was 17 ms.
+  The [GitHub Actions job](https://github.com/Asherlc/dofek/actions/runs/49832746160/job/153588210946)
+  verifies source revision `d0e37365a`.
+- **Fix.** [`loadMobileRecoveryTab`](../packages/server/src/services/mobile-recovery-tab.ts)
+  starts independent reads together and keeps dependent reads chained to their
+  inputs. The [synthetic regression](../packages/server/src/services/mobile-recovery-tab.test.ts)
+  showed the independent body read waiting on personalization.
+- **Follow-up.** Initial load versus refresh and user impact are unknown.
+  Compare read overlap and total duration after release.
+
 ## 2026-12-16 (UTC) — DOFEK-SERVER-9W CDC health failure before catalog reconciliation
 
 - **Symptoms.** The CDC monitor reported a failure during the release `49832746160` live check. The error came from a running replication health check at 16:00:13 UTC. No user impact was established. Both web drains finished normally.
