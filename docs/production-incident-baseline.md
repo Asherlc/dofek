@@ -1,5 +1,23 @@
 # Production Incident Baseline
 
+## 2026-12-17 (UTC) — Password reset request took 656 ms
+
+- **Evidence and impact.** One successful password reset request completed at
+  05:03:52.600 UTC. Both password-reset forms await the server request, and no
+  web spans were available. The cause remains unresolved.
+- **Diagnostic change.** The server now records one private
+  `password_reset_service_timing` entry per service call with only service and
+  database duration bands. Compare `service_duration_ms` and `db_duration_ms`
+  with the elapsed time in the existing web server completion message.
+  Database time covers the lookup and
+  protected transaction, including locks and commit or rollback, plus small
+  local token work, minus the nested email await. Comparing the measurements
+  can bound time outside the database, including possible delivery, against
+  database time or time outside the service. The coarse bands cannot identify
+  a slow substep, and no speedup is claimed.
+- **Remaining risk.** The bands contain no identifying fields and cannot
+  isolate email delivery from other service work.
+
 ## 2026-12-16 (UTC) — DOFEK-SERVER-9W CDC health failure before catalog reconciliation
 
 - **Symptoms.** The CDC monitor reported a failure during the release `49832746160` live check. The error came from a running replication health check at 16:00:13 UTC. No user impact was established. Both web drains finished normally.
