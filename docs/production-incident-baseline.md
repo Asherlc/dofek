@@ -1364,6 +1364,14 @@ Compare `waiting` with `refresh` and `inactive`. These measurements do not chang
 
 The [display tracker](../packages/telemetry/src/display-wait.ts) now reports `waiting` segments over 100 ms for Overview, Overview findings, Activities, the Activities summary and activity photos. Refresh and inactive segments on those screens are excluded, so background polling and hidden time do not count as visible waits. On Dec 15 UTC, the dashboard request took 117 ms (26 ms handler), the shared summary and status request took 375 ms without separate attribution, and photo requests took 101 and 118 ms. The prior one-second cutoff and missing summary and photo timers left visible impact unknown; these are request timings, not display durations. This telemetry-only change does not alter loading behavior. After release, group `client_display_wait` events by surface, state, outcome and duration bucket and verify the visible waits.
 
+## 2026-12-16 (UTC) — Food log wait and read attribution were unconfirmed
+
+One matching request took 171 ms total. Context took 4 ms and `food.byDateV2` took 163 ms. Its visible effect and server read costs remain unknown, so the server delay is unproven. Separately, both clients reproduced a refetch defect where an empty entries array showed loading despite a usable response. The empty-result diagnostic was removed to avoid logging user and date identifiers. See the [mobile screen](../packages/mobile/app/food.tsx), [web page](../packages/web/src/pages/NutritionPage.tsx), and [food router](../packages/server/src/routers/food.ts).
+
+After release, inspect anonymous `client_display_wait` events with surface `nutrition` and durations over 100 ms. Mobile sends them to Axiom and web sends them to PostHog. Group by waiting, refresh, and inactive state, outcome, and duration.
+
+For `trpc.slow_request`, parse `procedures` and inspect optional `foodByDate` timings on successful reads. Compare `settingsMs` plus the larger of `entriesMs` and `nutritionMs` because those reads overlap. Cache hits omit these fields. Confirm signals on released builds. These measurements do not establish a production performance fix.
+
 ## 2026-12-04 — iOS dashboard connection loss triggered an issue alert
 
 - **Impact.** One production iOS user had a dashboard query fail on the

@@ -246,6 +246,7 @@ const shortWaitSurfaces = [
   "provider-records",
   "training",
   "training-load",
+  "nutrition",
 ] as const;
 
 describe("createDisplayWait short wait thresholds", () => {
@@ -288,6 +289,21 @@ describe("createDisplayWait short wait thresholds", () => {
     tracker.update({ state: "waiting", ...readySettle });
     expect(events).toEqual([
       { surface: "data-sources", state: "waiting", outcome: "ready", duration: "1-2s" },
+    ]);
+  });
+
+  it("reports refresh waits for the fixed nutrition surface", () => {
+    const { events, tracker, setNow } = setup("nutrition");
+    tracker.update({
+      state: "refresh",
+      status: "success",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+    });
+    setNow(150);
+    tracker.update({ state: "refresh", ...readySettle });
+    expect(events).toEqual([
+      { surface: "nutrition", state: "refresh", outcome: "ready", duration: "0.1-1s" },
     ]);
   });
 

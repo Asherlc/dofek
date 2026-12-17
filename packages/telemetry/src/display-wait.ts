@@ -21,6 +21,7 @@ const SHORT_WAIT_SURFACES = [
   "provider-records",
   "training",
   "training-load",
+  "nutrition",
 ] as const;
 
 type ShortWaitSurface = (typeof SHORT_WAIT_SURFACES)[number];
