@@ -226,10 +226,11 @@ describe("SyncRepository", () => {
   });
 
   describe("getLastSyncTimes", () => {
-    it("returns empty array when no syncs", async () => {
-      const { repo } = makeRepository([]);
+    it("returns no sync times and binds the authenticated user", async () => {
+      const { repo, execute } = makeRepository([]);
       const result = await repo.getLastSyncTimes();
       expect(result).toEqual([]);
+      expect(queryBindings(execute)).toEqual(["user-1"]);
     });
 
     it("maps rows to LastSync objects", async () => {
@@ -275,10 +276,11 @@ describe("SyncRepository", () => {
   });
 
   describe("getLatestErrors", () => {
-    it("returns empty array when no errors", async () => {
-      const { repo } = makeRepository([]);
+    it("returns no latest errors and binds the authenticated user for both lookups", async () => {
+      const { repo, execute } = makeRepository([]);
       const result = await repo.getLatestErrors();
       expect(result).toEqual([]);
+      expect(queryBindings(execute)).toEqual(["user-1", "user-1"]);
     });
 
     it("maps rows to LatestError objects", async () => {
