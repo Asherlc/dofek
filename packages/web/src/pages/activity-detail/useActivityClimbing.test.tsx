@@ -35,6 +35,8 @@ const mocks = vi.hoisted(() => ({
   activityByIdInvalidate: vi.fn(),
   streamInvalidate: vi.fn(),
 }));
+const captureException = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/telemetry.ts", () => ({ captureException }));
 vi.mock("../../lib/trpc.ts", () => ({
   trpc: {
     climbing: {
@@ -286,6 +288,21 @@ it("clears attachment pending state while insights findings refresh is still pen
   } finally {
     findingsRefresh.resolve();
   }
+});
+
+it("reports a failed background findings refresh without changing attachment success", async () => {
+  const error = new Error("Findings refresh failed");
+  mocks.findingsInvalidate.mockRejectedValueOnce(error);
+  const { result } = renderHook(() => useActivityClimbing("activity-1", true));
+  act(() => result.current.attachEntry("entry-1"));
+  const success = mocks.successCallbacks.get("attach");
+  if (!success) throw new Error("Expected hook-level mutation success callback");
+
+  await act(async () =>
+    success(undefined, { activityId: "activity-1", climbingLogEntryId: "entry-1" }),
+  );
+  await waitFor(() => expect(captureException).toHaveBeenCalledWith(error));
+  expect(result.current.attachmentStates["entry-1"]).toEqual({ pending: false, error: null });
 });
 
 it("tracks overlapping entry failure, retry, and independent completion through TanStack", async () => {
