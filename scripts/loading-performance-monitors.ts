@@ -177,7 +177,7 @@ export const loadingPerformanceMonitors: LoadingPerformanceMonitorSpec[] = [
     name: "Metric stream: analytics publication blocked",
     type: "Threshold",
     aplQuery: `['${logsDataset}']
-| where ['service.name'] == 'dofek-analytics-worker'
+| where ['service.name'] in ('dofek-analytics-worker', 'dofek-metric-stream-live-clickhouse-sink', 'dofek-metric-stream-history-clickhouse-sink', 'dofek-metric-stream-clickhouse-sink')
 | where body contains 'Analytics resource metric-stream-source is BLOCKED:'
   or body contains 'Analytics resource metric-stream-source has pending intent '
   or body contains 'Analytics query owner lost its session'

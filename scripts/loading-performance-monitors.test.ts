@@ -92,7 +92,9 @@ describe("loadingPerformanceMonitors", () => {
     expect(monitor.triggerAfterNPositiveResults).toBeUndefined();
     expect(monitor.triggerFromNRuns).toBeUndefined();
     expect(monitor.aplQuery).toContain("['dofek-logs']");
-    expect(monitor.aplQuery).toContain("['service.name'] == 'dofek-analytics-worker'");
+    expect(monitor.aplQuery).toContain(
+      "| where ['service.name'] in ('dofek-analytics-worker', 'dofek-metric-stream-live-clickhouse-sink', 'dofek-metric-stream-history-clickhouse-sink', 'dofek-metric-stream-clickhouse-sink')",
+    );
     expect(monitor.aplQuery).toContain(
       `body contains 'Analytics resource metric-stream-source is BLOCKED:'
   or body contains 'Analytics resource metric-stream-source has pending intent '

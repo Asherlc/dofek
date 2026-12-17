@@ -477,6 +477,99 @@ describe("processing reconciler (integration)", () => {
     expect(refreshRequests).toBe(1);
   });
 
+  it("keeps activity eligible for analytics when a stale pass resumes after a newer success", async () => {
+    const operation = await createProcessingOperation(testContext.db, {
+      userId: null,
+      providerId: "fit-file",
+      kind: "file_import",
+      externalCorrelationKey: `reconciler-concurrent-activity-receipt-${randomUUID()}`,
+      datasetKeys: ["activity"],
+    });
+    operationIds.push(operation.id);
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      stage: "ingest",
+      status: "succeeded",
+      idempotencyKey: "activity-ingest-succeeded",
+    });
+    await recordMetricStreamBatchPublished(testContext.db, {
+      operationId: operation.id,
+      batchId: "activity-metric-batch",
+      datasetKeys: ["activity"],
+      expectedEventCount: 1,
+    });
+    await testContext.db.execute(sql`UPDATE fitness.processing_queue_outbox
+      SET created_at = now() - interval '13 hours'
+      WHERE operation_id = ${operation.id}::uuid
+        AND queue_name = 'processing-reconcile'`);
+
+    let refreshRequests = 0;
+    const reconcile = (client: Pick<ClickHouseClient, "query"> = clickHouseClient) =>
+      reconcilePendingProcessingOperations({
+        database: testContext.db,
+        clickHouseClient: client,
+        requestAnalyticsRefresh: async () => {
+          refreshRequests += 1;
+        },
+      });
+    const receiveActivityReceipt = async () => {
+      await clickHouseClient.command({
+        query: `INSERT INTO ingest.metric_stream_processing_acknowledgement (
+            operation_id, batch_id, dataset_keys, expected_event_count,
+            topic, topic_partition, marker_offset
+          ) VALUES ({operation_id:UUID}, 'activity-metric-batch', ['activity'], 1,
+            'metric-stream-v1', 0, 14)`,
+        query_params: { operation_id: operation.id },
+      });
+      await wakePendingProcessingBatch({
+        database: testContext.db,
+        operationId: operation.id,
+        batchId: "activity-metric-batch",
+        expectedEventCount: 1,
+      });
+      await expect(reconcile()).resolves.toMatchObject({ completed: 1, waiting: 0 });
+    };
+
+    await expect(
+      reconcile({
+        async query<TRow extends object>(options: Parameters<ClickHouseClient["query"]>[0]) {
+          const result = await clickHouseClient.query<TRow>(options);
+          if (options.query.includes("metric_stream_processing_acknowledgement")) {
+            await receiveActivityReceipt();
+          }
+          return result;
+        },
+      }),
+    ).resolves.toMatchObject({ checked: 1 });
+
+    expect(await getLatestProcessingEvents(testContext.db, operation.id)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          stage: "cdc",
+          datasetKey: "activity",
+          outputPath: "metric_stream",
+          status: "succeeded",
+        }),
+      ]),
+    );
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+    expect(refreshRequests).toBe(1);
+    await expect(
+      executeWithSchema(
+        testContext.db,
+        z.object({ pending_count: z.coerce.number() }),
+        sql`SELECT count(*) AS pending_count
+            FROM fitness.processing_queue_outbox
+            WHERE operation_id = ${operation.id}::uuid
+              AND queue_name = 'processing-reconcile'
+              AND status IN ('pending', 'dispatched', 'failed')`,
+      ),
+    ).resolves.toEqual([{ pending_count: 0 }]);
+  });
+
   it("waits for each applicable PeerDB flow before provider analytics", async () => {
     const operation = await createProcessingOperation(testContext.db, {
       userId: null,

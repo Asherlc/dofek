@@ -102,10 +102,14 @@ const observedMetricBatchRowsSchema = z.array(
 );
 
 export interface ReconcilePendingProcessingOperationsInput {
-  database: SchemaExecutionDatabase;
+  database: ProcessingReconciliationDatabase;
   clickHouseClient: Pick<ClickHouseClient, "query">;
   requestAnalyticsRefresh(): Promise<void>;
   limit?: number;
+}
+
+interface ProcessingReconciliationDatabase extends SchemaExecutionDatabase {
+  transaction<T>(operation: (transaction: SchemaExecutionDatabase) => Promise<T>): Promise<T>;
 }
 
 export interface WakePendingProcessingBatchInput {
@@ -131,7 +135,7 @@ export interface ProcessingReconciliationResult {
  */
 export const STALE_OPERATION_THRESHOLD_MS = 12 * 60 * 60 * 1_000;
 
-export function createProcessingReconciliationDatabaseFromEnv(): SchemaExecutionDatabase {
+export function createProcessingReconciliationDatabaseFromEnv(): ProcessingReconciliationDatabase {
   return createDatabaseFromEnv();
 }
 
@@ -419,11 +423,10 @@ async function persistEvidenceDecision(
   });
 }
 
-async function abandonStalledOperation(
+async function recordStalledOutputs(
   database: SchemaExecutionDatabase,
   operationId: string,
   staleDecisions: readonly ProcessingEvidenceDecision[],
-  checkedAt: string,
 ): Promise<void> {
   for (const decision of staleDecisions) {
     await appendProcessingStageEvent(database, {
@@ -440,12 +443,6 @@ async function abandonStalledOperation(
       idempotencyKey: `stalled:${decision.datasetKey}:${decision.outputPath}`,
     });
   }
-  await database.execute(sql`UPDATE fitness.processing_queue_outbox
-      SET status = 'completed', dispatched_at = coalesce(dispatched_at, now())
-      WHERE operation_id = ${operationId}::uuid
-        AND queue_name = 'processing-reconcile'
-        AND (dispatched_at IS NULL OR dispatched_at <= ${checkedAt}::timestamptz)
-        AND status IN ('pending', 'dispatched', 'failed')`);
 }
 
 export async function reconcilePendingProcessingOperations({
@@ -511,58 +508,79 @@ export async function reconcilePendingProcessingOperations({
       !allSucceeded &&
       new Date(pendingOperation.checked_at).getTime() - pendingOperation.last_output_at.getTime() >
         STALE_OPERATION_THRESHOLD_MS;
+    const incomplete = decisions.filter((decision) => decision.status !== "succeeded");
 
-    for (const decision of decisions) {
-      if (isStale && decision.status !== "succeeded") continue;
-      await persistEvidenceDecision(database, decision, pendingOperation.operation_id);
-    }
+    const transactionResult = await database.transaction(async (transaction) => {
+      await transaction.execute(sql`SELECT id FROM fitness.processing_operation
+        WHERE id = ${pendingOperation.operation_id}::uuid FOR NO KEY UPDATE`);
 
-    let analyticsReady = false;
-    for (const { datasetKey, ingestStatus, analyticsStatus } of datasetStates) {
-      if (ingestStatus !== "succeeded") continue;
-      if (analyticsStatus && analyticsStatus !== "queued" && analyticsStatus !== "running")
-        continue;
-      const datasetDecisions = decisions.filter((decision) => decision.datasetKey === datasetKey);
-      if (datasetDecisions.every((decision) => decision.status === "succeeded")) {
-        const servingWatermark = datasetDecisions
-          .map((decision) => decision.servingWatermark)
-          .filter((watermark): watermark is string => watermark !== null)
-          .join(":");
-        await appendProcessingStageEvent(database, {
-          operationId: pendingOperation.operation_id,
-          stage: "analytics",
-          status: "queued",
-          datasetKey,
-          servingWatermark: servingWatermark || undefined,
-          message: "Waiting for analytics calculations",
-          idempotencyKey: `analytics:${datasetKey}:${servingWatermark || "no-cdc-transport"}`,
-        });
-        analyticsReady = true;
+      let superseded = false;
+      if (incomplete.length > 0) {
+        // Recheck CDC under the operation lock before recording an older result.
+        const currentEvents = await getLatestProcessingEvents(
+          transaction,
+          pendingOperation.operation_id,
+        );
+        superseded = incomplete.some((decision) =>
+          currentEvents.some(
+            (event) =>
+              event.stage === "cdc" &&
+              event.datasetKey === decision.datasetKey &&
+              event.outputPath === decision.outputPath &&
+              event.modelName === null &&
+              event.status === "succeeded",
+          ),
+        );
       }
-    }
 
-    if (analyticsReady) await requestAnalyticsRefresh();
+      for (const decision of decisions) {
+        if ((isStale || superseded) && decision.status !== "succeeded") continue;
+        await persistEvidenceDecision(transaction, decision, pendingOperation.operation_id);
+      }
 
-    if (isStale) {
-      const staleDecisions = decisions.filter((decision) => decision.status !== "succeeded");
-      await abandonStalledOperation(
-        database,
-        pendingOperation.operation_id,
-        staleDecisions,
-        pendingOperation.checked_at,
-      );
-      abandoned += 1;
-      continue;
-    }
+      let analyticsReady = false;
+      for (const { datasetKey, ingestStatus, analyticsStatus } of datasetStates) {
+        if (ingestStatus !== "succeeded") continue;
+        if (analyticsStatus && analyticsStatus !== "queued" && analyticsStatus !== "running")
+          continue;
+        const datasetDecisions = decisions.filter((decision) => decision.datasetKey === datasetKey);
+        if (datasetDecisions.every((decision) => decision.status === "succeeded")) {
+          const servingWatermark = datasetDecisions
+            .map((decision) => decision.servingWatermark)
+            .filter((watermark): watermark is string => watermark !== null)
+            .join(":");
+          await appendProcessingStageEvent(transaction, {
+            operationId: pendingOperation.operation_id,
+            stage: "analytics",
+            status: "queued",
+            datasetKey,
+            servingWatermark: servingWatermark || undefined,
+            message: "Waiting for analytics calculations",
+            idempotencyKey: `analytics:${datasetKey}:${servingWatermark || "no-cdc-transport"}`,
+          });
+          analyticsReady = true;
+        }
+      }
 
-    if (allSucceeded) {
+      if (isStale && !superseded) {
+        await recordStalledOutputs(transaction, pendingOperation.operation_id, incomplete);
+      }
+      // Keep confirmed independent outputs when another path superseded this evidence snapshot.
+      return { analyticsReady, superseded };
+    });
+
+    if (transactionResult.analyticsReady) await requestAnalyticsRefresh();
+    if (transactionResult.superseded) continue;
+
+    if (isStale || allSucceeded) {
       await database.execute(sql`UPDATE fitness.processing_queue_outbox
           SET status = 'completed', dispatched_at = coalesce(dispatched_at, now())
           WHERE operation_id = ${pendingOperation.operation_id}::uuid
             AND queue_name = 'processing-reconcile'
             AND (dispatched_at IS NULL OR dispatched_at <= ${pendingOperation.checked_at}::timestamptz)
             AND status IN ('pending', 'dispatched', 'failed')`);
-      completed += 1;
+      if (isStale) abandoned += 1;
+      else completed += 1;
     }
   }
 

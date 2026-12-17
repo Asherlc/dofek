@@ -178,7 +178,10 @@ and
    [reconciler](../src/processing/processing-reconciler.ts) to recheck the
    matching overdue job. It checks the operation, batch, expected count and
    latest metric replication state. A receipt dispatched during a stale check
-   stays available for the next pass. The producer timestamp and earlier
+   stays available for the next pass. Before writing stage events, each pass
+   locks the operation and checks whether a missing output has since succeeded.
+   It retains confirmed outputs, skips outdated waiting or failure events, and
+   leaves outbox closure to the newer pass. The producer timestamp and earlier
    failure remain intact. Analytics still requires successful ingestion and
    exact evidence for every emitted path.
 4. Independently, the `cdc-health` service runs
