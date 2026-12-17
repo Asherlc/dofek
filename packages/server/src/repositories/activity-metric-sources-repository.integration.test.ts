@@ -6,6 +6,7 @@ import { buildIncrementalDedupedSensorBaseTableStatements } from "../../../../sr
 import { buildSensorScalarSampleBackfillSql } from "../../../../src/db/clickhouse-deduped-sensor-test-helpers.ts";
 import { buildPostgresFitnessRawTableStatements } from "../../../../src/db/clickhouse-raw-tables.ts";
 import { buildIngestMetricStreamCreateTableSql } from "../../../../src/metric-stream/clickhouse-table.ts";
+import { buildActivitySourceTree } from "../models/activity-source-tree.ts";
 import {
   buildTestAnalyticsTableStatement,
   rewriteClickHouseDatabaseNames,
@@ -327,6 +328,94 @@ describe("activity metric source selection", () => {
     expect(
       metrics.find((metric) => metric.key === "power")?.sources.map((source) => source.id),
     ).toEqual(["garmin", "wahoo"]);
+  });
+  it("keeps daily_health_sensor reads under 4 MiB", async () => {
+    const randomQueryId = randomUUID();
+    const owner = randomUUID();
+    await executeCommand(
+      `INSERT INTO analytics.daily_health_sensor (user_id, provider_id, recorded_date, samples, source_changed_at, refresh_version, refreshed_at)
+       SELECT toUUID('${owner}'), 'fixture', toDate('2020-01-01') + number,
+         arrayMap(
+           sampleIndex -> tuple(
+             reinterpretAsUUID(sipHash128(number, sampleIndex)),
+             toDateTime64('2020-01-01 00:00:00', 6, 'UTC') + toIntervalDay(number) + toIntervalSecond(sampleIndex),
+             'skin_temperature',
+             toNullable('fixture'),
+             toFloat64(sampleIndex)
+           ),
+           range(2048)
+         ),
+         now64(9), 1, now64(9)
+       FROM numbers(64)`,
+    );
+    const budgetStore = new ClickHouseActivitySensorStore({
+      query: (options) =>
+        client.query({
+          ...options,
+          query: scope(options.query),
+          query_id: randomQueryId,
+        }),
+      command: (options) => client.command({ ...options, query: scope(options.query) }),
+    });
+    const result = await getActivityMetricSources(budgetStore, { ...window, userId: owner });
+    expect(result).toEqual([]);
+    await client.command({ query: "SYSTEM FLUSH LOGS" });
+    const logRows = await client.query({
+      query:
+        "SELECT read_bytes FROM system.query_log WHERE query_id = {queryId:String} AND type = 'QueryFinish'",
+      query_params: { queryId: randomQueryId },
+      format: "JSONEachRow",
+    });
+    const logged = (await logRows.json<{ read_bytes: string }>())[0];
+    // Two timestamp passes fit this budget; reading full tuples exceeds it.
+    expect(Number(logged?.read_bytes)).toBeLessThan(4 * 1024 * 1024);
+  });
+  it("inherits an upstream source tree while keeping Garmin delivery from real rows", async () => {
+    const upstreamId = randomUUID();
+    const sourceTree = buildActivitySourceTree(
+      { status: "resolved", memberActivityId: upstreamId, providerId: "strava", sourceName: null },
+      [
+        {
+          memberActivityId: upstreamId,
+          providerId: "strava",
+          externalId: "activity-tree-root",
+          subsource: null,
+          label: "Strava",
+          url: null,
+        },
+        {
+          memberActivityId: activityId,
+          providerId: "garmin",
+          externalId: "activity-tree-garmin",
+          subsource: null,
+          label: "Garmin",
+          url: null,
+        },
+      ],
+      [
+        {
+          upstreamMemberActivityId: upstreamId,
+          downstreamMemberActivityId: activityId,
+          field: "external_id",
+          value: "activity-tree-root",
+        },
+      ],
+    );
+    const metrics = await getActivityMetricSources(
+      store,
+      window,
+      { items: [], power: [] },
+      sourceTree,
+    );
+    const heartRate = metrics.find((metric) => metric.key === "heartRate");
+    expect(heartRate?.defaultSourceId).toBe("garmin");
+    expect(heartRate?.sources.find((source) => source.id === "garmin")).toMatchObject({
+      id: "garmin",
+      presentation: {
+        providerId: "strava",
+        attribution: { kind: "provider", providerId: "garmin" },
+      },
+    });
   });
   it("discovers decoded BLE temperature sources by device, independent of reception date", async () => {
     const metrics = await getActivityMetricSources(store, temperatureWindow);

@@ -699,6 +699,14 @@ describe("ActivityRepository stable activity id resolution", () => {
           undefined,
           sensorStore,
         ).getPowerZones(id, 250),
+      () =>
+        new ActivityRepository(
+          testContext.db,
+          TEST_USER_ID,
+          "UTC",
+          undefined,
+          sensorStore,
+        ).getMetricSources(id, 2),
     ];
 
     for (const call of calls) {
