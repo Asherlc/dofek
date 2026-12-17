@@ -6,7 +6,7 @@ import {
   QueryClientProvider,
   useMutation as useTanstackMutation,
 } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { climbingLogEntryFixture } from "../../../server/src/repositories/climbing-test-helpers.ts";
@@ -93,6 +93,7 @@ beforeEach(() => {
     mocks.strengthsInvalidate,
     mocks.attemptsInvalidate,
     mocks.suggestionsInvalidate,
+    mocks.findingsInvalidate,
     mocks.byIdInvalidate,
     mocks.streamInvalidate,
   ])
@@ -169,6 +170,34 @@ it("keeps attachment errors per entry and preserves mobile invalidations", async
   expect(mocks.attemptsInvalidate).toHaveBeenCalledWith();
   expect(mocks.byIdInvalidate).not.toHaveBeenCalled();
   expect(mocks.streamInvalidate).not.toHaveBeenCalled();
+});
+
+it("clears attachment pending state while insights findings refresh is still pending", async () => {
+  const findingsRefresh = { resolve: () => {} };
+  mocks.findingsInvalidate.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      findingsRefresh.resolve = resolve;
+    }),
+  );
+  const { result } = renderHook(() => useActivityClimbing("activity-1", true));
+  act(() => result.current.attachEntry("entry-1"));
+  const success = mocks.successCallbacks.get("attach");
+  if (!success) throw new Error("Expected hook-level mutation success callback");
+
+  await act(async () => {
+    void success(undefined, {
+      activityId: "activity-1",
+      climbingLogEntryId: "entry-1",
+    });
+  });
+  expect(mocks.findingsInvalidate).toHaveBeenCalledOnce();
+  try {
+    await waitFor(() =>
+      expect(result.current.attachmentStates["entry-1"]).toEqual({ pending: false, error: null }),
+    );
+  } finally {
+    findingsRefresh.resolve();
+  }
 });
 
 it("tracks overlapping entry failure, retry, and independent completion through TanStack", async () => {

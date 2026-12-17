@@ -25,12 +25,9 @@ export function ClimbingLogAttachment({
   const selectedActivity = activities.data?.find((activity) => activity.id === selectedActivityId);
   const attachment = trpc.climbing.attachClimbingLogEntry.useMutation({
     onSuccess: async (_result, input) => {
-      await Promise.all([
-        utils.climbing.locationMap.invalidate(),
-        utils.climbing.activityLogEntries.invalidate({
-          activityId: input.activityId,
-          responseVersion: 4,
-        }),
+      await utils.climbing.locationMap.invalidate();
+      void Promise.all([
+        utils.climbing.activityLogEntries.invalidate({ activityId: input.activityId }),
         utils.climbing.unattachedClimbingLogEntries.invalidate(),
         utils.climbing.sessionSummary.invalidate(),
         utils.mobileDashboard.trainingV2.invalidate(),
@@ -41,7 +38,7 @@ export function ClimbingLogAttachment({
         utils.activity.images.invalidate({ id: input.activityId }),
         utils.activity.list.invalidate(),
         utils.calendar.weekListV2.invalidate(),
-      ]);
+      ]).catch((error: unknown) => captureException(error));
       onClose();
     },
     onError: (error) => captureException(error),

@@ -2,6 +2,7 @@ import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { buildClimbingMapLocations, buildClimbingMapMarkers } from "@dofek/training/climbing-map";
 import { useMemo, useState } from "react";
 import { decodeClimbingLogEntriesResponse } from "../../../server/src/contracts/climbing-log-contracts.ts";
+import { captureException } from "../../lib/telemetry";
 import { trpc } from "../../lib/trpc";
 
 export function useActivityClimbing(activityId: string | undefined, enabled: boolean) {
@@ -32,22 +33,24 @@ export function useActivityClimbing(activityId: string | undefined, enabled: boo
   const attach = trpc.climbing.attachClimbingLogEntry.useMutation({
     onSuccess: async (_result, input) => {
       await Promise.all([
-        utils.activity.images.invalidate({ id: input.activityId }),
         utils.climbing.activityLogEntries.invalidate({
           activityId: input.activityId,
           responseVersion: 5,
         }),
+        utils.climbing.unattachedClimbingLogEntries.invalidate({
+          activityId: input.activityId,
+          responseVersion: 5,
+        }),
+      ]);
+      void Promise.all([
+        utils.activity.images.invalidate({ id: input.activityId }),
         utils.climbing.sessionSummary.invalidate(),
         utils.mobileDashboard.trainingV2.invalidate(),
         utils.climbing.volumeByGrade.invalidate(),
         utils.climbing.strengths.invalidate(),
         utils.climbing.attemptIncrease.invalidate(),
         utils.insights.findings.invalidate(),
-        utils.climbing.unattachedClimbingLogEntries.invalidate({
-          activityId: input.activityId,
-          responseVersion: 5,
-        }),
-      ]);
+      ]).catch((error: unknown) => captureException(error));
       setAttachmentStates((current) => ({
         ...current,
         [input.climbingLogEntryId]: { pending: false, error: null },
