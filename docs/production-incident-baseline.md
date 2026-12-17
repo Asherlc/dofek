@@ -463,6 +463,47 @@ to 237 ms. Production impact remains unverified. After release, compare
 uncached trends times and matching duration reads with the windows above.
 Other work in the same batch can still delay Overview.
 
+## 2026-12-17 (UTC) — Findings analysis repeated episode joins
+
+Two native `insights.findings` requests at 02:33:32.093 and 02:33:38.148 UTC
+took 2,399 ms and 918 ms. Their `sleepChangeMs` offsets were 2,391 ms and
+900 ms. Admission waits were 3 ms and 2 ms. ClickHouse analysis took 2,093 ms
+and 654 ms. Attachment completion can wait for findings. Overview reads
+findings. The specific screen for these requests is unknown.
+
+Both onset sources independently joined the same episode grouping. The
+[sleep episode query](../src/db/clickhouse-sleep-episodes.ts) now selects onset
+candidates by session and aggregates them in the existing final grouping,
+preserving winner rules. The [findings integration test](../packages/server/src/repositories/sleep-change-findings.integration.test.ts)
+checks the populated plan's join budget. Its plan went from 9 joins to at most
+7, and 18 tests passed. Across the last five matching synthetic reads (one per
+query, excluding retries), median analysis time fell from 327 ms to 168 ms and
+median elapsed time from 398 ms to 205 ms.
+
+Production effect is unverified. After release, compare `sleepChangeMs` and
+ClickHouse query analysis.
+
+## 2026-12-17 (UTC) — DOFEK-MOBILE-3M WHOOP secure connection failure
+
+- **Evidence and impact.** At 07:29 UTC, build `1797441889` on commit
+  `695544338` had one live pending upload. The URLSession error was
+  `NSURLErrorDomain` `-1200`. Its final transaction reported fetch only, no
+  secure-connection or request-start time, and zero request-header bytes. The
+  immediate CFNetwork SSL hints were domain `3` and code `-9816`, matching
+  `errSSLClosedNoNotify`. The same batch was confirmed recovered and retired at
+  07:30 UTC with matching `recoveredFromUploadAttemptId`. No missing data is
+  established.
+- **Cause and status.** The initiator and reason remain unresolved. The absent
+  phase timestamps do not establish where the failure occurred.
+- **Follow-up.** Native telemetry adds bounded phase and SSL-category labels
+  for this URL error and strips its original user info before reporting. This
+  is diagnostic only, with no deployment or mitigation claimed. On a
+  compatible build, compare these labels with the final transaction and
+  same-attempt recovery evidence. Apple references include [URLSession
+  transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics),
+  [secure connection failed](https://developer.apple.com/documentation/foundation/urlerror/secureconnectionfailed),
+  and [errSSLClosedNoNotify](https://developer.apple.com/documentation/security/errsslclosednonotify).
+
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength requests still built source links for every group
 
 - **Impact.** At 06:04 UTC the median of three Axiom connector requests each was 605 ms for Trends, 869 ms for activity search
@@ -44310,23 +44351,23 @@ on recurrence. The cause and frequency remain open.
 - **Evidence.** On `3d96bacbb`, dispatch failed at 05:14:39.622 UTC and backfill at 05:14:49.626 UTC. Both preceded the database memory kill at 05:14:50.591 UTC tracked in #3720. Both matched the new client timeout in [pg-pool 3.14.0](https://unpkg.com/pg-pool@3.14.0/index.js), distinct from expiration in the checkout queue.
 - **Cause and follow-up.** The trigger is unresolved. Sampled pool counts cannot show whether this worker stalled. The [dispatcher](../src/jobs/activity-image-outbox.ts) adds the step name, timeout category, duration and maximum timer lateness to failure reports. On recurrence, compare the delay with the step duration and corresponding connection trace. A delay can occur anywhere in the step. The diagnostic does not prevent another timeout.
 
-## 2026-12-17 (UTC) — DOFEK-MOBILE-3M WHOOP secure connection failure
+## 2026-12-17 (UTC) — Integration shard 5 timed out
 
-- **Evidence and impact.** At 07:29 UTC, build `1797441889` on commit
-  `695544338` had one live pending upload. The URLSession error was
-  `NSURLErrorDomain` `-1200`. Its final transaction reported fetch only, no
-  secure-connection or request-start time, and zero request-header bytes. The
-  immediate CFNetwork SSL hints were domain `3` and code `-9816`, matching
-  `errSSLClosedNoNotify`. The same batch was confirmed recovered and retired at
-  07:30 UTC with matching `recoveredFromUploadAttemptId`. No missing data is
-  established.
-- **Cause and status.** The initiator and reason remain unresolved. The absent
-  phase timestamps do not establish where the failure occurred.
-- **Follow-up.** Native telemetry adds bounded phase and SSL-category labels
-  for this URL error and strips its original user info before reporting. This
-  is diagnostic only, with no deployment or mitigation claimed. On a
-  compatible build, compare these labels with the final transaction and
-  same-attempt recovery evidence. Apple references include [URLSession
-  transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics),
-  [secure connection failed](https://developer.apple.com/documentation/foundation/urlerror/secureconnectionfailed),
-  and [errSSLClosedNoNotify](https://developer.apple.com/documentation/security/errsslclosednonotify).
+- **Impact.** CI blocked PR #3770. Product behavior was unchanged.
+- **Evidence.** The [failed job](https://github.com/Asherlc/dofek/actions/runs/50158759632/job/154718024410)
+  reported `The action 'Run pnpm exec vitest run --project integration --coverage --shard=5/5' has timed out after 12 minutes.`
+  Only unit assertions changed since the [passing job](https://github.com/Asherlc/dofek/actions/runs/50154148876/job/154663344197).
+  Each of the 62 completed files took longer from module.queued to module.end.
+  Their combined time rose from 438.146s to 729.770s, leaving 30 unfinished.
+  The top three rose from 223.937s to 388.643s. Case time across all 62 rose
+  from 325s to 576s, so module collection alone cannot explain the difference.
+- **Cause unresolved.** Runs 50145296586, 50154148876, 50161787854, 50163149964
+  and 50163584135 assigned the same 454 files. Shard 5 measured 466–651s of
+  suite work against a 545s estimate. Neither consistent imbalance nor runner
+  contention was established. The baseline and time limit remain unchanged.
+- **Follow-up.** The new [runner pressure readings](testing.md#duration-balanced-integration-shards)
+  help compare the next timeout with a passing run. They do not prevent it.
+- **Hosted validation.** In [run 50176834818](https://github.com/Asherlc/dofek/actions/runs/50176834818),
+  all five jobs emitted both readings and uploaded coverage. The timing merger
+  confirmed the same 454 file assignments. Test steps took 452–689 seconds
+  under the unchanged 720-second limit. This verifies the readings only.
