@@ -190,6 +190,31 @@ After release, compare aggregate durations and counts for that fixed label by me
   the publication intent before requesting reconciliation so a dispatch
   failure can retry without retaining that intent.
 
+## 2026-12-17 (UTC) — Activity PR blocked by native CI cleanup
+
+- **Impact.** [PR #3755](https://github.com/Asherlc/dofek/pull/3755)
+  remained blocked after its iOS archive and WHOOP simulator tests passed.
+  The [mobile gate](https://github.com/Asherlc/dofek/actions/runs/49860013285/job/153917106888)
+  and [CI gate](https://github.com/Asherlc/dofek/actions/runs/49860013285/job/153917314486)
+  both rejected the cancelled native job. Production was unaffected.
+- **Evidence.** On December 16, the [native job](https://github.com/Asherlc/dofek/actions/runs/49860013285/job/153642990831)
+  took over seven minutes each to record resources and show compiler cache
+  statistics. A [successful job](https://github.com/Asherlc/dofek/actions/runs/49859347926/job/153642547741)
+  took one second for each step on the same runner image with the same
+  restored DerivedData key. `Post Cache DerivedData` was the first failed
+  step. The original restore matched the primary key, so the
+  [pinned cache action](https://github.com/actions/cache/blob/55cc8345863c7cc4c66a329aec7e433d2d1c52a9/src/saveImpl.ts#L48-L55)
+  would skip the upload. The retained log ended before the failed step.
+  GitHub cancelled the job during cleanup with
+  `The job has exceeded the maximum execution time of 6h0m0s`.
+- **Recovery.** The [diagnostic job](https://github.com/Asherlc/dofek/actions/runs/49860013285/job/153994554217)
+  passed on another runner at the same revision, including cache and
+  cleanup. [Both gates passed](https://github.com/Asherlc/dofek/actions/runs/49860013285/attempts/2).
+  The runner image and restored cache key differed between attempts.
+  The trigger for the slowdown and the post step failure remains unknown.
+  If this recurs, compare step times with the last retained log timestamp
+  and inspect the archive artifact before changing build settings.
+
 ## 2026-12-14 (UTC) — PostgreSQL memory pressure interrupted an analytics build
 
 - **Impact and evidence.** At 04:40:43 UTC the kernel killed a PostgreSQL
