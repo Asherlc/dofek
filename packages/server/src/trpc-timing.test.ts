@@ -276,6 +276,46 @@ describe("TrpcTiming", () => {
     ]);
   });
 
+  it("serializes calendar read timing only on the procedure that recorded it", () => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    now = 1010;
+    timing.finishContext();
+    now = 1040;
+    const calendarState = {
+      path: "calendar.calendarData",
+      startedAt: 1015,
+      isQuery: true,
+      calendarReadMs: 12,
+    };
+    timing.recordProcedure(calendarState, true);
+    timing.recordProcedure({ path: "calendar.weekList", startedAt: 1016, isQuery: true }, true);
+
+    timing.finish(1000, 200);
+
+    expect(vi.mocked(logger.info).mock.calls[0]).toEqual([
+      "trpc.slow_request",
+      {
+        totalMs: 200,
+        contextMs: 10,
+        sessionMs: 0,
+        tailMs: 160,
+        omittedCount: 0,
+        procedures: JSON.stringify([
+          {
+            procedure: "calendar.calendarData",
+            offsetMs: 15,
+            durationMs: 25,
+            outcome: "ok",
+            calendarReadMs: 12,
+          },
+          { procedure: "calendar.weekList", offsetMs: 16, durationMs: 24, outcome: "ok" },
+        ]),
+      },
+    ]);
+  });
+
   it("omits unset syncStatus fields from the serialized summary", () => {
     let now = 3000;
     vi.spyOn(Date, "now").mockImplementation(() => now);

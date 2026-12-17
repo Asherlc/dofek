@@ -1,5 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { activeProcedure, type ProcedureTiming } from "../trpc-timing.ts";
 import { createTestCallerFactory } from "./test-helpers.ts";
 
 const repositoryResultMock = vi.hoisted(() => vi.fn());
@@ -121,6 +122,44 @@ describe("calendarRouter", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each(["success", "failure"] as const)(
+    "records calendar read duration on %s",
+    async (outcome) => {
+      let now = 100;
+      const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+      const failure = new Error("calendar read failed");
+      const db = {
+        execute: vi.fn(async () => {
+          now += 12;
+          if (outcome === "failure") throw failure;
+          return [];
+        }),
+      };
+      const state: ProcedureTiming = {
+        path: "calendar.calendarData",
+        startedAt: now,
+        isQuery: true,
+      };
+
+      try {
+        const result = activeProcedure.run(state, () =>
+          createCaller({ db, userId: "test", timezone: "UTC" }).calendarData({ days: 7 }),
+        );
+        if (outcome === "failure") {
+          await expect(result).rejects.toMatchObject({
+            code: "INTERNAL_SERVER_ERROR",
+            cause: failure,
+          });
+        } else {
+          await expect(result).resolves.toEqual([]);
+        }
+        expect(state.calendarReadMs).toBe(12);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    },
+  );
 
   describe("upcomingWorkouts", () => {
     const context = {

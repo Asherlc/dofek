@@ -21,6 +21,7 @@ export interface ProcedureTiming {
   isQuery: boolean;
   timing?: TrpcTiming;
   clickhouseReads?: ClickHouseReadTiming[];
+  calendarReadMs?: number;
   syncStatus?: SyncStatusTiming;
 }
 
@@ -108,6 +109,7 @@ export class TrpcTiming {
         durationMs,
         outcome,
         clickhouseReads: state.clickhouseReads,
+        calendarReadMs: state.calendarReadMs,
         syncStatus: state.syncStatus,
       })),
     );

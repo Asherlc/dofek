@@ -13,6 +13,7 @@ import { QueryStatePanel } from "../../components/QueryStatePanel.tsx";
 import { SportVolumeChart } from "../../components/SportVolumeChart.tsx";
 import { TrainingCalendar } from "../../components/TrainingCalendar.tsx";
 import { TrainingInsightsPanel } from "../../components/TrainingInsightsPanel.tsx";
+import { useDisplayWait } from "../../hooks/useDisplayWait.ts";
 import { minimumSelectedRangeQueryInput, selectedRangeQueryInput } from "../../lib/timeRange.ts";
 import { useTrainingDays } from "../../lib/trainingDaysContext.ts";
 import { filterTrainingInsights } from "../../lib/trainingInsights.ts";
@@ -35,6 +36,7 @@ export function TrainingOverview() {
     selectedRangeQueryInput(days),
     TRAINING_OVERVIEW_QUERY_OPTIONS,
   );
+  useDisplayWait("training-calendar", calendarData, calendarData.data != null);
   const insightsQuery = trpc.insights.compute.useQuery(
     { ...minimumSelectedRangeQueryInput(days, 90), endDate },
     TRAINING_OVERVIEW_QUERY_OPTIONS,

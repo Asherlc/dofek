@@ -31,6 +31,7 @@ const visibleWaitSurfaces = [
   "overview-findings",
   "activities",
   "activities-overview",
+  "training-calendar",
   "activity-photos",
 ] as const;
 

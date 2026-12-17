@@ -14,6 +14,11 @@ type MockInsightsQueryResult = {
 const mockInsightsQuery = vi.hoisted(() =>
   vi.fn<() => MockInsightsQueryResult>(() => ({ data: [], isLoading: false, error: null })),
 );
+const mockUseDisplayWait = vi.hoisted(() => vi.fn());
+const mockCalendarQuery = vi.hoisted<{
+  data: unknown[] | undefined;
+  isLoading: boolean;
+}>(() => ({ data: [], isLoading: false }));
 const state = vi.hoisted<{
   selectedDays: number | null;
   queryCalls: Array<{ name: string; input: unknown; options?: unknown }>;
@@ -28,6 +33,10 @@ const state = vi.hoisted<{
 
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => () => null,
+}));
+
+vi.mock("../../hooks/useDisplayWait.ts", () => ({
+  useDisplayWait: mockUseDisplayWait,
 }));
 
 vi.mock("../../lib/trainingDaysContext.ts", () => ({
@@ -80,7 +89,7 @@ vi.mock("../../lib/trpc.ts", () => ({
       calendarData: {
         useQuery: (input: unknown, options?: unknown) => {
           state.queryCalls.push({ name: "calendarData", input, options });
-          return { data: [], isLoading: false };
+          return mockCalendarQuery;
         },
       },
     },
@@ -114,6 +123,9 @@ describe("TrainingOverview training insights", () => {
   beforeEach(() => {
     mockInsightsQuery.mockClear();
     mockInsightsQuery.mockReturnValue({ data: [], isLoading: false, error: null });
+    mockUseDisplayWait.mockClear();
+    mockCalendarQuery.data = [];
+    mockCalendarQuery.isLoading = false;
     state.selectedDays = 90;
     state.queryCalls.length = 0;
     state.pmcData = { data: [], model: null };
@@ -122,6 +134,21 @@ describe("TrainingOverview training insights", () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("tracks the training calendar as usable when an empty result arrives", async () => {
+    mockCalendarQuery.data = undefined;
+    mockCalendarQuery.isLoading = true;
+    const TrainingOverview = await importTrainingOverview();
+    const view = render(<TrainingOverview />);
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("training-calendar", mockCalendarQuery, false);
+
+    mockCalendarQuery.data = [];
+    mockCalendarQuery.isLoading = false;
+    view.rerender(<TrainingOverview />);
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("training-calendar", mockCalendarQuery, true);
   });
 
   it("shows skeleton cards while insights are loading", async () => {

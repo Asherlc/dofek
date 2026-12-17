@@ -233,12 +233,12 @@ export default function ActivitiesScreen() {
     { dateRange: upcomingRange },
     { enabled: futureOnly },
   );
+  const showCalendar = showOverview && trainingTimeExpanded;
   const calendarQuery = trpc.calendar.calendarData.useQuery(
     { days: agendaRange.weeks * 7 },
     {
-      enabled: showOverview && trainingTimeExpanded,
-      placeholderData: (previousData) =>
-        previousData && previousData.length > 0 ? previousData : undefined,
+      enabled: showCalendar,
+      placeholderData: (previousData) => (previousData?.length ? previousData : undefined),
     },
   );
   const processingStatus = useProcessingStatus({ datasets: ["activity"] });
@@ -384,16 +384,17 @@ export default function ActivitiesScreen() {
   );
   const visibleOverview = showOverview ? overviewQuery : undefined;
   useDisplayWait("activities-overview", visibleOverview, trainingTotals != null);
+  const visibleCalendar = showCalendar ? calendarQuery : undefined;
+  useDisplayWait("training-calendar", visibleCalendar, visibleCalendar?.data != null);
   const showAgendaLoading = agendaDays.length === 0 && activeQuery.isLoading;
   const showRangeEmpty =
     agendaDays.length === 0 &&
     activeQuery.isSuccess &&
     !activeQuery.isFetching &&
     (futureOnly || pageData?.totalCount === 0);
-  // Exclude hidden queries from connection errors. The calendar is visible only when expanded.
   const visibleQueries = [
     ...(showOverview ? [overviewQuery] : []),
-    ...(showOverview && trainingTimeExpanded ? [calendarQuery] : []),
+    ...(visibleCalendar ? [visibleCalendar] : []),
     activeQuery,
     processingStatus,
     ...(!futureOnly && placeLookup ? [places] : []),

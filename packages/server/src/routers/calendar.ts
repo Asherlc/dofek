@@ -27,6 +27,7 @@ import {
   plannedWorkoutDaySchema,
 } from "../repositories/planned-workout-repository.ts";
 import { CacheTTL, cachedProtectedQuery, protectedProcedure, router } from "../trpc.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import { ensureProvidersRegistered } from "./sync-helpers.ts";
 
 const MAX_PLANNED_RANGE_INCLUSIVE_DAYS = 90;
@@ -104,7 +105,11 @@ export const calendarRouter = router({
     async ({ ctx, range }): Promise<CalendarDay[]> => {
       const repo = new CalendarRepository(ctx.db, ctx.userId, ctx.timezone);
       try {
-        const days = await repo.getCalendarData(range.days);
+        const startedAt = performance.now();
+        const days = await repo.getCalendarData(range.days).finally(() => {
+          const procedure = activeProcedure.getStore();
+          if (procedure) procedure.calendarReadMs = performance.now() - startedAt;
+        });
         return days.map((day) => day.toDetail());
       } catch (error) {
         captureException(error, { tags: { trpcPath: "calendar.calendarData" } });
