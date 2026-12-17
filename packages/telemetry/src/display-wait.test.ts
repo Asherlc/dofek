@@ -32,6 +32,9 @@ const visibleWaitSurfaces = [
   "activities",
   "activities-overview",
   "activity-photos",
+  "activity-rotation",
+  "activity-ghost",
+  "activity-performance-context",
 ] as const;
 
 const waitingFetch = {
@@ -449,5 +452,23 @@ describe("createDisplayWait visible wait surfaces", () => {
     inactive.setNow(1500);
     inactive.tracker.update({ state: "inactive", ...readySettle });
     expect(inactive.events).toEqual([]);
+  });
+
+  it("starts the context-only wait after stream settlement and interrupts it on exit", () => {
+    const { events, tracker, setNow } = setup("activity-performance-context");
+    tracker.update({ ...waitingFetch, state: "refresh" });
+    setNow(1500);
+    tracker.update(waitingFetch);
+    setNow(1850);
+    tracker.close();
+
+    expect(events).toEqual([
+      {
+        surface: "activity-performance-context",
+        state: "waiting",
+        outcome: "interrupted",
+        duration: "0.1-1s",
+      },
+    ]);
   });
 });

@@ -19,7 +19,13 @@ import {
   rotationReplay,
 } from "./ActivitySensorRotation.fixtures";
 
-const queries = vi.hoisted(() => ({ devices: vi.fn(), replay: vi.fn(), timeline: vi.fn() }));
+const queries = vi.hoisted(() => ({
+  devices: vi.fn(),
+  replay: vi.fn(),
+  timeline: vi.fn(),
+  useDisplayWait: vi.fn(),
+}));
+vi.mock("../../lib/useDisplayWait", () => ({ useDisplayWait: queries.useDisplayWait }));
 vi.mock("../../lib/trpc", () => ({
   trpc: {
     activitySensorRotation: {
@@ -87,6 +93,16 @@ describe("ActivitySensorRotation", () => {
     expect(screen.getByRole("button", { name: "Load rotation" })).toBeTruthy();
     expect(screen.queryByLabelText("Rotation timeline")).toBeNull();
     expect(queries.replay).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["pending", { data: undefined, isLoading: true, isFetching: true }, false],
+    ["cached", { data: rotationDevices, isLoading: false, isFetching: true }, true],
+  ] as const)("tracks the %s inventory wait", (_label, query, usable) => {
+    queries.devices.mockReturnValue(query);
+    render(<ActivitySensorRotation activityId={rotationActivityId} />);
+
+    expect(queries.useDisplayWait).toHaveBeenCalledWith("activity-rotation", query, usable);
   });
 
   it("cancels a pending continuous replay without showing a load error", async () => {

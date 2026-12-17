@@ -209,7 +209,13 @@ describe("ActivityDetailPage", () => {
       queryResult({ ...mockActivity, activityType: "climbing" }),
     );
     mockHeartRateContextQuery.mockReturnValue(queryResult(detailPageClimbingHeartRateContext));
+    displayWaitMocks.useDisplayWait.mockClear();
     renderWithUnits(<ActivityDetailPage />);
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activity-performance-context",
+      expect.objectContaining({ data: detailPageClimbingHeartRateContext }),
+      true,
+    );
     await waitFor(() =>
       expect(
         capturedOptions.some(
@@ -220,6 +226,26 @@ describe("ActivityDetailPage", () => {
             ),
         ),
       ).toBe(true),
+    );
+  });
+
+  it.each([
+    ["available", queryResult(mockStreamPoints), false],
+    ["missing", queryResult(undefined, { isLoading: true }), true],
+  ] as const)("tracks pending Performance context with a %s stream", (_state, stream, usable) => {
+    mockActivityByIdUseQuery.mockReturnValue(
+      queryResult({ ...mockActivity, activityType: "climbing" }),
+    );
+    mockStreamUseQuery.mockReturnValue(stream);
+    const pendingContext = queryResult(undefined, { isLoading: true });
+    mockHeartRateContextQuery.mockReturnValue(pendingContext);
+    displayWaitMocks.useDisplayWait.mockClear();
+    renderWithUnits(<ActivityDetailPage />);
+
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activity-performance-context",
+      pendingContext,
+      usable,
     );
   });
 

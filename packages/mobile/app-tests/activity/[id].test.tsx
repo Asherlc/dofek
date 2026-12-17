@@ -368,12 +368,47 @@ describe("ActivityDetailScreen", () => {
 
   it("shows surrounding HR readings supplied by the server for climbing", async () => {
     mocks.byIdQuery.mockReturnValue(defaultObserver(climbingActivity));
-    mocks.heartRateContextQuery.mockReturnValue(defaultObserver(surroundingClimbingHeartRate));
+    const cachedContext = defaultObserver(surroundingClimbingHeartRate);
+    mocks.heartRateContextQuery.mockReturnValue(cachedContext);
+    mockUseDisplayWait.mockClear();
     renderActivityDetail();
     openPerformance();
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "activity-performance-context",
+      cachedContext,
+      true,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "View Heart Rate data" }));
     expect(screen.getByText("91 bpm")).toBeDefined();
     expect(screen.getByText("92 bpm")).toBeDefined();
+  });
+
+  it("tracks Performance context only while selected and after the stream resolves", () => {
+    mocks.byIdQuery.mockReturnValue(defaultObserver(climbingActivity));
+    const pendingContext = { ...defaultObserver(undefined), isLoading: true, isFetching: true };
+    mocks.heartRateContextQuery.mockReturnValue(pendingContext);
+    mockUseDisplayWait.mockClear();
+    const view = renderActivityDetail();
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "activity-performance-context",
+      undefined,
+      false,
+    );
+
+    openPerformance();
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "activity-performance-context",
+      pendingContext,
+      false,
+    );
+
+    mocks.streamQuery.mockReturnValue({ ...defaultObserver(undefined), isLoading: true });
+    view.rerender(<ActivityDetailScreen />);
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "activity-performance-context",
+      pendingContext,
+      true,
+    );
   });
   it("opens lineage with actionable refresh errors in the real activity header", async () => {
     mocks.byIdQuery.mockReturnValue(

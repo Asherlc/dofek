@@ -1364,6 +1364,14 @@ Compare `waiting` with `refresh` and `inactive`. These measurements do not chang
 
 The [display tracker](../packages/telemetry/src/display-wait.ts) now reports `waiting` segments over 100 ms for Overview, Overview findings, Activities, the Activities summary and activity photos. Refresh and inactive segments on those screens are excluded, so background polling and hidden time do not count as visible waits. On Dec 15 UTC, the dashboard request took 117 ms (26 ms handler), the shared summary and status request took 375 ms without separate attribution, and photo requests took 101 and 118 ms. The prior one-second cutoff and missing summary and photo timers left visible impact unknown; these are request timings, not display durations. This telemetry-only change does not alter loading behavior. After release, group `client_display_wait` events by surface, state, outcome and duration bucket and verify the visible waits.
 
+## 2026-12-17 (UTC) — Activity detail waits need client-side attribution
+
+At 02:33:48 UTC, Axiom recorded a 3.26 s batch with overlapping reads for rotation inventory, Ghost Sessions, the chart stream and chart context. Server timings include polling, so the visible delay remains unknown.
+
+The [display tracker](../packages/telemetry/src/display-wait.ts) measures foreground fetches over 100 ms for mounted rotation and Ghost panels without cached data. For Performance, it measures context only while context alone keeps the initial chart loading. Processing polls and inactive time are excluded. Loading behavior is unchanged.
+
+After release, group `client_display_wait` events in web PostHog and mobile Axiom by surface, state, outcome and duration. A completed fetch can still show a processing message.
+
 ## 2026-12-04 — iOS dashboard connection loss triggered an issue alert
 
 - **Impact.** One production iOS user had a dashboard query fail on the

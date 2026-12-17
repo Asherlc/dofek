@@ -20,6 +20,8 @@ import {
 import { GhostMapLabelsSetting } from "./GhostMapLabelsSetting.tsx";
 import { GhostSessions } from "./GhostSessions.tsx";
 
+const useDisplayWaitSpy = vi.hoisted(() => vi.fn());
+vi.mock("../hooks/useDisplayWait.ts", () => ({ useDisplayWait: useDisplayWaitSpy }));
 vi.mock("maplibre-gl", async () => (await import("../lib/maplibre-test-helpers.ts")).maplibreMock);
 vi.mock("maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url", () => ({
   default: "/maplibre-worker.js",
@@ -496,6 +498,7 @@ it("renders ready first-visit geometry and elapsed without querying or offering 
 });
 
 it("prepares a processing activity without asking for comparisons or consent", async () => {
+  useDisplayWaitSpy.mockClear();
   const fetchResponse = vi.fn<typeof fetch>(async () =>
     ghostResponse({
       availability: "processing",
@@ -509,6 +512,16 @@ it("prepares a processing activity without asking for comparisons or consent", a
   renderGhost(fetchResponse);
   expect(await screen.findByLabelText("Preparing Ghost Sessions.")).toBeVisible();
   expect(fetchResponse).toHaveBeenCalledOnce();
+  expect(useDisplayWaitSpy).toHaveBeenCalledWith(
+    "activity-ghost",
+    expect.objectContaining({ data: undefined, isLoading: true }),
+    false,
+  );
+  expect(useDisplayWaitSpy).toHaveBeenCalledWith(
+    "activity-ghost",
+    expect.objectContaining({ data: expect.objectContaining({ availability: "processing" }) }),
+    true,
+  );
 });
 
 it("withdraws named sections immediately, even while the last Get response still contains names", async () => {

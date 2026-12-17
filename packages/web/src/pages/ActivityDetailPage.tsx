@@ -169,6 +169,11 @@ function ActivityDetail({ id }: { id: string }) {
       : undefined,
     !initialChartPending && stream.data != null,
   );
+  useDisplayWait(
+    "activity-performance-context",
+    detail.data != null ? heartRateContext : undefined,
+    !metrics.waitingForContextOnly,
+  );
 
   if (detail.isLoading) {
     return (

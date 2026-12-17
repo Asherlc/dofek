@@ -32,6 +32,9 @@ const VISIBLE_WAIT_SURFACES = [
   "activities",
   "activities-overview",
   "activity-photos",
+  "activity-rotation",
+  "activity-ghost",
+  "activity-performance-context",
 ] as const;
 
 type VisibleWaitSurface = (typeof VISIBLE_WAIT_SURFACES)[number];

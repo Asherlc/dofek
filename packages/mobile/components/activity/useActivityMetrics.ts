@@ -147,6 +147,7 @@ export function useActivityMetrics(
   return {
     metricSources,
     initialChartPending,
+    waitingForContextOnly: sourcesResolved && !streamMissing && contextMissing,
     sources,
     sourceControls,
     stream,
