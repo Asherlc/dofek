@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
+import { executeWithSchema } from "../lib/typed-sql.ts";
 import { makeSensorStore } from "./activity-calendar-test-helpers.ts";
 import { countActivityOriginCalls } from "./activity-origin-call-test-helpers.ts";
 import { ActivityOverviewRepository } from "./activity-overview-repository.ts";
@@ -27,6 +29,8 @@ describe("activity visibility query work", () => {
       (id, group_id, user_id, provider_id, external_id, canonical_type, provider_type,
         started_at, ended_at, local_time_source, start_utc_offset_minutes, deleted_at, provider_absent_at)
       VALUES
+        (${randomUUID()}, ${randomUUID()}, ${TEST_USER_ID}, 'activity-query-test', 'history',
+          'climbing', 'climbing', '2020-01-01T05:00:00Z', '2020-01-01T06:00:00Z', 'unknown', NULL, NULL, NULL),
         (${randomUUID()}, ${visibleGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'first',
           'climbing', 'climbing', '2026-11-16T05:00:00Z', '2026-11-16T06:00:00Z', 'provider_offset', -420, NULL, NULL),
         (${randomUUID()}, ${visibleGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'second',
@@ -115,6 +119,18 @@ describe("activity visibility query work", () => {
       );
       await repository.getActivityOverview({ weeks: 1, endDate: "2026-11-21" });
       expect(executeSpy).toHaveBeenCalledTimes(1);
+      const query = executeSpy.mock.calls[0]?.[0];
+      if (!query || typeof query === "string") throw new Error("Expected overview SQL");
+      const plan = await executeWithSchema(
+        context.db,
+        z.object({ "QUERY PLAN": z.string() }),
+        sql`EXPLAIN (ANALYZE, TIMING OFF) ${query}`,
+      );
+      const lines = plan.map((row) => row["QUERY PLAN"].trim());
+      const ranked = lines.indexOf("CTE ranked");
+      expect(ranked).toBeGreaterThanOrEqual(0);
+      // Only three live members in this owner's two candidate groups need ranking.
+      expect(lines[ranked + 1]).toMatch(/actual rows=3(?:\.0+)? loops=1[)]/);
       expect(vi.mocked(sensorStore.query).mock.calls[0]?.[2]).toMatchObject({
         activityIds: [visibleGroupId, providerAbsentGroupId],
       });
@@ -124,5 +140,38 @@ describe("activity visibility query work", () => {
     } finally {
       executeSpy.mockRestore();
     }
+  });
+
+  it("bounds overview groups by live local-date members before resolving their canonical start", async () => {
+    const firstGroupId = randomUUID();
+    const secondGroupId = randomUUID();
+    const shiftedGroupId = randomUUID();
+    const firstActivityId = randomUUID();
+    const secondActivityId = randomUUID();
+    const shiftedOlderActivityId = randomUUID();
+    const shiftedLiveActivityId = randomUUID();
+    await context.db.execute(sql`INSERT INTO fitness.activity
+      (id, group_id, user_id, provider_id, external_id, canonical_type, provider_type,
+        started_at, ended_at, local_time_source, start_utc_offset_minutes, deleted_at, provider_absent_at)
+      VALUES
+        (${firstActivityId}, ${firstGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'window-first',
+          'climbing', 'climbing', '2027-02-28T12:00:00Z', NULL, 'provider_offset', 840, NULL, NULL),
+        (${secondActivityId}, ${secondGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'window-second',
+          'climbing', 'climbing', '2027-03-15T03:00:00Z', NULL, 'provider_offset', -420, NULL, NULL),
+        (${shiftedOlderActivityId}, ${shiftedGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'window-shifted-old',
+          'climbing', 'climbing', '2027-02-01T12:00:00Z', NULL, 'unknown', NULL, NULL, NULL),
+        (${shiftedLiveActivityId}, ${shiftedGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'window-shifted-live',
+          'climbing', 'climbing', '2027-03-12T12:00:00Z', NULL, 'unknown', NULL, NULL, NULL)`);
+
+    const sensorStore = makeSensorStore([[], []]);
+    const repository = new ActivityOverviewRepository(context.db, TEST_USER_ID, "UTC", sensorStore);
+    await repository.getActivityOverview({ weeks: 1, endDate: "2027-03-14" });
+
+    expect(vi.mocked(sensorStore.query).mock.calls[0]?.[2]).toMatchObject({
+      activityIds: [secondGroupId, firstGroupId],
+    });
+    expect(vi.mocked(sensorStore.query).mock.calls[1]?.[2]).toMatchObject({
+      activityIds: [secondGroupId],
+    });
   });
 });
