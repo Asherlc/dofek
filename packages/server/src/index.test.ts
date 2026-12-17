@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
 import http from "node:http";
+import { PassThrough } from "node:stream";
 import { TRPCError } from "@trpc/server";
 import express from "express";
 import { beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
@@ -1092,29 +1093,55 @@ describe("createApp", () => {
   });
 
   it.each([
-    { label: "plain 100ms", path: "/logos/synthetic-logo.svg?v=synthetic-secret", total: 100 },
-    { label: "plain 101ms", path: "/logos/synthetic-logo.svg?v=synthetic-secret", total: 101 },
+    {
+      label: "plain 100ms",
+      path: "/logos/synthetic-logo.svg?v=synthetic-secret",
+      total: 100,
+      firstChunk: null,
+    },
+    {
+      label: "plain 101ms",
+      path: "/logos/synthetic-logo.svg?v=synthetic-secret",
+      total: 101,
+      firstChunk: null,
+    },
     {
       label: "encoded separator",
       path: `/logos${encodeURIComponent("/")}synthetic-logo.svg?v=synthetic-secret`,
       total: 101,
+      firstChunk: null,
     },
     {
       label: "encoded prefix",
       path: "/%6C%6F%67%6F%73/synthetic-logo.svg?v=synthetic-secret",
       total: 101,
+      firstChunk: null,
     },
     {
       label: "parent segment",
       path: "/synthetic/../logos/synthetic-logo.svg?v=synthetic-secret",
       total: 101,
+      firstChunk: null,
     },
     {
       label: "encoded parent segment",
       path: "/synthetic/%2e%2e/logos/synthetic-logo.svg?v=synthetic-secret",
       total: 101,
+      firstChunk: null,
     },
-  ])("logs exact logo phase timings only above 100ms total for $label", async ({ path, total }) => {
+    {
+      label: "early first chunk",
+      path: "/logos/synthetic-logo.svg",
+      total: 150,
+      firstChunk: 80,
+    },
+    {
+      label: "late first chunk",
+      path: "/logos/synthetic-logo.svg",
+      total: 150,
+      firstChunk: 120,
+    },
+  ])("logs logo timings above 100ms for $label", async ({ path, total, firstChunk }) => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     let elapsed = 0;
     const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000 + elapsed);
@@ -1123,8 +1150,18 @@ describe("createApp", () => {
       .mockImplementation((_root, options) => (_req: express.Request, res: express.Response) => {
         elapsed = 60;
         options?.setHeaders?.(res, _req.url, statSync(import.meta.filename));
+        if (firstChunk === null) {
+          elapsed = total;
+          res.status(200).end();
+          return;
+        }
+        const file = new PassThrough();
+        file.pipe(res);
+        elapsed = firstChunk;
+        file.write("first");
+        elapsed = 130;
+        file.end("last");
         elapsed = total;
-        res.status(200).end();
       });
     try {
       const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
@@ -1142,6 +1179,7 @@ describe("createApp", () => {
       expect(logoLog?.[1]).toEqual({
         logo_to_static_ms: 0,
         logo_lookup_ms: 60,
+        ...(firstChunk !== null ? { logo_first_chunk_ms: firstChunk - 60 } : {}),
         logo_transfer_ms: total - 60,
       });
     } else {
