@@ -197,9 +197,10 @@ export class ActivitiesCalendarRepository extends BaseRepository {
             ) AS last_processed_at,
             toString(${activityDate}) AS local_date
           FROM analytics.deduped_activities AS activity FINAL
-          LEFT JOIN analytics.activity_summary asum
+          LEFT JOIN analytics.activity_summary_rows AS asum FINAL
             ON asum.user_id = activity.user_id
            AND asum.activity_id = activity.activity_id
+           AND asum.is_deleted = 0
           WHERE activity.user_id = {userId:UUID}
             AND activity.is_deleted = 0
             AND (activity.ended_at IS NOT NULL OR activity.provider_type = 'climbing_log')
