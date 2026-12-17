@@ -385,13 +385,10 @@ final class WhoopBleBackgroundUploader: NSObject {
     }
 
     private func record(_ error: Error, outcome: WhoopUploadOutcome? = nil, reportToSentry: Bool = true) {
-        lastError = error.localizedDescription
-        guard reportToSentry else { return }
-        if let outcome {
-            reportError(WhoopUploadTelemetry.adding(outcome.sentryData, to: error))
-        } else {
-            reportError(error)
-        }
+        let reportedError: Error = outcome.map { WhoopUploadTelemetry.adding($0.sentryData, to: error) } ?? error
+        lastError = WhoopUploadOutcome.isSecureConnectionFailure(error as NSError)
+            ? reportedError.localizedDescription : error.localizedDescription
+        if reportToSentry { reportError(reportedError) }
     }
     private func identity(_ batch: WhoopStoredBatch) -> String { batch.generation + "." + batch.id }
     private func removeBodies() throws {

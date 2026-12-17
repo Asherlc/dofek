@@ -44309,3 +44309,24 @@ on recurrence. The cause and frequency remain open.
 - **Impact.** Dispatch and backfill each failed once. The effect on users is unknown.
 - **Evidence.** On `3d96bacbb`, dispatch failed at 05:14:39.622 UTC and backfill at 05:14:49.626 UTC. Both preceded the database memory kill at 05:14:50.591 UTC tracked in #3720. Both matched the new client timeout in [pg-pool 3.14.0](https://unpkg.com/pg-pool@3.14.0/index.js), distinct from expiration in the checkout queue.
 - **Cause and follow-up.** The trigger is unresolved. Sampled pool counts cannot show whether this worker stalled. The [dispatcher](../src/jobs/activity-image-outbox.ts) adds the step name, timeout category, duration and maximum timer lateness to failure reports. On recurrence, compare the delay with the step duration and corresponding connection trace. A delay can occur anywhere in the step. The diagnostic does not prevent another timeout.
+
+## 2026-12-17 (UTC) — DOFEK-MOBILE-3M WHOOP secure connection failure
+
+- **Evidence and impact.** At 07:29 UTC, build `1797441889` on commit
+  `695544338` had one live pending upload. The URLSession error was
+  `NSURLErrorDomain` `-1200`. Its final transaction reported fetch only, no
+  secure-connection or request-start time, and zero request-header bytes. The
+  immediate CFNetwork SSL hints were domain `3` and code `-9816`, matching
+  `errSSLClosedNoNotify`. The same batch was confirmed recovered and retired at
+  07:30 UTC with matching `recoveredFromUploadAttemptId`. No missing data is
+  established.
+- **Cause and status.** The initiator and reason remain unresolved. The absent
+  phase timestamps do not establish where the failure occurred.
+- **Follow-up.** Native telemetry adds bounded phase and SSL-category labels
+  for this URL error and strips its original user info before reporting. This
+  is diagnostic only, with no deployment or mitigation claimed. On a
+  compatible build, compare these labels with the final transaction and
+  same-attempt recovery evidence. Apple references include [URLSession
+  transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics),
+  [secure connection failed](https://developer.apple.com/documentation/foundation/urlerror/secureconnectionfailed),
+  and [errSSLClosedNoNotify](https://developer.apple.com/documentation/security/errsslclosednonotify).

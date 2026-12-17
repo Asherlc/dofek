@@ -866,6 +866,22 @@ origin response times, Ray ID, and publication events before attributing a
 stall to DNS, connection establishment, TLS, or the server. The client phases
 alone cannot make that attribution.
 
+For `NSURLErrorDomain` / `NSURLErrorSecureConnectionFailed`, inspect the
+bounded `secureConnectionPhase` and `secureConnectionErrorCategory` labels.
+The phase is the last milestone reported by the final URLSession transaction.
+`missing_transaction` means transaction metrics were unavailable, while
+`no_phase` means metrics existed without any observed milestone. The
+`closed_without_notify` category means the immediate CFNetwork error carried
+the SSL stream domain and `errSSLClosedNoNotify` code. Other categories remain
+coarse labels and do not identify the cause. In the attempt log, filter the
+native error with `tags[transportErrorCode,number]:-1200`. Compare the matching
+attempt with origin timing and recovery/retirement evidence. The native report
+removes the original user info for this error before reporting it.
+
+Apple documents [URLSession task metrics](https://developer.apple.com/documentation/foundation/urlsessiontaskmetrics)
+and [transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics).
+See Apple's [secure connection failed error](https://developer.apple.com/documentation/foundation/urlerror/secureconnectionfailed).
+
 When Cloudflare request logs are available, use the Ray ID recorded at the
 origin to look up the edge and origin response statuses. The origin can only
 record requests that reach it. Traefik access logs cover server errors.
