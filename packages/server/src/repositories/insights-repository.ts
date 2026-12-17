@@ -1,5 +1,6 @@
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
+import { z } from "zod";
 import type { AccessWindow } from "../billing/entitlement.ts";
 import { computeInsights } from "../insights/engine.ts";
 import {
@@ -26,6 +27,11 @@ import {
   dailyMetricsWithSpo2ClickHouseCte,
 } from "./daily-metrics-spo2-query.ts";
 import { fetchRestingHeartRateRows } from "./resting-heart-rate-query.ts";
+
+const timedNutritionRowSchema = nutritionRowSchema.extend({
+  date: nutritionRowSchema.shape.date.nullable(),
+  database_elapsed_ms: z.number(),
+});
 
 export class InsightsRepository {
   readonly #db: Pick<Database, "execute">;
@@ -134,25 +140,39 @@ export class InsightsRepository {
   async #fetchNutrition(endDate: string, days: RangeDays) {
     const startedAt = performance.now();
     let success = false;
+    let databaseDurationMs = 0;
     try {
       const rows = await executeWithSchema(
         this.#db,
-        nutritionRowSchema,
-        sql`SELECT date, calories, protein_g, carbs_g, fat_g, fiber_g, water_ml
-          FROM fitness.v_nutrition_daily
-          WHERE user_id = ${this.#userId}
-            AND resolution_status = 'available'
-            ${dateWindowStartPredicate(sql`date`, endDate, days)}
-            AND date <= ${dateWindowEnd(endDate)}
-          ORDER BY date ASC`,
+        timedNutritionRowSchema,
+        // Keep one row so PostgreSQL still returns timing when nutrition is empty.
+        sql`SELECT daily.*,
+              (EXTRACT(EPOCH FROM clock_timestamp() - transaction_timestamp()) * 1000)::double precision
+                AS database_elapsed_ms
+          FROM (SELECT 1) AS anchor
+          LEFT JOIN (
+            SELECT date, calories, protein_g, carbs_g, fat_g, fiber_g, water_ml
+            FROM fitness.v_nutrition_daily
+            WHERE user_id = ${this.#userId}
+              AND resolution_status = 'available'
+              ${dateWindowStartPredicate(sql`date`, endDate, days)}
+              AND date <= ${dateWindowEnd(endDate)}
+          ) AS daily ON TRUE
+          ORDER BY daily.date ASC`,
       );
+      const nutrition: z.infer<typeof nutritionRowSchema>[] = [];
+      for (const { date, database_elapsed_ms, ...row } of rows) {
+        databaseDurationMs = Math.max(databaseDurationMs, database_elapsed_ms);
+        if (date !== null) nutrition.push({ date, ...row });
+      }
       success = true;
-      return rows;
+      return nutrition;
     } finally {
       logger.info("insights.nutrition_read", {
         event: "insights.nutrition_read",
         outcome: success ? "success" : "failure",
         durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        ...(success ? { databaseDurationMs: Math.round(databaseDurationMs) } : {}),
       });
     }
   }
