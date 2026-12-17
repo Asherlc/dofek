@@ -200,6 +200,26 @@ After release, compare aggregate durations and counts for that fixed label by me
   has been applied, so the delay may recur.
 - **Follow-up.** `sync.syncStatus` now records bounded per-call phase timings (`lookupMs`, `progressMs`, `invalidateMs`, and normalized `status`) in the slow-request summary, omitting unattempted fields and excluding identifiers, user data, provider names, error messages, and progress values. See the [status handler](../packages/server/src/routers/sync.ts) and [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests). At the next occurrence, compare the two calls against shared setup and siblings.
 
+## 2026-12-17 (UTC) — Slow activity image member lookup
+
+- **Evidence and impact.** Native thumbnail and detail photo waits were observed
+  from 02:32:30 to 02:34 UTC across 29 `activity.images.timing` events. Member
+  lookup had a 111 ms median. Signing stayed below 1 ms. The resolved activity
+  ID lookup was inexpensive, while the full `fitness.v_activity` sensor query
+  processed unrelated groups.
+- **Fix.** Owned groups without revisions, provider-absent members, or date
+  boundary ambiguity use an indexed member lookup. Existing canonical window
+  handling remains in place for exceptional groups. In a synthetic fixture
+  with 500 unrelated groups, peak rows fell from 1010 to 2, shared hit blocks
+  from 1559 to 3, and membership-statement time from 5.557 ms to 0.044 ms.
+  The [integration test](../packages/server/src/repositories/activity-image-members.integration.test.ts)
+  covers the targeted query shape.
+- **Remaining risk.** Complex groups still use the full canonical window query
+  and retain its higher cost. This change has not been confirmed in a release.
+- **Follow-up.** After release, compare the same `activity.images.timing`
+  signal to confirm member lookup latency improved and check whether complex
+  groups remain a material contributor.
+
 ## 2026-12-13 (UTC) — PostgreSQL ran out of memory during an Insights read
 
 - **Symptoms and evidence.** At 03:51:44 UTC a 2 GiB memory limit killed a

@@ -585,6 +585,68 @@ describe("ActivityRepository", () => {
       );
     }
 
+    it("shares concurrent membership-only requests and cleans up", async () => {
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce([
+          {
+            requested_id: "member-id",
+            resolved_group_id: "group-id",
+            resolution_kind: "member",
+          },
+        ])
+        .mockResolvedValueOnce([{ member_activity_ids: ["member-a", "member-b"] }]);
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      const results = await Promise.all([
+        makeSharedRepository(execute, requests).getActivityMemberIds("member-id"),
+        makeSharedRepository(execute, requests).getActivityMemberIds("member-id"),
+      ]);
+
+      expect(results).toEqual([
+        ["member-a", "member-b"],
+        ["member-a", "member-b"],
+      ]);
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(requests.size).toBe(0);
+    });
+
+    it("shares membership read failures and retries after cleanup", async () => {
+      const failure = new Error("synthetic membership failure");
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce([
+          {
+            requested_id: "member-id",
+            resolved_group_id: "group-id",
+            resolution_kind: "member",
+          },
+        ])
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValueOnce([{ member_activity_ids: ["member-a", "member-b"] }]);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const repository = makeSharedRepository(execute, requests);
+
+      const settled = await Promise.allSettled([
+        repository.getActivityMemberIds("member-id"),
+        makeSharedRepository(execute, requests).getActivityMemberIds("member-id"),
+      ]);
+
+      expect(settled).toEqual([
+        { status: "rejected", reason: failure },
+        { status: "rejected", reason: failure },
+      ]);
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(requests.size).toBe(0);
+
+      await expect(repository.getActivityMemberIds("member-id")).resolves.toEqual([
+        "member-a",
+        "member-b",
+      ]);
+      expect(execute).toHaveBeenCalledTimes(3);
+      expect(requests.size).toBe(0);
+    });
+
     it("shares one in-flight lookup for identical concurrent consumers in one request", async () => {
       const execute = vi.fn().mockResolvedValue([]);
       const requests: ActivitySensorWindowRequests = new Map();

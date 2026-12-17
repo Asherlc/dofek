@@ -74,12 +74,14 @@ const vo2MaxEstimateSchema = z.object({
   vo2max: z.coerce.number(),
 });
 
-// ---------------------------------------------------------------------------
-// Domain models
-// ---------------------------------------------------------------------------
+type ActivitySensorWindowRequest = {
+  resolution: Promise<ActivityIdResolution | null>;
+  window?: Promise<ActivitySensorWindow | null>;
+  members?: Promise<string[] | null>;
+};
 
-/** In-flight sensor-window lookups shared by identical reads within one request. */
-export type ActivitySensorWindowRequests = Map<string, Promise<ActivitySensorWindow | null>>;
+/** In-flight activity lookups shared by identical reads within one request. */
+export type ActivitySensorWindowRequests = Map<string, ActivitySensorWindowRequest>;
 
 export interface ActivitySensorStore extends ActivitySensorReadStore {
   getPowerCurveSamples(
@@ -114,10 +116,6 @@ export interface ActivitySensorStore extends ActivitySensorReadStore {
   ): Promise<Array<{ duration_seconds: number; best_pace: number; activity_date: string }>>;
   refreshBodyMeasurements(): Promise<void>;
 }
-
-// ---------------------------------------------------------------------------
-// Repository
-// ---------------------------------------------------------------------------
 
 /** Factory for repositories that need activity visibility helpers without a sensor store. */
 export function activityRepositoryFor(
@@ -562,26 +560,34 @@ export class ActivityRepository extends BaseRepository {
 
   /** Resolves any visible member ID to its owned canonical activity sensor window. */
   async findSensorWindow(activityId: string): Promise<ActivitySensorWindow | null> {
-    const requests = this.#sensorWindowRequests;
-    if (!requests) return this.#findSensorWindow(activityId);
+    const { entry, cleanup } = this.#activityRequest(activityId);
+    entry.window ??= entry.resolution
+      .then((resolution) => this.#findSensorWindow(resolution))
+      .finally(() => cleanup("window"));
+    return entry.window;
+  }
 
+  #activityRequest(activityId: string) {
+    const requests = this.#sensorWindowRequests;
     const accessScope =
       this.accessWindow.kind === "full"
         ? "full"
         : `limited:${this.accessWindow.startDate}:${this.accessWindow.endDateExclusive}`;
     const key = `${this.userId}\n${this.timezone}\n${accessScope}\n${activityId}`;
-    const existing = requests.get(key);
-    if (existing) return existing;
-
-    const pending = this.#findSensorWindow(activityId).finally(() => {
-      requests.delete(key);
-    });
-    requests.set(key, pending);
-    return pending;
+    const entry: ActivitySensorWindowRequest = requests?.get(key) ?? {
+      resolution: this.#resolveActivityId(activityId),
+    };
+    requests?.set(key, entry);
+    const cleanup = (kind: "window" | "members") => {
+      entry[kind] = undefined;
+      if (!entry.window && !entry.members) requests?.delete(key);
+    };
+    return { entry, cleanup };
   }
 
-  async #findSensorWindow(activityId: string): Promise<ActivitySensorWindow | null> {
-    const resolution = await this.#resolveActivityId(activityId);
+  async #findSensorWindow(
+    resolution: ActivityIdResolution | null,
+  ): Promise<ActivitySensorWindow | null> {
     if (!resolution) return null;
     const rows = await this.query(
       activitySensorWindowRowSchema,
@@ -610,9 +616,19 @@ export class ActivityRepository extends BaseRepository {
   }
 
   async getActivityMemberIds(activityId: string): Promise<string[] | null> {
-    const window = await this.findSensorWindow(activityId);
-    if (!window) return null;
-    return window.memberActivityIds;
+    const { entry, cleanup } = this.#activityRequest(activityId);
+    entry.members ??= entry.resolution
+      .then(async (resolution) => {
+        if (!resolution) return null;
+        if (entry.window) return (await entry.window)?.memberActivityIds ?? null;
+        const simpleMembers = await this.#visibilityRepository.trySimpleMemberIds(
+          resolution.resolved_group_id,
+        );
+        if (simpleMembers) return simpleMembers;
+        return (await this.findSensorWindow(activityId))?.memberActivityIds ?? null;
+      })
+      .finally(() => cleanup("members"));
+    return entry.members;
   }
 
   /** Delete an activity by ID. */
