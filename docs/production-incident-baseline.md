@@ -1641,6 +1641,14 @@ For `trpc.slow_request`, parse `procedures` and inspect optional `foodByDate` ti
   request succeeds after a reproduced connection drop, check PostHog for the
   count, and check Sentry for recurrence from the new release. [Reporting policy](sentry.md#handled-operational-failures)
 
+## 2026-12-17 (UTC) — Activity detail waits need client-side attribution
+
+At 02:33:48 UTC, Axiom recorded a 3.26 s batch with overlapping reads for rotation inventory, Ghost Sessions, the chart stream and chart context. Server timings include polling, so the visible delay remains unknown.
+
+The [display tracker](../packages/telemetry/src/display-wait.ts) measures foreground fetches over 100 ms for mounted rotation and Ghost panels without cached data. For Performance, it measures context only while context alone keeps the initial chart loading. Processing polls and inactive time are excluded. Loading behavior is unchanged.
+
+After release, group `client_display_wait` events in web PostHog and mobile Axiom by surface, state, outcome and duration. A completed fetch can still show a processing message.
+
 ## 2026-11-30 — Provider failure counters absent from Axiom
 
 - **Impact.** Operators could investigate provider errors in production logs
