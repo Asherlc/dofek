@@ -525,6 +525,12 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   An abort inside the callback should show elapsed `tool_ms` without
   `post_tool_ms`.
 
+## 2026-12-17 (UTC) — MCP activity search lacked timing inside the tool
+
+- **Evidence.** At 22:33:35.578 UTC on web release `d0e37365a`, one successful interactive `search_activities` request took 661 ms over HTTP. Axiom recorded 660 ms in `mcp.request`, with 20 ms before the callback, 626 ms inside and 15 ms after. The client waited for the result. Human presence is unknown. Four queue waits were each below 1 ms and no child spans were retained. The cause inside the callback remains unknown.
+- **Change.** The existing terminal log adds rounded milliseconds only for stages reached. Access covers setup through the access window, repository time includes visibility and any second lookup, and preparation includes optional enrichment and formatting. An abort measures through disconnect. The shared error handler reports failures once without the previous filter details. Search behavior is unchanged.
+- **Next check.** After release, filter `dofek-logs` to `mcp.request` for `search_activities` on the new build. Compare `search_access_ms`, `search_repository_ms` and `search_prepare_ms` against `tool_ms` under `attributes.custom` on the next slow completion. Investigate the largest stage before tuning. These timings alone cannot identify a particular query.
+
 ## 2026-12-15 (UTC) — MCP authorize lacked navigation and CIMD fetch breakdown
 
 - **Symptoms.** Slow `/authorize` starts on release `3d96bacbb` could not be attributed: no timing event was live to separate local storage, issuer processing, and the outbound CIMD metadata fetch, nor browser navigation from programmatic automation.

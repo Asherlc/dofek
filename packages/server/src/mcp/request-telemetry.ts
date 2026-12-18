@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { type McpServer, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import type { ActivitySearchTiming } from "../repositories/activity-list-repository.ts";
 
 const protocolVersions = new Set(SUPPORTED_PROTOCOL_VERSIONS);
 const maxClientCorrelationIds = 1_024;
@@ -102,9 +103,10 @@ export interface McpToolsListResponseTelemetry {
   tool_schema_valid?: boolean;
 }
 
-interface McpToolCallbackTiming {
+export interface McpToolCallbackTiming {
   startedAt: number;
   endedAt?: number;
+  search?: ActivitySearchTiming;
 }
 
 // One stateless McpServer is created per POST, so the server instance keys this request's timing.
@@ -122,14 +124,36 @@ export function mcpToolTiming(
   server: McpServer | undefined,
   requestStartedAt: number,
   endedAt: number,
-): { pre_tool_ms?: number; tool_ms?: number; post_tool_ms?: number } {
+) {
   if (!server) return {};
   const timing = mcpToolCallbackTimings.get(server);
   if (!timing) return {};
+  const end = timing.endedAt ?? endedAt;
   return {
     pre_tool_ms: Math.round(timing.startedAt - requestStartedAt),
-    tool_ms: Math.round((timing.endedAt ?? endedAt) - timing.startedAt),
+    tool_ms: Math.round(end - timing.startedAt),
     ...(timing.endedAt !== undefined ? { post_tool_ms: Math.round(endedAt - timing.endedAt) } : {}),
+    ...searchTiming(timing, end),
+  };
+}
+
+function searchTiming(timing: McpToolCallbackTiming, end: number) {
+  const search = timing.search;
+  if (!search) return {};
+  const validation =
+    search.validationAt === undefined ? 0 : (search.validatedAt ?? end) - search.validationAt;
+  return {
+    search_access_ms: Math.round((search.repositoryAt ?? end) - timing.startedAt),
+    ...(search.repositoryAt !== undefined
+      ? {
+          search_repository_ms: Math.round(
+            (search.prepareAt ?? end) - search.repositoryAt + validation,
+          ),
+        }
+      : {}),
+    ...(search.prepareAt !== undefined
+      ? { search_prepare_ms: Math.round(end - search.prepareAt - validation) }
+      : {}),
   };
 }
 

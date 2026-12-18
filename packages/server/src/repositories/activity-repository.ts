@@ -11,6 +11,7 @@ import { logger } from "../logger.ts";
 import type { ActivityRow } from "../models/activity.ts";
 import type {
   ActivityListItem,
+  ActivitySearchTiming,
   CountVisibleInWindowInput,
   ListInput,
   SearchInput,
@@ -219,8 +220,8 @@ export class ActivityRepository extends BaseRepository {
   }
 
   /** Activities inside an exact inclusive local-date range, optionally filtered before paging. */
-  async search(input: SearchInput) {
-    return this.#listRepository.search(input);
+  async search(input: SearchInput, timing?: ActivitySearchTiming) {
+    return this.#listRepository.search(input, timing);
   }
 
   /** All activities inside an exact inclusive local-date range for server-side aggregation. */

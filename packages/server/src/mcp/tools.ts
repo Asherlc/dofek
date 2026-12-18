@@ -10,7 +10,6 @@ import {
 import { providerSyncQueueName } from "dofek/jobs/queues";
 import { syncJobDataFromTriggerInput } from "dofek/jobs/sync-window";
 import { providerRequiresStoredTokens } from "dofek/lib/custom-auth-providers";
-import { captureException } from "dofek/lib/error-reporting";
 import { getAllProviders } from "dofek/providers/registry";
 import { z } from "zod";
 import { dateSchema } from "../lib/date-schema.ts";
@@ -425,18 +424,12 @@ export function createDofekMcpServer(
       }),
       outputSchema: mcpOutputSchemas.searchActivities,
     },
-    async ({
-      from,
-      to,
-      timezone,
-      query,
-      include,
-      limit,
-      cursor,
-      detail,
-      provider,
-      canonical_type,
-    }) => {
+    async (
+      { from, to, timezone, query, include, limit, cursor, detail, provider, canonical_type },
+      _context,
+      timing,
+    ) => {
+      timing.search = {};
       requireMcpScope(context.scopes, "activity:read");
       const analysisZone = timezone ?? context.timezone;
       const endDate = to ?? localDateString(new Date(), analysisZone);
@@ -451,9 +444,9 @@ export function createDofekMcpServer(
       );
       const resultLimit = limit ?? 10;
       const compact = detail === "compact";
-      let result: Awaited<ReturnType<ActivityRepository["search"]>>;
-      try {
-        result = await repository.search({
+      timing.search.repositoryAt = performance.now();
+      const result = await repository.search(
+        {
           startDate,
           endDate,
           query,
@@ -462,19 +455,9 @@ export function createDofekMcpServer(
           ...(compact && { compact }),
           ...(provider && { provider }),
           ...(canonical_type && { canonicalType: canonical_type }),
-        });
-      } catch (error: unknown) {
-        captureException(error, {
-          tags: { mcp_tool: "search_activities" },
-          extra: {
-            startDate,
-            endDate,
-            hasQuery: query !== undefined,
-            limit: resultLimit,
-          },
-        });
-        throw error;
-      }
+        },
+        timing.search,
+      );
       const nextCursor = result.nextCursor ?? null;
       if (compact) {
         return jsonToolResult({
