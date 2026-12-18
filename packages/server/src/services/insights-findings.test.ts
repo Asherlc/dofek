@@ -872,6 +872,8 @@ describe("loadInsightsFindings", () => {
     }
 
     it("logs one timing record per successful evaluation with all branches", async () => {
+      mocks.processingDelayMs = 7;
+      mocks.listRange.mockImplementationOnce(() => delayed([], 11));
       mocks.fetchRhrRows.mockImplementation(() => delayed([], 100));
       mocks.getTrends.mockImplementation(() =>
         delayed({ ...baseTrends(), latest_steps: 8000 }, 20),
@@ -893,11 +895,11 @@ describe("loadInsightsFindings", () => {
             sleepChangeMs: 40,
             climbingMs: 0,
             anomalyMs: 100,
-            healthStatusMs: 120,
+            healthStatusMs: 138,
             healthStatusInputMs: 100,
-            healthStatusBaselineMs: 0,
+            healthStatusBaselineMs: 11,
             healthStatusTrendsMs: 20,
-            healthStatusProcessingMs: 0,
+            healthStatusProcessingMs: 7,
             bodyMs: 0,
             strengthMs: 150,
           },

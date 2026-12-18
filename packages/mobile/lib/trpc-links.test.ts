@@ -398,4 +398,57 @@ describe("createMobileTrpcLinks", () => {
     await expect(providerStats).resolves.toEqual("sync.providerStats");
     await expect(lateWorkouts).resolves.toEqual(latePath);
   });
+
+  it("delivers the activity header while metric sources hold the detail batch", async () => {
+    const activityId = "synthetic-activity";
+    const byIdPath = "activity.byId";
+    const siblingPaths = [
+      "activity.images",
+      "activity.hardware",
+      "activity.metricSources",
+      "activity.route",
+    ];
+    const metricSourcesStarted = Promise.withResolvers<void>();
+    const releaseMetricSources = Promise.withResolvers<void>();
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
+      if (paths.includes("activity.metricSources")) {
+        metricSourcesStarted.resolve();
+        await releaseMetricSources.promise;
+      }
+      const results = paths.map((path) => ({ result: { data: path } }));
+      return Response.json(url.searchParams.has("batch") ? results : results[0]);
+    });
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({
+        url: "https://example.invalid/api/trpc",
+        fetch: fetchImpl,
+        methodOverride: "POST",
+        headers: () => ({ "x-test": "synthetic" }),
+      }),
+    });
+    const byId = client.query(byIdPath, { id: activityId });
+    const siblings = siblingPaths.map((path) => client.query(path, { id: activityId }));
+
+    try {
+      await metricSourcesStarted.promise;
+      const calls = fetchImpl.mock.calls.map(([input, init]) => ({
+        url: new URL(String(input)),
+        init,
+      }));
+      const individual = calls.filter((call) => !call.url.searchParams.has("batch"));
+      expect(individual.map((call) => call.url.pathname)).toEqual([`/api/trpc/${byIdPath}`]);
+      expect(individual[0].init?.method).toBe("POST");
+      expect(new Headers(individual[0].init?.headers).get("x-test")).toBe("synthetic");
+      const batches = calls.filter((call) => call.url.searchParams.has("batch"));
+      expect(batches.map((call) => call.url.pathname.split("/").at(-1)?.split(","))).toEqual([
+        siblingPaths,
+      ]);
+      await expect(byId).resolves.toBe(byIdPath);
+    } finally {
+      releaseMetricSources.resolve();
+    }
+    await expect(Promise.all(siblings)).resolves.toEqual(siblingPaths);
+  });
 });
