@@ -31,6 +31,17 @@ function repository(logs: ClimbingLogEntryDetail[]) {
 }
 
 describe("ClimbingActivityLogEntryRepository", () => {
+  it("references the canonical activity group once for attached entries", async () => {
+    const execute = vi.fn().mockResolvedValue([]);
+    const repository = repositoryForQuery(execute);
+
+    await repository.getActivityLogEntries("20000000-0000-4000-8000-000000000002");
+
+    const query = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0]);
+    // Repeated view references preserve rows, so only query construction exposes this regression.
+    expect([...query.sql.matchAll(/fitness\.v_activity_group/g)]).toHaveLength(1);
+  });
+
   it("batches exact session peers and returns only the requested log occurrences", async () => {
     const unknown = named("boardsesh");
     if (!unknown.climb) throw new Error("Expected climb fixture");
