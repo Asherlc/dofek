@@ -388,11 +388,10 @@ best AS (
       ? `,
 onset_candidates AS (
   SELECT
-    final_groups.group_id AS group_id,
     ranked.id AS session_id,
     ranked.provider_id AS provider_id,
     ranked.priority AS priority,
-    0 AS method_rank,
+    toNullable(0) AS method_rank,
     replaceRegexpOne(
       formatDateTime(ranked.started_at, '%FT%T.%fZ', 'UTC'),
       '[.]0+Z$',
@@ -400,8 +399,7 @@ onset_candidates AS (
     ) AS timestamp,
     'provider_detected' AS method,
     if(ranked.duration_minutes >= 0, ranked.duration_minutes, NULL) AS duration_minutes
-  FROM final_groups
-  INNER JOIN ranked ON ranked.id = final_groups.sleep_id
+  FROM ranked
   WHERE ranked.provider_id = 'polar'
     AND isNotNull(ranked.ended_at)
     AND ranked.ended_at > ranked.started_at
@@ -409,11 +407,10 @@ onset_candidates AS (
     AND (empty({providers:Array(String)}) OR has({providers:Array(String)}, ranked.provider_id))
   UNION ALL
   SELECT
-    final_groups.group_id AS group_id,
     ranked.id AS session_id,
     ranked.provider_id AS provider_id,
     ranked.priority AS priority,
-    1 AS method_rank,
+    toNullable(1) AS method_rank,
     replaceRegexpOne(
       formatDateTime(min(stg.started_at), '%FT%T.%fZ', 'UTC'),
       '[.]0+Z$',
@@ -426,8 +423,7 @@ onset_candidates AS (
       any(ranked.duration_minutes),
       NULL
     ) AS duration_minutes
-  FROM final_groups
-  INNER JOIN ranked ON ranked.id = final_groups.sleep_id
+  FROM ranked
   INNER JOIN (
     SELECT session_id, stage, started_at, ended_at
     FROM postgres_fitness.sleep_stage FINAL
@@ -440,17 +436,7 @@ onset_candidates AS (
     AND stg.started_at >= ranked.started_at
     AND stg.ended_at <= ranked.ended_at
     AND (empty({providers:Array(String)}) OR has({providers:Array(String)}, ranked.provider_id))
-  GROUP BY final_groups.group_id, ranked.id, ranked.provider_id, ranked.priority
-),
-onset AS (
-  SELECT
-    group_id,
-    toNullable(argMin(
-      tuple(timestamp, method, toString(session_id), provider_id, duration_minutes),
-      (method_rank, priority, toString(session_id))
-    )) AS sleep_onset
-  FROM onset_candidates
-  GROUP BY group_id
+  GROUP BY ranked.id, ranked.provider_id, ranked.priority
 )`
       : ""
   }
@@ -516,7 +502,11 @@ SELECT
   best.local_time_source AS local_time_source,
   ${
     includeOnset
-      ? "any(onset.sleep_onset) AS sleep_onset,"
+      ? `argMinOrNullIf(
+    tuple(onset.timestamp, onset.method, toString(onset.session_id), onset.provider_id, onset.duration_minutes),
+    (onset.method_rank, onset.priority, toString(onset.session_id)),
+    isNotNull(onset.method_rank)
+  ) AS sleep_onset,`
       : episodeAnalysis
         ? "NULL AS sleep_onset,"
         : ""
@@ -527,7 +517,7 @@ INNER JOIN final_groups
   ON final_groups.group_id = best.group_id
 INNER JOIN ranked
   ON ranked.id = final_groups.sleep_id
-${includeOnset ? "LEFT JOIN onset ON onset.group_id = best.group_id" : ""}
+${includeOnset ? "LEFT JOIN onset_candidates AS onset ON onset.session_id = ranked.id" : ""}
 GROUP BY
   best.id,
   best.provider_id,

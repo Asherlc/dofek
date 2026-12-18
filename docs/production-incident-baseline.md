@@ -1,10 +1,11 @@
 # Production Incident Baseline
 
-## 2026-12-17 (UTC) — Activity Detail panel reads competed in a mixed batch
+## 2026-12-17 (UTC) — Activity Detail source selection read excessive sensor data
 
-- **Evidence and impact.** Axiom at 02:33:48.023 UTC recorded a 3,259 ms native Activity Detail batch. The devices read took 3,245 ms with waits of 72, 661, 1,661 and 81 ms and reads of 251, 73, 136 and 120 ms. `heartRateContext` took 2,588 ms, including 499 ms queued and 1,652 ms reading. Stream and ghost-session reads took 935 ms and 1,172 ms. The header was visible and a refresh marker was present. Panel wait and user impact are unknown.
-- **Cause and scope.** Mobile stream, HR zones and climbing heart-rate context were enabled after metric sources resolved on Overview, causing eager chart reads. Local tests show three chart requests enabled before the gate and zero on climbing Overview after it, with all three enabled on Performance. The mobile hook gates HR zones and climbing context on Performance. Stream also runs on Overview for cycling without recorded summary power to discover power for training stress score. Web renders charts inline and is unchanged. No wall-time savings are established.
-- **Remaining uncertainty and follow-up.** The source of the queue delay and actual user-visible wait remain unknown. After release, compare mixed-batch requests from Overview before and after the gate, then compare Performance wait and its requested reads. Reassess whether unrelated reads remain in the same batch before attributing the delay.
+- **Impact.** Activity Detail took about 1–2 seconds to display.
+- **Evidence.** At 02:32:56 UTC, a trace recorded a 1771 ms batch. `activity.metricSources` took 1758 ms with under 1 ms of queue time. Its HTTP child took 1353 ms. The matching ClickHouse query log recorded 307,569,248 bytes read. At 02:33:49 UTC, the same query ran inside the `heartRateContext` default source fallback.
+- **Cause and fix.** The query expanded full historical samples before filtering by measurement time. It now reads measurement timestamps first, expands only matching account/provider/receipt-day groups, and checks exact times so late uploads remain covered.
+- **Follow-up.** Timestamp arrays are still scanned. After release, compare production query bytes and durations for similar uncached requests.
 
 ## 2026-12-16 (UTC) — DOFEK-SERVER-9W CDC health failure before catalog reconciliation
 
@@ -55,6 +56,12 @@
 - **Diagnostics added.** Query procedures now register when they start, and a `res.once("close")` listener guarded by `res.writableFinished` emits one trace-correlated `trpc.slow_request` record at close for requests over 100 ms with a started query. It sets `closedBeforeFinish: true`, uses close time as `totalMs`, omits `tailMs`, and retains the first 32 completed and pending invocations separately with omitted counts. Fast and mutation-only requests emit nothing. No URLs, inputs, or errors are logged, and nothing attributes the close to the client. Query, cancellation, and upload behavior are unchanged. See [`TrpcTiming.finish`](../packages/server/src/trpc-timing.ts) and [Slow tRPC requests](axiom-observability-runbook.md#slow-trpc-requests).
 - **Tests.** [`index.test.ts`](../packages/server/src/index.test.ts), [`trpc-timing.test.ts`](../packages/server/src/trpc-timing.test.ts), and [`trpc.test.ts`](../packages/server/src/trpc.test.ts) cover normal finish, early close, and suppression.
 - **Remaining risk and follow-up.** The signal covers only requests over 100 ms in which a query started. Mutation-only early closes stay silent, and a close record does not establish who closed the connection or why. After release, check `closedBeforeFinish` records on the affected trace and interpret `pendingProcedures` as work in flight at close, not as proof of cause.
+
+## 2026-12-17 (UTC) — Activity Detail panel reads competed in a mixed batch
+
+- **Evidence and impact.** Axiom at 02:33:48.023 UTC recorded a 3,259 ms native Activity Detail batch. The devices read took 3,245 ms with waits of 72, 661, 1,661 and 81 ms and reads of 251, 73, 136 and 120 ms. `heartRateContext` took 2,588 ms, including 499 ms queued and 1,652 ms reading. Stream and ghost-session reads took 935 ms and 1,172 ms. The header was visible and a refresh marker was present. Panel wait and user impact are unknown.
+- **Cause and scope.** Mobile stream, HR zones and climbing heart-rate context were enabled after metric sources resolved on Overview, causing eager chart reads. Local tests show three chart requests enabled before the gate and zero on climbing Overview after it, with all three enabled on Performance. The mobile hook gates HR zones and climbing context on Performance. Stream also runs on Overview for cycling without recorded summary power to discover power for training stress score. Web renders charts inline and is unchanged. No wall-time savings are established.
+- **Remaining uncertainty and follow-up.** The source of the queue delay and actual user-visible wait remain unknown. After release, compare mixed-batch requests from Overview before and after the gate, then compare Performance wait and its requested reads. Reassess whether unrelated reads remain in the same batch before attributing the delay.
 
 ## 2026-12-15 (UTC) — WHOOP HTTP 409 upload rejections lacked conflict evidence
 
@@ -468,6 +475,26 @@ records alternated which query ran first. Median query time fell from 356 ms
 to 237 ms. Production impact remains unverified. After release, compare
 uncached trends times and matching duration reads with the windows above.
 Other work in the same batch can still delay Overview.
+
+## 2026-12-17 (UTC) — Findings analysis repeated episode joins
+
+Two native `insights.findings` requests at 02:33:32.093 and 02:33:38.148 UTC
+took 2,399 ms and 918 ms. Their `sleepChangeMs` offsets were 2,391 ms and
+900 ms. Admission waits were 3 ms and 2 ms. ClickHouse analysis took 2,093 ms
+and 654 ms. Attachment completion can wait for findings. Overview reads
+findings. The specific screen for these requests is unknown.
+
+Both onset sources independently joined the same episode grouping. The
+[sleep episode query](../src/db/clickhouse-sleep-episodes.ts) now selects onset
+candidates by session and aggregates them in the existing final grouping,
+preserving winner rules. The [findings integration test](../packages/server/src/repositories/sleep-change-findings.integration.test.ts)
+checks the populated plan's join budget. Its plan went from 9 joins to at most
+7, and 18 tests passed. Across the last five matching synthetic reads (one per
+query, excluding retries), median analysis time fell from 327 ms to 168 ms and
+median elapsed time from 398 ms to 205 ms.
+
+Production effect is unverified. After release, compare `sleepChangeMs` and
+ClickHouse query analysis.
 
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength requests still built source links for every group
 
@@ -44315,3 +44342,24 @@ on recurrence. The cause and frequency remain open.
 - **Impact.** Dispatch and backfill each failed once. The effect on users is unknown.
 - **Evidence.** On `3d96bacbb`, dispatch failed at 05:14:39.622 UTC and backfill at 05:14:49.626 UTC. Both preceded the database memory kill at 05:14:50.591 UTC tracked in #3720. Both matched the new client timeout in [pg-pool 3.14.0](https://unpkg.com/pg-pool@3.14.0/index.js), distinct from expiration in the checkout queue.
 - **Cause and follow-up.** The trigger is unresolved. Sampled pool counts cannot show whether this worker stalled. The [dispatcher](../src/jobs/activity-image-outbox.ts) adds the step name, timeout category, duration and maximum timer lateness to failure reports. On recurrence, compare the delay with the step duration and corresponding connection trace. A delay can occur anywhere in the step. The diagnostic does not prevent another timeout.
+
+## 2026-12-17 (UTC) — Integration shard 5 timed out
+
+- **Impact.** CI blocked PR #3770. Product behavior was unchanged.
+- **Evidence.** The [failed job](https://github.com/Asherlc/dofek/actions/runs/50158759632/job/154718024410)
+  reported `The action 'Run pnpm exec vitest run --project integration --coverage --shard=5/5' has timed out after 12 minutes.`
+  Only unit assertions changed since the [passing job](https://github.com/Asherlc/dofek/actions/runs/50154148876/job/154663344197).
+  Each of the 62 completed files took longer from module.queued to module.end.
+  Their combined time rose from 438.146s to 729.770s, leaving 30 unfinished.
+  The top three rose from 223.937s to 388.643s. Case time across all 62 rose
+  from 325s to 576s, so module collection alone cannot explain the difference.
+- **Cause unresolved.** Runs 50145296586, 50154148876, 50161787854, 50163149964
+  and 50163584135 assigned the same 454 files. Shard 5 measured 466–651s of
+  suite work against a 545s estimate. Neither consistent imbalance nor runner
+  contention was established. The baseline and time limit remain unchanged.
+- **Follow-up.** The new [runner pressure readings](testing.md#duration-balanced-integration-shards)
+  help compare the next timeout with a passing run. They do not prevent it.
+- **Hosted validation.** In [run 50176834818](https://github.com/Asherlc/dofek/actions/runs/50176834818),
+  all five jobs emitted both readings and uploaded coverage. The timing merger
+  confirmed the same 454 file assignments. Test steps took 452–689 seconds
+  under the unchanged 720-second limit. This verifies the readings only.
