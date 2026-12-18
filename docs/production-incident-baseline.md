@@ -716,6 +716,27 @@ median elapsed time from 398 ms to 205 ms.
 Production effect is unverified. After release, compare `sleepChangeMs` and
 ClickHouse query analysis.
 
+## 2026-12-17 (UTC) — DOFEK-MOBILE-3M WHOOP secure connection failure
+
+- **Evidence and impact.** At 07:29 UTC, build `1797441889` on commit
+  `695544338` had one live pending upload. The URLSession error was
+  `NSURLErrorDomain` `-1200`. Its final transaction reported fetch only, no
+  secure-connection or request-start time, and zero request-header bytes. The
+  immediate CFNetwork SSL hints were domain `3` and code `-9816`, matching
+  `errSSLClosedNoNotify`. The same batch was confirmed recovered and retired at
+  07:30 UTC with matching `recoveredFromUploadAttemptId`. No missing data is
+  established.
+- **Cause and status.** The initiator and reason remain unresolved. The absent
+  phase timestamps do not establish where the failure occurred.
+- **Follow-up.** Native telemetry adds bounded phase and SSL-category labels
+  for this URL error and strips its original user info before reporting. This
+  is diagnostic only, with no deployment or mitigation claimed. On a
+  compatible build, compare these labels with the final transaction and
+  same-attempt recovery evidence. Apple references include [URLSession
+  transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics),
+  [secure connection failed](https://developer.apple.com/documentation/foundation/urlerror/secureconnectionfailed),
+  and [errSSLClosedNoNotify](https://developer.apple.com/documentation/security/errsslclosednonotify).
+
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength requests still built source links for every group
 
 - **Impact.** At 06:04 UTC the median of three Axiom connector requests each was 605 ms for Trends, 869 ms for activity search
