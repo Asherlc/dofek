@@ -46,6 +46,7 @@ export function createMobileTrpcLinks(
           operation.path === "recovery.sleepAnalytics" ||
           operation.path === "recovery.workloadRatio" ||
           operation.path === "insights.findings" ||
+          operation.path === "activity.byId" ||
           operation.path === "activitySensorRotation.timelinePage" ||
           operation.path === "calendar.weekListV2")),
     true: individualLink,
