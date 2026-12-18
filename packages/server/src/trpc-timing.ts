@@ -22,6 +22,7 @@ export interface ProcedureTiming {
   timing?: TrpcTiming;
   clickhouseReads?: ClickHouseReadTiming[];
   syncStatus?: SyncStatusTiming;
+  foodByDate?: { settingsMs?: number; entriesMs?: number; nutritionMs?: number };
 }
 
 export const activeProcedure = new AsyncLocalStorage<ProcedureTiming>();
@@ -109,6 +110,7 @@ export class TrpcTiming {
         outcome,
         clickhouseReads: state.clickhouseReads,
         syncStatus: state.syncStatus,
+        foodByDate: state.foodByDate,
       })),
     );
   }
