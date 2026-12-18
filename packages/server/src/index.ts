@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import type http from "node:http";
 import { extname, join, posix } from "node:path";
 import { unescape as decodePath } from "node:querystring";
+import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { constants as zlibConstants } from "node:zlib";
 import { createBullBoard } from "@bull-board/api";
@@ -308,6 +309,7 @@ function setupRoutes(
       const message = `[web] ${req.method} ${logPathSearch} ${res.statusCode} ${durationMs}ms`;
       const staticEnteredAt: unknown = res.locals.logoStaticEnteredAt;
       const headersAt: unknown = res.locals.logoHeadersAt;
+      const firstChunkAt: unknown = res.locals.logoFirstChunkAt;
       if (
         req.method === "GET" &&
         res.statusCode === 200 &&
@@ -318,6 +320,9 @@ function setupRoutes(
         logger.info(message, {
           logo_to_static_ms: staticEnteredAt - start,
           logo_lookup_ms: headersAt - staticEnteredAt,
+          ...(typeof firstChunkAt === "number"
+            ? { logo_first_chunk_ms: firstChunkAt - headersAt }
+            : {}),
           logo_transfer_ms: finishedAt - headersAt,
         });
       } else {
@@ -564,8 +569,13 @@ function setupRoutes(
       express.static(webDistPath, {
         index: false,
         setHeaders: (res) => {
-          if (typeof res.locals.logoStaticEnteredAt === "number") {
+          if (res.req.method === "GET" && typeof res.locals.logoStaticEnteredAt === "number") {
             res.locals.logoHeadersAt = Date.now();
+            res.once("pipe", (source: Readable) => {
+              source.prependOnceListener("data", () => {
+                res.locals.logoFirstChunkAt = Date.now();
+              });
+            });
           }
         },
       }),

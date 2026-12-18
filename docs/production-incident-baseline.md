@@ -44421,6 +44421,11 @@ on recurrence. The cause and frequency remain open.
 - **Impact and evidence.** [Individual events](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-39) show a query timeout on December 1 (361014009) and a secure connection failure saving observer sync history on December 15 (a8e908471). The latter failed during the request. The sync result is unknown.
 - **Cause and follow-up.** Both underlying causes remain open. Two history catches shared one label and Expo lost the native error code. The [mobile diagnostics](../packages/mobile/README.md#mobile-telemetry) distinguish the attempted result and available security category. Check both on the next compatible build. A generic failure still leaves the cause unresolved.
 
+## 2026-12-16 (UTC) — Slow static logo response (#3751, investigated Dec 17)
+
+- **Impact and evidence.** At 18:09:27.674 UTC, a native GET measured 166 ms. An earlier anonymous foreground display wait is a separate observation. At 18:09:27.840 UTC, an Axiom completion log recorded a successful fixed-route GET with 0 ms to static entry, 1 ms lookup, and 164 ms from `setHeaders` through response finish. One of 41 such GETs that day exceeded 100 ms. Timing alone cannot pair the foreground wait with the native GET or establish a client-visible speed change.
+- **Cause and follow-up.** The cause remains unknown. Server timing now records elapsed time from `setHeaders` to the first file data chunk on slow successful GETs when a chunk is observed. On the next occurrence, compare that interval with the remaining transfer time after release, calculated as `logo_transfer_ms - logo_first_chunk_ms`. Response `finish` means the last data was handed to the operating system, not confirmed received by the client ([Node.js stream `data` event](https://nodejs.org/api/stream.html#event-data), [HTTP `finish` event](https://nodejs.org/api/http.html#event-finish)).
+
 ## 2026-12-16 (UTC) — Activity image connection timeouts (DOFEK-SERVER-9Q and 9R)
 
 - **Impact.** Dispatch and backfill each failed once. The effect on users is unknown.
