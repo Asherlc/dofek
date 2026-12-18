@@ -319,6 +319,18 @@ appear for the running web and worker instances in Axiom. See
 
 ## Session lookup timing
 
+For a lookup without a recording span that takes at least 100 ms, find
+`session.slow_lookup` in `dofek-logs`. Compare `durationMs` in
+`attributes.custom` with `beforeStatementMs` plus `statementElapsedMs`
+when a row matched. High `eventLoopActiveMs` means the loop was busy during
+the lookup. It can overlap database time and does not measure a stall directly.
+
+When a pool is available, zero `poolIdleAtStart` and positive
+`poolWaitingAtStart` show contention at the start of the lookup. These
+[pool counts](../src/db/pool-metrics.ts) cannot time an individual checkout.
+Unexplained time can include checkout, transport and scheduling. Compare
+[pool gauges](#postgresql-pool-gauges) and check a sampled trace for confirmation.
+
 Find the enclosing span in `dofek-traces` and compare it with the
 `pg-pool.connect` and PostgreSQL query spans on the same trace. These
 [session timings](../packages/server/src/auth/session.ts) are milliseconds.

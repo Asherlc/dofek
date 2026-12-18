@@ -5,6 +5,7 @@ import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import { logger } from "../logger.ts";
 
 const SESSION_DURATION_DAYS = 30;
 const EVENT_LOOP_SAMPLE_INTERVAL_MS = 25;
@@ -55,6 +56,29 @@ function startSessionTiming(span: Span): () => void {
   };
 }
 
+function startUnsampledTiming(pool?: Pick<Database["$client"], "idleCount" | "waitingCount">) {
+  const startedAt = performance.now();
+  const eventLoopStart = performance.eventLoopUtilization();
+  const poolIdleAtStart = pool?.idleCount;
+  const poolWaitingAtStart = pool?.waitingCount;
+
+  return (row?: z.infer<typeof sessionRowSchema>) => {
+    const durationMs = performance.now() - startedAt;
+    if (durationMs < 100) return;
+    logger.info("session.slow_lookup", {
+      durationMs,
+      eventLoopActiveMs: performance.eventLoopUtilization(eventLoopStart).active,
+      ...(pool ? { poolIdleAtStart, poolWaitingAtStart } : {}),
+      ...(row
+        ? {
+            beforeStatementMs: Math.max(0, row.before_statement_ms),
+            statementElapsedMs: Math.max(0, row.statement_elapsed_ms),
+          }
+        : {}),
+    });
+  };
+}
+
 /**
  * Finite reasons a presented session was rejected. `missing` means no session was presented;
  * revocation deletes rows, so an unknown or revoked session is `unrecognized_or_revoked`.
@@ -92,13 +116,18 @@ export async function createSession(
  * `unrecognized_or_revoked` rather than claiming the token was never issued.
  */
 export async function lookupSession(
-  db: Pick<Database, "execute">,
+  db: Pick<Database, "execute"> & {
+    $client?: Pick<Database["$client"], "idleCount" | "waitingCount">;
+  },
   sessionId: string,
 ): Promise<SessionLookup> {
   const span = trace.getActiveSpan();
   const recordingSpan = span?.isRecording() ? span : undefined;
-  const recordTiming = recordingSpan ? startSessionTiming(recordingSpan) : undefined;
+  const recordTiming = recordingSpan
+    ? startSessionTiming(recordingSpan)
+    : startUnsampledTiming(db.$client);
 
+  let row: z.infer<typeof sessionRowSchema> | undefined;
   try {
     // Pre-Execute time can include lock waits for the autocommit lookup.
     const rows = await executeWithSchema(
@@ -114,7 +143,7 @@ export async function lookupSession(
         LIMIT 1`,
     );
 
-    const row = rows[0];
+    row = rows[0];
     if (!row) return { kind: "rejected", reason: "unrecognized_or_revoked" };
     if (recordingSpan !== undefined) {
       recordingSpan.setAttribute(
@@ -129,7 +158,7 @@ export async function lookupSession(
     if (!row.not_expired) return { kind: "rejected", reason: "expired" };
     return { authenticatedAt: new Date(row.created_at), kind: "valid", userId: row.user_id };
   } finally {
-    recordTiming?.();
+    recordTiming(row);
   }
 }
 
