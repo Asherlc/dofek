@@ -113,7 +113,7 @@ export const mobileDashboardRouter = router({
         userId: ctx.userId,
       });
       logger.info(
-        `[mobile-dashboard] dashboard timings userId=${ctx.userId} endDate=${endDate} total=${Math.round(performance.now() - dashboardStart)}ms`,
+        `[mobile-dashboard] dashboard timings total=${Math.round(performance.now() - dashboardStart)}ms`,
       );
       return result;
     }),
@@ -137,7 +137,7 @@ export const mobileDashboardRouter = router({
         userId: ctx.userId,
       });
       logger.info(
-        `[mobile-dashboard] dashboardV2 timings userId=${ctx.userId} endDate=${endDate} total=${Math.round(performance.now() - dashboardStart)}ms`,
+        `[mobile-dashboard] dashboardV2 timings total=${Math.round(performance.now() - dashboardStart)}ms`,
       );
       return result;
     }),

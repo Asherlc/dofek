@@ -166,22 +166,46 @@ export async function loadMobileRecoveryTab(
   const weightDays = Math.max(days, 90);
   const recoveryStartDate = dateWindowStartString(endDate, Math.max(0, days - 1));
 
-  const [storedParams, recoveryRows, dailyMetricsRows, restingHeartRateCte, goalSetting] =
-    await Promise.all([
-      ctx.accessWindow.kind === "limited" ? null : loadPersonalizedParams(ctx.db, ctx.userId),
-      recoveryRepo.listRange(recoveryStartDate, endDate, {
-        priority: "dashboard",
-      }),
-      metricsRepo.list(metricsQueryDays, endDate),
-      fetchRestingHeartRateValuesCte({
-        sensorStore: ctx.sensorStore,
-        userId: ctx.userId,
-        timezone: ctx.timezone,
-        endDate,
-        days: metricsQueryDays,
-      }),
-      settingsRepo.get("goalWeight"),
-    ]);
+  const goalWeightPromise = settingsRepo.get("goalWeight").then((goalSetting) => {
+    const parsedGoalWeightKg = goalSetting?.value != null ? Number(goalSetting.value) : null;
+    return parsedGoalWeightKg != null && Number.isFinite(parsedGoalWeightKg)
+      ? parsedGoalWeightKg
+      : null;
+  });
+  const [
+    storedParams,
+    recoveryRows,
+    dailyMetricsRows,
+    hrvBaseline,
+    goalWeightKg,
+    weight,
+    bodyFatTrend,
+    weightPrediction,
+    bodyFatPrediction,
+    decisionContext,
+  ] = await Promise.all([
+    ctx.accessWindow.kind === "limited" ? null : loadPersonalizedParams(ctx.db, ctx.userId),
+    recoveryRepo.listRange(recoveryStartDate, endDate, {
+      priority: "dashboard",
+    }),
+    metricsRepo.list(metricsQueryDays, endDate),
+    fetchRestingHeartRateValuesCte({
+      sensorStore: ctx.sensorStore,
+      userId: ctx.userId,
+      timezone: ctx.timezone,
+      endDate,
+      days: metricsQueryDays,
+    }).then((cte) => metricsRepo.getHrvBaseline(days, endDate, cte)),
+    goalWeightPromise,
+    bodyRepo.getSmoothedWeight(weightDays, endDate),
+    bodyRepo.getSmoothedBodyFat(weightDays, endDate),
+    goalWeightPromise.then((goal) => bodyRepo.getWeightPrediction(weightDays, endDate, goal)),
+    bodyRepo.getBodyFatPrediction(weightDays, endDate),
+    bodyRepo.getBodyDecisionContext(endDate).catch((error: unknown) => {
+      captureException(error);
+      return null;
+    }),
+  ]);
 
   const effective = getEffectiveParams(storedParams);
   const recoveryRowsInWindow = recoveryRows.filter(
@@ -212,23 +236,6 @@ export async function loadMobileRecoveryTab(
       sourceProviders: row.source_providers,
     }));
   const hrvEvidence = buildHealthMetricEvidence(metricObservations("hrv"), evidenceWindowDays);
-
-  const parsedGoalWeightKg = goalSetting?.value != null ? Number(goalSetting.value) : null;
-  const goalWeightKg =
-    parsedGoalWeightKg != null && Number.isFinite(parsedGoalWeightKg) ? parsedGoalWeightKg : null;
-
-  const [hrvBaseline, weight, bodyFatTrend, weightPrediction, bodyFatPrediction, decisionContext] =
-    await Promise.all([
-      metricsRepo.getHrvBaseline(days, endDate, restingHeartRateCte),
-      bodyRepo.getSmoothedWeight(weightDays, endDate),
-      bodyRepo.getSmoothedBodyFat(weightDays, endDate),
-      bodyRepo.getWeightPrediction(weightDays, endDate, goalWeightKg),
-      bodyRepo.getBodyFatPrediction(weightDays, endDate),
-      bodyRepo.getBodyDecisionContext(endDate).catch((error: unknown) => {
-        captureException(error);
-        return null;
-      }),
-    ]);
 
   const restingHeartRateBaseline = baselineRelative.find(
     (metric) => metric.metric === "resting_heart_rate",

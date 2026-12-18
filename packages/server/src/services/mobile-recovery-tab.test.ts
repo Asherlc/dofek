@@ -35,6 +35,23 @@ vi.mock("./health-status.ts", async (importOriginal) => {
 });
 
 describe("loadMobileRecoveryTab", () => {
+  it("starts body reads while personalization is pending", async () => {
+    const { BodyAnalyticsRepository } = await import(
+      "../repositories/body-analytics-repository.ts"
+    );
+    const pending = Promise.withResolvers<null>();
+    vi.mocked(loadPersonalizedParams).mockReturnValueOnce(pending.promise);
+    await runRecoveryTab(async (ctx, days, endDate) => {
+      const weight = vi.mocked(BodyAnalyticsRepository.prototype.getSmoothedWeight);
+      weight.mockClear();
+      const result = loadMobileRecoveryTab(ctx, days, endDate);
+      const started = weight.mock.calls.length;
+      pending.resolve(null);
+      await result;
+      expect(started).toBe(1);
+      return result;
+    }, []);
+  });
   it("uses canonical recovery baselines for stress", async () => {
     vi.mocked(loadPersonalizedParams).mockClear();
     const query = vi.fn(async (_schema: unknown, sqlText: unknown) => {

@@ -7,6 +7,7 @@ import { z } from "zod";
 import { type FoodEntry, foodEntrySchema, selectedDateFoodV2Schema } from "./NutritionPage";
 
 const foodRefetchMock = vi.fn();
+const { mockUseDisplayWait } = vi.hoisted(() => ({ mockUseDisplayWait: vi.fn() }));
 let foodByDateQuery: {
   data: unknown;
   error: Error | null;
@@ -50,6 +51,9 @@ vi.mock("../lib/trpc.ts", () => ({
       },
     },
   },
+}));
+vi.mock("../hooks/useDisplayWait.ts", () => ({
+  useDisplayWait: mockUseDisplayWait,
 }));
 
 describe("NutritionPage", () => {
@@ -137,6 +141,33 @@ describe("NutritionPage", () => {
 
     expect(screen.getByText("Greek yogurt")).toBeTruthy();
     expect(screen.queryByTestId("chart-loading-skeleton")).toBeNull();
+  });
+
+  it("shows loading before the first usable response", async () => {
+    foodByDateQuery = { data: undefined, error: null, isLoading: true, isFetching: true };
+    const { NutritionPage } = await import("./NutritionPage");
+    render(<NutritionPage />);
+
+    expect(screen.getByTestId("chart-loading-skeleton")).toBeTruthy();
+    expect(mockUseDisplayWait).toHaveBeenLastCalledWith(
+      "nutrition",
+      expect.objectContaining(foodByDateQuery),
+      false,
+    );
+  });
+
+  it("preserves a usable empty response during a background refetch", async () => {
+    foodByDateQuery = { ...foodByDateQuery, isFetching: true };
+    const { NutritionPage } = await import("./NutritionPage");
+    render(<NutritionPage />);
+
+    expect(screen.queryByTestId("chart-loading-skeleton")).toBeNull();
+    expect(screen.getByText("Breakfast")).toBeTruthy();
+    expect(mockUseDisplayWait).toHaveBeenLastCalledWith(
+      "nutrition",
+      expect.objectContaining(foodByDateQuery),
+      true,
+    );
   });
 
   it("renders canonical summary values instead of recalculating from entry rows", async () => {

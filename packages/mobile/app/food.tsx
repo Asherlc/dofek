@@ -11,6 +11,7 @@ import { openExternalUrl } from "../lib/open-external-url";
 import { safeParseData } from "../lib/safe-parse";
 import { logger } from "../lib/telemetry";
 import { trpc } from "../lib/trpc";
+import { useDisplayWait } from "../lib/useDisplayWait";
 import { useRefresh } from "../lib/useRefresh";
 import { colors } from "../theme";
 import { FoodByDateV2Schema, type FoodEntryRow } from "../types/api";
@@ -56,11 +57,12 @@ export default function FoodScreen() {
     foodResponse === undefined
       ? { data: undefined, error: null }
       : safeParseData(FoodByDateV2Schema, foodResponse, "food:byDateV2");
+  useDisplayWait("nutrition", foodQuery, selectedDateFood.data != null);
   const entries = selectedDateFood.data?.entries ?? [];
   const summary = selectedDateFood.data?.summary;
   const resolution = selectedDateFood.data?.resolution;
   const isFoodBlockingLoading = shouldShowBlockingLoading({
-    data: entries,
+    data: selectedDateFood.data,
     isFetching: foodQuery.isFetching,
     isLoading: foodQuery.isLoading,
   });
