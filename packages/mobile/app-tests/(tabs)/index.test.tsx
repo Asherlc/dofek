@@ -16,6 +16,7 @@ import {
 
 const mockRouterPush = vi.fn();
 let capturedFocusEffect: (() => void) | undefined;
+let mockScreenFocused = true;
 const mockDashboardRefetch = vi.fn(() => Promise.resolve());
 const mockFindingsRefetch = vi.fn(() => Promise.resolve());
 const mockDashboardUseQuery = vi.fn();
@@ -69,7 +70,7 @@ vi.mock("../../lib/useTodayQueryDate", () => ({
 
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: mockRouterPush }),
-  useIsFocused: () => true,
+  useIsFocused: () => mockScreenFocused,
   useFocusEffect: (callback: () => void) => {
     capturedFocusEffect = callback;
   },
@@ -224,6 +225,7 @@ function render(ui: ReactElement, queryClient: QueryClient = new QueryClient()) 
 describe("TodayScreen independent loading states", () => {
   beforeEach(() => {
     mockTodayQueryDate.current = "";
+    mockScreenFocused = true;
     for (const query of [mockTrendsQuery, mockHeartRateQuery, mockInsightsQuery]) {
       query.mockReset();
       query.mockReturnValue({ isLoading: false, error: null, refetch: vi.fn() });
@@ -971,6 +973,17 @@ describe("TodayScreen independent loading states", () => {
       unsubscribeInsights();
       unsubscribeDashboard();
       queryClient.clear();
+    }
+  });
+
+  it("pauses insights.findings and dailyMetrics.hrvBaseline when screen is hidden and resumes when refocused", async () => {
+    const { OverviewScreen, rerender } = await renderOverview();
+    for (const focused of [false, true]) {
+      mockScreenFocused = focused;
+      rerender(<OverviewScreen />);
+      for (const observer of [mockFindingsQuery, mockHeartRateQuery]) {
+        expect(observer.mock.calls.at(-1)?.[1]).toMatchObject({ enabled: focused });
+      }
     }
   });
 

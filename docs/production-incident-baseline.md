@@ -44099,6 +44099,22 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   visibility with overlapping totals and types (including queue time). See
   the [loading performance runbook](performance/loading-performance-runbook.md).
 
+## 2026-12-17 (UTC) — Activities summary waited behind concurrent reads
+
+- **Symptoms and impact.** At 02:32:40 UTC, Axiom recorded the Activities
+  summary ready after a reported 1–2 second visible wait.
+- **Evidence.** The mixed request starting at 02:32:38 UTC lasted 1,719 ms.
+  `insights.findings` held one ClickHouse queue slot for 1,756 ms. The week
+  list, two findings reads, and a baseline read then occupied the other slot.
+  The summary waited 448 and 674 ms for its two reads and finished last in the
+  batch. This proves same-instance contention, but not which caller issued
+  each findings read.
+- **Mitigation.** [Overview](../packages/mobile/app/(tabs)/index.tsx) now
+  pauses only `insights.findings` and `dailyMetrics.hrvBaseline` while the
+  screen is hidden. See [#3740](https://github.com/Asherlc/dofek/pull/3740).
+- **Follow-up.** After the next mobile release, compare visible Activities
+  summary waits and per-instance queue timing.
+
 ## 2026-12-14 (UTC) — Activity Detail chart reads lacked final-read timing
 
 - **Evidence.** Axiom recorded three uncached Activity Detail batches at 04:40:30, 04:57:13, and 04:59:54 UTC on
