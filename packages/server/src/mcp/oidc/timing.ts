@@ -4,6 +4,7 @@ import { logger } from "../../logger.ts";
 
 type OidcRoute = "authorize" | "resume" | "token";
 type OidcOutcome = "interaction_started" | "authorization_success" | "grant_success" | "other";
+type OidcGrantType = "authorization_code" | "refresh_token";
 export type OidcNavigation = "unknown" | "navigation" | "automation";
 
 interface OidcScope {
@@ -15,6 +16,7 @@ interface OidcScope {
   persistenceDepth: number;
   persistenceStartedAt: number | undefined;
   cimdFetchMs: number | undefined;
+  grant?: { type: OidcGrantType; preConsumeNonStorageMs: number; succeededAt?: number };
 }
 
 export function classifyOidcTimingPath(
@@ -44,7 +46,20 @@ const timingStorage = new AsyncLocalStorage<OidcScope>();
 
 export function markOidcTimingOutcome(outcome: Exclude<OidcOutcome, "other">): void {
   const scope = timingStorage.getStore();
-  if (scope) scope.outcome = outcome;
+  if (scope) {
+    scope.outcome = outcome;
+    if (outcome === "grant_success" && scope.grant) scope.grant.succeededAt = performance.now();
+  }
+}
+
+export function markOidcGrantConsumed(type: OidcGrantType): void {
+  const scope = timingStorage.getStore();
+  if (scope?.route === "token") {
+    scope.grant = {
+      type,
+      preConsumeNonStorageMs: performance.now() - scope.startedAt - scope.persistenceMs,
+    };
+  }
 }
 
 export async function measureOidcPersistence<T>(operation: () => Promise<T> | T): Promise<T> {
@@ -94,6 +109,13 @@ export function runOidcTiming<T>(
       ...(scope.cimdFetchMs !== undefined
         ? { oidc_cimd_fetch_ms: Math.round(scope.cimdFetchMs) }
         : {}),
+      ...(scope.grant?.succeededAt !== undefined && scope.outcome === "grant_success"
+        ? {
+            oidc_grant_type: scope.grant.type,
+            oidc_pre_consume_non_storage_ms: Math.round(scope.grant.preConsumeNonStorageMs),
+            oidc_after_grant_ms: Math.round(finishedAt - scope.grant.succeededAt),
+          }
+        : {}),
     });
   });
   return timingStorage.run(scope, callback);
@@ -108,7 +130,7 @@ export async function oidcTimingFetch(
   // explicit GET with redirect: "manual"; JWKS/sector GETs lack manual and
   // the other manual-redirect calls (backchannel) are POSTs.
   const shouldMeasure =
-    scope?.route === "authorize" &&
+    (scope?.route === "authorize" || scope?.route === "token") &&
     init?.method?.toUpperCase() === "GET" &&
     init?.redirect === "manual";
 
