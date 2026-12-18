@@ -462,6 +462,42 @@ describe("SyncHistory", () => {
     expect(screen.queryByText("No sync history yet.")).toBeNull();
   });
 
+  it("measures a pending sync history query that settles to an empty result", () => {
+    mockCaptureDisplayWait.mockClear();
+    let now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+    mocks.logsUseQuery.mockReturnValue({
+      data: undefined,
+      isError: false,
+      isLoading: true,
+      error: null,
+      status: "pending",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+    });
+    const rendered = render(<SyncHistory providerId="wahoo" providerName="Wahoo" />);
+    now = 150;
+    mocks.logsUseQuery.mockReturnValue({
+      data: [],
+      isError: false,
+      isLoading: false,
+      error: null,
+      status: "success",
+      fetchStatus: "idle",
+      isPlaceholderData: false,
+    });
+    rendered.rerender(<SyncHistory providerId="wahoo" providerName="Wahoo" />);
+
+    expect(mockCaptureDisplayWait).toHaveBeenCalledWith({
+      surface: "provider-history",
+      state: "waiting",
+      outcome: "ready",
+      duration: "0.1-1s",
+    });
+    rendered.unmount();
+    vi.unstubAllGlobals();
+  });
+
   it("shows a sync-history error instead of an empty state", () => {
     mocks.logsUseQuery.mockReturnValue({
       data: undefined,

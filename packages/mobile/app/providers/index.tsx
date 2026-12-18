@@ -101,7 +101,9 @@ export default function ProvidersScreen() {
   const providers = trpc.sync.providers.useQuery();
   useDisplayWait("data-sources", providers, providers.data != null);
   const stats = trpc.sync.providerStats.useQuery();
+  useDisplayWait("data-sources-stats", stats, stats.data != null);
   const logs = trpc.sync.logs.useQuery({ limit: 50 });
+  useDisplayWait("data-sources-history", logs, logs.data != null);
   const processingStatus = useProcessingStatus({});
   const syncMutation = trpc.sync.triggerSync.useMutation();
   const { mutateAsync: initiateFileUpload } = trpc.fileUpload.initiate.useMutation();

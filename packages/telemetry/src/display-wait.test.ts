@@ -27,6 +27,8 @@ function setup(surface: DisplayWaitSurface = "sleep") {
 }
 
 const visibleWaitSurfaces = [
+  "data-sources-processing",
+  "provider-processing",
   "overview",
   "overview-findings",
   "activities",
@@ -244,6 +246,10 @@ const shortWaitSurfaces = [
   "activity-performance",
   "data-sources",
   "provider-detail",
+  "provider-history",
+  "provider-stats",
+  "data-sources-history",
+  "data-sources-stats",
   "provider-records",
   "training",
   "training-load",
