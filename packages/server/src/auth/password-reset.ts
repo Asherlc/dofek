@@ -11,11 +11,18 @@ import { z } from "zod";
 import { sendPlainTextEmail } from "../../../../src/email.ts";
 import { getPublicUrlBase } from "../lib/public-url.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
+import { logger } from "../logger.ts";
 import { hashPassword, normalizeEmail, validatePassword } from "./password.ts";
 import { revokePasswordChangeAuthenticationMaterial } from "./password-change.ts";
 
 const RESET_TOKEN_BYTES = 32;
 const RESET_TOKEN_TTL_MINUTES = 60;
+
+function durationBand(duration: number): string {
+  if (duration < 100) return "under_100ms";
+  if (duration < 500) return "100_499ms";
+  return "500ms_or_more";
+}
 
 const credentialRowSchema = z.object({
   email: z.string(),
@@ -74,74 +81,93 @@ export async function createPasswordResetToken(
   db: Database,
   emailInput: string,
 ): Promise<CreatePasswordResetTokenResult> {
-  const email = normalizeEmail(emailInput);
-  const baseUrl = getPublicUrlBase();
-  const credentials = await executeWithSchema(
-    db,
-    credentialRowSchema,
-    sql`SELECT user_id, email FROM fitness.user_password_credential
+  const serviceStartedAt = performance.now();
+  let dbStartedAt: number | undefined;
+  let emailDuration = 0;
+  try {
+    const email = normalizeEmail(emailInput);
+    const baseUrl = getPublicUrlBase();
+    dbStartedAt = performance.now();
+    const credentials = await executeWithSchema(
+      db,
+      credentialRowSchema,
+      sql`SELECT user_id, email FROM fitness.user_password_credential
         WHERE email = ${email}
         LIMIT 1`,
-  );
-  const credential = credentials[0];
-  if (!credential) {
-    return { sent: false };
-  }
+    );
+    const credential = credentials[0];
+    if (!credential) {
+      return { sent: false };
+    }
 
-  let sent: boolean;
-  try {
-    sent = await withAccountErasureUserAndIdentityWriteFence(
-      db,
-      credential.user_id,
-      [{ email, kind: "email" }],
-      async (transaction) => {
-        const currentCredentials = await executeWithSchema(
-          transaction,
-          credentialRowSchema,
-          sql`SELECT user_id, email
+    let sent: boolean;
+    try {
+      sent = await withAccountErasureUserAndIdentityWriteFence(
+        db,
+        credential.user_id,
+        [{ email, kind: "email" }],
+        async (transaction) => {
+          const currentCredentials = await executeWithSchema(
+            transaction,
+            credentialRowSchema,
+            sql`SELECT user_id, email
               FROM fitness.user_password_credential
               WHERE user_id = ${credential.user_id}::uuid
                 AND email = ${email}
               LIMIT 1`,
-        );
-        const currentCredential = currentCredentials[0];
-        if (!currentCredential) return false;
+          );
+          const currentCredential = currentCredentials[0];
+          if (!currentCredential) return false;
 
-        const token = generateResetToken();
-        await transaction.execute(
-          sql`INSERT INTO fitness.password_reset_token (user_id, token_hash, expires_at)
+          const token = generateResetToken();
+          await transaction.execute(
+            sql`INSERT INTO fitness.password_reset_token (user_id, token_hash, expires_at)
               VALUES (
                 ${currentCredential.user_id}::uuid,
                 ${hashResetToken(token)},
                 NOW() + INTERVAL '60 minutes'
               )`,
-        );
-        await sendPlainTextEmail({
-          subject: "Reset your Dofek password",
-          text: [
-            "Use this link to reset your Dofek password:",
-            "",
-            buildResetUrl(baseUrl, token),
-            "",
-            `This link expires in ${RESET_TOKEN_TTL_MINUTES} minutes.`,
-            "",
-            "If you did not request this email, you can ignore it.",
-          ].join("\n"),
-          toEmail: currentCredential.email,
-        });
-        return true;
-      },
-    );
-  } catch (error: unknown) {
-    if (
-      error instanceof AccountErasureIdentityFencedError ||
-      error instanceof AccountErasureUserFencedError
-    ) {
-      return { sent: false };
+          );
+          const emailStartedAt = performance.now();
+          try {
+            await sendPlainTextEmail({
+              subject: "Reset your Dofek password",
+              text: [
+                "Use this link to reset your Dofek password:",
+                "",
+                buildResetUrl(baseUrl, token),
+                "",
+                `This link expires in ${RESET_TOKEN_TTL_MINUTES} minutes.`,
+                "",
+                "If you did not request this email, you can ignore it.",
+              ].join("\n"),
+              toEmail: currentCredential.email,
+            });
+          } finally {
+            emailDuration += performance.now() - emailStartedAt;
+          }
+          return true;
+        },
+      );
+    } catch (error: unknown) {
+      if (
+        error instanceof AccountErasureIdentityFencedError ||
+        error instanceof AccountErasureUserFencedError
+      ) {
+        return { sent: false };
+      }
+      throw error;
     }
-    throw error;
+    return { sent };
+  } finally {
+    const finishedAt = performance.now();
+    logger.info("password_reset_service_timing", {
+      service_duration_ms: durationBand(finishedAt - serviceStartedAt),
+      db_duration_ms: durationBand(
+        dbStartedAt === undefined ? 0 : finishedAt - dbStartedAt - emailDuration,
+      ),
+    });
   }
-  return { sent };
 }
 
 export async function resetPasswordWithToken(
