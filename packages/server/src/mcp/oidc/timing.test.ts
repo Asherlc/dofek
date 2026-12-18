@@ -219,7 +219,10 @@ describe("oidcTimingFetch", () => {
   afterEach(() => server.resetHandlers());
   afterAll(() => server.close());
 
-  it("records the CIMD fetch on authorize and forwards identical request options", async () => {
+  it.each([
+    { label: "authorize", route: "authorize" },
+    { label: "token", route: "token" },
+  ] as const)("records the CIMD fetch on $label", async ({ route }) => {
     const observed: Array<{ method: string; accept: string | null }> = [];
     server.use(
       http.get(metadataUrl, ({ request }) => {
@@ -233,7 +236,7 @@ describe("oidcTimingFetch", () => {
     );
     const response = new EventEmitter();
 
-    const result = await runOidcTiming("authorize", response, async () => {
+    const result = await runOidcTiming(route, response, async () => {
       now += 15;
       return oidcTimingFetch(metadataUrl, {
         method: "GET",
@@ -248,12 +251,12 @@ describe("oidcTimingFetch", () => {
     response.emit("finish");
     const log = timingLogs()[0];
     expect(log).toEqual({
-      oidc_route: "authorize",
+      oidc_route: route,
       oidc_outcome: "other",
       oidc_duration_ms: 60,
       oidc_persistence_ms: 0,
-      oidc_navigation: "unknown",
       oidc_cimd_fetch_ms: 40,
+      ...(route === "authorize" ? { oidc_navigation: "unknown" } : {}),
     });
     const serialized = JSON.stringify(timingLogs());
     expect(serialized).not.toContain(metadataUrl);
@@ -300,8 +303,8 @@ describe("oidcTimingFetch", () => {
       init: { redirect: "manual" },
     },
     {
-      label: "a CIMD fetch outside the authorize route",
-      route: "token",
+      label: "a CIMD fetch on resume",
+      route: "resume",
       post: false,
       init: { method: "GET", redirect: "manual" },
     },
