@@ -226,10 +226,11 @@ describe("SyncRepository", () => {
   });
 
   describe("getLastSyncTimes", () => {
-    it("returns empty array when no syncs", async () => {
-      const { repo } = makeRepository([]);
+    it("returns no sync times and binds the authenticated user", async () => {
+      const { repo, execute } = makeRepository([]);
       const result = await repo.getLastSyncTimes();
       expect(result).toEqual([]);
+      expect(queryBindings(execute)).toEqual(["user-1"]);
     });
 
     it("maps rows to LastSync objects", async () => {
@@ -275,10 +276,11 @@ describe("SyncRepository", () => {
   });
 
   describe("getLatestErrors", () => {
-    it("returns empty array when no errors", async () => {
-      const { repo } = makeRepository([]);
+    it("returns no latest errors and binds the authenticated user for both lookups", async () => {
+      const { repo, execute } = makeRepository([]);
       const result = await repo.getLatestErrors();
       expect(result).toEqual([]);
+      expect(queryBindings(execute)).toEqual(["user-1", "user-1"]);
     });
 
     it("maps rows to LatestError objects", async () => {
@@ -313,21 +315,6 @@ describe("SyncRepository", () => {
           syncedAt: stravaSyncedAt,
         },
       ]);
-    });
-
-    it("selects each provider's latest sync rows without a correlated max lookup", async () => {
-      const { repo, execute } = makeRepository([]);
-      await repo.getLatestErrors();
-
-      const rawSql = collectSqlText(execute.mock.calls[0]?.[0]);
-      expect(rawSql).toContain("WITH latest_sync_times AS");
-      expect(rawSql).toContain("SELECT provider_id, MAX(synced_at) AS synced_at");
-      expect(rawSql).toContain("GROUP BY provider_id");
-      expect(rawSql).toContain("DISTINCT ON (sync_log.provider_id)");
-      expect(rawSql).toContain("INNER JOIN latest_sync_times");
-      expect(rawSql).toContain("ORDER BY sync_log.provider_id, (sync_log.status = 'error') DESC");
-      expect(rawSql).toContain("WHERE latest_sync_log.status = 'error'");
-      expect(rawSql).not.toContain("SELECT MAX(synced_at) FROM fitness.sync_log s2");
     });
   });
 

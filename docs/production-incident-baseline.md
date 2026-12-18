@@ -44299,6 +44299,25 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   filters separately. The history read deliberately keeps its existing
   order.
 
+## 2026-12-17 (UTC) — Overview waited on provider sync history
+
+- **Evidence.** During two slow Overview loads, Axiom `sync.providers.timing`
+  events at 02:32:35.847 and 02:33:37.877 UTC recorded `totalMs` of 1582 and
+  2153. Their parallel read completion offsets from a common start were
+  `lastSyncTimesMs` 1316 and 1099, and `latestErrorsMs` 1128 and 1481. These
+  offsets are not additive. PostgreSQL statements matching the per-user `MAX`
+  reads exceeded one second without direct trace correlation. Each read grouped
+  the user's full sync history to find the latest timestamp. On real PostgreSQL,
+  the original SQL scanned 10,007 and 10,011 rows in the dense synthetic
+  regression fixture.
+- **Change.** [SyncRepository](../packages/server/src/repositories/sync-repository.ts)
+  now uses per-user lateral latest-row lookups through `fitness.provider`. The
+  latest-errors query checks for the highest-ID error at the newest timestamp.
+  [Integration regression](../packages/server/src/repositories/sync-repository.integration.test.ts)
+  covers dense history, ties, and user scoping.
+- **Follow-up.** After release, monitor the same timing fields. No live speedup
+  is claimed.
+
 ## 2026-12-14 (UTC) — Connected-providers list read scanned all sync history
 
 - **Evidence.** At 04:57:19.310 UTC a `[trpc] Slow query` warning for
