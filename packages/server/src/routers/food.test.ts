@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.ts";
 import type { FoodEntryRow } from "../repositories/food-repository.ts";
+import { activeProcedure, TrpcTiming } from "../trpc-timing.ts";
 import { createTestCallerFactory } from "./test-helpers.ts";
 
 vi.mock("../trpc.ts", async () => {
@@ -367,52 +368,59 @@ describe("foodRouter", () => {
       });
     });
 
-    it("logs when no rows are returned", async () => {
+    it("times settings followed by overlapping entries and nutrition reads", async () => {
+      vi.useFakeTimers();
       const infoSpy = vi.spyOn(logger, "info").mockImplementation(() => undefined);
-      const execute = vi
-        .fn()
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([
-          {
-            calories: 0,
-            protein_g: 0,
-            carbs_g: 0,
-            fat_g: 0,
-            breakfast_calories: 0,
-            lunch_calories: 0,
-            dinner_calories: 0,
-            snack_calories: 0,
-            other_calories: 0,
-            resolution_status: "available",
-            resolution_message: "Totals use the only available nutrition source.",
-            source_providers: [],
-            contributing_providers: [],
-            excluded_providers: [],
-            source_labels: [],
-            contributing_source_labels: [],
-            excluded_source_labels: [],
-            contribution_grain: null,
-            contribution_source_label: null,
-          },
-        ]);
-      const caller = createCaller({
-        db: { execute },
-        userId: "user-1",
-        timezone: "UTC",
-      });
+      try {
+        const delayedEmptyRows = (delayMs: number) =>
+          new Promise<unknown[]>((resolve) => setTimeout(() => resolve([]), delayMs));
+        const execute = vi
+          .fn()
+          .mockImplementationOnce(() => delayedEmptyRows(11))
+          .mockImplementationOnce(() => delayedEmptyRows(37))
+          .mockImplementationOnce(() => delayedEmptyRows(110));
+        const caller = createCaller({
+          db: { execute },
+          userId: "user-1",
+          timezone: "UTC",
+        });
+        const timing = new TrpcTiming();
+        const startedAt = Date.now();
+        const state = { path: "food.byDateV2", startedAt, isQuery: true, timing };
+        timing.procedureStarted(state);
+        const pending = activeProcedure.run(state, () => caller.byDateV2({ date: "2024-01-15" }));
 
-      const result = await caller.byDateV2({ date: "2024-01-15" });
+        await vi.runAllTimersAsync();
+        const result = await pending;
+        timing.recordProcedure(state, true);
+        timing.finish(startedAt, Date.now() - startedAt);
 
-      expect(infoSpy).toHaveBeenCalledWith(
-        "[food] byDate returned 0 rows for userId=user-1 date=2024-01-15",
-      );
-      expect(result).toEqual(
-        expect.objectContaining({
-          summary: expect.objectContaining({ calories: 0 }),
-          resolution: expect.objectContaining({ status: "available" }),
-        }),
-      );
+        expect(execute).toHaveBeenCalledTimes(3);
+        expect(result).toEqual(
+          expect.objectContaining({
+            entries: [],
+            summary: expect.objectContaining({ calories: 0 }),
+            resolution: expect.objectContaining({ status: "available" }),
+          }),
+        );
+        expect(infoSpy).toHaveBeenCalledExactlyOnceWith(
+          "trpc.slow_request",
+          expect.objectContaining({
+            procedures: JSON.stringify([
+              {
+                procedure: "food.byDateV2",
+                offsetMs: 0,
+                durationMs: 121,
+                outcome: "ok",
+                foodByDate: { settingsMs: 11, entriesMs: 37, nutritionMs: 110 },
+              },
+            ]),
+          }),
+        );
+      } finally {
+        infoSpy.mockRestore();
+        vi.useRealTimers();
+      }
     });
 
     it("does not log an aggregate-only day as an empty-data anomaly", async () => {

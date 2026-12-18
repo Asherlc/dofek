@@ -192,7 +192,7 @@ describe("mobileDashboard.dashboardV2", () => {
       await caller.dashboardV2({ endDate: "2026-03-28" });
 
       expect(vi.mocked(logger.info)).toHaveBeenCalledWith(
-        "[mobile-dashboard] dashboardV2 timings userId=user-1 endDate=2026-03-28 total=246ms",
+        "[mobile-dashboard] dashboardV2 timings total=246ms",
       );
     } finally {
       performanceNow.mockRestore();
@@ -205,15 +205,8 @@ describe("mobileDashboard.dashboard", () => {
     const execute = vi.fn();
     execute.mockResolvedValueOnce([metricRow({ date: "2026-03-28" })]);
     const sleepRows = [
-      sleepBaselineRow("2026-03-28", 480, 80),
       sleepBaselineRow("2026-03-27", 420, 80, 50),
-      sleepBaselineRow("2026-03-26", 450, 80),
-      sleepBaselineRow("2026-03-25", 480, 80),
-      sleepBaselineRow("2026-03-24", 510, 80),
-      sleepBaselineRow("2026-03-23", 540, 80),
-      sleepBaselineRow("2026-03-22", 570, 80),
-      sleepBaselineRow("2026-03-21", 600, 80),
-      sleepBaselineRow("2026-03-20", 630, 80),
+      sleepBaselineRow("2026-03-28", 480, 80),
     ];
 
     const sensorStore = makeSensorStore(sleepRows);
@@ -340,7 +333,7 @@ describe("mobileDashboard.dashboard", () => {
       await caller.dashboard({ endDate: "2026-03-28" });
 
       expect(vi.mocked(logger.info)).toHaveBeenCalledWith(
-        "[mobile-dashboard] dashboard timings userId=user-1 endDate=2026-03-28 total=246ms",
+        "[mobile-dashboard] dashboard timings total=246ms",
       );
     } finally {
       performanceNow.mockRestore();

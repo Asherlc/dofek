@@ -1,11 +1,33 @@
 # Production Incident Baseline
 
+## 2026-12-17 (UTC) — Activity Detail source selection read excessive sensor data
+
+- **Impact.** Activity Detail took about 1–2 seconds to display.
+- **Evidence.** At 02:32:56 UTC, a trace recorded a 1771 ms batch. `activity.metricSources` took 1758 ms with under 1 ms of queue time. Its HTTP child took 1353 ms. The matching ClickHouse query log recorded 307,569,248 bytes read. At 02:33:49 UTC, the same query ran inside the `heartRateContext` default source fallback.
+- **Cause and fix.** The query expanded full historical samples before filtering by measurement time. It now reads measurement timestamps first, expands only matching account/provider/receipt-day groups, and checks exact times so late uploads remain covered.
+- **Follow-up.** Timestamp arrays are still scanned. After release, compare production query bytes and durations for similar uncached requests.
+
 ## 2026-12-16 (UTC) — DOFEK-SERVER-9W CDC health failure before catalog reconciliation
 
 - **Symptoms.** The CDC monitor reported a failure during the release `49832746160` live check. The error came from a running replication health check at 16:00:13 UTC. No user impact was established. Both web drains finished normally.
 - **Evidence.** The monitor failure aligned with a same-second PeerDB catalog login rejection in the `28` class before reconciliation completed. The client-facing class and the exact step were not established from the monitor output. Catalog login reconciled at 16:01:46 UTC, and the next monitor passed at 16:04:37 UTC. See the [release job](https://github.com/Asherlc/dofek/actions/runs/49832746160/job/153560683409) and the [PostgreSQL errcodes appendix](https://www.postgresql.org/docs/current/errcodes-appendix.html).
 - **Fix.** The monitor change is diagnostic only and keeps the failure path bounded to `scripts/check-clickhouse-cdc.ts`. It now records only fixed tags for `source`, `target`, `phase`, and validated `sqlstate_class` or `unknown` without copying raw error detail.
 - **Follow-up.** If the monitor fails again, inspect the bounded tags first and compare them with the reconciliation timing before widening diagnosis. No deployment change was made here.
+
+## 2026-12-16 (UTC) — Recovery reads queued in separate waves
+
+- **Evidence.** Axiom recorded the `mobileDashboard.recovery`
+  `trpc.slow_request` event at 18:09:30.943 UTC: 227 ms response, 219 ms
+  procedure, three reads enqueued at 52 ms and finished by 133 ms, then three
+  enqueued at 150–151 ms and finished by 215 ms. Maximum wait was 17 ms.
+  The [GitHub Actions job](https://github.com/Asherlc/dofek/actions/runs/49832746160/job/153588210946)
+  verifies source revision `d0e37365a`.
+- **Fix.** [`loadMobileRecoveryTab`](../packages/server/src/services/mobile-recovery-tab.ts)
+  starts independent reads together and keeps dependent reads chained to their
+  inputs. The [synthetic regression](../packages/server/src/services/mobile-recovery-tab.test.ts)
+  showed the independent body read waiting on personalization.
+- **Follow-up.** Initial load versus refresh and user impact are unknown.
+  Compare read overlap and total duration after release.
 
 ## 2026-12-15 (UTC) — DOFEK-MOBILE-2M WHOOP upload timeout alerted instead of counting
 
@@ -41,6 +63,17 @@
   [classifier](../src/lib/retryable-infra-error.ts) recognized a known pattern.
   Other failures are `unknown`. [Synthetic tests](../src/jobs/account-erasure-outbox.test.ts)
   cover redaction and polling. Erasure and retry behavior are unchanged.
+
+## 2026-12-17 (UTC) — Foreground mobile Overview wait
+
+At 02:32:34 UTC, mobile Overview waited for data and then became ready. The
+request took 109 ms, including less than 1 ms in the queue. The 85 ms handler
+included a 77 ms HTTP call. The [Overview service](../packages/server/src/services/dashboard-overview.ts)
+fetched up to 90 daily rows to show one recent night. In a local ClickHouse
+comparison with dense synthetic history, keeping the two newest dates cut the
+result from 90 rows to 2 with the same bytes scanned. Dashboard timings now
+omit account and date fields. The effect on phone loading time is unknown.
+After release, compare handler times and foreground Overview waits.
 
 ## 2026-12-15 (UTC) — Overview request had no completion record
 
@@ -199,6 +232,26 @@ After release, compare aggregate durations and counts for that fixed label by me
 - **Remaining risk.** These timings help diagnose future delays. No mitigation
   has been applied, so the delay may recur.
 - **Follow-up.** `sync.syncStatus` now records bounded per-call phase timings (`lookupMs`, `progressMs`, `invalidateMs`, and normalized `status`) in the slow-request summary, omitting unattempted fields and excluding identifiers, user data, provider names, error messages, and progress values. See the [status handler](../packages/server/src/routers/sync.ts) and [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests). At the next occurrence, compare the two calls against shared setup and siblings.
+
+## 2026-12-17 (UTC) — Slow activity image member lookup
+
+- **Evidence and impact.** Native thumbnail and detail photo waits were observed
+  from 02:32:30 to 02:34 UTC across 29 `activity.images.timing` events. Member
+  lookup had a 111 ms median. Signing stayed below 1 ms. The resolved activity
+  ID lookup was inexpensive, while the full `fitness.v_activity` sensor query
+  processed unrelated groups.
+- **Fix.** Owned groups without revisions, provider-absent members, or date
+  boundary ambiguity use an indexed member lookup. Existing canonical window
+  handling remains in place for exceptional groups. In a synthetic fixture
+  with 500 unrelated groups, peak rows fell from 1010 to 2, shared hit blocks
+  from 1559 to 3, and membership-statement time from 5.557 ms to 0.044 ms.
+  The [integration test](../packages/server/src/repositories/activity-image-members.integration.test.ts)
+  covers the targeted query shape.
+- **Remaining risk.** Complex groups still use the full canonical window query
+  and retain its higher cost. This change has not been confirmed in a release.
+- **Follow-up.** After release, compare the same `activity.images.timing`
+  signal to confirm member lookup latency improved and check whether complex
+  groups remain a material contributor.
 
 ## 2026-12-13 (UTC) — PostgreSQL ran out of memory during an Insights read
 
@@ -462,6 +515,26 @@ records alternated which query ran first. Median query time fell from 356 ms
 to 237 ms. Production impact remains unverified. After release, compare
 uncached trends times and matching duration reads with the windows above.
 Other work in the same batch can still delay Overview.
+
+## 2026-12-17 (UTC) — Findings analysis repeated episode joins
+
+Two native `insights.findings` requests at 02:33:32.093 and 02:33:38.148 UTC
+took 2,399 ms and 918 ms. Their `sleepChangeMs` offsets were 2,391 ms and
+900 ms. Admission waits were 3 ms and 2 ms. ClickHouse analysis took 2,093 ms
+and 654 ms. Attachment completion can wait for findings. Overview reads
+findings. The specific screen for these requests is unknown.
+
+Both onset sources independently joined the same episode grouping. The
+[sleep episode query](../src/db/clickhouse-sleep-episodes.ts) now selects onset
+candidates by session and aggregates them in the existing final grouping,
+preserving winner rules. The [findings integration test](../packages/server/src/repositories/sleep-change-findings.integration.test.ts)
+checks the populated plan's join budget. Its plan went from 9 joins to at most
+7, and 18 tests passed. Across the last five matching synthetic reads (one per
+query, excluding retries), median analysis time fell from 327 ms to 168 ms and
+median elapsed time from 398 ms to 205 ms.
+
+Production effect is unverified. After release, compare `sleepChangeMs` and
+ClickHouse query analysis.
 
 ## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength requests still built source links for every group
 
@@ -1364,13 +1437,13 @@ Compare `waiting` with `refresh` and `inactive`. These measurements do not chang
 
 The [display tracker](../packages/telemetry/src/display-wait.ts) now reports `waiting` segments over 100 ms for Overview, Overview findings, Activities, the Activities summary and activity photos. Refresh and inactive segments on those screens are excluded, so background polling and hidden time do not count as visible waits. On Dec 15 UTC, the dashboard request took 117 ms (26 ms handler), the shared summary and status request took 375 ms without separate attribution, and photo requests took 101 and 118 ms. The prior one-second cutoff and missing summary and photo timers left visible impact unknown; these are request timings, not display durations. This telemetry-only change does not alter loading behavior. After release, group `client_display_wait` events by surface, state, outcome and duration bucket and verify the visible waits.
 
-## 2026-12-17 (UTC) — Activity detail waits need client-side attribution
+## 2026-12-16 (UTC) — Food log wait and read attribution were unconfirmed
 
-At 02:33:48 UTC, Axiom recorded a 3.26 s batch with overlapping reads for rotation inventory, Ghost Sessions, the chart stream and chart context. Server timings include polling, so the visible delay remains unknown.
+One matching request took 171 ms total. Context took 4 ms and `food.byDateV2` took 163 ms. Its visible effect and server read costs remain unknown, so the server delay is unproven. Separately, both clients reproduced a refetch defect where an empty entries array showed loading despite a usable response. The empty-result diagnostic was removed to avoid logging user and date identifiers. See the [mobile screen](../packages/mobile/app/food.tsx), [web page](../packages/web/src/pages/NutritionPage.tsx), and [food router](../packages/server/src/routers/food.ts).
 
-The [display tracker](../packages/telemetry/src/display-wait.ts) measures foreground fetches over 100 ms for mounted rotation and Ghost panels without cached data. For Performance, it measures context only while context alone keeps the initial chart loading. Processing polls and inactive time are excluded. Loading behavior is unchanged.
+After release, inspect anonymous `client_display_wait` events with surface `nutrition` and durations over 100 ms. Mobile sends them to Axiom and web sends them to PostHog. Group by waiting, refresh, and inactive state, outcome, and duration.
 
-After release, group `client_display_wait` events in web PostHog and mobile Axiom by surface, state, outcome and duration. A completed fetch can still show a processing message.
+For `trpc.slow_request`, parse `procedures` and inspect optional `foodByDate` timings on successful reads. Compare `settingsMs` plus the larger of `entriesMs` and `nutritionMs` because those reads overlap. Cache hits omit these fields. Confirm signals on released builds. These measurements do not establish a production performance fix.
 
 ## 2026-12-04 — iOS dashboard connection loss triggered an issue alert
 
@@ -1387,6 +1460,14 @@ After release, group `client_display_wait` events in web PostHog and mobile Axio
   failed query. After mobile rollout, confirm that a subsequent dashboard
   request succeeds after a reproduced connection drop, check PostHog for the
   count, and check Sentry for recurrence from the new release. [Reporting policy](sentry.md#handled-operational-failures)
+
+## 2026-12-17 (UTC) — Activity detail waits need client-side attribution
+
+At 02:33:48 UTC, Axiom recorded a 3.26 s batch with overlapping reads for rotation inventory, Ghost Sessions, the chart stream and chart context. Server timings include polling, so the visible delay remains unknown.
+
+The [display tracker](../packages/telemetry/src/display-wait.ts) measures foreground fetches over 100 ms for mounted rotation and Ghost panels without cached data. For Performance, it measures context only while context alone keeps the initial chart loading. Processing polls and inactive time are excluded. Loading behavior is unchanged.
+
+After release, group `client_display_wait` events in web PostHog and mobile Axiom by surface, state, outcome and duration. A completed fetch can still show a processing message.
 
 ## 2026-11-30 — Provider failure counters absent from Axiom
 
@@ -44060,6 +44141,22 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   visibility with overlapping totals and types (including queue time). See
   the [loading performance runbook](performance/loading-performance-runbook.md).
 
+## 2026-12-17 (UTC) — Activities summary waited behind concurrent reads
+
+- **Symptoms and impact.** At 02:32:40 UTC, Axiom recorded the Activities
+  summary ready after a reported 1–2 second visible wait.
+- **Evidence.** The mixed request starting at 02:32:38 UTC lasted 1,719 ms.
+  `insights.findings` held one ClickHouse queue slot for 1,756 ms. The week
+  list, two findings reads, and a baseline read then occupied the other slot.
+  The summary waited 448 and 674 ms for its two reads and finished last in the
+  batch. This proves same-instance contention, but not which caller issued
+  each findings read.
+- **Mitigation.** [Overview](../packages/mobile/app/(tabs)/index.tsx) now
+  pauses only `insights.findings` and `dailyMetrics.hrvBaseline` while the
+  screen is hidden. See [#3740](https://github.com/Asherlc/dofek/pull/3740).
+- **Follow-up.** After the next mobile release, compare visible Activities
+  summary waits and per-instance queue timing.
+
 ## 2026-12-14 (UTC) — Activity Detail chart reads lacked final-read timing
 
 - **Evidence.** Axiom recorded three uncached Activity Detail batches at 04:40:30, 04:57:13, and 04:59:54 UTC on
@@ -44317,3 +44414,24 @@ on recurrence. The cause and frequency remain open.
 - **Impact.** Dispatch and backfill each failed once. The effect on users is unknown.
 - **Evidence.** On `3d96bacbb`, dispatch failed at 05:14:39.622 UTC and backfill at 05:14:49.626 UTC. Both preceded the database memory kill at 05:14:50.591 UTC tracked in #3720. Both matched the new client timeout in [pg-pool 3.14.0](https://unpkg.com/pg-pool@3.14.0/index.js), distinct from expiration in the checkout queue.
 - **Cause and follow-up.** The trigger is unresolved. Sampled pool counts cannot show whether this worker stalled. The [dispatcher](../src/jobs/activity-image-outbox.ts) adds the step name, timeout category, duration and maximum timer lateness to failure reports. On recurrence, compare the delay with the step duration and corresponding connection trace. A delay can occur anywhere in the step. The diagnostic does not prevent another timeout.
+
+## 2026-12-17 (UTC) — Integration shard 5 timed out
+
+- **Impact.** CI blocked PR #3770. Product behavior was unchanged.
+- **Evidence.** The [failed job](https://github.com/Asherlc/dofek/actions/runs/50158759632/job/154718024410)
+  reported `The action 'Run pnpm exec vitest run --project integration --coverage --shard=5/5' has timed out after 12 minutes.`
+  Only unit assertions changed since the [passing job](https://github.com/Asherlc/dofek/actions/runs/50154148876/job/154663344197).
+  Each of the 62 completed files took longer from module.queued to module.end.
+  Their combined time rose from 438.146s to 729.770s, leaving 30 unfinished.
+  The top three rose from 223.937s to 388.643s. Case time across all 62 rose
+  from 325s to 576s, so module collection alone cannot explain the difference.
+- **Cause unresolved.** Runs 50145296586, 50154148876, 50161787854, 50163149964
+  and 50163584135 assigned the same 454 files. Shard 5 measured 466–651s of
+  suite work against a 545s estimate. Neither consistent imbalance nor runner
+  contention was established. The baseline and time limit remain unchanged.
+- **Follow-up.** The new [runner pressure readings](testing.md#duration-balanced-integration-shards)
+  help compare the next timeout with a passing run. They do not prevent it.
+- **Hosted validation.** In [run 50176834818](https://github.com/Asherlc/dofek/actions/runs/50176834818),
+  all five jobs emitted both readings and uploaded coverage. The timing merger
+  confirmed the same 454 file assignments. Test steps took 452–689 seconds
+  under the unchanged 720-second limit. This verifies the readings only.
