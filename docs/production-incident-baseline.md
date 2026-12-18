@@ -14,6 +14,21 @@
 - **Fix.** The monitor change is diagnostic only and keeps the failure path bounded to `scripts/check-clickhouse-cdc.ts`. It now records only fixed tags for `source`, `target`, `phase`, and validated `sqlstate_class` or `unknown` without copying raw error detail.
 - **Follow-up.** If the monitor fails again, inspect the bounded tags first and compare them with the reconciliation timing before widening diagnosis. No deployment change was made here.
 
+## 2026-12-16 (UTC) — Recovery reads queued in separate waves
+
+- **Evidence.** Axiom recorded the `mobileDashboard.recovery`
+  `trpc.slow_request` event at 18:09:30.943 UTC: 227 ms response, 219 ms
+  procedure, three reads enqueued at 52 ms and finished by 133 ms, then three
+  enqueued at 150–151 ms and finished by 215 ms. Maximum wait was 17 ms.
+  The [GitHub Actions job](https://github.com/Asherlc/dofek/actions/runs/49832746160/job/153588210946)
+  verifies source revision `d0e37365a`.
+- **Fix.** [`loadMobileRecoveryTab`](../packages/server/src/services/mobile-recovery-tab.ts)
+  starts independent reads together and keeps dependent reads chained to their
+  inputs. The [synthetic regression](../packages/server/src/services/mobile-recovery-tab.test.ts)
+  showed the independent body read waiting on personalization.
+- **Follow-up.** Initial load versus refresh and user impact are unknown.
+  Compare read overlap and total duration after release.
+
 ## 2026-12-15 (UTC) — DOFEK-MOBILE-2M WHOOP upload timeout alerted instead of counting
 
 - **Impact.** Delayed upload only. No data loss was proven. The reservation
