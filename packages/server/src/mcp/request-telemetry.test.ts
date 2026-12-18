@@ -1,10 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { McpServer } from "@modelcontextprotocol/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   mcpClientCorrelationId,
   mcpRequestTelemetry,
   mcpRuntimeTelemetry,
   mcpToolsListResponseTelemetry,
+  mcpToolTiming,
   mcpTransportErrorCategory,
+  startMcpToolTiming,
 } from "./request-telemetry.ts";
 
 describe("mcpRequestTelemetry", () => {
@@ -108,6 +111,99 @@ describe("mcpRequestTelemetry", () => {
         undefined,
       ),
     ).toMatchObject({ protocol_version: "2025-03-26" });
+  });
+});
+
+describe("mcpToolTiming", () => {
+  beforeEach(() => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("basic timing calculation", () => {
+    const server = new McpServer({ name: "timing-test", version: "1" });
+    const timing = startMcpToolTiming(server);
+    timing.search = { repositoryAt: 10, prepareAt: 40 };
+    timing.endedAt = 60;
+    expect(mcpToolTiming(server, 0, 65)).toEqual({
+      pre_tool_ms: 0,
+      tool_ms: 60,
+      post_tool_ms: 5,
+      search_access_ms: 10,
+      search_repository_ms: 30,
+      search_prepare_ms: 20,
+    });
+  });
+
+  it("only access reached on error (empty search)", () => {
+    const server = new McpServer({ name: "timing-test", version: "1" });
+    const timing = startMcpToolTiming(server);
+    timing.search = {};
+    timing.endedAt = 65;
+    expect(mcpToolTiming(server, 0, 65)).toEqual({
+      pre_tool_ms: 0,
+      tool_ms: 65,
+      post_tool_ms: 0,
+      search_access_ms: 65,
+    });
+  });
+
+  it("abort in repository (no post), repositoryAt 0", () => {
+    const server = new McpServer({ name: "timing-test", version: "1" });
+    const timing = startMcpToolTiming(server);
+    timing.search = { repositoryAt: 0 };
+    expect(mcpToolTiming(server, 0, 65)).toEqual({
+      pre_tool_ms: 0,
+      tool_ms: 65,
+      search_access_ms: 0,
+      search_repository_ms: 65,
+    });
+  });
+
+  it("all timings zero", () => {
+    const server = new McpServer({ name: "timing-test", version: "1" });
+    const timing = startMcpToolTiming(server);
+    timing.search = { repositoryAt: 0, prepareAt: 0 };
+    timing.endedAt = 0;
+    expect(mcpToolTiming(server, 0, 0)).toEqual({
+      pre_tool_ms: 0,
+      tool_ms: 0,
+      post_tool_ms: 0,
+      search_access_ms: 0,
+      search_repository_ms: 0,
+      search_prepare_ms: 0,
+    });
+  });
+
+  it("validation moves to repository and prepare", () => {
+    const server = new McpServer({ name: "timing-test", version: "1" });
+    const timing = startMcpToolTiming(server);
+    timing.search = { repositoryAt: 10, prepareAt: 40, validationAt: 44, validatedAt: 51 };
+    timing.endedAt = 60;
+    expect(mcpToolTiming(server, 0, 65)).toEqual({
+      pre_tool_ms: 0,
+      tool_ms: 60,
+      post_tool_ms: 5,
+      search_access_ms: 10,
+      search_repository_ms: 37,
+      search_prepare_ms: 13,
+    });
+  });
+
+  it("abort during validation without validatedAt", () => {
+    const server = new McpServer({ name: "timing-test", version: "1" });
+    const timing = startMcpToolTiming(server);
+    timing.search = { repositoryAt: 10, prepareAt: 40, validationAt: 44 };
+    expect(mcpToolTiming(server, 0, 50)).toEqual({
+      pre_tool_ms: 0,
+      tool_ms: 50,
+      search_access_ms: 10,
+      search_repository_ms: 36,
+      search_prepare_ms: 4,
+    });
   });
 });
 

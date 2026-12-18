@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
 import http from "node:http";
+import { performance } from "node:perf_hooks";
 import { PassThrough } from "node:stream";
 import { TRPCError } from "@trpc/server";
 import express from "express";
@@ -1117,6 +1118,59 @@ describe("createApp", () => {
     expect(pipeListenerDeltas).toEqual([added]);
   });
 
+  it("cleans up logo timing and logs only the fixed route for a missing static file", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const staticSpy = vi
+      .spyOn(express, "static")
+      .mockImplementation(() => (_req, _res, next) => next());
+    const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const res = await request(app, "GET", "/logos/missing.svg");
+      expect(res.status).toBe(404);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(mockLoggerInfo.mock.calls).toEqual([
+        [expect.stringMatching(/^\[web\] GET \/logos\/\* 404 \d+ms$/)],
+      ]);
+    } finally {
+      staticSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { label: "before headers", afterHeaders: false },
+    { label: "during transfer after headers", afterHeaders: true },
+  ])("cleans up logo timing when the client disconnects $label", async ({ afterHeaders }) => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const responseClosed = Promise.withResolvers<void>();
+    const staticSpy = vi
+      .spyOn(express, "static")
+      .mockImplementation((_root, options) => (_req: express.Request, res: express.Response) => {
+        res.once("close", responseClosed.resolve);
+        if (afterHeaders) {
+          options?.setHeaders?.(res, _req.url, statSync(import.meta.filename));
+          const file = new PassThrough();
+          file.pipe(res);
+          file.write("first");
+        }
+        res.destroy();
+      });
+    const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await expect(request(app, "GET", "/logos/disconnect.svg")).rejects.toMatchObject({
+        code: "ECONNRESET",
+      });
+      await responseClosed.promise;
+      expect(vi.getTimerCount()).toBe(0);
+      expect(mockLoggerInfo.mock.calls).toEqual([]);
+    } finally {
+      staticSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     {
       label: "plain 100ms",
@@ -1169,10 +1223,26 @@ describe("createApp", () => {
   ])("logs logo timings above 100ms for $label", async ({ path, total, firstChunk }) => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     let elapsed = 0;
+    const busy = firstChunk === 80;
+    const active = busy ? 60 : 1;
+    const performanceNowSpy = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const eventLoopUtilizationMock = vi
+      .spyOn(performance, "eventLoopUtilization")
+      .mockImplementation((previous) =>
+        previous
+          ? { active, idle: 60 - active, utilization: active / 60 }
+          : { active: 0, idle: 0, utilization: 0 },
+      );
     const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000 + elapsed);
     const staticSpy = vi
       .spyOn(express, "static")
       .mockImplementation((_root, options) => (_req: express.Request, res: express.Response) => {
+        if (!busy) {
+          elapsed = 25;
+          vi.advanceTimersByTime(25);
+          elapsed = 50;
+          vi.advanceTimersByTime(25);
+        }
         elapsed = 60;
         options?.setHeaders?.(res, _req.url, statSync(import.meta.filename));
         if (firstChunk === null) {
@@ -1183,18 +1253,24 @@ describe("createApp", () => {
         const file = new PassThrough();
         file.pipe(res);
         elapsed = firstChunk;
-        file.write("first");
+        file.write("first-");
         elapsed = 130;
         file.end("last");
         elapsed = total;
       });
     try {
       const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       const res = await request(app, "GET", path);
       expect(res.status).toBe(200);
+      expect(res.body).toBe(firstChunk === null ? "" : "first-last");
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       staticSpy.mockRestore();
       dateSpy.mockRestore();
+      performanceNowSpy.mockRestore();
+      eventLoopUtilizationMock.mockRestore();
+      vi.useRealTimers();
     }
     const logoLog = mockLoggerInfo.mock.calls.find(
       ([message]) => typeof message === "string" && message.startsWith("[web] GET /logos/*"),
@@ -1204,6 +1280,8 @@ describe("createApp", () => {
       expect(logoLog?.[1]).toEqual({
         logo_to_static_ms: 0,
         logo_lookup_ms: 60,
+        logo_lookup_event_loop_active_ms: active,
+        logo_lookup_max_tick_lateness_ms: busy ? 35 : 0,
         ...(firstChunk !== null ? { logo_first_chunk_ms: firstChunk - 60 } : {}),
         logo_transfer_ms: total - 60,
       });

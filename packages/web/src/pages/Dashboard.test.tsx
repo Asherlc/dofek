@@ -863,4 +863,41 @@ describe("Dashboard", () => {
     rendered.unmount();
     vi.unstubAllGlobals();
   });
+
+  it("captures display wait when processing status settles while visible", () => {
+    mockCaptureDisplayWait.mockClear();
+    let now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+
+    mockDataHealthQuery.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isFetched: false,
+      status: "pending",
+      fetchStatus: "fetching",
+      error: null,
+    });
+    const rendered = render(<Dashboard />);
+    now = 1500;
+    mockDataHealthQuery.mockReturnValue({
+      data: { overallStatus: "ready" },
+      isLoading: false,
+      isFetched: true,
+      status: "success",
+      fetchStatus: "idle",
+      error: null,
+    });
+
+    rendered.rerender(<Dashboard />);
+
+    expect(mockCaptureDisplayWait).toHaveBeenCalledTimes(1);
+    expect(mockCaptureDisplayWait).toHaveBeenCalledWith({
+      surface: "overview-processing",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    });
+    rendered.unmount();
+    vi.unstubAllGlobals();
+  });
 });

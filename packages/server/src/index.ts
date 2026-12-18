@@ -46,6 +46,7 @@ import { isAdmin } from "./auth/admin.ts";
 import { getSessionCredentialFromRequest, getSessionIdFromRequest } from "./auth/cookies.ts";
 import { lookupSession, validateSession } from "./auth/session.ts";
 import { getAccessWindowForUser } from "./billing/access-window-repository.ts";
+import { startEventLoopTiming } from "./lib/event-loop-timing.ts";
 import { httpRequestDuration, registry } from "./lib/metrics.ts";
 import { checkReadiness } from "./lib/readiness.ts";
 import { requestTimezoneSchema } from "./lib/request-timezone.ts";
@@ -320,6 +321,8 @@ function setupRoutes(
         logger.info(message, {
           logo_to_static_ms: staticEnteredAt - start,
           logo_lookup_ms: headersAt - staticEnteredAt,
+          logo_lookup_event_loop_active_ms: res.locals.logoLookupEventLoopActiveMs,
+          logo_lookup_max_tick_lateness_ms: res.locals.logoLookupMaxTickLatenessMs,
           ...(typeof firstChunkAt === "number"
             ? { logo_first_chunk_ms: firstChunkAt - headersAt }
             : {}),
@@ -559,9 +562,12 @@ function setupRoutes(
     // Other static files (favicon, manifest, etc.)
     // Marks when logo requests enter static serving so the request logger can
     // report bounded phase timings for slow successful GETs (see above).
-    app.use((_req, res, next) => {
-      if (res.locals.logoStaticEnteredAt === null) {
+    app.use((req, res, next) => {
+      if (req.method === "GET" && res.locals.logoStaticEnteredAt === null) {
         res.locals.logoStaticEnteredAt = Date.now();
+        const stop = startEventLoopTiming();
+        res.locals.finishLogoLookup = stop;
+        res.once("close", stop);
       }
       next();
     });
@@ -571,6 +577,11 @@ function setupRoutes(
         setHeaders: (res) => {
           if (res.req.method === "GET" && typeof res.locals.logoStaticEnteredAt === "number") {
             res.locals.logoHeadersAt = Date.now();
+            const stop: ReturnType<typeof startEventLoopTiming> = res.locals.finishLogoLookup;
+            res.off("close", stop);
+            const { activeMs, maxTickLatenessMs } = stop();
+            res.locals.logoLookupEventLoopActiveMs = activeMs;
+            res.locals.logoLookupMaxTickLatenessMs = maxTickLatenessMs;
             res.once("pipe", (source: Readable) => {
               source.prependOnceListener("data", () => {
                 res.locals.logoFirstChunkAt = Date.now();

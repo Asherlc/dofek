@@ -1,5 +1,11 @@
 # Production Incident Baseline
 
+## 2026-12-18 (UTC) — PR CI dbt setup could not fetch SQLFluff
+
+- **Evidence.** In [CI run 50375460827, integration shard 2/5](https://github.com/Asherlc/dofek/actions/runs/50375460827/job/155414560989) and [shard 3/5](https://github.com/Asherlc/dofek/actions/runs/50375460827/job/155414560927), the shared failing invocation was `pnpm exec vitest run --project integration --coverage --shard=2/5` or `pnpm exec vitest run --project integration --coverage --shard=3/5`. dbt run/compile setup was blocked. The first fatal error was `Failed to download and build sqlfluff-templater-dbt`, caused by `Failed to connect to github.com port 443`. The shared SQLFluff Git pin was fetched even for dbt alone. An isolated cold, locked dbt setup reproduced the Git dependency with Git HTTPS disabled only for that command.
+- **Fix.** Pin both SQLFluff packages to published version 4.4.0, which includes [ClickHouse MATERIALIZED CTE support](https://github.com/sqlfluff/sqlfluff/releases/tag/4.4.0), and remove the Git source override. Published matching packages remove that Git source dependency while preserving `dbt-clickhouse`.
+- **Follow-up.** External checkout and package index availability are still required. Verify the affected CI groups after the change.
+
 ## 2026-12-16–17 (UTC) — Overview sleep duration trend was slow
 
 - **Symptoms.** Web and mobile Overview requested `dailyMetrics.trends` with duration. Six slow Axiom batches showed server durations from 623 to 4,383 ms. Both web replicas already included [#3711](https://github.com/Asherlc/dofek/pull/3711). The server delays could hold up Overview data. We could not establish how long users waited or whether cached data was visible.
@@ -7,6 +13,11 @@
 - **Fix.** [`clickhouse-sleep-episodes.ts`](../src/db/clickhouse-sleep-episodes.ts) now serves duration through one grouped projection while preserving shared overlap and source-selection rules. [`daily-metrics-sleep-duration.integration.test.ts`](../packages/server/src/routers/daily-metrics-sleep-duration.integration.test.ts) covers the duration path.
 - **Local validation.** The first nine successful synthetic duration reads in the integration suite had median ClickHouse query time of 215 ms before and 65 ms after, and median analysis time of 183 ms before and 45 ms after. All 11 duration tests passed, including priority, provenance, and local wake date.
 - **Follow-up.** Production effect is unverified. After release, compare uncached Axiom and ClickHouse timings.
+
+## 2026-12-18 (UTC) — Processing status and visible loading
+
+- **Evidence.** At 14:34:48.722 UTC on release `d0e37365a`, Axiom recorded a 190 ms mobile batch. `processing.status` finished last at 142 ms. The next longest handler took 91 ms in the same batch. No child spans were saved. The cause and effect on other content remain unknown. A separate 162 ms request may have been a poll and is excluded.
+- **Impact and follow-up.** The mobile widget renders nothing while loading. Web records visible waits over 100 ms with fixed labels `activities-processing`, `overview-processing`, and `sleep-processing`. Compare PostHog `client_display_wait` events with server traces after release.
 
 ## 2026-12-17 (UTC) — Activity Detail source selection read excessive sensor data
 
@@ -525,12 +536,24 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   An abort inside the callback should show elapsed `tool_ms` without
   `post_tool_ms`.
 
+## 2026-12-17 (UTC) — MCP activity search lacked timing inside the tool
+
+- **Evidence.** At 22:33:35.578 UTC on web release `d0e37365a`, one successful interactive `search_activities` request took 661 ms over HTTP. Axiom recorded 660 ms in `mcp.request`, with 20 ms before the callback, 626 ms inside and 15 ms after. The client waited for the result. Human presence is unknown. Four queue waits were each below 1 ms and no child spans were retained. The cause inside the callback remains unknown.
+- **Change.** The existing terminal log adds rounded milliseconds only for stages reached. Access covers setup through the access window, repository time includes visibility and any second lookup, and preparation includes optional enrichment and formatting. An abort measures through disconnect. The shared error handler reports failures once without the previous filter details. Search behavior is unchanged.
+- **Next check.** After release, filter `dofek-logs` to `mcp.request` for `search_activities` on the new build. Compare `search_access_ms`, `search_repository_ms` and `search_prepare_ms` against `tool_ms` under `attributes.custom` on the next slow completion. Investigate the largest stage before tuning. These timings alone cannot identify a particular query.
+
 ## 2026-12-15 (UTC) — MCP authorize lacked navigation and CIMD fetch breakdown
 
 - **Symptoms.** Slow `/authorize` starts on release `3d96bacbb` could not be attributed: no timing event was live to separate local storage, issuer processing, and the outbound CIMD metadata fetch, nor browser navigation from programmatic automation.
 - **Evidence.** Release `3d96bacbb` predates #3716 (`3155a1dd1`), so no `mcp.oidc.timing` event existed in production. Axiom web logs showed four slow starts, one with an outbound trace: a programmatic client at 1043 ms including a ~997 ms outbound GET (each local SQL under 15 ms). Two starts (236 ms, 253 ms) had no sampled server spans, class unknown; one crawler excluded. A nearby interaction 400 cannot establish a person. No linked human wait or platform evidence exists, so user impact and human cause are unresolved. A seven-day scan found no slow sampled browser-like start, but sampling and user agents do not establish absence of impact.
 - **Diagnostics added.** [`timing.ts`](../packages/server/src/mcp/oidc/timing.ts) logs on authorize only: `oidc_navigation` (`navigation` for a [W3C Fetch Metadata](https://www.w3.org/TR/fetch-metadata/) top-level document navigation, `automation` for bot/program/prefetch signals, else `unknown`) and `oidc_cimd_fetch_ms` when authorize initiates the outbound CIMD GET with `redirect: "manual"` ([oidc-provider v9.12.2](https://github.com/panva/node-oidc-provider/blob/v9.12.2/lib/helpers/client_id_metadata_document.js)). [`oauth-route.ts`](../packages/server/src/mcp/oauth-route.ts) classifies headers; [`config.ts`](../packages/server/src/mcp/oidc/config.ts) wires the fetch. Raw headers, URLs, and identifiers are never stored. Tests cover classification, CIMD boundaries, errors, and a real `Client.find` through MSW.
 - **Follow-up.** Query Axiom for `body == 'mcp.oidc.timing'` with `oidc_route == 'authorize'`; filter by `oidc_navigation` and compare `oidc_cimd_fetch_ms` against `oidc_duration_ms` and `oidc_persistence_ms`. Absence of `oidc_cimd_fetch_ms` means no CIMD fetch was initiated in that callback — the client may be cached or pre-registered, or the provider coalesced onto an in-flight fetch started by a concurrent request. Rejected fetches are still measured, so absence does not indicate rejection. See [Remote MCP](mcp.md#remote-mcp) for the query. Diagnostics only: no auth, caching, security, or speedup claim.
+
+## 2026-12-18 (UTC) — Slow MCP token callback stages remained unresolved
+
+- **Evidence and impact.** Release `d0e37365a` recorded successful token callbacks with total and persistence durations of 233/46 ms, 187/55 ms, and 151/37 ms. The residual work could not be attributed to a stage. No saved child spans or linked user wait establish user impact.
+- **Cause and mitigation.** Cause remains unknown. Privacy-safe timing records grant type, non-storage time before consumption, and time from grant success to response finish. CIMD fetch timing also covers token callbacks. The pinned v9.12.2 consumption events are observed without reading event arguments or request data.
+- **Remaining risk and follow-up.** The timings do not identify the operation behind the estimated middle interval or prove anyone waited. After release, compare callback and stage durations by grant type. A missing fetch duration can reflect coalescing. No latency improvement is claimed. See [MCP timing details](mcp.md#remote-mcp).
 
 ## 2026-12-12–13 (UTC) — MCP OAuth callback timing was opaque
 
@@ -44694,6 +44717,11 @@ on recurrence. The cause and frequency remain open.
 - **Impact and evidence.** At 18:09:27.674 UTC, a native GET measured 166 ms. An earlier anonymous foreground display wait is a separate observation. At 18:09:27.840 UTC, an Axiom completion log recorded a successful fixed-route GET with 0 ms to static entry, 1 ms lookup, and 164 ms from `setHeaders` through response finish. One of 41 such GETs that day exceeded 100 ms. Timing alone cannot pair the foreground wait with the native GET or establish a client-visible speed change.
 - **Cause and follow-up.** The cause remains unknown. Server timing now records elapsed time from `setHeaders` to the first file data chunk on slow successful GETs when a chunk is observed. On the next occurrence, compare that interval with the remaining transfer time after release, calculated as `logo_transfer_ms - logo_first_chunk_ms`. Response `finish` means the last data was handed to the operating system, not confirmed received by the client ([Node.js stream `data` event](https://nodejs.org/api/stream.html#event-data), [HTTP `finish` event](https://nodejs.org/api/http.html#event-finish)).
 
+## 2026-12-18 (UTC) — Slow static logo lookup
+
+- **Axiom evidence.** Unsampled `dofek-logs` recorded one successful logo GET on release `d0e37365a` at 14:34:48.154 UTC: 436 ms total, 1 ms to static entry, 309 ms lookup, and 126 ms transfer. No child spans were saved. A mobile wait of 1–2 seconds at 14:34:48.279 UTC is time-correlated only. Cause remains unknown.
+- **Follow-up.** After release, on the same successful GET over 100 ms compare `logo_lookup_ms` with `logo_lookup_event_loop_active_ms` and `logo_lookup_max_tick_lateness_ms` from static entry to headers. High lateness suggests scheduling delay; low lateness and activity suggest waiting but do not prove disk delay. #3784 covers the first chunk after headers.
+
 ## 2026-12-16 (UTC) — Activity image connection timeouts (DOFEK-SERVER-9Q and 9R)
 
 - **Impact.** Dispatch and backfill each failed once. The effect on users is unknown.
@@ -44727,8 +44755,64 @@ on recurrence. The cause and frequency remain open.
   confirmed the same 454 file assignments. Test steps took 452–689 seconds
   under the unchanged 720-second limit. This verifies the readings only.
 
+## 2026-12-18 (UTC) — Integration shards timed out
+
+- **Impact.** CI blocked PRs #3788 and #3791.
+- **CI tooling.** [pnpm knip](https://github.com/Asherlc/dofek/actions/runs/50369549926/job/155392877185) reported `Unlisted binaries (1)` for `getconf`, now [declared as system-provided](https://knip.dev/reference/configuration#ignorebinaries).
+  The [spell check](https://github.com/Asherlc/dofek/actions/runs/50369549926/job/155392877180) rejected the same command name, now in the dictionary. Runtime still requires the command.
+- **Evidence #3788.** [Run 50343543731 job 155303359046](https://github.com/Asherlc/dofek/actions/runs/50343543731/job/155303359046)
+  timed out running `pnpm exec vitest run --project integration --coverage --shard=1/5`.
+  The first fatal message was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=1/5' has timed out after 12 minutes.`
+  The passing comparison was [run 50223673636 job 154934937397](https://github.com/Asherlc/dofek/actions/runs/50223673636/job/154934937397).
+  Across the 81 files completed before timeout, reported durations summed to
+  711 seconds versus 489 seconds for those same files in the passing job. The
+  82nd of 89 files was queued.
+- **Evidence #3791.** [Run 50345945435 job 155312331100](https://github.com/Asherlc/dofek/actions/runs/50345945435/job/155312331100)
+  timed out running `pnpm exec vitest run --project integration --coverage --shard=5/5`.
+  Its first fatal message was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=5/5' has timed out after 12 minutes.`
+  The passing comparison was [run 50343905526 job 155305414144](https://github.com/Asherlc/dofek/actions/runs/50343905526/job/155305414144).
+  Both completed the same 93 files, with 778 tests passing before timeout on
+  the failed run. Elapsed time was 718.14 seconds versus 537.15 seconds.
+- **Cause unresolved.** The [worker and coordinator CPU readings](testing.md#duration-balanced-integration-shards)
+  compare per-file worker and waited-child CPU with elapsed time, and report
+  coordinator CPU separately. They do not account for live or unreaped children
+  or separate database services. Shard 5 completed 93 files, but the file in
+  progress may be incomplete on timeout. The measurements do not establish the
+  cause of either timeout or prove that contention caused the slowdown.
+
 ## 2026-12-17 (UTC) — Activity calendar query wait
 
 - **Evidence and impact.** One Axiom `trpc.slow_request` event at 05:04:48.487 UTC recorded a 198 ms request with `calendar.calendarData` taking 174 ms. There was no sampled parent trace. Whether anyone waited for the calendar is unknown.
 - **Cause.** Unknown. Older mobile revisions could query the calendar while collapsed. [The mobile change in #3662](https://github.com/Asherlc/dofek/pull/3662) already limits requests to the expanded calendar. The new measurements leave loading behavior unchanged.
 - **Follow-up.** After release, compare mobile Axiom and web PostHog `client_display_wait` samples for visible `training-calendar` waits over 100 ms with slow procedure `calendarReadMs`. This field includes repository work and is omitted when no read ran. There is no direct per-user join.
+
+## 2026-12-18 (UTC) — Mobile Overview findings waited for health status
+
+- **Impact.** The first request was near a visible 2–5 second wait. The second may have refreshed in the background.
+- **Evidence.** Unsampled Axiom logs on web release `d0e37365a` at 14:34:45.411 and 14:34:59.679 show 3342 and 3083 ms HTTP requests. The procedure took 3322 and 3070 ms. Health status finished last at 3310 and 3063 ms. Shared input finished at 255 and 138 ms. No child spans were saved. Nearby queue waits and reads cannot be attributed to this branch. The cause remains unknown.
+- **Follow-up.** After release, find slow `insights.findings.timing` events in `dofek-logs` where `healthStatusMs` finishes last. Compare the [service](../packages/server/src/services/insights-findings.ts) durations `healthStatusInputMs` (shared wait and preparation), `healthStatusBaselineMs`, `healthStatusTrendsMs` and `healthStatusProcessingMs` (local work before and after trends). Skipped stages are omitted. These durations are already included in the branch completion time. Trends includes both sensor and relational reads. Confirm the slow operation before changing queries. This measurement does not reduce the wait.
+
+## 2026-12-18 (UTC) — Integration CI reported a late account-erasure write rejection
+
+- **Impact and evidence.** The [integration CI job](https://github.com/Asherlc/dofek/actions/runs/50369549926/job/155396628166) ran `pnpm exec vitest run --project integration --coverage --shard=1/5` and exited 1 after 705 tests passed. Vitest reported `Unhandled Rejection` for the `auth_account` insert (SQLSTATE `55000`). The log also showed `PromiseRejectionHandledWarning`. This blocked CI with no known production impact.
+- **Cause and fix.** The test waited for erasure initiation before observing the write. A fast rejection could go unhandled. The test now calls `Promise.allSettled` immediately and checks the outcome once initiation releases the lock. A temporary PostgreSQL probe reproduced the failure before the fix and passed afterward. The test also passed with the write still pending when initiation returned.
+- **Follow-up.** Check the next integration CI run for recurrence.
+
+## 2026-12-18 (UTC) — Mobile Activity Detail header waited for chart sources
+
+- **Evidence and impact.** At 14:34:58.967 UTC, the Axiom request summary showed a successful 2,835 ms batch. `activity.byId` took 728 ms and `activity.metricSources` took 2,821 ms. A cold screen needs the first result to show the header. Nearby display waits could not be linked to this request.
+- **Cause and fix.** The [mobile client](../packages/mobile/lib/trpc-links.ts) received the entire batch at once. With metric sources held in a [controlled test](../packages/mobile/lib/trpc-links.test.ts), the header arrived only after release. Sending the header independently lets it arrive before release. This adds one request with session and access checks when grouped reads would otherwise coincide. The [four other reads](../packages/server/src/routers/activity.ts) still share lookups that the header already performed separately.
+- **Remaining risk and follow-up.** In a separate 3,185 ms request at 14:34:59.787 UTC, the header read itself took 3,174 ms with overlapping queue waits. This change cannot shorten that work. After mobile release, check slow-request summaries for header isolation, session and context cost, and remaining queue waits. Compare display waits separately.
+
+## 2026-12-18 (UTC) — Mobile Overview waited for findings
+
+- **Evidence and impact.** On web release d0e37365a, requests ending at 05:07:33.049 and 05:07:37.119 UTC took 127 and 166 ms. The display became ready within 23 ms of each response. Axiom recorded insights.findings taking 115 and 160 ms, with strengthMs last at 113 and 159 ms from the shared start. Both ClickHouse reads per request waited under 2 ms each and took 15–25 ms after admission.
+- **Cause and change.** No saved child spans separated the Postgres read from processing. The cause remains unknown. The strength repository now measures those steps without changing loading behavior.
+- **Follow-up.** After release, compare insights.findings.strength_timing with insights.findings.timing by trace in dofek-logs. Compare dbMs (including query setup, pool and driver wait), validationMs and processingMs. A short totalMs leaves work outside the repository to investigate.
+
+## 2026-12-18 (UTC) — WHOOP BLE joined-connect deadline test failed
+
+- **Impact.** CI failure only. No known app impact.
+- **Evidence.** The [Swift job](https://github.com/Asherlc/dofek/actions/runs/50345945435/job/155311410060), step “Run WHOOP BLE Swift tests” running `swift test`, reported at line 212 that the result count was 0 instead of 1, and at line 214 that the result was not the expected timeout. The checks previously started before the queue registered the timer. A controlled debugger confirmed early checks followed by exactly one timeout on the original deadline. Hosted callback ordering was not recorded.
+- **Fix.** The regression test now schedules its 50, 100, and 250 ms checks from one queue-side time anchor, with the disconnect between checks and before the original deadline.
+- **Remaining risk and follow-up.** Hosted queue scheduling can still vary. Verify the focused test and the WHOOP BLE Swift CI job after this change.

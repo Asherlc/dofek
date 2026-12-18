@@ -487,6 +487,23 @@ describe("ActivitiesPage", () => {
     );
   });
 
+  it.each([
+    { data: undefined, isLoading: true, usable: false },
+    { data: { overallStatus: "ready" }, isLoading: false, usable: true },
+    { data: { overallStatus: "ready" }, isLoading: true, usable: true },
+    { data: undefined, isLoading: false, usable: true },
+  ])("activities-processing case $#", ({ data, isLoading, usable }) => {
+    mockDataHealthQuery = { data, isLoading, error: null };
+    displayWaitMocks.useDisplayWait.mockClear();
+    render(<ActivitiesPage />);
+
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activities-processing",
+      mockDataHealthQuery,
+      usable,
+    );
+  });
+
   it("uses the group type for unnamed activity links and selection labels", () => {
     mockQuery = {
       data: [

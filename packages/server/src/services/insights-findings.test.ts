@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   fetchBodyWeightRows: vi.fn(),
   fetchBodyCompRows: vi.fn(),
   getStrengthProgression: vi.fn(),
+  processingDelayMs: 0,
   weightBodyRows: emptyBodyRows(),
   bodyCompRows: emptyBodyCompRows(),
 }));
@@ -78,6 +79,14 @@ vi.mock("../repositories/recovery-baseline-repository.ts", async (importOriginal
     await importOriginal<typeof import("../repositories/recovery-baseline-repository.ts")>();
   return {
     ...original,
+    latestRecoveryBaselineMetrics: (
+      ...args: Parameters<typeof original.latestRecoveryBaselineMetrics>
+    ) => {
+      if (mocks.processingDelayMs > 0 && vi.isFakeTimers()) {
+        vi.advanceTimersByTime(mocks.processingDelayMs);
+      }
+      return original.latestRecoveryBaselineMetrics(...args);
+    },
     RecoveryBaselineRepository: class {
       listRange = mocks.listRange;
     },
@@ -259,6 +268,7 @@ beforeEach(() => {
   mocks.weightBodyRows = emptyBodyRows();
   mocks.bodyCompRows = emptyBodyCompRows();
   mocks.getStrengthProgression.mockResolvedValue([]);
+  mocks.processingDelayMs = 0;
 });
 
 describe("loadInsightsFindings", () => {
@@ -862,6 +872,8 @@ describe("loadInsightsFindings", () => {
     }
 
     it("logs one timing record per successful evaluation with all branches", async () => {
+      mocks.processingDelayMs = 7;
+      mocks.listRange.mockImplementationOnce(() => delayed([], 11));
       mocks.fetchRhrRows.mockImplementation(() => delayed([], 100));
       mocks.getTrends.mockImplementation(() =>
         delayed({ ...baseTrends(), latest_steps: 8000 }, 20),
@@ -883,7 +895,11 @@ describe("loadInsightsFindings", () => {
             sleepChangeMs: 40,
             climbingMs: 0,
             anomalyMs: 100,
-            healthStatusMs: 120,
+            healthStatusMs: 138,
+            healthStatusInputMs: 100,
+            healthStatusBaselineMs: 11,
+            healthStatusTrendsMs: 20,
+            healthStatusProcessingMs: 7,
             bodyMs: 0,
             strengthMs: 150,
           },
@@ -908,6 +924,45 @@ describe("loadInsightsFindings", () => {
       expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
         ["insights.findings.timing", { climbingMs: 50 }],
       ]);
+    });
+
+    it("records nonzero health-status processing and omits skipped phases", async () => {
+      mocks.processingDelayMs = 7;
+      mocks.listRange.mockImplementationOnce(() =>
+        delayed([baselineRow("2026-11-27", [baselineMetric("sleep_efficiency", 72, 85, 4)])], 11),
+      );
+
+      vi.advanceTimersByTime(1000);
+      const pendingResult = loadInsightsFindings(baseInput({ category: "sleep" }));
+      await vi.runAllTimersAsync();
+      const result = await pendingResult;
+
+      expect(result.findings.map((finding) => finding.id)).toEqual([
+        "baseline_deviation:sleep_efficiency",
+      ]);
+      expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+        [
+          "insights.findings.timing",
+          {
+            sleepChangeMs: 0,
+            anomalyMs: 0,
+            healthStatusMs: 18,
+            healthStatusBaselineMs: 11,
+            healthStatusProcessingMs: 7,
+          },
+        ],
+      ]);
+    });
+
+    it("does not log health-status phase timings when a phase fails", async () => {
+      mocks.getTrends.mockRejectedValueOnce(new Error("trends unavailable"));
+
+      const pendingResult = loadInsightsFindings(baseInput({ category: "recovery" }));
+      const rejection = expect(pendingResult).rejects.toThrow("trends unavailable");
+      await vi.runAllTimersAsync();
+      await rejection;
+
+      expect(vi.mocked(logger.info).mock.calls).toStrictEqual([]);
     });
 
     it("does not log timing on failure", async () => {
