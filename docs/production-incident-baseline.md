@@ -44724,3 +44724,10 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** On web release d0e37365a, requests ending at 05:07:33.049 and 05:07:37.119 UTC took 127 and 166 ms. The display became ready within 23 ms of each response. Axiom recorded insights.findings taking 115 and 160 ms, with strengthMs last at 113 and 159 ms from the shared start. Both ClickHouse reads per request waited under 2 ms each and took 15–25 ms after admission.
 - **Cause and change.** No saved child spans separated the Postgres read from processing. The cause remains unknown. The strength repository now measures those steps without changing loading behavior.
 - **Follow-up.** After release, compare insights.findings.strength_timing with insights.findings.timing by trace in dofek-logs. Compare dbMs (including query setup, pool and driver wait), validationMs and processingMs. A short totalMs leaves work outside the repository to investigate.
+
+## 2026-12-18 (UTC) — WHOOP BLE joined-connect deadline test failed
+
+- **Impact.** CI failure only. No known app impact.
+- **Evidence.** The [Swift job](https://github.com/Asherlc/dofek/actions/runs/50345945435/job/155311410060), step “Run WHOOP BLE Swift tests” running `swift test`, reported at line 212 that the result count was 0 instead of 1, and at line 214 that the result was not the expected timeout. The checks previously started before the queue registered the timer. A controlled debugger confirmed early checks followed by exactly one timeout on the original deadline. Hosted callback ordering was not recorded.
+- **Fix.** The regression test now schedules its 50, 100, and 250 ms checks from one queue-side time anchor, with the disconnect between checks and before the original deadline.
+- **Remaining risk and follow-up.** Hosted queue scheduling can still vary. Verify the focused test and the WHOOP BLE Swift CI job after this change.
