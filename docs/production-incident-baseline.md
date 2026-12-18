@@ -1,5 +1,11 @@
 # Production Incident Baseline
 
+## 2026-12-18 (UTC) — PR CI dbt setup could not fetch SQLFluff
+
+- **Evidence.** In [CI run 50375460827, integration shard 2/5](https://github.com/Asherlc/dofek/actions/runs/50375460827/job/155414560989) and [shard 3/5](https://github.com/Asherlc/dofek/actions/runs/50375460827/job/155414560927), the shared failing invocation was `pnpm exec vitest run --project integration --coverage --shard=2/5` or `pnpm exec vitest run --project integration --coverage --shard=3/5`. dbt run/compile setup was blocked. The first fatal error was `Failed to download and build sqlfluff-templater-dbt`, caused by `Failed to connect to github.com port 443`. The shared SQLFluff Git pin was fetched even for dbt alone. An isolated cold, locked dbt setup reproduced the Git dependency with Git HTTPS disabled only for that command.
+- **Fix.** Pin both SQLFluff packages to published version 4.4.0, which includes [ClickHouse MATERIALIZED CTE support](https://github.com/sqlfluff/sqlfluff/releases/tag/4.4.0), and remove the Git source override. Published matching packages remove that Git source dependency while preserving `dbt-clickhouse`.
+- **Follow-up.** External checkout and package index availability are still required. Verify the affected CI groups after the change.
+
 ## 2026-12-16–17 (UTC) — Overview sleep duration trend was slow
 
 - **Symptoms.** Web and mobile Overview requested `dailyMetrics.trends` with duration. Six slow Axiom batches showed server durations from 623 to 4,383 ms. Both web replicas already included [#3711](https://github.com/Asherlc/dofek/pull/3711). The server delays could hold up Overview data. We could not establish how long users waited or whether cached data was visible.
