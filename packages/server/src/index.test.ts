@@ -1253,7 +1253,7 @@ describe("createApp", () => {
         const file = new PassThrough();
         file.pipe(res);
         elapsed = firstChunk;
-        file.write("first");
+        file.write("first-");
         elapsed = 130;
         file.end("last");
         elapsed = total;
@@ -1263,7 +1263,7 @@ describe("createApp", () => {
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       const res = await request(app, "GET", path);
       expect(res.status).toBe(200);
-      expect(res.body).toBe(firstChunk === null ? "" : "firstlast");
+      expect(res.body).toBe(firstChunk === null ? "" : "first-last");
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       staticSpy.mockRestore();

@@ -8,12 +8,7 @@ interface EventLoopTiming {
   maxTickLatenessMs: number;
 }
 
-/** Sample event loop utilisation on a 25ms unref'd interval.
- *
- * Returns a stop function that clears the interval, takes a final sample,
- * and returns { durationMs, activeMs, maxTickLatenessMs }. Call exactly once;
- * a close listener can also invoke it for aborted or missed requests.
- */
+/** Measure event-loop activity and the largest timer delay until the caller stops sampling. */
 export function startEventLoopTiming(): () => EventLoopTiming {
   const startedAt = performance.now();
   const eventLoopStart = performance.eventLoopUtilization();
