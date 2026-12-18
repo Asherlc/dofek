@@ -424,28 +424,35 @@ describe("account erasure persistence (integration)", () => {
   });
 
   it("serializes initiation with concurrent writes before capturing remote state", async () => {
-    let concurrentWrite: Promise<unknown> | null = null;
+    let concurrentWrite: Promise<PromiseSettledResult<unknown>[]> | null = null;
     const result = await initiateAccountErasure(
       context.db,
       concurrentUserId,
       async () => {
-        concurrentWrite = context.db.execute(
+        const write = context.db.execute(
           sql`INSERT INTO fitness.auth_account (
                 user_id, auth_provider, provider_account_id
               )
               VALUES (${concurrentUserId}::uuid, 'apple', 'concurrent-account')`,
         );
+        // Observe rejection now, but let initiation release the lock before awaiting the write.
+        concurrentWrite = Promise.allSettled([write]);
         return "encrypted-concurrent-snapshot";
       },
       async () => undefined,
     );
 
     expect(result.requestId).toMatch(/^[0-9a-f-]{36}$/);
-    await expect(concurrentWrite).rejects.toMatchObject({
-      cause: expect.objectContaining({
-        message: expect.stringContaining("Account erasure is active"),
-      }),
-    });
+    expect(await concurrentWrite).toMatchObject([
+      {
+        status: "rejected",
+        reason: {
+          cause: {
+            message: expect.stringContaining("Account erasure is active"),
+          },
+        },
+      },
+    ]);
   });
 
   it("serializes deletion with new-account identity reuse and rechecks after the fence commits", async () => {
