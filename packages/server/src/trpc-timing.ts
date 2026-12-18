@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { ServerResponse } from "node:http";
 import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
 
@@ -54,6 +55,15 @@ export class TrpcTiming {
 
   finishContext(): void {
     this.contextMs = Date.now() - this.contextStartedAt;
+  }
+
+  observeResponse(response: ServerResponse): void {
+    const writeHead = response.writeHead;
+    const timing = this;
+    response.writeHead = function (this: ServerResponse, ...args: unknown[]) {
+      timing.recordWriteHead();
+      return Reflect.apply(writeHead, this, args);
+    };
   }
 
   /** Records only the first response-header write; carries no status, header, or body data. */
@@ -131,10 +141,7 @@ export class TrpcTiming {
     return this.#completedReadCount - visibleReadCount;
   }
 
-  #finishedTail(
-    lastCompletionAt: number,
-    finishedAt: number,
-  ): Partial<{ tailMs: number; beforeWriteHeadMs: number; writeHeadToFinishMs: number }> {
+  #finishedTail(lastCompletionAt: number, finishedAt: number) {
     const firstWriteHeadAt = this.#firstWriteHeadAt;
     if (
       firstWriteHeadAt === undefined ||

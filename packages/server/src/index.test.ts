@@ -17,6 +17,8 @@ const mockQueue = {
   close: mockQueueClose,
 };
 const mockLoggerInfo = vi.fn();
+const slowRequestLogs = () =>
+  mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request");
 const mockHttpRequestDurationObserve = vi.fn();
 const mockSentryCaptureException = vi.fn();
 const mockInitSentry = vi.fn();
@@ -376,13 +378,10 @@ describe("createApp", () => {
       expect(finishSpy).toHaveBeenCalledTimes(1);
       expect(firstOutcome).toBe("ok");
       expect(failOutcome?.status).toBe("rejected");
-      const slowRequestLogs = mockLoggerInfo.mock.calls.filter(
-        ([message]) => message === "trpc.slow_request",
-      );
       if (total <= 100) {
-        expect(slowRequestLogs).toEqual([]);
+        expect(slowRequestLogs()).toEqual([]);
       } else {
-        expect(slowRequestLogs).toEqual([
+        expect(slowRequestLogs()).toEqual([
           [
             "trpc.slow_request",
             {
@@ -401,64 +400,11 @@ describe("createApp", () => {
           ],
         ]);
       }
-      expect(JSON.stringify(slowRequestLogs)).not.toContain("private-sentinel");
+      expect(JSON.stringify(slowRequestLogs())).not.toContain("private-sentinel");
     } finally {
       dateSpy.mockRestore();
     }
   });
-
-  it.each([
-    { firstWriteAt: 74, beforeWriteHeadMs: 1, writeHeadToFinishMs: 70 },
-    { firstWriteAt: 143, beforeWriteHeadMs: 70, writeHeadToFinishMs: 1 },
-  ])(
-    "splits the finished tail at first write time $firstWriteAt",
-    async ({ firstWriteAt, beforeWriteHeadMs, writeHeadToFinishMs }) => {
-      const { createDatabaseFromEnv } = await import("dofek/db");
-      const { router, publicProcedure } = await import("./trpc.ts");
-      let elapsed = 0;
-      const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000 + elapsed);
-      const closed = Promise.withResolvers<void>();
-      try {
-        const testRouter = router({
-          ok: publicProcedure.query(() => {
-            elapsed = 73;
-            return "ok";
-          }),
-        });
-        mockCreateExpressMiddleware.mockImplementationOnce(({ createContext }) =>
-          express.Router().use(async (req, res) => {
-            const context = await createContext({ req, res });
-            if (!context.trpcTiming) throw new Error("expected trpcTiming in context");
-            res.once("close", () => closed.resolve());
-            res.setHeader("x-private-sentinel", "private-header-sentinel");
-            await testRouter.createCaller(context).ok();
-            elapsed = firstWriteAt;
-            res.write("private-body-sentinel");
-            elapsed = 144;
-            res.end();
-          }),
-        );
-        const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
-        const response = await request(app, "GET", "/api/trpc/synthetic");
-        await closed.promise;
-
-        expect(response).toEqual({ status: 200, body: "private-body-sentinel" });
-        const attributes = mockLoggerInfo.mock.calls.find(
-          ([message]) => message === "trpc.slow_request",
-        )?.[1];
-        expect(attributes).toMatchObject({
-          totalMs: 144,
-          tailMs: 71,
-          beforeWriteHeadMs,
-          writeHeadToFinishMs,
-        });
-        expect(JSON.stringify(attributes)).not.toContain("private-body-sentinel");
-        expect(JSON.stringify(attributes)).not.toContain("private-header-sentinel");
-      } finally {
-        dateSpy.mockRestore();
-      }
-    },
-  );
 
   it("records one early-close summary at socket close with pending and completed procedures", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
@@ -496,9 +442,7 @@ describe("createApp", () => {
       await requestClosingBeforeResponse(app, started.promise);
       await closed.promise;
 
-      const slowLogs = () =>
-        mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request");
-      expect(slowLogs()).toEqual([
+      expect(slowRequestLogs()).toEqual([
         [
           "trpc.slow_request",
           {
@@ -517,7 +461,7 @@ describe("createApp", () => {
 
       gate.resolve();
       await expect(result.promise).resolves.toBe("private-deferred-result");
-      expect(slowLogs()).toHaveLength(1);
+      expect(slowRequestLogs()).toHaveLength(1);
       const serialized = JSON.stringify(mockLoggerInfo.mock.calls);
       for (const sentinel of [
         "private-url-sentinel",
@@ -565,9 +509,7 @@ describe("createApp", () => {
       await closed.promise;
       await expect(result.promise).resolves.toBe("ok");
 
-      expect(
-        mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request"),
-      ).toEqual([]);
+      expect(slowRequestLogs()).toEqual([]);
     } finally {
       dateSpy.mockRestore();
     }
@@ -599,9 +541,7 @@ describe("createApp", () => {
 
       expect(sawTiming).toBeUndefined();
       expect(closeError).toBeUndefined();
-      expect(
-        mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request"),
-      ).toEqual([]);
+      expect(slowRequestLogs()).toEqual([]);
     } finally {
       gate.resolve();
     }

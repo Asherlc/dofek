@@ -1,3 +1,5 @@
+import http from "node:http";
+import { text } from "node:stream/consumers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logger } from "./logger.ts";
 import { TrpcTiming } from "./trpc-timing.ts";
@@ -533,4 +535,65 @@ describe("TrpcTiming", () => {
       expect(attributes).not.toHaveProperty("writeHeadToFinishMs");
     }
   });
+
+  it.each([
+    { kind: "implicit", firstWriteAt: 74, beforeMs: 1, afterMs: 70, status: 200 },
+    { kind: "implicit", firstWriteAt: 143, beforeMs: 70, afterMs: 1, status: 200 },
+    { kind: "explicit", firstWriteAt: 100, beforeMs: 27, afterMs: 44, status: 202 },
+  ])(
+    "preserves $kind header write at $firstWriteAt ms",
+    async ({ kind, firstWriteAt, beforeMs, afterMs, status }) => {
+      let elapsed = 0;
+      vi.spyOn(Date, "now").mockImplementation(() => elapsed);
+      const timing = new TrpcTiming();
+      timing.finishContext();
+      let returnedResponse = false;
+      const server = http.createServer((_request, response) => {
+        timing.observeResponse(response);
+        elapsed = 73;
+        timing.recordProcedure({ path: "synthetic", startedAt: 0, isQuery: true }, true);
+        elapsed = firstWriteAt;
+        if (kind === "explicit") {
+          returnedResponse =
+            response.writeHead(status, {
+              "x-private-sentinel": "private-header-sentinel",
+            }) === response;
+        } else {
+          response.setHeader("x-private-sentinel", "private-header-sentinel");
+        }
+        response.write("private-body-sentinel");
+        elapsed = 144;
+        response.once("finish", () => timing.finish(0, 144));
+        response.end();
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      try {
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("expected TCP address");
+        const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+          http
+            .get({ hostname: "127.0.0.1", port: address.port, path: "/" }, resolve)
+            .on("error", reject);
+        });
+        const body = await text(response);
+        expect(response.statusCode).toBe(status);
+        expect(response.headers["x-private-sentinel"]).toBe("private-header-sentinel");
+        expect(body).toBe("private-body-sentinel");
+        expect(vi.mocked(logger.info).mock.calls[0]?.[1]).toMatchObject({
+          totalMs: 144,
+          tailMs: 71,
+          beforeWriteHeadMs: beforeMs,
+          writeHeadToFinishMs: afterMs,
+        });
+        const logs = JSON.stringify(vi.mocked(logger.info).mock.calls);
+        expect(logs).not.toContain("private-header-sentinel");
+        expect(logs).not.toContain("private-body-sentinel");
+        if (kind === "explicit") expect(returnedResponse).toBe(true);
+      } finally {
+        await new Promise<void>((resolve, reject) =>
+          server.close((error) => (error ? reject(error) : resolve())),
+        );
+      }
+    },
+  );
 });
