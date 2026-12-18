@@ -47,7 +47,7 @@ export class ClimbingLogEntryAssociator extends BaseRepository {
       this.userId,
       this.timezone,
       this.accessWindow,
-    ).findById(activityId);
+    ).findCalendarContext(activityId);
     if (!activity) throw new TRPCError({ code: "NOT_FOUND", message: "Activity not found." });
     if (!isClimbingLogActivity(activity.canonical_type))
       throw new TRPCError({

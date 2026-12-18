@@ -93,6 +93,12 @@ export const groupedActivityDetailRowSchema = activityDetailRowSchema.extend({
   modality: activityClassificationSchema.shape.modality.default(null),
 });
 
+export const activityCalendarContextSchema = groupedActivityDetailRowSchema.pick({
+  id: true,
+  canonical_type: true,
+  displayed_date: true,
+});
+
 export const streamPointRowSchema = z.object({
   recorded_at: timestampStringSchema,
   heart_rate: z.number().nullable(),

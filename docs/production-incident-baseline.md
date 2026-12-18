@@ -44455,6 +44455,12 @@ The app may have been inactive in between. These anonymous samples cannot identi
 Compare with [server session timing](axiom-observability-runbook.md#session-lookup-timing)
 on recurrence. The cause and frequency remain open.
 
+## 2026-12-17 (UTC) — Slow climbing log activity association
+
+- **Impact and evidence.** Axiom recorded one 113 ms save at 2026-12-17 02:33:31.883 UTC. The procedure took 107 ms, including 103 ms association, a 92.659 ms detail read, a 7.278 ms conditional write, and 4 ms invalidation. In eight alternating PostgreSQL `EXPLAIN ANALYZE` pairs with planning time, for one active member and 5,000 additional synthetic rows, median query time decreased from 54.21 ms to 0.30 ms and shared buffer hits from 15,207 to 9.
+- **Cause and fix.** The association loaded full activity detail to obtain calendar context. The repository now uses a minimal indexed lookup for eligible single-member groups and falls back to the canonical group view for complex groups. See [activity calendar lookup](../packages/server/src/repositories/activity-repository.ts) and [local date SQL](../packages/server/src/repositories/activity-local-date.ts).
+- **Remaining risk and follow-up.** Production improvement is unknown. After release, compare the next Axiom association and child read.
+
 ## 2026-12-16 (UTC) — DOFEK-MOBILE-39 mixed mobile connection failures
 
 - **Impact and evidence.** [Individual events](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-39) show a query timeout on December 1 (361014009) and a secure connection failure saving observer sync history on December 15 (a8e908471). The latter failed during the request. The sync result is unknown.
