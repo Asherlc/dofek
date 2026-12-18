@@ -35,7 +35,7 @@ vi.mock("oidc-provider", async (importOriginal) => {
 vi.mock("../../logger.ts", () => ({ logger: { warn, info } }));
 
 import { createOidcProvider } from "./config.ts";
-import { runOidcTiming } from "./timing.ts";
+import { measureOidcPersistence, runOidcTiming } from "./timing.ts";
 
 const metadataUrl = "https://client.example.test/metadata.json";
 const server = setupServer();
@@ -470,12 +470,78 @@ describe("MCP OIDC timing events", () => {
     expect(serialized).not.toContain("secret");
   });
 
+  it.each(["authorization_code", "refresh_token"] as const)(
+    "times %s without event data",
+    async (kind) => {
+      const db: Pick<Database, "execute"> = { execute: vi.fn() };
+      const { provider } = createOidcProvider(db, { cookiesKeys: ["test-key"] });
+      const response = new EventEmitter();
+      let now = 100;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      try {
+        await runOidcTiming("token", response, async () => {
+          now += 34;
+          await measureOidcPersistence(async () => {
+            now += 12;
+          });
+          provider.emit(`${kind}.consumed`, { marker: "discard" });
+          await measureOidcPersistence(async () => {
+            now += 7;
+          });
+          now += 4;
+          provider.emit("grant.success", { marker: "discard" });
+          now += 3;
+        });
+        response.emit("finish");
+      } finally {
+        clock.mockRestore();
+      }
+      expect(info.mock.calls).toEqual([
+        [
+          "mcp.oidc.timing",
+          {
+            oidc_route: "token",
+            oidc_outcome: "grant_success",
+            oidc_duration_ms: 60,
+            oidc_persistence_ms: 19,
+            oidc_grant_type: kind,
+            oidc_pre_consume_non_storage_ms: 34,
+            oidc_after_grant_ms: 3,
+          },
+        ],
+      ]);
+    },
+  );
+
+  it.each(["token", "authorize"] as const)("omits incomplete grant data on %s", (route) => {
+    const db: Pick<Database, "execute"> = { execute: vi.fn() };
+    const { provider } = createOidcProvider(db, { cookiesKeys: ["test-key"] });
+    const response = new EventEmitter();
+
+    runOidcTiming(route, response, () => {
+      provider.emit("authorization_code.consumed", { marker: "private-event-data" });
+      if (route === "authorize") {
+        provider.emit("grant.success", { marker: "private-success-data" });
+      }
+    });
+    response.emit("finish");
+
+    const timingLog = info.mock.calls.find((call) => call[0] === "mcp.oidc.timing")?.[1];
+    expect(timingLog).not.toHaveProperty("oidc_grant_type");
+    expect(timingLog).not.toHaveProperty("oidc_pre_consume_non_storage_ms");
+    expect(timingLog).not.toHaveProperty("oidc_after_grant_ms");
+    expect(JSON.stringify(info.mock.calls)).not.toContain("private-event-data");
+    expect(JSON.stringify(info.mock.calls)).not.toContain("private-success-data");
+  });
+
   it("ignores issuer events outside a timing scope", () => {
     const db: Pick<Database, "execute"> = { execute: vi.fn() };
     const { provider } = createOidcProvider(db, { cookiesKeys: ["test-key"] });
 
     expect(() => {
       provider.emit("grant.success", {});
+      provider.emit("authorization_code.consumed", {});
+      provider.emit("refresh_token.consumed", {});
       provider.emit("authorization.success", {}, {});
       provider.emit("interaction.started", {}, {});
     }).not.toThrow();

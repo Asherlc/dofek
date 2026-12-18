@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12, <3.14"
 
 [[package]]
@@ -391,8 +391,8 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "dbt-clickhouse", specifier = ">=1.10.3,<1.11" },
-    { name = "sqlfluff", git = "https://github.com/sqlfluff/sqlfluff.git?rev=f59543a25e13a9932a8eacc97bdcb6ede35bc011" },
-    { name = "sqlfluff-templater-dbt", git = "https://github.com/sqlfluff/sqlfluff.git?subdirectory=plugins%2Fsqlfluff-templater-dbt&rev=f59543a25e13a9932a8eacc97bdcb6ede35bc011" },
+    { name = "sqlfluff", specifier = "==4.4.0" },
+    { name = "sqlfluff-templater-dbt", specifier = "==4.4.0" },
 ]
 
 [[package]]
@@ -1061,8 +1061,8 @@ wheels = [
 
 [[package]]
 name = "sqlfluff"
-version = "4.3.0"
-source = { git = "https://github.com/sqlfluff/sqlfluff.git?rev=f59543a25e13a9932a8eacc97bdcb6ede35bc011#f59543a25e13a9932a8eacc97bdcb6ede35bc011" }
+version = "4.4.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "chardet" },
     { name = "click" },
@@ -1076,15 +1076,23 @@ dependencies = [
     { name = "tblib" },
     { name = "tqdm" },
 ]
+sdist = { url = "https://files.pythonhosted.org/packages/a7/1d/7dbe97cda07244c1dc748c0a08ab9fddb068ca6b4fdff5b67256237de65c/sqlfluff-4.4.0.tar.gz", hash = "sha256:4d2607466624c8e6275d2bcafd3202c940a4bc6622955909b9a68411b03cd443", size = 1116040, upload-time = "2026-10-02T18:55:53.012Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/24/41/436e2d0f2beed494a92f6f9bc1bd87b1a7dbd6bf37038093aa7d353e5153/sqlfluff-4.4.0-py3-none-any.whl", hash = "sha256:65b1f139534ae1f18ca6e9ec1b24b09598d0b95d1336f927bf39d399ecb39109", size = 1092244, upload-time = "2026-10-02T18:55:51.475Z" },
+]
 
 [[package]]
 name = "sqlfluff-templater-dbt"
-version = "4.3.0"
-source = { git = "https://github.com/sqlfluff/sqlfluff.git?subdirectory=plugins%2Fsqlfluff-templater-dbt&rev=f59543a25e13a9932a8eacc97bdcb6ede35bc011#f59543a25e13a9932a8eacc97bdcb6ede35bc011" }
+version = "4.4.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "dbt-core" },
     { name = "jinja2-simple-tags" },
     { name = "sqlfluff" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e3/93/ffc493d0d5b0a0f135fa76168d657ea937c8da0f816063e690192fb37e52/sqlfluff_templater_dbt-4.4.0.tar.gz", hash = "sha256:35b814a06f6d3c7901ddccb770784744d5d86f7666312803a0f8b46f682b85e7", size = 15695, upload-time = "2026-10-02T18:55:14.247Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/db/bc/31ac54c4bbfb3399f93bda922b28d6cf2fcaf78bf73bc0d82935a393d723/sqlfluff_templater_dbt-4.4.0-py3-none-any.whl", hash = "sha256:c0e8064f6cefb62469baabd87472ac5004cdf24c211e833e130070abecd30f77", size = 15322, upload-time = "2026-10-02T18:55:13.224Z" },
 ]
 
 [[package]]
