@@ -44718,3 +44718,9 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** One Axiom `trpc.slow_request` event at 05:04:48.487 UTC recorded a 198 ms request with `calendar.calendarData` taking 174 ms. There was no sampled parent trace. Whether anyone waited for the calendar is unknown.
 - **Cause.** Unknown. Older mobile revisions could query the calendar while collapsed. [The mobile change in #3662](https://github.com/Asherlc/dofek/pull/3662) already limits requests to the expanded calendar. The new measurements leave loading behavior unchanged.
 - **Follow-up.** After release, compare mobile Axiom and web PostHog `client_display_wait` samples for visible `training-calendar` waits over 100 ms with slow procedure `calendarReadMs`. This field includes repository work and is omitted when no read ran. There is no direct per-user join.
+
+## 2026-12-18 (UTC) — Mobile Overview waited for findings
+
+- **Evidence and impact.** On web release d0e37365a, requests ending at 05:07:33.049 and 05:07:37.119 UTC took 127 and 166 ms. The display became ready within 23 ms of each response. Axiom recorded insights.findings taking 115 and 160 ms, with strengthMs last at 113 and 159 ms from the shared start. Both ClickHouse reads per request waited under 2 ms each and took 15–25 ms after admission.
+- **Cause and change.** No saved child spans separated the Postgres read from processing. The cause remains unknown. The strength repository now measures those steps without changing loading behavior.
+- **Follow-up.** After release, compare insights.findings.strength_timing with insights.findings.timing by trace in dofek-logs. Compare dbMs (including query setup, pool and driver wait), validationMs and processingMs. A short totalMs leaves work outside the repository to investigate.
