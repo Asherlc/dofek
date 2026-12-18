@@ -6,15 +6,11 @@ import { InsightsRepository } from "./insights-repository.ts";
 vi.mock("../insights/engine.ts", () => ({
   computeInsights: vi.fn().mockReturnValue([]),
 }));
+
 vi.mock("../logger.ts", () => ({ logger: { info: vi.fn() } }));
 
-function makeDb() {
-  const execute = vi
-    .fn()
-    .mockResolvedValueOnce([]) // sleep
-    .mockResolvedValueOnce([]) // activities
-    .mockResolvedValueOnce([]) // nutrition
-    .mockResolvedValueOnce([]); // bodyComp
+function makeDb(nutrition: unknown[] = []) {
+  const execute = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce(nutrition);
   return { execute };
 }
 
@@ -129,10 +125,33 @@ describe("InsightsRepository", () => {
       expect(restingHeartRateQuery).not.toContain("derived_resting_heart_rate");
     });
 
-    it("logs a privacy-safe nutrition_read success event", async () => {
+    it("logs safe nutrition timing and strips it from engine rows", async () => {
+      const { computeInsights } = await import("../insights/engine.ts");
       vi.spyOn(performance, "now").mockReturnValueOnce(1000).mockReturnValueOnce(1025.7);
+      const base = {
+        date: null,
+        calories: null,
+        protein_g: null,
+        carbs_g: null,
+        fat_g: null,
+        fiber_g: null,
+        water_ml: null,
+      };
+      const expectedRows = [
+        { ...base, date: "2024-05-30" },
+        { ...base, date: "2024-05-31" },
+        { ...base, date: "2024-06-01" },
+      ];
       try {
-        const db = makeDb();
+        const db = makeDb([
+          {
+            ...expectedRows[0],
+            date: new Date("2024-05-30T00:00:00Z"),
+            database_elapsed_ms: 14.4,
+          },
+          { ...expectedRows[1], database_elapsed_ms: 15.7 },
+          { ...expectedRows[2], database_elapsed_ms: 13.8 },
+        ]);
         const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
         await repo.computeInsights(90, "2024-06-01");
         expect(vi.mocked(logger.info).mock.calls).toEqual([
@@ -142,6 +161,45 @@ describe("InsightsRepository", () => {
               event: "insights.nutrition_read",
               outcome: "success",
               durationMs: 26,
+              databaseDurationMs: 16,
+            },
+          ],
+        ]);
+        expect(computeInsights).toHaveBeenCalledWith([], [], [], expectedRows, []);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+
+    it("passes an empty SQL anchor row to the engine as no nutrition", async () => {
+      const { computeInsights } = await import("../insights/engine.ts");
+      vi.spyOn(performance, "now").mockReturnValueOnce(2000).mockReturnValueOnce(2012);
+      try {
+        const db = makeDb([
+          {
+            date: null,
+            calories: null,
+            protein_g: null,
+            carbs_g: null,
+            fat_g: null,
+            fiber_g: null,
+            water_ml: null,
+            database_elapsed_ms: -3.4,
+          },
+        ]);
+        const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
+
+        await repo.computeInsights(30, "2024-06-01");
+
+        expect(computeInsights).toHaveBeenCalledWith([], [], [], [], []);
+        expect(vi.mocked(logger.info).mock.calls).toEqual([
+          [
+            "insights.nutrition_read",
+            {
+              event: "insights.nutrition_read",
+              outcome: "success",
+              durationMs: 12,
+              databaseDurationMs: 0,
             },
           ],
         ]);

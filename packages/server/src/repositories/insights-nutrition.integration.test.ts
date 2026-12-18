@@ -4,6 +4,7 @@ import { z } from "zod";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { nutritionRowSchema } from "../insights/schemas.ts";
+import { logger } from "../logger.ts";
 import { InsightsRepository } from "./insights-repository.ts";
 
 const OTHER_USER_ID = "00000000-0000-4000-8000-000000002060";
@@ -205,6 +206,37 @@ describe("InsightsRepository nutrition read", () => {
       },
     ]);
   });
+
+  it.each([
+    { label: "populated", endDate, days },
+    { label: "empty", endDate: "2026-02-17", days },
+  ])(
+    "logs real PostgreSQL database timing for $label nutrition reads",
+    async ({ endDate: readEndDate, days: readDays }) => {
+      const info = vi.spyOn(logger, "info");
+      const execute = vi.spyOn(context.db, "execute");
+      try {
+        await repository.computeInsights(readDays, readEndDate);
+
+        const rows = (await Promise.all(execute.mock.results.map(({ value }) => value))).flat();
+        const timingRows = rows.filter(
+          (row): row is { database_elapsed_ms: number } => "database_elapsed_ms" in row,
+        );
+        expect(timingRows.length).toBeGreaterThan(0);
+        expect(info).toHaveBeenCalledWith("insights.nutrition_read", {
+          event: "insights.nutrition_read",
+          outcome: "success",
+          durationMs: expect.any(Number),
+          databaseDurationMs: Math.round(
+            Math.max(0, ...timingRows.map(({ database_elapsed_ms }) => database_elapsed_ms)),
+          ),
+        });
+      } finally {
+        execute.mockRestore();
+        info.mockRestore();
+      }
+    },
+  );
 
   it("does not repeatedly process unrelated accounts' rows for a bounded nutrition read", async () => {
     const plan = await explainNutritionDaily(context.db, TEST_USER_ID);

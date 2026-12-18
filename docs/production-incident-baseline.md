@@ -44380,6 +44380,12 @@ new native release check one report and test on a physical iPhone before drawing
 conclusions. See the [whoop-ble module README](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
 for details on reading a single snapshot.
 
+## 2026-12-17 (UTC) — Slow Overview nutrition reads
+
+- **Evidence.** Six successful mixed requests waited for Overview on `d0e37365a`, including #3720. These are unsampled Axiom logs. The first request finished at 02:32:38.494 UTC after 4,383 ms total. Its compute stage took 4,226 ms and nutrition read took 4,063 ms. Across the six reads, nutrition took 2,053–4,063 ms. No matching sampled trace was found, and there is no evidence of another memory kill.
+- **Cause and mitigation.** Cause remains unknown. The [Insights repository](../packages/server/src/repositories/insights-repository.ts) now reports `databaseDurationMs` from the standalone nutrition query alongside the existing `durationMs`. This timing-only change does not claim a speedup. PostgreSQL's [`transaction_timestamp()` and `clock_timestamp()`](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) measure from transaction start through the latest row projection.
+- **Follow-up.** After release, compare `databaseDurationMs` with `durationMs` in Axiom `insights.nutrition_read`. The difference includes checkout, transport, and validation. It cannot isolate pool wait.
+
 ## 2026-12-16 — Mobile session validation delay
 
 At 05:10:22 UTC, a mobile session check took 267.719 ms on the server.
