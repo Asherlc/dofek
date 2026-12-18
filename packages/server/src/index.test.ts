@@ -390,6 +390,8 @@ describe("createApp", () => {
               contextMs: 30,
               sessionMs: 20,
               tailMs: total - 80,
+              beforeWriteHeadMs: total - 80,
+              writeHeadToFinishMs: 0,
               omittedCount: 0,
               procedures: JSON.stringify([
                 { procedure: "ok", offsetMs: 30, durationMs: 30, outcome: "ok" },
@@ -404,6 +406,59 @@ describe("createApp", () => {
       dateSpy.mockRestore();
     }
   });
+
+  it.each([
+    { firstWriteAt: 74, beforeWriteHeadMs: 1, writeHeadToFinishMs: 70 },
+    { firstWriteAt: 143, beforeWriteHeadMs: 70, writeHeadToFinishMs: 1 },
+  ])(
+    "splits the finished tail at first write time $firstWriteAt",
+    async ({ firstWriteAt, beforeWriteHeadMs, writeHeadToFinishMs }) => {
+      const { createDatabaseFromEnv } = await import("dofek/db");
+      const { router, publicProcedure } = await import("./trpc.ts");
+      let elapsed = 0;
+      const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000 + elapsed);
+      const closed = Promise.withResolvers<void>();
+      try {
+        const testRouter = router({
+          ok: publicProcedure.query(() => {
+            elapsed = 73;
+            return "ok";
+          }),
+        });
+        mockCreateExpressMiddleware.mockImplementationOnce(({ createContext }) =>
+          express.Router().use(async (req, res) => {
+            const context = await createContext({ req, res });
+            if (!context.trpcTiming) throw new Error("expected trpcTiming in context");
+            res.once("close", () => closed.resolve());
+            res.setHeader("x-private-sentinel", "private-header-sentinel");
+            await testRouter.createCaller(context).ok();
+            elapsed = firstWriteAt;
+            res.write("private-body-sentinel");
+            elapsed = 144;
+            res.end();
+          }),
+        );
+        const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+        const response = await request(app, "GET", "/api/trpc/synthetic");
+        await closed.promise;
+
+        expect(response).toEqual({ status: 200, body: "private-body-sentinel" });
+        const attributes = mockLoggerInfo.mock.calls.find(
+          ([message]) => message === "trpc.slow_request",
+        )?.[1];
+        expect(attributes).toMatchObject({
+          totalMs: 144,
+          tailMs: 71,
+          beforeWriteHeadMs,
+          writeHeadToFinishMs,
+        });
+        expect(JSON.stringify(attributes)).not.toContain("private-body-sentinel");
+        expect(JSON.stringify(attributes)).not.toContain("private-header-sentinel");
+      } finally {
+        dateSpy.mockRestore();
+      }
+    },
+  );
 
   it("records one early-close summary at socket close with pending and completed procedures", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");

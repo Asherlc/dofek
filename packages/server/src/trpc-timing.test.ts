@@ -492,4 +492,45 @@ describe("TrpcTiming", () => {
 
     expect(vi.mocked(logger.info)).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { name: "before tail", firstAt: 1059, expected: undefined },
+    { name: "at last completion", firstAt: 1060, expected: [0, 100] },
+    { name: "inside tail", firstAt: 1110, expected: [50, 50] },
+    { name: "at finish", firstAt: 1160, expected: [100, 0] },
+    { name: "after finish", firstAt: 1161, expected: undefined },
+    { name: "early close", firstAt: 1100, expected: undefined, earlyClose: true },
+  ])("uses the first writeHead timestamp ($name)", ({ firstAt, expected, earlyClose }) => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    timing.finishContext();
+    if (firstAt < 1060) {
+      now = firstAt;
+      timing.recordWriteHead();
+    }
+    now = 1060;
+    timing.recordProcedure({ path: "work", startedAt: 1010, isQuery: true }, true);
+    if (firstAt >= 1060) {
+      now = firstAt;
+      timing.recordWriteHead();
+    }
+    now = Math.max(firstAt, 1100) + 1;
+    timing.recordWriteHead();
+
+    timing.finish(1000, 160, earlyClose);
+
+    const attributes = vi.mocked(logger.info).mock.calls[0]?.[1];
+    if (expected) {
+      expect(attributes).toMatchObject({
+        tailMs: 100,
+        beforeWriteHeadMs: expected[0],
+        writeHeadToFinishMs: expected[1],
+      });
+    } else {
+      if (!earlyClose) expect(attributes).toMatchObject({ tailMs: 100 });
+      expect(attributes).not.toHaveProperty("beforeWriteHeadMs");
+      expect(attributes).not.toHaveProperty("writeHeadToFinishMs");
+    }
+  });
 });

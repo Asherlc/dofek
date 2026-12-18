@@ -470,6 +470,14 @@ function setupRoutes(
       createContext: async ({ req, res }): Promise<Context> => {
         const trpcTiming = new TrpcTiming();
         res.locals.trpcTiming = trpcTiming;
+        // Compression writes headers on the first write or on end. Observe only
+        // the first writeHead entry, delegating every call unchanged so status,
+        // headers, body, return value, `this`, and thrown errors are untouched.
+        const writeHead = res.writeHead;
+        res.writeHead = function (this: typeof res, ...args: unknown[]) {
+          trpcTiming.recordWriteHead();
+          return Reflect.apply(writeHead, this, args);
+        };
         try {
           const { sessionId, source: healthKitAuthSessionSource } =
             getSessionCredentialFromRequest(req);
