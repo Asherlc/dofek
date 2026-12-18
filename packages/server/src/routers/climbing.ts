@@ -253,19 +253,32 @@ export const climbingRouter = router({
     .output(climbingLogEntriesSchema)
     .query(async ({ ctx, input }) => {
       return runClimbingQuery(async () => {
+        const validationStartedAt = performance.now();
         const activity = await new ActivityRepository(
           ctx.db,
           ctx.userId,
           ctx.timezone,
           ctx.accessWindow,
-        ).findById(input.activityId);
+        ).findCalendarContext(input.activityId);
+        const preferenceStartedAt = performance.now();
         if (!activity) {
           throw new TRPCError({ code: "NOT_FOUND", message: "Activity not found" });
         }
         const repository = await createClimbingRepository(ctx);
-        return (await repository.getActivityLogEntries(activity.id)).map((row) =>
+        const entriesStartedAt = performance.now();
+        const rows = await repository.getActivityLogEntries(activity.id);
+        const serializationStartedAt = performance.now();
+        const result = rows.map((row) =>
           serializeClimbingLogEntryDetailResponse(row.toDetail(), input.responseVersion),
         );
+        const completedAt = performance.now();
+        logger.info("climbing.activityLogEntries.timing", {
+          validationMs: Math.round(preferenceStartedAt - validationStartedAt),
+          preferenceMs: Math.round(entriesStartedAt - preferenceStartedAt),
+          entriesMs: Math.round(serializationStartedAt - entriesStartedAt),
+          serializationMs: Math.round(completedAt - serializationStartedAt),
+        });
+        return result;
       });
     }),
 
