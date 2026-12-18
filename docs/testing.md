@@ -574,6 +574,18 @@ overhead remain outside that estimate. See Vitest's
 [per-specification cache](https://vitest.dev/api/advanced/vitest#cache)
 and [reporter API](https://vitest.dev/api/advanced/reporters).
 
+In the failed shard's job log, open “Capture runner pressure snapshot before
+integration tests” and “Capture runner pressure snapshot after integration
+tests” on either side of Vitest. These steps also run on passing shards.
+For CPU, I/O and memory, subtract the earlier `some` total from the later one
+and divide by elapsed microseconds to get the fraction of time with at least
+one stalled task. See [Linux PSI](https://docs.kernel.org/accounting/psi.html).
+For the CPU steal fraction, divide the change in field 8 after `cpu` by the
+sum of changes in the first eight fields, excluding duplicate guest time.
+See [proc_stat(5)](https://man7.org/linux/man-pages/man5/proc_stat.5.html).
+Compare with a passing run of the same files and the module and hook timings.
+Runner-wide counters alone cannot establish what caused a slowdown.
+
 After a complete successful CI run, download `integration-timings-1` through
 `integration-timings-5` from the same run attempt into five separate directories.
 Refresh and review the committed baseline with:
