@@ -44716,6 +44716,8 @@ on recurrence. The cause and frequency remain open.
 ## 2026-12-18 (UTC) — Integration shards timed out
 
 - **Impact.** CI blocked PRs #3788 and #3791.
+- **CI tooling.** [pnpm knip](https://github.com/Asherlc/dofek/actions/runs/50369549926/job/155392877185) reported `Unlisted binaries (1)` for `getconf`, now [declared as system-provided](https://knip.dev/reference/configuration#ignorebinaries).
+  The [spell check](https://github.com/Asherlc/dofek/actions/runs/50369549926/job/155392877180) rejected the same command name, now in the dictionary. Runtime still requires the command.
 - **Evidence #3788.** [Run 50343543731 job 155303359046](https://github.com/Asherlc/dofek/actions/runs/50343543731/job/155303359046)
   timed out running `pnpm exec vitest run --project integration --coverage --shard=1/5`.
   The first fatal message was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=1/5' has timed out after 12 minutes.`

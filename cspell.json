@@ -679,6 +679,7 @@
     "latlngs",
     "meastype",
     "measuregrps",
+    "getconf",
     "getmeas",
     "keyout",
     "wbsapi",
