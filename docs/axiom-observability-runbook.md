@@ -412,6 +412,22 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   reads are not counted as omitted.
 - `tailMs` measures time from the last completion to response finish, or
   from the end of setup if no procedure completed. It excludes client delivery.
+- On a normal finish, that tail can be split at the first `writeHead` entry.
+  [`writeHead`](https://nodejs.org/api/http.html#responsewriteheadstatuscode-statusmessage-headers)
+  may be explicit or implicit, including on the first write or `end`.
+  [`finish`](https://nodejs.org/api/http.html#event-finish-1) is Node's response
+  completion event.
+  `beforeWriteHeadMs` measures from the last completion (or setup end) to the
+  first entry. `writeHeadToFinishMs` measures from that entry to `finish`. Both
+  timestamps have millisecond precision. A split appears only when the first
+  entry falls inside the tail, endpoints included. If its timestamp is earlier
+  than the final completion timestamp, the split is omitted. Timestamps in the
+  same millisecond can tie. Missing timing also omits the split. A missing pair
+  is inconclusive. Only the timestamp is retained. The hook runs before the
+  underlying `writeHead`
+  call. It does not measure when headers reach the network or when the client
+  receives the response. This server-side split does not identify work in
+  serialization or compression or attribute the gap to a cause.
 
 Match `clickhouse.queue_wait` logs by `trace_id` in the same dataset.
 Check `procedure` and `waitMs` to see which call waited for a slot.
@@ -424,9 +440,11 @@ After a release containing this instrumentation, check the 101–149 ms query
 band for one record per candidate HTTP request. Compare each retained
 interval with the matching `clickhouse.queue_wait` record by trace and
 procedure. Confirm that mutation-only requests in that band produce no
-record and that requests finishing at 150 ms or more produce one. For early
-closes, filter on `closedBeforeFinish` and confirm at most one record per
-HTTP request, `totalMs` measured at close, no `tailMs`, and any queries
+record and that requests finishing at 150 ms or more produce one. When both
+fields are present, check that they are numeric and add up to `tailMs`. For
+early closes, filter on
+`closedBeforeFinish` and confirm at most one record per HTTP request,
+`totalMs` measured at close, no `tailMs` or phase fields, and any queries
 still in flight under `pendingProcedures`.
 
 For `calendar.activityOverview`, match queue `stage` values `totals` and

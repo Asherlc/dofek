@@ -473,6 +473,7 @@ function setupRoutes(
       createContext: async ({ req, res }): Promise<Context> => {
         const trpcTiming = new TrpcTiming();
         res.locals.trpcTiming = trpcTiming;
+        trpcTiming.observeResponse(res);
         try {
           const { sessionId, source: healthKitAuthSessionSource } =
             getSessionCredentialFromRequest(req);

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { ServerResponse } from "node:http";
 import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
 
@@ -42,6 +43,7 @@ export class TrpcTiming {
   contextMs = 0;
 
   #lastCompletionAt: number | undefined;
+  #firstWriteHeadAt: number | undefined;
   #procedures: CompletedProcedure[] = [];
   #omittedCount = 0;
   #hasQuery = false;
@@ -53,6 +55,20 @@ export class TrpcTiming {
 
   finishContext(): void {
     this.contextMs = Date.now() - this.contextStartedAt;
+  }
+
+  observeResponse(response: ServerResponse): void {
+    const writeHead = response.writeHead;
+    const timing = this;
+    response.writeHead = function (this: ServerResponse, ...args: unknown[]) {
+      timing.recordWriteHead();
+      return Reflect.apply(writeHead, this, args);
+    };
+  }
+
+  /** Records only the first response-header write; carries no status, header, or body data. */
+  recordWriteHead(): void {
+    this.#firstWriteHeadAt ??= Date.now();
   }
 
   /** Registers a procedure as soon as it starts, so a query still in flight at close is visible. */
@@ -125,6 +141,22 @@ export class TrpcTiming {
     return this.#completedReadCount - visibleReadCount;
   }
 
+  #finishedTail(lastCompletionAt: number, finishedAt: number) {
+    const firstWriteHeadAt = this.#firstWriteHeadAt;
+    if (
+      firstWriteHeadAt === undefined ||
+      firstWriteHeadAt < lastCompletionAt ||
+      firstWriteHeadAt > finishedAt
+    ) {
+      return { tailMs: finishedAt - lastCompletionAt };
+    }
+    return {
+      tailMs: finishedAt - lastCompletionAt,
+      beforeWriteHeadMs: firstWriteHeadAt - lastCompletionAt,
+      writeHeadToFinishMs: finishedAt - firstWriteHeadAt,
+    };
+  }
+
   finish(startedAt: number, totalMs: number, closedBeforeFinish = false): void {
     if (
       this.#emitted ||
@@ -134,6 +166,7 @@ export class TrpcTiming {
       return;
     }
     this.#emitted = true;
+    const finishAt = startedAt + totalMs;
     const lastCompletionAt = this.#lastCompletionAt ?? this.contextStartedAt + this.contextMs;
     const omittedReadCount = this.#omittedReadCount();
     logger.info("trpc.slow_request", {
@@ -153,7 +186,7 @@ export class TrpcTiming {
               })),
             ),
           }
-        : { tailMs: startedAt + totalMs - lastCompletionAt }),
+        : this.#finishedTail(lastCompletionAt, finishAt)),
       omittedCount: this.#omittedCount,
       ...(omittedReadCount > 0 ? { omittedReadCount } : {}),
       ...(this.#pendingReadCount > 0 ? { pendingReadCount: this.#pendingReadCount } : {}),

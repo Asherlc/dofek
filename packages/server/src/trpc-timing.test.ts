@@ -1,3 +1,5 @@
+import http from "node:http";
+import { text } from "node:stream/consumers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logger } from "./logger.ts";
 import { TrpcTiming } from "./trpc-timing.ts";
@@ -492,4 +494,106 @@ describe("TrpcTiming", () => {
 
     expect(vi.mocked(logger.info)).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { name: "before tail", firstAt: 1059, expected: undefined },
+    { name: "at last completion", firstAt: 1060, expected: [0, 100] },
+    { name: "inside tail", firstAt: 1110, expected: [50, 50] },
+    { name: "at finish", firstAt: 1160, expected: [100, 0] },
+    { name: "after finish", firstAt: 1161, expected: undefined },
+    { name: "early close", firstAt: 1100, expected: undefined, earlyClose: true },
+  ])("uses the first writeHead timestamp ($name)", ({ firstAt, expected, earlyClose }) => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    timing.finishContext();
+    if (firstAt < 1060) {
+      now = firstAt;
+      timing.recordWriteHead();
+    }
+    now = 1060;
+    timing.recordProcedure({ path: "work", startedAt: 1010, isQuery: true }, true);
+    if (firstAt >= 1060) {
+      now = firstAt;
+      timing.recordWriteHead();
+    }
+    now = Math.max(firstAt, 1100) + 1;
+    timing.recordWriteHead();
+
+    timing.finish(1000, 160, earlyClose);
+
+    const attributes = vi.mocked(logger.info).mock.calls[0]?.[1];
+    if (expected) {
+      expect(attributes).toMatchObject({
+        tailMs: 100,
+        beforeWriteHeadMs: expected[0],
+        writeHeadToFinishMs: expected[1],
+      });
+    } else {
+      if (!earlyClose) expect(attributes).toMatchObject({ tailMs: 100 });
+      expect(attributes).not.toHaveProperty("beforeWriteHeadMs");
+      expect(attributes).not.toHaveProperty("writeHeadToFinishMs");
+    }
+  });
+
+  it.each([
+    { kind: "implicit", firstWriteAt: 74, beforeMs: 1, afterMs: 70, status: 200 },
+    { kind: "implicit", firstWriteAt: 143, beforeMs: 70, afterMs: 1, status: 200 },
+    { kind: "explicit", firstWriteAt: 100, beforeMs: 27, afterMs: 44, status: 202 },
+  ])(
+    "preserves $kind header write at $firstWriteAt ms",
+    async ({ kind, firstWriteAt, beforeMs, afterMs, status }) => {
+      let elapsed = 0;
+      vi.spyOn(Date, "now").mockImplementation(() => elapsed);
+      const timing = new TrpcTiming();
+      timing.finishContext();
+      let returnedResponse = false;
+      const server = http.createServer((_request, response) => {
+        timing.observeResponse(response);
+        elapsed = 73;
+        timing.recordProcedure({ path: "synthetic", startedAt: 0, isQuery: true }, true);
+        elapsed = firstWriteAt;
+        if (kind === "explicit") {
+          returnedResponse =
+            response.writeHead(status, {
+              "x-private-sentinel": "private-header-sentinel",
+            }) === response;
+        } else {
+          response.setHeader("x-private-sentinel", "private-header-sentinel");
+        }
+        response.write("private-body-sentinel");
+        elapsed = 144;
+        response.once("finish", () => timing.finish(0, 144));
+        response.end();
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      try {
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("expected TCP address");
+        const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+          http
+            .get({ hostname: "127.0.0.1", port: address.port, path: "/" }, resolve)
+            .on("error", reject);
+        });
+        const body = await text(response);
+        expect(response.statusCode).toBe(status);
+        expect(response.headers["x-private-sentinel"]).toBe("private-header-sentinel");
+        expect(body).toBe("private-body-sentinel");
+        expect(vi.mocked(logger.info).mock.calls[0]?.[1]).toMatchObject({
+          totalMs: 144,
+          tailMs: 71,
+          beforeWriteHeadMs: beforeMs,
+          writeHeadToFinishMs: afterMs,
+        });
+        const logs = JSON.stringify(vi.mocked(logger.info).mock.calls);
+        expect(logs).not.toContain("private-header-sentinel");
+        expect(logs).not.toContain("private-body-sentinel");
+        if (kind === "explicit") expect(returnedResponse).toBe(true);
+      } finally {
+        await new Promise<void>((resolve, reject) =>
+          server.close((error) => (error ? reject(error) : resolve())),
+        );
+      }
+    },
+  );
 });

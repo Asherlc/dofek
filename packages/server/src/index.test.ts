@@ -18,6 +18,8 @@ const mockQueue = {
   close: mockQueueClose,
 };
 const mockLoggerInfo = vi.fn();
+const slowRequestLogs = () =>
+  mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request");
 const mockHttpRequestDurationObserve = vi.fn();
 const mockSentryCaptureException = vi.fn();
 const mockInitSentry = vi.fn();
@@ -377,13 +379,10 @@ describe("createApp", () => {
       expect(finishSpy).toHaveBeenCalledTimes(1);
       expect(firstOutcome).toBe("ok");
       expect(failOutcome?.status).toBe("rejected");
-      const slowRequestLogs = mockLoggerInfo.mock.calls.filter(
-        ([message]) => message === "trpc.slow_request",
-      );
       if (total <= 100) {
-        expect(slowRequestLogs).toEqual([]);
+        expect(slowRequestLogs()).toEqual([]);
       } else {
-        expect(slowRequestLogs).toEqual([
+        expect(slowRequestLogs()).toEqual([
           [
             "trpc.slow_request",
             {
@@ -391,6 +390,8 @@ describe("createApp", () => {
               contextMs: 30,
               sessionMs: 20,
               tailMs: total - 80,
+              beforeWriteHeadMs: total - 80,
+              writeHeadToFinishMs: 0,
               omittedCount: 0,
               procedures: JSON.stringify([
                 { procedure: "ok", offsetMs: 30, durationMs: 30, outcome: "ok" },
@@ -400,7 +401,7 @@ describe("createApp", () => {
           ],
         ]);
       }
-      expect(JSON.stringify(slowRequestLogs)).not.toContain("private-sentinel");
+      expect(JSON.stringify(slowRequestLogs())).not.toContain("private-sentinel");
     } finally {
       dateSpy.mockRestore();
     }
@@ -442,9 +443,7 @@ describe("createApp", () => {
       await requestClosingBeforeResponse(app, started.promise);
       await closed.promise;
 
-      const slowLogs = () =>
-        mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request");
-      expect(slowLogs()).toEqual([
+      expect(slowRequestLogs()).toEqual([
         [
           "trpc.slow_request",
           {
@@ -463,7 +462,7 @@ describe("createApp", () => {
 
       gate.resolve();
       await expect(result.promise).resolves.toBe("private-deferred-result");
-      expect(slowLogs()).toHaveLength(1);
+      expect(slowRequestLogs()).toHaveLength(1);
       const serialized = JSON.stringify(mockLoggerInfo.mock.calls);
       for (const sentinel of [
         "private-url-sentinel",
@@ -511,9 +510,7 @@ describe("createApp", () => {
       await closed.promise;
       await expect(result.promise).resolves.toBe("ok");
 
-      expect(
-        mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request"),
-      ).toEqual([]);
+      expect(slowRequestLogs()).toEqual([]);
     } finally {
       dateSpy.mockRestore();
     }
@@ -545,9 +542,7 @@ describe("createApp", () => {
 
       expect(sawTiming).toBeUndefined();
       expect(closeError).toBeUndefined();
-      expect(
-        mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request"),
-      ).toEqual([]);
+      expect(slowRequestLogs()).toEqual([]);
     } finally {
       gate.resolve();
     }

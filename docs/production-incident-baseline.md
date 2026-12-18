@@ -6,6 +6,14 @@
 - **Fix.** Pin both SQLFluff packages to published version 4.4.0, which includes [ClickHouse MATERIALIZED CTE support](https://github.com/sqlfluff/sqlfluff/releases/tag/4.4.0), and remove the Git source override. Published matching packages remove that Git source dependency while preserving `dbt-clickhouse`.
 - **Follow-up.** External checkout and package index availability are still required. Verify the affected CI groups after the change.
 
+## 2026-12-18 (UTC) — Activities response tail had no phase evidence
+
+- **Symptoms.** A mobile Activities `calendar.weekListV2` request sampled at 05:07:40.813 UTC returned HTTP 200 in 145.22 ms (n=1 over 100). A nearby screen wait sample at 05:07:40.978 fell in the 0.1–1 s band and contained timing only. Both clients can retain previous data. Whether they did so for this sample is unknown. The nearby timing establishes correlation only.
+- **Evidence.** The sole procedure took 67.82 ms with 0.14 ms of queue wait and a 60.59 ms child HTTP read. `trpc.slow_request` recorded 144 ms total, 4 ms of context including 1 ms of session lookup, one procedure at offset 5 ms lasting 68 ms, and 71 ms after completion.
+- **Limits.** Release `d0e37365a` and main `7c683b13e` recorded only finish and close boundaries. #3771 and #3785 did not split response time. The cause of the 71 ms remains unresolved.
+- **Measurement.** `trpc.slow_request` now records optional numeric `beforeWriteHeadMs` and `writeHeadToFinishMs` around the first `writeHead` entry. The hook records entry before the underlying call. It does not establish that headers were sent, network delivery, client receipt, or any single cause. The fields split server time already inside `tailMs`. See [Slow tRPC requests](axiom-observability-runbook.md#slow-trpc-requests).
+- **Follow-up.** After release, find another occurrence and compare the two phases with the unclassified tail. Recheck client-side wait evidence as nearby correlation only. No latency improvement is claimed.
+
 ## 2026-12-16–17 (UTC) — Overview sleep duration trend was slow
 
 - **Symptoms.** Web and mobile Overview requested `dailyMetrics.trends` with duration. Six slow Axiom batches showed server durations from 623 to 4,383 ms. Both web replicas already included [#3711](https://github.com/Asherlc/dofek/pull/3711). The server delays could hold up Overview data. We could not establish how long users waited or whether cached data was visible.
