@@ -461,6 +461,49 @@ describe("ActivityListRepository", () => {
   });
 
   describe("search and listRange", () => {
+    it.each([true, false])(
+      "marks preparation on both result paths (compact %s)",
+      async (compact) => {
+        const { repo, sensorStore } = makeRepository(searchRows(1, [15]));
+        const timing: import("./activity-list-repository.ts").ActivitySearchTiming = {};
+        if (!compact) {
+          sensorStore.getActivitySummaries.mockImplementationOnce(() => {
+            expect(timing.prepareAt).toEqual(expect.any(Number));
+            return Promise.resolve([]);
+          });
+        }
+        await repo.search(
+          { startDate: "2024-01-01", endDate: "2024-01-31", limit: 1, compact },
+          timing,
+        );
+        expect(timing).toEqual({ prepareAt: expect.any(Number) });
+        if (compact) {
+          expect(sensorStore.getActivitySummaries).not.toHaveBeenCalled();
+        } else {
+          expect(sensorStore.getActivitySummaries).toHaveBeenCalledOnce();
+        }
+      },
+    );
+    it("marks both boundaries of the extra lookup", async () => {
+      const { repo } = makeRepository([], { queryResults: [[], []] });
+      const timing: import("./activity-list-repository.ts").ActivitySearchTiming = {};
+      await expect(
+        repo.search(
+          {
+            startDate: "2024-01-01",
+            endDate: "2024-01-31",
+            limit: 1,
+            cursor: "00000000-0000-4000-8000-000000000099",
+          },
+          timing,
+        ),
+      ).rejects.toThrow("The cursor does not match");
+      expect(timing).toEqual({
+        prepareAt: expect.any(Number),
+        validationAt: expect.any(Number),
+        validatedAt: expect.any(Number),
+      });
+    });
     it("search returns the public distance state for a missing measurement", async () => {
       const { repo, sensorStore } = makeRepository([
         {

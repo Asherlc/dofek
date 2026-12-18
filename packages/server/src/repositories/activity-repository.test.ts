@@ -24,6 +24,18 @@ vi.mock("./activity-route-preview.ts", async (importOriginal) => ({
 describe("ActivityRepository", () => {
   const dialect = new PgDialect();
 
+  it("forwards search timing through compact empty results", async () => {
+    const { repo } = makeRepositoryWithSensorStore([]);
+    const timing = {};
+    const result = await repo.search(
+      { startDate: "2024-01-01", endDate: "2024-01-31", limit: 1, compact: true },
+      timing,
+    );
+
+    expect(result).toEqual({ items: [], totalCount: 0, nextCursor: null });
+    expect(timing).toEqual({ prepareAt: expect.any(Number) });
+  });
+
   function withUnknownLocalTimeContext(rows: Record<string, unknown>[]) {
     return rows.map((row) =>
       "canonical_type" in row || "activity_type" in row
