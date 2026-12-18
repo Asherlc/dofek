@@ -673,6 +673,11 @@ to 237 ms. Production impact remains unverified. After release, compare
 uncached trends times and matching duration reads with the windows above.
 Other work in the same batch can still delay Overview.
 
+## 2026-12-17 (UTC) — Calendar list summary scan
+
+- **Impact and evidence.** One 1–2 second calendar list wait ended near a single procedure completion at 02:32:37 UTC. One 2–5 second wait ended near two procedure completions at 02:32:41 UTC, with ambiguous pairing. Three corresponding first ClickHouse reads included the extra cycling power join, each scanned 13,529 rows, and took 422–649 ms. This overhead does not explain the entire wait. The [regression test](../packages/server/src/repositories/activities-calendar-repository.integration.test.ts) failed when 8,192 unrelated rows exceeded a 1,024-row read cap.
+- **Fix and follow-up.** The [calendar repository](../packages/server/src/repositories/activities-calendar-repository.ts) now reads latest, non-deleted activity summaries directly. After release, verify the same query no longer scans unrelated cycling power rows and compare elapsed time and queue time separately. No post-release result is recorded yet.
+
 ## 2026-12-17 (UTC) — Findings analysis repeated episode joins
 
 Two native `insights.findings` requests at 02:33:32.093 and 02:33:38.148 UTC

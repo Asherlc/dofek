@@ -32,6 +32,12 @@ async function createCalendarFixture(
   context: TestContext,
   activities: readonly (typeof activity.$inferSelect)[],
   recordedLocation?: { activityId: string; latitude: number; longitude: number },
+  summaryVersions?: Array<{
+    activity_id: string;
+    total_distance: number;
+    refresh_version: number;
+    is_deleted: number;
+  }>,
 ) {
   const client = createClickHouseClientFromEnv();
   const database = `calendar_test_${randomUUID().replaceAll("-", "")}`;
@@ -128,9 +134,29 @@ async function createCalendarFixture(
       ],
     });
   }
+  if (summaryVersions) {
+    await client.command({
+      query: rewrite(`INSERT INTO analytics.cycling_power_observation_rows (user_id, activity_id)
+        SELECT toUUID('${userId}'), generateUUIDv4() FROM numbers(8192)`),
+    });
+    await client.insert({
+      table: `${database}.activity_summary_rows`,
+      format: "JSONEachRow",
+      values: summaryVersions.map((version) => ({
+        ...version,
+        user_id: userId,
+        refreshed_at: "2026-10-02 16:00:00",
+      })),
+    });
+  }
   return new ClickHouseActivitySensorStore({
     command: (options) => client.command({ ...options, query: rewrite(options.query) }),
-    query: (options) => client.query({ ...options, query: rewrite(options.query) }),
+    query: (options) =>
+      client.query({
+        ...options,
+        query: rewrite(options.query),
+        ...(summaryVersions ? { clickhouse_settings: { max_rows_to_read: 1024 } } : {}),
+      }),
   });
 }
 
@@ -537,6 +563,56 @@ describe("Activities list climbing source GPS", () => {
       mapPreview: routeMapPreview([{ lat: 37.8, lng: -122.4 }]),
     });
     expect(entries.find((entry) => entry.id === unknownGroup)?.location).toBeNull();
+  });
+  it("bounds cycling power reads when paginating visible summaries", async () => {
+    const calendarActivities = await context.db
+      .insert(activity)
+      .values(
+        ["live", "deleted"].map((kind, index) => ({
+          userId,
+          providerId: "openbeta",
+          externalId: `calendar-${kind}`,
+          name: `calendar-${kind}`,
+          canonicalType: "cycling" as const,
+          providerType: "cycling",
+          startedAt: new Date(`2026-11-10T${10 + index}:00:00Z`),
+          endedAt: new Date(`2026-11-10T${11 + index}:00:00Z`),
+        })),
+      )
+      .returning();
+    const liveActivity = calendarActivities[0];
+    const deletedActivity = calendarActivities[1];
+    if (!liveActivity?.groupId || !deletedActivity?.groupId) {
+      throw new Error("Expected both calendar activity groups");
+    }
+    const liveGroupId = liveActivity.groupId;
+    const deletedGroupId = deletedActivity.groupId;
+    const sensorStore = await createCalendarFixture(context, calendarActivities, undefined, [
+      { activity_id: liveGroupId, total_distance: 1000, refresh_version: 1, is_deleted: 0 },
+      { activity_id: liveGroupId, total_distance: 2500, refresh_version: 2, is_deleted: 0 },
+      { activity_id: deletedGroupId, total_distance: 3000, refresh_version: 1, is_deleted: 0 },
+      { activity_id: deletedGroupId, total_distance: 4000, refresh_version: 2, is_deleted: 1 },
+    ]);
+    const page = await new ActivitiesCalendarRepository(
+      context.db,
+      userId,
+      "UTC",
+      sensorStore,
+    ).getPage({
+      weeks: 1,
+      endDate: "2026-11-10",
+      page: 0,
+      pageSize: 20,
+    });
+    expect(page).toMatchObject({ page: 0, pageSize: 20 });
+    const entries = page.days.flatMap((day) => day.activities);
+    expect(page.totalCount).toBe(2);
+    expect(entries.find(({ id }) => id === liveGroupId)).toMatchObject({
+      distanceMeters: 2500,
+    });
+    expect(entries.find(({ id }) => id === deletedGroupId)).toMatchObject({
+      distanceMeters: null,
+    });
   });
   it("uses the saved grade preference for the same consolidated source graphs as detail", async () => {
     await ensureProvider(context.db, "mountain-project", "Mountain Project", undefined, userId);
