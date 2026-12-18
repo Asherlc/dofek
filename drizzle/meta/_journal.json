@@ -1478,6 +1478,13 @@
       "when": 1797036369588,
       "tag": "0210_nutrition_nutrient_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 211,
+      "version": "7",
+      "when": 1797523200000,
+      "tag": "0211_activity_group_window",
+      "breakpoints": true
     }
   ]
 }
