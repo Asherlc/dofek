@@ -1,5 +1,10 @@
 # Production Incident Baseline
 
+## 2026-12-18 (UTC) — Processing status and visible loading
+
+- **Evidence.** At 14:34:48.722 UTC on release `d0e37365a`, Axiom recorded a 190 ms mobile batch. `processing.status` finished last at 142 ms. The next longest handler took 91 ms in the same batch. No child spans were saved. The cause and effect on other content remain unknown. A separate 162 ms request may have been a poll and is excluded.
+- **Impact and follow-up.** The mobile widget renders nothing while loading. Web records visible waits over 100 ms with fixed labels `activities-processing`, `overview-processing`, and `sleep-processing`. Compare PostHog `client_display_wait` events with server traces after release.
+
 ## 2026-12-16–17 (UTC) — Overview sleep duration trend was slow
 
 - **Symptoms.** Web and mobile Overview requested `dailyMetrics.trends` with duration. Six slow Axiom batches showed server durations from 623 to 4,383 ms. Both web replicas already included [#3711](https://github.com/Asherlc/dofek/pull/3711). The server delays could hold up Overview data. We could not establish how long users waited or whether cached data was visible.

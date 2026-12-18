@@ -335,6 +335,11 @@ export function ActivitiesPage() {
     showOverview ? overviewQuery : undefined,
     overviewQuery.data != null,
   );
+  useDisplayWait(
+    "activities-processing",
+    processingStatus,
+    !processingStatus.isLoading || processingStatus.data != null,
+  );
   const showAgendaLoading = agendaDays.length === 0 && activeQuery.isLoading;
   const showRangeEmpty =
     agendaDays.length === 0 &&
