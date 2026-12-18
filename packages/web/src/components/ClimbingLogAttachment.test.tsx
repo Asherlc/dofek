@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { getQueryKey } from "@trpc/react-query";
@@ -105,6 +105,32 @@ describe("ClimbingLogAttachment", () => {
     ]);
     for (const key of keys)
       expect(fixture.queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+
+  it("closes after visible reads settle while insights findings refresh remains pending", async () => {
+    const { fixture } = renderAttachment();
+    const findingsRefresh = { resolve: (_value: unknown[]) => {} };
+    const findingsPromise = new Promise<unknown[]>((resolve) => {
+      findingsRefresh.resolve = resolve;
+    });
+    const observer = new QueryObserver(fixture.queryClient, {
+      queryKey: getQueryKey(trpc.insights.findings, undefined, "query"),
+      initialData: [],
+      staleTime: Infinity,
+      queryFn: () => findingsPromise,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+
+    try {
+      fireEvent.click(await screen.findByRole("radio", { name: /Approach hike/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Attach" }));
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(true));
+    } finally {
+      unsubscribe();
+      findingsRefresh.resolve([]);
+    }
   });
 
   it("shows loading before the first activity response", () => {
