@@ -1,5 +1,6 @@
 import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it, vi } from "vitest";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import type { ClimbingLogEntryDetail } from "../contracts/climbing-log-contracts.ts";
 import { serializeClimbingLogEntryDetailResponse } from "../contracts/climbing-log-contracts.ts";
 import { ClimbingActivityLogEntryRepository } from "./climbing-activity-log-entry-repository.ts";
@@ -17,11 +18,12 @@ import {
   climbingNamedLogEntryFixture as named,
 } from "./climbing-test-helpers.ts";
 
-function repositoryForQuery(execute: ReturnType<typeof vi.fn>) {
+function repositoryForQuery(execute: ReturnType<typeof vi.fn>, accessWindow?: AccessWindow) {
   return new ClimbingActivityLogEntryRepository(
     { execute },
     "20000000-0000-4000-8000-000000000002",
     "UTC",
+    accessWindow,
   );
 }
 
@@ -31,16 +33,31 @@ function repository(logs: ClimbingLogEntryDetail[]) {
 }
 
 describe("ClimbingActivityLogEntryRepository", () => {
-  it("references the canonical activity group once for attached entries", async () => {
-    const execute = vi.fn().mockResolvedValue([]);
-    const repository = repositoryForQuery(execute);
-
-    await repository.getActivityLogEntries("20000000-0000-4000-8000-000000000002");
-
-    const query = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0]);
-    // Repeated view references preserve rows, so only query construction exposes this regression.
-    expect([...query.sql.matchAll(/fitness\.v_activity_group/g)]).toHaveLength(1);
-  });
+  it.each([
+    { access: "full", accessWindow: undefined, expectedReferences: 1 },
+    {
+      access: "restricted",
+      accessWindow: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-10-01",
+        endDateExclusive: "2026-10-08",
+      },
+      expectedReferences: 2,
+    },
+  ] as const)(
+    "references activity groups as needed for $access access",
+    async ({ accessWindow, expectedReferences }) => {
+      const activityId = "20000000-0000-4000-8000-000000000002";
+      const execute = vi.fn().mockResolvedValue([]);
+      await repositoryForQuery(execute, accessWindow).getActivityLogEntries(activityId);
+      const query = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0]);
+      expect([...query.sql.matchAll(/fitness\.v_activity_group/g)]).toHaveLength(
+        expectedReferences,
+      );
+    },
+  );
 
   it("batches exact session peers and returns only the requested log occurrences", async () => {
     const unknown = named("boardsesh");
