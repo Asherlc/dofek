@@ -44447,3 +44447,9 @@ on recurrence. The cause and frequency remain open.
   all five jobs emitted both readings and uploaded coverage. The timing merger
   confirmed the same 454 file assignments. Test steps took 452–689 seconds
   under the unchanged 720-second limit. This verifies the readings only.
+
+## 2026-12-17 (UTC) — Activity calendar query wait
+
+- **Evidence and impact.** One Axiom `trpc.slow_request` event at 05:04:48.487 UTC recorded a 198 ms request with `calendar.calendarData` taking 174 ms. There was no sampled parent trace. Whether anyone waited for the calendar is unknown.
+- **Cause.** Unknown. Older mobile revisions could query the calendar while collapsed. [The mobile change in #3662](https://github.com/Asherlc/dofek/pull/3662) already limits requests to the expanded calendar. The new measurements leave loading behavior unchanged.
+- **Follow-up.** After release, compare mobile Axiom and web PostHog `client_display_wait` samples for visible `training-calendar` waits over 100 ms with slow procedure `calendarReadMs`. This field includes repository work and is omitted when no read ran. There is no direct per-user join.

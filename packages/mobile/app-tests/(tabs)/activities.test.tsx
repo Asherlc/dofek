@@ -111,6 +111,41 @@ describe("ActivitiesScreen", () => {
     );
   });
 
+  it("tracks training-calendar only while its calendar is expanded", () => {
+    activityMocks.mockCalendarQuery = {
+      ...activityMocks.mockCalendarQuery,
+      data: undefined,
+      isLoading: true,
+    };
+    mockUseDisplayWait.mockClear();
+    const view = render(<ActivitiesScreen />);
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "training-calendar",
+      undefined,
+      expect.any(Boolean),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Training time/ }));
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "training-calendar",
+      activityMocks.mockCalendarQuery,
+      false,
+    );
+
+    activityMocks.mockCalendarQuery = {
+      ...activityMocks.mockCalendarQuery,
+      data: [],
+      isLoading: false,
+    };
+    view.rerender(<ActivitiesScreen />);
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "training-calendar",
+      activityMocks.mockCalendarQuery,
+      true,
+    );
+  });
+
   it("tracks activities-overview with undefined while searching", () => {
     mockUseDisplayWait.mockClear();
     render(<ActivitiesScreen />);

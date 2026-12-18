@@ -32,6 +32,7 @@ const VISIBLE_WAIT_SURFACES = [
   "overview-findings",
   "activities",
   "activities-overview",
+  "training-calendar",
   "activity-photos",
 ] as const;
 
