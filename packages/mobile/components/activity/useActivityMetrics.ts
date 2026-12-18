@@ -28,7 +28,13 @@ export function useActivityMetrics(
     isCycling,
     isClimbing,
     hasRecordedPower,
-  }: { isCycling: boolean; isClimbing: boolean; hasRecordedPower: boolean },
+    showPerformance,
+  }: {
+    isCycling: boolean;
+    isClimbing: boolean;
+    hasRecordedPower: boolean;
+    showPerformance: boolean;
+  },
 ) {
   const { user, accountSessionOwnerNonce } = useAuth();
   const scopeKey = user && id ? hashKey([user.id, accountSessionOwnerNonce, id]) : null;
@@ -64,12 +70,12 @@ export function useActivityMetrics(
   const heartRateSourceInput = sources.heartRate ? { heartRateSourceId: sources.heartRate } : {};
   const streamInput: StreamInput = { id: activityId, maxPoints: 200, sources };
   const stream = trpc.activity.stream.useQuery(streamInput, {
-    enabled: sourcesResolved && !!id,
+    enabled: sourcesResolved && !!id && (showPerformance || (isCycling && !hasRecordedPower)),
     placeholderData: activityQueryPlaceholder(id),
   });
   const hrInput: HrZonesInput = { id: activityId, ...heartRateSourceInput };
   const hrZones = trpc.activity.hrZones.useQuery(hrInput, {
-    enabled: sourcesResolved && !!id,
+    enabled: sourcesResolved && !!id && showPerformance,
     placeholderData: activityQueryPlaceholder(id),
   });
   const points = stream.data ?? [];
@@ -86,7 +92,7 @@ export function useActivityMetrics(
     placeholderData: activityQueryPlaceholder(id),
   });
   const heartRateContext = trpc.activity.heartRateContext.useQuery(contextInput, {
-    enabled: sourcesResolved && !!id && isClimbing,
+    enabled: sourcesResolved && !!id && isClimbing && showPerformance,
     placeholderData: activityQueryPlaceholder(id),
   });
   const streamSources = activityMetricSourceBindings(streamInput.sources ?? {}, metricSources.data);

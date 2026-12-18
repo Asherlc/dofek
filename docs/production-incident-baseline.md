@@ -97,6 +97,12 @@ After release, compare handler times and foreground Overview waits.
 - **Tests.** [`index.test.ts`](../packages/server/src/index.test.ts), [`trpc-timing.test.ts`](../packages/server/src/trpc-timing.test.ts), and [`trpc.test.ts`](../packages/server/src/trpc.test.ts) cover normal finish, early close, and suppression.
 - **Remaining risk and follow-up.** The signal covers only requests over 100 ms in which a query started. Mutation-only early closes stay silent, and a close record does not establish who closed the connection or why. After release, check `closedBeforeFinish` records on the affected trace and interpret `pendingProcedures` as work in flight at close, not as proof of cause.
 
+## 2026-12-17 (UTC) — Activity Detail panel reads competed in a mixed batch
+
+- **Evidence and impact.** Axiom at 02:33:48.023 UTC recorded a 3,259 ms native Activity Detail batch. The devices read took 3,245 ms with waits of 72, 661, 1,661 and 81 ms and reads of 251, 73, 136 and 120 ms. `heartRateContext` took 2,588 ms, including 499 ms queued and 1,652 ms reading. Stream and ghost-session reads took 935 ms and 1,172 ms. The header was visible and a refresh marker was present. Panel wait and user impact are unknown.
+- **Cause and scope.** Mobile stream, HR zones and climbing heart-rate context were enabled after metric sources resolved on Overview, causing eager chart reads. Local tests show three chart requests enabled before the gate and zero on climbing Overview after it, with all three enabled on Performance. The mobile hook gates HR zones and climbing context on Performance. Stream also runs on Overview for cycling without recorded summary power to discover power for training stress score. Web renders charts inline and is unchanged. No wall-time savings are established.
+- **Remaining uncertainty and follow-up.** The source of the queue delay and actual user-visible wait remain unknown. After release, compare mixed-batch requests from Overview before and after the gate, then compare Performance wait and its requested reads. Reassess whether unrelated reads remain in the same batch before attributing the delay.
+
 ## 2026-12-15 (UTC) — WHOOP HTTP 409 upload rejections lacked conflict evidence
 
 - **Background.** The [2026-12-11 DOFEK-MOBILE-2B incident](incidents/2026-12-11-dofek-mobile-2b.md)
