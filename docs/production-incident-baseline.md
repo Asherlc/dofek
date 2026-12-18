@@ -44703,6 +44703,11 @@ on recurrence. The cause and frequency remain open.
 - **Impact and evidence.** At 18:09:27.674 UTC, a native GET measured 166 ms. An earlier anonymous foreground display wait is a separate observation. At 18:09:27.840 UTC, an Axiom completion log recorded a successful fixed-route GET with 0 ms to static entry, 1 ms lookup, and 164 ms from `setHeaders` through response finish. One of 41 such GETs that day exceeded 100 ms. Timing alone cannot pair the foreground wait with the native GET or establish a client-visible speed change.
 - **Cause and follow-up.** The cause remains unknown. Server timing now records elapsed time from `setHeaders` to the first file data chunk on slow successful GETs when a chunk is observed. On the next occurrence, compare that interval with the remaining transfer time after release, calculated as `logo_transfer_ms - logo_first_chunk_ms`. Response `finish` means the last data was handed to the operating system, not confirmed received by the client ([Node.js stream `data` event](https://nodejs.org/api/stream.html#event-data), [HTTP `finish` event](https://nodejs.org/api/http.html#event-finish)).
 
+## 2026-12-18 (UTC) — Slow static logo lookup
+
+- **Axiom evidence.** Unsampled `dofek-logs` recorded one successful logo GET on release `d0e37365a` at 14:34:48.154 UTC: 436 ms total, 1 ms to static entry, 309 ms lookup, and 126 ms transfer. No child spans were saved. A mobile wait of 1–2 seconds at 14:34:48.279 UTC is time-correlated only. Cause remains unknown.
+- **Follow-up.** After release, on the same successful GET over 100 ms compare `logo_lookup_ms` with `logo_lookup_event_loop_active_ms` and `logo_lookup_max_tick_lateness_ms` from static entry to headers. High lateness suggests scheduling delay; low lateness and activity suggest waiting but do not prove disk delay. #3784 covers the first chunk after headers.
+
 ## 2026-12-16 (UTC) — Activity image connection timeouts (DOFEK-SERVER-9Q and 9R)
 
 - **Impact.** Dispatch and backfill each failed once. The effect on users is unknown.

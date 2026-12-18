@@ -1,13 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { performance } from "node:perf_hooks";
 import { type Span, trace } from "@opentelemetry/api";
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import { startEventLoopTiming } from "../lib/event-loop-timing.ts";
 import { executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 
 const SESSION_DURATION_DAYS = 30;
-const EVENT_LOOP_SAMPLE_INTERVAL_MS = 25;
 
 /** Generate a cryptographically random session token (64 hex chars). */
 function generateSessionToken(): string {
@@ -29,29 +28,12 @@ const sessionRowSchema = z.object({
 });
 
 function startSessionTiming(span: Span): () => void {
-  const startedAt = performance.now();
-  const eventLoopStart = performance.eventLoopUtilization();
-  let lastTickAt = startedAt;
-  let maxTickLatenessMs = 0;
-  const sample = () => {
-    const now = performance.now();
-    maxTickLatenessMs = Math.max(
-      maxTickLatenessMs,
-      now - lastTickAt - EVENT_LOOP_SAMPLE_INTERVAL_MS,
-    );
-    lastTickAt = now;
-  };
-  const interval = setInterval(sample, EVENT_LOOP_SAMPLE_INTERVAL_MS);
-  interval.unref();
+  const stop = startEventLoopTiming();
   return () => {
-    clearInterval(interval);
-    sample();
-    span.setAttribute("session.lookup.duration_ms", performance.now() - startedAt);
-    span.setAttribute(
-      "session.event_loop.active_ms",
-      performance.eventLoopUtilization(eventLoopStart).active,
-    );
-    span.setAttribute("session.event_loop.max_tick_lateness_ms", maxTickLatenessMs);
+    const timing = stop();
+    span.setAttribute("session.lookup.duration_ms", timing.durationMs);
+    span.setAttribute("session.event_loop.active_ms", timing.activeMs);
+    span.setAttribute("session.event_loop.max_tick_lateness_ms", timing.maxTickLatenessMs);
   };
 }
 
