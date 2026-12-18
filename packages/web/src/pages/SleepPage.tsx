@@ -118,6 +118,11 @@ export function SleepPage() {
 
   useDisplayWait("sleep", sleepData, sleepData.data != null);
   useDisplayWait("sleep-findings", findingsQuery, findingsQuery.data != null);
+  useDisplayWait(
+    "sleep-processing",
+    processingStatus,
+    !processingStatus.isLoading || processingStatus.data != null,
+  );
 
   const sleepRows = assertRows(sleepData.data, sleepRowSchema);
   const displayDate = selectedDate ?? stagesByDate.data?.date ?? endDate;

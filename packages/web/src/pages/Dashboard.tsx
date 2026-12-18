@@ -98,6 +98,11 @@ export function Dashboard() {
     : undefined;
   useDisplayWait("overview", trends, trendData != null);
   useDisplayWait("overview-findings", findingsQuery, findingsQuery.data != null);
+  useDisplayWait(
+    "overview-processing",
+    processingStatus,
+    !processingStatus.isLoading || processingStatus.data != null,
+  );
   const restingHeartRateRows = heartRateBaseline.data
     ? z.array(restingHeartRateChartRowSchema).parse(heartRateBaseline.data)
     : [];

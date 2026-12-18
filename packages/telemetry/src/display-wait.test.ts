@@ -38,6 +38,9 @@ const visibleWaitSurfaces = [
   "activity-rotation",
   "activity-ghost",
   "activity-performance-context",
+  "activities-processing",
+  "overview-processing",
+  "sleep-processing",
 ] as const;
 
 const waitingFetch = {
@@ -459,6 +462,17 @@ describe("createDisplayWait visible wait surfaces", () => {
     tracker.update({ state: "waiting", ...readySettle });
     expect(events).toEqual([]);
   });
+
+  it.each(visibleWaitSurfaces)(
+    "emits failure for %s when a slow fetch settles with an error",
+    (surface) => {
+      const { events, tracker, setNow } = setup(surface);
+      tracker.update(waitingFetch);
+      setNow(1500);
+      tracker.update({ state: "waiting", ...errorSettle });
+      expect(events).toEqual([{ surface, state: "waiting", outcome: "failure", duration: "1-2s" }]);
+    },
+  );
 
   it.each(visibleWaitSurfaces)("suppresses %s refresh and inactive even above 1s", (surface) => {
     const refresh = setup(surface);

@@ -14,6 +14,11 @@
 - **Local validation.** The first nine successful synthetic duration reads in the integration suite had median ClickHouse query time of 215 ms before and 65 ms after, and median analysis time of 183 ms before and 45 ms after. All 11 duration tests passed, including priority, provenance, and local wake date.
 - **Follow-up.** Production effect is unverified. After release, compare uncached Axiom and ClickHouse timings.
 
+## 2026-12-18 (UTC) — Processing status and visible loading
+
+- **Evidence.** At 14:34:48.722 UTC on release `d0e37365a`, Axiom recorded a 190 ms mobile batch. `processing.status` finished last at 142 ms. The next longest handler took 91 ms in the same batch. No child spans were saved. The cause and effect on other content remain unknown. A separate 162 ms request may have been a poll and is excluded.
+- **Impact and follow-up.** The mobile widget renders nothing while loading. Web records visible waits over 100 ms with fixed labels `activities-processing`, `overview-processing`, and `sleep-processing`. Compare PostHog `client_display_wait` events with server traces after release.
+
 ## 2026-12-17 (UTC) — Activity Detail source selection read excessive sensor data
 
 - **Impact.** Activity Detail took about 1–2 seconds to display.
