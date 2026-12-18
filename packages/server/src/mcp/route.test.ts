@@ -2037,9 +2037,10 @@ describe("createMcpRouter", () => {
 
   it("searches activities and applies the query filter", async () => {
     authorizeMcpToken();
-    toolTestMocks.activitySearch.mockResolvedValue({
-      items: [makeActivitySearchItem()],
-      totalCount: 1,
+    const fixture = { items: [makeActivitySearchItem()], totalCount: 1 };
+    toolTestMocks.activitySearch.mockImplementationOnce(async (_input, timing) => {
+      timing.prepareAt = performance.now();
+      return fixture;
     });
 
     const response = await request(createTestApp(), {
@@ -2063,12 +2064,26 @@ describe("createMcpRouter", () => {
       { kind: "full", paid: true, reason: "paid_grant" },
       undefined,
     );
-    expect(toolTestMocks.activitySearch).toHaveBeenCalledWith({
-      endDate: "2026-05-18",
-      limit: 5,
-      query: "cycling",
-      startDate: "2026-05-10",
-    });
+    expect(toolTestMocks.activitySearch).toHaveBeenCalledWith(
+      {
+        endDate: "2026-05-18",
+        limit: 5,
+        query: "cycling",
+        startDate: "2026-05-10",
+      },
+      expect.objectContaining({ repositoryAt: expect.any(Number) }),
+    );
+    expect(routeLoggerMocks.info).toHaveBeenCalledWith(
+      "mcp.request",
+      expect.objectContaining({
+        search_access_ms: expect.any(Number),
+        search_repository_ms: expect.any(Number),
+        search_prepare_ms: expect.any(Number),
+      }),
+    );
+    expect(JSON.stringify(routeLoggerMocks.info.mock.calls)).not.toMatch(
+      /cycling|Morning Ride|2026-05-10|2026-05-18|hasQuery/,
+    );
   });
 
   it("returns compact canonical activity evidence and forwards its page and filters", async () => {
@@ -2107,12 +2122,16 @@ describe("createMcpRouter", () => {
       totalCount: 26,
     });
     expect(toolTestMocks.activitySearch).toHaveBeenCalledWith(
-      expect.objectContaining({
+      {
         canonicalType: "cycling",
         compact: true,
         cursor,
         provider: "garmin",
-      }),
+        endDate: "2026-05-18",
+        limit: 10,
+        startDate: "2026-05-10",
+      },
+      expect.objectContaining({ repositoryAt: expect.any(Number) }),
     );
   });
 
@@ -2130,18 +2149,20 @@ describe("createMcpRouter", () => {
       }),
     });
 
+    expect(captureException).toHaveBeenCalledTimes(1);
     expect(captureException).toHaveBeenCalledWith(error, {
-      extra: {
-        endDate: "2026-05-18",
-        hasQuery: true,
-        limit: 10,
-        startDate: "2026-05-10",
-      },
       tags: { mcp_tool: "search_activities" },
     });
-    expect(captureException).not.toHaveBeenCalledWith(
-      error,
-      expect.objectContaining({ extra: expect.objectContaining({ query: expect.anything() }) }),
+    expect(routeLoggerMocks.info).toHaveBeenCalledWith(
+      "mcp.request",
+      expect.objectContaining({
+        search_access_ms: expect.any(Number),
+        search_repository_ms: expect.any(Number),
+      }),
+    );
+    expect(routeLoggerMocks.info).not.toHaveBeenCalledWith(
+      "mcp.request",
+      expect.objectContaining({ search_prepare_ms: expect.any(Number) }),
     );
   });
 

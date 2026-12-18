@@ -46,6 +46,13 @@ export interface SearchInput {
   canonicalType?: string;
 }
 
+export interface ActivitySearchTiming {
+  repositoryAt?: number;
+  prepareAt?: number;
+  validationAt?: number;
+  validatedAt?: number;
+}
+
 export interface CountVisibleInWindowInput {
   days: RangeDays;
   activityTypes?: string[];
@@ -217,7 +224,7 @@ export class ActivityListRepository extends BaseRepository {
     return { items: hydratedRows.map((row) => this.#toListItem(row)), totalCount };
   }
 
-  async search(input: SearchInput) {
+  async search(input: SearchInput, timing?: ActivitySearchTiming) {
     const escapedQuery = input.query?.replace(/[%_\\]/g, (character) => `\\${character}`);
     const queryPattern = escapedQuery ? `%${escapedQuery}%` : null;
     const normalizedCursor = normalizeUuidCursor(input.cursor);
@@ -231,18 +238,21 @@ export class ActivityListRepository extends BaseRepository {
       canonicalType: input.canonicalType,
     };
     const rows = await this.#exactRangeRows(options);
+    if (timing) timing.prepareAt = performance.now();
     const page = rows.slice(0, input.limit);
     const hydratedRows = input.compact
       ? page.map((row) => ({ ...row, location: null }))
       : await this.#hydrateHistoryRows(page);
     let totalCount = rows[0]?.total_count ?? 0;
     if (rows.length === 0 && input.cursor) {
+      if (timing) timing.validationAt = performance.now();
       const [first] = await this.#exactRangeRows({
         ...options,
         cursor: undefined,
         validateCursor: normalizedCursor,
         limit: 1,
       });
+      if (timing) timing.validatedAt = performance.now();
       if (!first?.cursor_found) {
         throw new Error("The cursor does not match this activity search. Restart paging.");
       }

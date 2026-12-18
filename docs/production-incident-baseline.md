@@ -539,6 +539,12 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   An abort inside the callback should show elapsed `tool_ms` without
   `post_tool_ms`.
 
+## 2026-12-17 (UTC) — MCP activity search lacked timing inside the tool
+
+- **Evidence.** At 22:33:35.578 UTC on web release `d0e37365a`, one successful interactive `search_activities` request took 661 ms over HTTP. Axiom recorded 660 ms in `mcp.request`, with 20 ms before the callback, 626 ms inside and 15 ms after. The client waited for the result. Human presence is unknown. Four queue waits were each below 1 ms and no child spans were retained. The cause inside the callback remains unknown.
+- **Change.** The existing terminal log adds rounded milliseconds only for stages reached. Access covers setup through the access window, repository time includes visibility and any second lookup, and preparation includes optional enrichment and formatting. An abort measures through disconnect. The shared error handler reports failures once without the previous filter details. Search behavior is unchanged.
+- **Next check.** After release, filter `dofek-logs` to `mcp.request` for `search_activities` on the new build. Compare `search_access_ms`, `search_repository_ms` and `search_prepare_ms` against `tool_ms` under `attributes.custom` on the next slow completion. Investigate the largest stage before tuning. These timings alone cannot identify a particular query.
+
 ## 2026-12-15 (UTC) — MCP authorize lacked navigation and CIMD fetch breakdown
 
 - **Symptoms.** Slow `/authorize` starts on release `3d96bacbb` could not be attributed: no timing event was live to separate local storage, issuer processing, and the outbound CIMD metadata fetch, nor browser navigation from programmatic automation.
@@ -44733,6 +44739,31 @@ on recurrence. The cause and frequency remain open.
   confirmed the same 454 file assignments. Test steps took 452–689 seconds
   under the unchanged 720-second limit. This verifies the readings only.
 
+## 2026-12-18 (UTC) — Integration shards timed out
+
+- **Impact.** CI blocked PRs #3788 and #3791.
+- **CI tooling.** [pnpm knip](https://github.com/Asherlc/dofek/actions/runs/50369549926/job/155392877185) reported `Unlisted binaries (1)` for `getconf`, now [declared as system-provided](https://knip.dev/reference/configuration#ignorebinaries).
+  The [spell check](https://github.com/Asherlc/dofek/actions/runs/50369549926/job/155392877180) rejected the same command name, now in the dictionary. Runtime still requires the command.
+- **Evidence #3788.** [Run 50343543731 job 155303359046](https://github.com/Asherlc/dofek/actions/runs/50343543731/job/155303359046)
+  timed out running `pnpm exec vitest run --project integration --coverage --shard=1/5`.
+  The first fatal message was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=1/5' has timed out after 12 minutes.`
+  The passing comparison was [run 50223673636 job 154934937397](https://github.com/Asherlc/dofek/actions/runs/50223673636/job/154934937397).
+  Across the 81 files completed before timeout, reported durations summed to
+  711 seconds versus 489 seconds for those same files in the passing job. The
+  82nd of 89 files was queued.
+- **Evidence #3791.** [Run 50345945435 job 155312331100](https://github.com/Asherlc/dofek/actions/runs/50345945435/job/155312331100)
+  timed out running `pnpm exec vitest run --project integration --coverage --shard=5/5`.
+  Its first fatal message was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=5/5' has timed out after 12 minutes.`
+  The passing comparison was [run 50343905526 job 155305414144](https://github.com/Asherlc/dofek/actions/runs/50343905526/job/155305414144).
+  Both completed the same 93 files, with 778 tests passing before timeout on
+  the failed run. Elapsed time was 718.14 seconds versus 537.15 seconds.
+- **Cause unresolved.** The [worker and coordinator CPU readings](testing.md#duration-balanced-integration-shards)
+  compare per-file worker and waited-child CPU with elapsed time, and report
+  coordinator CPU separately. They do not account for live or unreaped children
+  or separate database services. Shard 5 completed 93 files, but the file in
+  progress may be incomplete on timeout. The measurements do not establish the
+  cause of either timeout or prove that contention caused the slowdown.
+
 ## 2026-12-17 (UTC) — Activity calendar query wait
 
 - **Evidence and impact.** One Axiom `trpc.slow_request` event at 05:04:48.487 UTC recorded a 198 ms request with `calendar.calendarData` taking 174 ms. There was no sampled parent trace. Whether anyone waited for the calendar is unknown.
@@ -44756,3 +44787,10 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** On web release d0e37365a, requests ending at 05:07:33.049 and 05:07:37.119 UTC took 127 and 166 ms. The display became ready within 23 ms of each response. Axiom recorded insights.findings taking 115 and 160 ms, with strengthMs last at 113 and 159 ms from the shared start. Both ClickHouse reads per request waited under 2 ms each and took 15–25 ms after admission.
 - **Cause and change.** No saved child spans separated the Postgres read from processing. The cause remains unknown. The strength repository now measures those steps without changing loading behavior.
 - **Follow-up.** After release, compare insights.findings.strength_timing with insights.findings.timing by trace in dofek-logs. Compare dbMs (including query setup, pool and driver wait), validationMs and processingMs. A short totalMs leaves work outside the repository to investigate.
+
+## 2026-12-18 (UTC) — WHOOP BLE joined-connect deadline test failed
+
+- **Impact.** CI failure only. No known app impact.
+- **Evidence.** The [Swift job](https://github.com/Asherlc/dofek/actions/runs/50345945435/job/155311410060), step “Run WHOOP BLE Swift tests” running `swift test`, reported at line 212 that the result count was 0 instead of 1, and at line 214 that the result was not the expected timeout. The checks previously started before the queue registered the timer. A controlled debugger confirmed early checks followed by exactly one timeout on the original deadline. Hosted callback ordering was not recorded.
+- **Fix.** The regression test now schedules its 50, 100, and 250 ms checks from one queue-side time anchor, with the disconnect between checks and before the original deadline.
+- **Remaining risk and follow-up.** Hosted queue scheduling can still vary. Verify the focused test and the WHOOP BLE Swift CI job after this change.

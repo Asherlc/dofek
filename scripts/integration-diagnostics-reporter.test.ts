@@ -131,6 +131,15 @@ export default defineConfig({ test: { reporters: [new ObservedReporter()], proje
           .split("\n")
           .filter(Boolean)
           .map((line) => JSON.parse(line));
+        const coordinatorEvents = events.filter((entry) =>
+          ["module.queued", "module.end", "module.failed"].includes(entry.event),
+        );
+        expect(events.filter((entry) => entry.event === "module.queued").length).toBeGreaterThan(0);
+        expect(events.filter((entry) => entry.event === "module.failed").length).toBeGreaterThan(0);
+        for (const event of coordinatorEvents) {
+          expect(event.controllerCpuUs).toEqual(expect.any(Number));
+          expect(event.controllerCpuUs).toBeGreaterThanOrEqual(0);
+        }
         const suite = events.find((event) => event.event === "suite.failed");
         expect(suite).toMatchObject({
           error: {
