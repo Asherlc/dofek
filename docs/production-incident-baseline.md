@@ -49,6 +49,17 @@
   Other failures are `unknown`. [Synthetic tests](../src/jobs/account-erasure-outbox.test.ts)
   cover redaction and polling. Erasure and retry behavior are unchanged.
 
+## 2026-12-17 (UTC) — Foreground mobile Overview wait
+
+At 02:32:34 UTC, mobile Overview waited for data and then became ready. The
+request took 109 ms, including less than 1 ms in the queue. The 85 ms handler
+included a 77 ms HTTP call. The [Overview service](../packages/server/src/services/dashboard-overview.ts)
+fetched up to 90 daily rows to show one recent night. In a local ClickHouse
+comparison with dense synthetic history, keeping the two newest dates cut the
+result from 90 rows to 2 with the same bytes scanned. Dashboard timings now
+omit account and date fields. The effect on phone loading time is unknown.
+After release, compare handler times and foreground Overview waits.
+
 ## 2026-12-15 (UTC) — Overview request had no completion record
 
 - **Symptoms.** During 01:34:46–01:35:23 UTC, `insights.compute` errored after 36,948 ms with no matching HTTP completion or sampled spans. A separate completion taking 51,588 ms at 05:04:21 UTC shows the same path can finish normally. Client state and any database contribution are unknown, and user impact is not established.
