@@ -5,10 +5,18 @@ const otelMocks = vi.hoisted(() => ({
   getActiveSpan: vi.fn(),
 }));
 
+const loggerMocks = vi.hoisted(() => ({
+  info: vi.fn<(message: string, fields?: Record<string, number>) => void>(),
+}));
+
 vi.mock("@opentelemetry/api", () => ({
   trace: {
     getActiveSpan: otelMocks.getActiveSpan,
   },
+}));
+
+vi.mock("../logger.ts", () => ({
+  logger: { info: loggerMocks.info, warn: vi.fn(), error: vi.fn() },
 }));
 
 import { createSession, deleteSession, lookupSession, validateSession } from "./session.ts";
@@ -167,6 +175,7 @@ describe("session", () => {
 
         const attributes = attrs(span, MATCHED_ROW_KEYS);
         expect(attributes.get("session.lookup.duration_ms")).toBe(200);
+        expect(loggerMocks.info).not.toHaveBeenCalled();
         expect(attributes.get("session.event_loop.max_tick_lateness_ms")).toBe(expectedLateness);
         expect(vi.getTimerCount()).toBe(0);
       },
@@ -273,6 +282,70 @@ describe("session", () => {
       expect(result).toBeNull();
       expect(mockExecute).toHaveBeenCalledTimes(1);
       attrs(span, MATCHED_ROW_KEYS);
+    });
+
+    it("logs slow_lookup with timing breakdown when traces are missing", async () => {
+      vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(100);
+      mockExecute.mockResolvedValue([validRow()]);
+
+      await validateSession(mockDb, "synthetic");
+
+      expect(loggerMocks.info).toHaveBeenCalledWith("session.slow_lookup", {
+        durationMs: 100,
+        eventLoopActiveMs: expect.any(Number),
+        beforeStatementMs: 12.5,
+        statementElapsedMs: 3.25,
+      });
+    });
+
+    it("stays quiet just below 100 ms", async () => {
+      vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(99);
+      await validateSession(mockDb, "synthetic");
+      expect(loggerMocks.info).not.toHaveBeenCalled();
+    });
+
+    it("logs only runtime measurements when a slow query fails", async () => {
+      vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(189);
+      const failure = new Error("connection failed");
+      mockExecute.mockRejectedValue(failure);
+      await expect(validateSession(mockDb, "synthetic")).rejects.toBe(failure);
+      expect(loggerMocks.info.mock.calls).toEqual([
+        ["session.slow_lookup", { durationMs: 189, eventLoopActiveMs: expect.any(Number) }],
+      ]);
+    });
+
+    it("keeps the initial pool counts and numeric timings for a slow expired lookup", async () => {
+      vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(323);
+      vi.spyOn(performance, "eventLoopUtilization").mockImplementation((previous) =>
+        previous
+          ? { active: 27.5, idle: 295.5, utilization: 27.5 / 323 }
+          : { active: 10, idle: 90, utilization: 0.1 },
+      );
+      otelMocks.getActiveSpan.mockReturnValue(createSpan(false));
+      const pool = { idleCount: 0, waitingCount: 4 };
+      mockExecute.mockImplementationOnce(async () => {
+        pool.waitingCount = 0;
+        pool.idleCount = 1;
+        return [{ ...validRow("synthetic", -2, 270), not_expired: false }];
+      });
+
+      await expect(lookupSession({ ...mockDb, $client: pool }, "synthetic")).resolves.toEqual({
+        kind: "rejected",
+        reason: "expired",
+      });
+      expect(loggerMocks.info.mock.calls).toEqual([
+        [
+          "session.slow_lookup",
+          {
+            durationMs: 323,
+            eventLoopActiveMs: 27.5,
+            poolIdleAtStart: 0,
+            poolWaitingAtStart: 4,
+            beforeStatementMs: 0,
+            statementElapsedMs: 270,
+          },
+        ],
+      ]);
     });
   });
 

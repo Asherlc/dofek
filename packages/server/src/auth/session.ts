@@ -1,10 +1,12 @@
 import { randomBytes } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { type Span, trace } from "@opentelemetry/api";
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { startEventLoopTiming } from "../lib/event-loop-timing.ts";
 import { executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import { logger } from "../logger.ts";
 
 const SESSION_DURATION_DAYS = 30;
 
@@ -34,6 +36,29 @@ function startSessionTiming(span: Span): () => void {
     span.setAttribute("session.lookup.duration_ms", timing.durationMs);
     span.setAttribute("session.event_loop.active_ms", timing.activeMs);
     span.setAttribute("session.event_loop.max_tick_lateness_ms", timing.maxTickLatenessMs);
+  };
+}
+
+function startUnsampledTiming(pool?: Pick<Database["$client"], "idleCount" | "waitingCount">) {
+  const startedAt = performance.now();
+  const eventLoopStart = performance.eventLoopUtilization();
+  const poolIdleAtStart = pool?.idleCount;
+  const poolWaitingAtStart = pool?.waitingCount;
+
+  return (row?: z.infer<typeof sessionRowSchema>) => {
+    const durationMs = performance.now() - startedAt;
+    if (durationMs < 100) return;
+    logger.info("session.slow_lookup", {
+      durationMs,
+      eventLoopActiveMs: performance.eventLoopUtilization(eventLoopStart).active,
+      ...(pool ? { poolIdleAtStart, poolWaitingAtStart } : {}),
+      ...(row
+        ? {
+            beforeStatementMs: Math.max(0, row.before_statement_ms),
+            statementElapsedMs: Math.max(0, row.statement_elapsed_ms),
+          }
+        : {}),
+    });
   };
 }
 
@@ -74,13 +99,18 @@ export async function createSession(
  * `unrecognized_or_revoked` rather than claiming the token was never issued.
  */
 export async function lookupSession(
-  db: Pick<Database, "execute">,
+  db: Pick<Database, "execute"> & {
+    $client?: Pick<Database["$client"], "idleCount" | "waitingCount">;
+  },
   sessionId: string,
 ): Promise<SessionLookup> {
   const span = trace.getActiveSpan();
   const recordingSpan = span?.isRecording() ? span : undefined;
-  const recordTiming = recordingSpan ? startSessionTiming(recordingSpan) : undefined;
+  const recordTiming = recordingSpan
+    ? startSessionTiming(recordingSpan)
+    : startUnsampledTiming(db.$client);
 
+  let row: z.infer<typeof sessionRowSchema> | undefined;
   try {
     // Pre-Execute time can include lock waits for the autocommit lookup.
     const rows = await executeWithSchema(
@@ -96,7 +126,7 @@ export async function lookupSession(
         LIMIT 1`,
     );
 
-    const row = rows[0];
+    row = rows[0];
     if (!row) return { kind: "rejected", reason: "unrecognized_or_revoked" };
     if (recordingSpan !== undefined) {
       recordingSpan.setAttribute(
@@ -111,7 +141,7 @@ export async function lookupSession(
     if (!row.not_expired) return { kind: "rejected", reason: "expired" };
     return { authenticatedAt: new Date(row.created_at), kind: "valid", userId: row.user_id };
   } finally {
-    recordTiming?.();
+    recordTiming(row);
   }
 }
 

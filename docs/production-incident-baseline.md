@@ -898,6 +898,20 @@ ClickHouse query analysis.
   numeric fields from `attributes.custom` and comparing them with a normal
   sign-in.
 
+## 2026-12-18 UTC — Slow session checks without saved traces
+
+On web release `d0e37365a`, Axiom request logs showed 323 ms checking the
+session during a 540 ms activity image read at 14:34:51.727. Setup took 383 ms
+and the handler took 151 ms. A mixed Overview request at 14:34:48.295 spent
+189 ms of its 6,075 ms on the session check. The visible wait is unknown.
+Neither request had saved child spans. The same code on `7c683b13e` kept
+database and event loop timings only on recording spans.
+
+The cause of the waits remains unknown. [Slow lookup logs](axiom-observability-runbook.md#session-lookup-timing)
+preserve evidence without changing session decisions. After release, compare
+the next slow lookup with pool pressure and database time. Confirm any suspected
+checkout delay with a sampled trace before changing the pool.
+
 ## 2026-12-11 UTC — Slow session check during a mobile Settings load
 
 One successful Settings request took 749 ms. The PostgreSQL session query
