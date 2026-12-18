@@ -44719,6 +44719,12 @@ on recurrence. The cause and frequency remain open.
 - **Cause.** Unknown. Older mobile revisions could query the calendar while collapsed. [The mobile change in #3662](https://github.com/Asherlc/dofek/pull/3662) already limits requests to the expanded calendar. The new measurements leave loading behavior unchanged.
 - **Follow-up.** After release, compare mobile Axiom and web PostHog `client_display_wait` samples for visible `training-calendar` waits over 100 ms with slow procedure `calendarReadMs`. This field includes repository work and is omitted when no read ran. There is no direct per-user join.
 
+## 2026-12-18 (UTC) — Mobile Activity Detail header waited for chart sources
+
+- **Evidence and impact.** At 14:34:58.967 UTC, the Axiom request summary showed a successful 2,835 ms batch. `activity.byId` took 728 ms and `activity.metricSources` took 2,821 ms. A cold screen needs the first result to show the header. Nearby display waits could not be linked to this request.
+- **Cause and fix.** The [mobile client](../packages/mobile/lib/trpc-links.ts) received the entire batch at once. With metric sources held in a [controlled test](../packages/mobile/lib/trpc-links.test.ts), the header arrived only after release. Sending the header independently lets it arrive before release. This adds one request with session and access checks when grouped reads would otherwise coincide. The [four other reads](../packages/server/src/routers/activity.ts) still share lookups that the header already performed separately.
+- **Remaining risk and follow-up.** In a separate 3,185 ms request at 14:34:59.787 UTC, the header read itself took 3,174 ms with overlapping queue waits. This change cannot shorten that work. After mobile release, check slow-request summaries for header isolation, session and context cost, and remaining queue waits. Compare display waits separately.
+
 ## 2026-12-18 (UTC) — Mobile Overview waited for findings
 
 - **Evidence and impact.** On web release d0e37365a, requests ending at 05:07:33.049 and 05:07:37.119 UTC took 127 and 166 ms. The display became ready within 23 ms of each response. Axiom recorded insights.findings taking 115 and 160 ms, with strengthMs last at 113 and 159 ms from the shared start. Both ClickHouse reads per request waited under 2 ms each and took 15–25 ms after admission.
