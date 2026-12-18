@@ -4,9 +4,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { createSession } from "../auth/session.ts";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import { healthStatusMetricSchema } from "../contracts/mobile-dashboard-contracts.ts";
 import { createApp } from "../index.ts";
 import { dateWindowStartString } from "../lib/date-window.ts";
+import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
+import { getSleepDurationReading } from "../services/sleep-duration-status.ts";
 import {
   createClickHouseTestSleepEpisodeStore,
   getClickHouseTestClient,
@@ -70,6 +73,7 @@ describe("dailyMetrics.trends sleep duration status", () => {
   let server: ReturnType<import("express").Express["listen"]>;
   let baseUrl: string;
   let testCtx: TestContext;
+  let sensorStore: ActivitySensorStore;
   let fullAccessCookie: string;
   let limitedAccessCookie: string;
   let reviewAccessCookie: string;
@@ -278,8 +282,22 @@ describe("dailyMetrics.trends sleep duration status", () => {
       wakeDate: dateWindowStartString(endDate, 10),
       durationMinutes: 999,
     });
+    await seedSession({
+      userId: reviewUserId,
+      providerId: "whoop",
+      wakeDate: dateWindowStartString(endDate, 11),
+      durationMinutes: 430,
+    });
+    await seedSession({
+      userId: reviewUserId,
+      providerId: "fitbit",
+      wakeDate: dateWindowStartString(endDate, 11),
+      durationMinutes: 410,
+      stagingAvailable: true,
+      stages: { deep: 80, rem: 110, light: 210, awake: 30 },
+    });
 
-    const sensorStore = await createClickHouseTestSleepEpisodeStore(testCtx);
+    sensorStore = await createClickHouseTestSleepEpisodeStore(testCtx);
     const clickhouse = getClickHouseTestClient(testCtx);
     for (const table of [
       "analytics.daily_recovery",
@@ -472,5 +490,46 @@ describe("dailyMetrics.trends sleep duration status", () => {
         query: `RENAME TABLE ${renamedTable} TO postgres_fitness.sleep_stage`,
       });
     }
+  });
+
+  it("reads the winner from overlapping eligible sessions without efficiency_pct", async () => {
+    const clickhouse = getClickHouseTestClient(testCtx);
+    const renamedColumn = "efficiency_pct_renamed_test";
+    await clickhouse.command({
+      query: `ALTER TABLE postgres_fitness.sleep_session RENAME COLUMN efficiency_pct TO ${renamedColumn}`,
+    });
+    try {
+      const fullAccessWindow: AccessWindow = { kind: "full", paid: true, reason: "paid_grant" };
+      const readerResult = await getSleepDurationReading({
+        sensorStore,
+        userId: reviewUserId,
+        timezone: "UTC",
+        accessWindow: fullAccessWindow,
+        endDate: dateWindowStartString(endDate, 11),
+      });
+
+      expect(readerResult.value).toBe(430);
+      expect(readerResult.provenance.sourceProviders).toEqual(["fitbit", "whoop"]);
+    } finally {
+      await clickhouse.command({
+        query: `ALTER TABLE postgres_fitness.sleep_session RENAME COLUMN ${renamedColumn} TO efficiency_pct`,
+      });
+    }
+  });
+
+  it("attributes an early UTC wake to the prior local date", async () => {
+    const fullAccessWindow: AccessWindow = { kind: "full", paid: true, reason: "paid_grant" };
+    const localWakeDate = dateWindowStartString(endDate, 1);
+    const readerResult = await getSleepDurationReading({
+      sensorStore,
+      userId: fullUserId,
+      timezone: "America/Los_Angeles",
+      accessWindow: fullAccessWindow,
+      endDate: localWakeDate,
+    });
+
+    expect(readerResult.value).toBe(465);
+    expect(readerResult.provenance.latestDate).toBe(localWakeDate);
+    expect(readerResult.provenance.sourceProviders).toEqual(["whoop"]);
   });
 });
