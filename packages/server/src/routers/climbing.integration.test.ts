@@ -9,7 +9,7 @@ import {
   buildActivitySummaryViewSql,
 } from "../../../../src/db/clickhouse-activity-summary.ts";
 import { buildCyclingPowerObservationRowsTableSql } from "../../../../src/db/cycling-power-schema.ts";
-import { activity } from "../../../../src/db/schema/activity.ts";
+import { activity, activityGroupAlias } from "../../../../src/db/schema/activity.ts";
 import { area, climb, climbingLogEntry } from "../../../../src/db/schema/climbing.ts";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
@@ -340,10 +340,21 @@ describe("climbing log router PostgreSQL integration", () => {
       await queryCache.invalidateByPrefix(`${TEST_USER_ID}:volumeOverTime:`);
     }
   });
-  it("serves the canonical attempt graph through group and member activity identities", async () => {
+  it("serves the canonical attempt graph through group, member, and retired alias identities", async () => {
     const outing = await seedClimbingActivity(context.db, "kaya-export", "session");
+    const secondMember = await seedClimbingActivity(context.db, "strava", "second-session-member");
+    await context.db
+      .update(activity)
+      .set({ groupId: outing.groupId })
+      .where(eq(activity.id, secondMember.id));
+    await context.db.insert(activityGroupAlias).values({
+      aliasId: secondMember.groupId,
+      groupId: outing.groupId,
+      userId: TEST_USER_ID,
+      reason: "merge",
+    });
     const id = await log("v4", "V4", 3, outing.id);
-    for (const activityId of [outing.groupId, outing.id])
+    for (const activityId of [outing.groupId, outing.id, secondMember.id, secondMember.groupId])
       expect(await caller().activityLogEntries({ activityId })).toEqual([
         expect.objectContaining({
           id,
@@ -476,5 +487,53 @@ describe("climbing log router PostgreSQL integration", () => {
     expect(await caller().volumeByGrade({ days: 30 })).toEqual([
       expect.objectContaining({ recordedAttempts: 3, sends: 1 }),
     ]);
+  });
+  it("returns NOT_FOUND outside a restricted access window", async () => {
+    const restrictedOuting = await seedClimbingActivity(
+      context.db,
+      "kaya-export",
+      "restricted-entries",
+    );
+    const outsideWindowCaller = createCaller({
+      db: context.db,
+      userId: TEST_USER_ID,
+      timezone: "UTC",
+      accessWindow: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2000-01-01",
+        endDateExclusive: "2000-01-02",
+      },
+      cacheMode: "refresh",
+    });
+    await expect(
+      outsideWindowCaller.activityLogEntries({ activityId: restrictedOuting.groupId }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("returns NOT_FOUND for a soft-deleted activity", async () => {
+    const deletedOuting = await seedClimbingActivity(context.db, "kaya-export", "deleted-entries");
+    await context.db
+      .update(activity)
+      .set({ deletedAt: new Date() })
+      .where(eq(activity.id, deletedOuting.id));
+    await expect(
+      caller().activityLogEntries({ activityId: deletedOuting.groupId }),
+    ).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+  });
+
+  it("returns no attached entries for a provider-absent activity", async () => {
+    const absentOuting = await seedClimbingActivity(context.db, "kaya-export", "absent-entries");
+    await log("absent-entry-v4", "V4", 1, absentOuting.id);
+    await context.db
+      .update(activity)
+      .set({ providerAbsentAt: new Date() })
+      .where(eq(activity.id, absentOuting.id));
+    await expect(
+      caller().activityLogEntries({ activityId: absentOuting.groupId }),
+    ).resolves.toEqual([]);
   });
 });

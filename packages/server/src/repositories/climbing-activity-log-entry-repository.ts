@@ -513,6 +513,9 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
   async getActivityLogEntries(activityId: string): Promise<ClimbingActivityLogEntry[]> {
     const logs = await this.#load(
       sql`entry.activity_id IN (SELECT UNNEST(grouped.member_activity_ids) FROM fitness.v_activity_group AS grouped WHERE grouped.user_id=${this.userId}::uuid AND grouped.id=${activityId}::uuid)`,
+      "active",
+      true,
+      { membersAlreadySelected: true },
     );
     const sortValue = (log: ClimbingLogEntryDetail) => {
       if (log.providerId === "boardsesh")

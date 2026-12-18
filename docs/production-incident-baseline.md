@@ -44664,6 +44664,12 @@ The app may have been inactive in between. These anonymous samples cannot identi
 Compare with [server session timing](axiom-observability-runbook.md#session-lookup-timing)
 on recurrence. The cause and frequency remain open.
 
+## 2026-12-18 (UTC) — Activity Detail climbing entries refresh
+
+- **Impact and evidence.** At 16:37:57 UTC, Axiom recorded a 113 ms save on revision `d0e37365a`, followed by a mixed 485 ms refresh with 461 ms attributed to entries and an 18 ms offset. No child spans were sampled, and the paired client build is unknown. Both current Activity Detail hooks wait for entries and suggestions before clearing the pending state. The split of the 461 ms between server stages is unknown.
+- **Cause and fix.** In a synthetic PostgreSQL case with 5,000 unrelated activities and one attached log, warm medians across 12 reads were 42.64 ms for full activity validation versus 3.20 ms for calendar context. Entry loading fell from 699.84 ms to 39.82 ms by skipping the repeated activity-group join only for full-access requests. Grade preferences took about 0.75 ms and response mapping was under 0.01 ms. The router now validates through calendar context and reports successful per-stage timings. The entry repository reuses the already-selected members. These synthetic measurements do not establish production impact.
+- **Follow-up.** After release, inspect successful `climbing.activityLogEntries.timing` events and compare numeric `validationMs`, `preferenceMs`, `entriesMs`, and `serializationMs` with procedure total. Production improvement remains unverified.
+
 ## 2026-12-17 (UTC) — Slow climbing log activity association
 
 - **Impact and evidence.** Axiom recorded one 113 ms save at 2026-12-17 02:33:31.883 UTC. The procedure took 107 ms, including 103 ms association, a 92.659 ms detail read, a 7.278 ms conditional write, and 4 ms invalidation. In eight alternating PostgreSQL `EXPLAIN ANALYZE` pairs with planning time, for one active member and 5,000 additional synthetic rows, median query time decreased from 54.21 ms to 0.30 ms and shared buffer hits from 15,207 to 9.

@@ -193,7 +193,7 @@ describe("climbingRouter", () => {
   it.each([undefined, 1, 2] as const)(
     "negotiates attached and suggested log traits for response version %s",
     async (responseVersion) => {
-      vi.spyOn(ActivityRepository.prototype, "findById").mockResolvedValue(
+      vi.spyOn(ActivityRepository.prototype, "findCalendarContext").mockResolvedValue(
         climbingActivityFixture({ id: groupId }),
       );
       const detail = climbingLogEntryFixture({
@@ -292,7 +292,7 @@ describe("climbingRouter", () => {
     "hydrates canonical climbing logs through the resolved activity group %s",
     async (requestedId) => {
       const activityLookup = vi
-        .spyOn(ActivityRepository.prototype, "findById")
+        .spyOn(ActivityRepository.prototype, "findCalendarContext")
         .mockResolvedValue(climbingActivityFixture({ id: groupId }));
       const detail = climbingLogEntryFixture();
       const logLookup = vi
@@ -307,7 +307,7 @@ describe("climbingRouter", () => {
     },
   );
   it("returns NOT_FOUND before reading an unresolved or cross-user activity", async () => {
-    vi.spyOn(ActivityRepository.prototype, "findById").mockResolvedValue(null);
+    vi.spyOn(ActivityRepository.prototype, "findCalendarContext").mockResolvedValue(null);
     const lookup = vi.spyOn(ClimbingRepository.prototype, "getActivityLogEntries");
     const { caller } = makeCaller();
     await expect(caller.activityLogEntries({ activityId: groupId })).rejects.toMatchObject({
@@ -315,6 +315,33 @@ describe("climbingRouter", () => {
       message: "Activity not found",
     });
     expect(lookup).not.toHaveBeenCalled();
+  });
+  it("logs the successful activity log entry timing stages", async () => {
+    const activityLookup = vi
+      .spyOn(ActivityRepository.prototype, "findCalendarContext")
+      .mockResolvedValue(climbingActivityFixture({ id: groupId }));
+    const detail = climbingLogEntryFixture();
+    vi.spyOn(ClimbingRepository.prototype, "getActivityLogEntries").mockResolvedValue([
+      new ClimbingActivityLogEntry(detail),
+    ]);
+    vi.spyOn(performance, "now")
+      .mockReturnValueOnce(10)
+      .mockReturnValueOnce(11.2)
+      .mockReturnValueOnce(13.4)
+      .mockReturnValueOnce(16.1)
+      .mockReturnValueOnce(20.2);
+    const { caller } = makeCaller();
+
+    await expect(caller.activityLogEntries({ activityId: groupId })).resolves.toEqual([
+      expect.objectContaining({ id: detail.id }),
+    ]);
+    expect(activityLookup).toHaveBeenCalledWith(groupId);
+    expect(loggerInfo.mock.calls).toStrictEqual([
+      [
+        "climbing.activityLogEntries.timing",
+        { validationMs: 1, preferenceMs: 2, entriesMs: 3, serializationMs: 4 },
+      ],
+    ]);
   });
   it("serves canonical same-day log suggestions", async () => {
     const detail = climbingLogEntryFixture();
