@@ -11,7 +11,6 @@ import {
 } from "../contracts/activity-metric-sources.ts";
 import { presentActivityMetricSource } from "./activity-metric-source-presentation.ts";
 import type { ActivitySensorQueryStore, ActivitySensorWindow } from "./activity-sensor-types.ts";
-import { healthSensorSamplesSql } from "./health-sensor-query.ts";
 
 /** Decoded temperature is filtered by strap measurement time, not the upload/reception day. */
 export const activitySkinTemperatureSamplesSql = `SELECT id, CAST(NULL, 'Nullable(UUID)') AS activity_id,
@@ -20,10 +19,24 @@ export const activitySkinTemperatureSamplesSql = `SELECT id, CAST(NULL, 'Nullabl
     '' AS measurement_kind, 'skin_temperature' AS channel
   FROM (
     WITH temperature_candidates AS (
-      SELECT *
-      FROM (${healthSensorSamplesSql("skin_temperature")})
-      WHERE recorded_at >= parseDateTime64BestEffort({windowStartedAt:String}, 6, 'UTC')
-        AND recorded_at <= parseDateTime64BestEffort({windowEndedAt:String}, 6, 'UTC')
+      -- Filter by measurement timestamp first; late receipts may land on any recorded_date.
+      SELECT sample.id AS id, sample.measured_at AS recorded_at,
+        health_sensor.provider_id AS provider_id, sample.source_name AS source_name,
+        sample.value AS scalar
+      FROM analytics.daily_health_sensor AS health_sensor FINAL
+      ARRAY JOIN health_sensor.samples AS sample
+      WHERE health_sensor.user_id = {userId:UUID}
+        AND (health_sensor.user_id, health_sensor.provider_id, health_sensor.recorded_date) IN (
+          SELECT user_id, provider_id, recorded_date
+          FROM analytics.daily_health_sensor FINAL
+          WHERE user_id = {userId:UUID}
+            AND arrayExists(measuredAt -> measuredAt BETWEEN
+              parseDateTime64BestEffort({windowStartedAt:String}, 6, 'UTC') AND
+              parseDateTime64BestEffort({windowEndedAt:String}, 6, 'UTC'), samples.measured_at)
+        )
+        AND sample.channel = 'skin_temperature'
+        AND sample.measured_at >= parseDateTime64BestEffort({windowStartedAt:String}, 6, 'UTC')
+        AND sample.measured_at <= parseDateTime64BestEffort({windowEndedAt:String}, 6, 'UTC')
         AND {isPointOnly:Bool} = 0
     ),
     active_sensor_provider_priority AS (

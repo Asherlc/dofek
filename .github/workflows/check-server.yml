@@ -366,11 +366,18 @@ jobs:
           path: .build/fit-decoder/bin
       - name: Make FIT decoder executable
         run: chmod +x .build/fit-decoder/bin/dofek-fit-decoder
+      - name: Capture runner pressure snapshot before integration tests
+        run: &runner-pressure-snapshot |
+          grep '^cpu ' /proc/stat
+          grep -H '^some ' /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory
       - id: integration-tests
         run: pnpm exec vitest run --project integration --coverage --shard=${{ matrix.shard }}/5
         timeout-minutes: 12
         env:
           VITEST_COVERAGE_SKIP_THRESHOLDS: "true"
+      - name: Capture runner pressure snapshot after integration tests
+        if: ${{ !cancelled() && (steps.integration-tests.outcome == 'success' || steps.integration-tests.outcome == 'failure') }}
+        run: *runner-pressure-snapshot
       - name: Capture ClickHouse failure diagnostics
         if: ${{ failure() && steps.integration-tests.outcome == 'failure' }}
         run: pnpm tsx scripts/collect-clickhouse-ci-diagnostics.ts '${{ job.services.clickhouse.id }}' '${{ runner.temp }}/clickhouse-diagnostics-${{ matrix.shard }}'
