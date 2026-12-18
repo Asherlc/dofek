@@ -44719,6 +44719,12 @@ on recurrence. The cause and frequency remain open.
 - **Cause.** Unknown. Older mobile revisions could query the calendar while collapsed. [The mobile change in #3662](https://github.com/Asherlc/dofek/pull/3662) already limits requests to the expanded calendar. The new measurements leave loading behavior unchanged.
 - **Follow-up.** After release, compare mobile Axiom and web PostHog `client_display_wait` samples for visible `training-calendar` waits over 100 ms with slow procedure `calendarReadMs`. This field includes repository work and is omitted when no read ran. There is no direct per-user join.
 
+## 2026-12-18 (UTC) — Mobile Overview findings waited for health status
+
+- **Impact.** The first request was near a visible 2–5 second wait. The second may have refreshed in the background.
+- **Evidence.** Unsampled Axiom logs on web release `d0e37365a` at 14:34:45.411 and 14:34:59.679 show 3342 and 3083 ms HTTP requests. The procedure took 3322 and 3070 ms. Health status finished last at 3310 and 3063 ms. Shared input finished at 255 and 138 ms. No child spans were saved. Nearby queue waits and reads cannot be attributed to this branch. The cause remains unknown.
+- **Follow-up.** After release, find slow `insights.findings.timing` events in `dofek-logs` where `healthStatusMs` finishes last. Compare the [service](../packages/server/src/services/insights-findings.ts) durations `healthStatusInputMs` (shared wait and preparation), `healthStatusBaselineMs`, `healthStatusTrendsMs` and `healthStatusProcessingMs` (local work before and after trends). Skipped stages are omitted. These durations are already included in the branch completion time. Trends includes both sensor and relational reads. Confirm the slow operation before changing queries. This measurement does not reduce the wait.
+
 ## 2026-12-18 (UTC) — Mobile Activity Detail header waited for chart sources
 
 - **Evidence and impact.** At 14:34:58.967 UTC, the Axiom request summary showed a successful 2,835 ms batch. `activity.byId` took 728 ms and `activity.metricSources` took 2,821 ms. A cold screen needs the first result to show the header. Nearby display waits could not be linked to this request.
