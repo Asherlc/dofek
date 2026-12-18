@@ -11,7 +11,10 @@ import type { TrainingProgressionStrengthRow } from "../contracts/training-progr
 import { BaseRepository } from "../lib/base-repository.ts";
 import { ChartRange } from "../lib/chart-range.ts";
 import type { RangeDays } from "../lib/date-window.ts";
+import type { SqlExecutor } from "../lib/typed-sql.ts";
 import { dateStringSchema, executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import { logger } from "../logger.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import { selectStrengthProgressionEvidence } from "./strength-progression-evidence.ts";
 import { EstimatedOneRepMax } from "./strength-repository.ts";
 import {
@@ -342,10 +345,10 @@ export class StrengthProgressionRepository extends BaseRepository {
     );
   }
 
-  #readSummaryRows(predicate: SQL, prior = false) {
+  #readSummaryRows(predicate: SQL, prior = false, db: SqlExecutor = this.db) {
     const localDate = this.#localDateSql();
     return executeWithSchema(
-      this.db,
+      db,
       summaryRowSchema,
       sql`${prior ? sql`/* strength_progression_prior */` : sql``} SELECT
             a.id::text AS activity_id,
@@ -954,9 +957,43 @@ export class StrengthProgressionRepository extends BaseRepository {
    * Epley observation rules used by the existing strength estimate.
    */
   async getStrengthProgression(): Promise<TrainingProgressionStrengthRow[]> {
-    const rows = await this.#readSummaryRows(sql`/* training_progression_strength */ true
+    const timed = activeProcedure.getStore()?.path === "insights.findings";
+    const start = timed ? performance.now() : 0;
+    let readEnd: number | undefined;
+    let validated: number | undefined;
+    let status = "error";
+    const executor: SqlExecutor = timed
+      ? {
+          execute: async (query) => {
+            const result = await this.db.execute(query);
+            readEnd = performance.now();
+            return result;
+          },
+        }
+      : this.db;
+    try {
+      const rows = await this.#readSummaryRows(
+        sql`/* training_progression_strength */ true
       ${ChartRange.fromDays(STRENGTH_EVIDENCE_WINDOW_DAYS).postgresTimestampAfterNow(sql`a.started_at`)}
-      AND a.started_at <= CURRENT_TIMESTAMP`);
-    return selectStrengthProgressionEvidence(consolidateSets(rows).sets);
+      AND a.started_at <= CURRENT_TIMESTAMP`,
+        false,
+        executor,
+      );
+      if (timed) validated = performance.now();
+      const result = selectStrengthProgressionEvidence(consolidateSets(rows).sets);
+      status = "ok";
+      return result;
+    } finally {
+      if (timed) {
+        const end = performance.now();
+        logger.info("insights.findings.strength_timing", {
+          status,
+          totalMs: end - start,
+          dbMs: (readEnd ?? end) - start,
+          validationMs: (validated ?? end) - (readEnd ?? end),
+          processingMs: end - (validated ?? end),
+        });
+      }
+    }
   }
 }
