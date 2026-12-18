@@ -7,6 +7,7 @@ import {
 import { createClickHouseClientFromEnv } from "../db/clickhouse.ts";
 import { createDatabaseFromEnv } from "../db/index.ts";
 import { captureException } from "../lib/error-reporting.ts";
+import { wakePendingProcessingBatch } from "../processing/processing-reconciler.ts";
 import { selectActivityImuEvents } from "./activity-imu-scope.ts";
 import type { ClickHouseMetricStreamInsertClient } from "./clickhouse-sink.ts";
 import {
@@ -17,6 +18,7 @@ import {
   createMetricStreamConsumerReadinessServer,
   MetricStreamConsumerReadiness,
 } from "./consumer-readiness.ts";
+import type { MetricStreamBatchCompletedEventV1 } from "./events.ts";
 import type { MetricStreamConsumerBatchContext } from "./redpanda-consumer.ts";
 import {
   createKafkaMetricStreamConsumerFromEnv,
@@ -81,18 +83,31 @@ export async function runMetricStreamClickHouseSinkFromEnv(
         const intentId = `metric-stream:${createHash("sha256")
           .update(JSON.stringify([context.topic, context.partition, firstOffset]))
           .digest("hex")}`;
-        await keepMetricStreamHeartbeatAlive(context, () =>
-          withAnalyticsQueryOwner(
+        await keepMetricStreamHeartbeatAlive(context, async () => {
+          const receipts: MetricStreamBatchCompletedEventV1[] = [];
+          await withAnalyticsQueryOwner(
             database,
             client,
             { resourceId: ANALYTICS_PUBLICATION_RESOURCE, intentId },
             async (owner) => {
-              await applyMetricStreamEventsToClickHouse(owner.client, events, context, {
-                select: (rows) => selectActivityImuEvents(database, rows),
-              });
+              await applyMetricStreamEventsToClickHouse(
+                owner.client,
+                events,
+                context,
+                {
+                  select: (rows) => selectActivityImuEvents(database, rows),
+                },
+                async (event) => {
+                  receipts.push(event);
+                },
+              );
             },
-          ),
-        );
+          );
+          // A failed recheck must leave Kafka retryable without holding the publication intent.
+          for (const event of receipts) {
+            await wakePendingProcessingBatch({ database, ...event });
+          }
+        });
       },
     });
     await shutdownRequested;

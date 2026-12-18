@@ -172,4 +172,22 @@ export const loadingPerformanceMonitors: LoadingPerformanceMonitorSpec[] = [
     response:
       "Confirm whether a deliberate replacement sync is running and correlate delete rate with external-ID lookup latency.",
   },
+  {
+    id: "metric-stream-analytics-publication-blocked",
+    name: "Metric stream: analytics publication blocked",
+    type: "Threshold",
+    aplQuery: `['${logsDataset}']
+| where ['service.name'] in ('dofek-analytics-worker', 'dofek-metric-stream-live-clickhouse-sink', 'dofek-metric-stream-history-clickhouse-sink', 'dofek-metric-stream-clickhouse-sink')
+| where body contains 'Analytics resource metric-stream-source is BLOCKED:'
+  or body contains 'Analytics resource metric-stream-source has pending intent '
+  or body contains 'Analytics query owner lost its session'
+| summarize interruptions=count()`,
+    operator: "Above",
+    threshold: 0,
+    rangeMinutes: 30,
+    intervalMinutes: 5,
+    owner: "On-call engineer",
+    response:
+      "Compare live and archive offsets. Replay a confirmed terminal, quiescent pending intent. For session loss or an unverified executor, follow verified recovery. Never clear ownership automatically.",
+  },
 ];

@@ -1,6 +1,6 @@
 import * as Sentry from "@sentry/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ClickHouseClient, createClickHouseClientFromEnv } from "../src/db/clickhouse.ts";
+import { createClickHouseClientFromEnv } from "../src/db/clickhouse.ts";
 import {
   createProcessingReconciliationDatabaseFromEnv,
   reconcilePendingProcessingOperations,
@@ -45,20 +45,27 @@ const mockedSentryClose = vi.mocked(Sentry.close);
 const mockedSentryInit = vi.mocked(Sentry.init);
 
 describe("reconcile-pending-processing", () => {
-  let clickHouseClient: ClickHouseClient;
+  const processExitSentinel = new Error("process.exit called");
+  let clickHouseClient: ReturnType<typeof createClickHouseClientFromEnv>;
   let reconciliationDatabase: ReturnType<typeof createProcessingReconciliationDatabaseFromEnv>;
   let originalSentryDsn: string | undefined;
 
   beforeEach(() => {
     originalSentryDsn = process.env.SENTRY_DSN;
     vi.clearAllMocks();
-    vi.spyOn(process, "exit").mockImplementation(() => undefined);
+    vi.spyOn(process, "exit").mockImplementation(() => {
+      throw processExitSentinel;
+    });
     clickHouseClient = {
       close: vi.fn().mockResolvedValue(undefined),
       command: vi.fn().mockResolvedValue(undefined),
+      exec: vi.fn(),
       query: vi.fn().mockResolvedValue({ json: vi.fn().mockResolvedValue([]) }),
     };
-    reconciliationDatabase = { execute: vi.fn() };
+    reconciliationDatabase = {
+      execute: vi.fn(),
+      transaction: vi.fn(),
+    };
     mockedCreateClickHouseClientFromEnv.mockReturnValue(clickHouseClient);
     mockedCreateProcessingReconciliationDatabaseFromEnv.mockReturnValue(reconciliationDatabase);
     mockedReconcilePendingProcessingOperations.mockResolvedValue({
@@ -81,7 +88,7 @@ describe("reconcile-pending-processing", () => {
   it("reports successful reconciliation after the bounded CDC check has persisted success", async () => {
     const consoleLog = vi.spyOn(console, "log").mockImplementation(() => undefined);
 
-    await expect(main()).resolves.toBeUndefined();
+    await expect(main()).rejects.toBe(processExitSentinel);
 
     expect(mockedReconcilePendingProcessingOperations).toHaveBeenCalledWith({
       clickHouseClient,
@@ -104,7 +111,7 @@ describe("reconcile-pending-processing", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     mockedReconcilePendingProcessingOperations.mockRejectedValue(reconciliationError);
 
-    await expect(main()).resolves.toBeUndefined();
+    await expect(main()).rejects.toBe(processExitSentinel);
 
     expect(mockedSentryCaptureException).toHaveBeenCalledWith(reconciliationError);
     expect(consoleError).toHaveBeenCalledWith(
@@ -121,7 +128,7 @@ describe("reconcile-pending-processing", () => {
       throw initializationError;
     });
 
-    await expect(main()).resolves.toBeUndefined();
+    await expect(main()).rejects.toBe(processExitSentinel);
 
     expect(mockedSentryCaptureException).toHaveBeenCalledWith(initializationError);
     expect(consoleError).toHaveBeenCalledWith(
@@ -133,7 +140,7 @@ describe("reconcile-pending-processing", () => {
   it("initializes Sentry when configured", async () => {
     process.env.SENTRY_DSN = "dsn";
 
-    await expect(main()).resolves.toBeUndefined();
+    await expect(main()).rejects.toBe(processExitSentinel);
 
     expect(mockedSentryInit).toHaveBeenCalledWith({
       dsn: "dsn",

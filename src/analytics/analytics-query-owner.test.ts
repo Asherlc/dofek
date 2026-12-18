@@ -21,8 +21,9 @@ import {
 import { completedExecResult } from "./test-helpers.ts";
 
 const loggerInfo = vi.hoisted(() => vi.fn());
+const loggerError = vi.hoisted(() => vi.fn());
 vi.mock("../logger.ts", () => ({
-  logger: { info: loggerInfo, error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+  logger: { info: loggerInfo, error: loggerError, warn: vi.fn(), debug: vi.fn() },
 }));
 vi.mock("../lib/error-reporting.ts", () => ({ captureException: vi.fn() }));
 const database = createDatabase("postgres://unit:unit@localhost/unit");
@@ -30,6 +31,7 @@ afterAll(async () => database.$client.end());
 afterEach(() => {
   vi.mocked(captureException).mockClear();
   loggerInfo.mockClear();
+  loggerError.mockClear();
   vi.restoreAllMocks();
 });
 
@@ -531,10 +533,29 @@ describe("analytics query owner release and fencing", () => {
     await expect(
       withAnalyticsQueryOwner(database, context.client, context.input, async () => undefined),
     ).rejects.toThrow(/pending intent pending-other/i);
+    expect(loggerError).not.toHaveBeenCalled();
     expect(context.writeIntentClears).toEqual([]);
     expect(context.quiesced).toEqual([]);
     expect(context.unlocks).toEqual([`dofek.analytics.query-owner:${context.input.resourceId}`]);
     expect(context.release).toHaveBeenCalledWith(false);
+  });
+
+  it("logs a safe replay warning for a mismatched publication intent", async () => {
+    const context = fixture({ intentId: "sensitive-pending-intent" });
+    const requestedIntent = "different-sensitive-intent";
+    await expect(
+      withAnalyticsQueryOwner(
+        database,
+        context.client,
+        { resourceId: ANALYTICS_PUBLICATION_RESOURCE, intentId: requestedIntent },
+        async () => undefined,
+      ),
+    ).rejects.toThrow(/pending intent/i);
+
+    expect(loggerError.mock.calls).toEqual([
+      ["Analytics resource metric-stream-source has pending intent requiring verified replay"],
+    ]);
+    expect(context.writeIntentClears).toEqual([]);
   });
 
   it("requires an insert-capable ClickHouse client for write ownership", async () => {
