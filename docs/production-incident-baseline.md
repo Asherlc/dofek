@@ -44713,6 +44713,29 @@ on recurrence. The cause and frequency remain open.
   confirmed the same 454 file assignments. Test steps took 452–689 seconds
   under the unchanged 720-second limit. This verifies the readings only.
 
+## 2026-12-18 (UTC) — Integration shards timed out
+
+- **Impact.** CI blocked PRs #3788 and #3791.
+- **Evidence #3788.** [Run 50343543731 job 155303359046](https://github.com/Asherlc/dofek/actions/runs/50343543731/job/155303359046)
+  timed out running `pnpm exec vitest run --project integration --coverage --shard=1/5`.
+  The first fatal message was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=1/5' has timed out after 12 minutes.`
+  The passing comparison was [run 50223673636 job 154934937397](https://github.com/Asherlc/dofek/actions/runs/50223673636/job/154934937397).
+  Across the 81 files completed before timeout, reported durations summed to
+  711 seconds versus 489 seconds for those same files in the passing job. The
+  82nd of 89 files was queued.
+- **Evidence #3791.** [Run 50345945435 job 155312331100](https://github.com/Asherlc/dofek/actions/runs/50345945435/job/155312331100)
+  timed out running `pnpm exec vitest run --project integration --coverage --shard=5/5`.
+  Its first fatal message was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=5/5' has timed out after 12 minutes.`
+  The passing comparison was [run 50343905526 job 155305414144](https://github.com/Asherlc/dofek/actions/runs/50343905526/job/155305414144).
+  Both completed the same 93 files, with 778 tests passing before timeout on
+  the failed run. Elapsed time was 718.14 seconds versus 537.15 seconds.
+- **Cause unresolved.** The [worker and coordinator CPU readings](testing.md#duration-balanced-integration-shards)
+  compare per-file worker and waited-child CPU with elapsed time, and report
+  coordinator CPU separately. They do not account for live or unreaped children
+  or separate database services. Shard 5 completed 93 files, but the file in
+  progress may be incomplete on timeout. The measurements do not establish the
+  cause of either timeout or prove that contention caused the slowdown.
+
 ## 2026-12-17 (UTC) — Activity calendar query wait
 
 - **Evidence and impact.** One Axiom `trpc.slow_request` event at 05:04:48.487 UTC recorded a 198 ms request with `calendar.calendarData` taking 174 ms. There was no sampled parent trace. Whether anyone waited for the calendar is unknown.
