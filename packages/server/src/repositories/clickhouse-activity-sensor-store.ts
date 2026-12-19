@@ -497,7 +497,7 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
         ) AS source_samples
         GROUP BY recorded_at`;
     const timing = activityChartReadTiming.getStore();
-    const queryStartedAt = timing ? performance.now() : undefined;
+    const queryStartedAt = performance.now();
     const result = await this.#client.query<Record<string, unknown>>({
       query: `
         WITH expanded_points AS (
@@ -663,17 +663,15 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
         selectedSources: selected.map((metric) => metric.provider),
       }),
     });
-    if (timing && queryStartedAt !== undefined) {
+    if (timing) {
       timing.queryMs = performance.now() - queryStartedAt;
       const elapsedMs = readClickHouseElapsedMs(result.response_headers?.["x-clickhouse-summary"]);
       if (elapsedMs !== undefined) timing.clickHouseElapsedMs = elapsedMs;
     }
-    const bodyStartedAt = timing ? performance.now() : undefined;
+    const bodyStartedAt = performance.now();
     const rows = await result.json();
-    if (timing && bodyStartedAt !== undefined) {
-      timing.bodyAndJsonMs = performance.now() - bodyStartedAt;
-    }
-    const mapStartedAt = timing ? performance.now() : undefined;
+    if (timing) timing.bodyAndJsonMs = performance.now() - bodyStartedAt;
+    const mapStartedAt = performance.now();
     const mappedRows = rows.map((row) => {
       const parsedRow = streamPointRowSchema.parse(row);
       return {
@@ -684,7 +682,7 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
           : null,
       };
     });
-    if (timing && mapStartedAt !== undefined) timing.mapRowsMs = performance.now() - mapStartedAt;
+    if (timing) timing.mapRowsMs = performance.now() - mapStartedAt;
     return mappedRows;
   }
 

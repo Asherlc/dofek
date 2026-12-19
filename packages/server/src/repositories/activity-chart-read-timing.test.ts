@@ -28,7 +28,7 @@ const row = {
 };
 
 function store(
-  summary: string | undefined,
+  summary: string | string[] | undefined,
   rows = [row],
   bodyGate?: Promise<void>,
   bodyStarted?: () => void,
@@ -43,7 +43,7 @@ function store(
     vi.advanceTimersByTime(11);
     return {
       json,
-      response_headers: summary === undefined ? {} : { "x-clickhouse-summary": summary },
+      ...(summary === undefined ? {} : { response_headers: { "x-clickhouse-summary": summary } }),
     };
   });
   return { store: new ClickHouseActivitySensorStore({ command: vi.fn(), query }), query };
@@ -81,6 +81,7 @@ describe("activity chart ClickHouse timing", () => {
         },
       },
     ]);
+    vi.advanceTimersByTime(13);
     const result = await run("activity.stream", () =>
       measureActivityChartRead(() => timedStore.getStream(window, 500)),
     );
@@ -133,6 +134,15 @@ describe("activity chart ClickHouse timing", () => {
   ])("omits unusable ClickHouse elapsed time for %s", async (summary) => {
     const log = info();
     const { store: sensorStore } = store(summary);
+    await run("activity.stream", () =>
+      measureActivityChartRead(() => sensorStore.getStream(window, 500)),
+    );
+    expect(log.mock.calls[0]?.[1]).not.toHaveProperty("clickHouseElapsedMs");
+  });
+
+  it("omits ClickHouse elapsed time for duplicate summary headers", async () => {
+    const log = info();
+    const { store: sensorStore } = store([JSON.stringify({ elapsed_ns: "5000000" })]);
     await run("activity.stream", () =>
       measureActivityChartRead(() => sensorStore.getStream(window, 500)),
     );
