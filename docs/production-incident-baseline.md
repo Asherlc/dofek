@@ -1,5 +1,37 @@
 # Production Incident Baseline
 
+## 2026-12-18 (UTC) — Activity chart read phases were not separated
+
+- **Symptoms and impact.** At 16:37:52 UTC, `trpc.slow_request` recorded a 1,469 ms request with an `activity.stream` procedure, 3 ms of queue time, and 1,179 ms inside the procedure after queue admission. The chart store timer was 1,184 ms. This does not establish a user-visible wait.
+- **Evidence and cause.** The stream store read accounted for nearly all of the procedure duration, while the chart read had no query/body/mapping breakdown. Existing evidence did not attribute that time to ClickHouse execution, network transfer, client rendering, or visible demand.
+- **Measurement.** The existing `activity.chart_read` event now carries optional completed `getStream` query, body/JSON, row mapping, and ClickHouse elapsed fields for `activity.stream` and `activity.heartRateContext`. The scope is isolated per async read. Request behavior, SQL, parameters, limiter, and errors are unchanged.
+- **Limits.** Query time ends when response headers arrive and includes driver, server, and transport. ClickHouse `elapsed_ns` is a potentially overlapping header snapshot. Body/JSON time combines transfer and decoding. None establishes pure network/CPU time or a visible client wait. See the [chart-read observability notes](axiom-observability-runbook.md#activity-detail-chart-reads).
+- **Follow-up.** After release, inspect the next occurrence for the same chart read and compare these phases. Check client visibility separately. No latency improvement is claimed.
+
+## 2026-12-15 (UTC) — DOFEK-SERVER-3B inactive PeerDB slots
+
+- **Impact.** At 01:36:12 UTC on release `3d96bacbb`, all three required
+  replication slots were inactive with `wal_status = 'reserved'`. Replication
+  may have been delayed. No user impact was verified.
+- **Evidence.** On Dec 15, Axiom recorded seven unexpected Postgres disconnects
+  across three services at 01:35:22 UTC. Sentry events SERVER-9G, 97, and 8X
+  recorded database recovery at 01:35:23 UTC, 49 seconds before the slot
+  observation. The 10-minute Axiom window contains no reader evidence. The
+  [deployment workflow run](https://github.com/Asherlc/dofek/actions/runs/49434960731/job/152169544643)
+  stopped at server admission before apply. The December 15 check finished and
+  detected idle readers. Nov 23 and Dec 8 pre-pin events are covered by
+  [#3681](https://github.com/Asherlc/dofek/pull/3681). The December 15 check
+  includes the pin. [#3756](https://github.com/Asherlc/dofek/pull/3756) covers
+  connection or query failures before a report is available.
+- **Cause and intent.** An unexpected database interruption is evidenced, but
+  the exact reader cause/trigger and maintenance intent are unknown. Timing
+  does not establish that a deployment caused the interruption or that slots
+  recovered.
+- **Status and follow-up.** Issue remains open. The change adds telemetry only.
+  After rollout, verify the next inactive-slot health report and follow the
+  [CDC health runbook](clickhouse-cdc-health-runbook.md) to correlate timings
+  with deployment boundaries and confirm recovery from subsequent checks.
+
 ## 2026-12-18 (UTC) — PR CI dbt setup could not fetch SQLFluff
 
 - **Evidence.** In [CI run 50375460827, integration shard 2/5](https://github.com/Asherlc/dofek/actions/runs/50375460827/job/155414560989) and [shard 3/5](https://github.com/Asherlc/dofek/actions/runs/50375460827/job/155414560927), the shared failing invocation was `pnpm exec vitest run --project integration --coverage --shard=2/5` or `pnpm exec vitest run --project integration --coverage --shard=3/5`. dbt run/compile setup was blocked. The first fatal error was `Failed to download and build sqlfluff-templater-dbt`, caused by `Failed to connect to github.com port 443`. The shared SQLFluff Git pin was fetched even for dbt alone. An isolated cold, locked dbt setup reproduced the Git dependency with Git HTTPS disabled only for that command.
@@ -83,6 +115,13 @@
 - **Limitations.** This counts timeouts without alerts and does not fix the
   underlying stall. Recovery is proven only by acknowledgment and retirement
   of the same batch.
+
+## 2026-12-19 (UTC) — WHOOP live uploads timed out before request start
+
+- **Symptoms and impact.** During the 24 hours ending near 16:00 UTC, 35 live `-1001` timeouts appeared on release `4dd9ab8e4`. Uploads were delayed. Available evidence does not establish data loss.
+- **Evidence.** Eighteen single-transaction fetches started 1–23 ms after task creation, with no DNS lookup, connect, request start, or request-header bytes. Seventeen of those 18 attempts had no reported path transition. Eleven other attempts started a request without an end, and six ended a request without a response. The latest exception was on Dec 16 at `a8e908471`. PR #3752 counts these timeouts but does not alert on them.
+- **Cause.** Unknown. The ephemeral URLSession does not enable connectivity waiting by default. An observed network path status does not establish whether a task was waiting or whether the host was reachable.
+- **Measurement and follow-up.** [DOFEK-MOBILE-2M](whoop-ble-protocol.md#correlating-an-interrupted-upload) adds the path status already observed at live-task submission to the existing attempt log without changing upload behavior. Compare the next release's logs and recovery outcomes. Treat this field as correlation only because it cannot identify the timeout cause.
 
 ## 2026-12-17 (UTC) — Password reset request took 656 ms
 
@@ -299,6 +338,16 @@ After release, compare aggregate durations and counts for that fixed label by me
   marker through the real callback covered both paths. The consumer releases
   the publication intent before requesting reconciliation so a dispatch
   failure can retry without retaining that intent.
+
+- **December 19 follow-up.** The December 14 and 16 snapshots showed both
+  proofs missing. Individual build (DOFEK-SERVER-83) and reconciliation
+  (DOFEK-SERVER-9D) refusals on `d0e37365a` did not record which proof was
+  missing. After release, check the [owner report](../src/analytics/analytics-query-owner.ts)
+  for `previous_owner_quiescent` and `previous_query_terminal`. Each false
+  value means that completion was unconfirmed. The owner report sets
+  `owner_session_error_observed` only after a session error. The [build runner](../src/analytics/dbt-build.ts)
+  reported session loss separately in DOFEK-SERVER-9E on `3d96bacbb`. None of
+  these observations authorize recovery.
 
 ## 2026-12-17 (UTC) — Activity PR blocked by native CI cleanup
 
@@ -524,6 +573,37 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   `taskState=3` for completed, `responseFinished` as protocol handoff
   only, and `stopLoading` with the XCTest failures. Do not record raw
   request URLs or payloads or identifiers.
+
+## 2026-12-19 (UTC) — WHOOP simulator bridge completion stalled in CI
+
+- **Symptoms and impact.** The **Test WHOOP Expo bridge in Simulator** step
+  ran `pnpm --filter dofek-mobile test:ios:bridge 27.2` and failed in CI.
+  The first fatal assertion was
+  `WhoopURLSessionTransportTests.swift:192`:
+  `Asynchronous wait failed: Exceeded timeout of 3 seconds, with unfulfilled expectations: "Background completion delivered".`
+  Impact was limited to the blocked CI run.
+  [Failed job](https://github.com/Asherlc/dofek/actions/runs/50515224936/job/155878930078).
+- **Evidence and cause.** The log showed `startLoading`, then the initial
+  task-state observation 4.36 seconds later without a response marker. The
+  original failure was the background-completion timeout. Restoration
+  assertions were reported under retry with `-999`. A controlled full
+  console pipe blocked the fixture in `startLoading` at `NSLog`/`writev`
+  until the pipe was drained. The
+  fixtures also shared a global URLProtocol handler, and teardown could leave
+  cancellation callbacks pending. Why the hosted runner delayed console
+  output remains unknown.
+- **Fixture fix.** `URLProtocol` handlers are now stored on each request.
+  Diagnostic `NSLog`, task labels, and task-state KVO were removed. The test
+  delegate forwards session callbacks and teardown awaits invalidation for
+  both session types. A teardown regression checks cancellation of an active
+  restored task. See [transport test helpers](../packages/mobile/modules/whoop-ble/ios/BridgeTests/transport-test-helpers.swift),
+  [transport tests](../packages/mobile/modules/whoop-ble/ios/BridgeTests/WhoopURLSessionTransportTests.swift),
+  and [fixture tests](../packages/mobile/modules/whoop-ble/ios/BridgeTests/WhoopURLSessionTransport+FixtureTests.swift).
+- **Validation and follow-up.** Local validation passed 16 macOS XCTest cases
+  in an isolated Darwin Foundation bundle and passed iOS SDK typechecking.
+  On future hosted bridge failures, compare the first failed assertion's
+  source line with session timestamps. The hosted console-delay cause remains
+  unresolved.
 
 ## 2026-12-12 (UTC) — MCP tools/call latency lacked a stage breakdown
 

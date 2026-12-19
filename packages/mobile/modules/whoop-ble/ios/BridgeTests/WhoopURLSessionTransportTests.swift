@@ -60,20 +60,19 @@ final class WhoopURLSessionTransportTests: XCTestCase {
         completion.assertForOverFulfill = true
         let lock = NSLock()
         var oldStopped = false
-        let (transport, request, file) = try makeTransport(restored: 1) { source in
+        let (transport, request, file) = try makeTransport(restored: 1, onStop: { source in
+            if source.request.value(forHTTPHeaderField: "X-Test-Credential") == nil {
+                lock.withLock { oldStopped = true }
+                oldCanceled.fulfill()
+            }
+        }, handler: { source in
             if source.request.value(forHTTPHeaderField: "X-Test-Credential") == "current" {
                 XCTAssertTrue(lock.withLock { oldStopped })
                 source.succeed(Data("current".utf8))
             } else {
                 oldStarted.fulfill()
             }
-        }
-        WhoopTransportURLProtocol.stopped = { source in
-            if source.request.url == request.url && source.request.value(forHTTPHeaderField: "X-Test-Credential") == nil {
-                lock.withLock { oldStopped = true }
-                oldCanceled.fulfill()
-            }
-        }
+        })
         let restored = expectation(description: "Old request adopted")
         transport.allTasks { identities in
             XCTAssertEqual(identities, ["generation.batch"])
@@ -126,19 +125,16 @@ final class WhoopURLSessionTransportTests: XCTestCase {
         let adoptedForwarded = expectation(description: "Only the adopted completion reached the transport")
         let completed = expectation(description: "The ordinary task provides the acknowledgment")
         let lock = NSLock()
-        var held: [WhoopLegacyCompletionGate.Release] = []
+        var held: [WhoopSessionDelegateGate.Release] = []
         var ordinaryCreated = false
         let (transport, request, file) = try makeTransport(
             restored: 2, requestHeaders: ["Content-Encoding": "gzip"],
-            makeBackgroundSession: { configuration, delegate, queue in
-                let gate = WhoopLegacyCompletionGate(forward: delegate) { completion in
-                    let count = lock.withLock { () -> Int in
-                        held.append(completion)
-                        return held.count
-                    }
-                    (count == 1 ? duplicateHeld : adoptedHeld).fulfill()
+            holdLegacyCompletion: { completion in
+                let count = lock.withLock { () -> Int in
+                    held.append(completion)
+                    return held.count
                 }
-                return URLSession(configuration: configuration, delegate: gate, delegateQueue: queue)
+                (count == 1 ? duplicateHeld : adoptedHeld).fulfill()
             },
             onCreateLiveSession: { _ in lock.withLock { ordinaryCreated = true } },
             handler: { upload in
@@ -197,10 +193,10 @@ final class WhoopURLSessionTransportTests: XCTestCase {
         let canceled = expectation(description: "Account task canceled")
         let completion = expectation(description: "Retired task cannot complete current work")
         completion.isInverted = true
-        let (transport, request, file) = try makeTransport { _ in started.fulfill() }
-        WhoopTransportURLProtocol.stopped = { source in
-            if source.request.url == request.url { canceled.fulfill() }
-        }
+        let (transport, request, file) = try makeTransport(
+            onStop: { _ in canceled.fulfill() },
+            handler: { _ in started.fulfill() }
+        )
         transport.onCompletion = { _, _, _, _, _ in completion.fulfill() }
         await reconcileTransport(transport)
         transport.start(request: request, file: file, identity: "generation.batch", attempt: 1)
@@ -231,14 +227,12 @@ final class WhoopURLSessionTransportTests: XCTestCase {
         let enumerated = expectation(description: "Delayed cancellation receives real session tasks")
         let lock = NSLock()
         var background: URLSession?
-        let (transport, request, _) = try makeTransport(restored: 1, makeBackgroundSession: { configuration, delegate, queue in
-            let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: queue)
-            lock.withLock { background = session }
-            return session
-        }, handler: { _ in started.fulfill() })
-        WhoopTransportURLProtocol.stopped = { source in
-            if source.request.url == request.url { canceled.fulfill() }
-        }
+        let (transport, _, _) = try makeTransport(
+            restored: 1,
+            onCreateBackgroundSession: { session in lock.withLock { background = session } },
+            onStop: { _ in canceled.fulfill() },
+            handler: { _ in started.fulfill() }
+        )
         transport.onCompletion = { _, _, _, _, _ in XCTFail("Intentional cancellation is not a delivery completion") }
         transport.allTasks { identities in
             XCTAssertEqual(identities, ["generation.batch"])
@@ -262,21 +256,21 @@ final class WhoopURLSessionTransportTests: XCTestCase {
         let lock = NSLock()
         var background: URLSession?
         var upload: WhoopTransportURLProtocol?
-        let (transport, request, file) = try makeTransport(restored: 1, makeBackgroundSession: { configuration, delegate, queue in
-            let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: queue)
-            lock.withLock { background = session }
-            return session
-        }, handler: { source in
-            if source.isBackground {
-                legacyStarted.fulfill()
-                return
+        let (transport, request, file) = try makeTransport(
+            restored: 1,
+            onCreateBackgroundSession: { session in lock.withLock { background = session } },
+            onStop: { source in
+                if source.isBackground { legacyStopped.fulfill() }
+            },
+            handler: { source in
+                if source.isBackground {
+                    legacyStarted.fulfill()
+                    return
+                }
+                lock.withLock { upload = source }
+                started.fulfill()
             }
-            lock.withLock { upload = source }
-            started.fulfill()
-        })
-        WhoopTransportURLProtocol.stopped = { source in
-            if source.isBackground && source.request.url == request.url { legacyStopped.fulfill() }
-        }
+        )
         transport.onCompletion = { _, status, data, context, error in
             XCTAssertEqual(status, 200)
             XCTAssertEqual(data, Data("replacement".utf8))
@@ -316,11 +310,11 @@ extension WhoopURLSessionTransportTests {
         let enumerated = expectation(description: "Previously completed task stays unowned")
         let lock = NSLock()
         var background: URLSession?
-        let (transport, _, _) = try makeTransport(restored: 1, makeBackgroundSession: { configuration, delegate, queue in
-            let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: queue)
-            lock.withLock { background = session }
-            return session
-        }, handler: { _ in started.fulfill() })
+        let (transport, _, _) = try makeTransport(
+            restored: 1,
+            onCreateBackgroundSession: { session in lock.withLock { background = session } },
+            handler: { _ in started.fulfill() }
+        )
         transport.onCompletion = { _, _, _, _, _ in completed.fulfill() }
         transport.cancel(identity: "generation.unrelated")
         await fulfillment(of: [started], timeout: 3)

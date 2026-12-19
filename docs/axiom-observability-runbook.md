@@ -491,6 +491,18 @@ resolves or rejects. The duration includes queue wait and result decoding. A fai
 still rejects unchanged. Source discovery runs outside the timer. No source means no context read.
 [Chart read helper](../packages/server/src/repositories/activity-chart-read-timing.ts) · [Stream and zone reads](../packages/server/src/repositories/activity-sensor-repository.ts) · [Context read](../packages/server/src/repositories/activity-heart-rate-context.ts)
 
+The `activity.stream` and `activity.heartRateContext` reads share `getStream`, which adds optional
+numeric `queryMs`, `bodyAndJsonMs`, `mapRowsMs`, and `clickHouseElapsedMs` fields. `activity.hrZones`
+keeps only `procedure` and `durationMs`. `queryMs` runs from the client query call until response
+headers arrive, so it includes driver, server, and transport time. `bodyAndJsonMs` measures waiting
+for and decoding the JSON body. `mapRowsMs` covers row validation and timestamp normalization.
+`clickHouseElapsedMs` comes from the `elapsed_ns` value in ClickHouse's `X-ClickHouse-Summary`
+response header, captured with the response headers. It is a server-side snapshot that can overlap
+`queryMs` and need not represent the full query execution. Malformed, missing, or unsafe summary
+values are omitted. These measurements cannot isolate network time or CPU time and do not establish
+a visible client wait. Only completed phases are logged when a read fails. See [ClickHouse HTTP
+interface](https://clickhouse.com/docs/interfaces/http), [stream implementation](../packages/server/src/repositories/clickhouse-activity-sensor-store.ts), and [timing field scope](../packages/server/src/repositories/activity-chart-read-timing.ts).
+
 ```apl
 ['dofek-logs']
 | where _time > ago(1d)
@@ -498,7 +510,11 @@ still rejects unchanged. Source discovery runs outside the timer. No source mean
 | where body startswith 'activity.chart_read'
 | project _time, trace_id,
     procedure = tostring(['attributes.custom']['procedure']),
-    duration_ms = todouble(['attributes.custom']['durationMs'])
+    duration_ms = todouble(['attributes.custom']['durationMs']),
+    query_ms = todouble(['attributes.custom']['queryMs']),
+    body_and_json_ms = todouble(['attributes.custom']['bodyAndJsonMs']),
+    map_rows_ms = todouble(['attributes.custom']['mapRowsMs']),
+    clickhouse_elapsed_ms = todouble(['attributes.custom']['clickHouseElapsedMs'])
 | sort by _time asc
 ```
 
