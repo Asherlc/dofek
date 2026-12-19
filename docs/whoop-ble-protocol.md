@@ -840,6 +840,19 @@ milliseconds. `domainLookupStartedAtMs`/`domainLookupEndedAtMs`,
 for that same final transaction. These follow Apple's
 [transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics).
 
+`networkPathStatusAtSubmission` records the latest status already observed by
+the native path monitor when a new live task is submitted. It is separate from
+`networkPathStatus`, which remains the current status in the last path change
+observed during the task's measured lifetime. A missing submission status means
+the monitor had not supplied one. Older builds omit this field. Neither field
+proves the task was waiting for connectivity or that its destination was
+reachable. Apple's
+[waitsForConnectivity](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/waitsforconnectivity)
+controls whether a session waits for connectivity. The
+[`urlSession(_:taskIsWaitingForConnectivity:)` delegate callback](https://developer.apple.com/documentation/foundation/urlsessiontaskdelegate/urlsession(_:taskiswaitingforconnectivity:))
+requires that opt-in. This ephemeral session does not enable connectivity
+waiting by default, and this transport does not implement the callback.
+
 Header totals are only available for attempts with final transaction metrics on
 new builds. They include header bytes even when the body is absent or the
 count is `0`. A phase timestamp is omitted when the final transaction did not
