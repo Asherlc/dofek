@@ -416,11 +416,21 @@ extension WhoopBleBackgroundUploaderTests {
         try settle(uploader)
         let before = transport.requests.count
         let errorsBefore = errors.count
+        let writesBefore = try queueWriteSummary(uploader)
         try uploader.flush(); try settle(uploader)
         XCTAssertEqual(transport.requests.count, before + 1)
         XCTAssertTrue(transport.requests.last?.0.url?.path.contains("Realtime") == true)
         XCTAssertGreaterThan(errors.count, errorsBefore)
         XCTAssertEqual(try store.pendingBatches().first { $0.stream == .imu }?.id, batch.id)
+        let writesAfter = try queueWriteSummary(uploader)
+        XCTAssertEqual(try queueWriteValue(writesAfter, "newReservationBodyWriteCount"),
+                       try queueWriteValue(writesBefore, "newReservationBodyWriteCount"))
+        XCTAssertEqual(try queueWriteValue(writesAfter, "existingReservationBodyWriteCount"),
+                       try queueWriteValue(writesBefore, "existingReservationBodyWriteCount") + 1)
+        let successfulFile = try XCTUnwrap(transport.requests.last?.1)
+        XCTAssertEqual(try queueWriteValue(writesAfter, "existingReservationBodyBytes") -
+                       queueWriteValue(writesBefore, "existingReservationBodyBytes"),
+                       try XCTUnwrap(successfulFile.resourceValues(forKeys: [.fileSizeKey]).fileSize))
     }
 
     func testBodyWriteFailureWaitsForExistingRetryIntervalWithoutBlockingRealtime() throws {

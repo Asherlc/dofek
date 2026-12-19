@@ -539,9 +539,9 @@ travels beside `capture_snapshot` and gives matched totals for one uploader
 lifetime.
 [Apple MetricKit signpost measurements](https://developer.apple.com/documentation/metrickit/mxsignpostintervaldata/cumulativelogicalwrites)
 
-After the first transaction, the mobile logger emits an anonymous report at
-the existing snapshot cadence. It skips reports without a native build or a
-valid nonnegative duration. The `nativeBuild`
+After a transaction or prepared upload, the mobile logger emits an anonymous
+report at the existing snapshot cadence. It skips reports without a native
+build or a valid nonnegative duration. The `nativeBuild`
 comes from `CFBundleVersion`. The `windowDurationMs` is `checkpointAt`
 minus `bufferCreatedAt` from the same snapshot. Every total is cumulative
 for that uploader lifetime and a restart resets it.
@@ -564,6 +564,16 @@ for that uploader lifetime and a restart resets it.
   `MeasurementFailureCount` counts committed transactions without a page
   measurement so zero pages beside failures means unmeasured rather than
   a measured zero.
+- `newReservationBodyWriteCount` and `newReservationBodyBytes` count prepared
+  request bodies whose reservation was created by that preparation's reserve
+  call. `existingReservationBodyWriteCount` and
+  `existingReservationBodyBytes` count bodies prepared for reservations that
+  already existed before that preparation, including earlier in the same
+  uploader lifetime. Existing can include retries but does not prove a retry.
+  Byte counts use the actual written body size after optional
+  compression. Preparation is counted before transport starts, including when
+  transport declines to start. Failed body writes are not counted. These
+  values are cumulative and may be absent on older native builds.
 - Checkpoint reads run only for measured transactions with
   `walPagesWritten > 0` immediately after commit for all three stages.
   A NOOP checkpoint copies nothing and only reports frame counts through
@@ -597,6 +607,9 @@ totals for the same lifetime. Do not join records across different
 `bufferCreatedAt` values. Do not treat `signpost_count` or
 `logical_write_bytes` as sample counts. WAL pages are SQLite cache-write
 counts and not physical bytes so do not convert them into bytes.
+Compare the new and existing reservation body-byte totals within one snapshot
+only. They describe written upload-body sizes, not physical disk bytes or the
+cause of an individual warning.
 
 ## Native bridge tests
 

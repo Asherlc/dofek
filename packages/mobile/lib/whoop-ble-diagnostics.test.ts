@@ -13,6 +13,32 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+const legacyQueueWriteSummary = {
+  appendTransactionCount: 3,
+  appendSampleCount: 900,
+  appendWalPagesWritten: 40,
+  appendWalPagesSpilled: 2,
+  appendMeasurementFailureCount: 0,
+  appendCheckpointFullObservations: 1,
+  appendCheckpointNotFullObservations: 1,
+  appendCheckpointUnavailableReads: 1,
+  acknowledgeTransactionCount: 2,
+  acknowledgeSampleCount: 800,
+  acknowledgeWalPagesWritten: 20,
+  acknowledgeWalPagesSpilled: 0,
+  acknowledgeMeasurementFailureCount: 1,
+  acknowledgeCheckpointFullObservations: 0,
+  acknowledgeCheckpointNotFullObservations: 1,
+  acknowledgeCheckpointUnavailableReads: 1,
+  reservationTransactionCount: 2,
+  reservationWalPagesWritten: 18,
+  reservationWalPagesSpilled: 1,
+  reservationMeasurementFailureCount: 0,
+  reservationCheckpointFullObservations: 0,
+  reservationCheckpointNotFullObservations: 1,
+  reservationCheckpointUnavailableReads: 1,
+};
+
 describe("WhoopBleDiagnostics", () => {
   it("reports durable native uploader progress in capture snapshots", () => {
     const stats = makeWhoopCaptureStats();
@@ -51,31 +77,7 @@ describe("WhoopBleDiagnostics", () => {
     );
   });
   it("reports the anonymous queue write window only with a native build and work", () => {
-    const legacySummary = {
-      appendTransactionCount: 3,
-      appendSampleCount: 900,
-      appendWalPagesWritten: 40,
-      appendWalPagesSpilled: 2,
-      appendMeasurementFailureCount: 0,
-      appendCheckpointFullObservations: 1,
-      appendCheckpointNotFullObservations: 1,
-      appendCheckpointUnavailableReads: 1,
-      acknowledgeTransactionCount: 2,
-      acknowledgeSampleCount: 800,
-      acknowledgeWalPagesWritten: 20,
-      acknowledgeWalPagesSpilled: 0,
-      acknowledgeMeasurementFailureCount: 1,
-      acknowledgeCheckpointFullObservations: 0,
-      acknowledgeCheckpointNotFullObservations: 1,
-      acknowledgeCheckpointUnavailableReads: 1,
-      reservationTransactionCount: 2,
-      reservationWalPagesWritten: 18,
-      reservationWalPagesSpilled: 1,
-      reservationMeasurementFailureCount: 0,
-      reservationCheckpointFullObservations: 0,
-      reservationCheckpointNotFullObservations: 1,
-      reservationCheckpointUnavailableReads: 1,
-    };
+    const legacySummary = legacyQueueWriteSummary;
     const queueWriteSummary = {
       ...legacySummary,
       appendTransactionCount: 52,
@@ -163,6 +165,59 @@ describe("WhoopBleDiagnostics", () => {
       for (const reason of ["Unsupported", "Empty", "Error", "Invalid"]) {
         expect(attributes[`${stage}Checkpoint${reason}Reads`]).toBeUndefined();
       }
+    }
+  });
+  it("reports body-only write windows with only the four approved numeric fields", () => {
+    const stats = makeWhoopCaptureStats();
+    const zeroTransactions = Object.fromEntries(
+      Object.keys(legacyQueueWriteSummary).map((key) => [key, 0]),
+    );
+    const bodyCounts = {
+      newReservationBodyWriteCount: 2,
+      newReservationBodyBytes: 900,
+      existingReservationBodyWriteCount: 1,
+      existingReservationBodyBytes: 400,
+    };
+    Object.assign(stats.buffers, {
+      queueWriteSummary: {
+        ...zeroTransactions,
+        nativeBuild: "123",
+        ...bodyCounts,
+        syntheticUnrecognizedAttribute: "private-value",
+      },
+    });
+    new WhoopBleDiagnostics().snapshot(stats, "foreground", "active");
+    expect(logger.info).toHaveBeenCalledWith(
+      "whoop-ble",
+      "whoop_queue_write_window",
+      expect.objectContaining({
+        event: "whoop_queue_write_window",
+        anonymous: true,
+        nativeBuild: "123",
+        ...bodyCounts,
+      }),
+    );
+    const emitted = vi
+      .mocked(logger.info)
+      .mock.calls.find(([, message]) => message === "whoop_queue_write_window")?.[2];
+    expect(emitted).not.toHaveProperty("syntheticUnrecognizedAttribute");
+
+    for (const bodyOnly of [
+      { ...zeroTransactions, newReservationBodyWriteCount: 1, newReservationBodyBytes: 450 },
+      {
+        ...zeroTransactions,
+        existingReservationBodyWriteCount: 1,
+        existingReservationBodyBytes: 250,
+      },
+    ]) {
+      vi.mocked(logger.info).mockClear();
+      Object.assign(stats.buffers, { queueWriteSummary: { ...bodyOnly, nativeBuild: "123" } });
+      new WhoopBleDiagnostics().snapshot(stats, "foreground", "active");
+      expect(
+        vi
+          .mocked(logger.info)
+          .mock.calls.some(([, message]) => message === "whoop_queue_write_window"),
+      ).toBe(true);
     }
   });
   it("correlates the latest outcome and longest IMU timing with their own batches", () => {

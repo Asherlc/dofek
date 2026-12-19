@@ -271,6 +271,21 @@ describe("WhoopBle native bridge", () => {
     expect(parsed.buffers.queueWriteSummary).toMatchObject(legacySummary);
     expect(parsed.buffers.queueWriteSummary?.appendCheckpointEmptyReads).toBeUndefined();
     expect(parsed.buffers.queueWriteSummary?.reservationCheckpointInvalidReads).toBeUndefined();
+
+    const bodySummary = {
+      ...legacySummary,
+      newReservationBodyWriteCount: 2,
+      newReservationBodyBytes: 900,
+      existingReservationBodyWriteCount: 1,
+      existingReservationBodyBytes: 400,
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      buffers: { ...stats.buffers, queueWriteSummary: bodySummary },
+    });
+    await expect(getDataPathStats()).resolves.toMatchObject({
+      buffers: { queueWriteSummary: bodySummary },
+    });
   });
 
   it("accepts a native history reconnect summary with bounded metadata", async () => {
