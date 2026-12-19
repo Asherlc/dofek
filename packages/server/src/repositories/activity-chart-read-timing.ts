@@ -1,5 +1,32 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { z } from "zod";
 import { logger } from "../logger.ts";
 import { activeProcedure } from "../trpc-timing.ts";
+
+interface ActivityChartReadTiming {
+  queryMs?: number;
+  bodyAndJsonMs?: number;
+  mapRowsMs?: number;
+  clickHouseElapsedMs?: number;
+}
+
+export const activityChartReadTiming = new AsyncLocalStorage<ActivityChartReadTiming>();
+
+const clickHouseSummarySchema = z.object({ elapsed_ns: z.string().regex(/^\d+$/) });
+
+export function readClickHouseElapsedMs(header: string | string[] | undefined): number | undefined {
+  if (typeof header !== "string") return undefined;
+  let summary: unknown;
+  try {
+    summary = JSON.parse(header);
+  } catch {
+    return undefined;
+  }
+  const parsed = clickHouseSummarySchema.safeParse(summary);
+  if (!parsed.success) return undefined;
+  const elapsedNs = Number(parsed.data.elapsed_ns);
+  return Number.isSafeInteger(elapsedNs) ? elapsedNs / 1_000_000 : undefined;
+}
 
 /**
  * Times only the final chart store read of the three Activity Detail chart
@@ -15,12 +42,14 @@ export async function measureActivityChartRead<T>(operation: () => Promise<T>): 
     return operation();
   }
   const start = performance.now();
+  const timing: ActivityChartReadTiming = {};
   try {
-    return await operation();
+    return await activityChartReadTiming.run(timing, operation);
   } finally {
     logger.info("activity.chart_read", {
       procedure,
       durationMs: performance.now() - start,
+      ...timing,
     });
   }
 }

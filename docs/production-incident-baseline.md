@@ -1,5 +1,13 @@
 # Production Incident Baseline
 
+## 2026-12-18 (UTC) — Activity chart read phases were not separated
+
+- **Symptoms and impact.** At 16:37:52 UTC, `trpc.slow_request` recorded a 1,469 ms request with an `activity.stream` procedure, 3 ms of queue time, and 1,179 ms inside the procedure after queue admission. The chart store timer was 1,184 ms. This does not establish a user-visible wait.
+- **Evidence and cause.** The stream store read accounted for nearly all of the procedure duration, while the chart read had no query/body/mapping breakdown. Existing evidence did not attribute that time to ClickHouse execution, network transfer, client rendering, or visible demand.
+- **Measurement.** The existing `activity.chart_read` event now carries optional completed `getStream` query, body/JSON, row mapping, and ClickHouse elapsed fields for `activity.stream` and `activity.heartRateContext`. The scope is isolated per async read. Request behavior, SQL, parameters, limiter, and errors are unchanged.
+- **Limits.** Query time ends when response headers arrive and includes driver, server, and transport. ClickHouse `elapsed_ns` is a potentially overlapping header snapshot. Body/JSON time combines transfer and decoding. None establishes pure network/CPU time or a visible client wait. See the [chart-read observability notes](axiom-observability-runbook.md#activity-detail-chart-reads).
+- **Follow-up.** After release, inspect the next occurrence for the same chart read and compare these phases. Check client visibility separately. No latency improvement is claimed.
+
 ## 2026-12-15 (UTC) — DOFEK-SERVER-3B inactive PeerDB slots
 
 - **Impact.** At 01:36:12 UTC on release `3d96bacbb`, all three required
