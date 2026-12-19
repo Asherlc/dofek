@@ -96,7 +96,9 @@ export function Dashboard() {
   const trendData: TrendRow | undefined = trends.data
     ? trendRowSchema.parse(trends.data)
     : undefined;
-  useDisplayWait("overview", trends, trendData != null);
+  useDisplayWait("overview", trends, trends.data !== undefined);
+  useDisplayWait("overview-insights", insightsQuery, insightsQuery.data != null);
+  useDisplayWait("overview-baseline", heartRateBaseline, heartRateBaseline.data != null);
   useDisplayWait("overview-findings", findingsQuery, findingsQuery.data != null);
   useDisplayWait(
     "overview-processing",
