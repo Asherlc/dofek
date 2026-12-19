@@ -8,6 +8,30 @@
 - **Limits.** Query time ends when response headers arrive and includes driver, server, and transport. ClickHouse `elapsed_ns` is a potentially overlapping header snapshot. Body/JSON time combines transfer and decoding. None establishes pure network/CPU time or a visible client wait. See the [chart-read observability notes](axiom-observability-runbook.md#activity-detail-chart-reads).
 - **Follow-up.** After release, inspect the next occurrence for the same chart read and compare these phases. Check client visibility separately. No latency improvement is claimed.
 
+## 2026-12-15 (UTC) — DOFEK-SERVER-3B inactive PeerDB slots
+
+- **Impact.** At 01:36:12 UTC on release `3d96bacbb`, all three required
+  replication slots were inactive with `wal_status = 'reserved'`. Replication
+  may have been delayed. No user impact was verified.
+- **Evidence.** On Dec 15, Axiom recorded seven unexpected Postgres disconnects
+  across three services at 01:35:22 UTC. Sentry events SERVER-9G, 97, and 8X
+  recorded database recovery at 01:35:23 UTC, 49 seconds before the slot
+  observation. The 10-minute Axiom window contains no reader evidence. The
+  [deployment workflow run](https://github.com/Asherlc/dofek/actions/runs/49434960731/job/152169544643)
+  stopped at server admission before apply. The December 15 check finished and
+  detected idle readers. Nov 23 and Dec 8 pre-pin events are covered by
+  [#3681](https://github.com/Asherlc/dofek/pull/3681). The December 15 check
+  includes the pin. [#3756](https://github.com/Asherlc/dofek/pull/3756) covers
+  connection or query failures before a report is available.
+- **Cause and intent.** An unexpected database interruption is evidenced, but
+  the exact reader cause/trigger and maintenance intent are unknown. Timing
+  does not establish that a deployment caused the interruption or that slots
+  recovered.
+- **Status and follow-up.** Issue remains open. The change adds telemetry only.
+  After rollout, verify the next inactive-slot health report and follow the
+  [CDC health runbook](clickhouse-cdc-health-runbook.md) to correlate timings
+  with deployment boundaries and confirm recovery from subsequent checks.
+
 ## 2026-12-18 (UTC) — PR CI dbt setup could not fetch SQLFluff
 
 - **Evidence.** In [CI run 50375460827, integration shard 2/5](https://github.com/Asherlc/dofek/actions/runs/50375460827/job/155414560989) and [shard 3/5](https://github.com/Asherlc/dofek/actions/runs/50375460827/job/155414560927), the shared failing invocation was `pnpm exec vitest run --project integration --coverage --shard=2/5` or `pnpm exec vitest run --project integration --coverage --shard=3/5`. dbt run/compile setup was blocked. The first fatal error was `Failed to download and build sqlfluff-templater-dbt`, caused by `Failed to connect to github.com port 443`. The shared SQLFluff Git pin was fetched even for dbt alone. An isolated cold, locked dbt setup reproduced the Git dependency with Git HTTPS disabled only for that command.
@@ -1301,6 +1325,20 @@ cause.
 - **Follow-up.** A new native build is required; do not ship this JavaScript
   to older runtimes via OTA. After release, check the next DOFEK-MOBILE-1P/3G
   event for same-process phase intervals before attributing a cause.
+
+## 2026-12-19 — DOFEK-MOBILE-1P startup timeline follow-up
+
+- **Symptom and evidence.** A 2.0–2.8 s non-fully-blocking iPhone AppHang was
+  reported on December 18 at 19:12:33 UTC on release `b34a9e968`. The timeline
+  showed foreground at 6,658 ms, a JavaScript marker at 6,912 ms, and focus
+  processing complete at 7,060 ms. These receipts do not establish cause.
+- **Diagnostics and follow-up.** Cause remains unproven. Added first-receipt
+  native startup markers for comparison after a native rebuild, within the
+  same launch. They are diagnostics only. See the
+  [module README](../packages/mobile/modules/app-hang-telemetry/README.md#startup-milestones).
+- **Separate investigation.** DOFEK-MOBILE-3G concerns a delayed December 12
+  MXHangDiagnostic and remains unresolved. Keep it separate from this launch
+  timeline.
 
 ## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
 
@@ -44838,3 +44876,9 @@ on recurrence. The cause and frequency remain open.
 - **Evidence.** The [Swift job](https://github.com/Asherlc/dofek/actions/runs/50345945435/job/155311410060), step “Run WHOOP BLE Swift tests” running `swift test`, reported at line 212 that the result count was 0 instead of 1, and at line 214 that the result was not the expected timeout. The checks previously started before the queue registered the timer. A controlled debugger confirmed early checks followed by exactly one timeout on the original deadline. Hosted callback ordering was not recorded.
 - **Fix.** The regression test now schedules its 50, 100, and 250 ms checks from one queue-side time anchor, with the disconnect between checks and before the original deadline.
 - **Remaining risk and follow-up.** Hosted queue scheduling can still vary. Verify the focused test and the WHOOP BLE Swift CI job after this change.
+
+## 2026-12-19 (UTC) — Overview batch timings left section waits unknown
+
+- **Evidence and impact.** Axiom `trpc.slow_request` summaries on Dec 18 recorded one 3,089 ms request with trends and baseline work overlapping the request, and two requests of 880 and 1,626 ms where trends finished near the end. In the latter samples, compute work was short and the request completion gap after compute was 847 and 1,547 ms. No matching sampled traces were reported. Client-visible impact and attribution to any particular section remain unknown. The records do not establish a database cause.
+- **Scope and limitation.** Mobile uses batched tRPC requests. Web uses streamed batches. Existing wait reporting covers the main Overview and findings, but not each independent section. Mobile adds fixed label `overview-trends`, while web keeps `overview`. Both clients add `overview-insights` and `overview-baseline`. These labels report visible waiting segments over 100 ms. They do not link a client wait to a server request or establish exact paint time. See the [mobile Overview](../packages/mobile/app/(tabs)/index.tsx), [web Dashboard](../packages/web/src/pages/Dashboard.tsx), and [display-wait contract](../packages/telemetry/src/display-wait.ts).
+- **Follow-up.** After release, compare mobile section wait buckets from Axiom with web aggregate `client_display_wait` events from PostHog, then compare each with the server timing windows in Axiom. Treat the comparison as approximate because no per-user join or sampled trace links these client waits to server requests.

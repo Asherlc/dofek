@@ -15,12 +15,23 @@ export interface CdcHealthIssue {
   message: string;
 }
 
+export type CdcHealthInactiveSlotSummary = {
+  count: number;
+  failureCount: number;
+  minInactiveSeconds: number | null;
+  maxInactiveSeconds: number | null;
+  sourceUptimeSeconds: number | null;
+  catalogUptimeSeconds: number | null;
+  sourceWalStatsResetSeconds: number | null;
+};
+
 export interface CdcHealthReport {
   issues: CdcHealthIssue[];
   slotCount: number;
   mirrorCount: number;
   peerDbMirrorCount: number | null;
   evidence: CdcHealthEvidence;
+  inactiveSlotSummary: CdcHealthInactiveSlotSummary | null;
 }
 
 export interface CdcHealthThresholds {
@@ -69,8 +80,11 @@ const postgresReplicationSlotRowsSchema = z.object({
   rows: z.array(
     z.object({
       active: z.boolean(),
+      inactive_since_seconds: nullableIntegerLikeSchema,
       restart_lsn: z.string().nullable(),
       retained_wal_bytes: nullableIntegerLikeSchema,
+      source_uptime_seconds: nullableIntegerLikeSchema,
+      source_wal_stats_reset_seconds: nullableIntegerLikeSchema,
       slot_name: z.enum(EXPECTED_PEERDB_REPLICATION_SLOT_NAMES),
       wal_status: z.string().nullable(),
     }),
@@ -81,6 +95,7 @@ const peerDbMirrorRowsSchema = z.object({
   rows: z.array(
     z.object({
       name: z.enum(expectedPeerDbMirrorNames),
+      catalog_uptime_seconds: nullableIntegerLikeSchema,
       status: nullableStringLikeSchema,
       updated_at: nullableStringLikeSchema,
       workflow_id: z.string().nullable(),
@@ -222,7 +237,9 @@ function buildPeerDbMirrorQuery(): string {
       flows.name,
       flows.status,
       flows.updated_at,
-      flows.workflow_id
+      flows.workflow_id,
+      GREATEST(0, EXTRACT(EPOCH FROM (clock_timestamp() - pg_postmaster_start_time()))::bigint)
+        AS catalog_uptime_seconds
     FROM public.flows
     JOIN (VALUES ${buildExpectedValues(expectedPeerDbMirrorNames)}) AS expected_mirrors(name)
       ON expected_mirrors.name = flows.name
@@ -295,8 +312,9 @@ function addSlotIssues(
   issues: CdcHealthIssue[],
   slotRows: z.infer<typeof postgresReplicationSlotRowsSchema>["rows"],
   thresholds: CdcHealthThresholds,
-): void {
+): z.infer<typeof postgresReplicationSlotRowsSchema>["rows"] {
   const slotRowsByName = new Map(slotRows.map((slotRow) => [slotRow.slot_name, slotRow]));
+  const inactiveRows: z.infer<typeof postgresReplicationSlotRowsSchema>["rows"] = [];
 
   for (const expectedSlotName of EXPECTED_PEERDB_REPLICATION_SLOT_NAMES) {
     const slotRow = slotRowsByName.get(expectedSlotName);
@@ -317,6 +335,7 @@ function addSlotIssues(
     }
 
     if (!slotRow.active) {
+      inactiveRows.push(slotRow);
       issues.push({
         severity: "failure",
         message: `PeerDB replication slot ${expectedSlotName} is inactive`,
@@ -348,6 +367,7 @@ function addSlotIssues(
       });
     }
   }
+  return inactiveRows;
 }
 
 function addMirrorFreshnessIssues(
@@ -468,6 +488,20 @@ export async function checkClickHouseCdcHealth(
     SELECT
       slot_name,
       active,
+      CASE
+        WHEN active THEN NULL
+        WHEN inactive_since IS NULL THEN NULL
+        ELSE GREATEST(0, EXTRACT(EPOCH FROM (clock_timestamp() - inactive_since))::bigint)
+      END AS inactive_since_seconds,
+      GREATEST(0, EXTRACT(EPOCH FROM (clock_timestamp() - pg_postmaster_start_time()))::bigint)
+        AS source_uptime_seconds,
+      (
+        SELECT CASE
+          WHEN stats_reset IS NULL THEN NULL::bigint
+          ELSE GREATEST(0, EXTRACT(EPOCH FROM (clock_timestamp() - stats_reset))::bigint)
+        END
+        FROM pg_stat_wal
+      ) AS source_wal_stats_reset_seconds,
       wal_status,
       restart_lsn::text AS restart_lsn,
       CASE
@@ -491,7 +525,7 @@ export async function checkClickHouseCdcHealth(
     addPeerDbMirrorIssues(issues, peerDbMirrorRows);
   }
   addPeerDbNormalizationIssues(issues, peerDbNormalizationRows);
-  addSlotIssues(issues, parsedSlotRows, thresholds);
+  const inactiveSlotRows = addSlotIssues(issues, parsedSlotRows, thresholds);
   addMirrorFreshnessIssues(issues, freshnessRows, mirrorFreshnessChecks, now);
 
   return {
@@ -500,6 +534,33 @@ export async function checkClickHouseCdcHealth(
     mirrorCount: freshnessRows.length,
     peerDbMirrorCount: shouldCheckPeerDbMirrors ? peerDbMirrorRows.length : null,
     evidence: buildEvidence(parsedSlotRows, peerDbMirrorRows),
+    inactiveSlotSummary: summarizeInactiveSlots(inactiveSlotRows, peerDbMirrorRows, issues),
+  };
+}
+
+function summarizeInactiveSlots(
+  inactiveRows: z.infer<typeof postgresReplicationSlotRowsSchema>["rows"],
+  mirrorRows: z.infer<typeof peerDbMirrorRowsSchema>["rows"],
+  issues: readonly CdcHealthIssue[],
+): CdcHealthInactiveSlotSummary | null {
+  if (inactiveRows.length === 0) return null;
+  const durations = inactiveRows
+    .map((row) => nullableIntegerLikeToNumber(row.inactive_since_seconds))
+    .filter((value): value is number => value !== null);
+  return {
+    count: inactiveRows.length,
+    failureCount: issues.filter((issue) => issue.severity === "failure").length,
+    minInactiveSeconds: durations.length ? Math.min(...durations) : null,
+    maxInactiveSeconds: durations.length ? Math.max(...durations) : null,
+    sourceUptimeSeconds: nullableIntegerLikeToNumber(
+      inactiveRows[0]?.source_uptime_seconds ?? null,
+    ),
+    catalogUptimeSeconds: nullableIntegerLikeToNumber(
+      mirrorRows[0]?.catalog_uptime_seconds ?? null,
+    ),
+    sourceWalStatsResetSeconds: nullableIntegerLikeToNumber(
+      inactiveRows[0]?.source_wal_stats_reset_seconds ?? null,
+    ),
   };
 }
 

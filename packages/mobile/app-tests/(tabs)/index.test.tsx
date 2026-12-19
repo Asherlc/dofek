@@ -1066,4 +1066,81 @@ describe("TodayScreen independent loading states", () => {
     rendered.unmount();
     vi.unstubAllGlobals();
   });
+
+  it.each([
+    ["overview-trends", mockTrendsQuery, overviewEvidenceFixture.trends.data],
+    ["overview-insights", mockInsightsQuery, []],
+    ["overview-baseline", mockHeartRateQuery, []],
+  ] as const)("captures display wait for %s", async (surface, query, resolvedData) => {
+    mockCaptureDisplayWait.mockClear();
+    let now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+    query.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isFetching: true,
+      isFetched: false,
+      status: "pending",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    const rendered = await renderOverview();
+    now = 1500;
+    query.mockReturnValue({
+      data: resolvedData,
+      isLoading: false,
+      isFetching: false,
+      isFetched: true,
+      status: "success",
+      fetchStatus: "idle",
+      isPlaceholderData: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    rendered.rerender(<rendered.OverviewScreen />);
+    expect(mockCaptureDisplayWait).toHaveBeenCalledWith({
+      surface,
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    });
+    rendered.unmount();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    {
+      label: "cached null trends",
+      trends: { data: null, isLoading: false, status: "success" as const },
+    },
+    {
+      label: "mobile trends fallback while the query is pending",
+      trends: { data: undefined, isLoading: true, status: "pending" as const },
+      fallback: overviewEvidenceFixture.trends.data,
+    },
+  ])("suppresses cached refresh waits: $label", async ({ trends, fallback }) => {
+    mockCaptureDisplayWait.mockClear();
+    let now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+    const refreshing = {
+      isLoading: false,
+      isFetching: true,
+      isFetched: true,
+      status: "success" as const,
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+      error: null,
+    };
+    mockTrendsGetData.mockReturnValue(fallback);
+    mockTrendsQuery.mockReturnValue({ ...refreshing, ...trends });
+    mockInsightsQuery.mockReturnValue({ ...refreshing, data: [] });
+    mockHeartRateQuery.mockReturnValue({ ...refreshing, data: [] });
+    const rendered = await renderOverview();
+    now = 1500;
+    rendered.unmount();
+    expect(mockCaptureDisplayWait).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
 });

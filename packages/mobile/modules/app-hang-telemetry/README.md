@@ -1,8 +1,8 @@
 # App hang telemetry Expo module
 
 An iOS-only local Expo module that records sparse native lifecycle, route,
-JavaScript startup/foreground phase, and accessibility status-change timing
-for Sentry iOS hang diagnostics. It
+JavaScript startup/foreground phase, accessibility status-change, and
+first-only startup milestone timing for Sentry iOS hang diagnostics. It
 exists because hang event `DOFEK-MOBILE-3F` exhausted all 100 breadcrumb
 slots with roughly 18 seconds of app logs, so launch/resume context cannot
 rely on breadcrumbs alone.
@@ -19,6 +19,10 @@ AppDelegate [`with-whoop-cleanup-logging` plugin](../../plugins/with-whoop-clean
 `didFinishLaunchingWithOptions`, `willEnterForeground`,
 `didBecomeActive`, and `didEnterBackground`, and anchors the elapsed-time
 baseline by first touching the runtime in `didFinishLaunchingWithOptions`.
+From that same subscriber start, the runtime also records four first-only
+startup milestones on the same launch clock. Later lifecycle events still
+keep the latest `will_enter_foreground_ms`, `did_become_active_ms`, and
+`did_enter_background_ms` values.
 The `AppHangTelemetry` Expo module forwards a safe file-template route
 string from `recordHangTelemetryRoute(routeTemplate)` in
 [`index.ts`](./index.ts), computed by the root layout's
@@ -38,16 +42,44 @@ and Sentry writes run later on the serial queue outside the lock, so a
 capture that happens before a queued write drains can miss the newest
 boundary. Sentry writes run outside the lock and the scope context
 is published first. The update also retains a bounded context snapshot
-(at most 18 keys) on the shared Sentry scope under `app_hang_timeline`:
+(at most 22 keys) on the shared Sentry scope under `app_hang_timeline`:
 
 - `launch_id`
 - `will_enter_foreground_ms`, `did_become_active_ms`,
   `did_enter_background_ms` (most recent each. Launch completion appears
   only in its breadcrumb because its near-zero offset adds no scope value)
+- `first_main_queue_after_launch_ms`,
+  `first_main_queue_after_become_active_ms`,
+  `first_window_became_visible_ms`, `first_content_did_appear_ms`
+  (first receipt each; later repeats are ignored)
 - `current_route`, `route_changed_ms`
 - `last_accessibility_notification`, `last_accessibility_notification_ms`
 - `<phase>_start_ms`, `<phase>_end_ms` for each JavaScript phase below
   (latest boundary only; a repeat start clears the stale end)
+
+## Startup milestones
+
+The runtime records each first receipt on the launch clock and serial write
+path. Notification handlers ignore `object` and `userInfo`; they do not poll
+or read window, view, or payload values.
+
+- `first_main_queue_after_launch` and
+  `first_main_queue_after_become_active` record one scheduled
+  [`DispatchQueue.main.async`](https://developer.apple.com/documentation/dispatch/dispatchqueue/async(execute:))
+  callback after launch and after the first activation. Later activations
+  update `did_become_active_ms` without replacing the first callback receipt.
+- `first_window_became_visible` observes the public
+  [`UIWindow.didBecomeVisibleNotification`](https://developer.apple.com/documentation/uikit/uiwindow/didbecomevisiblenotification).
+  Its first window may be any window, including the keyboard.
+- `first_content_did_appear` observes React Native's public
+  `RCTContentDidAppearNotification`, sent when root-view subviews first appear
+  ([`RCTRootView.h`](https://github.com/facebook/react-native/blob/v0.88.1/packages/react-native/React/Base/RCTRootView.h)).
+
+These are receipt times, not frame times or proof of a hang, its start, or its
+end. Compare the first-activation marker only with receipts from the same
+launch and activation. Missing keys mean no receipt was recorded by that
+snapshot. Observation starts with the subscriber, so earlier windows are not
+reconstructed.
 
 ## JavaScript phases
 
@@ -127,12 +159,12 @@ is the supported path for this timeline.
 
 ## Native build requirement
 
-This is native code. The app-delegate subscriber and module take effect
-only in a **new native build**. Do not publish this JavaScript to an
-older native runtime via OTA. The fingerprint runtime policy derives
-compatibility from native changes. The JavaScript phase bridge is also
-native (`recordPhase`), so it likewise requires that new native release
-before it can emit anything.
+This is native code. The app-delegate subscriber, startup-milestone
+observers, and module take effect only in a **new native build**. Do not
+publish this JavaScript to an older native runtime via OTA. The
+fingerprint runtime policy derives compatibility from native changes.
+The JavaScript phase bridge is also native (`recordPhase`), so it
+likewise requires that new native release before it can emit anything.
 
 ## Development
 
