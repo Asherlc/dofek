@@ -1277,3 +1277,133 @@ it.each([
     ),
   ).rejects.toThrow(/area.*(?:invalid|unavailable)/);
 });
+
+describe("OpenBeta area discovery", () => {
+  const area = {
+    uuid: areaId,
+    area_name: "Wall",
+    metadata: { lat: 0, lng: 0, leaf: true },
+    totalClimbs: 1,
+  };
+  it("filters the bounding box by metres and keeps nearby results incomplete", async () => {
+    const fetchFn = client([
+      {
+        data: { cragsWithin: [area, { ...area, uuid: id, metadata: { lat: 0.008, lng: 0.008 } }] },
+      },
+    ]);
+    expect(await new OpenBetaCatalogueAdapter(fetchFn).searchNearby(0, 0, 1000)).toMatchObject({
+      complete: false,
+      areas: [{ scope: "area", externalId: areaId, url: `https://openbeta.io/area/${areaId}` }],
+    });
+    const request = JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body));
+    expect(request.variables.bbox[2]).toBeCloseTo(0.008993, 5);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+  it("retains usable GraphQL results when the source reports errors", async () => {
+    const fetchFn = client([{ data: { areas: [area] }, errors: [{ message: "partial" }] }]);
+    expect(await new OpenBetaCatalogueAdapter(fetchFn).searchAreas("Wall")).toMatchObject({
+      complete: false,
+      areas: [{ name: "Wall" }],
+    });
+    expect(JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body)).variables.name).toEqual("Wall");
+  });
+  it("keeps numbered published grades ordered, without treating a centroid as a route point", async () => {
+    const pitches = [
+      { pitchNumber: 3, grades: { yds: "5.8", french: null } },
+      { pitchNumber: 1, grades: { yds: "5.6", french: "4c" } },
+    ];
+    const fetchFn = client([
+      { data: { area } },
+      { data: { area: { ...area, climbs: [climb({ pitches })] } } },
+    ]);
+    const result = await new OpenBetaCatalogueAdapter(fetchFn).getAreaRoutes(areaId);
+    expect(result).toMatchObject({
+      complete: true,
+      candidates: [
+        {
+          locations: [
+            { scope: "climb", coordinates: null },
+            { scope: "area", coordinates: { latitude: 0, longitude: 0 } },
+          ],
+          pitches: [
+            { pitchNumber: 1, grades: { yds: "5.6", french: "4c" } },
+            { pitchNumber: 3, grades: { yds: "5.8" } },
+          ],
+        },
+      ],
+    });
+    expect(String(fetchFn.mock.calls[1]?.[1]?.body)).toContain("pitchNumber");
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(
+      (await lookup({ pitches })).candidates[0]?.pitches?.map((pitch) => pitch.pitchNumber),
+    ).toEqual([1, 3]);
+  });
+  it.each([
+    { leaf: false, totalClimbs: 1 },
+    { leaf: true, totalClimbs: 201 },
+  ])("does not expand unbounded areas %j", async ({ leaf, totalClimbs }) => {
+    const fetchFn = client([{ data: { area: { ...area, metadata: { leaf }, totalClimbs } } }]);
+    expect(await new OpenBetaCatalogueAdapter(fetchFn).getAreaRoutes(areaId)).toMatchObject({
+      complete: false,
+      candidates: [],
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+  it("preserves validated routes from partial GraphQL hydration", async () => {
+    const fetchFn = client([
+      { data: { area } },
+      {
+        errors: [{ message: "missing grades" }],
+        data: { area: { ...area, climbs: [climb({ pitches: null })] } },
+      },
+    ]);
+    const result = await new OpenBetaCatalogueAdapter(fetchFn).getAreaRoutes(areaId);
+    expect(result).toMatchObject({ complete: false, candidates: [{ externalId: id }] });
+    expect(result.candidates[0]?.pitches).toBeUndefined();
+  });
+  it("rejects a changed area identity during hydration", async () => {
+    const fetchFn = client([
+      { data: { area } },
+      { data: { area: { ...area, uuid: id, climbs: [] } } },
+    ]);
+    await expect(new OpenBetaCatalogueAdapter(fetchFn).getAreaRoutes(areaId)).rejects.toThrow(
+      /identity/,
+    );
+  });
+});
+
+it("skips null OpenBeta pitch entries without renumbering in native and area reads", async () => {
+  const pitches = [
+    null,
+    { pitchNumber: 4, grades: { yds: "5.7" } },
+    null,
+    { pitchNumber: 0, grades: { yds: "5.6" } },
+    { pitchNumber: 2, grades: null },
+  ];
+  const area = { ...climb().parent, metadata: { leaf: true }, totalClimbs: 1 };
+  const fetchFn = client([
+    { data: { area } },
+    { data: { area: { ...area, climbs: [climb({ pitches })] } } },
+  ]);
+  for (const result of [
+    await lookup({ pitches }),
+    await new OpenBetaCatalogueAdapter(fetchFn).getAreaRoutes(areaId),
+  ]) {
+    expect(result.candidates[0]?.pitches).toEqual([{ pitchNumber: 4, grades: { yds: "5.7" } }]);
+  }
+});
+
+it("omits ambiguous OpenBeta pitch numbers without discarding the climb or other grades", async () => {
+  const result = await lookup({
+    pitches: [
+      { pitchNumber: 2, grades: { yds: "5.8" } },
+      { pitchNumber: 1, grades: { yds: "5.6" } },
+      { pitchNumber: 2, grades: { yds: "5.9" } },
+      { pitchNumber: 2, grades: { yds: "5.8" } },
+    ],
+  });
+  expect(result.candidates[0]).toMatchObject({
+    externalId: id,
+    pitches: [{ pitchNumber: 1, grades: { yds: "5.6" } }],
+  });
+});

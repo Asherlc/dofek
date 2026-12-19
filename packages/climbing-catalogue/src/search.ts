@@ -1,4 +1,6 @@
 import {
+  areaNameSchema,
+  type CatalogueAreaResult,
   type CatalogueProviderId,
   type CatalogueSearchResult,
   type CatalogueSeed,
@@ -6,6 +8,8 @@ import {
   type ClimbingCatalogueAdapter,
   catalogueSearchResultSchema,
   catalogueSeedSchema,
+  nearbySchema,
+  validateAreaResult,
 } from "./contracts.ts";
 import { matchCatalogueCandidates } from "./matching.ts";
 
@@ -36,10 +40,33 @@ async function search(
   seed: CatalogueSeed,
   recordedLocations: CatalogueSeed["locations"] = seed.locations,
 ): Promise<CatalogueSearchResult> {
-  const found = catalogueSearchResultSchema.parse(await adapter.search(seed, recordedLocations));
+  return checkedRoutes(adapter, await adapter.search(seed, recordedLocations));
+}
+
+function checkedRoutes(adapter: ClimbingCatalogueAdapter, result: CatalogueSearchResult) {
+  const found = catalogueSearchResultSchema.parse(result);
   if (found.candidates.some((candidate) => candidate.providerId !== adapter.providerId))
     throw new Error(`Unexpected provider in ${adapter.providerId} catalogue response.`);
   return found;
+}
+
+export type DiscoveryResult<Result> = { providerId: CatalogueProviderId } & (
+  | ({ status: "ok" } & Result)
+  | { status: "unsupported" }
+  | { status: "failed"; error: unknown }
+);
+
+async function discover<Result>(
+  providerId: CatalogueProviderId,
+  lookup: () => Promise<Result> | undefined,
+): Promise<DiscoveryResult<Result>> {
+  try {
+    const pending = lookup();
+    if (!pending) return { providerId, status: "unsupported" };
+    return { ...(await pending), providerId, status: "ok" };
+  } catch (error) {
+    return { providerId, status: "failed", error };
+  }
 }
 
 /** Native-first cross-provider discovery; never mutates or persists the recorded seed. */
@@ -48,6 +75,45 @@ export class ClimbingCatalogueSearch {
   constructor(adapters: readonly ClimbingCatalogueAdapter[]) {
     this.#adapters = [...adapters];
   }
+  #areas(lookup: (adapter: ClimbingCatalogueAdapter) => Promise<CatalogueAreaResult> | undefined) {
+    return Promise.all(
+      this.#adapters.map((adapter) =>
+        discover(adapter.providerId, () =>
+          lookup(adapter)?.then((result) => validateAreaResult(adapter.providerId, result)),
+        ),
+      ),
+    );
+  }
+
+  async searchAreas(name: string): Promise<DiscoveryResult<CatalogueAreaResult>[]> {
+    const query = areaNameSchema.parse(name);
+    return this.#areas((adapter) => adapter.searchAreas?.(query));
+  }
+
+  async searchNearby(
+    latitude: number,
+    longitude: number,
+    radiusMeters: number,
+  ): Promise<DiscoveryResult<CatalogueAreaResult>[]> {
+    nearbySchema.parse({ latitude, longitude, radiusMeters });
+    return this.#areas((adapter) => adapter.searchNearby?.(latitude, longitude, radiusMeters));
+  }
+
+  async getAreaRoutes(
+    providerId: CatalogueProviderId,
+    areaId: string,
+  ): Promise<DiscoveryResult<CatalogueSearchResult>> {
+    const adapter = this.#adapters.find((source) => source.providerId === providerId);
+    return discover(providerId, () =>
+      adapter?.getAreaRoutes?.(areaId).then((result) => {
+        const checked = checkedRoutes(adapter, result);
+        if (checked.searchArea?.scope !== "area" || checked.searchArea.externalId !== areaId)
+          throw new Error("Catalogue response does not identify the requested area.");
+        return checked;
+      }),
+    );
+  }
+
   async search(input: CatalogueSeed): Promise<CatalogueSourceResult[]> {
     const seed = catalogueSeedSchema.parse(input);
     const nativeAdapter = seed.externalId

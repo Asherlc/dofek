@@ -777,3 +777,88 @@ it.each([null, { id: 6, title: "Other", sections: [], access_notes: [], route_ty
     ).rejects.toThrow(/area details.*invalid/);
   },
 );
+
+describe("Mountain Project areas", () => {
+  it("queries one bounded Area page and keeps its position area-scoped", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+      response(
+        [
+          {
+            ...route,
+            id: "areas.12",
+            type: "Area",
+            url: "https://www.mountainproject.com/area/12/face",
+            title: "Face",
+          },
+        ],
+        30,
+      ),
+    );
+    const result = await new MountainProjectCatalogueAdapter(fetchFn).searchAreas("Face & Wall");
+    expect(result).toMatchObject({
+      complete: false,
+      areas: [
+        {
+          externalId: "12",
+          scope: "area",
+          name: "Face",
+          coordinates: { longitude: -122.26333, latitude: 37.89205 },
+        },
+      ],
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(String(fetchFn.mock.calls[0]?.[0])).toContain("q=Face%20%26%20Wall&from=0");
+    expect(JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body)).types).toEqual(["Area"]);
+  });
+  it("lists only direct routes and keeps summary grades separate from pitch counts", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        id: 12,
+        title: "Face",
+        breadcrumbs: "USA > Park",
+        coordinates: [0, 0],
+        sections: [],
+        access_notes: [],
+        route_type_counts: { total: 2 },
+        is_leaf: false,
+        children: [
+          { type: "Area", id: 55, title: "Child" },
+          {
+            type: "Route",
+            id: 22,
+            title: "Edge",
+            difficulty: "5.9",
+            pitches: 4,
+            route_types: ["Trad"],
+          },
+        ],
+      }),
+    );
+    const result = await new MountainProjectCatalogueAdapter(fetchFn).getAreaRoutes("12");
+    expect(result).toMatchObject({
+      complete: false,
+      searchArea: { externalId: "12" },
+      candidates: [
+        {
+          providerId: "mountain-project",
+          url: "https://www.mountainproject.com/route/22",
+          grade: "5.9",
+          locations: [
+            { name: "USA" },
+            { name: "Park" },
+            { scope: "area", coordinates: { latitude: 0, longitude: 0 } },
+          ],
+        },
+      ],
+    });
+    expect(result.candidates[0]?.pitches).toBeUndefined();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+  it("rejects malformed area IDs before requesting anything", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    await expect(
+      new MountainProjectCatalogueAdapter(fetchFn).getAreaRoutes("../1"),
+    ).rejects.toThrow();
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
