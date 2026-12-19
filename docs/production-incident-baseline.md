@@ -84,6 +84,13 @@
   underlying stall. Recovery is proven only by acknowledgment and retirement
   of the same batch.
 
+## 2026-12-19 (UTC) — WHOOP live uploads timed out before request start
+
+- **Symptoms and impact.** During the 24 hours ending near 16:00 UTC, 35 live `-1001` timeouts appeared on release `4dd9ab8e4`. Uploads were delayed. Available evidence does not establish data loss.
+- **Evidence.** Eighteen single-transaction fetches started 1–23 ms after task creation, with no DNS lookup, connect, request start, or request-header bytes. Seventeen of those 18 attempts had no reported path transition. Eleven other attempts started a request without an end, and six ended a request without a response. The latest exception was on Dec 16 at `a8e908471`. PR #3752 counts these timeouts but does not alert on them.
+- **Cause.** Unknown. The ephemeral URLSession does not enable connectivity waiting by default. An observed network path status does not establish whether a task was waiting or whether the host was reachable.
+- **Measurement and follow-up.** [DOFEK-MOBILE-2M](whoop-ble-protocol.md#correlating-an-interrupted-upload) adds the path status already observed at live-task submission to the existing attempt log without changing upload behavior. Compare the next release's logs and recovery outcomes. Treat this field as correlation only because it cannot identify the timeout cause.
+
 ## 2026-12-17 (UTC) — Password reset request took 656 ms
 
 - **Evidence and impact.** One successful password reset request completed at

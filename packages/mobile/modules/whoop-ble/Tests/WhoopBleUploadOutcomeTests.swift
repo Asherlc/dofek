@@ -69,6 +69,36 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(outcome.attemptLogData?["requestHeaderBytesSent"] as? Int64, 0)
     }
 
+    func testAttemptLogIncludesPathStatusObservedWhenLiveTaskWasSubmitted() throws {
+        let timing = WhoopUploadTiming(
+            taskCreatedAtMs: 9, fetchStartedAtMs: 10, requestStartedAtMs: 11,
+            transaction: nil
+        )
+        var outcome = WhoopUploadOutcome(
+            batchIdentity: "generation.batch", stream: "imu", route: "inertialMeasurementUnitSync.pushSamples",
+            stage: "transport_error", statusCode: nil, acknowledgmentValidated: false,
+            outboxState: "pending", batchSampleCount: 1, attempt: 1, taskIdentifier: 7,
+            transportPath: "live", occurredAt: "2026-12-19T00:00:00Z",
+            timing: timing, uploadAttempt: WhoopUploadAttempt(id: "attempt-path", timing: timing)
+        )
+        let beforeSubmissionStatus = try XCTUnwrap(outcome.attemptLogData)
+        outcome.uploadAttempt?.networkPathStatusAtSubmission = "unsatisfied"
+        let withSubmissionStatus = try XCTUnwrap(outcome.attemptLogData)
+        XCTAssertEqual(withSubmissionStatus["networkPathStatusAtSubmission"] as? String, "unsatisfied")
+        XCTAssertEqual(Set(withSubmissionStatus.keys).subtracting(beforeSubmissionStatus.keys), ["networkPathStatusAtSubmission"])
+        XCTAssertNil(withSubmissionStatus["networkPathStatus"])
+
+        outcome.uploadAttempt?.timing?.networkPathChange = WhoopUploadNetworkPathChange(
+            previous: WhoopUploadNetworkPath(status: "unsatisfied", interface: "other"),
+            current: WhoopUploadNetworkPath(status: "satisfied", interface: "wifi"),
+            observedAtMs: 20
+        )
+        let withFinalPathChange = try XCTUnwrap(outcome.attemptLogData)
+
+        XCTAssertEqual(withFinalPathChange["networkPathStatusAtSubmission"] as? String, "unsatisfied")
+        XCTAssertEqual(withFinalPathChange["networkPathStatus"] as? String, "satisfied")
+    }
+
     private func uploadOutcome(
         transaction: WhoopUploadTransaction, succeeded: Bool = true
     ) -> WhoopUploadOutcome {
