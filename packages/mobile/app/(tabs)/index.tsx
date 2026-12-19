@@ -120,6 +120,9 @@ export default function OverviewScreen() {
     },
   );
   useDisplayWait("overview", dashboardQuery, dashboardData != null);
+  useDisplayWait("overview-trends", trends, trends.data != null || !trends.isLoading);
+  useDisplayWait("overview-insights", insightsQuery, insightsQuery.data != null);
+  useDisplayWait("overview-baseline", heartRateQuery, heartRateQuery.data != null);
   useDisplayWait("overview-findings", findingsQuery, findingsQuery.data != null);
 
   const queryClient = useQueryClient();
