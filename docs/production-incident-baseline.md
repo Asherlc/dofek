@@ -84,6 +84,13 @@
   underlying stall. Recovery is proven only by acknowledgment and retirement
   of the same batch.
 
+## 2026-12-19 (UTC) — WHOOP live uploads timed out before request start
+
+- **Symptoms and impact.** During the 24 hours ending near 16:00 UTC, 35 live `-1001` timeouts appeared on release `4dd9ab8e4`. Uploads were delayed. Available evidence does not establish data loss.
+- **Evidence.** Eighteen single-transaction fetches started 1–23 ms after task creation, with no DNS lookup, connect, request start, or request-header bytes. Seventeen of those 18 attempts had no reported path transition. Eleven other attempts started a request without an end, and six ended a request without a response. The latest exception was on Dec 16 at `a8e908471`. PR #3752 counts these timeouts but does not alert on them.
+- **Cause.** Unknown. The ephemeral URLSession does not enable connectivity waiting by default. An observed network path status does not establish whether a task was waiting or whether the host was reachable.
+- **Measurement and follow-up.** [DOFEK-MOBILE-2M](whoop-ble-protocol.md#correlating-an-interrupted-upload) adds the path status already observed at live-task submission to the existing attempt log without changing upload behavior. Compare the next release's logs and recovery outcomes. Treat this field as correlation only because it cannot identify the timeout cause.
+
 ## 2026-12-17 (UTC) — Password reset request took 656 ms
 
 - **Evidence and impact.** One successful password reset request completed at
@@ -1293,6 +1300,20 @@ cause.
 - **Follow-up.** A new native build is required; do not ship this JavaScript
   to older runtimes via OTA. After release, check the next DOFEK-MOBILE-1P/3G
   event for same-process phase intervals before attributing a cause.
+
+## 2026-12-19 — DOFEK-MOBILE-1P startup timeline follow-up
+
+- **Symptom and evidence.** A 2.0–2.8 s non-fully-blocking iPhone AppHang was
+  reported on December 18 at 19:12:33 UTC on release `b34a9e968`. The timeline
+  showed foreground at 6,658 ms, a JavaScript marker at 6,912 ms, and focus
+  processing complete at 7,060 ms. These receipts do not establish cause.
+- **Diagnostics and follow-up.** Cause remains unproven. Added first-receipt
+  native startup markers for comparison after a native rebuild, within the
+  same launch. They are diagnostics only. See the
+  [module README](../packages/mobile/modules/app-hang-telemetry/README.md#startup-milestones).
+- **Separate investigation.** DOFEK-MOBILE-3G concerns a delayed December 12
+  MXHangDiagnostic and remains unresolved. Keep it separate from this launch
+  timeline.
 
 ## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
 
@@ -44831,9 +44852,8 @@ on recurrence. The cause and frequency remain open.
 - **Fix.** The regression test now schedules its 50, 100, and 250 ms checks from one queue-side time anchor, with the disconnect between checks and before the original deadline.
 - **Remaining risk and follow-up.** Hosted queue scheduling can still vary. Verify the focused test and the WHOOP BLE Swift CI job after this change.
 
-## 2026-12-19 (UTC) — WHOOP live uploads timed out before request start
+## 2026-12-19 (UTC) — Overview batch timings left section waits unknown
 
-- **Symptoms and impact.** During the 24 hours ending near 16:00 UTC, 35 live `-1001` timeouts appeared on release `4dd9ab8e4`. Uploads were delayed. Available evidence does not establish data loss.
-- **Evidence.** Eighteen single-transaction fetches started 1–23 ms after task creation, with no DNS lookup, connect, request start, or request-header bytes. Seventeen of those 18 attempts had no reported path transition. Eleven other attempts started a request without an end, and six ended a request without a response. The latest exception was on Dec 16 at `a8e908471`. PR #3752 counts these timeouts but does not alert on them.
-- **Cause.** Unknown. The ephemeral URLSession does not enable connectivity waiting by default. An observed network path status does not establish whether a task was waiting or whether the host was reachable.
-- **Measurement and follow-up.** [DOFEK-MOBILE-2M](whoop-ble-protocol.md#correlating-an-interrupted-upload) adds the path status already observed at live-task submission to the existing attempt log without changing upload behavior. Compare the next release's logs and recovery outcomes. Treat this field as correlation only because it cannot identify the timeout cause.
+- **Evidence and impact.** Axiom `trpc.slow_request` summaries on Dec 18 recorded one 3,089 ms request with trends and baseline work overlapping the request, and two requests of 880 and 1,626 ms where trends finished near the end. In the latter samples, compute work was short and the request completion gap after compute was 847 and 1,547 ms. No matching sampled traces were reported. Client-visible impact and attribution to any particular section remain unknown. The records do not establish a database cause.
+- **Scope and limitation.** Mobile uses batched tRPC requests. Web uses streamed batches. Existing wait reporting covers the main Overview and findings, but not each independent section. Mobile adds fixed label `overview-trends`, while web keeps `overview`. Both clients add `overview-insights` and `overview-baseline`. These labels report visible waiting segments over 100 ms. They do not link a client wait to a server request or establish exact paint time. See the [mobile Overview](../packages/mobile/app/(tabs)/index.tsx), [web Dashboard](../packages/web/src/pages/Dashboard.tsx), and [display-wait contract](../packages/telemetry/src/display-wait.ts).
+- **Follow-up.** After release, compare mobile section wait buckets from Axiom with web aggregate `client_display_wait` events from PostHog, then compare each with the server timing windows in Axiom. Treat the comparison as approximate because no per-user join or sampled trace links these client waits to server requests.
