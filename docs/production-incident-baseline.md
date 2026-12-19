@@ -559,6 +559,37 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   only, and `stopLoading` with the XCTest failures. Do not record raw
   request URLs or payloads or identifiers.
 
+## 2026-12-19 (UTC) — WHOOP simulator bridge completion stalled in CI
+
+- **Symptoms and impact.** The **Test WHOOP Expo bridge in Simulator** step
+  ran `pnpm --filter dofek-mobile test:ios:bridge 27.2` and failed in CI.
+  The first fatal assertion was
+  `WhoopURLSessionTransportTests.swift:192`:
+  `Asynchronous wait failed: Exceeded timeout of 3 seconds, with unfulfilled expectations: "Background completion delivered".`
+  Impact was limited to the blocked CI run.
+  [Failed job](https://github.com/Asherlc/dofek/actions/runs/50515224936/job/155878930078).
+- **Evidence and cause.** The log showed `startLoading`, then the initial
+  task-state observation 4.36 seconds later without a response marker. The
+  original failure was the background-completion timeout. Restoration
+  assertions were reported under retry with `-999`. A controlled full
+  console pipe blocked the fixture in `startLoading` at `NSLog`/`writev`
+  until the pipe was drained. The
+  fixtures also shared a global URLProtocol handler, and teardown could leave
+  cancellation callbacks pending. Why the hosted runner delayed console
+  output remains unknown.
+- **Fixture fix.** `URLProtocol` handlers are now stored on each request.
+  Diagnostic `NSLog`, task labels, and task-state KVO were removed. The test
+  delegate forwards session callbacks and teardown awaits invalidation for
+  both session types. A teardown regression checks cancellation of an active
+  restored task. See [transport test helpers](../packages/mobile/modules/whoop-ble/ios/BridgeTests/transport-test-helpers.swift),
+  [transport tests](../packages/mobile/modules/whoop-ble/ios/BridgeTests/WhoopURLSessionTransportTests.swift),
+  and [fixture tests](../packages/mobile/modules/whoop-ble/ios/BridgeTests/WhoopURLSessionTransport+FixtureTests.swift).
+- **Validation and follow-up.** Local validation passed 16 macOS XCTest cases
+  in an isolated Darwin Foundation bundle and passed iOS SDK typechecking.
+  On future hosted bridge failures, compare the first failed assertion's
+  source line with session timestamps. The hosted console-delay cause remains
+  unresolved.
+
 ## 2026-12-12 (UTC) — MCP tools/call latency lacked a stage breakdown
 
 - **Evidence.** Between 08:02 and 16:03 UTC, 12 completed MCP `tools/call`
