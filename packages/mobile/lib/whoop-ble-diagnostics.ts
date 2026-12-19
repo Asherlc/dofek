@@ -222,7 +222,9 @@ export class WhoopBleDiagnostics {
         queueWrite.reservationTransactionCount +
         queueWrite.appendMeasurementFailureCount +
         queueWrite.acknowledgeMeasurementFailureCount +
-        queueWrite.reservationMeasurementFailureCount >
+        queueWrite.reservationMeasurementFailureCount +
+        (queueWrite.newReservationBodyWriteCount ?? 0) +
+        (queueWrite.existingReservationBodyWriteCount ?? 0) >
         0
     ) {
       logger.info("whoop-ble", "whoop_queue_write_window", {
@@ -267,6 +269,10 @@ export class WhoopBleDiagnostics {
         reservationCheckpointEmptyReads: queueWrite.reservationCheckpointEmptyReads,
         reservationCheckpointErrorReads: queueWrite.reservationCheckpointErrorReads,
         reservationCheckpointInvalidReads: queueWrite.reservationCheckpointInvalidReads,
+        newReservationBodyWriteCount: queueWrite.newReservationBodyWriteCount,
+        newReservationBodyBytes: queueWrite.newReservationBodyBytes,
+        existingReservationBodyWriteCount: queueWrite.existingReservationBodyWriteCount,
+        existingReservationBodyBytes: queueWrite.existingReservationBodyBytes,
       });
     }
   }

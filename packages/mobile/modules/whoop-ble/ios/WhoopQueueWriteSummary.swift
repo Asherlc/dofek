@@ -99,7 +99,7 @@ struct WhoopQueueWriteSummary {
             }
         }
 
-        private static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
+        fileprivate static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
             let (sum, overflow) = lhs.addingReportingOverflow(rhs)
             return overflow ? Int.max : sum
         }
@@ -108,6 +108,20 @@ struct WhoopQueueWriteSummary {
     private var append = Stage()
     private var acknowledge = Stage()
     private var reservation = Stage()
+    private var newReservationBodyWriteCount = 0
+    private var newReservationBodyBytes = 0
+    private var existingReservationBodyWriteCount = 0
+    private var existingReservationBodyBytes = 0
+
+    mutating func recordUploadBodyWrite(isNewReservation: Bool, byteCount: Int) {
+        if isNewReservation {
+            newReservationBodyWriteCount = Stage.saturatingAdd(newReservationBodyWriteCount, 1)
+            newReservationBodyBytes = Stage.saturatingAdd(newReservationBodyBytes, byteCount)
+        } else {
+            existingReservationBodyWriteCount = Stage.saturatingAdd(existingReservationBodyWriteCount, 1)
+            existingReservationBodyBytes = Stage.saturatingAdd(existingReservationBodyBytes, byteCount)
+        }
+    }
 
     mutating func recordAppend(
         measurement: WhoopSQLiteWriteMeasurement?, sampleCount: Int,
@@ -152,6 +166,10 @@ struct WhoopQueueWriteSummary {
         Self.flatten(append, prefix: "append", includeSampleCount: true, into: &result)
         Self.flatten(acknowledge, prefix: "acknowledge", includeSampleCount: true, into: &result)
         Self.flatten(reservation, prefix: "reservation", includeSampleCount: false, into: &result)
+        result["newReservationBodyWriteCount"] = newReservationBodyWriteCount
+        result["newReservationBodyBytes"] = newReservationBodyBytes
+        result["existingReservationBodyWriteCount"] = existingReservationBodyWriteCount
+        result["existingReservationBodyBytes"] = existingReservationBodyBytes
         return result
     }
 

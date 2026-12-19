@@ -397,32 +397,6 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(try uploader.sampleCount(stream: .realtime), 1)
     }
 
-    func testIMUBodyWriteFailureStillSubmitsRealtimeAndReportsError() throws {
-        var errors: [Error] = []
-        let (uploader, store, transport) = try setup(reportError: { errors.append($0) })
-        try uploader.append(deviceId: "a", samplesByStream: [.imu: rows])
-        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
-        try settle(uploader)
-        let (batch, _) = try XCTUnwrap(store.reserve(stream: .imu))
-        // A directory at the exact output path makes atomic file replacement fail.
-        try uploader.flush(); try settle(uploader)
-        let imuRequest = try XCTUnwrap(transport.requests.first { $0.0.url?.path.contains("inertial") == true })
-        transport.complete(try XCTUnwrap(transport.requests.firstIndex { $0.2 == imuRequest.2 }), status: 500)
-        try settle(uploader)
-        try FileManager.default.removeItem(at: imuRequest.1)
-        try FileManager.default.createDirectory(at: imuRequest.1, withIntermediateDirectories: true)
-        // Leave realtime available while forcing the earlier IMU stream to fail.
-        transport.complete(try XCTUnwrap(transport.requests.firstIndex { $0.0.url?.path.contains("Realtime") == true }), status: 500)
-        try settle(uploader)
-        let before = transport.requests.count
-        let errorsBefore = errors.count
-        try uploader.flush(); try settle(uploader)
-        XCTAssertEqual(transport.requests.count, before + 1)
-        XCTAssertTrue(transport.requests.last?.0.url?.path.contains("Realtime") == true)
-        XCTAssertGreaterThan(errors.count, errorsBefore)
-        XCTAssertEqual(try store.pendingBatches().first { $0.stream == .imu }?.id, batch.id)
-    }
-
     func testBodyWriteFailureWaitsForExistingRetryIntervalWithoutBlockingRealtime() throws {
         var errors: [Error] = []
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
