@@ -1294,6 +1294,20 @@ cause.
   to older runtimes via OTA. After release, check the next DOFEK-MOBILE-1P/3G
   event for same-process phase intervals before attributing a cause.
 
+## 2026-12-19 — DOFEK-MOBILE-1P startup timeline follow-up
+
+- **Symptom and evidence.** A 2.0–2.8 s non-fully-blocking iPhone AppHang was
+  reported on December 18 at 19:12:33 UTC on release `b34a9e968`. The timeline
+  showed foreground at 6,658 ms, a JavaScript marker at 6,912 ms, and focus
+  processing complete at 7,060 ms. These receipts do not establish cause.
+- **Diagnostics and follow-up.** Cause remains unproven. Added first-receipt
+  native startup markers for comparison after a native rebuild, within the
+  same launch. They are diagnostics only. See the
+  [module README](../packages/mobile/modules/app-hang-telemetry/README.md#startup-milestones).
+- **Separate investigation.** DOFEK-MOBILE-3G concerns a delayed December 12
+  MXHangDiagnostic and remains unresolved. Keep it separate from this launch
+  timeline.
+
 ## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
 
 - **Impact and evidence.** The **Run SwiftLint** step for PR #3634 ran
