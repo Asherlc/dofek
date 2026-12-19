@@ -27,6 +27,18 @@ enum AppHangAccessibilityNotification: String {
     case switchControlStatusChanged = "switch_control_status_changed"
 }
 
+/// One-shot startup/activation milestones. The raw value is the stable
+/// event name; the scope-context key appends `_ms`. Only the first
+/// receipt of each milestone is retained for the launch.
+enum AppHangStartupMilestone: String {
+    case firstMainQueueAfterLaunch = "first_main_queue_after_launch"
+    case firstMainQueueAfterBecomeActive = "first_main_queue_after_become_active"
+    case firstWindowBecameVisible = "first_window_became_visible"
+    case firstContentDidAppear = "first_content_did_appear"
+
+    var contextKey: String { "\(rawValue)_ms" }
+}
+
 /// JavaScript startup/foreground phases reported by the JS bridge. The raw
 /// value is the stable kebab-case phase name carried by the breadcrumb;
 /// the scope context keys normalize dashes to underscores and append
@@ -57,20 +69,21 @@ private struct PhaseOffsets {
 /// this type carries no synchronization of its own. Every update carries
 /// the same per-process `launchId` and a monotonic `elapsed_ms` measured
 /// from timeline creation with `ContinuousClock`, which keeps counting
-/// across system sleep. The context snapshot is bounded to 18 keys: the
+/// across system sleep. The context snapshot is bounded to 22 keys: the
 /// launch ID, the three most recent lifecycle timestamps after launch
-/// completion, the current file-template route and its change time, the
-/// last accessibility notification type and time, and the latest
-/// start/end offsets for each JavaScript phase. Launch completion
-/// is measured from the app-delegate baseline and is therefore near
-/// zero, so it is carried only by its breadcrumb. The specific event is
-/// carried by the breadcrumb payload, not duplicated into the context.
+/// completion, the four first-only startup milestone timestamps, the
+/// current file-template route and its change time, the last
+/// accessibility notification type and time, and the latest start/end
+/// offsets for each JavaScript phase. Launch completion is measured
+/// from the app-delegate baseline and is therefore near zero, so it is
+/// carried only by its breadcrumb. The specific event is carried by
+/// the breadcrumb payload, not duplicated into the context.
 final class AppHangTimeline {
     let launchId: String
 
     private let baseline: ContinuousClock.Instant
 
-    private var lifecycleMilliseconds: [String: Int] = [:]
+    private var nativeMilliseconds: [String: Int] = [:]
     private var currentRoute: String?
     private var routeChangedMilliseconds: Int?
     private var lastAccessibilityNotification: String?
@@ -91,10 +104,25 @@ final class AppHangTimeline {
         // near-zero offset from the app-delegate baseline adds no scope
         // information, so it is omitted from the context.
         if event != .didFinishLaunching {
-            lifecycleMilliseconds[event.contextKey] = elapsed
+            nativeMilliseconds[event.contextKey] = elapsed
         }
 
         return makeUpdate(event: event.rawValue, elapsedMilliseconds: elapsed)
+    }
+
+    /// Records the first receipt of a startup milestone. Later repeats
+    /// return `nil` and leave the original offset unchanged.
+    func recordStartupMilestone(
+        _ milestone: AppHangStartupMilestone,
+        at receipt: ContinuousClock.Instant
+    ) -> AppHangTimelineUpdate? {
+        guard nativeMilliseconds[milestone.contextKey] == nil else {
+            return nil
+        }
+
+        let elapsed = elapsedMilliseconds(at: receipt)
+        nativeMilliseconds[milestone.contextKey] = elapsed
+        return makeUpdate(event: milestone.rawValue, elapsedMilliseconds: elapsed)
     }
 
     /// Records an Expo Router file-template route. Returns `nil` for an
@@ -185,7 +213,7 @@ final class AppHangTimeline {
 
     private func contextSnapshot() -> [String: Any] {
         var context: [String: Any] = ["launch_id": launchId]
-        for (key, value) in lifecycleMilliseconds {
+        for (key, value) in nativeMilliseconds {
             context[key] = value
         }
         if let currentRoute {

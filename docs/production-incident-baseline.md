@@ -1294,6 +1294,20 @@ cause.
   to older runtimes via OTA. After release, check the next DOFEK-MOBILE-1P/3G
   event for same-process phase intervals before attributing a cause.
 
+## 2026-12-19 — DOFEK-MOBILE-1P startup timeline follow-up
+
+- **Symptom and evidence.** A 2.0–2.8 s non-fully-blocking iPhone AppHang was
+  reported on December 18 at 19:12:33 UTC on release `b34a9e968`. The timeline
+  showed foreground at 6,658 ms, a JavaScript marker at 6,912 ms, and focus
+  processing complete at 7,060 ms. These receipts do not establish cause.
+- **Diagnostics and follow-up.** Cause remains unproven. Added first-receipt
+  native startup markers for comparison after a native rebuild, within the
+  same launch. They are diagnostics only. See the
+  [module README](../packages/mobile/modules/app-hang-telemetry/README.md#startup-milestones).
+- **Separate investigation.** DOFEK-MOBILE-3G concerns a delayed December 12
+  MXHangDiagnostic and remains unresolved. Keep it separate from this launch
+  timeline.
+
 ## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
 
 - **Impact and evidence.** The **Run SwiftLint** step for PR #3634 ran
@@ -44836,3 +44850,9 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** The December 18 `calendar.weekListV2` slow request recorded 848 ms total and 838 ms in the handler, with three ClickHouse reads. Candidate selection, visibility filtering, and concurrent enrichment were not separately measured. User impact is unknown.
 - **Cause.** Unresolved. Existing evidence does not establish which request stage accounted for the unmeasured time.
 - **Change and follow-up.** Add numeric per-procedure stage durations for week list requests without changing query or access behavior. After release, compare the stage durations with request totals and read timings before considering behavior changes.
+
+## 2026-12-19 (UTC) — Overview batch timings left section waits unknown
+
+- **Evidence and impact.** Axiom `trpc.slow_request` summaries on Dec 18 recorded one 3,089 ms request with trends and baseline work overlapping the request, and two requests of 880 and 1,626 ms where trends finished near the end. In the latter samples, compute work was short and the request completion gap after compute was 847 and 1,547 ms. No matching sampled traces were reported. Client-visible impact and attribution to any particular section remain unknown. The records do not establish a database cause.
+- **Scope and limitation.** Mobile uses batched tRPC requests. Web uses streamed batches. Existing wait reporting covers the main Overview and findings, but not each independent section. Mobile adds fixed label `overview-trends`, while web keeps `overview`. Both clients add `overview-insights` and `overview-baseline`. These labels report visible waiting segments over 100 ms. They do not link a client wait to a server request or establish exact paint time. See the [mobile Overview](../packages/mobile/app/(tabs)/index.tsx), [web Dashboard](../packages/web/src/pages/Dashboard.tsx), and [display-wait contract](../packages/telemetry/src/display-wait.ts).
+- **Follow-up.** After release, compare mobile section wait buckets from Axiom with web aggregate `client_display_wait` events from PostHog, then compare each with the server timing windows in Axiom. Treat the comparison as approximate because no per-user join or sampled trace links these client waits to server requests.
