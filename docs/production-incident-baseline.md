@@ -44705,6 +44705,19 @@ new native release check one report and test on a physical iPhone before drawing
 conclusions. See the [whoop-ble module README](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
 for details on reading a single snapshot.
 
+## 2026-12-19 (UTC) — DOFEK-MOBILE-2Q follow-up
+
+- **Evidence and impact.** After #3744, overlapping anonymous snapshots showed
+  unavailable checkpoint reads despite valid page measurements. The
+  [DOFEK-MOBILE-2Q issue](https://east-bay-software.sentry.io/issues/7852012407/)
+  remains a disk-write warning; no data loss is confirmed.
+- **Cause and scope.** The cause remains unresolved. This follow-up adds
+  telemetry only and does not change queue or checkpoint behavior.
+- **Follow-up.** Verify the new upload-body write measurements after the next
+  native release. Interpret each event as one cumulative snapshot, which can
+  overlap another snapshot. See the module's
+  [TestFlight queue-write diagnostics](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics).
+
 ## 2026-12-17 (UTC) — Slow Overview nutrition reads
 
 - **Evidence.** Six successful mixed requests waited for Overview on `d0e37365a`, including #3720. These are unsampled Axiom logs. The first request finished at 02:32:38.494 UTC after 4,383 ms total. Its compute stage took 4,226 ms and nutrition read took 4,063 ms. Across the six reads, nutrition took 2,053–4,063 ms. No matching sampled trace was found, and there is no evidence of another memory kill.

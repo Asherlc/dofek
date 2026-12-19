@@ -236,6 +236,10 @@ const WhoopBufferCheckpointSchema = z.object({
       reservationCheckpointEmptyReads: DiagnosticCountSchema.optional(),
       reservationCheckpointErrorReads: DiagnosticCountSchema.optional(),
       reservationCheckpointInvalidReads: DiagnosticCountSchema.optional(),
+      newReservationBodyWriteCount: DiagnosticCountSchema.optional(),
+      newReservationBodyBytes: DiagnosticCountSchema.optional(),
+      existingReservationBodyWriteCount: DiagnosticCountSchema.optional(),
+      existingReservationBodyBytes: DiagnosticCountSchema.optional(),
       nativeBuild: z.string().min(1).optional(),
     })
     .optional(),

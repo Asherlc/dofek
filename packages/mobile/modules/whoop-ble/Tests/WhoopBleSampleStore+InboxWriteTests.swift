@@ -102,11 +102,13 @@ extension WhoopBleSampleStoreTests {
 
         func deliver(_ stream: WhoopUploadStream) throws {
             let (batch, bodyData) = try XCTUnwrap(store.reserve(stream: stream))
-            let (file, _) = try WhoopUploadBody.write(
+            let (file, _, uploadBytes) = try WhoopUploadBody.write(
                 bodyData, to: queueDirectory.appendingPathComponent(batch.id),
                 gzipSupported: true, writeIntervalBegin: nil, reportCompressionError: { XCTFail($0.localizedDescription) }
             )
-            bodyBytes += try XCTUnwrap(file.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+            let fileSize = try XCTUnwrap(file.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+            XCTAssertEqual(fileSize, uploadBytes)
+            bodyBytes += fileSize
             let didAcknowledge = try store.acknowledge(id: batch.id, generation: batch.generation)
             try XCTUnwrap(didAcknowledge ? () : nil, "Expected acknowledgment for batch \(batch.id)")
             try FileManager.default.removeItem(at: file)

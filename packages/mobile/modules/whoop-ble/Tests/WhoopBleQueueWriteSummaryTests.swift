@@ -3,6 +3,77 @@ import XCTest
 @testable import WhoopBLE
 
 extension WhoopBleBackgroundUploaderTests {
+    func testIMUBodyWriteFailureStillSubmitsRealtimeAndReportsError() throws {
+        var errors: [Error] = []
+        let (uploader, store, transport) = try setup(reportError: { errors.append($0) })
+        try uploader.append(deviceId: "a", samplesByStream: [.imu: rows])
+        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
+        try settle(uploader)
+        let (batch, _) = try XCTUnwrap(store.reserve(stream: .imu))
+        // A directory at the exact output path makes atomic file replacement fail.
+        try uploader.flush(); try settle(uploader)
+        let imuRequest = try XCTUnwrap(transport.requests.first { $0.0.url?.path.contains("inertial") == true })
+        transport.complete(try XCTUnwrap(transport.requests.firstIndex { $0.2 == imuRequest.2 }), status: 500)
+        try settle(uploader)
+        try FileManager.default.removeItem(at: imuRequest.1)
+        try FileManager.default.createDirectory(at: imuRequest.1, withIntermediateDirectories: true)
+        // Leave realtime available while forcing the earlier IMU stream to fail.
+        transport.complete(try XCTUnwrap(transport.requests.firstIndex { $0.0.url?.path.contains("Realtime") == true }), status: 500)
+        try settle(uploader)
+        let before = transport.requests.count
+        let errorsBefore = errors.count
+        let writesBefore = try queueWriteSummary(uploader)
+        try uploader.flush(); try settle(uploader)
+        XCTAssertEqual(transport.requests.count, before + 1)
+        XCTAssertTrue(transport.requests.last?.0.url?.path.contains("Realtime") == true)
+        XCTAssertGreaterThan(errors.count, errorsBefore)
+        XCTAssertEqual(try store.pendingBatches().first { $0.stream == .imu }?.id, batch.id)
+        let writesAfter = try queueWriteSummary(uploader)
+        XCTAssertEqual(try queueWriteValue(writesAfter, "newReservationBodyWriteCount"),
+                       try queueWriteValue(writesBefore, "newReservationBodyWriteCount"))
+        XCTAssertEqual(try queueWriteValue(writesAfter, "existingReservationBodyWriteCount"),
+                       try queueWriteValue(writesBefore, "existingReservationBodyWriteCount") + 1)
+        let successfulFile = try XCTUnwrap(transport.requests.last?.1)
+        XCTAssertEqual(try queueWriteValue(writesAfter, "existingReservationBodyBytes") -
+                       queueWriteValue(writesBefore, "existingReservationBodyBytes"),
+                       try XCTUnwrap(successfulFile.resourceValues(forKeys: [.fileSizeKey]).fileSize))
+    }
+
+    func testUploadBodyWriteCountersSplitNewReservationsFromExistingAndSaturate() {
+        var summary = WhoopQueueWriteSummary()
+        summary.recordUploadBodyWrite(isNewReservation: true, byteCount: 17)
+        summary.recordUploadBodyWrite(isNewReservation: false, byteCount: 23)
+
+        XCTAssertEqual(summary.asDictionary["newReservationBodyWriteCount"], 1)
+        XCTAssertEqual(summary.asDictionary["newReservationBodyBytes"], 17)
+        XCTAssertEqual(summary.asDictionary["existingReservationBodyWriteCount"], 1)
+        XCTAssertEqual(summary.asDictionary["existingReservationBodyBytes"], 23)
+
+        summary.recordUploadBodyWrite(isNewReservation: true, byteCount: Int.max)
+        XCTAssertEqual(summary.asDictionary["newReservationBodyBytes"], Int.max)
+    }
+
+    func testUploadBodyReportsWrittenBytesForCompressedAndPlainFiles() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let body = Data(String(repeating: "body", count: 500).utf8)
+
+        let (compressedFile, isGzip, compressedBytes) = try WhoopUploadBody.write(
+            body, to: directory.appendingPathComponent("compressed"), gzipSupported: true,
+            writeIntervalBegin: nil, reportCompressionError: { XCTFail($0.localizedDescription) })
+        XCTAssertTrue(isGzip)
+        XCTAssertEqual(compressedBytes, try Data(contentsOf: compressedFile).count)
+        XCTAssertLessThan(compressedBytes, body.count)
+
+        let (plainFile, plainIsGzip, plainBytes) = try WhoopUploadBody.write(
+            body, to: directory.appendingPathComponent("plain"), gzipSupported: false,
+            writeIntervalBegin: nil, reportCompressionError: { XCTFail($0.localizedDescription) })
+        XCTAssertFalse(plainIsGzip)
+        XCTAssertEqual(plainBytes, body.count)
+        XCTAssertEqual(plainBytes, try Data(contentsOf: plainFile).count)
+    }
+
     func queueWriteSummary(_ uploader: WhoopBleBackgroundUploader) throws -> [String: Any] {
         try XCTUnwrap(try uploader.diagnostics()["queueWriteSummary"] as? [String: Any])
     }
@@ -79,6 +150,9 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(try queueWriteValue(summary, "acknowledgeTransactionCount"), 1)
         XCTAssertEqual(try queueWriteValue(summary, "acknowledgeSampleCount"), 1)
         XCTAssertGreaterThan(try queueWriteValue(summary, "acknowledgeWalPagesWritten"), 0)
+        XCTAssertEqual(try queueWriteValue(summary, "newReservationBodyWriteCount"), 1)
+        XCTAssertGreaterThan(try queueWriteValue(summary, "newReservationBodyBytes"), 0)
+        XCTAssertEqual(try queueWriteValue(summary, "existingReservationBodyWriteCount"), 0)
         if sqlite3_libversion_number() >= 3_053_000 {
             XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointUnavailableReads"), 0)
             XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointUnsupportedReads"), 0)
@@ -96,6 +170,20 @@ extension WhoopBleBackgroundUploaderTests {
             XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointFullObservations"), 0)
             XCTAssertEqual(try queueWriteValue(summary, "reservationCheckpointNotFullObservations"), 0)
         }
+    }
+
+    func testPreviouslyReservedBatchCountsAsExistingReservationBodyWrite() throws {
+        let (uploader, store, transport) = try setup()
+        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
+        _ = try store.reserve(stream: .realtime)
+        try uploader.flush()
+        try settle(uploader)
+
+        let summary = try queueWriteSummary(uploader)
+        XCTAssertEqual(try queueWriteValue(summary, "newReservationBodyWriteCount"), 0)
+        XCTAssertEqual(try queueWriteValue(summary, "existingReservationBodyWriteCount"), 1)
+        XCTAssertGreaterThan(try queueWriteValue(summary, "existingReservationBodyBytes"), 0)
+        XCTAssertEqual(transport.requests.count, 1)
     }
 
     func testNormalAppendRecordsKnownNotFullCheckpointWhenSupported() throws {

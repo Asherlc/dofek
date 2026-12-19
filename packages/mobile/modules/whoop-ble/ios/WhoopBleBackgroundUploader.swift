@@ -292,19 +292,22 @@ final class WhoopBleBackgroundUploader: NSObject {
                 let count = try store.queuedCount(stream: stream, limit: stream.batchLimit)
                 let since = lastSubmission[stream] ?? firstArrival[stream] ?? now()
                 guard count >= stream.batchLimit || partial || now().timeIntervalSince(since) >= 30 else { continue }
+                var createdReservation = false
                 guard let reservation = try measureWhoopQueueWrite(.reserveBatch, begin: writeIntervalBegin, {
                     try store.reserve(stream: stream, reportWrites: { measurement in
+                        createdReservation = true
                         self.queueWriteSummary.recordReservation(measurement: measurement,
                             checkpointObservation: self.store.checkpointObservation(for: measurement)) })
                 }) else { continue }
                 let batch = reservation.batch
                 let identity = identity(batch)
                 guard !active.contains(identity) || refreshActive else { continue }
-                let (request, file) = try WhoopUploadRequest.prepare(WhoopUploadRequest.Submission(
+                let (request, file, uploadBytes) = try WhoopUploadRequest.prepare(WhoopUploadRequest.Submission(
                     serverURL: binding.serverURL, route: stream.route, token: token, headers: headers,
                     body: reservation.body, directory: directory, identity: identity,
                     gzipSupported: gzipSupport[stream] == true, writeIntervalBegin: writeIntervalBegin,
                     reportCompressionError: { self.record($0) }))
+                queueWriteSummary.recordUploadBodyWrite(isNewReservation: createdReservation, byteCount: uploadBytes)
                 submissionSequence += 1
                 guard transport.start(request: request, file: file, identity: identity, attempt: submissionSequence) else { continue }
                 active.insert(identity); lastSubmission[stream] = now()
