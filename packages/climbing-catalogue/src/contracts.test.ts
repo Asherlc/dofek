@@ -270,3 +270,64 @@ describe("catalogue contracts", () => {
     expect(contracts.catalogueSourceResultSchema.parse(result)).toEqual(result);
   });
 });
+
+describe("discovery contracts", () => {
+  const area = {
+    externalId: "north-face",
+    name: "North Face",
+    scope: "area" as const,
+    coordinates: null,
+    url: "https://openbeta.io/area/north-face",
+    ancestors: ["USA", "Yosemite"],
+  };
+  it("normalizes names and preserves attributed area results even when incomplete", () => {
+    expect(contracts.areaNameSchema.parse("  North Face  ")).toBe(area.name);
+    expect(
+      contracts.validateAreaResult("openbeta", {
+        areas: [{ ...area, name: "  North Face  " }],
+        complete: false,
+      }),
+    ).toEqual({ areas: [area], complete: false });
+  });
+  it.each([
+    "https://example.org/area/north-face",
+    "https://user@openbeta.io/area/north-face",
+    "https://:pass@openbeta.io/area/north-face",
+  ])("rejects an untrusted URL anywhere in an area page: %s", (url) => {
+    expect(() =>
+      contracts.validateAreaResult("openbeta", { areas: [area, { ...area, url }], complete: true }),
+    ).toThrow(/provider in catalogue area URL/);
+  });
+  it.each([{ externalId: "" }, { name: "   " }, { ancestors: [""] }, { scope: "climb" }])(
+    "requires usable area identity and ancestry: %j",
+    (invalid) => {
+      expect(
+        contracts.catalogueAreaResultSchema.safeParse({
+          areas: [{ ...area, ...invalid }],
+          complete: true,
+        }).success,
+      ).toBe(false);
+    },
+  );
+  it("accepts positive metre radii through 50 km inclusive", () => {
+    const centre = { latitude: 0, longitude: -180 };
+    for (const radiusMeters of [1, 50000]) {
+      const input = { ...centre, radiusMeters };
+      expect(contracts.nearbySchema.parse(input)).toEqual(input);
+    }
+    for (const radiusMeters of [0, 50001])
+      expect(contracts.nearbySchema.safeParse({ ...centre, radiusMeters }).success).toBe(false);
+  });
+  it("retains numbered pitch grades with trimmed values and rejects unusable observations", () => {
+    const pitch = { pitchNumber: 3, grades: { yds: " 5.10a " } };
+    const schema = contracts.catalogueCandidateSchema;
+    expect(schema.parse({ ...candidate, pitches: [pitch] }).pitches).toEqual([
+      { pitchNumber: 3, grades: { yds: "5.10a" } },
+    ]);
+    for (const invalid of [{ pitchNumber: 0 }, { pitchNumber: 1.5 }, { grades: { yds: "  " } }]) {
+      expect(schema.safeParse({ ...candidate, pitches: [{ ...pitch, ...invalid }] }).success).toBe(
+        false,
+      );
+    }
+  });
+});

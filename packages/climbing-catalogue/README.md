@@ -59,6 +59,65 @@ and `name`, `scope: "area" | "climb"`, and nullable
 `coordinates: { latitude, longitude }`. Area coordinates and route coordinates
 remain distinct observations.
 
+## Discover areas and routes
+
+Use the same `search` instance for public discovery. Nearby search accepts
+decimal degrees and a positive radius in metres up to 50,000. It returns areas.
+Select an area before requesting its direct routes.
+
+```ts
+const nearby = await search.searchNearby(37.73059, -119.619, 1000);
+const sources = await search.searchAreas("Manure Pile Buttress");
+for (const source of sources) {
+  if (source.status !== "ok") continue;
+  const area = source.areas[0];
+  if (!area) continue;
+  const routes = await search.getAreaRoutes(source.providerId, area.externalId);
+  if (routes.status === "ok") {
+    for (const route of routes.candidates) {
+      console.log(route.providerId, route.url, route.grade, route.pitches);
+    }
+  }
+}
+```
+
+Both area searches return one result per configured adapter in input order.
+`getAreaRoutes` returns one result for the specified provider. Each result
+identifies the provider. Check `status` before reading its data.
+
+- `ok` carries `areas` or `candidates` with `searchArea`. Check `complete` even
+  when the list is empty. Areas include the native ID, URL, name, root-to-parent
+  labels and nullable area coordinates. These candidates have no identity
+  confidence until matched against a seed.
+- `unsupported` means the capability or requested provider is unavailable.
+  Other adapters can continue implementing only `search`.
+- `failed` carries the provider error. Successful results from other providers
+  remain available. Invalid area names or nearby inputs reject before dispatch.
+
+[Mountain Project](src/mountain-project.ts) uses one
+[search request](https://www.mountainproject.com/api/v2/search?q=Yosemite&from=0)
+(POST with type `Area`) or one
+[area read](https://www.mountainproject.com/api/v2/areas/105734057).
+It lists direct route children only. No verified radius query is available.
+The observed [multi-pitch route JSON](https://www.mountainproject.com/api/v2/routes/105833505)
+provides a pitch count and a summary grade, which cannot establish pitch grades.
+
+[OpenBeta](src/openbeta.ts) uses the [GraphQL API](https://api.openbeta.io)
+for `areas`, `cragsWithin` and `area`. Nearby results always report
+`complete: false`. One viewport is filtered by great-circle distance from the
+area coordinates. The viewport clips at ±180° longitude and approximates its
+width using latitude, so it can miss areas across the date line or near the poles.
+Each area search returns at most 25 areas per provider. Route reads stop at
+200 direct climbs. OpenBeta checks area metadata first and skips expansion of
+non-leaf or oversized areas. Neither adapter recursively descends into subareas.
+
+OpenBeta [published pitches](https://github.com/OpenBeta/openbeta-graphql/blob/develop/src/graphql/schema/Climb.gql)
+appear in optional `candidate.pitches` in ascending `pitchNumber` order with
+literal grade-system keys in `grades`. Missing, ungraded, nonpositive or
+ambiguously repeated graded numbers are omitted. Gaps remain. A climb point
+that repeats its parent's coordinates is left unknown. The parent retains its
+area-scoped position.
+
 ## Source area context
 
 Area locations may include optional `context` with a source URL, nullable literal
@@ -153,6 +212,30 @@ guide says API access requires a legal agreement. The personal Logbook Read API
 remains a separate, account-scoped source for an owner's ascents. See the
 [usage policy](https://www.thecrag.com/en/terms), [API integration guide](https://www.thecrag.com/en/article/extend),
 and [personal logbook API](https://www.thecrag.com/en/article/logbookreadapi).
+
+### Personal theCrag ascents
+
+```ts
+import { TheCragLogbookClient } from "@dofek/climbing-catalogue/thecrag";
+
+const logbook = new TheCragLogbookClient(fetch, personalKey);
+const page = await logbook.fetchPage(1);
+```
+
+The [personal API](https://www.thecrag.com/article/logbookreadapi) grants
+read access to the active supporter's own logbook, including private notes.
+The owner supplies the key. Each call reads one page with an optional
+`{ since, signal }`, where `since` is an exclusive Unix timestamp in seconds.
+Check `page`, `perPage` and `numberAscents` before requesting more. Calls count
+against the owner's weekly budget.
+
+The [client](src/thecrag.ts) sends the key only in the request header, refuses
+redirects and requests no caching. Use a trusted transport that never logs
+headers or bodies. `fetchPage` returns account ID, pagination and ascent summaries
+with ID, epoch, date and route ID, name and grade. Only the explicit
+`fetchPrivatePage` import returns full ascent records, which may contain notes.
+Treat both results as private. Keep any cache scoped to the owner and connection.
+Neither method registers a search adapter or forwards data to another provider.
 
 ## Pure matching and schemas
 

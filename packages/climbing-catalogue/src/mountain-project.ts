@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { cataloguePlainText } from "./area-context.ts";
 import {
+  areaNameSchema,
+  type CatalogueAreaResult,
   type CatalogueCandidate,
   type CatalogueLocation,
   type CatalogueSearchResult,
@@ -60,6 +62,28 @@ const areaSchema = z.object({
   access_notes: z.array(z.object({ title: z.string().min(1), html: z.string() })),
   route_type_counts: z.record(z.string(), z.number().int().nonnegative()),
 });
+const areaHit = z.object({
+  id: z.string().regex(/^areas\.\d+$/),
+  title: z.string().trim().min(1),
+  type: z.literal("Area"),
+  location: coordinates.nullish(),
+  breadcrumbs: z.string().nullish(),
+  url: z.url(),
+});
+const routeChild = z.object({
+  type: z.literal("Route"),
+  id: z.number().int().positive(),
+  title: z.string().trim().min(1),
+  difficulty: z.string().nullish(),
+  route_types: z.array(z.string()),
+});
+const routeList = areaSchema.extend({
+  is_leaf: z.boolean(),
+  children: z.array(z.union([routeChild, z.object({ type: z.literal("Area") })])),
+});
+function ancestry(breadcrumbs?: string | null) {
+  return breadcrumbs?.split(" > ").filter(Boolean) ?? [];
+}
 function areaLocation(area: z.infer<typeof areaSchema>): CatalogueLocation {
   const sections: NonNullable<CatalogueLocation["context"]>["sections"] = [];
   for (const key of ["sections", "access_notes"] as const) {
@@ -160,6 +184,89 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
     return area.data;
   }
 
+  #searchPage(name: string, from: number, type: "Route" | "Area") {
+    return this.#request(`${origin}/api/v2/search?q=${encodeURIComponent(name)}&from=${from}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ types: [type], filter: [], sort: [] }),
+    });
+  }
+
+  async searchAreas(name: string): Promise<CatalogueAreaResult> {
+    const page = searchSchema
+      .extend({ hits: z.array(z.object({ _source: areaHit })) })
+      .parse(await this.#searchPage(areaNameSchema.parse(name), 0, "Area"));
+    const areas = page.hits.slice(0, 25).map(({ _source: hit }) => {
+      const externalId = hit.id.slice(6);
+      const url = new URL(hit.url);
+      if (
+        url.origin !== origin ||
+        url.username ||
+        url.password ||
+        !url.pathname.startsWith(`/area/${externalId}/`)
+      )
+        throw new Error("Inconsistent Mountain Project area identity.");
+      return {
+        externalId,
+        url: hit.url,
+        name: hit.title,
+        scope: "area" as const,
+        coordinates: position(hit.location),
+        ancestors: ancestry(hit.breadcrumbs),
+      };
+    });
+    return {
+      areas,
+      complete:
+        page.total.relation === "eq" &&
+        areas.length === page.total.value &&
+        new Set(areas.map((area) => area.externalId)).size === areas.length,
+    };
+  }
+
+  async getAreaRoutes(areaId: string): Promise<CatalogueSearchResult> {
+    if (!/^[1-9]\d*$/.test(areaId)) throw new Error("Mountain Project area ID must be numeric.");
+    const area = routeList.parse(await this.#request(`${origin}/api/v2/areas/${areaId}`));
+    if (String(area.id) !== areaId) throw new Error("Unexpected Mountain Project area identity.");
+    const searchArea = areaLocation(area);
+    const names = ancestry(area.breadcrumbs);
+    const locations = names.map(
+      (name, index): CatalogueLocation => ({
+        name,
+        scope: "area",
+        coordinates: null,
+        externalId:
+          area.parent && index === names.length - 1 && name === area.parent.name
+            ? String(area.parent.id)
+            : null,
+      }),
+    );
+    locations.push(searchArea);
+    const candidates = area.children
+      .filter((child) => child.type === "Route")
+      .slice(0, 200)
+      .map((route) =>
+        catalogueCandidateSchema.parse({
+          providerId: this.providerId,
+          externalId: String(route.id),
+          url: `${origin}/route/${route.id}`,
+          name: route.title,
+          kind: route.route_types.includes("Boulder") ? "boulder" : "route",
+          setting: "outdoor",
+          grade: route.difficulty ?? null,
+          angle: null,
+          tags: tags(route.route_types),
+          locations,
+        }),
+      );
+    const complete =
+      area.is_leaf &&
+      candidates.length === area.children.length &&
+      candidates.length === area.route_type_counts.total &&
+      new Set(candidates.map((route) => route.externalId)).size === candidates.length;
+    return { searchArea, candidates, complete };
+  }
+
   async search(seed: CatalogueSeed): Promise<CatalogueSearchResult> {
     const reference = seed.references?.find(
       (reference) => reference.providerId === this.providerId,
@@ -216,7 +323,7 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
         const locations = [areaLocation(local)];
         if (local.parent && local.parent.id !== local.id)
           locations.unshift(areaLocation(await this.#area(String(local.parent.id))));
-        const names = (local.breadcrumbs ?? "").split(" > ").filter(Boolean);
+        const names = ancestry(local.breadcrumbs);
         const prefix = local.parent ? names.slice(0, -1) : names;
         candidate.locations = [
           ...prefix.map(
@@ -244,14 +351,7 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
       const current = pending.shift();
       if (!current) break;
       const parsed = searchSchema.safeParse(
-        await this.#request(
-          `${origin}/api/v2/search?q=${encodeURIComponent(current.name)}&from=${current.from}`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ types: ["Route"], filter: [], sort: [] }),
-          },
-        ),
+        await this.#searchPage(current.name, current.from, "Route"),
       );
       if (!parsed.success)
         throw new Error(

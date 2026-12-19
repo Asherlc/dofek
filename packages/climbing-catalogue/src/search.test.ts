@@ -308,3 +308,66 @@ describe("ClimbingCatalogueSearch", () => {
     );
   });
 });
+
+describe("area discovery", () => {
+  const search = async () => ({ complete: true, candidates: [] });
+  it("keeps partial successes, provider failures and unsupported operations distinct", async () => {
+    const catalogue = new ClimbingCatalogueSearch([
+      { providerId: "openbeta", search, searchAreas: async () => ({ areas: [], complete: false }) },
+      {
+        providerId: "mountain-project",
+        search,
+        searchAreas: async () => {
+          throw new Error("offline");
+        },
+      },
+      { providerId: "kaya", search },
+    ]);
+    expect(await catalogue.searchAreas("Rock")).toEqual([
+      { providerId: "openbeta", status: "ok", areas: [], complete: false },
+      { providerId: "mountain-project", status: "failed", error: expect.any(Error) },
+      { providerId: "kaya", status: "unsupported" },
+    ]);
+    expect(await catalogue.searchNearby(0, 0, 100)).toMatchObject([
+      { status: "unsupported" },
+      { status: "unsupported" },
+      { status: "unsupported" },
+    ]);
+    expect(await catalogue.getAreaRoutes("thecrag", "42")).toEqual({
+      providerId: "thecrag",
+      status: "unsupported",
+    });
+  });
+  it("checks the requested provider and native area before returning routes", async () => {
+    const catalogue = new ClimbingCatalogueSearch([
+      {
+        providerId: "openbeta",
+        search,
+        getAreaRoutes: async () => {
+          throw Error("wrong provider");
+        },
+      },
+      {
+        providerId: "kaya",
+        search,
+        getAreaRoutes: async () => ({
+          candidates: [native],
+          complete: true,
+          searchArea: { scope: "area", name: "Rock", externalId: "42", coordinates: null },
+        }),
+      },
+    ]);
+    expect(await catalogue.getAreaRoutes("kaya", "42")).toMatchObject({
+      status: "ok",
+      providerId: "kaya",
+      candidates: [native],
+    });
+    expect(await catalogue.getAreaRoutes("kaya", "43")).toMatchObject({ status: "failed" });
+  });
+  it("rejects invalid input before dispatch", async () => {
+    const catalogue = new ClimbingCatalogueSearch([]);
+    await expect(catalogue.searchNearby(-91, 0, 100)).rejects.toThrow();
+    await expect(catalogue.searchNearby(0, 0, 0)).rejects.toThrow();
+    await expect(catalogue.searchAreas("  ")).rejects.toThrow();
+  });
+});

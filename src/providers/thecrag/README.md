@@ -6,7 +6,9 @@ It uses native fetch through the shared provider HTTP boundary. Both clients
 collect a concealed personal key and disclose active supporter status and
 private-note access; old public-profile connections must reconnect.
 
-The [client](client.ts) validates paginated responses, and the [mapper](mapping.ts)
+The [client](client.ts) uses the shared [private logbook reader](../../../packages/climbing-catalogue/src/thecrag.ts)
+to validate pages and preserve full ascent records for import. Dofek supplies
+the scoped transport, diagnostics and authentication error mapping. The [mapper](mapping.ts)
 produces canonical climbing logs with stable ascent IDs. The
 [progress store](progress.ts) scopes source-epoch cursors to user, remote account
 and connection identity. All pages validate before [persistence](persistence.ts),

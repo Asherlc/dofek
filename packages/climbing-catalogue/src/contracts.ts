@@ -80,6 +80,14 @@ export const catalogueCandidateSchema = z
     setting: z.enum(["indoor", "outdoor"]).nullable(),
     locations: z.array(catalogueLocationSchema),
     grade: z.string().nullable(),
+    pitches: z
+      .array(
+        z.strictObject({
+          pitchNumber: z.number().int().positive(),
+          grades: z.record(z.string(), z.string().trim().min(1)),
+        }),
+      )
+      .optional(),
     angle: numericWallAngleSchema.nullable(),
     tags: z.array(catalogueTagSchema),
     ...identityEvidence,
@@ -134,7 +142,42 @@ export type CatalogueSearchResult = z.infer<typeof catalogueSearchResultSchema>;
 
 export type CatalogueSourceResult = z.infer<typeof catalogueSourceResultSchema>;
 export type CatalogueMatch = CatalogueSourceResult["matches"][number];
+
+export const catalogueAreaResultSchema = z.strictObject({
+  areas: z.array(
+    z.strictObject({
+      externalId: z.string().min(1),
+      name: z.string().trim().min(1),
+      scope: z.literal("area"),
+      coordinates: gpsCoordinatesSchema.nullable(),
+      url: z.url(),
+      ancestors: z.array(z.string().min(1)),
+    }),
+  ),
+  complete: z.boolean(),
+});
+export type CatalogueAreaResult = z.infer<typeof catalogueAreaResultSchema>;
+export function validateAreaResult(providerId: CatalogueProviderId, result: CatalogueAreaResult) {
+  const parsed = catalogueAreaResultSchema.parse(result);
+  for (const area of parsed.areas) {
+    const url = new URL(area.url);
+    if (url.origin !== origins[providerId] || url.username || url.password)
+      throw new Error("Unexpected provider in catalogue area URL.");
+  }
+  return parsed;
+}
+export const areaNameSchema = z.string().trim().min(1);
+export const nearbySchema = gpsCoordinatesSchema.extend({
+  radiusMeters: z.number().positive().max(50000),
+});
 export interface ClimbingCatalogueAdapter {
+  searchNearby?(
+    latitude: number,
+    longitude: number,
+    radiusMeters: number,
+  ): Promise<CatalogueAreaResult>;
+  searchAreas?(name: string): Promise<CatalogueAreaResult>;
+  getAreaRoutes?(areaId: string): Promise<CatalogueSearchResult>;
   readonly providerId: CatalogueProviderId;
   search(
     seed: CatalogueSeed,
