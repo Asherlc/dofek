@@ -416,6 +416,17 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   have a successful status check. The [timing serializer](../packages/server/src/trpc-timing.ts)
   places these fields under `syncStatus` and omits skipped steps.
   No identifiers, progress values or messages are added.
+- Slow `calendar.weekListV2` summaries may include a `weekListV2` JSON object
+  in `procedures`, with numeric stage durations from the
+  [calendar repository](../packages/server/src/repositories/activities-calendar-repository.ts).
+  `selectionMs` measures deduplication, sorting and page selection.
+  `activeRowsMs` includes `visibilityMs`. Active rows and hidden rows run
+  concurrently, as do the active and hidden grouping stages. Within
+  `activeGroupsMs`, route previews, source locations (including preference
+  lookup), and log sessions run concurrently. `mapReadinessMs` follows those
+  three enrichment steps. Durations overlap and should not be added to estimate
+  request time. Fields for unrun hidden branches are omitted. No activity
+  identifiers or input data are recorded.
 - The record is a snapshot taken at HTTP response finish, or at connection
   close for a `closedBeforeFinish` record. It does not wait
   for reads that are still outstanding, and a read that completes after

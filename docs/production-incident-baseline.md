@@ -44845,6 +44845,12 @@ on recurrence. The cause and frequency remain open.
 - **Fix.** The regression test now schedules its 50, 100, and 250 ms checks from one queue-side time anchor, with the disconnect between checks and before the original deadline.
 - **Remaining risk and follow-up.** Hosted queue scheduling can still vary. Verify the focused test and the WHOOP BLE Swift CI job after this change.
 
+## 2026-12-19 (UTC) — Activity list stage attribution unresolved
+
+- **Evidence and impact.** The December 18 `calendar.weekListV2` slow request recorded 848 ms total and 838 ms in the handler, with three ClickHouse reads. Candidate selection, visibility filtering, and concurrent enrichment were not separately measured. User impact is unknown.
+- **Cause.** Unresolved. Existing evidence does not establish which request stage accounted for the unmeasured time.
+- **Change and follow-up.** Add numeric per-procedure stage durations for week list requests without changing query or access behavior. After release, compare the stage durations with request totals and read timings before considering behavior changes.
+
 ## 2026-12-19 (UTC) — Overview batch timings left section waits unknown
 
 - **Evidence and impact.** Axiom `trpc.slow_request` summaries on Dec 18 recorded one 3,089 ms request with trends and baseline work overlapping the request, and two requests of 880 and 1,626 ms where trends finished near the end. In the latter samples, compute work was short and the request completion gap after compute was 847 and 1,547 ms. No matching sampled traces were reported. Client-visible impact and attribution to any particular section remain unknown. The records do not establish a database cause.
