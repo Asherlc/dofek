@@ -22,6 +22,7 @@ import {
   type RangeDays,
   rangeDaysParams,
 } from "../lib/date-window.ts";
+import { activityChartReadTiming, readClickHouseElapsedMs } from "./activity-chart-read-timing.ts";
 import {
   activityMetricParams,
   activitySkinTemperatureSamplesSql,
@@ -495,6 +496,8 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
           GROUP BY recorded_at, channel
         ) AS source_samples
         GROUP BY recorded_at`;
+    const timing = activityChartReadTiming.getStore();
+    const queryStartedAt = timing ? performance.now() : undefined;
     const result = await this.#client.query<Record<string, unknown>>({
       query: `
         WITH expanded_points AS (
@@ -660,8 +663,18 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
         selectedSources: selected.map((metric) => metric.provider),
       }),
     });
+    if (timing && queryStartedAt !== undefined) {
+      timing.queryMs = performance.now() - queryStartedAt;
+      const elapsedMs = readClickHouseElapsedMs(result.response_headers?.["x-clickhouse-summary"]);
+      if (elapsedMs !== undefined) timing.clickHouseElapsedMs = elapsedMs;
+    }
+    const bodyStartedAt = timing ? performance.now() : undefined;
     const rows = await result.json();
-    return rows.map((row) => {
+    if (timing && bodyStartedAt !== undefined) {
+      timing.bodyAndJsonMs = performance.now() - bodyStartedAt;
+    }
+    const mapStartedAt = timing ? performance.now() : undefined;
+    const mappedRows = rows.map((row) => {
       const parsedRow = streamPointRowSchema.parse(row);
       return {
         ...parsedRow,
@@ -671,6 +684,8 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
           : null,
       };
     });
+    if (timing && mapStartedAt !== undefined) timing.mapRowsMs = performance.now() - mapStartedAt;
+    return mappedRows;
   }
 
   async getHeartRateZoneSeconds(window: ActivitySensorWindow): Promise<HeartRateZoneSecondRow[]> {

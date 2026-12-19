@@ -1,5 +1,6 @@
 interface ClickHouseJsonResult<TRow> {
   json(): Promise<TRow[]>;
+  response_headers?: Record<string, string | string[] | undefined>;
 }
 
 export interface ClickHouseQueryClient {
