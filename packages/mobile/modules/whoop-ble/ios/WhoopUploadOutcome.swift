@@ -79,6 +79,7 @@ struct WhoopUploadAttempt {
     let id: String
     var timing: WhoopUploadTiming?
     var executionInterruptedAtMs: Int64?
+    var networkPathStatusAtSubmission: String?
 }
 
 struct WhoopUploadCompletionContext {
@@ -200,6 +201,7 @@ struct WhoopUploadOutcome {
         data["previousNetworkPathStatus"] = pathChange?.previous.status
         data["previousNetworkPathInterface"] = pathChange?.previous.interface
         data["networkPathChangedAtMs"] = pathChange?.observedAtMs
+        data["networkPathStatusAtSubmission"] = uploadAttempt.networkPathStatusAtSubmission
         data["executionInterruptedAtMs"] = uploadAttempt.executionInterruptedAtMs
         if let transaction {
             data.merge(transaction.sentryData) { _, value in value }
