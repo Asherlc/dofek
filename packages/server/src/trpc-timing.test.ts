@@ -2,7 +2,14 @@ import http from "node:http";
 import { text } from "node:stream/consumers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logger } from "./logger.ts";
-import { TrpcTiming } from "./trpc-timing.ts";
+import { ActivitiesCalendarRepository } from "./repositories/activities-calendar-repository.ts";
+import {
+  makeActivityRow,
+  makeDatabase,
+  makeSensorStore,
+} from "./repositories/activity-calendar-test-helpers.ts";
+import { ClimbingActivityLogEntryRepository } from "./repositories/climbing-activity-log-entry-repository.ts";
+import { activeProcedure, type ProcedureTiming, TrpcTiming } from "./trpc-timing.ts";
 
 vi.mock("./logger.ts", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -10,8 +17,102 @@ vi.mock("./logger.ts", () => ({
 
 describe("TrpcTiming", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
+  });
+
+  it("serializes numeric weekListV2 timing for a slow real calendar page", async () => {
+    vi.useFakeTimers();
+    const database = makeDatabase();
+    database.execute.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 206));
+      return [{ id: "activity-1" }];
+    });
+    vi.spyOn(
+      ClimbingActivityLogEntryRepository.prototype,
+      "getActivityLogSessions",
+    ).mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 296));
+      return new Map();
+    });
+    const repository = new ActivitiesCalendarRepository(
+      database,
+      "test",
+      "UTC",
+      makeSensorStore([[makeActivityRow({ local_date: "2026-03-18" })], []]),
+    );
+    const timing = new TrpcTiming();
+    const startedAt = Date.now();
+    const baseState: ProcedureTiming = {
+      path: "calendar.weekListV2",
+      startedAt,
+      isQuery: true,
+      timing,
+    };
+    const state: ProcedureTiming = { ...baseState };
+    timing.procedureStarted(state);
+    const pending = activeProcedure.run(state, () =>
+      repository.getPage({ weeks: 1, endDate: "2026-03-18", page: 0, pageSize: 20 }),
+    );
+    await vi.runAllTimersAsync();
+    await pending;
+    timing.recordProcedure(state, true);
+    timing.finish(startedAt, 502);
+
+    expect(JSON.parse(String(vi.mocked(logger.info).mock.calls[0]?.[1].procedures))).toEqual([
+      {
+        procedure: "calendar.weekListV2",
+        offsetMs: 0,
+        durationMs: 502,
+        outcome: "ok",
+        weekListV2: {
+          activeRowsMs: 206,
+          visibilityMs: 206,
+          selectionMs: 0,
+          activeGroupsMs: 296,
+          routePreviewsMs: 0,
+          sourceLocationsMs: 0,
+          logSessionsMs: 296,
+          mapReadinessMs: 0,
+        },
+      },
+    ]);
+
+    const hiddenState: ProcedureTiming = { ...baseState, startedAt: Date.now() };
+    const hiddenRepository = new ActivitiesCalendarRepository(
+      makeDatabase(),
+      "test",
+      "UTC",
+      makeSensorStore(Array.from({ length: 8 }, () => [])),
+    );
+    await activeProcedure.run(hiddenState, () =>
+      hiddenRepository.getPage({
+        weeks: 1,
+        endDate: "2026-03-18",
+        page: 0,
+        pageSize: 20,
+        includeProviderAbsent: true,
+      }),
+    );
+    expect(hiddenState.weekListV2?.hiddenRowsMs).toEqual(expect.any(Number));
+    expect(hiddenState.weekListV2?.hiddenGroupsMs).toEqual(expect.any(Number));
+
+    const siblingState: ProcedureTiming = {
+      ...baseState,
+      path: "calendar.weekList",
+      startedAt: Date.now(),
+    };
+    const siblingRepository = new ActivitiesCalendarRepository(
+      makeDatabase(),
+      "test",
+      "UTC",
+      makeSensorStore(Array.from({ length: 8 }, () => [])),
+    );
+    await activeProcedure.run(siblingState, () =>
+      siblingRepository.getPage({ weeks: 1, endDate: "2026-03-18", page: 0, pageSize: 20 }),
+    );
+    expect(siblingState.weekListV2).toBeUndefined();
   });
 
   it("retains the first 32 procedures, counts the omitted rest, and tails from the last completion", () => {
