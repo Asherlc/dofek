@@ -1,5 +1,29 @@
 # Production Incident Baseline
 
+## 2026-12-15 (UTC) — DOFEK-SERVER-3B inactive PeerDB slots
+
+- **Impact.** At 01:36:12 UTC on release `3d96bacbb`, all three required
+  replication slots were inactive with `wal_status = 'reserved'`. Replication
+  may have been delayed. No user impact was verified.
+- **Evidence.** On Dec 15, Axiom recorded seven unexpected Postgres disconnects
+  across three services at 01:35:22 UTC. Sentry events SERVER-9G, 97, and 8X
+  recorded database recovery at 01:35:23 UTC, 49 seconds before the slot
+  observation. The 10-minute Axiom window contains no reader evidence. The
+  [deployment workflow run](https://github.com/Asherlc/dofek/actions/runs/49434960731/job/152169544643)
+  stopped at server admission before apply. The December 15 check finished and
+  detected idle readers. Nov 23 and Dec 8 pre-pin events are covered by
+  [#3681](https://github.com/Asherlc/dofek/pull/3681). The December 15 check
+  includes the pin. [#3756](https://github.com/Asherlc/dofek/pull/3756) covers
+  connection or query failures before a report is available.
+- **Cause and intent.** An unexpected database interruption is evidenced, but
+  the exact reader cause/trigger and maintenance intent are unknown. Timing
+  does not establish that a deployment caused the interruption or that slots
+  recovered.
+- **Status and follow-up.** Issue remains open. The change adds telemetry only.
+  After rollout, verify the next inactive-slot health report and follow the
+  [CDC health runbook](clickhouse-cdc-health-runbook.md) to correlate timings
+  with deployment boundaries and confirm recovery from subsequent checks.
+
 ## 2026-12-18 (UTC) — PR CI dbt setup could not fetch SQLFluff
 
 - **Evidence.** In [CI run 50375460827, integration shard 2/5](https://github.com/Asherlc/dofek/actions/runs/50375460827/job/155414560989) and [shard 3/5](https://github.com/Asherlc/dofek/actions/runs/50375460827/job/155414560927), the shared failing invocation was `pnpm exec vitest run --project integration --coverage --shard=2/5` or `pnpm exec vitest run --project integration --coverage --shard=3/5`. dbt run/compile setup was blocked. The first fatal error was `Failed to download and build sqlfluff-templater-dbt`, caused by `Failed to connect to github.com port 443`. The shared SQLFluff Git pin was fetched even for dbt alone. An isolated cold, locked dbt setup reproduced the Git dependency with Git HTTPS disabled only for that command.
