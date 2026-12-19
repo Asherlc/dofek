@@ -78,6 +78,7 @@ async function withOwnedQueries<T>(
   let releaseFailed = false;
   let advisoryLockWaitMs: number | null = null;
   let advisoryLockAcquiredAt: number | null = null;
+  const ownerTags: Record<string, string> = { source: "analytics-query-owner" };
   const onError = (error: Error) => {
     connectionError = error;
     captureException(error, { tags: { source: "analytics-query-owner-session" } });
@@ -255,10 +256,13 @@ async function withOwnedQueries<T>(
       [input.resourceId],
     );
     const state = ownerRowSchema.parse(previous.rows[0]);
-    if (!state.quiescent || !state.query_terminal)
+    if (!state.quiescent || !state.query_terminal) {
+      ownerTags.previous_owner_quiescent = String(state.quiescent);
+      ownerTags.previous_query_terminal = String(state.query_terminal);
       throw new Error(
         `Analytics resource ${input.resourceId} is BLOCKED: verified recovery must establish that the previous executor and ClickHouse requests terminated`,
       );
+    }
     if (state.intent_id !== null && state.intent_id !== input.intentId) {
       if (input.resourceId === ANALYTICS_PUBLICATION_RESOURCE) {
         logger.error(
@@ -412,7 +416,8 @@ async function withOwnedQueries<T>(
   } catch (error) {
     returnedWithRequest ||= inFlight !== null;
     outcome = { error };
-    captureException(error, { tags: { source: "analytics-query-owner" } });
+    if (connectionError) ownerTags.owner_session_error_observed = "true";
+    captureException(error, { tags: ownerTags });
   } finally {
     closed = true;
     try {
