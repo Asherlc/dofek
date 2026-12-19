@@ -44830,3 +44830,9 @@ on recurrence. The cause and frequency remain open.
 - **Evidence.** The [Swift job](https://github.com/Asherlc/dofek/actions/runs/50345945435/job/155311410060), step “Run WHOOP BLE Swift tests” running `swift test`, reported at line 212 that the result count was 0 instead of 1, and at line 214 that the result was not the expected timeout. The checks previously started before the queue registered the timer. A controlled debugger confirmed early checks followed by exactly one timeout on the original deadline. Hosted callback ordering was not recorded.
 - **Fix.** The regression test now schedules its 50, 100, and 250 ms checks from one queue-side time anchor, with the disconnect between checks and before the original deadline.
 - **Remaining risk and follow-up.** Hosted queue scheduling can still vary. Verify the focused test and the WHOOP BLE Swift CI job after this change.
+
+## 2026-12-19 (UTC) — Activity list stage attribution unresolved
+
+- **Evidence and impact.** The December 18 `calendar.weekListV2` slow request recorded 848 ms total and 838 ms in the handler, with three ClickHouse reads. Candidate selection, visibility filtering, and concurrent enrichment were not separately measured. User impact is unknown.
+- **Cause.** Unresolved. Existing evidence does not establish which request stage accounted for the unmeasured time.
+- **Change and follow-up.** Add numeric per-procedure stage durations for week list requests without changing query or access behavior. After release, compare the stage durations with request totals and read timings before considering behavior changes.

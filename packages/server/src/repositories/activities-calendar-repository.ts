@@ -5,6 +5,7 @@ import type { z } from "zod";
 import { loadClimbingGradePreference } from "../climbing-grade-preferences.ts";
 import { BaseRepository } from "../lib/base-repository.ts";
 import { dateWindowStartString } from "../lib/date-window.ts";
+import { activeProcedure, type WeekListV2Timing } from "../trpc-timing.ts";
 import { mergeDayGroups } from "./activity-calendar-day-groups.ts";
 import {
   type ActivityListPage,
@@ -21,6 +22,20 @@ import { type ActivitySensorStore, activityRepositoryFor } from "./activity-repo
 import { getActivityMapReadiness, getActivityRoutePreviews } from "./activity-route-preview.ts";
 import { ClimbingActivityLogEntryRepository } from "./climbing-activity-log-entry-repository.ts";
 import { ProviderAbsentActivitiesCalendarRepository } from "./provider-absent-activities-calendar-repository.ts";
+
+async function measure<T>(
+  timing: WeekListV2Timing | undefined,
+  key: keyof WeekListV2Timing,
+  run: () => Promise<T>,
+) {
+  if (!timing) return run();
+  const startedAt = performance.now();
+  try {
+    return await run();
+  } finally {
+    timing[key] = performance.now() - startedAt;
+  }
+}
 
 /** Per-activity calendar data with route summaries. */
 export class ActivitiesCalendarRepository extends BaseRepository {
@@ -66,6 +81,11 @@ export class ActivitiesCalendarRepository extends BaseRepository {
   async getPage(
     input: WeekListInput & { page: number; pageSize: number },
   ): Promise<ActivityListPage> {
+    const state = activeProcedure.getStore();
+    let timing: WeekListV2Timing | undefined;
+    if (state?.path === "calendar.weekListV2" && state.timing) {
+      timing = state.weekListV2 ??= {};
+    }
     const hiddenRepository = new ProviderAbsentActivitiesCalendarRepository(
       this.db,
       this.userId,
@@ -74,9 +94,12 @@ export class ActivitiesCalendarRepository extends BaseRepository {
       this.accessWindow,
     );
     const [{ rows }, hiddenRows] = await Promise.all([
-      this.#getActiveRows(input),
-      input.includeProviderAbsent ? hiddenRepository.getRows(input) : Promise.resolve([]),
+      measure(timing, "activeRowsMs", () => this.#getActiveRows(input, timing)),
+      input.includeProviderAbsent
+        ? measure(timing, "hiddenRowsMs", () => hiddenRepository.getRows(input))
+        : Promise.resolve([]),
     ]);
+    const selectionStartedAt = performance.now();
     const candidates = new Map<string, { row: z.infer<typeof activityRowSchema>; hidden: boolean }>(
       [...rows.map((row) => [row.id, { row, hidden: false }] as const)],
     );
@@ -103,9 +126,17 @@ export class ActivitiesCalendarRepository extends BaseRepository {
     const hiddenIds = new Set(
       selected.filter((entry) => entry.hidden).map((entry) => entry.row.id),
     );
+    if (timing) timing.selectionMs = performance.now() - selectionStartedAt;
     const [activeDays, hiddenDays] = await Promise.all([
-      this.#getActiveDayGroups(rows.filter((row) => selectedIds.has(row.id))),
-      hiddenRepository.getDayGroups(hiddenRows.filter((row) => hiddenIds.has(row.id))),
+      measure(timing, "activeGroupsMs", () =>
+        this.#getActiveDayGroups(
+          rows.filter((row) => selectedIds.has(row.id)),
+          timing,
+        ),
+      ),
+      measure(input.includeProviderAbsent ? timing : undefined, "hiddenGroupsMs", () =>
+        hiddenRepository.getDayGroups(hiddenRows.filter((row) => hiddenIds.has(row.id))),
+      ),
     ]);
     const days = mergeDayGroups(activeDays, hiddenDays);
     days.sort((left, right) =>
@@ -136,7 +167,10 @@ export class ActivitiesCalendarRepository extends BaseRepository {
     return result;
   }
 
-  async #getActiveRows(input: WeekListInput | { activityIds: string[]; activityType?: string }) {
+  async #getActiveRows(
+    input: WeekListInput | { activityIds: string[]; activityType?: string },
+    timing?: WeekListV2Timing,
+  ) {
     const activityTypeFilter = input.activityType
       ? "AND activity.canonical_type = {activityType:String}"
       : "";
@@ -211,17 +245,20 @@ export class ActivitiesCalendarRepository extends BaseRepository {
     );
 
     const activityRowsMatchingType = filterActivityRowsByType(activityRows, input.activityType);
-    const filteredActivityRows = await activityRepositoryFor(
-      this.db,
-      this.userId,
-      this.timezone,
-      this.accessWindow,
-    ).filterToVisibleCanonicalActivities(activityRowsMatchingType);
+    const filteredActivityRows = await measure(timing, "visibilityMs", () =>
+      activityRepositoryFor(
+        this.db,
+        this.userId,
+        this.timezone,
+        this.accessWindow,
+      ).filterToVisibleCanonicalActivities(activityRowsMatchingType),
+    );
     return { rows: filteredActivityRows };
   }
 
   async #getActiveDayGroups(
     filteredActivityRows: GroupedActivityCalendarRow[],
+    timing?: WeekListV2Timing,
   ): Promise<CalendarDayActivities[]> {
     const locationActivityIds = filteredActivityRows
       .filter((row) => row.centroid_lat != null && row.centroid_lng != null)
@@ -231,40 +268,48 @@ export class ActivitiesCalendarRepository extends BaseRepository {
       .map((row) => row.id);
     const [routePreviewByActivityId, sourceLocationsByActivityId, sourceSessionsByActivityId] =
       await Promise.all([
-        getActivityRoutePreviews(this.#sensorStore, this.userId, locationActivityIds),
+        measure(timing, "routePreviewsMs", () =>
+          getActivityRoutePreviews(this.#sensorStore, this.userId, locationActivityIds),
+        ),
         sourceActivityIds.length
-          ? loadClimbingGradePreference(this.db, this.userId).then((preference) =>
-              new ClimbingActivityLogEntryRepository(
-                this.db,
-                this.userId,
-                this.timezone,
-                this.accessWindow,
-                preference,
-              ).getActivityMapLocations(sourceActivityIds),
+          ? measure(timing, "sourceLocationsMs", () =>
+              loadClimbingGradePreference(this.db, this.userId).then((preference) =>
+                new ClimbingActivityLogEntryRepository(
+                  this.db,
+                  this.userId,
+                  this.timezone,
+                  this.accessWindow,
+                  preference,
+                ).getActivityMapLocations(sourceActivityIds),
+              ),
             )
           : Promise.resolve(new Map<string, ClimbingMapLocation[]>()),
-        new ClimbingActivityLogEntryRepository(
-          this.db,
-          this.userId,
-          this.timezone,
-          this.accessWindow,
-        ).getActivityLogSessions(filteredActivityRows.map((row) => row.id)),
+        measure(timing, "logSessionsMs", () =>
+          new ClimbingActivityLogEntryRepository(
+            this.db,
+            this.userId,
+            this.timezone,
+            this.accessWindow,
+          ).getActivityLogSessions(filteredActivityRows.map((row) => row.id)),
+        ),
       ]);
 
-    const mapReadinessByActivityId = await getActivityMapReadiness(
-      this.#sensorStore,
-      this.userId,
-      filteredActivityRows
-        .filter(
-          (row) =>
-            (row.centroid_lat == null || row.centroid_lng == null) &&
-            !sourceLocationsByActivityId.get(row.id)?.length,
-        )
-        .map((row) => ({
-          id: row.id,
-          routeActivityId: row.id,
-          memberActivityIds: row.member_activity_ids,
-        })),
+    const mapReadinessByActivityId = await measure(timing, "mapReadinessMs", () =>
+      getActivityMapReadiness(
+        this.#sensorStore,
+        this.userId,
+        filteredActivityRows
+          .filter(
+            (row) =>
+              (row.centroid_lat == null || row.centroid_lng == null) &&
+              !sourceLocationsByActivityId.get(row.id)?.length,
+          )
+          .map((row) => ({
+            id: row.id,
+            routeActivityId: row.id,
+            memberActivityIds: row.member_activity_ids,
+          })),
+      ),
     );
 
     const dayMap = new Map<string, CalendarActivityEntry[]>();
