@@ -64,7 +64,8 @@ function fixture(previous?: {
     sourceGroupClears: string[] = [],
     quiesced: string[] = [],
     reservations: string[] = [],
-    reuseProofs: number[] = [];
+    reuseProofs: number[] = [],
+    queries: string[] = [];
   let ownerId = "",
     intentId: string | null = null,
     ownerVisible = true;
@@ -75,6 +76,7 @@ function fixture(previous?: {
       if (key === "query")
         return async (statement: string, values: unknown[] = []) => {
           const result = (rows: object[]) => ({ rowCount: rows.length, rows });
+          queries.push(statement);
           if (statement.includes("pg_advisory_lock")) {
             if (previous?.failLock) throw new Error("advisory lock unavailable");
             locks.push(String(values[0]));
@@ -170,6 +172,7 @@ function fixture(previous?: {
     quiesced,
     reservations,
     reuseProofs,
+    queries,
     release,
     session: fake,
   };
@@ -220,6 +223,10 @@ describe("analytics query owner input contracts", () => {
       expect(context.terminals).toEqual([]);
       expect(context.quiesced).toEqual([]);
       expect(context.writeIntentClears).toEqual([]);
+      if (mode === "session")
+        expect(captureException).toHaveBeenLastCalledWith(expect.any(Error), {
+          tags: { source: "analytics-query-owner", owner_session_error_observed: "true" },
+        });
     },
   );
 
@@ -593,10 +600,9 @@ describe("analytics query owner release and fencing", () => {
     ).rejects.toThrow(/lost its session/i);
     expect(context.unlocks).toEqual([]);
     expect(context.release).toHaveBeenCalledWith(true);
-    expect(captureException).toHaveBeenCalledWith(
-      expect.any(Error),
-      expect.objectContaining({ tags: { source: "analytics-query-owner-session" } }),
-    );
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+      tags: { source: "analytics-query-owner-session" },
+    });
   });
 
   it("fails when the owner row is no longer active for this session", async () => {
@@ -671,10 +677,31 @@ describe("analytics query owner release and fencing", () => {
     await expect(
       withAnalyticsQueryOwner(database, context.client, context.input, async () => undefined),
     ).rejects.toThrow(/pending intent/i);
-    expect(captureException).toHaveBeenCalledWith(
-      expect.any(Error),
-      expect.objectContaining({ tags: { source: "analytics-query-owner" } }),
-    );
+    expect(vi.mocked(captureException).mock.calls).toEqual([
+      [expect.any(Error), { tags: { source: "analytics-query-owner" } }],
+    ]);
+  });
+
+  it.each([
+    [false, true],
+    [true, false],
+    [false, false],
+  ] as const)("refuses blocked previous quiescent=%s terminal=%s", async (quiescent, terminal) => {
+    const { client, input, queries, unlocks, release } = fixture({ quiescent, terminal });
+    const operation = vi.fn(async () => undefined);
+    const refused = withAnalyticsQueryOwner(database, client, input, operation);
+    await expect(refused).rejects.toThrow("is BLOCKED");
+    expect(operation).not.toHaveBeenCalled();
+    expect(queries).toHaveLength(4);
+    expect(unlocks).toEqual([`dofek.analytics.query-owner:${input.resourceId}`]);
+    expect(release).toHaveBeenCalledWith(false);
+    expect(captureException).toHaveBeenCalledExactlyOnceWith(expect.any(Error), {
+      tags: {
+        source: "analytics-query-owner",
+        previous_owner_quiescent: String(quiescent),
+        previous_query_terminal: String(terminal),
+      },
+    });
   });
 });
 

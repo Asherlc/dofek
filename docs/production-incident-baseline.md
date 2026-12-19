@@ -300,6 +300,16 @@ After release, compare aggregate durations and counts for that fixed label by me
   the publication intent before requesting reconciliation so a dispatch
   failure can retry without retaining that intent.
 
+- **December 19 follow-up.** The December 14 and 16 snapshots showed both
+  proofs missing. Individual build (DOFEK-SERVER-83) and reconciliation
+  (DOFEK-SERVER-9D) refusals on `d0e37365a` did not record which proof was
+  missing. After release, check the [owner report](../src/analytics/analytics-query-owner.ts)
+  for `previous_owner_quiescent` and `previous_query_terminal`. Each false
+  value means that completion was unconfirmed. The owner report sets
+  `owner_session_error_observed` only after a session error. The [build runner](../src/analytics/dbt-build.ts)
+  reported session loss separately in DOFEK-SERVER-9E on `3d96bacbb`. None of
+  these observations authorize recovery.
+
 ## 2026-12-17 (UTC) — Activity PR blocked by native CI cleanup
 
 - **Impact.** [PR #3755](https://github.com/Asherlc/dofek/pull/3755)
