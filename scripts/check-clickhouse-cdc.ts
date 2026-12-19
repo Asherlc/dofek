@@ -4,6 +4,7 @@ import { Client, DatabaseError } from "pg";
 import { createClickHouseClientFromEnv } from "../src/db/clickhouse.ts";
 import {
   assertClickHouseCdcHealth,
+  type CdcHealthInactiveSlotSummary,
   checkClickHouseCdcHealth,
 } from "../src/db/clickhouse-cdc-health.ts";
 import { captureException } from "../src/lib/error-reporting.ts";
@@ -133,6 +134,7 @@ export async function main(): Promise<void> {
   let postgresClient: Client | null = null;
   let peerDbClient: Client | null = null;
   let clickHouseClient: ReturnType<typeof createClickHouseClientFromEnv> | null = null;
+  let inactiveSlotSummary: CdcHealthInactiveSlotSummary | null = null;
 
   let exitCode = 0;
   try {
@@ -152,17 +154,23 @@ export async function main(): Promise<void> {
       peerDbClient: peerDbHealthClient,
       clickHouseClient,
     });
-    Sentry.setContext("clickhouse_cdc_health", {
-      evidence: report.evidence,
-      issues: report.issues,
-      mirrorCount: report.mirrorCount,
-      peerDbMirrorCount: report.peerDbMirrorCount,
-      slotCount: report.slotCount,
-    });
+    inactiveSlotSummary = report.inactiveSlotSummary;
+    Sentry.setContext(
+      "clickhouse_cdc_health",
+      inactiveSlotSummary ?? {
+        evidence: report.evidence,
+        issues: report.issues,
+        mirrorCount: report.mirrorCount,
+        peerDbMirrorCount: report.peerDbMirrorCount,
+        slotCount: report.slotCount,
+      },
+    );
 
-    for (const issue of report.issues) {
-      const prefix = issue.severity === "failure" ? "failure" : "warning";
-      console.error(`[clickhouse-cdc-health] ${prefix}: ${issue.message}`);
+    if (inactiveSlotSummary === null) {
+      for (const issue of report.issues) {
+        const prefix = issue.severity === "failure" ? "failure" : "warning";
+        console.error(`[clickhouse-cdc-health] ${prefix}: ${issue.message}`);
+      }
     }
 
     assertClickHouseCdcHealth(report);
@@ -172,7 +180,11 @@ export async function main(): Promise<void> {
     );
   } catch (error: unknown) {
     exitCode = 1;
-    if (error instanceof PostgresHealthFailure) {
+    if (inactiveSlotSummary !== null) {
+      const safeError = new Error("Inactive Postgres replication slots detected");
+      captureException(safeError);
+      console.error(`[clickhouse-cdc-health] ${safeError.message}`);
+    } else if (error instanceof PostgresHealthFailure) {
       captureException(error, { tags: error.tags });
       console.error(
         `[clickhouse-cdc-health] ${error.message}: source=${error.tags.source} target=${error.tags.target} phase=${error.tags.phase} sqlstate_class=${error.tags.sqlstate_class}`,

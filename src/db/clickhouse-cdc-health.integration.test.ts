@@ -99,5 +99,6 @@ describe("checkClickHouseCdcHealth PeerDB catalog queries", () => {
         "tables=[activity,sleep_session] classification=NORMALIZATION_CURSOR_STALLED " +
         "normalized_batch=40 synced_batch=43 oldest_pending_batch=41",
     });
+    expect(report.inactiveSlotSummary).toBeNull();
   });
 });
