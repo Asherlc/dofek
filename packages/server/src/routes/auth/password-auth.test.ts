@@ -379,13 +379,24 @@ describe("handlePasswordRegister", () => {
 });
 
 describe("handlePasswordLogin", () => {
+  let clock: number;
+
   beforeEach(() => {
     vi.clearAllMocks();
-    mockCreateSession.mockResolvedValue({
-      sessionId: "sess-login",
-      expiresAt: new Date("2027-01-01"),
+    clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    mockCreateSession.mockImplementation(async () => {
+      clock += 19;
+      return {
+        sessionId: "sess-login",
+        expiresAt: new Date("2027-01-01"),
+      };
     });
-    mockAuthenticatePasswordUser.mockResolvedValue({ userId: "user-1" });
+    mockAuthenticatePasswordUser.mockResolvedValue({
+      userId: "user-1",
+      accountLookupMs: 7,
+      passwordVerificationMs: 23,
+    });
     mockUserWriteFence.mockImplementation(
       async (
         database: unknown,
@@ -393,6 +404,10 @@ describe("handlePasswordLogin", () => {
         operation: (transaction: unknown) => Promise<unknown>,
       ) => operation(database),
     );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("returns 400 for invalid login body", async () => {
@@ -416,6 +431,16 @@ describe("handlePasswordLogin", () => {
     await handlePasswordLogin(req, res);
 
     expect(mockAuthenticatePasswordUser).toHaveBeenCalled();
+    expect(mockLogger.info.mock.calls).toEqual([
+      [
+        "auth.password_login",
+        {
+          accountLookupMs: 7,
+          passwordVerificationMs: 23,
+          sessionCreationMs: 19,
+        },
+      ],
+    ]);
     expect(res.json).toHaveBeenCalledWith({
       session: "sess-login",
       redirect: "/",
@@ -445,6 +470,7 @@ describe("handlePasswordLogin", () => {
     });
     expect(mockCaptureException).not.toHaveBeenCalled();
     expect(JSON.stringify(mockLogger.error.mock.calls)).not.toContain(userId);
+    expect(mockLogger.info.mock.calls).toEqual([]);
   });
 
   it("redirects to home after login when json is not requested", async () => {
@@ -535,10 +561,25 @@ describe("handlePasswordLogin", () => {
 
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.json).toHaveBeenCalledWith({ error: "Invalid email or password" });
+    expect(mockLogger.info.mock.calls).toEqual([]);
+  });
+
+  it("does not log success timings when session creation fails", async () => {
+    mockCreateSession.mockRejectedValueOnce(new Error("synthetic-session-detail"));
+    const { req, res } = createMockReqRes({
+      body: { email: "user@example.com", password: "password123" },
+      headers: { accept: "application/json" },
+    });
+
+    await handlePasswordLogin(req, res);
+
+    expect(mockLogger.info.mock.calls).toEqual([]);
+    expect(mockLogger.error.mock.calls).toEqual([["[auth] Password login failed"]]);
+    expect(res.status).toHaveBeenCalledWith(500);
   });
 
   it("returns 500 and reports unexpected login errors", async () => {
-    const error = new Error("database unavailable");
+    const error = new Error("synthetic-database-detail");
     mockAuthenticatePasswordUser.mockRejectedValue(error);
     const { req, res } = createMockReqRes({
       body: { email: "user@example.com", password: "password123" },
@@ -548,7 +589,7 @@ describe("handlePasswordLogin", () => {
     await handlePasswordLogin(req, res);
 
     expect(mockCaptureException).toHaveBeenCalledWith(error);
-    expect(mockLogger.error).toHaveBeenCalled();
+    expect(mockLogger.error.mock.calls).toEqual([["[auth] Password login failed"]]);
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res.json).toHaveBeenCalledWith({ error: "Login failed — please try again" });
   });

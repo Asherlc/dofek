@@ -1,5 +1,11 @@
 # Production Incident Baseline
 
+## 2026-12-20 (UTC) — Password login latency phases were unmeasured
+
+- **Evidence and impact.** At 07:50:20 UTC, one successful password login took 105 ms. No phase timings were retained. No wider impact was established, and the latency cause remains unresolved.
+- **Change and protections.** Successful interactive password login now records `accountLookupMs`, `passwordVerificationMs`, and `sessionCreationMs` on `auth.password_login`. `sessionCreationMs` includes the account-erasure write fence. Password verification, fencing, session handling, errors, and responses remain unchanged. Logs exclude identifiers and private fields.
+- **Follow-up.** After deployment, compare `attributes.custom.accountLookupMs`, `attributes.custom.passwordVerificationMs`, and `attributes.custom.sessionCreationMs` on `auth.password_login` events. Track session validation checks separately under [PR #3788](https://github.com/Asherlc/dofek/pull/3788).
+
 ## 2026-12-18 (UTC) — Activity chart read phases were not separated
 
 - **Symptoms and impact.** At 16:37:52 UTC, `trpc.slow_request` recorded a 1,469 ms request with an `activity.stream` procedure, 3 ms of queue time, and 1,179 ms inside the procedure after queue admission. The chart store timer was 1,184 ms. This does not establish a user-visible wait.
