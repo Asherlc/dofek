@@ -1,5 +1,3 @@
-import { EventEmitter } from "node:events";
-import { PassThrough, Writable } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockSpawn = vi.hoisted(() => vi.fn());
@@ -12,61 +10,7 @@ vi.mock("node:fs", () => ({ existsSync: (path: string) => mockExistsSync(path) }
 
 import { FitDecoderError, type FitStreamConsumer, streamFitFile } from "./stream-decoder.ts";
 
-interface SimulatedDecoder {
-  acknowledgements: string[];
-  child: EventEmitter & {
-    stdin: Writable;
-    stdout: PassThrough;
-    stderr: PassThrough;
-    kill: CallableVitestMock;
-  };
-  finish: (code?: number) => void;
-  send: (message: unknown) => void;
-  sendLine: (line: string) => void;
-  waitForAcknowledgement: (count: number) => Promise<void>;
-}
-
-function simulatedDecoder(acknowledgementError?: Error): SimulatedDecoder {
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  const acknowledgementEvents = new EventEmitter();
-  const acknowledgements: string[] = [];
-  const stdin = new Writable({
-    write(chunk, _encoding, callback) {
-      acknowledgements.push(chunk.toString());
-      acknowledgementEvents.emit("acknowledgement");
-      callback(acknowledgementError);
-    },
-  });
-  stdin.on("error", () => undefined);
-  const child = Object.assign(new EventEmitter(), {
-    stdin,
-    stdout,
-    stderr,
-    kill: vi.fn(() => {
-      stdout.end();
-      queueMicrotask(() => child.emit("exit", null, "SIGKILL"));
-      return true;
-    }),
-  });
-  return {
-    acknowledgements,
-    child,
-    finish: (code = 0) => {
-      stdout.end();
-      queueMicrotask(() => child.emit("exit", code, null));
-    },
-    send: (message) => stdout.write(`${JSON.stringify(message)}\n`),
-    sendLine: (line) => stdout.write(`${line}\n`),
-    waitForAcknowledgement: async (count) => {
-      while (acknowledgements.length < count) {
-        await new Promise<void>((resolvePromise) => {
-          acknowledgementEvents.once("acknowledgement", resolvePromise);
-        });
-      }
-    },
-  };
-}
+import { simulatedDecoder } from "./stream-decoder-test-helpers.ts";
 
 function metadataMessage(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -229,6 +173,8 @@ describe("streamFitFile", () => {
   });
 
   it("passes raw workout structure to the consumer before acknowledging the batch", async () => {
+    vi.resetModules();
+    const { streamFitFile: streamFitFileUnderTest } = await import("./stream-decoder.ts");
     const decoder = simulatedDecoder();
     mockSpawn.mockReturnValue(decoder.child);
     const messages = [
@@ -239,6 +185,14 @@ describe("streamFitFile", () => {
       },
       { messageType: "lap", raw: { wkt_step_index: 0, total_elapsed_time: 360 } },
       { messageType: "zones_target", raw: { max_heart_rate: 190 } },
+      {
+        messageType: "split",
+        raw: { message_index: 0, split_type: 9, climb_send: 0, num_falls: 1, total_timer_time: 12 },
+      },
+      {
+        messageType: "split",
+        raw: { message_index: 1, split_type: 9, climb_send: 1, num_falls: 0, total_timer_time: 18 },
+      },
     ];
     let started: (() => void) | undefined;
     const workoutBatchStarted = new Promise<void>((resolvePromise) => {
@@ -261,7 +215,10 @@ describe("streamFitFile", () => {
       decoder.finish();
     });
 
-    const result = streamFitFile("activity.fit", noopConsumer({ onWorkoutStructureBatch }));
+    const result = streamFitFileUnderTest(
+      "activity.fit",
+      noopConsumer({ onWorkoutStructureBatch }),
+    );
     try {
       await Promise.race([workoutBatchStarted, result]);
       expect(decoder.acknowledgements).toHaveLength(1);
@@ -269,7 +226,7 @@ describe("streamFitFile", () => {
     } finally {
       release?.();
     }
-    await expect(result).resolves.toEqual({ messageCount: 4 });
+    await expect(result).resolves.toEqual({ messageCount: 6 });
   });
 
   it("counts workout structure for consumers that do not request it", async () => {

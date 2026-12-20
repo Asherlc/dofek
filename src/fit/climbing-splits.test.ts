@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isActiveClimbingSplit, normalizeFitClimbingSplit } from "./climbing-splits.ts";
 
 const activityId = "00000000-0000-4000-8000-000000000001";
@@ -86,3 +86,75 @@ describe("FIT climbing split normalization", () => {
     ]);
   });
 });
+
+it.each([
+  [{ status: 0 }, { sourceCompleted: false, sourceResult: "failure" }],
+  [{ status: 1 }, { sourceCompleted: true, sourceResult: "success" }],
+  [{ status: 2 }, { sourceCompleted: false, sourceResult: "climbAttempted" }],
+  [{ status: 3 }, { sourceCompleted: true, sourceResult: "climbCompleted" }],
+  [{ climb_send: 0 }, { sourceCompleted: false }],
+  [{ climb_send: 1 }, { sourceCompleted: true }],
+  [{ status: 1, climb_send: 0 }, { sourceResult: "success" }],
+  [
+    { status: 0, climb_send: 0 },
+    { sourceCompleted: false, sourceResult: "failure" },
+  ],
+  [
+    { status: 1, climb_send: 1 },
+    { sourceCompleted: true, sourceResult: "success" },
+  ],
+  [{ status: 99, climb_send: 1 }, { sourceCompleted: true }],
+  [
+    { status: 3, climb_send: 2 },
+    { sourceCompleted: true, sourceResult: "climbCompleted" },
+  ],
+  [{ status: "3", climb_send: "1" }, {}],
+  [{ status: 1.5, climb_send: 0.5 }, {}],
+  [{ status: 99, climb_send: 99 }, {}],
+  [{}, {}],
+])("normalizes independent completion evidence %j", (raw, expected) => {
+  expect(normalizeFitClimbingSplit(raw, activityId, 1)).toStrictEqual({
+    externalId: `fit:climb:${activityId}:1`,
+    activityId,
+    discipline: "rock_climbing",
+    title: "Climb 1",
+    raw,
+    reportedGrades: [],
+    attempts: [{ scope: "climb", ...expected }],
+  });
+});
+
+it.each([
+  [{}, {}],
+  [{ num_falls: 0 }, {}],
+  [{ num_falls: 0.5 }, {}],
+  [{ num_falls: -1 }, {}],
+  [{ num_falls: "1" }, {}],
+  [{ num_falls: 2 }, { fellOrHung: true }],
+])("preserves only positive integer fall evidence: %j", (raw, facts) => {
+  expect(normalizeFitClimbingSplit(raw, activityId, 1).attempts).toStrictEqual([
+    { scope: "climb", ...facts },
+  ]);
+});
+
+it.each([
+  [{}, []],
+  [{ climb_grading_scale: 99, climb_grade_value: 6 }, []],
+  [{ climb_grading_scale: 10, climb_grade_value: 6 }, []],
+  [{ climb_grading_scale: 8, climb_grade_value: 999 }, []],
+  [{ climb_grading_scale: 8, climb_grade_value: 1.5 }, []],
+  [{ climb_grading_scale: "8", climb_grade_value: 6 }, []],
+  [{ climb_grading_scale: 0, climb_grade_value: 57 }, [{ system: "yds", value: "5.10-" }]],
+  [
+    { climb_grading_scale: 3, climb_grade_value: 9 },
+    [{ system: "british_adjectival", value: "HVS" }],
+  ],
+  [{ climb_grading_scale: 3, climb_grade_value: 2 }, []],
+])(
+  "normalizes supported grade evidence and rejects unsupported grades: %j",
+  async (raw, expected) => {
+    vi.resetModules();
+    const { normalizeFitClimbingSplit: normalize } = await import("./climbing-splits.ts");
+    expect(normalize(raw, activityId, 1).reportedGrades).toStrictEqual(expected);
+  },
+);

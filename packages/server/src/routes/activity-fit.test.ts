@@ -1,9 +1,12 @@
+import { gzipSync } from "node:zlib";
+import { AccountErasureUserFencedError } from "dofek/db/account-erasure";
 import express from "express";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createActivityFitRouter } from "./activity-fit.ts";
 import { postRawInProcess } from "./test-helpers.ts";
 
-const mocks = vi.hoisted(() => ({ token: vi.fn(), queue: vi.fn() }));
+const mocks = vi.hoisted(() => ({ token: vi.fn(), queue: vi.fn(), captureException: vi.fn() }));
+vi.mock("dofek/lib/error-reporting", () => ({ captureException: mocks.captureException }));
 vi.mock("../mcp/token-repository.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../mcp/token-repository.ts")>()),
   validateMcpToken: mocks.token,
@@ -18,8 +21,21 @@ const headers = {
   authorization: "Bearer dofek_mcp_token",
   "content-type": "application/octet-stream",
 };
-// A minimal single FIT container. The native activity validator is exercised separately.
-const fit = Buffer.from([12, 16, 0, 0, 1, 0, 0, 0, 46, 70, 73, 84, 0, 0, 0]);
+
+// Test the HTTP container boundary independently of the native activity validator.
+function fitContainer(headerSize: number, dataSize = 1): Buffer {
+  const body = Buffer.alloc(headerSize + dataSize + 2);
+  body.writeUInt8(headerSize, 0);
+  body.writeUInt32LE(dataSize, 4);
+  body.write(".FIT", 8);
+  return body;
+}
+const fit = fitContainer(12);
+
+async function post(body = fit, requestHeaders: Record<string, string> = headers) {
+  const response = await postRawInProcess(app, path, body, requestHeaders);
+  return { status: response.status, body: response.body };
+}
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -28,48 +44,108 @@ beforeEach(() => {
 });
 
 describe("raw FIT uploads", () => {
-  it("queues bytes for the authenticated user", async () => {
-    expect(await postRawInProcess(app, path, fit, headers)).toMatchObject({
-      status: 202,
-      body: { uploadId: "upload", state: "queued" },
-    });
-    expect(mocks.queue).toHaveBeenCalledWith(db, owner, fit);
-  });
+  it.each([12, 14])(
+    "queues complete %s-byte header FIT containers for the authenticated user",
+    async (headerSize) => {
+      const body = fitContainer(headerSize);
+      expect(await post(body, { ...headers, authorization: "Bearer dofek_mcp_token " })).toEqual({
+        status: 202,
+        body: { uploadId: "upload", state: "queued" },
+      });
+      expect(mocks.token).toHaveBeenCalledWith(db, "dofek_mcp_token");
+      expect(mocks.queue).toHaveBeenCalledWith(db, owner, body);
+    },
+  );
   it("rejects invalid and absent bearer credentials", async () => {
-    expect((await postRawInProcess(app, path, fit, { ...headers, authorization: "" })).status).toBe(
-      401,
-    );
+    expect(await post(fit, { "content-type": "application/octet-stream" })).toEqual({
+      status: 401,
+      body: { error: "A Dofek personal bearer token is required." },
+    });
     mocks.token.mockResolvedValue(null);
-    expect((await postRawInProcess(app, path, fit, headers)).status).toBe(401);
+    expect(await post()).toEqual({
+      status: 401,
+      body: { error: "Invalid, revoked or expired Dofek token." },
+    });
     expect(mocks.queue).not.toHaveBeenCalled();
   });
   it("rejects OAuth and session credentials and tokens without explicit upload permission", async () => {
-    expect(
-      (
-        await postRawInProcess(app, path, fit, {
-          ...headers,
-          authorization: "Bearer opaque-oauth-token",
-        })
-      ).status,
-    ).toBe(401);
+    expect(await post(fit, { ...headers, authorization: "Bearer opaque-oauth-token" })).toEqual({
+      status: 401,
+      body: { error: "A Dofek personal bearer token is required." },
+    });
     expect(mocks.token).not.toHaveBeenCalled();
     mocks.token.mockResolvedValue({ userId: owner, scopes: ["activity:read", "sync:write"] });
-    expect((await postRawInProcess(app, path, fit, headers)).status).toBe(403);
+    expect(await post()).toEqual({
+      status: 403,
+      body: { error: "Token requires activity:write scope." },
+    });
     expect(mocks.queue).not.toHaveBeenCalled();
   });
-  it("rejects wrong media types, empty and malformed bodies", async () => {
-    expect(
-      (await postRawInProcess(app, path, fit, { ...headers, "content-type": "application/json" }))
-        .status,
-    ).toBe(415);
-    expect((await postRawInProcess(app, path, Buffer.alloc(0), headers)).status).toBe(400);
-    expect((await postRawInProcess(app, path, Buffer.from("invalid"), headers)).status).toBe(400);
+  it("reports token validation failures", async () => {
+    const error = new Error("token store unavailable");
+    mocks.token.mockRejectedValue(error);
+    expect(await post()).toEqual({
+      status: 500,
+      body: { error: "Failed to validate Dofek token." },
+    });
+    expect(mocks.captureException).toHaveBeenCalledWith(error);
+    expect(mocks.queue).not.toHaveBeenCalled();
+  });
+  it("rejects wrong media types and unsupported content encoding", async () => {
+    expect(await post(fit, { ...headers, "content-type": "application/json" })).toEqual({
+      status: 415,
+      body: { error: "Use application/octet-stream." },
+    });
+    expect(await post(gzipSync(fit), { ...headers, "content-encoding": "gzip" })).toEqual({
+      status: 415,
+      body: { error: "Invalid FIT request body or size." },
+    });
+    expect(mocks.queue).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["empty body", Buffer.alloc(0)],
+    ["short header", fit.subarray(0, 8)],
+    ["unsupported header size", fitContainer(13)],
+    ["empty declared data", fitContainer(12, 0)],
+    ["incorrect signature", Buffer.from(fit).fill(0, 8, 12)],
+    ["truncated data", fit.subarray(0, 14)],
+    ["extra trailing data", Buffer.concat([fit, Buffer.alloc(1)])],
+  ])("rejects %s", async (_label, body) => {
+    expect(await post(body)).toEqual({
+      status: 400,
+      body: { error: "Expected one complete FIT file." },
+    });
+    expect(mocks.queue).not.toHaveBeenCalled();
+  });
+  it("rejects a mismatched HTTP content length", async () => {
+    expect(await post(fit, { ...headers, "content-length": String(fit.length + 1) })).toEqual({
+      status: 400,
+      body: { error: "Invalid FIT request body or size." },
+    });
     expect(mocks.queue).not.toHaveBeenCalled();
   });
   it("rejects oversized bodies", async () => {
-    expect(
-      (await postRawInProcess(app, path, Buffer.alloc(16 * 1024 * 1024 + 1), headers)).status,
-    ).toBe(413);
+    expect(await post(Buffer.alloc(16 * 1024 * 1024 + 1))).toEqual({
+      status: 413,
+      body: { error: "Invalid FIT request body or size." },
+    });
+    expect(mocks.queue).not.toHaveBeenCalled();
+  });
+  it("forwards unexpected body stream failures to the application error handler", async () => {
+    const brokenApp = express();
+    brokenApp.use((request, _response, next) => {
+      request.setEncoding("utf8");
+      next();
+    });
+    brokenApp.use("/api/activities", createActivityFitRouter({ db }));
+    const downstream: express.ErrorRequestHandler = (_error, _request, response, _next) => {
+      response.status(500).json({ error: "Application error" });
+    };
+    brokenApp.use(downstream);
+    expect(await postRawInProcess(brokenApp, path, fit, headers)).toMatchObject({
+      status: 500,
+      body: { error: "Application error" },
+    });
     expect(mocks.queue).not.toHaveBeenCalled();
   });
 });
@@ -80,22 +156,32 @@ describe("upload results", () => {
     ["queued", 202],
     ["processing", 202],
     ["failed", 409],
-  ] as const)("reports %s uploads with status %s", async (state, status) => {
+  ])("reports %s uploads with status %s", async (state, status) => {
     mocks.queue.mockResolvedValue({ uploadId: "upload", state });
-    expect(await postRawInProcess(app, path, fit, headers)).toMatchObject({
-      status,
-      body: { uploadId: "upload", state },
-    });
+    expect(await post()).toEqual({ status, body: { uploadId: "upload", state } });
   });
   it.each([
-    ["invalid", 400],
-    ["rate-limited", 429],
-  ] as const)("reports %s", async (result, status) => {
+    ["invalid", 400, "Expected a valid FIT activity."],
+    ["rate-limited", 429, "Too many uploads; try again shortly."],
+  ])("reports %s", async (result, status, error) => {
     mocks.queue.mockResolvedValue(result);
-    expect((await postRawInProcess(app, path, fit, headers)).status).toBe(status);
+    expect(await post()).toEqual({ status, body: { error } });
+  });
+  it("rejects an upload while the owner's account is being deleted", async () => {
+    mocks.queue.mockRejectedValue(new AccountErasureUserFencedError());
+    expect(await post()).toEqual({
+      status: 409,
+      body: { error: "Account deletion is active for this user." },
+    });
+    expect(mocks.captureException).not.toHaveBeenCalled();
   });
   it("reports queue failures as retryable", async () => {
-    mocks.queue.mockRejectedValue(new Error("storage unavailable"));
-    expect((await postRawInProcess(app, path, fit, headers)).status).toBe(503);
+    const error = new Error("storage unavailable");
+    mocks.queue.mockRejectedValue(error);
+    expect(await post()).toEqual({
+      status: 503,
+      body: { error: "FIT upload could not be queued. Retry shortly." },
+    });
+    expect(mocks.captureException).toHaveBeenCalledWith(error);
   });
 });

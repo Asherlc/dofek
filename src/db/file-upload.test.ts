@@ -13,6 +13,7 @@ import {
   expireFileUpload,
   failFileUploadProcessing,
   fileUploadObjectKeyExists,
+  findActivityFitUploadForUser,
   findFileUploadForUser,
   isFileUploadRateAllowed,
   listFileUploadsForReconciliation,
@@ -95,6 +96,54 @@ afterEach(() => {
 });
 
 describe("file upload repository", () => {
+  it("looks up the owner's identical FIT upload by its digest and eligible state", async () => {
+    const digest = "b".repeat(64);
+    mocks.executeWithSchema
+      .mockResolvedValueOnce([
+        row({
+          import_type: "fit-file",
+          original_filename: "activity.fit",
+          expected_sha256: digest,
+          state: "completed",
+        }),
+      ])
+      .mockResolvedValueOnce([]);
+    await expect(findActivityFitUploadForUser(database, userId, digest)).resolves.toMatchObject({
+      id: uploadId,
+      userId,
+      importType: "fit-file",
+      state: "completed",
+      expectedSha256: digest,
+    });
+    const query = dialect.sqlToQuery(mocks.executeWithSchema.mock.calls[0]?.[2]);
+    expect(query.params).toEqual([userId, digest]);
+    expect(query.sql).toContain("WHERE user_id = $1::uuid AND expected_sha256 = $2");
+    expect(query.sql).toContain(
+      "AND import_type = 'fit-file' AND original_filename = 'activity.fit'",
+    );
+    expect(query.sql).toContain("state IN ('queued', 'processing', 'completed', 'failed')");
+    await expect(
+      findActivityFitUploadForUser(database, userId, "c".repeat(64)),
+    ).resolves.toBeNull();
+    expect(dialect.sqlToQuery(mocks.executeWithSchema.mock.calls[1]?.[2]).params).toEqual([
+      userId,
+      "c".repeat(64),
+    ]);
+  });
+
+  it.each([
+    ["single", "initiated"],
+    ["multipart", "uploading"],
+  ] as const)("completes %s uploads only from %s", async (method, previousState) => {
+    mocks.executeWithSchema.mockResolvedValueOnce([row({ state: "uploaded" })]);
+    await expect(
+      markFileUploadObjectUploaded(database, uploadId, userId, method),
+    ).resolves.toMatchObject({ state: "uploaded" });
+    const query = dialect.sqlToQuery(mocks.executeWithSchema.mock.calls[0]?.[2]);
+    expect(query.params).toEqual([uploadId, userId, previousState]);
+    expect(query.sql).toContain("AND state = $3");
+  });
+
   it("maps every persisted upload field", async () => {
     const persisted = row({
       verified_sha256: "b".repeat(64),

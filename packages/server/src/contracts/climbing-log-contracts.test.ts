@@ -220,3 +220,48 @@ it("projects split details only to V6", () => {
     );
   }
 });
+
+it("validates split details on a fresh contract load and rejects them from the legacy schema", async () => {
+  vi.resetModules();
+  const {
+    climbingLogEntryDetailSchema,
+    legacyClimbingLogEntryDetailSchema,
+    serializeClimbingLogEntryDetailResponse,
+  } = await import("./climbing-log-contracts.ts");
+  const entry = climbingLogEntryFixture({
+    splitDetails: { activeSeconds: 12.5, falls: 0, outcome: "Sent" },
+  });
+  for (const splitDetails of [
+    entry.splitDetails,
+    { activeSeconds: 0, falls: 1, outcome: "Attempted" },
+    { activeSeconds: null, falls: null, outcome: "Completed" },
+    { activeSeconds: null, falls: null, outcome: null },
+  ]) {
+    expect(climbingLogEntryDetailSchema.parse({ ...entry, splitDetails })).toStrictEqual({
+      ...entry,
+      splitDetails,
+    });
+  }
+  for (const invalidDetails of [
+    { activeSeconds: -1, falls: 0, outcome: "Sent" },
+    { activeSeconds: 12, falls: -1, outcome: "Sent" },
+    { activeSeconds: 12, falls: 0.5, outcome: "Sent" },
+    { activeSeconds: 12, falls: 0, outcome: "Flash" },
+    { activeSeconds: 12, falls: 0 },
+    { activeSeconds: 12, falls: 0, outcome: "Sent", raw: {} },
+  ]) {
+    expect(
+      climbingLogEntryDetailSchema.safeParse({ ...entry, splitDetails: invalidDetails }).success,
+    ).toBe(false);
+  }
+  const legacy = serializeClimbingLogEntryDetailResponse(entry, 1);
+  for (const field of [
+    { splitDetails: entry.splitDetails },
+    { areaPath: [] },
+    { areaGroupId: null },
+  ]) {
+    expect(legacyClimbingLogEntryDetailSchema.safeParse({ ...legacy, ...field }).success).toBe(
+      false,
+    );
+  }
+});
