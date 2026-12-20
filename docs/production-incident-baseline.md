@@ -661,6 +661,12 @@ live release, and the canonical web-stack is available if HCP is unavailable.
 - **Change.** The existing terminal log adds rounded milliseconds only for stages reached. Access covers setup through the access window, repository time includes visibility and any second lookup, and preparation includes optional enrichment and formatting. An abort measures through disconnect. The shared error handler reports failures once without the previous filter details. Search behavior is unchanged.
 - **Next check.** After release, filter `dofek-logs` to `mcp.request` for `search_activities` on the new build. Compare `search_access_ms`, `search_repository_ms` and `search_prepare_ms` against `tool_ms` under `attributes.custom` on the next slow completion. Investigate the largest stage before tuning. These timings alone cannot identify a particular query.
 
+## 2026-12-20 (UTC) — MCP activity details lacked timing inside the tool
+
+- **Evidence.** At 03:27:52 UTC, Axiom `dofek-logs` recorded a `mcp.request` for one successful `get_activity_details` call on release `d0e3736`. It took 563 ms over HTTP, with a 562 ms `mcp.request` duration and a 519 ms callback duration. Recorded queue waits were each below 1 ms. Connected apps waited for the reply. No child timings were available, so the slow stage and root cause remain unknown. The report covered one completion in the preceding 48 hours.
+- **Instrumentation.** The existing request timing now records rounded durations for activity lookup, grade preference, the three parallel detail reads, and response preparation. The terminal snapshot reports only reads that have settled by then, including rejected reads. No request values or error text are retained.
+- **Next check.** On the next slow completion after release, compare `details_lookup_ms`, `details_preference_ms`, `details_strength_ms`, `details_climbing_ms`, `details_finger_loading_ms`, and `details_prepare_ms` with `tool_ms`. The parallel read durations overlap and must not be summed. Investigate the largest stage. No speed claim is established by the existing evidence.
+
 ## 2026-12-15 (UTC) — MCP authorize lacked navigation and CIMD fetch breakdown
 
 - **Symptoms.** Slow `/authorize` starts on release `3d96bacbb` could not be attributed: no timing event was live to separate local storage, issuer processing, and the outbound CIMD metadata fetch, nor browser navigation from programmatic automation.
@@ -45043,6 +45049,12 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** Axiom `trpc.slow_request` summaries on Dec 18 recorded one 3,089 ms request with trends and baseline work overlapping the request, and two requests of 880 and 1,626 ms where trends finished near the end. In the latter samples, compute work was short and the request completion gap after compute was 847 and 1,547 ms. No matching sampled traces were reported. Client-visible impact and attribution to any particular section remain unknown. The records do not establish a database cause.
 - **Scope and limitation.** Mobile uses batched tRPC requests. Web uses streamed batches. Existing wait reporting covers the main Overview and findings, but not each independent section. Mobile adds fixed label `overview-trends`, while web keeps `overview`. Both clients add `overview-insights` and `overview-baseline`. These labels report visible waiting segments over 100 ms. They do not link a client wait to a server request or establish exact paint time. See the [mobile Overview](../packages/mobile/app/(tabs)/index.tsx), [web Dashboard](../packages/web/src/pages/Dashboard.tsx), and [display-wait contract](../packages/telemetry/src/display-wait.ts).
 - **Follow-up.** After release, compare mobile section wait buckets from Axiom with web aggregate `client_display_wait` events from PostHog, then compare each with the server timing windows in Axiom. Treat the comparison as approximate because no per-user join or sampled trace links these client waits to server requests.
+
+## 2026-12-20 (UTC) — Climbing strengths repeated Redis lookups
+
+- **Evidence and impact.** Axiom showed four `climbing.strengths` requests from 01:01:06–01:06:30 UTC taking 989–1,448 ms each. Samples contained 237 `GET`, 236 `HGETALL`, and 136–236 `EVALSHA` operations. Cold cards waited for enrichment; refresh retained existing data. Individual calls could not be attributed, and a separate SQL issue remains outside this evidence.
+- **Cause and fix.** Enrichment checked representative cache entries and BullMQ job state serially. Batch cache reads with Redis `MGET` and bounded concurrent queue-state checks reduce repeated lookup fanout while preserving source grouping, expiry, and fenced enqueue behavior.
+- **Follow-up.** After release, verify the cold-card request latency and Redis operation counts in Axiom. Investigate the separate SQL issue independently; these samples do not establish its cause.
 
 ## 2026-12-20 (UTC) — ReachabilitySwift Git fetch blocked iOS validation
 
