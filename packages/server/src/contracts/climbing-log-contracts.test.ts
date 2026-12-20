@@ -205,3 +205,18 @@ describe("versioned climbing detail responses", () => {
     expect(() => decodeClimbingLogEntryDetailResponse({ ...entry, attempts: "invalid" })).toThrow();
   });
 });
+
+it("projects split details only to V6", () => {
+  const entry = {
+    ...climbingLogEntryFixture(),
+    splitDetails: { activeSeconds: 12, falls: 0, outcome: "Sent" as const },
+  };
+  expect(
+    decodeClimbingLogEntryDetailResponse(serializeClimbingLogEntryDetailResponse(entry, 6)),
+  ).toEqual(entry);
+  for (const version of [1, 2, 3, 4, 5] as const) {
+    expect(serializeClimbingLogEntryDetailResponse(entry, version)).not.toHaveProperty(
+      "splitDetails",
+    );
+  }
+});

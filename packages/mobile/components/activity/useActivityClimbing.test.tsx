@@ -107,23 +107,23 @@ beforeEach(() => {
 it("gates both entry queries until a canonical activity ID is present", () => {
   renderHook(() => useActivityClimbing(undefined, true));
   expect(mocks.entriesQuery).toHaveBeenCalledWith(
-    { activityId: "", responseVersion: 5 },
+    { activityId: "", responseVersion: 6 },
     expect.objectContaining({ enabled: false, select: expect.any(Function) }),
   );
   expect(mocks.suggestionsQuery).toHaveBeenCalledWith(
-    { activityId: "", responseVersion: 5 },
+    { activityId: "", responseVersion: 6 },
     expect.objectContaining({ enabled: false, select: expect.any(Function) }),
   );
 });
 
-it("queries canonical activity log families with response version five and decodes selected rows", () => {
+it("queries canonical activity log families with response version six and decodes selected rows", () => {
   const entry = climbingLogEntryFixture();
   mocks.entriesQuery.mockReturnValue({ data: [entry], isLoading: false, error: null });
   const { result } = renderHook(() => useActivityClimbing("activity-canonical", true));
 
   for (const query of [mocks.entriesQuery, mocks.suggestionsQuery]) {
     expect(query).toHaveBeenLastCalledWith(
-      { activityId: "activity-canonical", responseVersion: 5 },
+      { activityId: "activity-canonical", responseVersion: 6 },
       expect.objectContaining({ enabled: true, select: expect.any(Function) }),
     );
   }
@@ -159,11 +159,11 @@ it("keeps attachment errors per entry and preserves mobile invalidations", async
   expect(mocks.imagesInvalidate).toHaveBeenCalledWith({ id: "activity-1" });
   expect(mocks.entriesInvalidate).toHaveBeenCalledWith({
     activityId: "activity-1",
-    responseVersion: 5,
+    responseVersion: 6,
   });
   expect(mocks.suggestionsInvalidate).toHaveBeenCalledWith({
     activityId: "activity-1",
-    responseVersion: 5,
+    responseVersion: 6,
   });
   expect(mocks.sessionSummaryInvalidate).toHaveBeenCalledWith();
   expect(mocks.trainingInvalidate).toHaveBeenCalledWith();

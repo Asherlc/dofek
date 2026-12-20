@@ -55,7 +55,7 @@ const deviceBatchMessageSchema = z.object({
 });
 
 const workoutStructureMessageSchema = z.object({
-  messageType: z.enum(["workout", "workout_step", "lap", "zones_target"]),
+  messageType: z.enum(["workout", "workout_step", "lap", "zones_target", "split"]),
   raw: rawMessageSchema,
 });
 

@@ -263,6 +263,7 @@ const char* WorkoutStructureMessageName(FIT_UINT16 message_number) {
     case FIT_MESG_NUM_WORKOUT_STEP: return "workout_step";
     case FIT_MESG_NUM_LAP: return "lap";
     case FIT_MESG_NUM_ZONES_TARGET: return "zones_target";
+    case FIT_MESG_NUM_SPLIT: return "split";
     default: return nullptr;
   }
 }
@@ -279,7 +280,11 @@ class BatchListener final : public fit::MesgListener {
   void OnMesg(fit::Mesg& message) override {
     const auto message_number = message.GetNum();
     const char* structure_name =
-        stream_workout_structure_ ? WorkoutStructureMessageName(message_number) : nullptr;
+        (stream_workout_structure_ ||
+         (target_message_number_ == FIT_MESG_NUM_RECORD &&
+          message_number == FIT_MESG_NUM_SPLIT))
+            ? WorkoutStructureMessageName(message_number)
+            : nullptr;
     if (message_number != target_message_number_ &&
         message_number != FIT_MESG_NUM_DEVICE_INFO && structure_name == nullptr) {
       return;

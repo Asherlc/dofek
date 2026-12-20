@@ -77,6 +77,11 @@ describe("ClimbingLogAttachment", () => {
         "query",
       ),
       getQueryKey(
+        trpc.climbing.activityLogEntries,
+        { activityId: "activity-1", responseVersion: 6 },
+        "query",
+      ),
+      getQueryKey(
         trpc.climbing.unattachedClimbingLogEntries,
         { activityId: "activity-1", responseVersion: 4 },
         "query",

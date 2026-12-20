@@ -728,7 +728,7 @@ describe("ActivityDetailScreen", () => {
     await waitFor(() => {
       expect(mocks.climbingEntriesInvalidate).toHaveBeenCalledWith({
         activityId: baseCyclingActivity.id,
-        responseVersion: 5,
+        responseVersion: 6,
       });
     });
   });

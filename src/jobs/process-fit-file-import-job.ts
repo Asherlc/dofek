@@ -11,6 +11,7 @@ import { UnrecoverableError } from "bullmq";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { replaceActivityDeviceObservations } from "../db/activity-device-observations.ts";
+import { persistClimbingLogEntries } from "../db/climbing-log-sync.ts";
 import { replaceFitWorkoutIntervals } from "../db/fit-workout-intervals.ts";
 import type { SyncDatabase } from "../db/index.ts";
 import {
@@ -23,6 +24,7 @@ import {
   upsertProviderActivity,
 } from "../db/provider-activity-sync.ts";
 import { SOURCE_TYPE_FILE } from "../db/sensor-channels.ts";
+import { isActiveClimbingSplit, normalizeFitClimbingSplit } from "../fit/climbing-splits.ts";
 import { fitExternalIdFromFile } from "../fit/external-id.ts";
 import {
   matchLambertsWorkout,
@@ -187,12 +189,18 @@ function activityTypeFromFitSession(session: ParsedFitSession): ProviderActivity
     rowing: "rowing",
     yoga: "yoga",
     skiing: "skiing",
+    climbing: "climbing",
+    rock_climbing: "climbing",
+    indoor_climbing: "climbing",
+    bouldering: "climbing",
   };
   for (const candidate of [subSport, sport]) {
     const activityType = typeBySport[candidate];
     if (activityType) {
       return resolveProviderActivityType(
-        session.subSport ?? session.sport ?? candidate,
+        activityType === "climbing" && subSport === "generic"
+          ? session.sport
+          : (session.subSport ?? session.sport ?? candidate),
         activityType,
       );
     }
@@ -201,7 +209,7 @@ function activityTypeFromFitSession(session: ParsedFitSession): ProviderActivity
 }
 
 const FIT_FILE_TYPE_ACTIVITY = 4;
-const stagedDeviceBatchSchema = z.array(z.record(z.string(), z.unknown())).max(250);
+const stagedRawBatchSchema = z.array(z.record(z.string(), z.unknown())).max(250);
 const stagedRecordBatchSchema = z
   .array(
     z.object({
@@ -231,6 +239,7 @@ interface FitImportSpool {
   weightBatchCount: number;
   weightMessageCount: number;
   deviceBatchCount: number;
+  climbingBatchCount: number;
 }
 
 async function createFitImportSpool(): Promise<FitImportSpool> {
@@ -240,12 +249,13 @@ async function createFitImportSpool(): Promise<FitImportSpool> {
     weightBatchCount: 0,
     weightMessageCount: 0,
     deviceBatchCount: 0,
+    climbingBatchCount: 0,
   };
 }
 
 function spoolBatchPath(
   spool: FitImportSpool,
-  batchType: "records" | "weights" | "devices",
+  batchType: "records" | "weights" | "devices" | "climbs",
   batchIndex: number,
 ): string {
   return join(spool.directory, `${batchType}-${batchIndex}.json`);
@@ -279,13 +289,63 @@ async function stageDeviceBatch(
   spool.deviceBatchCount++;
 }
 
+async function stageClimbingBatch(spool: FitImportSpool, messages: FitWorkoutStructureMessage[]) {
+  const splits = messages
+    .filter((message) => message.messageType === "split" && isActiveClimbingSplit(message.raw))
+    .map((message) => message.raw);
+  if (splits.length === 0) return;
+  await writeFile(
+    spoolBatchPath(spool, "climbs", spool.climbingBatchCount),
+    JSON.stringify(splits),
+  );
+  spool.climbingBatchCount++;
+}
+
+async function replayClimbingBatches(
+  db: SyncDatabase,
+  data: ResolvedFitFileImportJobData,
+  spool: FitImportSpool,
+  activityId: string,
+  complete: boolean,
+): Promise<void> {
+  await db.transaction(async (transaction) => {
+    // The climbing graph writer acquires this same owner/provider lock. Acquire it
+    // before marking absence, including complete files with no active splits.
+    await transaction.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`climbing-graph:${data.userId}:${data.providerId}`}, 0))`,
+    );
+    if (complete) {
+      await transaction.execute(sql`UPDATE fitness.climbing_log_entry
+        SET provider_absent_at = NOW()
+        WHERE user_id = ${data.userId}::uuid AND provider_id = ${data.providerId}
+          AND activity_id = ${activityId}::uuid
+          AND external_id LIKE ${`fit:climb:${activityId}:%`}
+          AND provider_absent_at IS NULL`);
+    }
+    let ordinal = 0;
+    for (let batchIndex = 0; batchIndex < spool.climbingBatchCount; batchIndex++) {
+      const decoded: unknown = JSON.parse(
+        await readFile(spoolBatchPath(spool, "climbs", batchIndex), "utf8"),
+      );
+      const entries = stagedRawBatchSchema
+        .parse(decoded)
+        .map((raw) => normalizeFitClimbingSplit(raw, activityId, ++ordinal, data.sourceName));
+      await persistClimbingLogEntries(transaction, {
+        userId: data.userId,
+        providerId: data.providerId,
+        entries,
+      });
+    }
+  });
+}
+
 async function* replayDeviceBatches(spool: FitImportSpool, fileId: Record<string, unknown> | null) {
   if (fileId !== null) yield [{ messageType: "file_id" as const, raw: fileId }];
   for (let batchIndex = 0; batchIndex < spool.deviceBatchCount; batchIndex++) {
     const decoded: unknown = JSON.parse(
       await readFile(spoolBatchPath(spool, "devices", batchIndex), "utf8"),
     );
-    yield stagedDeviceBatchSchema
+    yield stagedRawBatchSchema
       .parse(decoded)
       .map((raw) => ({ messageType: "device_info" as const, raw }));
   }
@@ -583,9 +643,11 @@ export async function importFitFile(
         },
         onWorkoutStructureBatch: async (messages) => {
           if (importType !== "activity") return;
+          await stageClimbingBatch(spool, messages);
           workoutIntervals.addStructure(messages);
           if (workoutStructure === null) return;
           for (const message of messages) {
+            if (message.messageType === "split") continue;
             if (message.messageType === "lap" && message.raw.wkt_step_index === undefined) continue;
             if (workoutStructure.length === maximumLambertsWorkoutObservations) {
               workoutStructure = null;
@@ -684,6 +746,16 @@ export async function importFitFile(
           { activityId, userId: data.userId, providerId: data.providerId },
           workoutIntervals.build(streamMetadata),
         );
+        if (activityImport.activityType.canonicalType === "climbing") {
+          await replayClimbingBatches(
+            db,
+            data,
+            spool,
+            activityId,
+            streamMetadata.fileType === FIT_FILE_TYPE_ACTIVITY &&
+              streamMetadata.recoveryError === null,
+          );
+        }
         await db.execute(sql`UPDATE fitness.activity
           SET fit_recovery_error = ${streamMetadata.recoveryError}
           WHERE id = ${activityId}::uuid

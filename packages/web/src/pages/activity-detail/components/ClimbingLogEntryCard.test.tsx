@@ -319,3 +319,30 @@ it.each([
     screen.getByRole("link", { name: `Corner ${label.toLowerCase()} on Mountain Project` }),
   ).toHaveTextContent(label);
 });
+
+it("shows FIT split metrics and one explicit outcome", () => {
+  const entry = {
+    ...climbingLogEntryFixture(),
+    recordedClimbAttemptCount: 1,
+    recordedClimbOutcome: "failed" as const,
+    displayGrade: "V5",
+    splitDetails: { activeSeconds: 12, falls: 1, outcome: "Attempted" as const },
+    attempts: [
+      climbingAttemptFixture("20000000-0000-4000-8000-000000000001", {
+        outcome: "failed",
+        fellOrHung: true,
+      }),
+    ],
+  };
+  render(
+    <ul>
+      <ClimbingLogEntryCard entry={entry} />
+    </ul>,
+  );
+  expect(screen.getByText("V5")).toBeTruthy();
+  expect(screen.getByText("12s active")).toBeTruthy();
+  expect(screen.getByText("1 fall")).toBeTruthy();
+  expect(screen.getAllByText("Attempted")).toHaveLength(1);
+  expect(screen.queryByText("Fell/Hung")).toBeNull();
+  expect(screen.queryByText("Attempts: 1")).toBeNull();
+});

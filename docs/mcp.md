@@ -181,6 +181,12 @@ List existing token metadata with `mcp.listPersonalTokens`. Revoke a token with 
 New personal tokens select all supported tool scopes by default, including
 `nutrition:write`; users can deselect permissions before
 creating the token. Existing tokens and OAuth grants keep their stored scopes.
+Personal tokens can also explicitly opt in to `activity:write` to upload FIT
+files through [the binary activity upload endpoint](../packages/server/README.md#upload-a-fit-activity-with-a-personal-bearer-token).
+Select only **Upload FIT activities** for a dedicated upload token. This
+permission is unchecked by default and grants access to the FIT upload endpoint.
+Create a new personal token to grant this permission. MCP OAuth grants continue
+to use the existing tool scopes.
 Every MCP tool declares its OAuth requirements in `_meta.securitySchemes`,
 preserving UI metadata, so clients can request the permissions for their selected
 tools through normal consent. A missing scope produces a tool-level

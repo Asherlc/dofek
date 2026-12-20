@@ -62,6 +62,7 @@ import { LimitedActivitySensorStore } from "./repositories/limited-activity-sens
 import { appRouter } from "./router.ts";
 import { ensureProvidersRegistered } from "./routers/sync-helpers.ts";
 import { createActivityExportRouter } from "./routes/activity-export.ts";
+import { createActivityFitRouter } from "./routes/activity-fit.ts";
 import { createAppStoreWebhookRouter } from "./routes/app-store-webhook.ts";
 import { createAuthRouter } from "./routes/auth/index.ts";
 import { authRateLimiter } from "./routes/auth/shared.ts";
@@ -429,6 +430,7 @@ function setupRoutes(
     }),
   );
   app.use("/api/external/v1", createExternalWriteApiRouter({ db }));
+  app.use("/api/activities", createActivityFitRouter({ db }));
   app.use("/api/activity", createActivityExportRouter({ db, sensorStore }));
   const mcpOAuth = createMcpOAuthRouter(db, options.mcpAuthRateLimit);
   app.use(mcpOAuth.router);

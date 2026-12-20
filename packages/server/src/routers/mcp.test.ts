@@ -33,6 +33,40 @@ describe("mcpRouter", () => {
     ).rejects.toThrow(TRPCError);
   });
 
+  it("creates a personal token with only the FIT upload permission", async () => {
+    mockExecute.mockResolvedValueOnce([
+      {
+        id: "token-id",
+        name: "FIT upload",
+        scopes: ["activity:write"],
+        created_at: "2026-05-20T12:00:00.000Z",
+        last_used_at: null,
+        expires_at: null,
+        revoked_at: null,
+      },
+    ]);
+    const caller = createCaller(createContext("user-id"));
+    const result = await caller.createToken({
+      name: "FIT upload",
+      scopes: ["activity:write"],
+      expiresAt: null,
+    });
+    expect(result.token).toMatch(/^dofek_mcp_/);
+    expect(result.metadata.scopes).toEqual(["activity:write"]);
+  });
+
+  it("rejects FIT upload permission for OAuth connected apps", async () => {
+    const caller = createCaller(createContext("user-id"));
+    await expect(
+      caller.updateConnectedAppScopes({
+        oauthClientId: "oauth-client",
+        oauthResource: "https://dofek.fit/api/mcp",
+        scopes: ["activity:write"],
+      }),
+    ).rejects.toThrow(TRPCError);
+    expect(mockExecute).not.toHaveBeenCalled();
+  });
+
   it("creates a token and returns the raw token once", async () => {
     mockExecute.mockResolvedValueOnce([
       {
@@ -263,24 +297,27 @@ describe("mcpRouter", () => {
     });
   });
 
-  it("revokes a user-owned token", async () => {
-    mockExecute.mockResolvedValueOnce([
-      {
-        id: "token-id",
-        name: "Codex",
-        scopes: ["health:read"],
-        created_at: "2026-05-20T12:00:00.000Z",
-        last_used_at: null,
-        expires_at: null,
-        revoked_at: "2026-05-20T13:00:00.000Z",
-      },
-    ]);
-    const caller = createCaller(createContext("user-id"));
+  it.each(["health:read", "activity:write"])(
+    "revokes a user-owned token with %s",
+    async (scope) => {
+      mockExecute.mockResolvedValueOnce([
+        {
+          id: "token-id",
+          name: "Codex",
+          scopes: [scope],
+          created_at: "2026-05-20T12:00:00.000Z",
+          last_used_at: null,
+          expires_at: null,
+          revoked_at: "2026-05-20T13:00:00.000Z",
+        },
+      ]);
+      const caller = createCaller(createContext("user-id"));
 
-    const result = await caller.revokeToken({ tokenId: "00000000-0000-0000-0000-000000000001" });
+      const result = await caller.revokeToken({ tokenId: "00000000-0000-0000-0000-000000000001" });
 
-    expect(result?.revokedAt).toBe("2026-05-20T13:00:00.000Z");
-  });
+      expect(result?.revokedAt).toBe("2026-05-20T13:00:00.000Z");
+    },
+  );
 
   it("rejects revoking a token that does not belong to the user", async () => {
     const caller = createCaller(createContext("user-id"));
