@@ -44955,3 +44955,9 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** [PR #3812's native job](https://github.com/Asherlc/dofek/actions/runs/50584862248/job/156086158925) failed in Install CocoaPods dependencies. During `pod install`, Git reported `fatal: could not read Username for 'https://github.com': Device not configured` cloning ReachabilitySwift. The mobile build gate blocked the merge.
 - **Cause.** The pinned pod required a noninteractive Git clone. The runner received a credential challenge during ref discovery. The exact upstream trigger is unknown. An anonymous checkout of v5.2.4 resolved to the pinned commit, and its files matched the extracted archive.
 - **Fix and follow-up.** The [local podspec](../packages/mobile/plugins/ReachabilitySwift.podspec) selects the same source through [CocoaPods HTTP download and SHA-256 verification](https://guides.cocoapods.org/syntax/podspec.html#source). Archive availability remains an external dependency. Compare any changed archive with the pinned source before updating the checksum.
+
+## 2026-12-20 (UTC) — Climbing strengths ranked unrelated activity groups
+
+- **Evidence.** At 01:00:43 UTC, a Training batch took 4,569 ms. Climbing strengths took 4,552 ms. Four later reads took 300–849 ms. A [PostgreSQL integration test](../packages/server/src/repositories/climbing-strengths-repository.integration.test.ts) reproduced two rows entering the `ranked` CTE when the selected window has one. An older unrelated activity was included. Production impact is unverified.
+- **Change.** Climbing strengths now selects activity groups with `fitness.activity_groups_in_window` for its date range. The shared CTE keeps its existing default source for other callers. Log enrichment is unchanged.
+- **Follow-up.** After deployment, compare PostgreSQL child durations. Ranked input counts are available only from local query plans.
