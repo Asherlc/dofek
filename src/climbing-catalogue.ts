@@ -62,9 +62,7 @@ export class ClimbingCatalogueService {
   }
 
   async readMany(keys: string[]): Promise<ClimbingCatalogueContext[]> {
-    const values = this.cache.getMany
-      ? await this.cache.getMany(keys)
-      : await Promise.all(keys.map((key) => this.cache.get(key)));
+    const values = await this.cache.getMany(keys);
     return values.map((value) => this.#decode(value));
   }
 

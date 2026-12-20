@@ -4,7 +4,7 @@ import { captureException } from "./error-reporting.ts";
 export interface CacheStore {
   invalidate(key: string): Promise<void>;
   get(key: string): Promise<unknown | undefined>;
-  getMany?(keys: string[]): Promise<Array<unknown | undefined>>;
+  getMany(keys: string[]): Promise<Array<unknown | undefined>>;
   set<T>(key: string, data: T, ttlMs: number): Promise<void>;
   invalidateByPrefix(prefix: string): Promise<void>;
   invalidateAll(): Promise<void>;

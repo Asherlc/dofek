@@ -833,8 +833,26 @@ describe("ClimbingCatalogueService", () => {
       error: null,
       sources: [],
     });
-    vi.spyOn(cache, "getMany").mockResolvedValue([cached]);
     expect(await service.readMany([catalogueSeedCacheKey(seed)])).toEqual([
+      {
+        status: "missing",
+        fetchedAt: null,
+        expiresAt: null,
+        error: null,
+        sources: [],
+      },
+    ]);
+  });
+
+  it("reads ready and missing catalogue contexts together", async () => {
+    const { service } = setup();
+    const ready = await service.refresh(seed);
+    const missingSeed = { ...seed, externalId: "missing-source" };
+
+    await expect(
+      service.readMany([catalogueSeedCacheKey(seed), catalogueSeedCacheKey(missingSeed)]),
+    ).resolves.toEqual([
+      ready,
       {
         status: "missing",
         fetchedAt: null,

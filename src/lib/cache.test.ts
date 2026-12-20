@@ -3,6 +3,7 @@ import {
   type CacheStore,
   invalidateAllUserQueries,
   invalidateUserQueryDomains,
+  MemoryCacheStore,
   NullCacheStore,
   queryCache,
   RedisCacheStore,
@@ -78,13 +79,39 @@ describe("Redis exact cache invalidation", () => {
     return {
       set: vi.fn(async () => "OK" as const),
       get: vi.fn(async () => null),
-      mget: vi.fn(async (...keys: string[]) => keys.map(() => null)),
+      mget: vi.fn(async (...keys: string[]): Promise<Array<string | null>> => keys.map(() => null)),
       del: vi.fn(async (..._keys: string[]) => 1),
       sadd: vi.fn(async () => 1),
       smembers: vi.fn(async () => []),
       srem: vi.fn(async (_key: string, ..._members: string[]) => 1),
     };
   }
+
+  it("returns an empty batch without issuing MGET", async () => {
+    const client = createClient();
+    const store = new RedisCacheStore(async () => client);
+
+    await expect(store.getMany([])).resolves.toEqual([]);
+    expect(client.mget).not.toHaveBeenCalled();
+  });
+
+  it("returns ordered hits without removing registry entries", async () => {
+    const client = createClient();
+    client.mget.mockImplementation(async (...keys: string[]) =>
+      keys.map((key) => JSON.stringify({ key })),
+    );
+    const store = new RedisCacheStore(async () => client);
+
+    await expect(store.getMany(["first", "second"])).resolves.toEqual([
+      { key: "query-cache:data:first" },
+      { key: "query-cache:data:second" },
+    ]);
+    expect(client.mget).toHaveBeenCalledExactlyOnceWith(
+      "query-cache:data:first",
+      "query-cache:data:second",
+    );
+    expect(client.srem).not.toHaveBeenCalled();
+  });
 
   it("deletes only the exact payload and registration without prefix enumeration", async () => {
     const client = createClient();
@@ -122,10 +149,32 @@ describe("Redis exact cache invalidation", () => {
   });
 });
 
+it("reads memory cache hits and misses in key order", async () => {
+  const store = new MemoryCacheStore();
+  await store.set("first", { value: 1 }, TTL_MS);
+  await store.set("third", { value: 3 }, TTL_MS);
+
+  await expect(store.getMany(["first", "missing", "third"])).resolves.toEqual([
+    { value: 1 },
+    undefined,
+    { value: 3 },
+  ]);
+});
+
 it("supports exact invalidation while caching is disabled", async () => {
   const store: CacheStore = new NullCacheStore();
   await store.set("user-1:activity.stream", "unused", TTL_MS);
 
   await expect(store.invalidate("user-1:activity.stream")).resolves.toBeUndefined();
   await expect(store.get("user-1:activity.stream")).resolves.toBeUndefined();
+});
+
+it("returns one disabled-cache miss for each batch key", async () => {
+  const store = new NullCacheStore();
+
+  await expect(store.getMany(["first", "second", "third"])).resolves.toEqual([
+    undefined,
+    undefined,
+    undefined,
+  ]);
 });
