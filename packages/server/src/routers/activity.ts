@@ -32,7 +32,10 @@ import {
   listActivityImages,
 } from "../repositories/activity-images-repository.ts";
 import { getActivityPowerWork } from "../repositories/activity-power-work.ts";
-import { ActivityRepository } from "../repositories/activity-repository.ts";
+import {
+  type ActivityMergeStage,
+  ActivityRepository,
+} from "../repositories/activity-repository.ts";
 import { getActivityRoute } from "../repositories/activity-route-repository.ts";
 import { ClimbingActivityLogEntryRepository } from "../repositories/climbing-activity-log-entry-repository.ts";
 import {
@@ -43,6 +46,8 @@ import { HangboardingRepository } from "../repositories/hangboarding-repository.
 import { StrengthRepository } from "../repositories/strength-repository.ts";
 import { CacheTTL, cachedProtectedQuery, protectedProcedure, router } from "../trpc.ts";
 import { ensureProvidersRegistered } from "./sync-helpers.ts";
+
+type MergeTimingStage = ActivityMergeStage | "transactionEntryMs" | "fenceMs" | "completionMs";
 
 const MAX_BULK_DELETE_ACTIVITY_IDS = 500;
 
@@ -683,26 +688,40 @@ export const activityRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         const transactionStart = performance.now();
+        let lastStageAt = transactionStart;
+        const stageDurations: Partial<Record<MergeTimingStage, number>> = {};
+        const mark = (stage: MergeTimingStage) => {
+          const now = performance.now();
+          stageDurations[stage] = Math.round(now - lastStageAt);
+          lastStageAt = now;
+        };
         const merged = await withAccountErasureUserWriteFence(
           ctx.db,
           ctx.userId,
           async (transaction) => {
+            mark("fenceMs");
             const repo = new ActivityRepository(
               transaction,
               ctx.userId,
               ctx.timezone,
               ctx.accessWindow,
             );
-            return repo.mergeActivities(input.ids, input.originalActivityId);
+            return repo.mergeActivities(input.ids, input.originalActivityId, mark);
           },
+          () => mark("transactionEntryMs"),
         );
-        const transactionMs = Math.round(performance.now() - transactionStart);
+        mark("completionMs");
+        const transactionMs = Math.round(lastStageAt - transactionStart);
         const refreshSchedulingStart = performance.now();
         const analyticsJobId = await scheduleActivityMergeAnalyticsRefresh(ctx.userId, [
           ...new Set([...merged.memberActivityIds, ...merged.affectedGroupIds]),
         ]);
         const refreshSchedulingMs = Math.round(performance.now() - refreshSchedulingStart);
-        logger.info("activity.merge.timing", { transactionMs, refreshSchedulingMs });
+        logger.info("activity.merge.timing", {
+          ...stageDurations,
+          transactionMs,
+          refreshSchedulingMs,
+        });
         return { success: true, groupId: merged.groupId, analyticsJobId };
       } catch (error) {
         if (isRelationMissingError(error)) {
