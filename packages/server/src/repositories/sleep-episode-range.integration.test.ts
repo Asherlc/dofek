@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { createClickHouseTestSleepEpisodeStore } from "../routers/clickhouse-integration-test-helpers.ts";
@@ -128,6 +129,51 @@ describe("canonical sleep episode range and access stability", () => {
       night?.overlapping_sessions.find((session) => session.session_id === sameEndAlternate),
     ).toMatchObject({ provider_id: "apple_health", duration_minutes: 330 });
   });
+
+  it.each(["chart", "wake"] as const)(
+    "keeps access-scoped %s queries within the episode join budget and provider scope",
+    async (dateBasis) => {
+      let joinCount = 0;
+      const measuredStore: Pick<ActivitySensorStore, "query"> = {
+        async query(schema, query, params, options) {
+          const plan = await sensorStore.query(
+            z.object({ explain: z.string() }),
+            `EXPLAIN PLAN ${query}`,
+            params,
+            options,
+          );
+          joinCount = plan.filter((row) => row.explain.includes("Join (JOIN ")).length;
+          return sensorStore.query(schema, query, params, options);
+        },
+      };
+
+      const episodes = await listSleepEpisodes(measuredStore, {
+        userId: TEST_USER_ID,
+        startDate: "2026-04-10",
+        endDate: "2026-04-16",
+        profileTimezone: "UTC",
+        dateBasis,
+        access: { startDate: "2026-04-10", endDate: "2026-04-16", timezone: "UTC" },
+        providers: [dateBasis === "chart" ? "apple_health" : "whoop"],
+      });
+      const winnerId = dateBasis === "chart" ? boundaryEarly : boundaryLate;
+      const alternateId = dateBasis === "chart" ? boundaryLate : boundaryEarly;
+      const night = episodes.find((episode) => episode.timing.selected_session_id === winnerId);
+      expect(night?.timing.selected_session_id).toBe(winnerId);
+      if (dateBasis === "chart") {
+        expect(night?.timing.sleep_onset).toMatchObject({
+          source_session_id: boundaryEarly,
+          method: "first_asleep_stage",
+        });
+      } else {
+        expect(night?.timing.sleep_onset).toBeNull();
+      }
+      expect(night?.timing.source_session_ids).toContain(alternateId);
+
+      expect(joinCount).toBeGreaterThan(0);
+      expect(joinCount).toBeLessThanOrEqual(5);
+    },
+  );
 });
 
 /** Isolated account so the long transitive chain cannot change the fixtures above. */
