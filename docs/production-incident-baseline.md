@@ -8,11 +8,19 @@
 - **Synthetic validation.** In the matched range suite, excluding retries, median elapsed chart reads fell from 434 to 95 ms (14 each) and wake reads from 323 to 93.5 ms (two each). Median query analysis fell from 328.8 to 57.7 ms for chart and 264.3 to 46.3 ms for wake. Host load varied, so these results do not establish a production speedup.
 - **Follow-up.** After release, compare mobile Sleep visible waits and ClickHouse query analysis for the same reads.
 
-## 2026-12-20 (UTC) — Climbing sessions repeated activity-log reads
+## 2026-12-20 (UTC) — Activity merge latency attribution unresolved
 
-- **Evidence and impact.** At 03:28:45 UTC, Axiom `dofek-logs` recorded an `mcp.request` app duration of 383 ms and tool callback duration of 346 ms on build `d0e37365a8`. No useful child spans were retained. Repeated per-activity log reads were evidenced in the request path. Their actual contribution to the observed duration is unknown.
-- **Measurement and validation.** `get_climbing_sessions` now batches activity-log reads and records completed `climbing_list_ms`, `climbing_logs_ms`, and `climbing_observations_ms` phases. The synthetic integration case compares four individual reads with two batched reads; its matching-peer case uses three reads. The reported PostgreSQL suite passed 41/41 tests, including both query-count cases. See [`climbing-sessions-tool.ts`](../packages/server/src/mcp/climbing-sessions-tool.ts), [`climbing-activity-log-entry-repository.ts`](../packages/server/src/repositories/climbing-activity-log-entry-repository.ts), and the [batch integration cases](../packages/server/src/repositories/climbing-activity-log-entry-repository.integration.test.ts).
-- **Follow-up.** After release, compare the three phase durations with `mcp.request` total and callback duration in Axiom. These measurements can show phase contribution; no production latency improvement is established yet. See the [telemetry privacy regression](../packages/server/src/mcp/request-telemetry.test.ts).
+- **Evidence and impact.** At 03:26:21 UTC, one successful activity merge
+  action took 305 ms. Its procedure duration was 300 ms.
+  `transactionMs` was 287 ms and `refreshSchedulingMs` was 12 ms. No matching
+  sampled trace was available. User impact is unknown.
+- **Cause.** Unresolved. The available timing did not attribute the transaction
+  duration to its entry, account-erasure fence, repository stages, or completion.
+- **Change and follow-up.** Add fixed numeric transaction-entry, fence,
+  repository-stage, and completion durations to `activity.merge.timing` without
+  changing merge behavior. After release, compare the new stages with the
+  procedure and transaction durations. See the
+  [Axiom observability runbook](axiom-observability-runbook.md).
 
 ## 2026-12-18 (UTC) — Activity chart read phases were not separated
 
@@ -228,6 +236,12 @@ After release, compare handler times and foreground Overview waits.
   `upload_response` for a matching 409. For `cloudflare_dns_1001`,
   investigate DNS. Use the label as a clue. It cannot explain earlier
   incidents. Oversized transport errors omit the field.
+
+## 2026-12-20 (UTC) — Climbing strengths ranked unrelated activity groups
+
+- **Evidence.** At 01:00:43 UTC, a Training batch took 4,569 ms. Climbing strengths took 4,552 ms. Four later reads took 300–849 ms. A [PostgreSQL integration test](../packages/server/src/repositories/climbing-strengths-repository.integration.test.ts) reproduced two rows entering the `ranked` CTE when the selected window has one. An older unrelated activity was included. Production impact is unverified.
+- **Change.** Climbing strengths now selects activity groups with `fitness.activity_groups_in_window` for its date range. The shared CTE keeps its existing default source for other callers. Log enrichment is unchanged.
+- **Follow-up.** After deployment, compare PostgreSQL child durations. Ranked input counts are available only from local query plans.
 
 ## 2026-12-14 (UTC) — Climbing log attachment lacked a phase breakdown
 
@@ -44683,6 +44697,27 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   release, confirm repeated reads per sampled mixed request drop in
   aggregate telemetry. No page-speed claim is made from local counts.
 
+## 2026-12-20 (UTC) — Activity route identity and window wait remain unresolved
+
+- **Evidence and impact.** A 03:26:56 UTC `trpc.slow_request` sample took
+  159 ms. The mixed response included `activity.byId` at 8 ms, images at
+  121 ms, and `activity.route` at 151 ms. The first ClickHouse read queued
+  103 ms after the route started. Queue wait was 0.22 ms and post-admission
+  work was 47.25 ms. No retained trace was available, so the remaining route time
+  could not be split between identity resolution and a shared visible-window
+  wait. Web streams results, while current mobile separates the header.
+  Neither establishes a blocked screen or user-visible stall.
+- **Cause / fix.** The cause of the route's remaining wait is unresolved.
+  Add bounded numeric identity-resolution and visible-window elapsed durations
+  and a `joinedWindow` boolean to the existing slow request record for
+  `activity.route`. Preserve shared work and omit stages not awaited by that
+  caller. No query or client behavior changes.
+- **Release and follow-up.** Release `d0e37365a` included #3742 and predates
+  #3765 and #3783. Current `b1a7471a9` includes those later changes. This
+  instrumentation makes no speedup claim. After release, compare mixed-request
+  samples and retained traces to determine whether identity or window waiting
+  explains the remaining duration and whether users experienced a stall.
+
 ## 2026-12-13 (UTC) — WHOOP encryption timeout misclassified as disconnect
 
 - **Impact and evidence.** An active init joined an automatic connection.
@@ -44880,6 +44915,12 @@ for details on reading a single snapshot.
 - **Cause and mitigation.** Cause remains unknown. The [Insights repository](../packages/server/src/repositories/insights-repository.ts) now reports `databaseDurationMs` from the standalone nutrition query alongside the existing `durationMs`. This timing-only change does not claim a speedup. PostgreSQL's [`transaction_timestamp()` and `clock_timestamp()`](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) measure from transaction start through the latest row projection.
 - **Follow-up.** After release, compare `databaseDurationMs` with `durationMs` in Axiom `insights.nutrition_read`. The difference includes checkout, transport, and validation. It cannot isolate pool wait.
 
+## 2026-12-20 (UTC) — Password login latency phases were unmeasured
+
+- **Evidence and impact.** At 07:50:20 UTC, one successful password login took 105 ms. No phase timings were retained. No wider impact was established, and the latency cause remains unresolved.
+- **Change and protections.** Successful interactive password login now records `accountLookupMs`, `passwordVerificationMs`, and `sessionCreationMs` on `auth.password_login`. `sessionCreationMs` includes the account-erasure write fence. Password verification, fencing, session handling, errors, and responses remain unchanged. Logs exclude identifiers and private fields.
+- **Follow-up.** After deployment, compare `attributes.custom.accountLookupMs`, `attributes.custom.passwordVerificationMs`, and `attributes.custom.sessionCreationMs` on `auth.password_login` events. Track session validation checks separately under [PR #3788](https://github.com/Asherlc/dofek/pull/3788).
+
 ## 2026-12-16 — Mobile session validation delay
 
 At 05:10:22 UTC, a mobile session check took 267.719 ms on the server.
@@ -45049,6 +45090,12 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** Axiom `trpc.slow_request` summaries on Dec 18 recorded one 3,089 ms request with trends and baseline work overlapping the request, and two requests of 880 and 1,626 ms where trends finished near the end. In the latter samples, compute work was short and the request completion gap after compute was 847 and 1,547 ms. No matching sampled traces were reported. Client-visible impact and attribution to any particular section remain unknown. The records do not establish a database cause.
 - **Scope and limitation.** Mobile uses batched tRPC requests. Web uses streamed batches. Existing wait reporting covers the main Overview and findings, but not each independent section. Mobile adds fixed label `overview-trends`, while web keeps `overview`. Both clients add `overview-insights` and `overview-baseline`. These labels report visible waiting segments over 100 ms. They do not link a client wait to a server request or establish exact paint time. See the [mobile Overview](../packages/mobile/app/(tabs)/index.tsx), [web Dashboard](../packages/web/src/pages/Dashboard.tsx), and [display-wait contract](../packages/telemetry/src/display-wait.ts).
 - **Follow-up.** After release, compare mobile section wait buckets from Axiom with web aggregate `client_display_wait` events from PostHog, then compare each with the server timing windows in Axiom. Treat the comparison as approximate because no per-user join or sampled trace links these client waits to server requests.
+
+## 2026-12-20 (UTC) — Climbing sessions repeated activity-log reads
+
+- **Evidence and impact.** At 03:28:45 UTC, Axiom `dofek-logs` recorded an `mcp.request` app duration of 383 ms and tool callback duration of 346 ms on build `d0e37365a8`. No useful child spans were retained. Repeated per-activity log reads were evidenced in the request path. Their actual contribution to the observed duration is unknown.
+- **Measurement and validation.** `get_climbing_sessions` now batches activity-log reads and records completed `climbing_list_ms`, `climbing_logs_ms`, and `climbing_observations_ms` phases. The synthetic integration case compares four individual reads with two batched reads; its matching-peer case uses three reads. The reported PostgreSQL suite passed 41/41 tests, including both query-count cases. See [`climbing-sessions-tool.ts`](../packages/server/src/mcp/climbing-sessions-tool.ts), [`climbing-activity-log-entry-repository.ts`](../packages/server/src/repositories/climbing-activity-log-entry-repository.ts), and the [batch integration cases](../packages/server/src/repositories/climbing-activity-log-entry-repository.integration.test.ts).
+- **Follow-up.** After release, compare the three phase durations with `mcp.request` total and callback duration in Axiom. These measurements can show phase contribution; no production latency improvement is established yet. See the [telemetry privacy regression](../packages/server/src/mcp/request-telemetry.test.ts).
 
 ## 2026-12-20 (UTC) — Climbing strengths repeated Redis lookups
 
