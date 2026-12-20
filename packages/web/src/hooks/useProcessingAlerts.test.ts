@@ -5,6 +5,9 @@ import { useProcessingAlerts } from "./useProcessingAlerts.ts";
 const { mockUseQuery } = vi.hoisted(() => ({
   mockUseQuery: vi.fn(),
 }));
+const mockUseDisplayWait = vi.hoisted(() => vi.fn());
+
+vi.mock("./useDisplayWait.ts", () => ({ useDisplayWait: mockUseDisplayWait }));
 
 vi.mock("../lib/trpc.ts", () => ({
   trpc: {
@@ -26,6 +29,8 @@ describe("useProcessingAlerts", () => {
     mockUseQuery.mockReturnValue(query);
 
     expect(useProcessingAlerts()).toBe(query);
+    expect(mockUseQuery).toHaveBeenCalledTimes(1);
     expect(mockUseQuery).toHaveBeenCalledWith(undefined, { refetchInterval: 15_000 });
+    expect(mockUseDisplayWait).not.toHaveBeenCalled();
   });
 });

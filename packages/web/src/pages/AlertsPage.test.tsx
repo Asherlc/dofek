@@ -1,4 +1,6 @@
 /** @vitest-environment jsdom */
+
+import { focusManager } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +27,9 @@ const {
     mockRetrySync: vi.fn(),
   };
 });
+
+const mockCaptureDisplayWait = vi.hoisted(() => vi.fn());
+vi.mock("../lib/posthog.ts", () => ({ captureDisplayWait: mockCaptureDisplayWait }));
 
 vi.mock("../lib/trpc.ts", () => ({
   trpc: {
@@ -114,9 +119,47 @@ describe("AlertsPage", () => {
     });
   });
 
+  it.each([
+    { label: "foreground", focused: true, snapshot: false, capturesWait: true },
+    { label: "cached empty refresh", focused: true, snapshot: true, capturesWait: false },
+    { label: "hidden", focused: false, snapshot: false, capturesWait: false },
+  ])("tracks only an uncached foreground wait: $label", ({ focused, snapshot, capturesWait }) => {
+    focusManager.setFocused(focused);
+    const initial = mockAlertsQuery();
+    const waiting = {
+      ...initial,
+      data: snapshot ? { generatedAt: "2026-07-24T12:00:00.000Z", alerts: [] } : undefined,
+      status: snapshot ? "success" : "pending",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+      isLoading: !snapshot,
+      isFetching: true,
+    };
+    mockAlertsQuery.mockReturnValue(waiting);
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const { rerender, unmount } = render(<AlertsPage />);
+    now.mockReturnValue(1500);
+    mockAlertsQuery.mockReturnValue({
+      ...waiting,
+      data: { generatedAt: "2026-07-24T12:00:00.000Z", alerts: [] },
+      status: "success",
+      fetchStatus: "idle",
+      isLoading: false,
+      isFetching: false,
+    });
+    rerender(<AlertsPage />);
+    expect(mockCaptureDisplayWait.mock.calls).toEqual(
+      capturesWait
+        ? [[{ surface: "processing-alerts", state: "waiting", outcome: "ready", duration: "1-2s" }]]
+        : [],
+    );
+    unmount();
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
+    focusManager.setFocused(undefined);
   });
 
   it("renders one grouped alert card with dataset labels and occurrence time", () => {

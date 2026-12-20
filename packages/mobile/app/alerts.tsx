@@ -11,6 +11,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { PaginationControls } from "../components/PaginationControls";
 import { QueryStatePanel } from "../components/QueryStatePanel";
 import { trpc } from "../lib/trpc";
+import { useDisplayWait } from "../lib/useDisplayWait";
 import { useProcessingAlerts } from "../lib/useProcessingAlerts";
 import { colors, radius, spacing } from "../theme";
 
@@ -18,6 +19,7 @@ const PAGE_SIZE = 20;
 
 export default function AlertsScreen() {
   const alertsQuery = useProcessingAlerts();
+  useDisplayWait("processing-alerts", alertsQuery, alertsQuery.data !== undefined);
   const router = useRouter();
   const trpcUtils = trpc.useUtils();
   const [startedProviderId, setStartedProviderId] = useState<string | null>(null);

@@ -44950,6 +44950,12 @@ on recurrence. The cause and frequency remain open.
 - **Scope and limitation.** Mobile uses batched tRPC requests. Web uses streamed batches. Existing wait reporting covers the main Overview and findings, but not each independent section. Mobile adds fixed label `overview-trends`, while web keeps `overview`. Both clients add `overview-insights` and `overview-baseline`. These labels report visible waiting segments over 100 ms. They do not link a client wait to a server request or establish exact paint time. See the [mobile Overview](../packages/mobile/app/(tabs)/index.tsx), [web Dashboard](../packages/web/src/pages/Dashboard.tsx), and [display-wait contract](../packages/telemetry/src/display-wait.ts).
 - **Follow-up.** After release, compare mobile section wait buckets from Axiom with web aggregate `client_display_wait` events from PostHog, then compare each with the server timing windows in Axiom. Treat the comparison as approximate because no per-user join or sampled trace links these client waits to server requests.
 
+## 2026-12-20 (UTC) — Processing alerts wait evidence incomplete
+
+- **Evidence and impact.** The Dec 20 Axiom `dofek-logs` query recorded `processing.alerts` totals of 232 ms at 01:00:40 UTC, 247 ms at 01:00:55 UTC, and 292 ms at 03:26:24 UTC. No user delay is confirmed, and the cause is unknown.
+- The same query feeds the bell and the screen, so only the visible Alerts screen now measures waits over 100 ms with no cached result.
+- **Follow-up.** After release, verify fixed-label `client_display_wait` events for `processing-alerts` in mobile Axiom and web PostHog. These client measurements do not establish cause or link waits to the server samples.
+
 ## 2026-12-20 (UTC) — ReachabilitySwift Git fetch blocked iOS validation
 
 - **Evidence and impact.** [PR #3812's native job](https://github.com/Asherlc/dofek/actions/runs/50584862248/job/156086158925) failed in Install CocoaPods dependencies. During `pod install`, Git reported `fatal: could not read Username for 'https://github.com': Device not configured` cloning ReachabilitySwift. The mobile build gate blocked the merge.
