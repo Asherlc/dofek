@@ -569,7 +569,11 @@ describe("StrainScreen", () => {
       }),
       expect.objectContaining({ context: "Climbing strengths" }),
     );
-    expect(lastCallFor("climbing-strengths")?.[2]).toBe(false);
+    expect(lastCallFor("climbing-strengths")).toEqual([
+      "climbing-strengths",
+      { status: "error", fetchStatus: "idle", isPlaceholderData: false },
+      false,
+    ]);
     rerender(<StrainScreen />);
     expect(mockCaptureException).toHaveBeenCalledOnce();
     expect(screen.queryByRole("button", { name: /^Slab:/ })).toBeNull();
@@ -1209,8 +1213,20 @@ describe("StrainScreen", () => {
 
     mockQueryState.timeRangePreference.isHydrated = true;
     rerender(<TrainingAnalysis section="climbing" isFocused />);
-    expect(lastCallFor("climbing-strengths")?.[1]).toMatchObject(mockStrengthsState);
-    expect(lastCallFor("climbing-strengths")?.[2]).toBe(true);
+    expect(lastCallFor("climbing-strengths")).toEqual([
+      "climbing-strengths",
+      { status: "success", fetchStatus: "idle", isPlaceholderData: false },
+      true,
+    ]);
+
+    mockStrengthsState.fetchStatus = "fetching";
+    mockStrengthsState.isPlaceholderData = true;
+    rerender(<TrainingAnalysis section="climbing" isFocused />);
+    expect(lastCallFor("climbing-strengths")).toEqual([
+      "climbing-strengths",
+      { status: "success", fetchStatus: "fetching", isPlaceholderData: true },
+      true,
+    ]);
   });
 });
 

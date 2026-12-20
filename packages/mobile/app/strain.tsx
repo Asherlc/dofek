@@ -333,7 +333,13 @@ export function TrainingAnalysis({
   );
   useDisplayWait(
     "climbing-strengths",
-    isHydrated && show("climbing") ? climbingStrengthsQuery : undefined,
+    isHydrated && show("climbing")
+      ? {
+          status: climbingStrengths.error ? "error" : climbingStrengthsQuery.status,
+          fetchStatus: climbingStrengthsQuery.fetchStatus,
+          isPlaceholderData: climbingStrengthsQuery.isPlaceholderData,
+        }
+      : undefined,
     climbingStrengths.data != null,
   );
   const hasCachedClimbingData = trainingData?.climbing != null;

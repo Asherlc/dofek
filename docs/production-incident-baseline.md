@@ -225,7 +225,7 @@ After release, compare handler times and foreground Overview waits.
 
 ## 2026-12-20 (UTC) — `climbing.strengths` request timing
 
-- **Evidence and impact.** At 01:00:43 UTC, a mixed batch took 4,569 ms and was followed by 58 slow standalone calls. This pattern is consistent with polling. User impact is unknown.
+- **Evidence and impact.** Axiom `dofek-logs` [`trpc.slow_request`](axiom-observability-runbook.md#slow-trpc-requests) filtered to `climbing.strengths` from Dec 20 01:00:43 UTC inclusive to 01:06:39 exclusive showed a mixed batch taking 4,569 ms, followed by 58 slow standalone calls. This pattern is consistent with polling. User impact is unknown.
 - **Cause.** Unknown. The observations do not establish whether polling caused the elapsed time or a visible wait.
 - **Signal and follow-up.** Add the `climbing-strengths` surface to client `client_display_wait`. After release, compare aggregate duration buckets over 100 ms for waiting, refresh, and inactive states in mobile Axiom and web PostHog against the slow calls. No remediation or latency improvement is claimed.
 
