@@ -15,12 +15,17 @@ import { createMcpToken, revokeMcpToken, updateMcpTokenScopes } from "../mcp/tok
 import { createActivityFitRouter } from "./activity-fit.ts";
 import { postRawInProcess } from "./test-helpers.ts";
 
-function syntheticFit(type: "activity" | "weight" = "activity", heartRate = 110): Buffer {
+function syntheticFit(
+  type: "activity" | "weight" = "activity",
+  heartRate = 110,
+  includeSampleTimestamp = true,
+): Buffer {
   const timestamp = Utils.convertDateToDateTime(new Date("2026-07-01T12:00:00Z"));
+  const sampleTimestamp = includeSampleTimestamp ? { timestamp } : {};
   const encoder = new Encoder();
   encoder.writeMesg({ mesgNum: Profile.MesgNum.FILE_ID, type, timeCreated: timestamp });
   if (type === "activity") {
-    encoder.writeMesg({ mesgNum: Profile.MesgNum.RECORD, timestamp, heartRate });
+    encoder.writeMesg({ mesgNum: Profile.MesgNum.RECORD, ...sampleTimestamp, heartRate });
     encoder.writeMesg({
       mesgNum: Profile.MesgNum.SESSION,
       startTime: timestamp,
@@ -29,7 +34,7 @@ function syntheticFit(type: "activity" | "weight" = "activity", heartRate = 110)
       sport: "cycling",
     });
   } else {
-    encoder.writeMesg({ mesgNum: Profile.MesgNum.WEIGHT_SCALE, timestamp, weight: 72 });
+    encoder.writeMesg({ mesgNum: Profile.MesgNum.WEIGHT_SCALE, ...sampleTimestamp, weight: 72 });
   }
   return Buffer.from(encoder.close());
 }
@@ -143,6 +148,19 @@ describe("FIT activity upload", () => {
     expect((await post(corrupt)).status).toBe(400);
     expect(writes).toHaveLength(before);
   });
+
+  it.each(["activity", "weight"] as const)(
+    "rejects %s samples missing timestamps before storage",
+    async (type) => {
+      const before = writes.length;
+      const response = await post(syntheticFit(type, 110, false));
+      expect(writes).toHaveLength(before);
+      expect(response).toMatchObject({
+        status: 400,
+        body: { error: "Expected a valid FIT activity." },
+      });
+    },
+  );
 
   it("requires a dedicated unexpired, unrevoked personal token", async () => {
     const owner = owners[0];

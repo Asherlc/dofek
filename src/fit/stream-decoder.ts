@@ -163,7 +163,7 @@ function optionalNumber(value: unknown): number | undefined {
 function parsedWeight(raw: Record<string, unknown>): ParsedFitWeight {
   const timestamp = new Date(String(raw.timestamp));
   if (Number.isNaN(timestamp.getTime())) {
-    throw new FitDecoderError("FIT weight message is missing a valid timestamp");
+    throw new InvalidFitInputError("FIT weight message is missing a valid timestamp");
   }
   return {
     timestamp,
@@ -180,7 +180,7 @@ function parsedWeight(raw: Record<string, unknown>): ParsedFitWeight {
 function parsedRecord(raw: Record<string, unknown>): ParsedFitRecord {
   const record = parseFitRecord(raw);
   if (Number.isNaN(record.recordedAt.getTime())) {
-    throw new FitDecoderError("FIT record message is missing a valid timestamp");
+    throw new InvalidFitInputError("FIT record message is missing a valid timestamp");
   }
   return record;
 }

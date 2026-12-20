@@ -732,9 +732,9 @@ describe("streamFitFile", () => {
       decoder.send({ type: "records", messages: [{ timestamp: "not-a-date" }] });
     });
 
-    await expect(streamFitFile("activity.fit", noopConsumer({ onRecordBatch }))).rejects.toThrow(
-      "FIT record message is missing a valid timestamp",
-    );
+    const result = streamFitFile("activity.fit", noopConsumer({ onRecordBatch }));
+    await expect(result).rejects.toBeInstanceOf(InvalidFitInputError);
+    await expect(result).rejects.toThrow("FIT record message is missing a valid timestamp");
     expect(onRecordBatch).not.toHaveBeenCalled();
   });
 
@@ -822,9 +822,9 @@ describe("streamFitFile", () => {
       decoder.send({ type: "weights", messages: [{ timestamp: "not-a-date", weight: 80 }] });
     });
 
-    await expect(streamFitFile("weight.fit", noopConsumer({ onWeightBatch }))).rejects.toThrow(
-      "FIT weight message is missing a valid timestamp",
-    );
+    const result = streamFitFile("weight.fit", noopConsumer({ onWeightBatch }));
+    await expect(result).rejects.toBeInstanceOf(InvalidFitInputError);
+    await expect(result).rejects.toThrow("FIT weight message is missing a valid timestamp");
     expect(onWeightBatch).not.toHaveBeenCalled();
   });
 
