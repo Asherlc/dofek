@@ -481,12 +481,8 @@ private extension WhoopBleBackgroundUploader {
         return true
     }
 
-    func reportCompletionFailure(
-        identity: String,
-        error: Error,
-        outcome: inout WhoopUploadOutcome?,
-        reportToSentry: Bool = true
-    ) {
+    func reportCompletionFailure(identity: String, error: Error, outcome: inout WhoopUploadOutcome?,
+                                 reportToSentry: Bool = true) {
         var stateError: Error?
         do {
             let pendingBatch = try store.pendingBatches().first(where: { self.identity($0) == identity })
