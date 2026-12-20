@@ -105,8 +105,9 @@ describe("db/index", () => {
 
     it.each([
       { service: undefined, idleTimeoutMillis: 300_000 },
-      { service: "dofek-worker", idleTimeoutMillis: 300_000 },
+      { service: "dofek-worker", idleTimeoutMillis: 10_000 },
       { service: "dofek-web", idleTimeoutMillis: 10_000 },
+      { service: "dofek-analytics-worker", idleTimeoutMillis: 300_000 },
     ])(
       "creates a pool with the given connection string (service: $service)",
       async ({ service, idleTimeoutMillis }) => {
