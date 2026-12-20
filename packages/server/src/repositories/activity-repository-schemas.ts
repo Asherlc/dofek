@@ -5,6 +5,49 @@ import { dateStringSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import { activityOriginColumnsSchema } from "../models/activity-origin.ts";
 import { activitySourceSchema } from "../models/activity-source.ts";
 
+export type ActivityMergeStage =
+  | "groupLockMs"
+  | "visibleSelectionMs"
+  | "decisionMs"
+  | "membersMs"
+  | "writesMs"
+  | "aliasesMs";
+
+export const mergePreviewRowSchema = z.object({
+  original_group_id: z.string(),
+  original_activity_id: z.string(),
+  source_name: z.string(),
+  activity_type: z.string(),
+  covers_selection: z.boolean(),
+});
+
+export const powerCurveSampleSchema = z.object({
+  activity_id: z.string(),
+  activity_date: z.string(),
+  power: z.coerce.number(),
+  interval_s: z.coerce.number(),
+});
+
+export const normalizedPowerSampleSchema = z.object({
+  activity_id: z.string(),
+  activity_date: z.string(),
+  activity_name: z.string().nullable(),
+  power: z.coerce.number(),
+  interval_s: z.coerce.number(),
+});
+
+export const vo2MaxEstimateSchema = z.object({
+  activity_id: z.string(),
+  activity_date: dateStringSchema,
+  method: z.string(),
+  vo2max: z.coerce.number(),
+});
+
+export const activityMergeStoredDecisionSchema = z.object({
+  confirmed_recording_activity_id: z.guid().nullable(),
+  manual_merge_canonical_type: z.string().nullable(),
+});
+
 export const activityListRowSchema = z.object({
   id: z.string(),
   canonical_type: z.string(),

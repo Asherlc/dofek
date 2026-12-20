@@ -126,7 +126,11 @@ beforeEach(() => {
       database: unknown,
       _userId: string,
       operation: (transaction: unknown) => Promise<unknown>,
-    ) => operation(database),
+      onTransactionStart?: () => void,
+    ) => {
+      onTransactionStart?.();
+      return operation(database);
+    },
   );
 });
 
@@ -1348,9 +1352,14 @@ describe("activityRouter", () => {
           db: unknown,
           _userId: string,
           operation: (transaction: unknown) => Promise<unknown>,
+          onTransactionStart?: () => void,
         ) => {
-          vi.advanceTimersByTime(30);
-          return operation(db);
+          vi.advanceTimersByTime(15);
+          onTransactionStart?.();
+          vi.advanceTimersByTime(25);
+          const result = await operation(db);
+          vi.advanceTimersByTime(35);
+          return result;
         },
       );
       mockEnqueueActivityRecomputeAnalyticsRefresh.mockImplementationOnce(async () => {
@@ -1362,23 +1371,39 @@ describe("activityRouter", () => {
         "00000000-0000-0000-0000-000000000001",
         "00000000-0000-0000-0000-000000000002",
       ];
+      const delayedResult =
+        <T>(milliseconds: number, rows: T[]) =>
+        async () => {
+          vi.advanceTimersByTime(milliseconds);
+          return rows;
+        };
       const execute = vi
         .fn()
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce(
-          groupIds.map((id) => ({
-            id,
-            canonical_type: "cycling",
-            started_at: "2026-09-20T08:00:00Z",
-          })),
+        .mockImplementationOnce(delayedResult(5, []))
+        .mockImplementationOnce(
+          delayedResult(
+            7,
+            groupIds.map((id) => ({
+              id,
+              canonical_type: "cycling",
+              started_at: "2026-09-20T08:00:00Z",
+            })),
+          ),
         )
-        .mockResolvedValueOnce(
-          groupIds.map(() => ({
-            confirmed_recording_activity_id: null,
-            manual_merge_canonical_type: null,
-          })),
+        .mockImplementationOnce(
+          delayedResult(
+            11,
+            groupIds.map(() => ({
+              confirmed_recording_activity_id: null,
+              manual_merge_canonical_type: null,
+            })),
+          ),
         )
-        .mockResolvedValueOnce([{ id: "member-a" }, { id: "member-b" }])
+        .mockImplementationOnce(delayedResult(13, [{ id: "member-a" }, { id: "member-b" }]))
+        .mockImplementationOnce(delayedResult(17, []))
+        .mockImplementationOnce(delayedResult(19, []))
+        .mockImplementationOnce(delayedResult(23, []))
+        .mockImplementationOnce(delayedResult(29, []))
         .mockResolvedValue([]);
       const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
 
@@ -1411,7 +1436,22 @@ describe("activityRouter", () => {
           Number.NEGATIVE_INFINITY,
       );
       expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
-        ["activity.merge.timing", { transactionMs: 30, refreshSchedulingMs: 150 }],
+        [
+          "activity.merge.timing",
+          {
+            transactionEntryMs: 15,
+            fenceMs: 25,
+            groupLockMs: 5,
+            visibleSelectionMs: 7,
+            decisionMs: 11,
+            membersMs: 13,
+            writesMs: 36,
+            aliasesMs: 52,
+            completionMs: 35,
+            transactionMs: 199,
+            refreshSchedulingMs: 150,
+          },
+        ],
       ]);
     });
 
@@ -1537,7 +1577,22 @@ describe("activityRouter", () => {
           },
         );
         expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
-          ["activity.merge.timing", { transactionMs: 0, refreshSchedulingMs: 5000 }],
+          [
+            "activity.merge.timing",
+            {
+              transactionEntryMs: 0,
+              fenceMs: 0,
+              groupLockMs: 0,
+              visibleSelectionMs: 0,
+              decisionMs: 0,
+              membersMs: 0,
+              writesMs: 0,
+              aliasesMs: 0,
+              completionMs: 0,
+              transactionMs: 0,
+              refreshSchedulingMs: 5000,
+            },
+          ],
         ]);
 
         releaseInvalidation();

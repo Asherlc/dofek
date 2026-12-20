@@ -8,6 +8,20 @@
 - **Synthetic validation.** In the matched range suite, excluding retries, median elapsed chart reads fell from 434 to 95 ms (14 each) and wake reads from 323 to 93.5 ms (two each). Median query analysis fell from 328.8 to 57.7 ms for chart and 264.3 to 46.3 ms for wake. Host load varied, so these results do not establish a production speedup.
 - **Follow-up.** After release, compare mobile Sleep visible waits and ClickHouse query analysis for the same reads.
 
+## 2026-12-20 (UTC) — Activity merge latency attribution unresolved
+
+- **Evidence and impact.** At 03:26:21 UTC, one successful activity merge
+  action took 305 ms. Its procedure duration was 300 ms.
+  `transactionMs` was 287 ms and `refreshSchedulingMs` was 12 ms. No matching
+  sampled trace was available. User impact is unknown.
+- **Cause.** Unresolved. The available timing did not attribute the transaction
+  duration to its entry, account-erasure fence, repository stages, or completion.
+- **Change and follow-up.** Add fixed numeric transaction-entry, fence,
+  repository-stage, and completion durations to `activity.merge.timing` without
+  changing merge behavior. After release, compare the new stages with the
+  procedure and transaction durations. See the
+  [Axiom observability runbook](axiom-observability-runbook.md).
+
 ## 2026-12-18 (UTC) — Activity chart read phases were not separated
 
 - **Symptoms and impact.** At 16:37:52 UTC, `trpc.slow_request` recorded a 1,469 ms request with an `activity.stream` procedure, 3 ms of queue time, and 1,179 ms inside the procedure after queue admission. The chart store timer was 1,184 ms. This does not establish a user-visible wait.
@@ -228,6 +242,12 @@ After release, compare handler times and foreground Overview waits.
 - **Evidence and impact.** Axiom `dofek-logs` [`trpc.slow_request`](axiom-observability-runbook.md#slow-trpc-requests) filtered to `climbing.strengths` from Dec 20 01:00:43 UTC inclusive to 01:06:39 exclusive showed a mixed batch taking 4,569 ms, followed by 58 slow standalone calls. This pattern is consistent with polling. User impact is unknown.
 - **Cause.** Unknown. The observations do not establish whether polling caused the elapsed time or a visible wait.
 - **Signal and follow-up.** Add the `climbing-strengths` surface to client `client_display_wait`. After release, compare aggregate duration buckets over 100 ms for waiting, refresh, and inactive states in mobile Axiom and web PostHog against the slow calls. No remediation or latency improvement is claimed.
+
+## 2026-12-20 (UTC) — Climbing strengths ranked unrelated activity groups
+
+- **Evidence.** At 01:00:43 UTC, a Training batch took 4,569 ms. Climbing strengths took 4,552 ms. Four later reads took 300–849 ms. A [PostgreSQL integration test](../packages/server/src/repositories/climbing-strengths-repository.integration.test.ts) reproduced two rows entering the `ranked` CTE when the selected window has one. An older unrelated activity was included. Production impact is unverified.
+- **Change.** Climbing strengths now selects activity groups with `fitness.activity_groups_in_window` for its date range. The shared CTE keeps its existing default source for other callers. Log enrichment is unchanged.
+- **Follow-up.** After deployment, compare PostgreSQL child durations. Ranked input counts are available only from local query plans.
 
 ## 2026-12-14 (UTC) — Climbing log attachment lacked a phase breakdown
 
@@ -44683,6 +44703,27 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   release, confirm repeated reads per sampled mixed request drop in
   aggregate telemetry. No page-speed claim is made from local counts.
 
+## 2026-12-20 (UTC) — Activity route identity and window wait remain unresolved
+
+- **Evidence and impact.** A 03:26:56 UTC `trpc.slow_request` sample took
+  159 ms. The mixed response included `activity.byId` at 8 ms, images at
+  121 ms, and `activity.route` at 151 ms. The first ClickHouse read queued
+  103 ms after the route started. Queue wait was 0.22 ms and post-admission
+  work was 47.25 ms. No retained trace was available, so the remaining route time
+  could not be split between identity resolution and a shared visible-window
+  wait. Web streams results, while current mobile separates the header.
+  Neither establishes a blocked screen or user-visible stall.
+- **Cause / fix.** The cause of the route's remaining wait is unresolved.
+  Add bounded numeric identity-resolution and visible-window elapsed durations
+  and a `joinedWindow` boolean to the existing slow request record for
+  `activity.route`. Preserve shared work and omit stages not awaited by that
+  caller. No query or client behavior changes.
+- **Release and follow-up.** Release `d0e37365a` included #3742 and predates
+  #3765 and #3783. Current `b1a7471a9` includes those later changes. This
+  instrumentation makes no speedup claim. After release, compare mixed-request
+  samples and retained traces to determine whether identity or window waiting
+  explains the remaining duration and whether users experienced a stall.
+
 ## 2026-12-13 (UTC) — WHOOP encryption timeout misclassified as disconnect
 
 - **Impact and evidence.** An active init joined an automatic connection.
@@ -44879,6 +44920,12 @@ for details on reading a single snapshot.
 - **Evidence.** Six successful mixed requests waited for Overview on `d0e37365a`, including #3720. These are unsampled Axiom logs. The first request finished at 02:32:38.494 UTC after 4,383 ms total. Its compute stage took 4,226 ms and nutrition read took 4,063 ms. Across the six reads, nutrition took 2,053–4,063 ms. No matching sampled trace was found, and there is no evidence of another memory kill.
 - **Cause and mitigation.** Cause remains unknown. The [Insights repository](../packages/server/src/repositories/insights-repository.ts) now reports `databaseDurationMs` from the standalone nutrition query alongside the existing `durationMs`. This timing-only change does not claim a speedup. PostgreSQL's [`transaction_timestamp()` and `clock_timestamp()`](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) measure from transaction start through the latest row projection.
 - **Follow-up.** After release, compare `databaseDurationMs` with `durationMs` in Axiom `insights.nutrition_read`. The difference includes checkout, transport, and validation. It cannot isolate pool wait.
+
+## 2026-12-20 (UTC) — Password login latency phases were unmeasured
+
+- **Evidence and impact.** At 07:50:20 UTC, one successful password login took 105 ms. No phase timings were retained. No wider impact was established, and the latency cause remains unresolved.
+- **Change and protections.** Successful interactive password login now records `accountLookupMs`, `passwordVerificationMs`, and `sessionCreationMs` on `auth.password_login`. `sessionCreationMs` includes the account-erasure write fence. Password verification, fencing, session handling, errors, and responses remain unchanged. Logs exclude identifiers and private fields.
+- **Follow-up.** After deployment, compare `attributes.custom.accountLookupMs`, `attributes.custom.passwordVerificationMs`, and `attributes.custom.sessionCreationMs` on `auth.password_login` events. Track session validation checks separately under [PR #3788](https://github.com/Asherlc/dofek/pull/3788).
 
 ## 2026-12-16 — Mobile session validation delay
 

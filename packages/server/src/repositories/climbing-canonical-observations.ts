@@ -13,6 +13,7 @@ export function canonicalClimbingLogCtes(
   userId: string,
   timezone: string,
   dateAccessPredicate: (date: SQL) => SQL,
+  activitySource: SQL = sql`fitness.v_activity`,
 ) {
   const activityDate = postgresActivityCalendarDate(sql`a`, timezone);
   const datePredicate = (date: SQL) =>
@@ -29,7 +30,7 @@ export function canonicalClimbingLogCtes(
   return sql`dated_log_entries AS (
         SELECT (${activityDate})::text AS session_date, a.id AS canonical_activity_id,
           a.name AS activity_name, ce.*
-        FROM fitness.v_activity AS a JOIN fitness.v_climbing_log_entry AS ce ON ce.activity_id = ANY(a.member_activity_ids)
+        FROM ${activitySource} AS a JOIN fitness.v_climbing_log_entry AS ce ON ce.activity_id = ANY(a.member_activity_ids)
         WHERE a.user_id = ${userId} AND ce.user_id = ${userId}
           AND a.canonical_type IN ('climbing', 'hiking')
           AND ${datePredicate(activityDate)}

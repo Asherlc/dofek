@@ -92,12 +92,13 @@ export async function registerPasswordUser(
 }
 
 export async function authenticatePasswordUser(
-  db: Database,
+  db: Pick<Database, "execute">,
   emailInput: string,
   password: string,
-): Promise<{ userId: string }> {
+): Promise<{ userId: string; accountLookupMs: number; passwordVerificationMs: number }> {
   const email = normalizeEmail(emailInput);
 
+  const accountLookupStartedAt = performance.now();
   const rows = await executeWithSchema(
     db,
     z.object({
@@ -108,12 +109,15 @@ export async function authenticatePasswordUser(
         WHERE email = ${email}
         LIMIT 1`,
   );
+  const passwordVerificationStartedAt = performance.now();
+  const accountLookupMs = passwordVerificationStartedAt - accountLookupStartedAt;
   const row = rows[0];
   if (!row || !verifyPassword(password, row.password_hash)) {
     throw new InvalidCredentialsError();
   }
+  const passwordVerificationMs = performance.now() - passwordVerificationStartedAt;
 
-  return { userId: row.user_id };
+  return { userId: row.user_id, accountLookupMs, passwordVerificationMs };
 }
 
 export class MissingCurrentPasswordError extends Error {
