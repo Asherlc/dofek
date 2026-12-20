@@ -277,7 +277,11 @@ describe("password reset service", () => {
 
     await expect(
       authenticatePasswordUser(ctx.db, "reset@example.com", "new-password123"),
-    ).resolves.toEqual(expect.objectContaining({ userId: expect.any(String) }));
+    ).resolves.toEqual({
+      userId: expect.any(String),
+      accountLookupMs: expect.any(Number),
+      passwordVerificationMs: expect.any(Number),
+    });
     await expect(resetPasswordWithToken(ctx.db, token, "another-password123")).rejects.toThrow(
       InvalidPasswordResetTokenError,
     );
@@ -479,7 +483,11 @@ describe("password reset service", () => {
       await expect(resetConfirmation).rejects.toThrow(InvalidPasswordResetTokenError);
       await expect(
         authenticatePasswordUser(ctx.db, "reset-erasure-confirm@example.com", "password123"),
-      ).resolves.toEqual({ userId: RESET_CONFIRM_ERASURE_USER_ID });
+      ).resolves.toEqual({
+        userId: RESET_CONFIRM_ERASURE_USER_ID,
+        accountLookupMs: expect.any(Number),
+        passwordVerificationMs: expect.any(Number),
+      });
       await expect(
         authenticatePasswordUser(ctx.db, "reset-erasure-confirm@example.com", "new-password123"),
       ).rejects.toThrow("Invalid email or password");

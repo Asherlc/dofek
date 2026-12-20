@@ -42,6 +42,12 @@ export interface PmcChartTiming {
 
 const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
 
+interface ActivityRouteTiming {
+  identityResolutionMs?: number;
+  sensorWindowMs?: number;
+  joinedWindow?: true;
+}
+
 export interface ProcedureTiming {
   path: string;
   startedAt: number;
@@ -53,6 +59,7 @@ export interface ProcedureTiming {
   foodByDate?: { settingsMs?: number; entriesMs?: number; nutritionMs?: number };
   weekListV2?: WeekListV2Timing;
   pmcChart?: PmcChartTiming;
+  activityRoute?: ActivityRouteTiming;
 }
 
 export const activeProcedure = new AsyncLocalStorage<ProcedureTiming>();
@@ -164,6 +171,7 @@ export class TrpcTiming {
         foodByDate: state.foodByDate,
         weekListV2: state.weekListV2,
         pmcChart: state.pmcChart,
+        activityRoute: state.path === "activity.route" ? state.activityRoute : undefined,
       })),
     );
   }

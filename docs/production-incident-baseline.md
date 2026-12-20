@@ -696,6 +696,12 @@ live release, and the canonical web-stack is available if HCP is unavailable.
 - **Change.** The existing terminal log adds rounded milliseconds only for stages reached. Access covers setup through the access window, repository time includes visibility and any second lookup, and preparation includes optional enrichment and formatting. An abort measures through disconnect. The shared error handler reports failures once without the previous filter details. Search behavior is unchanged.
 - **Next check.** After release, filter `dofek-logs` to `mcp.request` for `search_activities` on the new build. Compare `search_access_ms`, `search_repository_ms` and `search_prepare_ms` against `tool_ms` under `attributes.custom` on the next slow completion. Investigate the largest stage before tuning. These timings alone cannot identify a particular query.
 
+## 2026-12-20 (UTC) — MCP activity details lacked timing inside the tool
+
+- **Evidence.** At 03:27:52 UTC, Axiom `dofek-logs` recorded a `mcp.request` for one successful `get_activity_details` call on release `d0e3736`. It took 563 ms over HTTP, with a 562 ms `mcp.request` duration and a 519 ms callback duration. Recorded queue waits were each below 1 ms. Connected apps waited for the reply. No child timings were available, so the slow stage and root cause remain unknown. The report covered one completion in the preceding 48 hours.
+- **Instrumentation.** The existing request timing now records rounded durations for activity lookup, grade preference, the three parallel detail reads, and response preparation. The terminal snapshot reports only reads that have settled by then, including rejected reads. No request values or error text are retained.
+- **Next check.** On the next slow completion after release, compare `details_lookup_ms`, `details_preference_ms`, `details_strength_ms`, `details_climbing_ms`, `details_finger_loading_ms`, and `details_prepare_ms` with `tool_ms`. The parallel read durations overlap and must not be summed. Investigate the largest stage. No speed claim is established by the existing evidence.
+
 ## 2026-12-15 (UTC) — MCP authorize lacked navigation and CIMD fetch breakdown
 
 - **Symptoms.** Slow `/authorize` starts on release `3d96bacbb` could not be attributed: no timing event was live to separate local storage, issuer processing, and the outbound CIMD metadata fetch, nor browser navigation from programmatic automation.
@@ -44712,6 +44718,27 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
   release, confirm repeated reads per sampled mixed request drop in
   aggregate telemetry. No page-speed claim is made from local counts.
 
+## 2026-12-20 (UTC) — Activity route identity and window wait remain unresolved
+
+- **Evidence and impact.** A 03:26:56 UTC `trpc.slow_request` sample took
+  159 ms. The mixed response included `activity.byId` at 8 ms, images at
+  121 ms, and `activity.route` at 151 ms. The first ClickHouse read queued
+  103 ms after the route started. Queue wait was 0.22 ms and post-admission
+  work was 47.25 ms. No retained trace was available, so the remaining route time
+  could not be split between identity resolution and a shared visible-window
+  wait. Web streams results, while current mobile separates the header.
+  Neither establishes a blocked screen or user-visible stall.
+- **Cause / fix.** The cause of the route's remaining wait is unresolved.
+  Add bounded numeric identity-resolution and visible-window elapsed durations
+  and a `joinedWindow` boolean to the existing slow request record for
+  `activity.route`. Preserve shared work and omit stages not awaited by that
+  caller. No query or client behavior changes.
+- **Release and follow-up.** Release `d0e37365a` included #3742 and predates
+  #3765 and #3783. Current `b1a7471a9` includes those later changes. This
+  instrumentation makes no speedup claim. After release, compare mixed-request
+  samples and retained traces to determine whether identity or window waiting
+  explains the remaining duration and whether users experienced a stall.
+
 ## 2026-12-13 (UTC) — WHOOP encryption timeout misclassified as disconnect
 
 - **Impact and evidence.** An active init joined an automatic connection.
@@ -44909,6 +44936,12 @@ for details on reading a single snapshot.
 - **Cause and mitigation.** Cause remains unknown. The [Insights repository](../packages/server/src/repositories/insights-repository.ts) now reports `databaseDurationMs` from the standalone nutrition query alongside the existing `durationMs`. This timing-only change does not claim a speedup. PostgreSQL's [`transaction_timestamp()` and `clock_timestamp()`](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) measure from transaction start through the latest row projection.
 - **Follow-up.** After release, compare `databaseDurationMs` with `durationMs` in Axiom `insights.nutrition_read`. The difference includes checkout, transport, and validation. It cannot isolate pool wait.
 
+## 2026-12-20 (UTC) — Password login latency phases were unmeasured
+
+- **Evidence and impact.** At 07:50:20 UTC, one successful password login took 105 ms. No phase timings were retained. No wider impact was established, and the latency cause remains unresolved.
+- **Change and protections.** Successful interactive password login now records `accountLookupMs`, `passwordVerificationMs`, and `sessionCreationMs` on `auth.password_login`. `sessionCreationMs` includes the account-erasure write fence. Password verification, fencing, session handling, errors, and responses remain unchanged. Logs exclude identifiers and private fields.
+- **Follow-up.** After deployment, compare `attributes.custom.accountLookupMs`, `attributes.custom.passwordVerificationMs`, and `attributes.custom.sessionCreationMs` on `auth.password_login` events. Track session validation checks separately under [PR #3788](https://github.com/Asherlc/dofek/pull/3788).
+
 ## 2026-12-16 — Mobile session validation delay
 
 At 05:10:22 UTC, a mobile session check took 267.719 ms on the server.
@@ -45078,6 +45111,12 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** Axiom `trpc.slow_request` summaries on Dec 18 recorded one 3,089 ms request with trends and baseline work overlapping the request, and two requests of 880 and 1,626 ms where trends finished near the end. In the latter samples, compute work was short and the request completion gap after compute was 847 and 1,547 ms. No matching sampled traces were reported. Client-visible impact and attribution to any particular section remain unknown. The records do not establish a database cause.
 - **Scope and limitation.** Mobile uses batched tRPC requests. Web uses streamed batches. Existing wait reporting covers the main Overview and findings, but not each independent section. Mobile adds fixed label `overview-trends`, while web keeps `overview`. Both clients add `overview-insights` and `overview-baseline`. These labels report visible waiting segments over 100 ms. They do not link a client wait to a server request or establish exact paint time. See the [mobile Overview](../packages/mobile/app/(tabs)/index.tsx), [web Dashboard](../packages/web/src/pages/Dashboard.tsx), and [display-wait contract](../packages/telemetry/src/display-wait.ts).
 - **Follow-up.** After release, compare mobile section wait buckets from Axiom with web aggregate `client_display_wait` events from PostHog, then compare each with the server timing windows in Axiom. Treat the comparison as approximate because no per-user join or sampled trace links these client waits to server requests.
+
+## 2026-12-20 (UTC) — Climbing strengths repeated Redis lookups
+
+- **Evidence and impact.** Axiom showed four `climbing.strengths` requests from 01:01:06–01:06:30 UTC taking 989–1,448 ms each. Samples contained 237 `GET`, 236 `HGETALL`, and 136–236 `EVALSHA` operations. Cold cards waited for enrichment; refresh retained existing data. Individual calls could not be attributed, and a separate SQL issue remains outside this evidence.
+- **Cause and fix.** Enrichment checked representative cache entries and BullMQ job state serially. Batch cache reads with Redis `MGET` and bounded concurrent queue-state checks reduce repeated lookup fanout while preserving source grouping, expiry, and fenced enqueue behavior.
+- **Follow-up.** After release, verify the cold-card request latency and Redis operation counts in Axiom. Investigate the separate SQL issue independently; these samples do not establish its cause.
 
 ## 2026-12-20 (UTC) — ReachabilitySwift Git fetch blocked iOS validation
 

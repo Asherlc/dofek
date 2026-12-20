@@ -9,6 +9,7 @@ import type { RangeDays } from "../lib/date-window.ts";
 import { dateStringSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import { logger } from "../logger.ts";
 import type { ActivityRow } from "../models/activity.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import type {
   ActivityListItem,
   ActivitySearchTiming,
@@ -82,6 +83,7 @@ const vo2MaxEstimateSchema = z.object({
 type ActivitySensorWindowRequest = {
   resolution: Promise<ActivityIdResolution | null>;
   window?: Promise<ActivitySensorWindow | null>;
+  windowStartedAt?: number;
   members?: Promise<string[] | null>;
 };
 
@@ -580,11 +582,42 @@ export class ActivityRepository extends BaseRepository {
 
   /** Resolves any visible member ID to its owned canonical activity sensor window. */
   async findSensorWindow(activityId: string): Promise<ActivitySensorWindow | null> {
+    const callerStartedAt = performance.now();
     const { entry, cleanup } = this.#activityRequest(activityId);
-    entry.window ??= entry.resolution
-      .then((resolution) => this.#findSensorWindow(resolution))
-      .finally(() => cleanup("window"));
-    return entry.window;
+    const joinedWindow = entry.window !== undefined;
+    const joinedDuringWindowRead = joinedWindow && entry.windowStartedAt !== undefined;
+    if (!entry.window) {
+      entry.windowStartedAt = undefined;
+      entry.window = entry.resolution
+        .then((resolution) => {
+          if (!resolution) return null;
+          entry.windowStartedAt = performance.now();
+          return this.#findSensorWindow(resolution);
+        })
+        .finally(() => cleanup("window"));
+    }
+    try {
+      return await entry.window;
+    } finally {
+      const timing = activeProcedure.getStore();
+      if (timing?.path === "activity.route") {
+        timing.activityRoute ??= {};
+        const activityRoute = timing.activityRoute;
+        const finishedAt = performance.now();
+        const windowStartedAt = entry.windowStartedAt;
+        if (windowStartedAt === undefined) {
+          activityRoute.identityResolutionMs = Math.round(finishedAt - callerStartedAt);
+        } else {
+          if (!joinedDuringWindowRead) {
+            activityRoute.identityResolutionMs = Math.round(windowStartedAt - callerStartedAt);
+          }
+          activityRoute.sensorWindowMs = Math.round(
+            finishedAt - Math.max(callerStartedAt, windowStartedAt),
+          );
+        }
+        if (joinedWindow) activityRoute.joinedWindow = true;
+      }
+    }
   }
 
   #activityRequest(activityId: string) {
@@ -605,10 +638,7 @@ export class ActivityRepository extends BaseRepository {
     return { entry, cleanup };
   }
 
-  async #findSensorWindow(
-    resolution: ActivityIdResolution | null,
-  ): Promise<ActivitySensorWindow | null> {
-    if (!resolution) return null;
+  async #findSensorWindow(resolution: ActivityIdResolution): Promise<ActivitySensorWindow | null> {
     const rows = await this.query(
       activitySensorWindowRowSchema,
       sql`SELECT

@@ -120,14 +120,24 @@ export async function handlePasswordLogin(req: Request, res: Response): Promise<
     }
 
     const db = getDb();
-    const { userId } = await authenticatePasswordUser(db, parsed.data.email, parsed.data.password);
+    const { userId, accountLookupMs, passwordVerificationMs } = await authenticatePasswordUser(
+      db,
+      parsed.data.email,
+      parsed.data.password,
+    );
+    const sessionCreationStartedAt = performance.now();
     const sessionInfo = await withAccountErasureUserWriteFence(db, userId, (transaction) =>
       createSession(transaction, userId),
     );
+    const sessionCreationMs = performance.now() - sessionCreationStartedAt;
     const returnTo = getReturnTo(req);
     const redirectTo = getPostLoginRedirect(returnTo, false);
 
-    logger.info(`[auth] User ${userId} logged in with email/password`);
+    logger.info("auth.password_login", {
+      accountLookupMs,
+      passwordVerificationMs,
+      sessionCreationMs,
+    });
 
     if (wantsJsonResponse(req)) {
       setSessionCookie(res, sessionInfo.sessionId, sessionInfo.expiresAt);
@@ -151,7 +161,7 @@ export async function handlePasswordLogin(req: Request, res: Response): Promise<
       return;
     }
     captureException(error);
-    logger.error(`[auth] Password login failed: ${error}`);
+    logger.error("[auth] Password login failed");
     sendAuthError(res, 500, "Login failed — please try again");
   }
 }

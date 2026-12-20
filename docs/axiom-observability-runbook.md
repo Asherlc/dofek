@@ -451,6 +451,17 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   [web tRPC client](../packages/web/src/lib/trpc.ts),
   [Training route](../packages/web/src/routes/training/index.tsx), and
   [Training insights panel](../packages/web/src/components/TrainingInsightsPanel.tsx).
+- `activity.route` may include numeric `activityRoute.identityResolutionMs`
+  and `activityRoute.sensorWindowMs`, plus
+  `activityRoute.joinedWindow: true` when it joined an existing shared window
+  promise. The durations measure the caller's remaining
+  wait for shared identity resolution and the owned visible sensor window,
+  respectively. A caller joining after identity resolution has no identity
+  duration. The intervals can overlap across procedures, and only elapsed
+  durations are recorded. Use them to distinguish identity/window waiting
+  from ClickHouse read timing. They do not establish that a screen was blocked
+  or that a release improved page speed. Follow up with comparable post-release
+  mixed-request samples and retained traces before attributing user impact.
 - The record is a snapshot taken at HTTP response finish, or at connection
   close for a `closedBeforeFinish` record. It does not wait
   for reads that are still outstanding, and a read that completes after
