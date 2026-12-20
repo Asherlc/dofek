@@ -31,6 +31,23 @@
   After rollout, verify the next inactive-slot health report and follow the
   [CDC health runbook](clickhouse-cdc-health-runbook.md) to correlate timings
   with deployment boundaries and confirm recovery from subsequent checks.
+- **Dec 20 follow-up.** On Dec 15 at 01:35:22 and 05:04:21 UTC, Linux killed a
+  PostgreSQL process when the database container reached its 2 GiB memory limit.
+  The kernel journal matched both kills (`CONSTRAINT_MEMCG`) to the same
+  container, which had run since June with zero restarts. Axiom recorded seven
+  unexpected disconnects in the first incident and four in the second. One
+  second after each kill, image dispatch (SERVER-8X) failed while PostgreSQL
+  was recovering. The Dec 12 connection limit was a separate incident.
+- **Limits and follow-up.** Both interruptions coincided with a failed
+  `insights.compute` read matching the query changed in
+  [#3720](https://github.com/Asherlc/dofek/pull/3720). The database logs had
+  rotated, so we cannot identify the killed process's query or establish why
+  readers remained idle at 01:36:12. Both issues remain open. Release `3d96bacbb`
+  lacked #3720. The [Dec 16 release](https://github.com/Asherlc/dofek/actions/runs/49832746160)
+  included it. The last recorded database memory kill was at 05:14:50 UTC on
+  Dec 16, before that release. We found no further kills through 16:17 UTC on
+  Dec 20. Check the [CDC health runbook](clickhouse-cdc-health-runbook.md) if it
+  recurs.
 
 ## 2026-12-18 (UTC) — PR CI dbt setup could not fetch SQLFluff
 
@@ -44440,6 +44457,41 @@ any history cleanup separately after rotation. See GitHub's
   of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
   during the next peak and compare them with the pool gauges.
 
+## 2026-12-20 (UTC) — PostgreSQL connection refusals during overlapping work
+
+- **Impact and evidence.** On server release `d0e3736`, `sync.providers`
+  (DOFEK-SERVER-9Y) and `processing.status` (DOFEK-SERVER-9Z) failed with
+  “too many clients.” PostgreSQL logged three refusals against its
+  40-connection limit at 04:01:18.947, 04:01:19.053, and 04:01:22.317 UTC.
+  Axiom pool gauges show the main worker pool growing from two clients at
+  03:59:30 to eight at 04:00:30. All eight were idle at
+  04:00:30, 04:01:00, and 04:01:30. At 04:01:15 one web instance had one
+  connection and it was idle. At 04:01:17 the other had ten connections and
+  all ten were idle. Sync work and a web burst overlapped.
+  There was no sampled queue. Staggered 30-second samples cannot assign all 40
+  connections or establish continuous idleness. The 04:01:20.325 UTC
+  DOFEK-MOBILE-38 event shares a trace with both server events. Its generic
+  error does not identify the failing procedure or explain the mixed issue.
+  See [pool gauges](axiom-observability-runbook.md#postgresql-pool-gauges),
+  [connection diagnostics](../deploy/README.md#postgres-connection-diagnostics),
+  and the [processing-status runbook](processing-status-runbook.md).
+- **Pool behavior and remaining risk.** The main `dofek-worker` pool now uses
+  ten-second idle eviction, like the web pool. Maximum pool size, the lock pool,
+  and error handling stay unchanged. The node-postgres
+  [pool option](https://node-postgres.com/apis/pool) evicts clients after the
+  configured idle interval. Earlier eviction may increase reconnect latency
+  and does not prevent another capacity burst. Check per-service session counts
+  and pool gauges at the next peak, alongside queue and request failures.
+  In a local PostgreSQL check, a disposable role limited to nine sessions had
+  one worker connection held and eight returned. A separate read failed
+  immediately with SQLSTATE `53300` in both runs. After eleven seconds, it
+  still failed with eight idle clients before the change and succeeded with
+  zero idle clients after it. The held client queried successfully in both
+  runs. The first worker query after idle was slower in the single changed
+  local run. That is not a production estimate, and this check does not show
+  that every refusal is prevented. See [pool configuration](../src/db/index.ts)
+  and its [unit test](../src/db/index.test.ts).
+
 ## 2026-12-14 (UTC) — WHOOP interruptions triggered extra alerts
 
 - **Impact and evidence.** Routine iPhone connection losses raised error
@@ -44950,14 +45002,20 @@ on recurrence. The cause and frequency remain open.
 - **Scope and limitation.** Mobile uses batched tRPC requests. Web uses streamed batches. Existing wait reporting covers the main Overview and findings, but not each independent section. Mobile adds fixed label `overview-trends`, while web keeps `overview`. Both clients add `overview-insights` and `overview-baseline`. These labels report visible waiting segments over 100 ms. They do not link a client wait to a server request or establish exact paint time. See the [mobile Overview](../packages/mobile/app/(tabs)/index.tsx), [web Dashboard](../packages/web/src/pages/Dashboard.tsx), and [display-wait contract](../packages/telemetry/src/display-wait.ts).
 - **Follow-up.** After release, compare mobile section wait buckets from Axiom with web aggregate `client_display_wait` events from PostHog, then compare each with the server timing windows in Axiom. Treat the comparison as approximate because no per-user join or sampled trace links these client waits to server requests.
 
+## 2026-12-20 (UTC) — Climbing strengths repeated Redis lookups
+
+- **Evidence and impact.** Axiom showed four `climbing.strengths` requests from 01:01:06–01:06:30 UTC taking 989–1,448 ms each. Samples contained 237 `GET`, 236 `HGETALL`, and 136–236 `EVALSHA` operations. Cold cards waited for enrichment; refresh retained existing data. Individual calls could not be attributed, and a separate SQL issue remains outside this evidence.
+- **Cause and fix.** Enrichment checked representative cache entries and BullMQ job state serially. Batch cache reads with Redis `MGET` and bounded concurrent queue-state checks reduce repeated lookup fanout while preserving source grouping, expiry, and fenced enqueue behavior.
+- **Follow-up.** After release, verify the cold-card request latency and Redis operation counts in Axiom. Investigate the separate SQL issue independently; these samples do not establish its cause.
+
 ## 2026-12-20 (UTC) — ReachabilitySwift Git fetch blocked iOS validation
 
 - **Evidence and impact.** [PR #3812's native job](https://github.com/Asherlc/dofek/actions/runs/50584862248/job/156086158925) failed in Install CocoaPods dependencies. During `pod install`, Git reported `fatal: could not read Username for 'https://github.com': Device not configured` cloning ReachabilitySwift. The mobile build gate blocked the merge.
 - **Cause.** The pinned pod required a noninteractive Git clone. The runner received a credential challenge during ref discovery. The exact upstream trigger is unknown. An anonymous checkout of v5.2.4 resolved to the pinned commit, and its files matched the extracted archive.
 - **Fix and follow-up.** The [local podspec](../packages/mobile/plugins/ReachabilitySwift.podspec) selects the same source through [CocoaPods HTTP download and SHA-256 verification](https://guides.cocoapods.org/syntax/podspec.html#source). Archive availability remains an external dependency. Compare any changed archive with the pinned source before updating the checksum.
 
-## 2026-12-20 (UTC) — Climbing strengths repeated Redis lookups
+## 2026-12-20 01:06:25 UTC — Climbing findings timing lacked repository split
 
-- **Evidence and impact.** Axiom showed four `climbing.strengths` requests from 01:01:06–01:06:30 UTC taking 989–1,448 ms each. Samples contained 237 `GET`, 236 `HGETALL`, and 136–236 `EVALSHA` operations. Cold cards waited for enrichment; refresh retained existing data. Individual calls could not be attributed, and a separate SQL issue remains outside this evidence.
-- **Cause and fix.** Enrichment checked representative cache entries and BullMQ job state serially. Batch cache reads with Redis `MGET` and bounded concurrent queue-state checks reduce repeated lookup fanout while preserving source grouping, expiry, and fenced enqueue behavior.
-- **Follow-up.** After release, verify the cold-card request latency and Redis operation counts in Axiom. Investigate the separate SQL issue independently; these samples do not establish its cause.
+- **Evidence and impact.** A standalone `insights.findings` event on `dofek-web` recorded 376 ms HTTP time, 370 ms procedure time, and 366 ms aggregate `climbingMs`, with no matching sampled span. The available record did not show how the parallel climbing volume and attempt reads split that time. Client impact and database attribution remain unknown. A nearby batch record was excluded because it could not be attributed to this standalone request.
+- **Change.** The findings timing log now records `climbingVolumeMs` and `climbingAttemptsMs`, each measured from its repository method invocation through resolution. Both reads remain parallel, and response and rejection behavior are unchanged.
+- **Follow-up and limitation.** After release, compare these fields in slow standalone findings logs with `climbingMs`. The durations include repository work and wait, so they do not by themselves identify a database cause.
