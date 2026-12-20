@@ -124,7 +124,17 @@ extension WhoopBleModuleTests {
         captures.expect(cleanupEventCaptured, matching: "bodies")
         captures.expect(controlEventCaptured, matching: "NativeAttributionControl")
         let (context, module) = try makeModule()
-        _ = try module.uploader
+        let uploader = try module.uploader
+        // Task enumeration returns asynchronously, so an empty uploader queue can still have an orphan scan pending.
+        let uploaderIdle = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in uploader.isReconciliationIdleForBridgeTests },
+            object: nil
+        )
+        let idleResult = await XCTWaiter.fulfillment(of: [uploaderIdle], timeout: 5)
+        guard idleResult == .completed else {
+            XCTFail("Uploader reconciliation did not become idle before cleanup failure setup")
+            return
+        }
         let fixture = try makeBodyRemovalFailure()
         defer {
             XCTAssertNoThrow(try restoreBodyDirectory(fixture.directory, backup: fixture.backup))

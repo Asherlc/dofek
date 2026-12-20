@@ -21,6 +21,9 @@ final class WhoopBleBackgroundUploader: NSObject {
     private var lastSubmission: [WhoopUploadStream: Date] = [:]
     private var firstArrival: [WhoopUploadStream: Date] = [:]
     private var reconciling = false
+    #if DEBUG && !SWIFT_PACKAGE
+    var isReconciliationIdleForBridgeTests: Bool { queue.sync { !reconciling } }
+    #endif
     private var rerun = false
     private var wantsPartial = false
     private var wantsActiveRefresh = false
