@@ -139,6 +139,20 @@ postmaster start time in its
 and WAL statistics reset semantics in the
 [`pg_stat_wal` view](https://www.postgresql.org/docs/18/monitoring-stats.html#MONITORING-PG-STAT-WAL-VIEW).
 
+Check the kernel journal privately with `journalctl -k --utc`. Match the
+PostgreSQL victim and the exhausted [memory limit](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+to the database container at the time of the disconnect. Compare that time with
+PostgreSQL crash, shutdown, and readiness logs. Signal 9
+alone cannot establish memory pressure. A "too many clients" error indicates a
+separate connection limit.
+
+PostgreSQL can [reinitialize](https://www.postgresql.org/docs/18/runtime-config-error-handling.html)
+after a backend crash while its container stays up. Check Swarm task history
+with [`docker service ps`](https://docs.docker.com/reference/cli/docker/service/ps/).
+For the affected container, use [`docker inspect`](https://docs.docker.com/reference/cli/docker/inspect/)
+to select only `.State.StartedAt` and `.RestartCount`. Report UTC times,
+release, restart count, and cause. Keep identifiers, SQL, and raw logs private.
+
 For a later inactive-slot event, compare the first observed inactive time and
 the reported source/catalog uptime with the GitHub production deployment
 window. Inspect workflow start, server admission, and apply boundaries. A run

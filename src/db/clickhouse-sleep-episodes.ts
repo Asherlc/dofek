@@ -347,7 +347,38 @@ final_groups AS (
   // The recorded-only trends projection needs duration evidence, not sleep
   // onset, so omit the onset CTEs and their sleep_stage scan entirely.
   if (durationOnly) return buildSleepDurationTail(prefix);
-  return `${prefix}best AS (
+  const providerEligibility =
+    "empty({providers:Array(String)}) OR has({providers:Array(String)}, ranked.provider_id)";
+  const onsetCandidates = episodeAnalysis
+    ? `${buildSleepOnsetCandidates(providerEligibility)},`
+    : "";
+  // Episode windows see every group member; provider scope partitions winners only.
+  const episodeWindowColumns = episodeAnalysis
+    ? `
+      countIf(ranked.stored_kind = 'main') OVER episode AS main_count,
+      countIf(ranked.stored_kind = 'nap') OVER episode AS nap_count,
+      countIf(isNotNull(ranked.stored_kind)) OVER episode AS sleep_kind_count,
+      arraySort(groupUniqArray(toString(ranked.id)) OVER episode) AS source_session_ids,
+      arraySort(groupUniqArray(tuple(
+        toString(ranked.id), ranked.provider_id, ranked.source_name, ranked.timezone,
+        ranked.start_utc_offset_minutes, ranked.end_utc_offset_minutes,
+        ranked.local_time_source,
+        replaceRegexpOne(formatDateTime(ranked.started_at, '%FT%T.%fZ', 'UTC'), '[.]0+Z$', 'Z'),
+        if(
+          isNull(ranked.ended_at),
+          NULL,
+          replaceRegexpOne(formatDateTime(ranked.ended_at, '%FT%T.%fZ', 'UTC'), '[.]0+Z$', 'Z')
+        ),
+        ranked.duration_minutes
+      )) OVER episode) AS source_members,
+      arraySort(groupUniqArray(ranked.provider_id) OVER episode) AS source_providers,
+      argMinOrNullIf(
+        tuple(onset.timestamp, onset.method, toString(onset.session_id), onset.provider_id, onset.duration_minutes),
+        (onset.method_rank, onset.priority, toString(onset.session_id)),
+        isNotNull(onset.method_rank)
+      ) OVER episode AS sleep_onset,`
+    : "";
+  const best = `best AS (
   SELECT *
   FROM (
     SELECT
@@ -371,78 +402,21 @@ final_groups AS (
       ranked.end_utc_offset_minutes AS end_utc_offset_minutes,
       ranked.local_time_source AS local_time_source,
       ranked.priority AS priority,
-      ranked.is_nap AS is_nap,
+      ranked.is_nap AS is_nap,${episodeWindowColumns}
+      ${episodeAnalysis ? `${providerEligibility} AS provider_allowed,` : ""}
       row_number() OVER (
-        PARTITION BY final_groups.group_id
+        PARTITION BY final_groups.group_id${episodeAnalysis ? `, (${providerEligibility})` : ""}
         ORDER BY ranked.priority ASC, toString(ranked.id) ASC
       ) AS row_number
     FROM final_groups
     INNER JOIN ranked
       ON ranked.id = final_groups.sleep_id
-    ${
-      episodeAnalysis
-        ? "WHERE empty({providers:Array(String)}) OR has({providers:Array(String)}, ranked.provider_id)"
-        : ""
-    }
+    ${episodeAnalysis ? "LEFT JOIN onset_candidates AS onset ON onset.session_id = ranked.id" : ""}
+    ${episodeAnalysis ? "WINDOW episode AS (PARTITION BY final_groups.group_id)" : ""}
   )
-  WHERE row_number = 1
-)${
-    episodeAnalysis
-      ? `,
-onset_candidates AS (
-  SELECT
-    ranked.id AS session_id,
-    ranked.provider_id AS provider_id,
-    ranked.priority AS priority,
-    toNullable(0) AS method_rank,
-    replaceRegexpOne(
-      formatDateTime(ranked.started_at, '%FT%T.%fZ', 'UTC'),
-      '[.]0+Z$',
-      'Z'
-    ) AS timestamp,
-    'provider_detected' AS method,
-    if(ranked.duration_minutes >= 0, ranked.duration_minutes, NULL) AS duration_minutes
-  FROM ranked
-  WHERE ranked.provider_id = 'polar'
-    AND isNotNull(ranked.ended_at)
-    AND ranked.ended_at > ranked.started_at
-    AND NOT ranked.is_nap
-    AND (empty({providers:Array(String)}) OR has({providers:Array(String)}, ranked.provider_id))
-  UNION ALL
-  SELECT
-    ranked.id AS session_id,
-    ranked.provider_id AS provider_id,
-    ranked.priority AS priority,
-    toNullable(1) AS method_rank,
-    replaceRegexpOne(
-      formatDateTime(min(stg.started_at), '%FT%T.%fZ', 'UTC'),
-      '[.]0+Z$',
-      'Z'
-    ) AS timestamp,
-    'first_asleep_stage' AS method,
-    if(
-      ranked.provider_id IN ('whoop', 'garmin', 'oura', 'polar')
-        AND any(ranked.duration_minutes) >= 0,
-      any(ranked.duration_minutes),
-      NULL
-    ) AS duration_minutes
-  FROM ranked
-  INNER JOIN (
-    SELECT session_id, stage, started_at, ended_at
-    FROM postgres_fitness.sleep_stage FINAL
-    WHERE _peerdb_is_deleted = 0
-      AND session_id IN (SELECT id FROM ranked)
-  ) AS stg ON stg.session_id = ranked.id
-  WHERE stg.stage IN ('deep', 'light', 'rem')
-    AND stg.ended_at > stg.started_at
-    AND isNotNull(ranked.ended_at)
-    AND stg.started_at >= ranked.started_at
-    AND stg.ended_at <= ranked.ended_at
-    AND (empty({providers:Array(String)}) OR has({providers:Array(String)}, ranked.provider_id))
-  GROUP BY ranked.id, ranked.provider_id, ranked.priority
-)`
-      : ""
-  }
+  WHERE row_number = 1${episodeAnalysis ? " AND provider_allowed" : ""}
+)`;
+  return `${prefix}${onsetCandidates}${onsetCandidates ? "\n" : ""}${best}
 SELECT
   best.id AS id,
   best.provider_id AS provider_id,
@@ -473,29 +447,10 @@ SELECT
   best.sleep_type AS sleep_type,
   ${
     episodeAnalysis
-      ? `multiIf(
-    countIf(ranked.stored_kind = 'main') > 0, false,
-    countIf(ranked.stored_kind = 'nap') > 0, true,
-    best.is_nap
-  ) AS is_nap,
-  countIf(isNotNull(ranked.stored_kind)) > 0 AS sleep_kind_recorded,
-  arraySort(groupUniqArray(toString(ranked.id))) AS source_session_ids,
-   arraySort(groupUniqArray(tuple(
-     toString(ranked.id),
-     ranked.provider_id,
-     ranked.source_name,
-     ranked.timezone,
-     ranked.start_utc_offset_minutes,
-     ranked.end_utc_offset_minutes,
-     ranked.local_time_source,
-     replaceRegexpOne(formatDateTime(ranked.started_at, '%FT%T.%fZ', 'UTC'), '[.]0+Z$', 'Z'),
-     if(
-       isNull(ranked.ended_at),
-       NULL,
-       replaceRegexpOne(formatDateTime(ranked.ended_at, '%FT%T.%fZ', 'UTC'), '[.]0+Z$', 'Z')
-     ),
-     ranked.duration_minutes
-   ))) AS source_members,`
+      ? `multiIf(best.main_count > 0, false, best.nap_count > 0, true, best.is_nap) AS is_nap,
+  best.sleep_kind_count > 0 AS sleep_kind_recorded,
+  best.source_session_ids AS source_session_ids,
+  best.source_members AS source_members,`
       : "best.is_nap AS is_nap,"
   }
   best.source_name AS source_name,
@@ -503,22 +458,16 @@ SELECT
   best.start_utc_offset_minutes AS start_utc_offset_minutes,
   best.end_utc_offset_minutes AS end_utc_offset_minutes,
   best.local_time_source AS local_time_source,
-  ${
-    episodeAnalysis
-      ? `argMinOrNullIf(
-    tuple(onset.timestamp, onset.method, toString(onset.session_id), onset.provider_id, onset.duration_minutes),
-    (onset.method_rank, onset.priority, toString(onset.session_id)),
-    isNotNull(onset.method_rank)
-  ) AS sleep_onset,`
-      : ""
-  }
-  arraySort(groupUniqArray(ranked.provider_id)) AS source_providers
+  ${episodeAnalysis ? "best.sleep_onset AS sleep_onset," : ""}
+  ${episodeAnalysis ? "best.source_providers" : "arraySort(groupUniqArray(ranked.provider_id))"} AS source_providers
 FROM best
-INNER JOIN final_groups
+${
+  episodeAnalysis
+    ? ""
+    : `INNER JOIN final_groups
   ON final_groups.group_id = best.group_id
 INNER JOIN ranked
   ON ranked.id = final_groups.sleep_id
-${episodeAnalysis ? "LEFT JOIN onset_candidates AS onset ON onset.session_id = ranked.id" : ""}
 GROUP BY
   best.id,
   best.provider_id,
@@ -538,7 +487,8 @@ GROUP BY
   best.timezone,
   best.start_utc_offset_minutes,
   best.end_utc_offset_minutes,
-  best.local_time_source`;
+  best.local_time_source`
+}`;
 }
 
 function buildSleepDurationTail(prefix: string): string {
@@ -577,4 +527,51 @@ WHERE NOT multiIf(main_count > 0, false, nap_count > 0, true, tupleElement(winne
   AND wake_date BETWEEN {startDate:String} AND {endDate:String}
 ORDER BY wake_date, tupleElement(winner, 3), toString(tupleElement(winner, 1))
 SETTINGS enable_materialized_cte = 1`;
+}
+
+function buildSleepOnsetCandidates(providerEligibility: string): string {
+  return `onset_candidates AS (
+  SELECT
+    ranked.id AS session_id,
+    ranked.provider_id AS provider_id,
+    ranked.priority AS priority,
+    toNullable(0) AS method_rank,
+    replaceRegexpOne(formatDateTime(ranked.started_at, '%FT%T.%fZ', 'UTC'), '[.]0+Z$', 'Z') AS timestamp,
+    'provider_detected' AS method,
+    if(ranked.duration_minutes >= 0, ranked.duration_minutes, NULL) AS duration_minutes
+  FROM ranked
+  WHERE ranked.provider_id = 'polar'
+    AND isNotNull(ranked.ended_at)
+    AND ranked.ended_at > ranked.started_at
+    AND NOT ranked.is_nap
+    AND (${providerEligibility})
+  UNION ALL
+  SELECT
+    ranked.id AS session_id,
+    ranked.provider_id AS provider_id,
+    ranked.priority AS priority,
+    toNullable(1) AS method_rank,
+    replaceRegexpOne(formatDateTime(min(stg.started_at), '%FT%T.%fZ', 'UTC'), '[.]0+Z$', 'Z') AS timestamp,
+    'first_asleep_stage' AS method,
+    if(
+      ranked.provider_id IN ('whoop', 'garmin', 'oura', 'polar')
+        AND any(ranked.duration_minutes) >= 0,
+      any(ranked.duration_minutes),
+      NULL
+    ) AS duration_minutes
+  FROM ranked
+  INNER JOIN (
+    SELECT session_id, stage, started_at, ended_at
+    FROM postgres_fitness.sleep_stage FINAL
+    WHERE _peerdb_is_deleted = 0
+      AND session_id IN (SELECT id FROM ranked)
+  ) AS stg ON stg.session_id = ranked.id
+  WHERE stg.stage IN ('deep', 'light', 'rem')
+    AND stg.ended_at > stg.started_at
+    AND isNotNull(ranked.ended_at)
+    AND stg.started_at >= ranked.started_at
+    AND stg.ended_at <= ranked.ended_at
+    AND (${providerEligibility})
+  GROUP BY ranked.id, ranked.provider_id, ranked.priority
+ )`;
 }
