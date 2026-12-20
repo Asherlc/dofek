@@ -1,7 +1,7 @@
 import { gzipSync } from "node:zlib";
 import { AccountErasureUserFencedError } from "dofek/db/account-erasure";
 import express from "express";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createActivityFitRouter } from "./activity-fit.ts";
 import { postRawInProcess } from "./test-helpers.ts";
 
@@ -14,8 +14,7 @@ vi.mock("../mcp/token-repository.ts", async (importOriginal) => ({
 vi.mock("./queue-activity-fit.ts", () => ({ queueActivityFit: mocks.queue }));
 const owner = "00000000-0000-0000-0000-000000000001";
 const db = { transaction: vi.fn(), execute: vi.fn() };
-const app = express();
-app.use("/api/activities", createActivityFitRouter({ db }));
+let app: express.Express;
 const path = "/api/activities/fit";
 const headers = {
   authorization: "Bearer dofek_mcp_token",
@@ -38,9 +37,14 @@ async function post(body = fit, requestHeaders: Record<string, string> = headers
 }
 
 beforeEach(() => {
+  app = express();
+  app.use("/api/activities", createActivityFitRouter({ db }));
   vi.resetAllMocks();
   mocks.token.mockResolvedValue({ userId: owner, scopes: ["activity:write"] });
   mocks.queue.mockResolvedValue({ uploadId: "upload", state: "queued" });
+});
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("raw FIT uploads", () => {
@@ -110,6 +114,7 @@ describe("raw FIT uploads", () => {
     ["incorrect signature", Buffer.from(fit).fill(0, 8, 12)],
     ["truncated data", fit.subarray(0, 14)],
     ["extra trailing data", Buffer.concat([fit, Buffer.alloc(1)])],
+    ["concatenated containers", Buffer.concat([fit, fit])],
   ])("rejects %s", async (_label, body) => {
     expect(await post(body)).toEqual({
       status: 400,
@@ -184,4 +189,37 @@ describe("upload results", () => {
     });
     expect(mocks.captureException).toHaveBeenCalledWith(error);
   });
+});
+
+it("limits authenticated owners before reading additional request bodies", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const startedAt = Date.now();
+  for (let index = 0; index < 30; index++) {
+    expect((await post()).status).toBe(202);
+  }
+  const response = await postRawInProcess(app, path, Buffer.alloc(16 * 1024 * 1024 + 1), {
+    ...headers,
+    authorization: "Bearer dofek_mcp_another_token",
+  });
+  expect(response).toMatchObject({
+    status: 429,
+    body: { error: "Too many uploads; try again shortly." },
+    headers: { ratelimit: expect.stringContaining("limit=30") },
+  });
+  expect(response.headers["x-ratelimit-limit"]).toBeUndefined();
+  expect(await post(fit, { ...headers, "content-type": "application/json" })).toEqual({
+    status: 429,
+    body: { error: "Too many uploads; try again shortly." },
+  });
+  expect(mocks.queue).toHaveBeenCalledTimes(30);
+  const otherOwner = "00000000-0000-4000-8000-000000000002";
+  mocks.token.mockResolvedValueOnce({ userId: otherOwner, scopes: ["activity:write"] });
+  expect(
+    (await post(fit, { ...headers, authorization: "Bearer dofek_mcp_other_owner" })).status,
+  ).toBe(202);
+  expect(mocks.queue).toHaveBeenLastCalledWith(db, otherOwner, fit);
+  vi.setSystemTime(startedAt + 59_999);
+  expect((await post()).status).toBe(429);
+  vi.setSystemTime(startedAt + 60_000);
+  expect((await post()).status).toBe(202);
 });

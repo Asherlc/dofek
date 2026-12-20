@@ -61,8 +61,8 @@ export function normalizeFitClimbingSplit(
     statusCompleted !== undefined &&
     sendCompleted !== undefined &&
     statusCompleted !== sendCompleted
-      ? undefined
-      : (statusCompleted ?? sendCompleted);
+      ? null
+      : (statusCompleted ?? sendCompleted ?? null);
   return {
     externalId: `fit:climb:${activityId}:${activeOrdinal}`,
     activityId,
@@ -74,13 +74,12 @@ export function normalizeFitClimbingSplit(
     attempts: [
       {
         scope: "climb",
-        ...(completed === undefined ? {} : { sourceCompleted: completed }),
-        ...(status === undefined ? {} : { sourceResult: status }),
-        ...(typeof raw.num_falls === "number" &&
-        Number.isInteger(raw.num_falls) &&
-        raw.num_falls > 0
-          ? { fellOrHung: true }
-          : {}),
+        sourceCompleted: completed,
+        sourceResult: status ?? null,
+        fellOrHung:
+          typeof raw.num_falls === "number" && Number.isInteger(raw.num_falls) && raw.num_falls > 0
+            ? true
+            : null,
       },
     ],
   };

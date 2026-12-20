@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Database } from "dofek/db";
+import type { Database, TransactionDatabase } from "dofek/db";
 import { withAccountErasureUserWriteFence } from "dofek/db/account-erasure";
 import {
   createFileUpload,
@@ -12,7 +12,7 @@ import {
   queueCompletedFileUpload,
 } from "dofek/db/file-upload";
 import { createImportUploadStorageFromEnv } from "dofek/file-upload-storage";
-import { FitDecoderError, streamFitFile } from "../../../../src/fit/stream-decoder.ts";
+import { InvalidFitInputError, streamFitFile } from "../../../../src/fit/stream-decoder.ts";
 
 async function validateActivity(body: Buffer): Promise<boolean> {
   const directory = await mkdtemp(join(tmpdir(), "dofek-activity-fit-"));
@@ -35,16 +35,23 @@ async function validateActivity(body: Buffer): Promise<boolean> {
     });
     return valid;
   } catch (error) {
-    if (
-      error instanceof FitDecoderError &&
-      error.cause === undefined &&
-      error.message.startsWith("Native FIT decoder failed:")
-    )
-      return false;
+    if (error instanceof InvalidFitInputError) return false;
     throw error;
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+}
+
+async function preflightActivityFit(
+  transaction: TransactionDatabase,
+  userId: string,
+  digest: string,
+) {
+  const existing = await findActivityFitUploadForUser(transaction, userId, digest);
+  if (existing) return { uploadId: existing.id, state: existing.state };
+  if (!(await isFileUploadRateAllowed(transaction, userId, "initiate")))
+    return "rate-limited" as const;
+  return null;
 }
 
 export async function queueActivityFit(
@@ -53,12 +60,14 @@ export async function queueActivityFit(
   body: Buffer,
 ) {
   const digest = createHash("sha256").update(body).digest("hex");
+  const preflight = await database.transaction((transaction) =>
+    preflightActivityFit(transaction, userId, digest),
+  );
+  if (preflight !== null) return preflight;
   if (!(await validateActivity(body))) return "invalid" as const;
   return withAccountErasureUserWriteFence(database, userId, async (transaction) => {
-    const existing = await findActivityFitUploadForUser(transaction, userId, digest);
-    if (existing) return { uploadId: existing.id, state: existing.state };
-    if (!(await isFileUploadRateAllowed(transaction, userId, "initiate")))
-      return "rate-limited" as const;
+    const recheck = await preflightActivityFit(transaction, userId, digest);
+    if (recheck !== null) return recheck;
     const uploadId = randomUUID();
     const objectKey = `imports/${userId}/${uploadId}/source`;
     await createFileUpload(transaction, {

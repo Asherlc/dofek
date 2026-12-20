@@ -70,6 +70,9 @@ The second pass preserves the relative order of streamed messages, flushing the 
 its type changes. `end.messageCount` counts all entries in those batches. The caller must write
 `continue` followed by a newline to standard input after metadata and each batch. Any unrecovered malformed file, oversized individual
 message, missing acknowledgement, or write failure terminates the process with a nonzero exit status.
+The process returns 2 for incorrect arguments, 3 for malformed or over-limit FIT input and 1 for
+operational failures such as an unreadable or missing file. Recoverable single-segment activity errors still
+return 0 with the recovery warning in metadata.
 The [decoder source](src/fit-decoder.cpp), [protocol test](tests/VerifyProtocol.cmake),
 [recovery test](tests/VerifyRecovery.cmake), [hardware protocol test](tests/VerifyHardware.cmake), and
 [integer-fidelity test](tests/FieldJsonTest.cpp) are the authoritative contract and validation

@@ -16,7 +16,11 @@ const MAXIMUM_STDERR_BYTES = 64 * 1024;
 const FIT_FILE_TYPE_WEIGHT = 9;
 
 export class FitDecoderError extends Error {
-  override readonly name = "FitDecoderError";
+  override readonly name: string = "FitDecoderError";
+}
+
+export class InvalidFitInputError extends FitDecoderError {
+  override readonly name = "InvalidFitInputError";
 }
 
 const rawMessageSchema = z.record(z.string(), z.unknown());
@@ -356,7 +360,11 @@ export async function streamFitFile(
     }
     if (exit.code !== 0) {
       const detail = stderr.trim() || `terminated by ${exit.signal ?? `exit code ${exit.code}`}`;
-      throw new FitDecoderError(`Native FIT decoder failed: ${detail}`);
+      const errorMessage = `Native FIT decoder failed: ${detail}`;
+      if (exit.code === 3) {
+        throw new InvalidFitInputError(errorMessage);
+      }
+      throw new FitDecoderError(errorMessage);
     }
     if (!metadataReceived || endMessageCount === undefined) {
       throw new FitDecoderError("Native FIT decoder exited before completing its protocol");

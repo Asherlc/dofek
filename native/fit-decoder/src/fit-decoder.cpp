@@ -29,6 +29,11 @@ constexpr std::size_t kMaximumBatchMessages = 250;
 constexpr std::size_t kMaximumBatchBytes = 512 * 1024;
 constexpr std::size_t kMaximumFieldOccurrenceKeys = 4096;
 
+class InvalidFitInputError final : public std::runtime_error {
+ public:
+  using std::runtime_error::runtime_error;
+};
+
 using dofek::fit_decoder::JsonField;
 using dofek::fit_decoder::JsonString;
 
@@ -100,7 +105,10 @@ std::optional<std::string> DecodeWithListener(
   broadcaster.AddListener(listener);
   try {
     if (!decoder.Read(file, broadcaster, broadcaster)) {
-      throw std::runtime_error("FIT decoder stopped before reaching the end of the file");
+      if (file.bad()) {
+        throw std::runtime_error("Unable to read FIT file");
+      }
+      throw InvalidFitInputError("FIT decoder stopped before reaching the end of the file");
     }
   } catch (const fit::RuntimeException& error) {
     if (file.bad()) {
@@ -220,7 +228,7 @@ class MetadataListener final : public fit::MesgListener {
         return;
       }
       if (field_occurrence_key_count_ == kMaximumFieldOccurrenceKeys) {
-        throw std::runtime_error("FIT file exceeds the field occurrence metadata limit");
+        throw InvalidFitInputError("FIT file exceeds the field occurrence metadata limit");
       }
       message_fields.emplace(field_name, 1);
       ++field_occurrence_key_count_;
@@ -301,7 +309,7 @@ class BatchListener final : public fit::MesgListener {
       json = std::string("{\"messageType\":") + JsonString(structure_name) + ",\"raw\":" + json + "}";
     }
     if (BatchEnvelopeBytes(batch_type_) + json.size() > kMaximumBatchBytes) {
-      throw std::runtime_error("One decoded FIT message exceeds the 512 KiB batch limit");
+      throw InvalidFitInputError("One decoded FIT message exceeds the 512 KiB batch limit");
     }
     const std::size_t separator_bytes = messages_.empty() ? 0 : 1;
     if (!messages_.empty() &&
@@ -421,7 +429,7 @@ void WriteMetadata(const MetadataListener& metadata, const std::optional<std::st
   output << "]}\n";
   const std::string protocol_message = output.str();
   if (protocol_message.size() > kMaximumBatchBytes) {
-    throw std::runtime_error("FIT metadata exceeds the 512 KiB protocol limit");
+    throw InvalidFitInputError("FIT metadata exceeds the 512 KiB protocol limit");
   }
   std::cout << protocol_message << std::flush;
 }
@@ -444,25 +452,9 @@ std::size_t StreamMessages(
     bool stream_workout_structure,
     const std::optional<std::string>& expected_recovery_error,
     std::size_t expected_timestamped_records) {
-  std::ifstream file(file_path, std::ios::in | std::ios::binary);
-  if (!file.is_open()) {
-    throw std::runtime_error("Unable to reopen FIT file");
-  }
   fit::Decode decoder;
-  fit::MesgBroadcaster broadcaster;
   BatchListener listener(target_message_number, batch_type, stream_workout_structure);
-  broadcaster.AddListener(static_cast<fit::MesgListener&>(listener));
-  std::optional<std::string> recovery_error;
-  try {
-    if (!decoder.Read(file, broadcaster, broadcaster)) {
-      throw std::runtime_error("FIT decoder stopped before reaching the end of the file");
-    }
-  } catch (const fit::RuntimeException& error) {
-    if (file.bad()) {
-      throw;
-    }
-    recovery_error = error.what();
-  }
+  const std::optional<std::string> recovery_error = DecodeWithListener(file_path, decoder, listener);
   listener.FlushBatch();
   if (recovery_error != expected_recovery_error) {
     throw std::runtime_error("FIT decode outcome changed between metadata and streaming passes");
@@ -482,7 +474,7 @@ int Run(const std::string& file_path) {
   if (decode_error.has_value()) {
     if (metadata.FileType() != FIT_FILE_ACTIVITY || metadata.HasWeightMessages() ||
         metadata.TimestampedRecordCount() == 0 || !FitsWithinFirstDeclaredSegment(file_path)) {
-      throw std::runtime_error(*decode_error);
+      throw InvalidFitInputError(*decode_error);
     }
     recovery_error = decode_error;
   }
@@ -511,6 +503,9 @@ int main(int argument_count, char* argument_values[]) {
   }
   try {
     return Run(argument_values[1]);
+  } catch (const InvalidFitInputError& error) {
+    std::cerr << "FIT decode failed: " << error.what() << '\n';
+    return 3;
   } catch (const std::exception& error) {
     std::cerr << "FIT decode failed: " << error.what() << '\n';
     return 1;

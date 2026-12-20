@@ -348,35 +348,79 @@ describe("shared native FIT import retains original files", () => {
     });
 
     const timestamp = Utils.convertDateToDateTime(new Date(data.activitySummary.startedAtIso));
-    const encoder = new Encoder();
-    encoder.writeMesg({ mesgNum: Profile.MesgNum.FILE_ID, type: "activity" });
-    encoder.writeMesg({ mesgNum: Profile.MesgNum.RECORD, timestamp, heartRate: 91 });
-    encoder.writeMesg({
-      mesgNum: Profile.MesgNum.SPLIT,
-      messageIndex: 0,
-      splitType: "climbActive",
-      sport: "rockClimbing",
-      startTime: timestamp,
-      endTime: timestamp + 12,
-      timestamp: timestamp + 12,
-      totalElapsedTime: 12,
-      status: "climbAttempted",
-      climbGradingScale: "vermin",
-      climbGradeValue: 6,
-      numFalls: 1,
-    });
-    encoder.writeMesg({
-      mesgNum: Profile.MesgNum.SESSION,
-      sport: "rockClimbing",
-      startTime: timestamp,
-      timestamp: timestamp + 65,
-      totalElapsedTime: 65,
-    });
-    const reduced = Buffer.from(encoder.close());
-    const corrupt = Buffer.from(reduced);
-    corrupt.writeUInt8(corrupt.readUInt8(corrupt.length - 1) ^ 255, corrupt.length - 1);
-    await writeFile(filePath, corrupt);
+    const encodeReduced = (facts: {
+      status?: "climbCompleted";
+      climbSend?: 0 | 1;
+      numFalls?: number;
+    }) => {
+      const encoder = new Encoder();
+      encoder.writeMesg({ mesgNum: Profile.MesgNum.FILE_ID, type: "activity" });
+      encoder.writeMesg({ mesgNum: Profile.MesgNum.RECORD, timestamp, heartRate: 91 });
+      encoder.writeMesg({
+        mesgNum: Profile.MesgNum.SPLIT,
+        messageIndex: 0,
+        splitType: "climbActive",
+        sport: "rockClimbing",
+        startTime: timestamp,
+        endTime: timestamp + 12,
+        timestamp: timestamp + 12,
+        totalElapsedTime: 12,
+        climbGradingScale: "vermin",
+        climbGradeValue: 6,
+        ...facts,
+      });
+      encoder.writeMesg({
+        mesgNum: Profile.MesgNum.SESSION,
+        sport: "rockClimbing",
+        startTime: timestamp,
+        timestamp: timestamp + 65,
+        totalElapsedTime: 65,
+      });
+      return Buffer.from(encoder.close());
+    };
+    const corruptBytes = (input: Buffer) => {
+      const corrupt = Buffer.from(input);
+      corrupt.writeUInt8(corrupt.readUInt8(corrupt.length - 1) ^ 255, corrupt.length - 1);
+      return corrupt;
+    };
+    const firstLog = original[0];
+    if (!firstLog) throw new Error("Expected first climbing split");
+    const readFirstAttempt = () =>
+      context.db
+        .select()
+        .from(climbingAttempt)
+        .where(eq(climbingAttempt.climbingLogEntryId, firstLog.id));
+    const [originalAttempt] = await readFirstAttempt();
+    if (!originalAttempt) throw new Error("Expected original climbing attempt");
+
+    await writeFile(
+      filePath,
+      corruptBytes(encodeReduced({ status: "climbCompleted", climbSend: 1, numFalls: 1 })),
+    );
     expect((await runImport()).errors).toEqual([]);
+    expect(await readFirstAttempt()).toEqual([
+      expect.objectContaining({
+        id: originalAttempt.id,
+        sourceCompleted: true,
+        sourceResult: "climbCompleted",
+        fellOrHung: true,
+      }),
+    ]);
+
+    await writeFile(
+      filePath,
+      corruptBytes(encodeReduced({ status: "climbCompleted", climbSend: 0, numFalls: 0 })),
+    );
+    expect((await runImport()).errors).toEqual([]);
+    expect(await readFirstAttempt()).toEqual([
+      expect.objectContaining({
+        id: originalAttempt.id,
+        sourceCompleted: null,
+        sourceResult: "climbCompleted",
+        fellOrHung: null,
+      }),
+    ]);
+    const reduced = encodeReduced({});
     const afterRecovery = await readLogs();
     expect(afterRecovery).toHaveLength(3);
     expect(afterRecovery.every((entry) => entry.providerAbsentAt === null)).toBe(true);
@@ -386,6 +430,14 @@ describe("shared native FIT import retains original files", () => {
 
     await writeFile(filePath, reduced);
     expect((await runImport()).errors).toEqual([]);
+    expect(await readFirstAttempt()).toEqual([
+      expect.objectContaining({
+        id: originalAttempt.id,
+        sourceCompleted: null,
+        sourceResult: null,
+        fellOrHung: null,
+      }),
+    ]);
     const afterReduced = await readLogs();
     expect(afterReduced).toHaveLength(3);
     expect(afterReduced).toEqual(

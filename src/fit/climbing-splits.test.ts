@@ -64,7 +64,7 @@ describe("FIT climbing split normalization", () => {
       2,
     );
     expect(entry.attempts).toEqual([
-      { scope: "climb", sourceCompleted: true, sourceResult: "climbCompleted" },
+      { scope: "climb", sourceCompleted: true, sourceResult: "climbCompleted", fellOrHung: null },
     ]);
   });
 
@@ -75,14 +75,14 @@ describe("FIT climbing split normalization", () => {
       title: "Climb 3",
       raw,
       reportedGrades: [],
-      attempts: [{ scope: "climb" }],
+      attempts: [{ scope: "climb", sourceCompleted: null, sourceResult: null, fellOrHung: null }],
     });
   });
 
   it("preserves contradictory completion evidence without asserting an outcome", () => {
     const entry = normalizeFitClimbingSplit({ ...split, status: 2, climb_send: 1 }, activityId, 1);
     expect(entry.attempts).toEqual([
-      { scope: "climb", sourceResult: "climbAttempted", fellOrHung: true },
+      { scope: "climb", sourceCompleted: null, sourceResult: "climbAttempted", fellOrHung: true },
     ]);
   });
 });
@@ -120,7 +120,9 @@ it.each([
     title: "Climb 1",
     raw,
     reportedGrades: [],
-    attempts: [{ scope: "climb", ...expected }],
+    attempts: [
+      { scope: "climb", sourceCompleted: null, sourceResult: null, fellOrHung: null, ...expected },
+    ],
   });
 });
 
@@ -133,7 +135,7 @@ it.each([
   [{ num_falls: 2 }, { fellOrHung: true }],
 ])("preserves only positive integer fall evidence: %j", (raw, facts) => {
   expect(normalizeFitClimbingSplit(raw, activityId, 1).attempts).toStrictEqual([
-    { scope: "climb", ...facts },
+    { scope: "climb", sourceCompleted: null, sourceResult: null, fellOrHung: null, ...facts },
   ]);
 });
 

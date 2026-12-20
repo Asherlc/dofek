@@ -8,11 +8,18 @@ import express, {
   type Response,
   Router,
 } from "express";
+import rateLimit from "express-rate-limit";
 import { isPersonalAccessToken } from "../mcp/access-token-verifier.ts";
 import { validateMcpToken } from "../mcp/token-repository.ts";
 import { queueActivityFit } from "./queue-activity-fit.ts";
 
 const MAX_FIT_BYTES = 16 * 1024 * 1024;
+
+function authenticatedFitOwner(res: Response): string {
+  const userId: unknown = res.locals.fitUserId;
+  if (typeof userId !== "string") throw new Error("Missing authenticated FIT owner");
+  return userId;
+}
 
 function isSingleFitContainer(body: unknown): body is Buffer {
   if (!Buffer.isBuffer(body) || body.length < 14) return false;
@@ -60,10 +67,6 @@ export function createActivityFitRouter(deps: {
           res.status(403).json({ error: "Token requires activity:write scope." });
           return;
         }
-        if (!req.is("application/octet-stream")) {
-          res.status(415).json({ error: "Use application/octet-stream." });
-          return;
-        }
         res.locals.fitUserId = credential.userId;
         next();
       } catch (error) {
@@ -71,14 +74,25 @@ export function createActivityFitRouter(deps: {
         res.status(500).json({ error: "Failed to validate Dofek token." });
       }
     },
+    rateLimit({
+      windowMs: 60_000,
+      limit: 30,
+      keyGenerator: (_request, response) => authenticatedFitOwner(response),
+      standardHeaders: "draft-7",
+      legacyHeaders: false,
+      message: { error: "Too many uploads; try again shortly." },
+    }),
     express.raw({ type: "application/octet-stream", limit: MAX_FIT_BYTES, inflate: false }),
     async (req: Request, res: Response) => {
+      if (!req.is("application/octet-stream")) {
+        res.status(415).json({ error: "Use application/octet-stream." });
+        return;
+      }
       if (!isSingleFitContainer(req.body)) {
         res.status(400).json({ error: "Expected one complete FIT file." });
         return;
       }
-      const userId: unknown = res.locals.fitUserId;
-      if (typeof userId !== "string") throw new Error("Missing authenticated FIT owner");
+      const userId = authenticatedFitOwner(res);
       try {
         const result = await queueActivityFit(deps.db, userId, req.body);
         if (result === "invalid") {

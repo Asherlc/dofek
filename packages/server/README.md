@@ -1022,8 +1022,9 @@ repeats, and the candidate limit can leave the result empty.
 
 ### Upload a FIT activity with a personal bearer token
 
-`POST /api/activities/fit` accepts one complete FIT activity file as the raw
-`application/octet-stream` request body, up to 16 MiB. The request must carry
+`POST /api/activities/fit` accepts one complete, single-segment FIT activity file as the raw
+`application/octet-stream` request body, up to 16 MiB. Concatenated or chained FIT segments
+are rejected, including intact chains. The request must carry
 `Authorization: Bearer <token>` for the account that owns the activity.
 In Dofek web Settings, open **Advanced → MCP**, create a personal token named
 for the integration, deselect the default MCP permissions, and select
@@ -1041,13 +1042,19 @@ curl --request POST "$DOFEK_URL/api/activities/fit" \
 
 The response is JSON with `uploadId` and `state`. HTTP 202 means queued or
 processing. An identical file submitted again for the same user returns the
-existing upload ID and state, including HTTP 200 for a completed upload and
-HTTP 409 for a failed import. This endpoint validates activity metadata with the
-native FIT decoder before staging the source in the durable upload pipeline;
+existing upload ID and state without decoding or creating another upload, including HTTP 200
+for a completed upload and HTTP 409 for a failed import. The endpoint checks the
+account's creation quota before decoding and again within the durable upload transaction.
+New uploads require a clean native activity decode and a valid session start time.
+The authenticated request limit is 30 requests per minute per account and server process.
+The existing creation quota allows 10 new uploads per minute per account.
+Valid files enter the durable upload pipeline;
 activity ingestion and original retention run in the existing import worker.
 Refer to [FIT decoding and retention](../../src/fit/README.md). HTTP 400 means
 invalid or non-activity FIT data, 401 means missing, invalid, revoked or expired
-personal bearer token, 403 means the token lacks `activity:write`, 413 means the file exceeds the size limit, 415 means unsupported request
-media type or content encoding, 429 means upload rate limit, and 503 means a
-transient server failure. The existing file upload processing status is
+personal bearer token, 403 means the token lacks `activity:write`, 409 means account deletion is
+active or the matching upload failed, 413 means the file exceeds the size limit, 415 means unsupported
+request media type or content encoding, 429 means the request or creation quota was reached,
+500 means token validation failed, and 503 means a decoder or other operational failure.
+The existing file upload processing status is
 available to the authenticated Dofek client using the returned upload ID.
