@@ -142,7 +142,7 @@ describe("TrpcTiming", () => {
     ]);
   });
 
-  it("omits unrun activity route phases and keeps joined window waits separate", () => {
+  it("omits skipped activity route phases and keeps joined window waits separate", () => {
     let now = 2000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const timing = new TrpcTiming();
