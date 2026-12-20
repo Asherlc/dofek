@@ -107,6 +107,16 @@ export interface McpToolCallbackTiming {
   startedAt: number;
   endedAt?: number;
   search?: ActivitySearchTiming;
+  details?: ActivityDetailsTiming;
+}
+
+export interface ActivityDetailsTiming {
+  details_lookup_ms?: number;
+  details_preference_ms?: number;
+  details_strength_ms?: number;
+  details_climbing_ms?: number;
+  details_finger_loading_ms?: number;
+  details_prepare_ms?: number;
 }
 
 // One stateless McpServer is created per POST, so the server instance keys this request's timing.
@@ -134,6 +144,7 @@ export function mcpToolTiming(
     tool_ms: Math.round(end - timing.startedAt),
     ...(timing.endedAt !== undefined ? { post_tool_ms: Math.round(endedAt - timing.endedAt) } : {}),
     ...searchTiming(timing, end),
+    ...timing.details,
   };
 }
 

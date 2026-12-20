@@ -760,11 +760,9 @@ function climbingCatalogueJobId(userId: string, logEntryId: string): string {
 export async function getClimbingCatalogueRefreshState(
   userId: string,
   logEntryId: string,
-  queue: Pick<Queue<PostSyncJobData>, "getJob"> = getPostSyncQueue(),
+  queue: Pick<Queue<PostSyncJobData>, "getJobState"> = getPostSyncQueue(),
 ): Promise<"pending" | null> {
-  const job = await queue.getJob(climbingCatalogueJobId(userId, logEntryId));
-  if (!job) return null;
-  const state = await job.getState();
+  const state = await queue.getJobState(climbingCatalogueJobId(userId, logEntryId));
   return ["waiting", "active", "delayed", "prioritized", "waiting-children"].includes(state)
     ? "pending"
     : null;

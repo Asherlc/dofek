@@ -4,6 +4,7 @@ import type { ImportJobData } from "./queues.ts";
 
 const {
   mockQueueGetJob,
+  mockQueueGetJobState,
   mockQueueAdd,
   mockQueueRemove,
   mockQueueClose,
@@ -15,6 +16,7 @@ const {
   MockRedisConnection,
 } = vi.hoisted(() => {
   const mockQueueGetJob = vi.fn();
+  const mockQueueGetJobState = vi.fn();
   const mockQueueAdd = vi.fn();
   const mockQueueRemove = vi.fn();
   const mockQueueClose = vi.fn().mockResolvedValue(undefined);
@@ -22,6 +24,7 @@ const {
     name: "mock-queue",
     add: mockQueueAdd,
     getJob: mockQueueGetJob,
+    getJobState: mockQueueGetJobState,
     remove: mockQueueRemove,
     close: mockQueueClose,
   };
@@ -43,6 +46,7 @@ const {
   });
   return {
     mockQueueGetJob,
+    mockQueueGetJobState,
     mockQueueAdd,
     mockQueueRemove,
     mockQueueClose,
@@ -191,18 +195,16 @@ describe("queues", () => {
     "projects %s jobs as pending",
     async (state) => {
       const { getClimbingCatalogueRefreshState } = await import("./queues.ts");
-      mockQueueGetJob.mockResolvedValue({ getState: async () => state });
+      mockQueueGetJobState.mockResolvedValue(state);
       expect(await getClimbingCatalogueRefreshState("user-a", "log-a")).toBe("pending");
-      expect(mockQueueGetJob).toHaveBeenCalledWith("climbing-catalogue-user-a-log-a");
+      expect(mockQueueGetJobState).toHaveBeenCalledWith("climbing-catalogue-user-a-log-a");
     },
   );
-  it.each(["completed", "failed", "unknown", null])(
+  it.each(["completed", "failed", "unknown"])(
     "does not leave pending after job state %s",
     async (state) => {
       const { getClimbingCatalogueRefreshState } = await import("./queues.ts");
-      mockQueueGetJob.mockResolvedValue(
-        state === null ? undefined : { getState: async () => state },
-      );
+      mockQueueGetJobState.mockResolvedValue(state);
       expect(await getClimbingCatalogueRefreshState("user-a", "log-a")).toBeNull();
     },
   );

@@ -894,6 +894,8 @@ describe("loadInsightsFindings", () => {
             sharedInputMs: 100,
             sleepChangeMs: 40,
             climbingMs: 0,
+            climbingVolumeMs: 0,
+            climbingAttemptsMs: 0,
             anomalyMs: 100,
             healthStatusMs: 138,
             healthStatusInputMs: 100,
@@ -907,12 +909,18 @@ describe("loadInsightsFindings", () => {
       ]);
     });
 
-    it("omits branches not requested in filtered case", async () => {
+    it.each([
+      { volumeMs: 30, attemptsMs: 70 },
+      { volumeMs: 70, attemptsMs: 30 },
+    ])("times parallel reads ($volumeMs, $attemptsMs)", async ({ volumeMs, attemptsMs }) => {
       mocks.getIncrease.mockImplementation(() =>
         delayed(
           { status: "increase", recentMinutes: 240, baselineMinutes: 150, increasePercent: 60 },
-          50,
+          volumeMs,
         ),
+      );
+      mocks.getAttemptIncrease.mockImplementation(() =>
+        delayed({ status: "below_threshold" }, attemptsMs),
       );
 
       vi.advanceTimersByTime(1000);
@@ -922,7 +930,14 @@ describe("loadInsightsFindings", () => {
 
       expect(result.findings.map((finding) => finding.id)).toEqual(["climbing_volume"]);
       expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
-        ["insights.findings.timing", { climbingMs: 50 }],
+        [
+          "insights.findings.timing",
+          {
+            climbingMs: Math.max(volumeMs, attemptsMs),
+            climbingVolumeMs: volumeMs,
+            climbingAttemptsMs: attemptsMs,
+          },
+        ],
       ]);
     });
 
