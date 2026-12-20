@@ -182,6 +182,179 @@ describe("ClimbingActivityLogEntryRepository PostgreSQL projection", () => {
       { externalId: "pitch-one", number: 1, publishedGrades: [{ value: "5.8", system: "yds" }] },
     ],
   } as const;
+  it("returns batched details equal to individual reads with fewer statements and scoped access", async () => {
+    const outings = await Promise.all(
+      ["batch-first", "batch-empty", "batch-third", "batch-fourth"].map((externalId) =>
+        seedClimbingActivity(context.db, "openbeta", externalId, new Date("2026-10-02T12:00:00Z")),
+      ),
+    );
+    const [firstOuting, emptyOuting, thirdOuting, fourthOuting] = outings;
+    if (
+      !firstOuting?.groupId ||
+      !emptyOuting?.groupId ||
+      !thirdOuting?.groupId ||
+      !fourthOuting?.groupId
+    )
+      throw new Error("Expected four canonical activity groups");
+    const groups = [
+      firstOuting.groupId,
+      emptyOuting.groupId,
+      thirdOuting.groupId,
+      fourthOuting.groupId,
+    ];
+    const firstLog = await write({
+      externalId: "batch-first-log",
+      activityId: firstOuting.id,
+      climbedOn: "2026-10-02",
+      climb: route,
+      attempts: [{ scope: "climb", ropeMethod: "lead" }],
+    });
+    const thirdLog = await write({
+      externalId: "batch-third-log",
+      activityId: thirdOuting.id,
+      climbedOn: "2026-10-02",
+      climb: { ...route, externalId: "batch-third-route" },
+      attempts: [],
+    });
+    const fourthLog = await write({
+      externalId: "batch-fourth-log",
+      activityId: fourthOuting.id,
+      climbedOn: "2026-10-02",
+      climb: { ...route, externalId: "batch-fourth-route" },
+      attempts: [],
+    });
+
+    const { captured, statements } = captureRepositoryQueries();
+    const individual = new Map(
+      await Promise.all(
+        groups.map(
+          async (groupId) =>
+            [
+              groupId,
+              (await captured.getActivityLogEntries(groupId)).map((entry) => entry.toDetail()),
+            ] as const,
+        ),
+      ),
+    );
+    const individualReads = statements.length;
+    expect(individualReads).toBe(4);
+    statements.length = 0;
+    const batched = await captured.getActivityLogEntriesByActivityIds(groups);
+    expect(statements.length).toBe(2);
+    expect(
+      new Map([...batched].map(([id, entries]) => [id, entries.map((entry) => entry.toDetail())])),
+    ).toEqual(individual);
+    const [firstGroup, emptyGroup, thirdGroup, fourthGroup] = groups;
+    if (!firstGroup || !emptyGroup || !thirdGroup || !fourthGroup)
+      throw new Error("Expected four canonical activity groups");
+    expect(batched.get(emptyGroup)).toEqual([]);
+    expect(batched.get(firstGroup)?.map((entry) => entry.toDetail().id)).toEqual([firstLog.id]);
+    expect(batched.get(thirdGroup)?.map((entry) => entry.toDetail().id)).toEqual([thirdLog.id]);
+    expect(batched.get(fourthGroup)?.map((entry) => entry.toDetail().id)).toEqual([fourthLog.id]);
+
+    const limited = new ClimbingActivityLogEntryRepository(context.db, userId, "UTC", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-10-02",
+      endDateExclusive: "2026-10-03",
+    });
+    const limitedBatch = await limited.getActivityLogEntriesByActivityIds(groups);
+    expect(limitedBatch).toEqual(batched);
+    const outsideWindow = new ClimbingActivityLogEntryRepository(context.db, userId, "UTC", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-10-03",
+      endDateExclusive: "2026-10-04",
+    });
+    expect(await outsideWindow.getActivityLogEntriesByActivityIds(groups)).toEqual(new Map());
+    const otherOwner = new ClimbingActivityLogEntryRepository(context.db, randomUUID(), "UTC");
+    expect(await otherOwner.getActivityLogEntriesByActivityIds(groups)).toEqual(new Map());
+  });
+  it("keeps peer location resolution scoped to each requested activity group", async () => {
+    const activities = await Promise.all(
+      ["peer-target-a", "peer-source-a", "peer-target-b", "peer-source-b"].map((externalId) =>
+        seedClimbingActivity(context.db, "openbeta", externalId, new Date("2026-10-02T12:00:00Z")),
+      ),
+    );
+    const [targetA, sourceA, targetB, sourceB] = activities;
+    if (!targetA?.groupId || !sourceA?.groupId || !targetB?.groupId || !sourceB)
+      throw new Error("Expected peer activity groups");
+    const firstLocation = await write({
+      externalId: "peer-target-a-log",
+      activityId: targetA.id,
+      climb: { ...route, setting: "indoor" },
+      raw: { session_id: "peer-session-a" },
+      attempts: [],
+    });
+    const firstPeer = await write({
+      externalId: "peer-source-a-log",
+      activityId: sourceA.id,
+      climb: { ...route, setting: "indoor", externalId: "peer-route-a" },
+      areas: [
+        {
+          externalId: "peer-area-a",
+          name: "Peer Area A",
+          coordinates: { latitude: 11, longitude: 21 },
+        },
+      ],
+      raw: { session_id: "peer-session-a" },
+      attempts: [],
+    });
+    const secondLocation = await write({
+      externalId: "peer-target-b-log",
+      activityId: targetB.id,
+      climb: { ...route, setting: "indoor", externalId: "peer-route-b" },
+      raw: { session_id: "peer-session-b" },
+      attempts: [],
+    });
+    const secondPeer = await write({
+      externalId: "peer-source-b-log",
+      activityId: sourceB.id,
+      climb: { ...route, setting: "indoor", externalId: "peer-route-b-source" },
+      areas: [
+        {
+          externalId: "peer-area-b",
+          name: "Peer Area B",
+          coordinates: { latitude: 31, longitude: 41 },
+        },
+      ],
+      raw: { session_id: "peer-session-b" },
+      attempts: [],
+    });
+    const groupIds = [targetA.groupId, sourceA.groupId, targetB.groupId];
+    const { captured, statements } = captureRepositoryQueries();
+    const individual = new Map(
+      await Promise.all(
+        groupIds.map(
+          async (groupId) =>
+            [
+              groupId,
+              (await captured.getActivityLogEntries(groupId)).map((entry) => entry.toDetail()),
+            ] as const,
+        ),
+      ),
+    );
+    statements.length = 0;
+    const batched = await captured.getActivityLogEntriesByActivityIds(groupIds);
+    expect(statements.length).toBe(3);
+    expect(
+      new Map([...batched].map(([id, entries]) => [id, entries.map((entry) => entry.toDetail())])),
+    ).toEqual(individual);
+    expect(batched.get(targetA.groupId)?.[0]?.toDetail().mapLocation).toEqual(
+      firstPeer.mapLocation,
+    );
+    expect(batched.get(targetB.groupId)?.[0]?.toDetail().mapLocation).toEqual(
+      secondPeer.mapLocation,
+    );
+    expect(batched.get(targetA.groupId)?.[0]?.toDetail().mapLocation).not.toEqual(
+      secondLocation.mapLocation,
+    );
+    expect(batched.get(targetB.groupId)?.[0]?.toDetail().mapLocation).not.toEqual(
+      firstLocation.mapLocation,
+    );
+  });
   it("bounds attached entry membership work", async () => {
     const outing = await seedClimbingActivity(
       context.db,

@@ -107,6 +107,9 @@ export interface McpToolCallbackTiming {
   startedAt: number;
   endedAt?: number;
   search?: ActivitySearchTiming;
+  climbing_list_ms?: number;
+  climbing_logs_ms?: number;
+  climbing_observations_ms?: number;
 }
 
 // One stateless McpServer is created per POST, so the server instance keys this request's timing.
@@ -134,6 +137,17 @@ export function mcpToolTiming(
     tool_ms: Math.round(end - timing.startedAt),
     ...(timing.endedAt !== undefined ? { post_tool_ms: Math.round(endedAt - timing.endedAt) } : {}),
     ...searchTiming(timing, end),
+    ...climbingSessionTiming(timing),
+  };
+}
+
+function climbingSessionTiming(timing: McpToolCallbackTiming) {
+  return {
+    ...(timing.climbing_list_ms === undefined ? {} : { climbing_list_ms: timing.climbing_list_ms }),
+    ...(timing.climbing_logs_ms === undefined ? {} : { climbing_logs_ms: timing.climbing_logs_ms }),
+    ...(timing.climbing_observations_ms === undefined
+      ? {}
+      : { climbing_observations_ms: timing.climbing_observations_ms }),
   };
 }
 

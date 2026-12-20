@@ -41,6 +41,7 @@ const toolTestMocks = vi.hoisted(() => {
     activityTimeseriesList: vi.fn(),
     bodyListReconciledRange: vi.fn(),
     climbingActivityLogEntries: vi.fn(),
+    climbingActivityLogEntriesByActivityIds: vi.fn(),
     attachedRockClimbingObservations: vi.fn(),
     climbingProgressionListRange: vi.fn(),
     cyclingPerformanceListRange: vi.fn(),
@@ -84,7 +85,6 @@ const toolTestMocks = vi.hoisted(() => {
     }),
   };
 });
-
 vi.mock("./access-token-verifier.ts", async (importOriginal) => {
   const original = await importOriginal<typeof import("./access-token-verifier.ts")>();
   return {
@@ -107,6 +107,7 @@ vi.mock("../repositories/climbing-repository.ts", () => ({
   ClimbingRepository: vi.fn(function vitestConstructor() {
     return {
       getActivityLogEntries: toolTestMocks.climbingActivityLogEntries,
+      getActivityLogEntriesByActivityIds: toolTestMocks.climbingActivityLogEntriesByActivityIds,
       getAttachedRockObservations: toolTestMocks.attachedRockClimbingObservations,
     };
   }),
@@ -581,6 +582,7 @@ describe("createMcpRouter", () => {
     });
     toolTestMocks.bodyListReconciledRange.mockResolvedValue([]);
     toolTestMocks.climbingActivityLogEntries.mockResolvedValue([]);
+    toolTestMocks.climbingActivityLogEntriesByActivityIds.mockResolvedValue(new Map());
     toolTestMocks.attachedRockClimbingObservations.mockResolvedValue([]);
     toolTestMocks.dailyMetricsList.mockResolvedValue([]);
     toolTestMocks.dailyMetricsListRange.mockResolvedValue([]);
@@ -1767,7 +1769,9 @@ describe("createMcpRouter", () => {
       climbingAttemptFixture(log.id),
       climbingAttemptFixture(log.id),
     ];
-    toolTestMocks.climbingActivityLogEntries.mockResolvedValue([{ toDetail: () => log }]);
+    toolTestMocks.climbingActivityLogEntriesByActivityIds.mockResolvedValue(
+      new Map([["activity-1", [{ toDetail: () => log }]]]),
+    );
     toolTestMocks.attachedRockClimbingObservations.mockResolvedValue([
       attachedRockClimbingObservationFixture(),
     ]);
@@ -1813,6 +1817,14 @@ describe("createMcpRouter", () => {
       "climbing",
       "hiking",
     ]);
+    expect(routeLoggerMocks.info).toHaveBeenCalledWith(
+      "mcp.request",
+      expect.objectContaining({
+        climbing_list_ms: expect.any(Number),
+        climbing_logs_ms: expect.any(Number),
+        climbing_observations_ms: expect.any(Number),
+      }),
+    );
   });
 
   it("counts an occurrence while preserving unknown execution facts", async () => {
@@ -1830,7 +1842,9 @@ describe("createMcpRouter", () => {
     const log = climbingSessionDetail();
     log.sourceName = null;
     log.attempts = [climbingAttemptFixture(log.id)];
-    toolTestMocks.climbingActivityLogEntries.mockResolvedValue([{ toDetail: () => log }]);
+    toolTestMocks.climbingActivityLogEntriesByActivityIds.mockResolvedValue(
+      new Map([["activity-unknown", [{ toDetail: () => log }]]]),
+    );
     toolTestMocks.attachedRockClimbingObservations.mockResolvedValue([
       attachedRockClimbingObservationFixture({
         activityId: "activity-unknown",
@@ -1912,8 +1926,8 @@ describe("createMcpRouter", () => {
       );
       return log;
     });
-    toolTestMocks.climbingActivityLogEntries.mockResolvedValue(
-      logs.map((log) => ({ toDetail: () => log })),
+    toolTestMocks.climbingActivityLogEntriesByActivityIds.mockResolvedValue(
+      new Map([["activity-2", logs.map((log) => ({ toDetail: () => log }))]]),
     );
     toolTestMocks.attachedRockClimbingObservations.mockResolvedValue(
       definitions.map((definition, index) =>

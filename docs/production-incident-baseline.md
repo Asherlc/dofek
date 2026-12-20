@@ -1,5 +1,11 @@
 # Production Incident Baseline
 
+## 2026-12-20 (UTC) — Climbing sessions repeated activity-log reads
+
+- **Evidence and impact.** At 03:28:45 UTC, Axiom `dofek-logs` recorded an `mcp.request` app duration of 383 ms and tool callback duration of 346 ms on build `d0e37365a8`. No useful child spans were retained. Repeated per-activity log reads were evidenced in the request path. Their actual contribution to the observed duration is unknown.
+- **Measurement and validation.** `get_climbing_sessions` now batches activity-log reads and records completed `climbing_list_ms`, `climbing_logs_ms`, and `climbing_observations_ms` phases. The synthetic integration case compares four individual reads with two batched reads; its matching-peer case uses three reads. The reported PostgreSQL suite passed 41/41 tests, including both query-count cases. See [`climbing-sessions-tool.ts`](../packages/server/src/mcp/climbing-sessions-tool.ts), [`climbing-activity-log-entry-repository.ts`](../packages/server/src/repositories/climbing-activity-log-entry-repository.ts), and the [batch integration cases](../packages/server/src/repositories/climbing-activity-log-entry-repository.integration.test.ts).
+- **Follow-up.** After release, compare the three phase durations with `mcp.request` total and callback duration in Axiom. These measurements can show phase contribution; no production latency improvement is established yet. See the [telemetry privacy regression](../packages/server/src/mcp/request-telemetry.test.ts).
+
 ## 2026-12-18 (UTC) — Activity chart read phases were not separated
 
 - **Symptoms and impact.** At 16:37:52 UTC, `trpc.slow_request` recorded a 1,469 ms request with an `activity.stream` procedure, 3 ms of queue time, and 1,179 ms inside the procedure after queue admission. The chart store timer was 1,184 ms. This does not establish a user-visible wait.
