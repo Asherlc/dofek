@@ -34,6 +34,12 @@
   [web tRPC client](../packages/web/src/lib/trpc.ts),
   [web Training route](../packages/web/src/routes/training/index.tsx), and the
   [Training insights panel](../packages/web/src/components/TrainingInsightsPanel.tsx).
+- **CI correction.** [Stryker shard 2](https://github.com/Asherlc/dofek/actions/runs/50653869013/job/156305712223)
+  initially scored 66.67%, below the 75% threshold. Mutation survivors showed
+  static enum coverage was attributed only to a route test, while the serializer
+  tests reused an already initialized module. A redundant missing-input check
+  also survived. Accepted screen cases now reload the module for each value,
+  and the schema uses Zod's optional enum parsing.
 
 ## 2026-12-18 (UTC) — Activity chart read phases were not separated
 

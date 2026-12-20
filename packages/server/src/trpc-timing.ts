@@ -40,7 +40,7 @@ export interface PmcChartTiming {
   buildMs?: number;
 }
 
-const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]);
+const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
 
 export interface ProcedureTiming {
   path: string;
@@ -80,13 +80,10 @@ export class TrpcTiming {
   #completedReadCount = 0;
   #pendingReadCount = 0;
   #emitted = false;
-  readonly #trainingScreen: z.infer<typeof trainingScreenSchema> | undefined;
+  readonly #trainingScreen: z.infer<typeof trainingScreenSchema>;
 
   constructor(trainingScreen?: string) {
-    this.#trainingScreen =
-      trainingScreen === undefined
-        ? undefined
-        : trainingScreenSchema.safeParse(trainingScreen).data;
+    this.#trainingScreen = trainingScreenSchema.safeParse(trainingScreen).data;
   }
 
   finishContext(): void {
