@@ -1,6 +1,7 @@
 import { PgDialect } from "drizzle-orm/pg-core";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccessWindow } from "../billing/entitlement.ts";
+import { activeProcedure, type ProcedureTiming } from "../trpc-timing.ts";
 import { ActivityRepository, type ActivitySensorWindowRequests } from "./activity-repository.ts";
 import { getActivityMapReadiness } from "./activity-route-preview.ts";
 import { ActivitySensorRepository } from "./activity-sensor-repository.ts";
@@ -22,6 +23,9 @@ vi.mock("./activity-route-preview.ts", async (importOriginal) => ({
 // ---------------------------------------------------------------------------
 
 describe("ActivityRepository", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   const dialect = new PgDialect();
 
   it("forwards search timing through compact empty results", async () => {
@@ -614,6 +618,155 @@ describe("ActivityRepository", () => {
       { label: "present", rows: [windowRow], expected: windowRow.member_activity_ids },
       { label: "missing", rows: [], expected: null },
     ] as const;
+
+    function makeDelayedWindow(resolutionDelay: number, windowDelay: number) {
+      return vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, resolutionDelay));
+          return [resolution];
+        })
+        .mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, windowDelay));
+          return [windowRow];
+        });
+    }
+
+    it("measures resolution and the owned window as separate waits", async () => {
+      vi.useFakeTimers();
+      const execute = makeDelayedWindow(6, 20);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const state: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      const pending = activeProcedure.run(state, () =>
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+      );
+
+      await vi.advanceTimersByTimeAsync(6);
+      await vi.advanceTimersByTimeAsync(20);
+      await pending;
+
+      expect(state.activityRoute).toEqual({ identityResolutionMs: 6, sensorWindowMs: 20 });
+      expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("measures only the remaining wait when a route joins an in-flight window", async () => {
+      vi.useFakeTimers();
+      const execute = makeDelayedWindow(6, 20);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const repository = makeSharedRepository(execute, requests);
+      const ownerState: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      const owner = activeProcedure.run(ownerState, () => repository.findSensorWindow("member-id"));
+      await vi.advanceTimersByTimeAsync(6);
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(4);
+      const joinedState: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      const joined = activeProcedure.run(joinedState, () =>
+        repository.findSensorWindow("member-id"),
+      );
+      await vi.advanceTimersByTimeAsync(16);
+      await Promise.all([owner, joined]);
+
+      expect(ownerState.activityRoute).toEqual({ identityResolutionMs: 6, sensorWindowMs: 20 });
+      expect(joinedState.activityRoute).toEqual({ sensorWindowMs: 16, joinedWindow: true });
+      expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("records remaining identity and window waits when joining before the window starts", async () => {
+      vi.useFakeTimers();
+      const execute = makeDelayedWindow(6, 20);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const repository = makeSharedRepository(execute, requests);
+      const owner = repository.findSensorWindow("member-id");
+      await vi.advanceTimersByTimeAsync(2);
+      const state: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      const joined = activeProcedure.run(state, () => repository.findSensorWindow("member-id"));
+      await vi.advanceTimersByTimeAsync(24);
+      await Promise.all([owner, joined]);
+
+      expect(state.activityRoute).toEqual({
+        identityResolutionMs: 4,
+        sensorWindowMs: 20,
+        joinedWindow: true,
+      });
+      expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("preserves window errors and clears the shared request after timing", async () => {
+      vi.useFakeTimers();
+      const failure = new Error("synthetic window failure");
+      const execute = vi.fn().mockResolvedValueOnce([resolution]).mockRejectedValueOnce(failure);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const state: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      await expect(
+        activeProcedure.run(state, () =>
+          makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+        ),
+      ).rejects.toBe(failure);
+      expect(state.activityRoute).toEqual({
+        identityResolutionMs: expect.any(Number),
+        sensorWindowMs: expect.any(Number),
+      });
+      expect(requests.size).toBe(0);
+      expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("records only identity wait for absent and failed resolutions", async () => {
+      vi.useFakeTimers();
+      const failure = new Error("synthetic identity failure");
+      const absentExecute = vi.fn().mockResolvedValue([]);
+      const absentRequests: ActivitySensorWindowRequests = new Map();
+      const absentState: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      await expect(
+        activeProcedure.run(absentState, () =>
+          makeSharedRepository(absentExecute, absentRequests).findSensorWindow("member-id"),
+        ),
+      ).resolves.toBeNull();
+      expect(absentState.activityRoute).toEqual({ identityResolutionMs: 0 });
+      expect(absentRequests.size).toBe(0);
+
+      const failedExecute = vi.fn().mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 6));
+        throw failure;
+      });
+      const failedRequests: ActivitySensorWindowRequests = new Map();
+      const failedState: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      const failed = activeProcedure.run(failedState, () =>
+        makeSharedRepository(failedExecute, failedRequests).findSensorWindow("member-id"),
+      );
+      const failedExpectation = expect(failed).rejects.toBe(failure);
+      await vi.advanceTimersByTimeAsync(6);
+      await failedExpectation;
+      expect(failedState.activityRoute).toEqual({ identityResolutionMs: 6 });
+      expect(failedRequests.size).toBe(0);
+    });
 
     it.each(windowCases)("shares a $label window", async ({ rows, expected }) => {
       const execute = vi

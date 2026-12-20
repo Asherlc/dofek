@@ -29,6 +29,12 @@ export interface WeekListV2Timing {
   mapReadinessMs?: number;
 }
 
+interface ActivityRouteTiming {
+  identityResolutionMs?: number;
+  sensorWindowMs?: number;
+  joinedWindow?: true;
+}
+
 export interface ProcedureTiming {
   path: string;
   startedAt: number;
@@ -39,6 +45,7 @@ export interface ProcedureTiming {
   syncStatus?: SyncStatusTiming;
   foodByDate?: { settingsMs?: number; entriesMs?: number; nutritionMs?: number };
   weekListV2?: WeekListV2Timing;
+  activityRoute?: ActivityRouteTiming;
 }
 
 export const activeProcedure = new AsyncLocalStorage<ProcedureTiming>();
@@ -144,6 +151,7 @@ export class TrpcTiming {
         syncStatus: state.syncStatus,
         foodByDate: state.foodByDate,
         weekListV2: state.weekListV2,
+        activityRoute: state.path === "activity.route" ? state.activityRoute : undefined,
       })),
     );
   }
