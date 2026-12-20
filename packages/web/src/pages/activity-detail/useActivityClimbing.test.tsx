@@ -97,11 +97,11 @@ it("owns exact enabled query inputs, decoding and selected-entry details", () =>
   mocks.entriesQuery.mockReturnValue({ data: [entry], isLoading: false, error: null });
   const { result } = renderHook(() => useActivityClimbing("activity-1", true));
   expect(mocks.entriesQuery).toHaveBeenCalledWith(
-    { activityId: "activity-1", responseVersion: 5 },
+    { activityId: "activity-1", responseVersion: 6 },
     expect.objectContaining({ enabled: true, select: expect.any(Function) }),
   );
   expect(mocks.suggestionsQuery).toHaveBeenCalledWith(
-    { activityId: "activity-1", responseVersion: 5 },
+    { activityId: "activity-1", responseVersion: 6 },
     expect.objectContaining({ enabled: true, select: expect.any(Function) }),
   );
   expect(result.current.selectedEntry).toBeUndefined();
@@ -239,12 +239,12 @@ it("keeps attachment errors per entry and invalidates the targeted web query fam
   expect(mocks.entriesInvalidate).toHaveBeenCalledOnce();
   expect(mocks.entriesInvalidate).toHaveBeenCalledWith({
     activityId: "activity-1",
-    responseVersion: 5,
+    responseVersion: 6,
   });
   expect(mocks.suggestionsInvalidate).toHaveBeenCalledOnce();
   expect(mocks.suggestionsInvalidate).toHaveBeenCalledWith({
     activityId: "activity-1",
-    responseVersion: 5,
+    responseVersion: 6,
   });
   for (const invalidate of [
     mocks.sessionSummaryInvalidate,

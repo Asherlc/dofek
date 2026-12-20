@@ -48,7 +48,7 @@ RUN apk add --no-cache \
 
 WORKDIR /src/native/fit-decoder
 COPY native/fit-decoder ./
-COPY src/fit/fixtures/test.fit /src/src/fit/fixtures/test.fit
+COPY src/fit/fixtures/test.fit src/fit/fixtures/climbing.fit /src/src/fit/fixtures/
 RUN --mount=type=cache,id=vcpkg-downloads,target=/opt/vcpkg/downloads \
     --mount=type=cache,id=vcpkg-archives,target=/root/.cache/vcpkg/archives \
     cmake --preset release && \

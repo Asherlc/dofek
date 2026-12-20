@@ -25,6 +25,12 @@ const mcpScopeOptions: Array<{ value: McpScope; label: string }> = [
 ];
 
 const mcpScopeValues = mcpScopeOptions.map((option) => option.value);
+type PersonalTokenScope = McpScope | "activity:write";
+const personalTokenScopeOptions: Array<{ value: PersonalTokenScope; label: string }> = [
+  ...mcpScopeOptions,
+  { value: "activity:write", label: "Upload FIT activities" },
+];
+const personalTokenScopeValues = personalTokenScopeOptions.map((option) => option.value);
 
 function formatTimestamp(value: Date | string | null): string {
   if (!value) return "Never";
@@ -58,16 +64,16 @@ export function McpTokensPanel() {
   });
   const [name, setName] = useState("Codex");
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
-  const [selectedScopes, setSelectedScopes] = useState<Set<McpScope>>(
+  const [selectedScopes, setSelectedScopes] = useState<Set<PersonalTokenScope>>(
     () => new Set(mcpScopeValues),
   );
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [editingTokenId, setEditingTokenId] = useState<string | null>(null);
-  const [editingScopes, setEditingScopes] = useState<Set<McpScope>>(() => new Set());
+  const [editingScopes, setEditingScopes] = useState<Set<PersonalTokenScope>>(() => new Set());
   const [editingConnectedAppKey, setEditingConnectedAppKey] = useState<string | null>(null);
-  const [editingConnectedAppScopes, setEditingConnectedAppScopes] = useState<Set<McpScope>>(
-    () => new Set(),
-  );
+  const [editingConnectedAppScopes, setEditingConnectedAppScopes] = useState<
+    Set<PersonalTokenScope>
+  >(() => new Set());
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [mcpEndpoint, setMcpEndpoint] = useState("/api/mcp");
@@ -99,7 +105,10 @@ export function McpTokensPanel() {
     updateConnectedAppScopesMutation.isPending ||
     updateScopesMutation.isPending;
 
-  const toggleScopeSet = (current: Set<McpScope>, scope: McpScope): Set<McpScope> => {
+  const toggleScopeSet = (
+    current: Set<PersonalTokenScope>,
+    scope: PersonalTokenScope,
+  ): Set<PersonalTokenScope> => {
     const next = new Set(current);
     if (scope === "nutrition:write" && !next.has(scope)) {
       next.add("nutrition:read");
@@ -117,7 +126,7 @@ export function McpTokensPanel() {
     return next;
   };
 
-  const toggleScope = (scope: McpScope) => {
+  const toggleScope = (scope: PersonalTokenScope) => {
     setSelectedScopes((current) => toggleScopeSet(current, scope));
   };
 
@@ -149,7 +158,7 @@ export function McpTokensPanel() {
 
   const saveScopes = async (tokenId: string) => {
     setErrorMessage(null);
-    const scopes = mcpScopeValues.filter((scope) => editingScopes.has(scope));
+    const scopes = personalTokenScopeValues.filter((scope) => editingScopes.has(scope));
     try {
       await updateScopesMutation.mutateAsync({ tokenId, scopes });
       cancelEditScopes();
@@ -180,7 +189,7 @@ export function McpTokensPanel() {
   const createToken = async () => {
     setErrorMessage(null);
     setCopyStatus(null);
-    const scopes = mcpScopeValues.filter((scope) => selectedScopes.has(scope));
+    const scopes = personalTokenScopeValues.filter((scope) => selectedScopes.has(scope));
     try {
       const result = await createTokenMutation.mutateAsync({
         name: name.trim(),
@@ -463,7 +472,7 @@ export function McpTokensPanel() {
         <div className="space-y-2">
           <div className="text-xs font-medium text-subtle">Scopes</div>
           <div className="grid gap-2 sm:grid-cols-2">
-            {mcpScopeOptions.map((option) => (
+            {personalTokenScopeOptions.map((option) => (
               <label
                 key={option.value}
                 className="flex items-center gap-2 rounded border border-border bg-surface/70 px-3 py-2 text-sm text-foreground"
@@ -562,28 +571,34 @@ export function McpTokensPanel() {
                     {editingTokenId === token.id ? (
                       <div className="mt-3 space-y-2">
                         <div className="grid gap-2 sm:grid-cols-2">
-                          {mcpScopeOptions.map((option) => (
-                            <label
-                              key={option.value}
-                              className="flex items-center gap-2 rounded border border-border bg-surface/70 px-3 py-2 text-sm text-foreground"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={editingScopes.has(option.value)}
-                                disabled={
-                                  option.value === "nutrition:read" &&
-                                  editingScopes.has("nutrition:write")
-                                }
-                                onChange={() =>
-                                  setEditingScopes((current) =>
-                                    toggleScopeSet(current, option.value),
-                                  )
-                                }
-                                className="h-4 w-4 accent-accent"
-                              />
-                              <span>{option.label}</span>
-                            </label>
-                          ))}
+                          {personalTokenScopeOptions
+                            .filter(
+                              (option) =>
+                                option.value !== "activity:write" ||
+                                token.scopes.includes("activity:write"),
+                            )
+                            .map((option) => (
+                              <label
+                                key={option.value}
+                                className="flex items-center gap-2 rounded border border-border bg-surface/70 px-3 py-2 text-sm text-foreground"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={editingScopes.has(option.value)}
+                                  disabled={
+                                    option.value === "nutrition:read" &&
+                                    editingScopes.has("nutrition:write")
+                                  }
+                                  onChange={() =>
+                                    setEditingScopes((current) =>
+                                      toggleScopeSet(current, option.value),
+                                    )
+                                  }
+                                  className="h-4 w-4 accent-accent"
+                                />
+                                <span>{option.label}</span>
+                              </label>
+                            ))}
                         </div>
                         <div className="flex flex-wrap gap-2">
                           <button

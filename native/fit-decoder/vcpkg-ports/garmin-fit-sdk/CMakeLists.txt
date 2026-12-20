@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(garmin_fit_sdk VERSION 21.205.0 LANGUAGES CXX)
+project(garmin_fit_sdk VERSION 21.223.0 LANGUAGES CXX)
 
 include(cmake/GenerateFitEnumNames.cmake)
 generate_fit_enum_names(

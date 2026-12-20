@@ -7,11 +7,11 @@ import { trpc } from "../../lib/trpc.ts";
 
 export function useActivityClimbing(activityId: string, enabled: boolean) {
   const entries = trpc.climbing.activityLogEntries.useQuery(
-    { activityId, responseVersion: 5 },
+    { activityId, responseVersion: 6 },
     { enabled, select: decodeClimbingLogEntriesResponse },
   );
   const suggestions = trpc.climbing.unattachedClimbingLogEntries.useQuery(
-    { activityId, responseVersion: 5 },
+    { activityId, responseVersion: 6 },
     { enabled, select: decodeClimbingLogEntriesResponse },
   );
   const selectedEntries = useMemo(
@@ -34,11 +34,11 @@ export function useActivityClimbing(activityId: string, enabled: boolean) {
       await Promise.all([
         utils.climbing.activityLogEntries.invalidate({
           activityId: input.activityId,
-          responseVersion: 5,
+          responseVersion: 6,
         }),
         utils.climbing.unattachedClimbingLogEntries.invalidate({
           activityId: input.activityId,
-          responseVersion: 5,
+          responseVersion: 6,
         }),
       ]);
       void Promise.all([

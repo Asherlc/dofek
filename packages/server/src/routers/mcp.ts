@@ -7,6 +7,7 @@ import {
   mcpConnectedAppPageSchema,
   mcpScopeSchema,
   mcpTokenMetadataSchema,
+  personalTokenScopeSchema,
   revokeMcpConnectedApp,
   revokeMcpToken,
   updateMcpConnectedAppScopes,
@@ -16,7 +17,7 @@ import { protectedProcedure, router } from "../trpc.ts";
 
 const createTokenInput = z.object({
   name: z.string().min(1).max(100),
-  scopes: z.array(mcpScopeSchema).min(1),
+  scopes: z.array(personalTokenScopeSchema).min(1),
   expiresAt: z.string().datetime().nullable(),
 });
 
@@ -26,7 +27,7 @@ const revokeTokenInput = z.object({
 
 const updateScopesInput = z.object({
   tokenId: z.guid(),
-  scopes: z.array(mcpScopeSchema).min(1),
+  scopes: z.array(personalTokenScopeSchema).min(1),
 });
 
 const listConnectedAppsInput = z.object({

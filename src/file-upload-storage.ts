@@ -8,6 +8,7 @@ import {
   HeadObjectCommand,
   ListObjectsV2Command,
   ListPartsCommand,
+  PutObjectCommand,
   type S3Client,
   UploadPartCommand,
 } from "@aws-sdk/client-s3";
@@ -61,6 +62,17 @@ export class R2ImportUploadStorage implements ImportUploadStorage {
   constructor(client: S3Client, bucket: string) {
     this.#client = client;
     this.#bucket = bucket;
+  }
+
+  async putObject(objectKey: string, body: Buffer, contentType: string): Promise<void> {
+    await this.#client.send(
+      new PutObjectCommand({
+        Bucket: this.#bucket,
+        Key: objectKey,
+        Body: body,
+        ContentType: contentType,
+      }),
+    );
   }
 
   async createMultipartUpload(objectKey: string, contentType: string): Promise<string> {
@@ -196,7 +208,7 @@ export class R2ImportUploadStorage implements ImportUploadStorage {
   }
 }
 
-export function createImportUploadStorageFromEnv(): ImportUploadStorage {
+export function createImportUploadStorageFromEnv(): R2ImportUploadStorage {
   return new R2ImportUploadStorage(
     createR2Client(),
     requiredR2EnvironmentVariable("IMPORT_R2_BUCKET"),

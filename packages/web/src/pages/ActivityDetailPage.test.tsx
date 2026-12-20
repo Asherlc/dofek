@@ -1350,7 +1350,7 @@ describe("ActivityDetailPage", () => {
           await waitFor(() =>
             expect(mockClimbingEntriesInvalidate).toHaveBeenCalledWith({
               activityId: "test-123",
-              responseVersion: 5,
+              responseVersion: 6,
             }),
           );
         },

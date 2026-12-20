@@ -3,7 +3,7 @@ set(VCPKG_LIBRARY_LINKAGE static)
 vcpkg_from_git(
   OUT_SOURCE_PATH SOURCE_PATH
   URL https://github.com/garmin/fit-cpp-sdk.git
-  REF 1212b0790b225b36180f925c9ee6d72ed61f7b6c
+  REF 20c7a3b71a6996200fec2d3f66e8f858e0320b20
   HEAD_REF main
 )
 

@@ -152,7 +152,8 @@ and [Workout file](https://developer.garmin.com/fit/file-types/workout) referenc
 3. The decoder makes a second pass and emits newline-delimited JSON batches bounded to 250
    messages and 512 KiB. Raw `device_info` messages stream as `devices` batches, preserving repeated
    observations and their order alongside record and weight batches. Structured activities can also
-   stream raw workout, step, lap and zone-target observations as `workout-structure` batches.
+   stream raw workout, step, lap, zone-target and split observations as `workout-structure` batches,
+   including when splits are present without a Workout message.
 4. Node validates and persists one batch, then writes `continue` to the child process. The decoder
    does not resume until it receives that acknowledgement.
 
@@ -162,7 +163,8 @@ see the official [`child_process.spawn()` documentation](https://nodejs.org/api/
 
 Consumers receive the raw `file_id` through `FitStreamMetadata.fileId` and raw device observations
 through the required asynchronous `onDeviceInfoBatch(messages)` callback. The optional
-`onWorkoutStructureBatch(messages)` callback receives the tagged workout observations. These raw fields
+`onWorkoutStructureBatch(messages)` callback receives tagged workout, step, lap, zone-target and split
+observations. These raw fields
 retain the SDK's snake-case names and numeric enums. The final `messageCount` includes entries in
 every batch. The adapter waits for each installed callback before acknowledging its batch. See the
 [adapter implementation](stream-decoder.ts) and [native protocol](../../native/fit-decoder/README.md#protocol).
@@ -201,3 +203,19 @@ the memory bound.
 Providers that download FIT files stage them in the shared job-files directory and wait on the
 same `fit-file-import` queue used by uploaded Garmin dumps. The import job owns decoding, activity
 replacement, retry classification, and cleanup of provider-staged files.
+
+## Climbing activities
+
+Rock climbing, indoor climbing and bouldering FIT sessions import as climbing activities.
+The importer stages active `split` messages in bounded batches and attaches one recorded
+climbing log entry and attempt per active split to the imported activity. Rest splits
+and lap summaries do not create extra entries. Source identities use the activity ID and
+the one-based active split ordinal, so replaying identical bytes preserves entry and attempt
+identities. Raw split timing, falls, status and grade fields remain on the source log entry.
+The [Garmin FIT profile](https://developer.garmin.com/fit/protocol/) supplies enum labels;
+grades are recorded only when recognized by Dofek's grade validation. Missing or contradictory
+completion evidence remains unknown and recorded completion supplies no free-send or flash facts.
+Complete activity reimports reconcile only that activity's FIT-generated entries in one
+transaction, marking missing splits absent and restoring those observed again. Recoverable
+partial files upsert observed splits while retaining prior entries that may be beyond the
+damaged portion.

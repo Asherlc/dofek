@@ -26,7 +26,10 @@ import {
 } from "../contracts/climbing-log-contracts.ts";
 import { BaseRepository } from "../lib/base-repository.ts";
 import { timestampStringSchema } from "../lib/typed-sql.ts";
-import { climbingChartAnnotations } from "../services/climbing-chart-annotations.ts";
+import {
+  climbingChartAnnotations,
+  fitClimbOrdinal,
+} from "../services/climbing-chart-annotations.ts";
 import {
   climbingSourceSession,
   resolveClimbingLocations,
@@ -121,10 +124,40 @@ function recordedOutcome(
     ? "failed"
     : null;
 }
+function splitDetails(log: ClimbingLogEntryDetail): ClimbingLogEntryDetail["splitDetails"] {
+  if (fitClimbOrdinal(log) === null) return undefined;
+  const raw = z
+    .object({
+      total_timer_time: z.number().nonnegative().nullish().catch(null),
+      num_falls: z.number().int().nonnegative().nullish().catch(null),
+      climb_send: z
+        .union([z.literal(0), z.literal(1)])
+        .nullish()
+        .catch(null),
+    })
+    .safeParse(log.raw);
+  const fields = raw.success ? raw.data : undefined;
+  const send = fields?.climb_send;
+  const outcome = log.recordedClimbOutcome;
+  return {
+    activeSeconds: fields?.total_timer_time ?? null,
+    falls: fields?.num_falls ?? null,
+    outcome:
+      outcome === "completed" && send !== 0
+        ? send === 1
+          ? "Sent"
+          : "Completed"
+        : outcome === "failed" && send !== 1
+          ? "Attempted"
+          : null,
+  };
+}
+
 function resultLabels(
   log: z.infer<typeof databaseRowSchema>,
   attempt: ClimbingAttempt,
 ): ClimbingLogEntryDetail["attempts"][number]["rockResultLabels"] {
+  if (fitClimbOrdinal(log.log) !== null) return [];
   const kind = log.climb?.kind;
   if (
     log.log.discipline !== "rock_climbing" ||
@@ -536,7 +569,19 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
         : -Infinity;
     };
     return consolidate(logs)
-      .sort((left, right) => sortValue(right) - sortValue(left) || left.id.localeCompare(right.id))
+      .sort((left, right) => {
+        const leftOrdinal = fitClimbOrdinal(left);
+        const rightOrdinal = fitClimbOrdinal(right);
+        if (leftOrdinal !== null && rightOrdinal !== null)
+          return (
+            (left.activityId ?? "").localeCompare(right.activityId ?? "") ||
+            leftOrdinal - rightOrdinal ||
+            left.id.localeCompare(right.id)
+          );
+        if (leftOrdinal !== null) return -1;
+        if (rightOrdinal !== null) return 1;
+        return sortValue(right) - sortValue(left) || left.id.localeCompare(right.id);
+      })
       .map((log) => new ClimbingActivityLogEntry(log));
   }
   async getUnattachedLogEntriesForDate(date: string): Promise<ClimbingLogEntryDetail[]> {
@@ -660,8 +705,10 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
           ),
         sourceLinks: climbingSourceLinks(row.log.providerId, row.log.raw),
       });
+      const split = splitDetails(detail);
       return {
         ...detail,
+        ...(split ? { splitDetails: split, raw: null } : {}),
         chartAnnotations: climbingChartAnnotations(detail),
         tags: recordedClimbingTags(row.log.providerId, row.log.raw),
       };

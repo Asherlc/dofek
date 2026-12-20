@@ -15,24 +15,27 @@ export const mcpScopeSchema = z.enum([
 
 export type McpScope = z.infer<typeof mcpScopeSchema>;
 
+export const personalTokenScopeSchema = z.enum([...mcpScopeSchema.options, "activity:write"]);
+export type PersonalTokenScope = z.infer<typeof personalTokenScopeSchema>;
+
 export interface CreateMcpTokenInput {
   userId: string;
   name: string;
-  scopes: McpScope[];
+  scopes: PersonalTokenScope[];
   expiresAt: Date | null;
 }
 
 export interface ValidMcpToken {
   tokenId: string;
   userId: string;
-  scopes: McpScope[];
+  scopes: PersonalTokenScope[];
   expiresAt: string | null;
 }
 
 export const mcpTokenMetadataSchema = z.object({
   id: z.string(),
   name: z.string(),
-  scopes: z.array(mcpScopeSchema),
+  scopes: z.array(personalTokenScopeSchema),
   createdAt: timestampStringSchema,
   lastUsedAt: timestampStringSchema.nullable(),
   expiresAt: timestampStringSchema.nullable(),
@@ -74,7 +77,7 @@ export class McpAuthError extends Error {
 const tokenMetadataRowSchema = z.object({
   id: z.string(),
   name: z.string(),
-  scopes: z.array(mcpScopeSchema),
+  scopes: z.array(personalTokenScopeSchema),
   created_at: timestampStringSchema,
   last_used_at: timestampStringSchema.nullable().optional(),
   expires_at: timestampStringSchema.nullable().optional(),
@@ -101,7 +104,7 @@ const connectedAppCursorSchema = z.object({
 const validTokenRowSchema = z.object({
   id: z.string(),
   user_id: z.string(),
-  scopes: z.array(mcpScopeSchema),
+  scopes: z.array(personalTokenScopeSchema),
   expires_at: timestampStringSchema.nullable(),
   revoked_at: timestampStringSchema.nullable(),
 });
@@ -316,7 +319,7 @@ export async function updateMcpTokenScopes(
   db: ExecutableDatabase,
   userId: string,
   tokenId: string,
-  scopes: McpScope[],
+  scopes: PersonalTokenScope[],
 ): Promise<McpTokenMetadata | null> {
   const scopesArray = sql`ARRAY[${sql.join(
     scopes.map((scope) => sql`${scope}`),
@@ -328,6 +331,7 @@ export async function updateMcpTokenScopes(
     sql`UPDATE fitness.mcp_access_token SET scopes = ${scopesArray}
         WHERE id = ${tokenId}::uuid AND user_id = ${userId} AND revoked_at IS NULL
           AND (expires_at IS NULL OR expires_at > NOW())
+          AND (${!scopes.includes("activity:write")} OR 'activity:write' = ANY(scopes))
         RETURNING id, name, scopes, created_at, last_used_at, expires_at, revoked_at`,
   );
   return rows[0] ? toMetadata(rows[0]) : null;
