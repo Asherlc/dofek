@@ -462,7 +462,7 @@ describe("ClimbingRepository batched activity log entries", () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
-  it("uses two reads for groups without location peers and keeps a logless group empty", async () => {
+  it("uses two reads without location peers and preserves groups with no logs", async () => {
     const groupWithLog = "10000000-0000-4000-8000-000000000011";
     const emptyGroup = "10000000-0000-4000-8000-000000000012";
     const activityWithLog = "11000000-0000-4000-8000-000000000011";
