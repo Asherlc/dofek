@@ -45038,6 +45038,12 @@ on recurrence. The cause and frequency remain open.
 - **Scope and limitation.** Mobile uses batched tRPC requests. Web uses streamed batches. Existing wait reporting covers the main Overview and findings, but not each independent section. Mobile adds fixed label `overview-trends`, while web keeps `overview`. Both clients add `overview-insights` and `overview-baseline`. These labels report visible waiting segments over 100 ms. They do not link a client wait to a server request or establish exact paint time. See the [mobile Overview](../packages/mobile/app/(tabs)/index.tsx), [web Dashboard](../packages/web/src/pages/Dashboard.tsx), and [display-wait contract](../packages/telemetry/src/display-wait.ts).
 - **Follow-up.** After release, compare mobile section wait buckets from Axiom with web aggregate `client_display_wait` events from PostHog, then compare each with the server timing windows in Axiom. Treat the comparison as approximate because no per-user join or sampled trace links these client waits to server requests.
 
+## 2026-12-20 (UTC) — Climbing strengths repeated Redis lookups
+
+- **Evidence and impact.** Axiom showed four `climbing.strengths` requests from 01:01:06–01:06:30 UTC taking 989–1,448 ms each. Samples contained 237 `GET`, 236 `HGETALL`, and 136–236 `EVALSHA` operations. Cold cards waited for enrichment; refresh retained existing data. Individual calls could not be attributed, and a separate SQL issue remains outside this evidence.
+- **Cause and fix.** Enrichment checked representative cache entries and BullMQ job state serially. Batch cache reads with Redis `MGET` and bounded concurrent queue-state checks reduce repeated lookup fanout while preserving source grouping, expiry, and fenced enqueue behavior.
+- **Follow-up.** After release, verify the cold-card request latency and Redis operation counts in Axiom. Investigate the separate SQL issue independently; these samples do not establish its cause.
+
 ## 2026-12-20 (UTC) — ReachabilitySwift Git fetch blocked iOS validation
 
 - **Evidence and impact.** [PR #3812's native job](https://github.com/Asherlc/dofek/actions/runs/50584862248/job/156086158925) failed in Install CocoaPods dependencies. During `pod install`, Git reported `fatal: could not read Username for 'https://github.com': Device not configured` cloning ReachabilitySwift. The mobile build gate blocked the merge.

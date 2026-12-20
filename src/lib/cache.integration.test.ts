@@ -28,14 +28,7 @@ it("removes exactly one Redis payload and registration while preserving neighbor
   ];
   const redisKeys = keys.map((key) => `query-cache:data:${key}`);
   const client = await connection.client;
-  const store = new RedisCacheStore(async () => ({
-    get: (key) => client.get(key),
-    set: (key, value, mode, ttl) => client.set(key, value, mode, ttl),
-    del: (...keys) => client.del(...keys),
-    sadd: (key, ...members) => client.sadd(key, ...members),
-    smembers: (key) => client.smembers(key),
-    srem: (key, ...members) => client.srem(key, ...members),
-  }));
+  const store = new RedisCacheStore(async () => connection.client);
   try {
     for (const key of keys) await store.set(key, { value: key }, 60000);
     await store.invalidate(target);
@@ -47,6 +40,33 @@ it("removes exactly one Redis payload and registration while preserving neighbor
       expect(registered).toContain(key);
     }
   } finally {
+    await client.del(...redisKeys);
+    await client.srem("query-cache:keys", ...redisKeys);
+  }
+});
+
+it("reads a Redis batch in key order and observes Redis expiry", async () => {
+  const user = randomUUID();
+  const first = `${user}:climbing:first`;
+  const second = `${user}:climbing:second`;
+  const expired = `${user}:climbing:expired`;
+  const client = await connection.client;
+  const store = new RedisCacheStore(async () => connection.client);
+  try {
+    await store.set(first, { id: "first" }, 60_000);
+    await store.set(second, { id: "second" }, 60_000);
+    await store.set(expired, { id: "expired" }, 60_000);
+    await client.expire(`query-cache:data:${expired}`, 0);
+    await expect(store.getMany([second, expired, first])).resolves.toEqual([
+      { id: "second" },
+      undefined,
+      { id: "first" },
+    ]);
+    await expect(client.smembers("query-cache:keys")).resolves.not.toContain(
+      `query-cache:data:${expired}`,
+    );
+  } finally {
+    const redisKeys = [first, second, expired].map((key) => `query-cache:data:${key}`);
     await client.del(...redisKeys);
     await client.srem("query-cache:keys", ...redisKeys);
   }
