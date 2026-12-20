@@ -600,11 +600,13 @@ The native dependency set also includes ExpoNetwork, the pnpm patch to
 `expo-apple-authentication@58.0.3`, and [MapLibre Native](https://maplibre.org/maplibre-react-native/docs/setup/expo/).
 
 Expo Updates depends on ReachabilitySwift. The iOS [extraPods](https://docs.expo.dev/versions/latest/sdk/build-properties/#extraiospoddependency)
-entry in [app.json](./app.json) pins the [5.2.4 release](https://github.com/ashleymills/Reachability.swift/releases/tag/v5.2.4)
-by [Git commit](https://guides.cocoapods.org/syntax/podfile.html#pod).
-This lets CocoaPods read the podspec from that checkout without fetching
-historical ReachabilitySwift specs from the CDN. When updating Expo Updates,
-check its podspec and verify the resolved commit in the generated Podfile.lock.
+entry in [app.json](./app.json) selects a [local podspec](./plugins/ReachabilitySwift.podspec).
+It preserves the [upstream 5.2.4 specification](https://github.com/ashleymills/Reachability.swift/blob/21d1dc412cfecbe6e34f1f4c4eb88d3f912654a6/ReachabilitySwift.podspec)
+and uses a [checksum-verified HTTP source](https://guides.cocoapods.org/syntax/podspec.html#source)
+so installation needs neither a Git clone nor historical specs from the CDN.
+When upgrading, compare the upstream podspec, verify the source archive against
+the intended revision, update the URL and SHA-256 together, and check the
+generated Podfile.lock and privacy bundle after a clean install.
 
 The [Haptics patch](../../patches/expo-haptics@58.0.8.patch) declares
 `HapticsModule` for Apple autolinking. The
