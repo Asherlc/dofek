@@ -154,7 +154,9 @@ export async function loadInsightsFindings(
     | "bodyMs"
     | "strengthMs";
   const startedAt = performance.now();
-  const timings: Partial<Record<FindingsTimingField, number>> & HealthStatusTimings = {};
+  const timings: Partial<Record<FindingsTimingField, number>> &
+    HealthStatusTimings &
+    ClimbingTimings = {};
   async function recordTiming<Value>(
     field: FindingsTimingField,
     promise: Promise<Value>,
@@ -217,7 +219,7 @@ export async function loadInsightsFindings(
   }
 
   if (wants("climbing")) {
-    jobs.push(["climbingMs", () => loadClimbingFindings(input, now, endDate)]);
+    jobs.push(["climbingMs", () => loadClimbingFindings(input, now, endDate, timings)]);
   }
 
   if (anomalyCategories.length > 0) {
@@ -279,10 +281,16 @@ export async function loadInsightsFindings(
   };
 }
 
+interface ClimbingTimings {
+  climbingVolumeMs?: number;
+  climbingAttemptsMs?: number;
+}
+
 async function loadClimbingFindings(
   input: LoadInsightsFindingsInput,
   now: Date,
   endDate: string,
+  timings: ClimbingTimings,
 ): Promise<InsightFinding[]> {
   const repository = new ClimbingVolumeRepository(
     input.db,
@@ -290,9 +298,18 @@ async function loadClimbingFindings(
     input.timezone,
     input.accessWindow,
   );
+  async function timed<Value>(
+    field: keyof ClimbingTimings,
+    operation: () => Promise<Value>,
+  ): Promise<Value> {
+    const startedAt = performance.now();
+    const result = await operation();
+    timings[field] = Math.round(performance.now() - startedAt);
+    return result;
+  }
   const [volume, attempts] = await Promise.all([
-    repository.getIncrease(now),
-    repository.getAttemptIncrease(now),
+    timed("climbingVolumeMs", () => repository.getIncrease(now)),
+    timed("climbingAttemptsMs", () => repository.getAttemptIncrease(now)),
   ]);
   const windows = {
     recentWindow: {
