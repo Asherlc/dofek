@@ -8,6 +8,20 @@
 - **Synthetic validation.** In the matched range suite, excluding retries, median elapsed chart reads fell from 434 to 95 ms (14 each) and wake reads from 323 to 93.5 ms (two each). Median query analysis fell from 328.8 to 57.7 ms for chart and 264.3 to 46.3 ms for wake. Host load varied, so these results do not establish a production speedup.
 - **Follow-up.** After release, compare mobile Sleep visible waits and ClickHouse query analysis for the same reads.
 
+## 2026-12-20 (UTC) — Activity merge latency attribution unresolved
+
+- **Evidence and impact.** At 03:26:21 UTC, one successful activity merge
+  action took 305 ms. Its procedure duration was 300 ms.
+  `transactionMs` was 287 ms and `refreshSchedulingMs` was 12 ms. No matching
+  sampled trace was available. User impact is unknown.
+- **Cause.** Unresolved. The available timing did not attribute the transaction
+  duration to its entry, account-erasure fence, repository stages, or completion.
+- **Change and follow-up.** Add fixed numeric transaction-entry, fence,
+  repository-stage, and completion durations to `activity.merge.timing` without
+  changing merge behavior. After release, compare the new stages with the
+  procedure and transaction durations. See the
+  [Axiom observability runbook](axiom-observability-runbook.md).
+
 ## 2026-12-18 (UTC) — Activity chart read phases were not separated
 
 - **Symptoms and impact.** At 16:37:52 UTC, `trpc.slow_request` recorded a 1,469 ms request with an `activity.stream` procedure, 3 ms of queue time, and 1,179 ms inside the procedure after queue admission. The chart store timer was 1,184 ms. This does not establish a user-visible wait.
