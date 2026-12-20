@@ -14,7 +14,7 @@ describe("authenticatePasswordUser", () => {
   let clock: number;
 
   beforeEach(() => {
-    clock = 0;
+    clock = 100;
     vi.spyOn(performance, "now").mockImplementation(() => clock);
   });
 

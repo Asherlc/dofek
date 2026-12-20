@@ -383,7 +383,7 @@ describe("handlePasswordLogin", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    clock = 0;
+    clock = 100;
     vi.spyOn(performance, "now").mockImplementation(() => clock);
     mockCreateSession.mockImplementation(async () => {
       clock += 19;
