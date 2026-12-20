@@ -264,6 +264,8 @@ const shortWaitSurfaces = [
   "provider-records",
   "training",
   "training-load",
+  "training-chart",
+  "training-weekly-volume",
   "nutrition",
 ] as const;
 

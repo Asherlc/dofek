@@ -1,5 +1,40 @@
 # Production Incident Baseline
 
+## 2026-12-20 (UTC) — Training chart and weekly volume shared a slow mixed batch
+
+- **Symptoms and impact.** At 01:00:44 UTC, `trpc.slow_request` recorded a
+  7,748 ms mixed request. `pmc.chart` took 7,739 ms. `training.weeklyVolume`
+  took 4,341 ms, including 2,281 ms of queue wait. The regular queue had two
+  busy slots while Activity Detail work overlapped. No sampled parent trace
+  was available. Actual user-visible impact is unknown.
+- **Evidence.** The chart's first read was enqueued at 1,440 ms, waited
+  2,114 ms, and spent 109 ms admitted. Its second read was enqueued at
+  7,683 ms, waited 0 ms, and spent 43 ms admitted. About 4,021 ms from the
+  first read's completion to the second read's enqueue is unexplained. Web
+  Training Overview matches the mixed streaming query set. Mobile
+  `trainingV2` uses a different request path.
+- **Cause and limits.** The remaining chart time and the origin of off-screen
+  refresh work are unknown. Queue overlap does not establish that Activity
+  Detail caused the delay, and the server record does not prove that either
+  chart was visible or waiting for first data.
+- **Diagnostic follow-up.** Add numeric `pmcChart` stage durations to
+  `trpc.slow_request` with `parametersMs`, `countMs`, `activitiesMs`,
+  `visibilityMs`, `powerMs`, `currentThresholdMs`, and `buildMs`.
+  `activitiesMs` includes the first ClickHouse read. `powerMs` covers the
+  PostgreSQL lookup and only the second ClickHouse read. Add only a coarse allowlisted
+  `trainingScreen` dispatch hint for streamed batches combining
+  `activity.byId` with `pmc.chart` or `training.weeklyVolume`. Compare aggregate
+  PostHog `client_display_wait` observations for `training-chart` and
+  `training-weekly-volume` above 100 ms to distinguish waiting, refresh, and
+  inactive work without joining events to individual requests. The dispatch
+  hint is not proof of a refetch or visible wait. See
+  [Slow tRPC requests](axiom-observability-runbook.md#slow-trpc-requests),
+  [`PmcRepository.getChart`](../packages/server/src/repositories/pmc-repository.ts),
+  [tRPC request handling](../packages/server/src/trpc.ts), the
+  [web tRPC client](../packages/web/src/lib/trpc.ts),
+  [web Training route](../packages/web/src/routes/training/index.tsx), and the
+  [Training insights panel](../packages/web/src/components/TrainingInsightsPanel.tsx).
+
 ## 2026-12-18 (UTC) — Activity chart read phases were not separated
 
 - **Symptoms and impact.** At 16:37:52 UTC, `trpc.slow_request` recorded a 1,469 ms request with an `activity.stream` procedure, 3 ms of queue time, and 1,179 ms inside the procedure after queue admission. The chart store timer was 1,184 ms. This does not establish a user-visible wait.

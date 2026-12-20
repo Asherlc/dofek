@@ -427,6 +427,30 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   three enrichment steps. Durations overlap and should not be added to estimate
   request time. Fields for unrun hidden branches are omitted. No activity
   identifiers or input data are recorded.
+- `pmc.chart` summaries may include a numeric `pmcChart` object with
+  `parametersMs`, `countMs`, `activitiesMs`, `visibilityMs`, `powerMs`,
+  `currentThresholdMs`, and `buildMs`. `activitiesMs` includes the first
+  ClickHouse read. `powerMs` covers the
+  PostgreSQL lookup and only the second ClickHouse read, with its corresponding
+  [`clickhouseReads`](../packages/server/src/repositories/limited-activity-sensor-store.ts)
+  intervals. These durations are request-local stage measurements. Read
+  intervals can overlap and are not additive. No activity identifiers or
+  query inputs are included.
+- A coarse allowlisted `trainingScreen` request field can identify `training`,
+  `activity-detail`, `hidden`, or `other` dispatch context for a streamed batch
+  containing `activity.byId` and `pmc.chart` or `training.weeklyVolume`.
+  `training` means the exact Training overview route, with an optional trailing
+  slash. `activity-detail` means an activity route with one identifier segment.
+  This hint contains no URL, parameter, or identifier and does not prove a
+  refetch or visible wait. Compare aggregate PostHog
+  `client_display_wait` observations for `training-chart` and
+  `training-weekly-volume` above 100 ms to distinguish initial waiting,
+  background refresh, and inactive work. Do not join client events to
+  individual server requests. See the [PMC repository](../packages/server/src/repositories/pmc-repository.ts),
+  [tRPC request handler](../packages/server/src/trpc.ts),
+  [web tRPC client](../packages/web/src/lib/trpc.ts),
+  [Training route](../packages/web/src/routes/training/index.tsx), and
+  [Training insights panel](../packages/web/src/components/TrainingInsightsPanel.tsx).
 - The record is a snapshot taken at HTTP response finish, or at connection
   close for a `closedBeforeFinish` record. It does not wait
   for reads that are still outstanding, and a read that completes after

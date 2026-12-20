@@ -27,6 +27,8 @@ const SHORT_WAIT_SURFACES = [
   "provider-records",
   "training",
   "training-load",
+  "training-chart",
+  "training-weekly-volume",
   "nutrition",
 ] as const;
 

@@ -22,6 +22,50 @@ describe("TrpcTiming", () => {
     vi.clearAllMocks();
   });
 
+  it("serializes PMC chart timing and an accepted training screen hint", () => {
+    const timing = new TrpcTiming("training");
+    const state: ProcedureTiming = {
+      path: "pmc.chart",
+      startedAt: Date.now(),
+      isQuery: true,
+      timing,
+      pmcChart: {
+        parametersMs: 1,
+        countMs: 2,
+        activitiesMs: 3,
+        visibilityMs: 4,
+        powerMs: 5,
+        currentThresholdMs: 6,
+        buildMs: 7,
+      },
+    };
+    timing.procedureStarted(state);
+    timing.recordProcedure(state, true);
+    timing.finish(state.startedAt, 1000);
+
+    const requestRecord = vi.mocked(logger.info).mock.calls[0]?.[1];
+    expect(requestRecord).toMatchObject({ trainingScreen: "training" });
+    const procedures = JSON.parse(String(requestRecord?.procedures));
+    expect(procedures[0]).toMatchObject({ pmcChart: { powerMs: 5 } });
+  });
+
+  it("omits an invalid raw training screen hint from slow request logs", () => {
+    const timing = new TrpcTiming("unrecognized-string");
+    const state: ProcedureTiming = {
+      path: "pmc.chart",
+      startedAt: Date.now(),
+      isQuery: true,
+      timing,
+    };
+    timing.procedureStarted(state);
+    timing.recordProcedure(state, true);
+    timing.finish(state.startedAt, 1000);
+
+    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
+    expect(record).not.toHaveProperty("trainingScreen");
+    expect(JSON.stringify(record)).not.toContain("unrecognized-string");
+  });
+
   it("serializes numeric weekListV2 timing for a slow real calendar page", async () => {
     vi.useFakeTimers();
     const database = makeDatabase();
