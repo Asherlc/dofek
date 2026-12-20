@@ -31,6 +31,23 @@
   After rollout, verify the next inactive-slot health report and follow the
   [CDC health runbook](clickhouse-cdc-health-runbook.md) to correlate timings
   with deployment boundaries and confirm recovery from subsequent checks.
+- **Dec 20 follow-up.** On Dec 15 at 01:35:22 and 05:04:21 UTC, Linux killed a
+  PostgreSQL process when the database container reached its 2 GiB memory limit.
+  The kernel journal matched both kills (`CONSTRAINT_MEMCG`) to the same
+  container, which had run since June with zero restarts. Axiom recorded seven
+  unexpected disconnects in the first incident and four in the second. One
+  second after each kill, image dispatch (SERVER-8X) failed while PostgreSQL
+  was recovering. The Dec 12 connection limit was a separate incident.
+- **Limits and follow-up.** Both interruptions coincided with a failed
+  `insights.compute` read matching the query changed in
+  [#3720](https://github.com/Asherlc/dofek/pull/3720). The database logs had
+  rotated, so we cannot identify the killed process's query or establish why
+  readers remained idle at 01:36:12. Both issues remain open. Release `3d96bacbb`
+  lacked #3720. The [Dec 16 release](https://github.com/Asherlc/dofek/actions/runs/49832746160)
+  included it. The last recorded database memory kill was at 05:14:50 UTC on
+  Dec 16, before that release. We found no further kills through 16:17 UTC on
+  Dec 20. Check the [CDC health runbook](clickhouse-cdc-health-runbook.md) if it
+  recurs.
 
 ## 2026-12-18 (UTC) — PR CI dbt setup could not fetch SQLFluff
 
