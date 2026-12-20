@@ -223,6 +223,12 @@ After release, compare handler times and foreground Overview waits.
   investigate DNS. Use the label as a clue. It cannot explain earlier
   incidents. Oversized transport errors omit the field.
 
+## 2026-12-20 (UTC) — Climbing strengths ranked unrelated activity groups
+
+- **Evidence.** At 01:00:43 UTC, a Training batch took 4,569 ms. Climbing strengths took 4,552 ms. Four later reads took 300–849 ms. A [PostgreSQL integration test](../packages/server/src/repositories/climbing-strengths-repository.integration.test.ts) reproduced two rows entering the `ranked` CTE when the selected window has one. An older unrelated activity was included. Production impact is unverified.
+- **Change.** Climbing strengths now selects activity groups with `fitness.activity_groups_in_window` for its date range. The shared CTE keeps its existing default source for other callers. Log enrichment is unchanged.
+- **Follow-up.** After deployment, compare PostgreSQL child durations. Ranked input counts are available only from local query plans.
+
 ## 2026-12-14 (UTC) — Climbing log attachment lacked a phase breakdown
 
 - **Evidence.** Three successful `attachClimbingLogEntry` completions on release `3d96bacbb` took 108 ms, 113 ms and 112 ms with no retained child spans. That release predates main's 150 ms shared slow-request timing, so the totals were not measured with it. The cause and the actual client wait are unknown. Clients keep the action pending through the mutation and the following refresh by design.
