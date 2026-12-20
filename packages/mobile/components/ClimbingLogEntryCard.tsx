@@ -61,15 +61,16 @@ export function ClimbingLogEntryCard({
   const name = climbingLogEntryName(entry);
   const attachmentPending = attachmentState?.pending ?? false;
   const attemptStyles = climbingAttemptStyleLabels(entry.attempts);
+  const hasConflictingResults = (entry.conflictingResults?.length ?? 0) > 0;
   const climbResultLabels = entry.attempts
     .filter((attempt) => attempt.scope === "climb")
     .flatMap((attempt) => attempt.rockResultLabels);
   const recordedOutcome =
-    entry.recordedClimbAttemptCount === 0
+    hasConflictingResults || entry.recordedClimbAttemptCount === 0
       ? null
       : formatClimbingResultOutcome(entry.recordedClimbOutcome, climbResultLabels, entry.freeSend);
   const recordedResult =
-    entry.recordedClimbAttemptCount === 0
+    hasConflictingResults || entry.recordedClimbAttemptCount === 0
       ? null
       : formatClimbingRecordedResult(
           null,
@@ -138,6 +139,16 @@ export function ClimbingLogEntryCard({
         <View style={styles.resultRow}>
           {recordedOutcome && <ClimbingBadge label={recordedOutcome} />}
           {recordedResult && <Text style={styles.summary}>{recordedResult}</Text>}
+        </View>
+      )}
+      {hasConflictingResults && (
+        <View style={styles.conflictingResults}>
+          <Text style={[styles.summary, styles.conflictingResultsTitle]}>Conflicting results</Text>
+          {entry.conflictingResults?.map((conflict) => (
+            <Text key={`${conflict.providerId}:${conflict.result}`} style={styles.summary}>
+              {conflict.sourceName} · {conflict.result}
+            </Text>
+          ))}
         </View>
       )}
       {entry.pitchResults.map((result) => {
@@ -218,6 +229,8 @@ const styles = StyleSheet.create({
   selectedCard: { borderWidth: 1, borderColor: colors.accent },
   location: { gap: 6 },
   attachment: { gap: 8, alignItems: "flex-start" },
+  conflictingResults: { gap: 2, minWidth: 0 },
+  conflictingResultsTitle: { fontWeight: "600" },
   error: { fontSize: 12, color: colors.negative },
   attachButton: {
     backgroundColor: colors.accent,

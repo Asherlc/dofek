@@ -15,6 +15,7 @@ import {
   seedClimbingActivity,
   seedClimbingLog,
 } from "./climbing-integration-test-helpers.ts";
+import { ClimbingProgressionRepository } from "./climbing-progression-repository.ts";
 import { ClimbingRepository } from "./climbing-repository.ts";
 
 describe("ClimbingRepository PostgreSQL scoped rock summaries", () => {
@@ -57,6 +58,142 @@ describe("ClimbingRepository PostgreSQL scoped rock summaries", () => {
   }
   const volume = async (filters: ClimbingFilters = {}) =>
     (await repo().getVolumeByGrade(30, filters)).map((row) => row.toDetail());
+
+  it("resolves seven logs to four outdoor climbs without counting a disputed send", async () => {
+    const outing = await seedClimbingActivity(context.db, "climbing-summary-test", "regional");
+    const date = await climbingTestDate(context.db);
+    for (const providerId of ["mountain-project", "openbeta"]) {
+      const mountainProject = providerId === "mountain-project";
+      const region = mountainProject
+        ? ["California", "Bay", "East Bay"]
+        : ["USA", "California", "Bay"];
+      for (const [name, grade, wall] of [
+        ["Center Face", "5.8", "Butt Rock"],
+        ["Left Face", "5.7", "Butt Rock"],
+        ["Two for One (left variation)", "5.10a", "Middle Tier"],
+        ["Amazing Face", "5.10a", "Lower Tier"],
+      ] as const) {
+        if (mountainProject && wall === "Lower Tier") continue;
+        const path = [
+          ...region,
+          "Mount Diablo State Park",
+          ...(wall === "Butt Rock" ? [] : ["Boy Scout Rocks"]),
+          wall,
+        ];
+        const result =
+          wall === "Lower Tier"
+            ? { sourceResult: "Attempt" }
+            : mountainProject && wall === "Middle Tier"
+              ? { sourceResult: "Fell/Hung", qualifier: "fell-hung" as const }
+              : { sourceResult: "Redpoint", qualifier: "free-send" as const };
+        const pin = { latitude: mountainProject ? 37.847 : 37.8472, longitude: -121.927 };
+        await write(
+          {
+            activityId: outing.id,
+            externalId: name,
+            sourceName: providerId,
+            climb: {
+              externalId: name,
+              name,
+              kind: "route",
+              setting: "outdoor",
+              publishedGrades: [{ value: grade, system: "yds" }],
+              areas: path.map((areaName) => ({
+                name: areaName,
+                externalId: areaName,
+                coordinates: areaName === wall ? pin : null,
+              })),
+            },
+            attempts: [{ scope: "climb", ropeMethod: "lead", ...result }],
+          },
+          providerId,
+        );
+      }
+    }
+    const details = (await repo().getActivityLogEntries(outing.groupId)).map((entry) =>
+      entry.toDetail(),
+    );
+    expect(details).toHaveLength(4);
+    expect(
+      details.find((entry) => entry.climb?.name === "Two for One (left variation)"),
+    ).toMatchObject({
+      freeSend: null,
+      recordedClimbAttemptCount: null,
+      recordedClimbOutcome: null,
+      conflictingResults: expect.arrayContaining([
+        expect.objectContaining({ providerId: "mountain-project", result: "Fell/Hung" }),
+        expect.objectContaining({ providerId: "openbeta", result: "Redpoint" }),
+      ]),
+    });
+    expect(await repo().getMapEntries(30)).toHaveLength(4);
+    const observations = await repo().getAttachedRockObservations(date, date);
+    expect(observations).toHaveLength(4);
+    expect(observations).toContainEqual(
+      expect.objectContaining({
+        recordedAttempts: null,
+        sends: 0,
+        unknownOutcomes: 1,
+        observedOutcomes: 0,
+      }),
+    );
+    expect((await volume()).reduce((total, row) => total + row.sends, 0)).toBe(2);
+    const progression = await new ClimbingProgressionRepository(
+      context.db,
+      TEST_USER_ID,
+      "UTC",
+    ).listRange({
+      startDate: date,
+      endDate: date,
+      providers: [],
+      filters: {},
+      locations: [],
+      gradeSystems: [],
+      cursor: null,
+      limit: 10,
+    });
+    const entries = progression.sessions.flatMap((session) => session.climbing_log_entries);
+    expect(entries).toHaveLength(4);
+    expect(
+      entries.find((entry) => entry.climb_name === "Two for One (left variation)"),
+    ).toMatchObject({
+      recorded_attempt_count: null,
+      sends: 0,
+      unknown_outcomes: 1,
+      attempts: [],
+      provenance: { source_providers: expect.arrayContaining(["mountain-project", "openbeta"]) },
+    });
+    expect(progression.daily[0]?.sends).toBe(2);
+  });
+
+  it.each([
+    { locations: [37, 37.01], parent: false, count: 2 },
+    { locations: [37, 37.01], parent: true, count: 2 },
+    { locations: [37, 37.0007, 37.0014], parent: true, count: 3 },
+  ])(
+    "keeps distant or ambiguous walls separate ($locations, parent $parent)",
+    async ({ locations, parent, count }) => {
+      const outing = await seedClimbingActivity(context.db, "climbing-summary-test", "same-name");
+      const providers = ["mountain-project", "openbeta", "kaya"];
+      for (const [index, latitude] of locations.entries()) {
+        await write(
+          {
+            activityId: outing.id,
+            climb: {
+              ...route,
+              setting: "outdoor",
+              areas: [
+                ...(parent ? [{ externalId: "park", name: "Park" }] : []),
+                { externalId: "wall", name: "Wall", coordinates: { latitude, longitude: -122 } },
+              ],
+            },
+          },
+          providers[index],
+        );
+      }
+      expect(await repo().getActivityLogEntries(outing.groupId)).toHaveLength(count);
+      expect(await repo().getMapEntries(30)).toHaveLength(count);
+    },
+  );
 
   it("maps a logged gym ahead of shared climb coordinates and withholds unlocated gyms", async () => {
     const problem = { ...route, coordinates: { latitude: 40, longitude: 10 } };
@@ -656,6 +793,22 @@ describe("ClimbingRepository PostgreSQL scoped rock summaries", () => {
     await write({ activityId: outing.id, externalId: "ob-first" }, "openbeta");
     await write({ activityId: outing.id, externalId: "mp-second" }, "mountain-project");
     expect(await volume()).toEqual([expect.objectContaining({ recordedAttempts: 2, sends: 2 })]);
+  });
+  it("pairs a mirrored fall with the fall when the other lap was a send", async () => {
+    const { id: activityId, groupId } = await seedClimbingActivity(
+      context.db,
+      "climbing-summary-test",
+      "laps",
+    );
+    const attempts = [
+      { scope: "climb", ropeMethod: "lead", qualifier: "fell-hung", sourceResult: "Fell/Hung" },
+    ] as const;
+    await write({ activityId, externalId: "send" }, "mountain-project");
+    await write({ activityId, externalId: "fall", attempts }, "mountain-project");
+    await write({ activityId, externalId: "fall", attempts }, "openbeta");
+    expect(await volume()).toEqual([expect.objectContaining({ recordedAttempts: 2, sends: 1 })]);
+    const entries = await repo().getActivityLogEntries(groupId);
+    expect(entries.map((entry) => entry.toDetail().freeSend).sort()).toEqual([false, true]);
   });
   it("retains conflicting provider attempt totals as an unknown canonical total", async () => {
     const outing = await seedClimbingActivity(context.db, "climbing-summary-test", "outing");

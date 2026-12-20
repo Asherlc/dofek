@@ -25,22 +25,31 @@ chains stay separate.
   leaf-Area coordinates within 200 metres. After removing generic facility
   words, the names must agree or share at least two words covering the shorter
   name.
-- Outdoor Areas require the same normalized leaf name. Full paths can agree
-  directly. When source breadcrumbs differ, the shorter local ancestry must
-  align with the end of the longer one. The matcher accepts a trailing `Park`
-  qualifier on the immediate parent. It requires two aligned ancestors, or one
-  aligned parent with nearby leaf coordinates. When both leaf pins are available,
-  the [catalogue's 100-metre comparison](../packages/climbing-catalogue/src/matching.ts)
-  rules out distant matches. Records with an unspecified setting can use these
-  path rules.
+- Outdoor Areas require the same normalized wall name and immediate parent;
+  a trailing `Park` on that parent is ignored. Different outer region levels
+  are allowed when both leaf coordinates are present and within the catalogue's
+  100-metre limit. If coordinates are absent, this relaxed regional-path match
+  is unavailable; matching falls back to the existing full-path checks. Every
+  candidate pair must agree, so distant pins, conflicting settings, competing
+  identities, or proximity chains remain separate. See the [location resolver](../packages/server/src/services/climbing-location-resolution.ts)
+  and [catalogue distance check](../packages/climbing-catalogue/src/matching.ts).
 
 The server computes `areaGroupId` from a source Area UUID. An ungrouped active
 Area uses its own UUID. Web and mobile use the value to share a display heading
 while each log retains its own source path, attribution, and coordinates.
-Occurrence consolidation compares exact normalized recorded and catalogue
-paths. Outdoor comparisons check available leaf pins for conflicts. Indoor
-comparisons also require the same resolved Area group.
-See the [repository](../packages/server/src/repositories/climbing-activity-log-entry-repository.ts)
+Canonical activity observations consolidate eligible cross-provider outdoor
+logs by route identity, wall and immediate parent after the pairwise 100-metre
+check, even when provider breadcrumbs include different outer region levels.
+Without usable pins, they retain exact recorded-path matching. Conflicting
+known free-send and non-send flags mark the occurrence disputed: its aggregate
+attempt count and sends are withheld, while each provider's original result,
+flags and source attribution remain available. When a provider records more
+than one lap of an outdoor route, the reader pairs only reports with the same
+free-send status across providers. This keeps a partial mirror of a fall from
+masking a separate send. Indoor observations still require the same
+resolved Area group. See [canonical observations](../packages/server/src/repositories/climbing-canonical-observations.ts),
+the [location resolver](../packages/server/src/services/climbing-location-resolution.ts),
+the [activity log reader](../packages/server/src/repositories/climbing-activity-log-entry-repository.ts),
 and [shared list grouping](../packages/training/src/climbing-log-groups.ts).
 
 An unlocated indoor log can use a location from its exact upstream session when
@@ -78,6 +87,13 @@ Completion, rope method, solo, protection, aid, fall/hang, dab, and history rema
 Rope methods remain nullable on routes, boulders, summits, and unclassified climbs. Missing source evidence preserves unknown state; a partial refresh that omits the method retains the previous fact, while an explicit null clears it. Provider adapters resolve supported source precedence before writing; counts alone do not establish methods for other attempts. The [writer](../src/db/climbing-log-sync.ts) and [nullable-method migration](../drizzle/0171_nullable_climbing_route_methods.sql) preserve this policy. Migration 0171 removes the earlier cross-table requirement without rewriting historical attempts; PostgreSQL documents [trigger removal](https://www.postgresql.org/docs/current/sql-droptrigger.html).
 
 Web and mobile cards show recorded rope methods and known scoped attempt counts. The [reader](../packages/server/src/repositories/climbing-activity-log-entry-repository.ts) returns a null whole-climb attempt count for Mountain Project logs rather than treating a tick as a reported total. Cards omit unknown counts while retaining known outcomes, and Details shows the retained facts under `Recorded result`, preserving a known attempt order without inventing one. A blank source result adds no outcome status to the card; Details describes it as `Not reported by source`. Known completion and failure labels remain scoped to their whole climb or pitch. See the [shared formatter](../packages/format/src/climbing-log.ts), [web card](../packages/web/src/pages/activity-detail/components/ClimbingLogEntryCard.tsx), and [mobile card](../packages/mobile/components/ClimbingLogEntryCard.tsx).
+
+For disputed observations, the response leaves the whole-climb count, outcome,
+and free-send unknown and includes each source's result label in
+`conflictingResults`. Web and mobile cards show those labels and omit the
+disputed summary. See the [response contract](../packages/server/src/contracts/climbing-log-contracts.ts)
+and the [web](../packages/web/src/pages/activity-detail/components/ClimbingLogEntryCard.tsx)
+and [mobile](../packages/mobile/components/ClimbingLogEntryCard.tsx) cards.
 
 The server derives a free rock send from completion with known absence of aid and falls/hangs; bouldering also requires known absence of a dab. Generic completion remains visible when execution facts are unknown. Source first-try qualifiers establish order 1 on an identified target. Flash supplies inferred beta only when no other retained log identifies the same target; independently supplied beta survives that guard. Missing prior history never becomes a stored false. The [reader](../packages/server/src/repositories/climbing-activity-log-entry-repository.ts) returns derived labels alongside complete recorded facts.
 

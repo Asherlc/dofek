@@ -1,5 +1,11 @@
 # Production Incident Baseline
 
+## 2026-12-19 (UTC) — Cross-provider climbing duplicates affected activity statistics
+
+- **Impact.** Cross-provider copies of the same outdoor routes on one canonical activity could be counted more than once. Conflicting whole-climb reports could also make the combined send status misleading. Production impact has not been quantified.
+- **Cause and fix.** Full-path mismatch kept cross-provider copies of the same outdoor route separate, and treating conflicting send flags as different attempts inflated activity statistics. Query-time matching now uses wall, immediate parent, and compatible nearby pins across differing outer region levels. Disputed whole-climb results remain unknown in the aggregate and are shown per source by the [web card](../packages/web/src/pages/activity-detail/components/ClimbingLogEntryCard.tsx) and [mobile card](../packages/mobile/components/ClimbingLogEntryCard.tsx); see [canonical observations](../packages/server/src/repositories/climbing-canonical-observations.ts) and the [activity log reader](../packages/server/src/repositories/climbing-activity-log-entry-repository.ts).
+- **Remaining risk and follow-up.** Deployment is pending. After release, verify the affected activity statistics and confirm the conflicting source reports remain visible.
+
 ## 2026-12-18 (UTC) — Activity chart read phases were not separated
 
 - **Symptoms and impact.** At 16:37:52 UTC, `trpc.slow_request` recorded a 1,469 ms request with an `activity.stream` procedure, 3 ms of queue time, and 1,179 ms inside the procedure after queue admission. The chart store timer was 1,184 ms. This does not establish a user-visible wait.

@@ -65,6 +65,8 @@ function executeDb(rows: Record<string, unknown>[]) {
 }
 
 const baseRow = {
+  outdoor_occurrence: null,
+  disputed: null,
   activity_id: "00000000-0000-4000-8000-000000000001",
   activity_name: "Evening climbing",
   activity_started_at: "2026-07-10T18:00:00.000Z",

@@ -8,6 +8,7 @@ import {
   climbingActivitySessionFixtures,
   climbingAttemptFixture,
   climbingBoardSeshGradeSortFixtures,
+  climbingConflictingResultFixtures,
   climbingConsolidationCases,
   climbingGradeSortFixtures,
   climbingLogDatabaseFixture,
@@ -940,11 +941,22 @@ describe("ClimbingActivityLogEntryRepository", () => {
   });
   it("keeps same-provider repetitions while consolidating each other provider once", async () => {
     const first = named("mountain-project");
-    const second = named("mountain-project", "20000000-0000-4000-8000-000000000006");
-    const other = named("openbeta", "20000000-0000-4000-8000-000000000007");
-    expect(await repository([first, second, other]).getActivityLogEntries("activity")).toHaveLength(
-      2,
+    const repeat = named("mountain-project", "20000000-0000-4000-8000-000000000030");
+    const other = named("openbeta", "20000000-0000-4000-8000-000000000031");
+    const logs = await repository([first, repeat, other]).getActivityLogEntries("activity");
+    expect(logs).toHaveLength(2);
+  });
+  it("retains pitch evidence and all three sources when whole-climb results conflict", async () => {
+    const entries = await repository(climbingConflictingResultFixtures()).getActivityLogEntries(
+      "activity",
     );
+    const conflict = entries[0]?.toDetail();
+    expect(conflict?.attempts).toEqual([expect.objectContaining({ scope: "pitch" })]);
+    expect(conflict?.conflictingResults?.map((report) => report.result)).toEqual([
+      "Sent",
+      "Fell/Hung",
+      "Attempted",
+    ]);
   });
   it("keeps different recorded methods and scopes distinct", async () => {
     const lead = named("mountain-project");

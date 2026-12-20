@@ -260,7 +260,7 @@ export class ClimbingRepository extends BaseRepository {
       progressionRowSchema,
       sql`WITH ${this.#canonicalLogCtes(days, filters)}
       SELECT session_date, climb_kind, attempt_scope, COALESCE(setting::text, 'unknown') AS setting,
-        grade_system, grade, attempt_observations FROM canonical_logs WHERE grade IS NOT NULL`,
+        grade_system, grade, attempt_observations FROM canonical_logs WHERE grade IS NOT NULL AND disputed IS NOT TRUE`,
     );
     return rows.flatMap((row): ClimbingProgressionEntry[] => {
       const display = displayClimbingGrade(
@@ -341,7 +341,7 @@ export class ClimbingRepository extends BaseRepository {
       sql`WITH ${this.#canonicalLogCtes(days, filters)}
       SELECT climb_kind, grade_system, grade,
         CASE WHEN COUNT(canonical_attempt_count) = COUNT(*) THEN SUM(canonical_attempt_count) END AS attempts,
-        SUM(canonical_attempt_count) AS recorded_attempts, SUM(sends)::int AS sends
+        SUM(canonical_attempt_count) AS recorded_attempts, SUM(canonical_sends)::int AS sends
       FROM canonical_logs WHERE grade IS NOT NULL GROUP BY climb_kind, grade_system, grade`,
     );
     const byGrade = new Map<string, ClimbingVolumeByGradeRow>();
@@ -418,7 +418,7 @@ export class ClimbingRepository extends BaseRepository {
       sessionRowSchema,
       sql`WITH ${this.#canonicalLogCtes(days, filters)}
       SELECT canonical_activity_id::text AS activity_id, session_date, COALESCE(activity_name, 'Climbing') AS name,
-        location_name, canonical_attempt_count AS attempt_count, sends, climb_kind, grade_system, grade
+        location_name, canonical_attempt_count AS attempt_count, canonical_sends AS sends, climb_kind, grade_system, grade
       FROM canonical_logs WHERE canonical_activity_id IS NOT NULL`,
     );
     const summaries = new Map<string, ClimbingSessionSummaryRow>();
@@ -487,8 +487,10 @@ export class ClimbingRepository extends BaseRepository {
       attachedRockObservationSchema,
       sql`WITH ${this.#canonicalLogCtes({ startDate, endDate }, {})}
       SELECT canonical_activity_id::text AS activity_id, session_date, climb_kind, attempt_scope, grade_system, grade,
-        canonical_attempt_count AS attempt_count, sends, recorded_attempt_count - unknown_outcomes AS observed_outcomes,
-        unknown_outcomes FROM canonical_logs WHERE canonical_activity_id IS NOT NULL`,
+        canonical_attempt_count AS attempt_count, canonical_sends AS sends,
+        CASE WHEN disputed THEN 0 ELSE recorded_attempt_count - unknown_outcomes END AS observed_outcomes,
+        CASE WHEN disputed THEN 1 ELSE unknown_outcomes END AS unknown_outcomes
+      FROM canonical_logs WHERE canonical_activity_id IS NOT NULL`,
     );
     return rows.map((row) => ({
       activityId: row.activity_id,

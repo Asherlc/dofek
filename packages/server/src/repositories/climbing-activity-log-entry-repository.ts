@@ -52,8 +52,16 @@ const databaseRowSchema = z.object({
   freeSend: z.boolean().nullable(),
   attempts: z.array(
     z
-      .object({ ...climbingAttemptSchema.shape, createdAt: timestampStringSchema })
-      .pipe(climbingAttemptSchema),
+      .object({
+        ...climbingAttemptSchema.shape,
+        createdAt: timestampStringSchema,
+        sourceResult: z.string().nullable().optional(),
+      })
+      .pipe(
+        climbingAttemptSchema.safeExtend({
+          sourceResult: z.string().nullable().optional(),
+        }),
+      ),
   ),
 });
 
@@ -169,12 +177,24 @@ function identity(log: ClimbingLogEntryDetail): string | null {
       ),
     ),
   ].sort();
+  const loggedArea = climbingLogEntryAreaPath(log);
+  const catalogueArea = log.climb.areaPath;
+  const sameResolvedOutdoorArea =
+    log.climb.setting === "outdoor" &&
+    Boolean(log.areaGroupId) &&
+    loggedArea.length >= 2 &&
+    loggedArea.at(-1)?.id === catalogueArea.at(-1)?.id;
+  const areaIdentity = sameResolvedOutdoorArea
+    ? ["resolved", log.areaGroupId]
+    : [
+        log.climb.areaPath.map((area) => normalized(area.name)),
+        loggedArea.map((area) => normalized(area.name)),
+      ];
   return JSON.stringify([
     log.climb.kind,
     normalized(log.displayGrade),
     normalized(log.climb.name),
-    log.climb.areaPath.map((area) => normalized(area.name)),
-    climbingLogEntryAreaPath(log).map((area) => normalized(area.name)),
+    areaIdentity,
     log.climb.setting === "indoor" ? ["indoor", log.areaGroupId ?? null] : null,
     targets,
   ]);
@@ -237,11 +257,35 @@ function combineKayaSessionAttempts(logs: HydratedLogEntry[]): HydratedLogEntry[
   }
   return logs.filter((log) => !consumed.has(log.id)).map((log) => combined.get(log.id) ?? log);
 }
+function resultReport(log: HydratedLogEntry) {
+  const whole = log.attempts.filter((attempt) => attempt.scope === "climb");
+  const labels = new Set(
+    whole.flatMap((attempt) => (attempt.sourceResult ? [attempt.sourceResult] : [])),
+  );
+  return {
+    providerId: log.providerId,
+    sourceName: log.sourceName ?? log.providerId,
+    result: labels.size
+      ? [...labels].join(", ")
+      : log.freeSend
+        ? "Sent"
+        : whole.some((attempt) => attempt.fellOrHung)
+          ? "Fell/Hung"
+          : "Attempted",
+  };
+}
+
 function consolidate(logs: HydratedLogEntry[]): HydratedLogEntry[] {
   const output: HydratedLogEntry[] = [];
   const groups = new Map<
     string,
-    { log: HydratedLogEntry; providers: Set<string>; sources: Set<string>; areaPins: Area[] }[]
+    {
+      log: HydratedLogEntry;
+      providers: Set<string>;
+      sources: Set<string>;
+      areaPins: Area[];
+      reports: NonNullable<HydratedLogEntry["conflictingResults"]>;
+    }[]
   >();
   const completeness = (log: ClimbingLogEntryDetail) => [
     Number(log.recordedClimbOutcome !== null),
@@ -251,8 +295,20 @@ function consolidate(logs: HydratedLogEntry[]): HydratedLogEntry[] {
     ),
     log.attempts.length,
   ];
-  for (const log of combineKayaSessionAttempts(logs)) {
+  // When one source recorded repeats, a partial mirror must match the same result.
+  const seen = new Map<string, Set<string>>();
+  const repeated = new Set<string>();
+  const entries = combineKayaSessionAttempts(logs).map((log) => {
     const key = identity(log);
+    if (key && log.climb?.setting === "outdoor") {
+      const providers = seen.get(key) ?? new Set<string>();
+      if (providers.has(log.providerId)) repeated.add(key);
+      providers.add(log.providerId);
+      seen.set(key, providers);
+    }
+    return { log, key };
+  });
+  for (const { log, key } of entries) {
     if (key === null) {
       output.push(log);
       continue;
@@ -263,6 +319,7 @@ function consolidate(logs: HydratedLogEntry[]): HydratedLogEntry[] {
     const match = candidates.find(
       (candidate) =>
         !candidate.providers.has(log.providerId) &&
+        (!repeated.has(key) || candidate.log.freeSend === log.freeSend) &&
         (!leafArea?.coordinates ||
           candidate.areaPins.every((area) => catalogueAreasAreNearby(leafArea, area))),
     );
@@ -272,6 +329,7 @@ function consolidate(logs: HydratedLogEntry[]): HydratedLogEntry[] {
         providers: new Set([log.providerId]),
         sources: new Set(log.sourceName ? [log.sourceName] : []),
         areaPins: leafArea?.coordinates ? [leafArea] : [],
+        reports: [resultReport(log)],
       });
       groups.set(key, candidates);
       output.push(log);
@@ -289,6 +347,10 @@ function consolidate(logs: HydratedLogEntry[]): HydratedLogEntry[] {
         [...match.log.sourceLinks, ...log.sourceLinks].map((link) => [JSON.stringify(link), link]),
       ).values(),
     ];
+    const contradictedFreeSend =
+      match.log.freeSend !== null && log.freeSend !== null && match.log.freeSend !== log.freeSend;
+    match.reports.push(resultReport(log));
+    const reports = contradictedFreeSend || match.log.conflictingResults ? match.reports : [];
     const photoLogEntryId = match.log.photoLogEntryId ?? log.photoLogEntryId;
     const tags = [
       ...new Map(
@@ -312,6 +374,15 @@ function consolidate(logs: HydratedLogEntry[]): HydratedLogEntry[] {
       sourceLinks,
       tags,
       chartAnnotations,
+      ...(reports.length
+        ? {
+            conflictingResults: reports,
+            attempts: preferred.attempts.filter((attempt) => attempt.scope === "pitch"),
+            recordedClimbAttemptCount: null,
+            recordedClimbOutcome: null,
+            freeSend: null,
+          }
+        : {}),
     });
   }
   return output;
@@ -585,6 +656,7 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
         'parentAttemptId',attempt.parent_attempt_id,'attemptIndex',attempt.attempt_index,'outcome',attempt.outcome,
         'ropeMethod',attempt.rope_method,'solo',attempt.solo,'protectionUsed',attempt.protection_used,
         'usedPreplacedProtection',attempt.used_preplaced_protection,'usedAid',attempt.used_aid,
+        'sourceResult',attempt.source_result,
         'fellOrHung',attempt.fell_or_hung,'dabbed',attempt.dabbed,'receivedBeta',attempt.received_beta,
         'hadCompletedBefore',attempt.had_completed_before,'priorFailedAttemptsGroundUp',attempt.prior_failed_attempts_ground_up,
         'notes',attempt.notes,'createdAt',attempt.created_at

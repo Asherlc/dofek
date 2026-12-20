@@ -37,6 +37,7 @@ export const climbingMapLocationSchema = z.strictObject({
   name: z.string().nullable(),
 }) satisfies z.ZodType<ClimbingMapLocation>;
 export const climbingLogAttemptDetailSchema = climbingAttemptSchema.safeExtend({
+  sourceResult: z.string().nullable().optional(),
   rockResultLabels: z.array(z.enum(["sent", "Onsight", "Flash", "Pinkpoint"])),
 });
 export const climbingLogClimbDetailSchema = climbSchema.extend({
@@ -64,6 +65,15 @@ export const climbingLogEntryDetailSchema = climbingLogEntrySchema.extend({
   pitchResults: z.array(climbingPitchResultSchema),
   displayGrade: z.string().nullable(),
   sourceLinks: z.array(climbingSourceLinkSchema),
+  conflictingResults: z
+    .array(
+      z.object({
+        providerId: z.string(),
+        sourceName: z.string(),
+        result: z.string(),
+      }),
+    )
+    .optional(),
   tags: z.array(climbingTagSchema).optional(),
   chartAnnotations: z.array(climbingChartAnnotationSchema).optional(),
 });

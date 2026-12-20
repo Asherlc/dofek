@@ -68,6 +68,24 @@ function outdoorLog(
 }
 
 describe("resolveClimbingLocations", () => {
+  it("matches regional outdoor paths by the common leaf and immediate parent", () => {
+    const first = outdoorLog(
+      "first",
+      "provider-one",
+      ["California", "Bay", "East Bay", "Mount Diablo State Park", "Butt Rock"],
+      { latitude: 37.881, longitude: -121.919 },
+    );
+    const second = outdoorLog(
+      "second",
+      "provider-two",
+      ["USA", "California", "Bay", "Mount Diablo State Park", "Butt Rock"],
+      { latitude: 37.8811, longitude: -121.9191 },
+    );
+    expect(groupClimbingLogEntriesByArea(resolveClimbingLocations([first, second]))).toHaveLength(
+      1,
+    );
+  });
+
   it("groups all five Picnic Table Wall entries and keeps the neighboring Ape separate", () => {
     const logs = [
       outdoorLog("Picnic Traverse", "kaya", kayaWall),

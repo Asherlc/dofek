@@ -29,6 +29,22 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
+export const ConflictingResults: Story = {
+  args: {
+    entry: {
+      ...climbingLogFixture,
+      sourceName: "Mountain Project, OpenBeta",
+      recordedClimbAttemptCount: null,
+      recordedClimbOutcome: null,
+      freeSend: null,
+      attempts: [],
+      conflictingResults: [
+        { providerId: "mountain-project", sourceName: "Mountain Project", result: "Fell/Hung" },
+        { providerId: "openbeta", sourceName: "OpenBeta", result: "Redpoint" },
+      ],
+    },
+  },
+};
 export const Sent: Story = {
   args: {
     entry: {

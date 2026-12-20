@@ -22,6 +22,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { type AccessWindow, dateAccessPredicate } from "../billing/entitlement.ts";
 import { dateStringSchema, executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import { canonicalClimbingLogCtes } from "./climbing-canonical-observations.ts";
 import { rockClimbingLogProjection } from "./climbing-rock-observations.ts";
 
 const rockResultLabelsSchema = z.object({
@@ -84,6 +85,8 @@ const climbingProgressionRowSchema = z.object({
   climb_name: z.string().nullable(),
   location_name: z.string().nullable(),
   source_name: z.string().nullable(),
+  outdoor_occurrence: z.string().nullable(),
+  disputed: z.boolean().nullable(),
 });
 const coverageRowSchema = z.object({ first_observed_date: dateStringSchema.nullable() });
 const precedingStreakRowSchema = z.object({
@@ -153,6 +156,7 @@ function laneFacts(row: ClimbRow) {
 }
 
 function identityFingerprint(row: ClimbRow): string {
+  if (row.outdoor_occurrence) return row.outdoor_occurrence;
   return JSON.stringify([
     row.activity_id,
     row.climb_kind,
@@ -170,6 +174,7 @@ function identityFingerprint(row: ClimbRow): string {
 }
 
 function observationFingerprint(row: ClimbRow): string {
+  if (row.outdoor_occurrence) return row.outdoor_occurrence;
   return JSON.stringify([
     identityFingerprint(row),
     row.sends,
@@ -223,7 +228,8 @@ function consolidateExactDuplicates(rows: ClimbRow[]): {
     const candidates = representatives.get(observation) ?? [];
     const duplicate = candidates.find(
       (candidate) =>
-        candidate.row.entry_activity_id !== row.entry_activity_id &&
+        (row.outdoor_occurrence !== null ||
+          candidate.row.entry_activity_id !== row.entry_activity_id) &&
         (!candidate.sourceProviders.includes(row.entry_provider) ||
           (row.external_id !== null &&
             candidate.sourceExternalEntryIds.some(
@@ -298,6 +304,9 @@ function consolidateExactDuplicates(rows: ClimbRow[]): {
   }
   for (const matching of byStableIdentity.values()) {
     if (matching.size > 1) addDuplicateGroup([...matching]);
+  }
+  for (const climb of climbs) {
+    if (climb.row.disputed) addDuplicateGroup([climb]);
   }
   const possibleDuplicateGroups = [...duplicateGroups.values()];
   return {
@@ -550,10 +559,19 @@ export class ClimbingProgressionRepository {
             sql`, `,
           )})`;
 
+    const logs = canonicalClimbingLogCtes(
+      { startDate: lookbackStartDate, endDate: input.endDate },
+      input.filters,
+      this.#gradePreference,
+      this.#userId,
+      this.#timezone,
+      (date) => dateAccessPredicate(this.#accessWindow, date),
+      localDate,
+    );
     const rows = await executeWithSchema(
       this.#db,
       climbingProgressionRowSchema,
-      sql`SELECT
+      sql`WITH ${logs} SELECT
             a.id::text AS activity_id,
             a.name AS activity_name,
             a.started_at::text AS activity_started_at,
@@ -567,6 +585,8 @@ export class ClimbingProgressionRepository {
             a.end_utc_offset_minutes,
             a.local_time_source,
             ce.id::text AS entry_id,
+            CASE WHEN ce.setting = 'outdoor' THEN jsonb_build_array(ce.observation, ce.lap_result, ce.occurrence)::text END AS outdoor_occurrence,
+            ce.disputed,
             ce.activity_id::text AS entry_activity_id,
             ce.provider_id AS entry_provider,
             ce.external_id,
@@ -584,7 +604,7 @@ export class ClimbingProgressionRepository {
             ce.location_name,
             ce.source_name
           FROM fitness.v_activity AS a
-          LEFT JOIN (${projection}) AS ce ON ce.activity_id = ANY(a.member_activity_ids) AND ce.user_id = a.user_id
+          LEFT JOIN paired_logs AS ce ON ce.canonical_activity_id = a.id AND ce.user_id = a.user_id
           WHERE a.user_id = ${this.#userId}::uuid
             AND ${activityPredicate}
             AND ${localDate} BETWEEN ${lookbackStartDate}::date AND ${input.endDate}::date
@@ -736,11 +756,11 @@ export class ClimbingProgressionRepository {
           grade: climb.row.grade,
           grade_system: climb.row.grade_system,
           ...normalizedGrade(climb.row, this.#gradePreference),
-          sends: climb.row.sends,
-          unknown_outcomes: climb.row.unknown_outcomes,
-          recorded_attempt_count: climb.row.recorded_attempt_count,
-          attempts: climb.row.attempts,
-          rock_result_labels: climb.row.rock_result_labels,
+          sends: climb.row.disputed ? 0 : climb.row.sends,
+          unknown_outcomes: climb.row.disputed ? 1 : climb.row.unknown_outcomes,
+          recorded_attempt_count: climb.row.disputed ? null : climb.row.recorded_attempt_count,
+          attempts: climb.row.disputed ? [] : climb.row.attempts,
+          rock_result_labels: climb.row.disputed ? null : climb.row.rock_result_labels,
           wall_angle_degrees: climb.row.wall_angle_degrees,
           hold_types: climb.row.hold_types,
           climb_name: climb.row.climb_name,

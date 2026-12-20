@@ -80,6 +80,23 @@ export const FellHung: Story = {
     },
   },
 };
+export const ConflictingResults: Story = {
+  args: {
+    location: undefined,
+    entry: {
+      ...meta.args.entry,
+      sourceName: "Mountain Project, OpenBeta",
+      recordedClimbAttemptCount: null,
+      recordedClimbOutcome: null,
+      freeSend: null,
+      attempts: [],
+      conflictingResults: [
+        { providerId: "mountain-project", sourceName: "Mountain Project", result: "Fell/Hung" },
+        { providerId: "openbeta", sourceName: "OpenBeta", result: "Redpoint" },
+      ],
+    },
+  },
+};
 export const Onsight: Story = {
   args: {
     location: undefined,

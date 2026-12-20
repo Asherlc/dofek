@@ -220,6 +220,31 @@ export function climbingNamedLogEntryFixture(
   });
 }
 
+export function climbingConflictingResultFixtures() {
+  const first = climbingNamedLogEntryFixture("mountain-project");
+  first.freeSend = true;
+  first.sourceName = "Mountain Project";
+  first.attempts = [
+    climbingAttemptFixture(first.id, { outcome: "completed" }),
+    climbingAttemptFixture(first.id, { scope: "pitch", outcome: "completed" }),
+  ];
+  const second = climbingNamedLogEntryFixture("openbeta", "20000000-0000-4000-8000-000000000031");
+  second.freeSend = false;
+  second.sourceName = "OpenBeta";
+  second.attempts = [
+    climbingAttemptFixture(second.id, { outcome: "failed", fellOrHung: true }),
+    climbingAttemptFixture(second.id, { scope: "pitch", outcome: "completed" }),
+  ];
+  const third = climbingNamedLogEntryFixture("thecrag", "20000000-0000-4000-8000-000000000032");
+  third.freeSend = false;
+  third.sourceName = "TheCrag";
+  third.attempts = [
+    climbingAttemptFixture(third.id, { scope: "climb", outcome: null, fellOrHung: false }),
+    climbingAttemptFixture(third.id, { scope: "pitch", outcome: "completed" }),
+  ];
+  return [first, second, third];
+}
+
 type ConsolidationSource = readonly [
   providerId: string,
   latitude: number | null,

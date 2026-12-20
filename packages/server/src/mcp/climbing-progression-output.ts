@@ -189,7 +189,7 @@ const canonicalClimbingProgressionOutputSchema = z
                     normalized_grade_system: gradeSystemSchema,
                     sends: z.number().int().nonnegative(),
                     unknown_outcomes: z.number().int().nonnegative(),
-                    recorded_attempt_count: z.number().int().positive(),
+                    recorded_attempt_count: z.number().int().positive().nullable(),
                     attempts: z.array(climbingAttemptSchema),
                     rock_result_labels: rockResultLabelsSchema.nullable(),
                     wall_angle_degrees: nullableNumber,

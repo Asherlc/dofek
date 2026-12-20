@@ -42,6 +42,28 @@ it("keeps a named location without GPS distinct from an unrecorded location", ()
   expect(screen.queryByText("No recorded location")).toBeNull();
 });
 
+it("shows conflicting provider results without presenting a combined count or outcome", () => {
+  const entry = climbingLogEntryFixture({
+    recordedClimbAttemptCount: null,
+    recordedClimbOutcome: null,
+    freeSend: null,
+    attempts: [],
+    conflictingResults: [
+      { providerId: "mountain-project", sourceName: "Mountain Project", result: "Fell/Hung" },
+      { providerId: "openbeta", sourceName: "OpenBeta", result: "Redpoint" },
+    ],
+  });
+  render(
+    <ul>
+      <ClimbingLogEntryCard entry={entry} />
+    </ul>,
+  );
+  expect(screen.getByText("Conflicting results")).toBeInTheDocument();
+  expect(screen.getByText("Mountain Project · Fell/Hung")).toBeInTheDocument();
+  expect(screen.getByText("OpenBeta · Redpoint")).toBeInTheDocument();
+  expect(screen.queryByText(/Attempts:|Attempted|Completed|Sent/)).toBeNull();
+});
+
 it("keeps an attempt-free project visible without an invented count or outcome", () => {
   render(
     <ul>

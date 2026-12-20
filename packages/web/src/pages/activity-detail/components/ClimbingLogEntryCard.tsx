@@ -49,15 +49,16 @@ export function ClimbingLogEntryCard({
 }) {
   const name = climbingLogEntryName(entry);
   const attemptStyles = climbingAttemptStyleLabels(entry.attempts);
+  const hasConflictingResults = (entry.conflictingResults?.length ?? 0) > 0;
   const climbResultLabels = entry.attempts
     .filter((attempt) => attempt.scope === "climb")
     .flatMap((attempt) => attempt.rockResultLabels);
   const outcome =
-    entry.recordedClimbAttemptCount === 0
+    hasConflictingResults || entry.recordedClimbAttemptCount === 0
       ? null
       : formatClimbingResultOutcome(entry.recordedClimbOutcome, climbResultLabels, entry.freeSend);
   const recordedResult =
-    entry.recordedClimbAttemptCount === 0
+    hasConflictingResults || entry.recordedClimbAttemptCount === 0
       ? null
       : formatClimbingRecordedResult(
           null,
@@ -168,6 +169,16 @@ export function ClimbingLogEntryCard({
               </span>
             )}
             {recordedResult && <span>{recordedResult}</span>}
+          </div>
+        )}
+        {hasConflictingResults && (
+          <div className="space-y-1">
+            <p className="font-medium">Conflicting results</p>
+            {entry.conflictingResults?.map((conflict) => (
+              <p key={`${conflict.providerId}:${conflict.result}`}>
+                {conflict.sourceName} · {conflict.result}
+              </p>
+            ))}
           </div>
         )}
         {entry.pitchResults.map((result) => {

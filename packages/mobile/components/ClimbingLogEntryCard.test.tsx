@@ -17,6 +17,27 @@ describe("ClimbingLogEntryCard", () => {
     render(<ClimbingLogEntryCard hideMap entry={climbingLogFixture} />);
     expect(screen.queryByText("No recorded location")).toBeNull();
   });
+  it("shows conflicting provider results without presenting a combined count or outcome", () => {
+    render(
+      <ClimbingLogEntryCard
+        entry={{
+          ...climbingLogFixture,
+          recordedClimbAttemptCount: null,
+          recordedClimbOutcome: null,
+          freeSend: null,
+          attempts: [],
+          conflictingResults: [
+            { providerId: "mountain-project", sourceName: "Mountain Project", result: "Fell/Hung" },
+            { providerId: "openbeta", sourceName: "OpenBeta", result: "Redpoint" },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByText("Conflicting results")).toBeTruthy();
+    expect(screen.getByText("Mountain Project · Fell/Hung")).toBeTruthy();
+    expect(screen.getByText("OpenBeta · Redpoint")).toBeTruthy();
+    expect(screen.queryByText(/Attempts:|Attempted|Completed|Sent/)).toBeNull();
+  });
   it("keeps an attempt-free project visible without an invented count or outcome", () => {
     render(
       <ClimbingLogEntryCard

@@ -85,6 +85,16 @@ function outdoorAreasAgree(first: LocatedArea, second: LocatedArea): boolean {
   const nearby = catalogueAreasAreNearby(first.area, second.area);
   if (first.area.coordinates && second.area.coordinates && !nearby) return false;
 
+  const firstParent = normalizeCatalogueName(first.parents.at(-1)?.name ?? "").replace(
+    / park$/u,
+    "",
+  );
+  const secondParent = normalizeCatalogueName(second.parents.at(-1)?.name ?? "").replace(
+    / park$/u,
+    "",
+  );
+  if (firstParent && firstParent === secondParent && nearby) return true;
+
   const firstParents = first.parents.map((parent) => normalizeCatalogueName(parent.name));
   const secondParents = second.parents.map((parent) => normalizeCatalogueName(parent.name));
   if (
