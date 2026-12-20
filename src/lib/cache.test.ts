@@ -78,6 +78,7 @@ describe("Redis exact cache invalidation", () => {
     return {
       set: vi.fn(async () => "OK" as const),
       get: vi.fn(async () => null),
+      mget: vi.fn(async (...keys: string[]) => keys.map(() => null)),
       del: vi.fn(async (..._keys: string[]) => 1),
       sadd: vi.fn(async () => 1),
       smembers: vi.fn(async () => []),

@@ -58,7 +58,17 @@ export class ClimbingCatalogueService {
   }
 
   async read(seed: CatalogueSeed): Promise<ClimbingCatalogueContext> {
-    const cached = await this.cache.get(catalogueSeedCacheKey(seed));
+    return this.#decode(await this.cache.get(catalogueSeedCacheKey(seed)));
+  }
+
+  async readMany(keys: string[]): Promise<ClimbingCatalogueContext[]> {
+    const values = this.cache.getMany
+      ? await this.cache.getMany(keys)
+      : await Promise.all(keys.map((key) => this.cache.get(key)));
+    return values.map((value) => this.#decode(value));
+  }
+
+  #decode(cached: unknown): ClimbingCatalogueContext {
     if (cached === undefined) return { ...missing, sources: [] };
     const result = climbingCatalogueContextSchema.parse(cached);
     return result.expiresAt && Date.parse(result.expiresAt) <= Date.now()

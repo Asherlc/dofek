@@ -4,6 +4,7 @@ import { captureException } from "./error-reporting.ts";
 export interface CacheStore {
   invalidate(key: string): Promise<void>;
   get(key: string): Promise<unknown | undefined>;
+  getMany?(keys: string[]): Promise<Array<unknown | undefined>>;
   set<T>(key: string, data: T, ttlMs: number): Promise<void>;
   invalidateByPrefix(prefix: string): Promise<void>;
   invalidateAll(): Promise<void>;
@@ -12,6 +13,7 @@ export interface CacheStore {
 interface RedisClient {
   set(key: string, value: string, mode: "PX", millisecondsToExpire: number): Promise<"OK" | null>;
   get(key: string): Promise<string | null>;
+  mget(...keys: string[]): Promise<Array<string | null>>;
   del(...keys: string[]): Promise<number>;
   sadd(key: string, ...members: string[]): Promise<number>;
   smembers(key: string): Promise<string[]>;
@@ -49,6 +51,10 @@ export class MemoryCacheStore implements CacheStore {
       return undefined;
     }
     return entry.data;
+  }
+
+  async getMany(keys: string[]): Promise<Array<unknown | undefined>> {
+    return Promise.all(keys.map((key) => this.get(key)));
   }
 
   async set<T>(key: string, data: T, ttlMs: number): Promise<void> {
@@ -92,6 +98,29 @@ export class RedisCacheStore implements CacheStore {
       await client.srem(CACHE_KEY_REGISTRY, cacheKey);
       return undefined;
     }
+    return this.#decode(client, cacheKey, payload);
+  }
+
+  async getMany(keys: string[]): Promise<Array<unknown | undefined>> {
+    if (keys.length === 0) return [];
+    const client = await this.#getRedisClient();
+    const cacheKeys = keys.map(redisCacheKey);
+    const payloads = await client.mget(...cacheKeys);
+    const missingKeys = cacheKeys.filter((_, index) => payloads[index] === null);
+    if (missingKeys.length > 0) await client.srem(CACHE_KEY_REGISTRY, ...missingKeys);
+    return Promise.all(
+      cacheKeys.map((key, index) => {
+        const payload = payloads[index];
+        return payload == null ? undefined : this.#decode(client, key, payload);
+      }),
+    );
+  }
+
+  async #decode(
+    client: RedisClient,
+    cacheKey: string,
+    payload: string,
+  ): Promise<unknown | undefined> {
     try {
       return JSON.parse(payload);
     } catch (error) {
@@ -150,6 +179,9 @@ export class NullCacheStore implements CacheStore {
   async get(): Promise<undefined> {
     return undefined;
   }
+  async getMany(keys: string[]): Promise<Array<undefined>> {
+    return keys.map(() => undefined);
+  }
   async set(): Promise<void> {}
   async invalidate(): Promise<void> {}
   async invalidateByPrefix(): Promise<void> {}
@@ -163,6 +195,7 @@ async function getSharedRedisClient(): Promise<RedisClient> {
     set: async (key, value, mode, millisecondsToExpire) =>
       redisClient.set(key, value, mode, millisecondsToExpire),
     get: async (key) => redisClient.get(key),
+    mget: async (...keys) => redisClient.mget(...keys),
     del: async (...keys) => redisClient.del(...keys),
     sadd: async (key, ...members) => redisClient.sadd(key, ...members),
     smembers: async (key) => redisClient.smembers(key),
