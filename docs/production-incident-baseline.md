@@ -44440,6 +44440,41 @@ any history cleanup separately after rotation. See GitHub's
   of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
   during the next peak and compare them with the pool gauges.
 
+## 2026-12-20 (UTC) — PostgreSQL connection refusals during overlapping work
+
+- **Impact and evidence.** On server release `d0e3736`, `sync.providers`
+  (DOFEK-SERVER-9Y) and `processing.status` (DOFEK-SERVER-9Z) failed with
+  “too many clients.” PostgreSQL logged three refusals against its
+  40-connection limit at 04:01:18.947, 04:01:19.053, and 04:01:22.317 UTC.
+  Axiom pool gauges show the main worker pool growing from two clients at
+  03:59:30 to eight at 04:00:30. All eight were idle at
+  04:00:30, 04:01:00, and 04:01:30. At 04:01:15 one web instance had one
+  connection and it was idle. At 04:01:17 the other had ten connections and
+  all ten were idle. Sync work and a web burst overlapped.
+  There was no sampled queue. Staggered 30-second samples cannot assign all 40
+  connections or establish continuous idleness. The 04:01:20.325 UTC
+  DOFEK-MOBILE-38 event shares a trace with both server events. Its generic
+  error does not identify the failing procedure or explain the mixed issue.
+  See [pool gauges](axiom-observability-runbook.md#postgresql-pool-gauges),
+  [connection diagnostics](../deploy/README.md#postgres-connection-diagnostics),
+  and the [processing-status runbook](processing-status-runbook.md).
+- **Pool behavior and remaining risk.** The main `dofek-worker` pool now uses
+  ten-second idle eviction, like the web pool. Maximum pool size, the lock pool,
+  and error handling stay unchanged. The node-postgres
+  [pool option](https://node-postgres.com/apis/pool) evicts clients after the
+  configured idle interval. Earlier eviction may increase reconnect latency
+  and does not prevent another capacity burst. Check per-service session counts
+  and pool gauges at the next peak, alongside queue and request failures.
+  In a local PostgreSQL check, a disposable role limited to nine sessions had
+  one worker connection held and eight returned. A separate read failed
+  immediately with SQLSTATE `53300` in both runs. After eleven seconds, it
+  still failed with eight idle clients before the change and succeeded with
+  zero idle clients after it. The held client queried successfully in both
+  runs. The first worker query after idle was slower in the single changed
+  local run. That is not a production estimate, and this check does not show
+  that every refusal is prevented. See [pool configuration](../src/db/index.ts)
+  and its [unit test](../src/db/index.test.ts).
+
 ## 2026-12-14 (UTC) — WHOOP interruptions triggered extra alerts
 
 - **Impact and evidence.** Routine iPhone connection losses raised error
