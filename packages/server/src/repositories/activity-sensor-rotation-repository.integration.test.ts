@@ -142,6 +142,46 @@ it("limits inventory and replay to owned, overlapping, current device data", asy
   expect(replay.frames[10]?.pose).toBeNull();
 });
 
+it("uses the latest in-window nonempty device name and type independently", async () => {
+  const ownerWindow = { ...window, userId: randomUUID() };
+  const deviceId = "Metadata test device";
+  const sample = (recordedAt: string, motionDeviceType: string, motionDeviceName: string) => ({
+    ...base,
+    id: randomUUID(),
+    user_id: ownerWindow.userId,
+    provider_id: "synthetic-test",
+    device_id: deviceId,
+    recorded_at: recordedAt,
+    metadata: JSON.stringify({ motionDeviceType, motionDeviceName }),
+  });
+  await client.insert({
+    table: `${database}.sensor_motion_sample`,
+    format: "JSONEachRow",
+    values: [
+      sample("2026-12-03 12:00:00.050000", "earlier-type", "Earlier name"),
+      sample("2026-12-03 12:00:00.100000", "earlier-type", "Earlier name"),
+      sample("2026-12-03 12:00:00.200000", "latest-type", ""),
+      sample("2026-12-03 12:00:00.300000", "", "Latest name"),
+      sample("2026-12-03 12:01:01.000000", "outside-type", "Outside name"),
+    ],
+  });
+
+  const repository = new ActivitySensorRotationRepository(
+    queryStore,
+    { kind: "full", paid: true, reason: "paid_grant" },
+    "UTC",
+  );
+  const result = await repository.devices(ownerWindow);
+
+  expect(result.motionDevices).toEqual([
+    expect.objectContaining({
+      status: "ready",
+      deviceName: "Latest name",
+      deviceType: "latest-type",
+    }),
+  ]);
+});
+
 it("replays split Zepp motion channels and excludes readings with unsupported units", async () => {
   const zeppWindow = { ...window, userId: randomUUID() };
   const accelerometer = {

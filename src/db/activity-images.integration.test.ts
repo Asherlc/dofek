@@ -269,6 +269,70 @@ describe("activity image claims", () => {
       .where(eq(activityImageWork.id, work.id));
     expect(stored).toMatchObject({ state: "pending", attempts: 0, processingAt: null });
   });
+
+  it("records activity image discovery while a writer holds the user fence", async () => {
+    const work = await createWork();
+    if (work.activityId === null) throw Error("Missing activity owner");
+    const activityId = work.activityId;
+    let outcome: Promise<unknown> | undefined;
+    await withAccountErasureUserWriteFence(ctx.db, work.userId, async (tx) => {
+      outcome = recordActivityImageDiscovery(ctx.db, {
+        userId: work.userId,
+        activityId,
+        providerId: work.providerId,
+        discovery: {
+          coverage: "complete",
+          expectedCount: 1,
+          reason: null,
+          images: [{ ...work.candidate, sourceId: "second" }],
+        },
+      }).then(
+        () => ({ recorded: true }),
+        (error: unknown) => ({ error }),
+      );
+      await expect.poll(() => hasDatabaseLockWaiter(ctx.db)).toBe(true);
+      await tx.execute(sql`SELECT id FROM fitness.activity WHERE id=${activityId} FOR KEY SHARE`);
+    });
+    expect(await outcome).toEqual({ recorded: true });
+    const stored = await ctx.db
+      .select()
+      .from(activityImage)
+      .where(eq(activityImage.activityId, activityId));
+    expect(stored.map((image) => image.sourceId)).toContain("second");
+  });
+
+  it("completes activity image work while a writer holds the user fence", async () => {
+    const work = await createWork();
+    if (work.activityId === null) throw Error("Missing activity owner");
+    const activityId = work.activityId;
+    let outcome: Promise<unknown> | undefined;
+    await withAccountErasureUserWriteFence(ctx.db, work.userId, async (tx) => {
+      outcome = completeActivityImageWork(ctx.db, work, {
+        sha256: "a".repeat(64),
+        objectKey: `images/${work.userId}/deadlock-test`,
+        mimeType: "image/jpeg",
+        sizeBytes: 100,
+        width: 100,
+        height: 100,
+      }).then(
+        (completed) => ({ completed }),
+        (error: unknown) => ({ error }),
+      );
+      await expect.poll(() => hasDatabaseLockWaiter(ctx.db)).toBe(true);
+      await tx.execute(sql`SELECT id FROM fitness.activity WHERE id=${activityId} FOR KEY SHARE`);
+    });
+    expect(await outcome).toEqual({ completed: true });
+    const [storedImage] = await ctx.db
+      .select()
+      .from(activityImage)
+      .where(eq(activityImage.id, work.imageId));
+    const [storedWork] = await ctx.db
+      .select()
+      .from(activityImageWork)
+      .where(eq(activityImageWork.id, work.id));
+    expect(storedImage?.objectId).toEqual(expect.any(String));
+    expect(storedWork?.state).toBe("stored");
+  });
 });
 
 describe("activity image persistence", () => {
