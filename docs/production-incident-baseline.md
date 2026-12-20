@@ -1840,6 +1840,12 @@ The [display tracker](../packages/telemetry/src/display-wait.ts) measures foregr
 
 After release, group `client_display_wait` events in web PostHog and mobile Axiom by surface, state, outcome and duration. A completed fetch can still show a processing message.
 
+## 2026-12-20 (UTC) — Activity rotation device inventory parsed repeated metadata
+
+- **Evidence.** Axiom recorded `activitySensorRotation.devices` at 824 ms in an 840 ms batch at 01:00:29 UTC, with under 1 ms queued and a 575 ms final read. At 03:26:26 and 03:26:58 UTC, procedures took 1,911 and 1,123 ms, including final reads of 1,126 and 764 ms. Matching ClickHouse inventory query-log reads took 567, 1,119, and 760 ms. Visible waiting versus background work is unknown. #3772 deferred charts. #3773 measured visible waits.
+- **Fix and measurement.** [`ActivitySensorRotationRepository`](../packages/server/src/repositories/activity-sensor-rotation-repository.ts) groups repeated per-device metadata before extracting names and types. Query scope and evidence order are unchanged. A local synthetic benchmark with 200,000 repeated-metadata rows, one warm-up pair, then 15 alternating pairs returned identical rows and reduced median time from 108 to 76 ms. The [integration case](../packages/server/src/repositories/activity-sensor-rotation-repository.integration.test.ts) checks that the latest nonempty name and type can come from different readings and excludes a newer out-of-window label.
+- **Risk and follow-up.** Grouping may help less if metadata becomes unique per sample. After release, recheck inventory read duration and `client_display_wait` for `activity-rotation`.
+
 ## 2026-11-30 — Provider failure counters absent from Axiom
 
 - **Impact.** Operators could investigate provider errors in production logs
