@@ -1,5 +1,13 @@
 # Production Incident Baseline
 
+## 2026-12-20 (UTC) — Sleep analysis repeated episode joins
+
+- **Symptoms and impact.** Axiom mobile Sleep visible waits on Dec 19 at 19:12:50 UTC were 2–5 seconds. On Dec 20 at 07:51:16 UTC they were 1–2 seconds. `recovery.sleepAnalytics` took 2,474/1,613 ms and 2,469/1,606 ms after admission. `recovery.sleepConsistency` took 2,359/1,622 ms. Five `sleep.stagesByDate` procedures took 732–4,780 ms.
+- **Evidence and cause.** Both visible-wait events preceded startup of server `b1a7471a9` at 08:12–08:13 UTC on Dec 20. ClickHouse `system.query_log` showed 3,296 of 3,502 ms and 645 of 730 ms in analysis for standalone stage reads. `sleep.lateWorkouts` spent 1,989 of 2,378 ms and 1,191 of 1,355 ms in shared bounded wake analysis. No separate activity bottleneck was seen. [#3767](https://github.com/Asherlc/dofek/pull/3767) had removed two onset joins on main. [#3782](https://github.com/Asherlc/dofek/pull/3782) optimized Overview only. The seven-join baseline was measured on `b1a7471a9`, where the main sleep episode query still joined groups again to collect source details.
+- **Fix.** [`clickhouse-sleep-episodes.ts`](../src/db/clickhouse-sleep-episodes.ts) now keeps group evidence in window aggregates while provider-restricted winners and onset remain scoped. Real `EXPLAIN PLAN` join counts fell from 7 to at most 5. The [`sleep-episode-range.integration.test.ts`](../packages/server/src/repositories/sleep-episode-range.integration.test.ts) covers chart and bounded wake semantics. See the [ClickHouse query log documentation](https://clickhouse.com/docs/operations/system-tables/query_log).
+- **Synthetic validation.** In the matched range suite, excluding retries, median elapsed chart reads fell from 434 to 95 ms (14 each) and wake reads from 323 to 93.5 ms (two each). Median query analysis fell from 328.8 to 57.7 ms for chart and 264.3 to 46.3 ms for wake. Host load varied, so these results do not establish a production speedup.
+- **Follow-up.** After release, compare mobile Sleep visible waits and ClickHouse query analysis for the same reads.
+
 ## 2026-12-18 (UTC) — Activity chart read phases were not separated
 
 - **Symptoms and impact.** At 16:37:52 UTC, `trpc.slow_request` recorded a 1,469 ms request with an `activity.stream` procedure, 3 ms of queue time, and 1,179 ms inside the procedure after queue admission. The chart store timer was 1,184 ms. This does not establish a user-visible wait.
