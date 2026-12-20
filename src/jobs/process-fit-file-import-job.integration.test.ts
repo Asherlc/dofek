@@ -302,7 +302,7 @@ describe("shared native FIT import retains original files", () => {
     },
   );
 
-  it("retires stale FIT entries only on complete reimports of the same activity and restores them on replay", async () => {
+  it("retires stale FIT entries only after a complete import of the same activity and restores them on replay", async () => {
     const bytes = await readFile(new URL("../fit/fixtures/climbing.fit", import.meta.url));
     const filePath = join(directory, "climbing.fit");
     await writeFile(filePath, bytes);
