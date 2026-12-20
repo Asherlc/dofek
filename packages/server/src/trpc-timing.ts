@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
+import { z } from "zod";
 import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
 
@@ -29,6 +30,18 @@ export interface WeekListV2Timing {
   mapReadinessMs?: number;
 }
 
+export interface PmcChartTiming {
+  parametersMs?: number;
+  countMs?: number;
+  activitiesMs?: number;
+  visibilityMs?: number;
+  powerMs?: number;
+  currentThresholdMs?: number;
+  buildMs?: number;
+}
+
+const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
+
 interface ActivityRouteTiming {
   identityResolutionMs?: number;
   sensorWindowMs?: number;
@@ -45,6 +58,7 @@ export interface ProcedureTiming {
   syncStatus?: SyncStatusTiming;
   foodByDate?: { settingsMs?: number; entriesMs?: number; nutritionMs?: number };
   weekListV2?: WeekListV2Timing;
+  pmcChart?: PmcChartTiming;
   activityRoute?: ActivityRouteTiming;
 }
 
@@ -73,6 +87,11 @@ export class TrpcTiming {
   #completedReadCount = 0;
   #pendingReadCount = 0;
   #emitted = false;
+  readonly #trainingScreen: z.infer<typeof trainingScreenSchema>;
+
+  constructor(trainingScreen?: string) {
+    this.#trainingScreen = trainingScreenSchema.safeParse(trainingScreen).data;
+  }
 
   finishContext(): void {
     this.contextMs = Date.now() - this.contextStartedAt;
@@ -151,6 +170,7 @@ export class TrpcTiming {
         syncStatus: state.syncStatus,
         foodByDate: state.foodByDate,
         weekListV2: state.weekListV2,
+        pmcChart: state.pmcChart,
         activityRoute: state.path === "activity.route" ? state.activityRoute : undefined,
       })),
     );
@@ -214,6 +234,7 @@ export class TrpcTiming {
       ...(omittedReadCount > 0 ? { omittedReadCount } : {}),
       ...(this.#pendingReadCount > 0 ? { pendingReadCount: this.#pendingReadCount } : {}),
       procedures: this.#serializedProcedures(startedAt),
+      ...(this.#trainingScreen ? { trainingScreen: this.#trainingScreen } : {}),
     });
   }
 }

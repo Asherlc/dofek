@@ -23,12 +23,35 @@ async function fetchWithCredentials(
 }
 
 export function createTRPCClient() {
+  const timezoneHeaders = () => ({
+    "x-timezone": Intl.DateTimeFormat().resolvedOptions().timeZone,
+  });
   const buildCommonOptions = () => ({
     url: "/api/trpc",
     methodOverride: "POST" as const,
-    headers: () => ({ "x-timezone": Intl.DateTimeFormat().resolvedOptions().timeZone }),
+    headers: timezoneHeaders,
     fetch: fetchWithCredentials,
   });
+
+  const streamHeaders = ({ opList }: { opList: ReadonlyArray<{ path: string }> }) => {
+    const headers: Record<string, string> = timezoneHeaders();
+    const hasActivity = opList.some(({ path }) => path === "activity.byId");
+    const hasTrainingChart = opList.some(
+      ({ path }) => path === "pmc.chart" || path === "training.weeklyVolume",
+    );
+    if (hasActivity && hasTrainingChart) {
+      const pathname = window.location.pathname;
+      const screen = document.hidden
+        ? "hidden"
+        : pathname === "/training" || pathname === "/training/"
+          ? "training"
+          : /^\/activity\/[^/]+\/?$/.test(pathname)
+            ? "activity-detail"
+            : "other";
+      headers["x-training-screen"] = screen;
+    }
+    return headers;
+  };
 
   return trpc.createClient({
     links: [
@@ -45,6 +68,7 @@ export function createTRPCClient() {
           }),
           false: httpBatchStreamLink({
             ...buildCommonOptions(),
+            headers: streamHeaders,
           }),
         }),
       }),

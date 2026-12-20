@@ -22,6 +22,59 @@ describe("TrpcTiming", () => {
     vi.clearAllMocks();
   });
 
+  it.each(["training", "activity-detail", "hidden", "other"] as const)(
+    "serializes PMC chart timing with the accepted screen hint %s",
+    async (trainingScreen) => {
+      vi.resetModules();
+      // Re-import to execute the module-level header allowlist for every mutation case.
+      const { TrpcTiming: RequestTiming } = await import("./trpc-timing.ts");
+      const timing = new RequestTiming(trainingScreen);
+      const state: ProcedureTiming = {
+        path: "pmc.chart",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing,
+        pmcChart: {
+          parametersMs: 1,
+          countMs: 2,
+          activitiesMs: 3,
+          visibilityMs: 4,
+          powerMs: 5,
+          currentThresholdMs: 6,
+          buildMs: 7,
+        },
+      };
+      timing.procedureStarted(state);
+      timing.recordProcedure(state, true);
+      timing.finish(state.startedAt, 1000);
+
+      const requestRecord = vi.mocked(logger.info).mock.calls[0]?.[1];
+      expect(requestRecord).toMatchObject({ trainingScreen });
+      const procedures = JSON.parse(String(requestRecord?.procedures));
+      expect(procedures[0].pmcChart).toEqual(state.pmcChart);
+    },
+  );
+
+  it.each([undefined, "unrecognized-string"] as const)(
+    "omits a missing or invalid training screen hint %s",
+    (trainingScreen) => {
+      const timing = new TrpcTiming(trainingScreen);
+      const state: ProcedureTiming = {
+        path: "pmc.chart",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing,
+      };
+      timing.procedureStarted(state);
+      timing.recordProcedure(state, true);
+      timing.finish(state.startedAt, 1000);
+
+      const record = vi.mocked(logger.info).mock.calls[0]?.[1];
+      expect(record).not.toHaveProperty("trainingScreen");
+      expect(JSON.stringify(record)).not.toContain("unrecognized-string");
+    },
+  );
+
   it("serializes numeric weekListV2 timing for a slow real calendar page", async () => {
     vi.useFakeTimers();
     const database = makeDatabase();
