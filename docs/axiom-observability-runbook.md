@@ -444,8 +444,9 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   This hint contains no URL, parameter, or identifier and does not prove a
   refetch or visible wait. Compare aggregate PostHog
   `client_display_wait` observations for `training-chart` and
-  `training-weekly-volume` above 100 ms to distinguish initial waiting,
-  background refresh, and inactive work. Do not join client events to
+  `training-weekly-volume` above 100 ms. `waiting` means focused without usable
+  data, `refresh` means focused with usable data, and `inactive` means unfocused.
+  Focus changes can split an ongoing fetch. Do not join client events to
   individual server requests. See the [PMC repository](../packages/server/src/repositories/pmc-repository.ts),
   [tRPC request handler](../packages/server/src/trpc.ts),
   [web tRPC client](../packages/web/src/lib/trpc.ts),
@@ -513,9 +514,20 @@ within the same trace and procedure. A repeated stage may be ambiguous.
 
 After a committed [activity merge](../packages/server/src/routers/activity.ts),
 compare `activity.merge.timing` with `trpc.slow_request` on the same trace.
-In `attributes.custom`, `transactionMs` includes the write fence and commit.
-`refreshSchedulingMs` measures cache invalidation and scheduling, even if
-scheduling times out. The server does not wait for the worker to finish.
+The application adds only numeric durations to the existing log. In
+`attributes.custom`, `transactionEntryMs` includes connection acquisition and
+`BEGIN`, ending before fence SQL. `fenceMs` measures from transaction entry to
+the merge operation after the account-erasure fence. `groupLockMs` includes
+repository setup and the merge lock query. `visibleSelectionMs`, `membersMs`, `writesMs`,
+and `aliasesMs` attribute their repository stages. `decisionMs` covers mixed-type
+preview or same-type stored decisions.
+`completionMs` measures from completion of alias work through transaction
+resolution. `transactionMs` independently measures the full transaction,
+including entry, fence, repository work, and commit. `refreshSchedulingMs`
+measures cache invalidation and scheduling, even if scheduling times out. The
+server does not wait for the worker to finish. The record contains no activity
+identifiers or raw data. Transaction stage durations are rounded independently
+and exclude `refreshSchedulingMs`, so their sum may differ from `transactionMs`.
 
 ### Activity Detail chart reads
 

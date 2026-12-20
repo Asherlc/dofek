@@ -1189,12 +1189,21 @@ describe("ActivityRepository", () => {
           manual_merge_canonical_type: null,
         },
       ]);
+      const mark = vi.fn();
 
-      await expect(repo.mergeActivities([laterId, earlierId])).resolves.toEqual({
+      await expect(repo.mergeActivities([laterId, earlierId], undefined, mark)).resolves.toEqual({
         groupId: earlierId,
         memberActivityIds: [laterId, earlierId],
         affectedGroupIds: [laterId, earlierId],
       });
+      expect(mark.mock.calls.map(([stage]) => stage)).toEqual([
+        "groupLockMs",
+        "visibleSelectionMs",
+        "decisionMs",
+        "membersMs",
+        "writesMs",
+        "aliasesMs",
+      ]);
 
       const calls = execute.mock.calls.map(([query]) => dialect.sqlToQuery(query));
       expect(
@@ -1311,10 +1320,19 @@ describe("ActivityRepository", () => {
           },
         ],
       );
+      const mark = vi.fn();
 
       await expect(
-        repo.mergeActivities([importedId, recordingId], originalActivityId),
+        repo.mergeActivities([importedId, recordingId], originalActivityId, mark),
       ).resolves.toMatchObject({ groupId: recordingId });
+      expect(mark.mock.calls.map(([stage]) => stage)).toEqual([
+        "groupLockMs",
+        "visibleSelectionMs",
+        "decisionMs",
+        "membersMs",
+        "writesMs",
+        "aliasesMs",
+      ]);
       expect(
         execute.mock.calls
           .map(([query]) => dialect.sqlToQuery(query).sql)

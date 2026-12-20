@@ -6,7 +6,7 @@ import type { AccessWindow } from "../billing/entitlement.ts";
 import type { ActivityMetricSourceSelection } from "../contracts/activity-metric-sources.ts";
 import { BaseRepository } from "../lib/base-repository.ts";
 import type { RangeDays } from "../lib/date-window.ts";
-import { dateStringSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import { timestampStringSchema } from "../lib/typed-sql.ts";
 import { logger } from "../logger.ts";
 import type { ActivityRow } from "../models/activity.ts";
 import { activeProcedure } from "../trpc-timing.ts";
@@ -24,32 +24,30 @@ import {
 } from "./activity-local-date.ts";
 import {
   type ActivityIdResolution,
+  type ActivityMergeStage,
   activityCalendarContextSchema,
   activityDetailRowSchema,
   activityIdResolutionSchema,
+  activityMergeStoredDecisionSchema,
   activitySensorWindowRowSchema,
   groupedActivityDetailRowSchema,
+  mergePreviewRowSchema,
+  type normalizedPowerSampleSchema,
+  type powerCurveSampleSchema,
+  type vo2MaxEstimateSchema,
 } from "./activity-repository-schemas.ts";
 import type { StreamPoint } from "./activity-sensor-repository.ts";
 import { ActivitySensorRepository } from "./activity-sensor-repository.ts";
 import type { ActivitySensorReadStore, ActivitySensorWindow } from "./activity-sensor-types.ts";
 import { withActivitySummaries } from "./activity-summary-enrichment.ts";
-
-export type { ActivitySensorQueryOptions, ActivitySensorWindow } from "./activity-sensor-types.ts";
-
 import { ActivityVisibilityRepository } from "./activity-visibility-repository.ts";
+
+export type { ActivityMergeStage } from "./activity-repository-schemas.ts";
+export type { ActivitySensorQueryOptions, ActivitySensorWindow } from "./activity-sensor-types.ts";
 
 function activityNotFoundError(): TRPCError {
   return new TRPCError({ code: "NOT_FOUND", message: "Activity not found" });
 }
-
-const mergePreviewRowSchema = z.object({
-  original_group_id: z.string(),
-  original_activity_id: z.string(),
-  source_name: z.string(),
-  activity_type: z.string(),
-  covers_selection: z.boolean(),
-});
 
 export interface ActivityMergePreview {
   readonly originalGroupId: string;
@@ -57,28 +55,6 @@ export interface ActivityMergePreview {
   readonly sourceName: string;
   readonly activityType: string;
 }
-
-const powerCurveSampleSchema = z.object({
-  activity_id: z.string(),
-  activity_date: z.string(),
-  power: z.coerce.number(),
-  interval_s: z.coerce.number(),
-});
-
-const normalizedPowerSampleSchema = z.object({
-  activity_id: z.string(),
-  activity_date: z.string(),
-  activity_name: z.string().nullable(),
-  power: z.coerce.number(),
-  interval_s: z.coerce.number(),
-});
-
-const vo2MaxEstimateSchema = z.object({
-  activity_id: z.string(),
-  activity_date: dateStringSchema,
-  method: z.string(),
-  vo2max: z.coerce.number(),
-});
 
 type ActivitySensorWindowRequest = {
   resolution: Promise<ActivityIdResolution | null>;
@@ -898,6 +874,7 @@ export class ActivityRepository extends BaseRepository {
   async mergeActivities(
     activityIds: string[],
     originalActivityId?: string,
+    mark?: (stage: ActivityMergeStage) => void,
   ): Promise<{ groupId: string; memberActivityIds: string[]; affectedGroupIds: string[] }> {
     const ids = [...new Set(activityIds.map((id) => id.toLowerCase()))];
     if (ids.length < 2) {
@@ -910,6 +887,7 @@ export class ActivityRepository extends BaseRepository {
     await this.db.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${`activity-groups:${this.userId}`}, 0))`,
     );
+    mark?.("groupLockMs");
     const selected = await this.query(
       z.object({ id: z.string(), canonical_type: z.string(), started_at: timestampStringSchema }),
       sql`SELECT id::text AS id, canonical_type::text AS canonical_type, started_at::text AS started_at
@@ -919,6 +897,7 @@ export class ActivityRepository extends BaseRepository {
             sql`, `,
           )}) ${this.timestampAccessPredicate(sql`started_at`)}`,
     );
+    mark?.("visibleSelectionMs");
     if (selected.length !== ids.length) {
       throw new TRPCError({
         code: "PRECONDITION_FAILED",
@@ -980,10 +959,7 @@ export class ActivityRepository extends BaseRepository {
     let manualMergeCanonicalType: string | null = null;
     if (!mixedTypes) {
       const storedDecisions = await this.query(
-        z.object({
-          confirmed_recording_activity_id: z.guid().nullable(),
-          manual_merge_canonical_type: z.string().nullable(),
-        }),
+        activityMergeStoredDecisionSchema,
         sql`SELECT effective_group.confirmed_recording_activity_id,
           ag.manual_merge_canonical_type::text AS manual_merge_canonical_type
         FROM fitness.activity_group AS ag
@@ -1005,6 +981,7 @@ export class ActivityRepository extends BaseRepository {
         manualMergeCanonicalType = retained.canonical_type;
       }
     }
+    mark?.("decisionMs");
     const members = await this.query(
       z.object({ id: z.string() }),
       sql`SELECT id::text AS id
@@ -1015,6 +992,7 @@ export class ActivityRepository extends BaseRepository {
         )})`,
     );
     const memberActivityIds = members.map((row) => row.id);
+    mark?.("membersMs");
     await this.db.execute(sql`UPDATE fitness.activity SET group_id = ${retained.id}::uuid
       WHERE user_id = ${this.userId}::uuid
         AND group_id IN (${sql.join(
@@ -1033,6 +1011,7 @@ export class ActivityRepository extends BaseRepository {
           WHERE user_id = ${this.userId}::uuid AND id = ${retained.id}::uuid`,
       );
     }
+    mark?.("writesMs");
     for (const retiredId of groupIds.filter((id) => id !== retained.id)) {
       await this.db.execute(sql`UPDATE fitness.activity_group_alias SET group_id = ${retained.id}::uuid
         WHERE user_id = ${this.userId}::uuid AND group_id = ${retiredId}::uuid`);
@@ -1040,6 +1019,7 @@ export class ActivityRepository extends BaseRepository {
         VALUES (${retiredId}::uuid, ${retained.id}::uuid, ${this.userId}::uuid, 'merge')
         ON CONFLICT (alias_id) DO UPDATE SET group_id = excluded.group_id`);
     }
+    mark?.("aliasesMs");
     return { groupId: retained.id, memberActivityIds, affectedGroupIds: groupIds };
   }
 }

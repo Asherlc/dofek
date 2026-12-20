@@ -8,6 +8,20 @@
 - **Synthetic validation.** In the matched range suite, excluding retries, median elapsed chart reads fell from 434 to 95 ms (14 each) and wake reads from 323 to 93.5 ms (two each). Median query analysis fell from 328.8 to 57.7 ms for chart and 264.3 to 46.3 ms for wake. Host load varied, so these results do not establish a production speedup.
 - **Follow-up.** After release, compare mobile Sleep visible waits and ClickHouse query analysis for the same reads.
 
+## 2026-12-20 (UTC) — Activity merge latency attribution unresolved
+
+- **Evidence and impact.** At 03:26:21 UTC, one successful activity merge
+  action took 305 ms. Its procedure duration was 300 ms.
+  `transactionMs` was 287 ms and `refreshSchedulingMs` was 12 ms. No matching
+  sampled trace was available. User impact is unknown.
+- **Cause.** Unresolved. The available timing did not attribute the transaction
+  duration to its entry, account-erasure fence, repository stages, or completion.
+- **Change and follow-up.** Add fixed numeric transaction-entry, fence,
+  repository-stage, and completion durations to `activity.merge.timing` without
+  changing merge behavior. After release, compare the new stages with the
+  procedure and transaction durations. See the
+  [Axiom observability runbook](axiom-observability-runbook.md).
+
 ## 2026-12-20 (UTC) — Training chart and weekly volume shared a slow mixed batch
 
 - **Symptoms and impact.** At 01:00:44 UTC, `trpc.slow_request` recorded a
@@ -263,6 +277,12 @@ After release, compare handler times and foreground Overview waits.
   `upload_response` for a matching 409. For `cloudflare_dns_1001`,
   investigate DNS. Use the label as a clue. It cannot explain earlier
   incidents. Oversized transport errors omit the field.
+
+## 2026-12-20 (UTC) — Climbing strengths ranked unrelated activity groups
+
+- **Evidence.** At 01:00:43 UTC, a Training batch took 4,569 ms. Climbing strengths took 4,552 ms. Four later reads took 300–849 ms. A [PostgreSQL integration test](../packages/server/src/repositories/climbing-strengths-repository.integration.test.ts) reproduced two rows entering the `ranked` CTE when the selected window has one. An older unrelated activity was included. Production impact is unverified.
+- **Change.** Climbing strengths now selects activity groups with `fitness.activity_groups_in_window` for its date range. The shared CTE keeps its existing default source for other callers. Log enrichment is unchanged.
+- **Follow-up.** After deployment, compare PostgreSQL child durations. Ranked input counts are available only from local query plans.
 
 ## 2026-12-14 (UTC) — Climbing log attachment lacked a phase breakdown
 
