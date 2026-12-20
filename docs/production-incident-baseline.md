@@ -1,5 +1,11 @@
 # Production Incident Baseline
 
+## 2026-12-20 (UTC) — `climbing.strengths` request timing
+
+- **Evidence and impact.** At 01:00:43 UTC, a mixed batch took 4,569 ms and was followed by 58 slow standalone calls. This pattern is consistent with polling. User impact is unknown.
+- **Cause.** Unknown. The observations do not establish whether polling caused the elapsed time or a visible wait.
+- **Signal and follow-up.** Add the `climbing-strengths` surface to client `client_display_wait`. After release, compare aggregate duration buckets over 100 ms for waiting, refresh, and inactive states in mobile Axiom and web PostHog against the slow calls. No remediation or latency improvement is claimed.
+
 ## 2026-12-18 (UTC) — Activity chart read phases were not separated
 
 - **Symptoms and impact.** At 16:37:52 UTC, `trpc.slow_request` recorded a 1,469 ms request with an `activity.stream` procedure, 3 ms of queue time, and 1,179 ms inside the procedure after queue admission. The chart store timer was 1,184 ms. This does not establish a user-visible wait.

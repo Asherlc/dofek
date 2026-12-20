@@ -569,6 +569,7 @@ describe("StrainScreen", () => {
       }),
       expect.objectContaining({ context: "Climbing strengths" }),
     );
+    expect(lastCallFor("climbing-strengths")?.[2]).toBe(false);
     rerender(<StrainScreen />);
     expect(mockCaptureException).toHaveBeenCalledOnce();
     expect(screen.queryByRole("button", { name: /^Slab:/ })).toBeNull();
@@ -1194,12 +1195,22 @@ describe("StrainScreen", () => {
   it("ignores training display waits for unselected sections", async () => {
     const { TrainingAnalysis } = await import("../../app/strain");
     mockUseDisplayWait.mockClear();
-    render(<TrainingAnalysis section="running" isFocused />);
+    const { rerender } = render(<TrainingAnalysis section="running" isFocused />);
 
     expect(lastCallFor("training")?.[0]).toBe("training");
     expect(lastCallFor("training")?.[1]).toBeUndefined();
     expect(lastCallFor("training-load")?.[0]).toBe("training-load");
     expect(lastCallFor("training-load")?.[1]).toBeUndefined();
+    expect(lastCallFor("climbing-strengths")?.[1]).toBeUndefined();
+
+    mockQueryState.timeRangePreference.isHydrated = false;
+    rerender(<TrainingAnalysis section="climbing" isFocused />);
+    expect(lastCallFor("climbing-strengths")?.[1]).toBeUndefined();
+
+    mockQueryState.timeRangePreference.isHydrated = true;
+    rerender(<TrainingAnalysis section="climbing" isFocused />);
+    expect(lastCallFor("climbing-strengths")?.[1]).toMatchObject(mockStrengthsState);
+    expect(lastCallFor("climbing-strengths")?.[2]).toBe(true);
   });
 });
 

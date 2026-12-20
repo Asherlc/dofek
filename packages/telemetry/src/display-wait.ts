@@ -28,6 +28,7 @@ const SHORT_WAIT_SURFACES = [
   "training",
   "training-load",
   "nutrition",
+  "climbing-strengths",
 ] as const;
 
 type ShortWaitSurface = (typeof SHORT_WAIT_SURFACES)[number];
