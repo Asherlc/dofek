@@ -655,6 +655,12 @@ live release, and the canonical web-stack is available if HCP is unavailable.
 - **Change.** The existing terminal log adds rounded milliseconds only for stages reached. Access covers setup through the access window, repository time includes visibility and any second lookup, and preparation includes optional enrichment and formatting. An abort measures through disconnect. The shared error handler reports failures once without the previous filter details. Search behavior is unchanged.
 - **Next check.** After release, filter `dofek-logs` to `mcp.request` for `search_activities` on the new build. Compare `search_access_ms`, `search_repository_ms` and `search_prepare_ms` against `tool_ms` under `attributes.custom` on the next slow completion. Investigate the largest stage before tuning. These timings alone cannot identify a particular query.
 
+## 2026-12-20 (UTC) — MCP activity details lacked timing inside the tool
+
+- **Evidence.** At 03:27:52 UTC, Axiom `dofek-logs` recorded a `mcp.request` for one successful `get_activity_details` call on release `d0e3736`. It took 563 ms over HTTP, with a 562 ms `mcp.request` duration and a 519 ms callback duration. Recorded queue waits were each below 1 ms. Connected apps waited for the reply. No child timings were available, so the slow stage and root cause remain unknown. The report covered one completion in the preceding 48 hours.
+- **Instrumentation.** The existing request timing now records rounded durations for activity lookup, grade preference, the three parallel detail reads, and response preparation. The terminal snapshot reports only reads that have settled by then, including rejected reads. No request values or error text are retained.
+- **Next check.** On the next slow completion after release, compare `details_lookup_ms`, `details_preference_ms`, `details_strength_ms`, `details_climbing_ms`, `details_finger_loading_ms`, and `details_prepare_ms` with `tool_ms`. The parallel read durations overlap and must not be summed. Investigate the largest stage. No speed claim is established by the existing evidence.
+
 ## 2026-12-15 (UTC) — MCP authorize lacked navigation and CIMD fetch breakdown
 
 - **Symptoms.** Slow `/authorize` starts on release `3d96bacbb` could not be attributed: no timing event was live to separate local storage, issuer processing, and the outbound CIMD metadata fetch, nor browser navigation from programmatic automation.
