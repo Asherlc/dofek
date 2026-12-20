@@ -39821,6 +39821,28 @@ Proposed checklist improvement: run the actual CI [Squawk checks](https://squawk
 - **Validation and retrospective:** Native CTest passed four targets and the adapter passed 33 tests. The exact retained original recovered 8,675 complete records and 89 device observations, with its hash unchanged. Importer/model/repository checks passed 167 unit tests; real Postgres passed 20 activity tests and two provider-upsert tests. The additive migration was applied only to verified loopback Postgres; root/server/web/mobile typechecks passed after fixture corrections. Retained originals enabled exact reproduction and exposed footer and damaged-chain risks in naive recovery. For similar work, use systematic debugging and native protocol tests; proposed FIT runbook wording: “Count only messages completed before the declared data boundary, retain the original, and distinguish successful recovery from complete source integrity.” No retry, timeout, or resource-limit increase was introduced.
 
 The full unit/mobile tier on recovery commit `a0403de` passed 1,468 files and 24,381 tests, with two files and 19 tests skipped, in 998.34 seconds using stock `--maxWorkers 1`; the process exited zero. After merging main's canonical Expo alignment, frozen installation, full lint, root/server/web/mobile typechecks, Expo dependency validation, 371 focused tests, and the one-worker mobile tier (209 files, 2,145 tests) all passed. The reviewed recovery diff outside this incident entry is unchanged. Visual and native screen-reader runtime checks remain unverified because browser automation timed out and neither browser had a usable GUI window. No production release or replay is claimed.
+## 2026-12-19 (UTC) — DOFEK-SERVER-9X activity image discovery deadlock
+
+- **Symptoms and impact.** On release `d0e3736`, a photo discovery failed during
+  sync once at 22:30:26 UTC. Broader impact is unknown.
+- **Evidence and cause.** The PostgreSQL log at 22:30:05 UTC reported
+  `deadlock detected`. Activity image discovery locked its activity row and
+  waited in `reject_account_erasure_write`. The sync writer held the account
+  lock and waited to check its foreign key against the locked activity. This
+  matches the opposing lock order in [`activity-images.ts`](../src/db/activity-images.ts)
+  and [`write-metric-stream.ts`](../src/metric-stream/write-metric-stream.ts).
+  PostgreSQL documents that row-level locks can conflict and that transactions
+  can deadlock when acquiring locks in inconsistent orders
+  ([explicit locking](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-DEADLOCKS)).
+- **Fix and reproduction.** Activity image discovery and completion now acquire
+  the account write fence before locking owner rows. The integration regressions
+  reproduced the lock cycle for both operations with PostgreSQL `40P01` before
+  the fix. The tests are in
+  [`activity-images.integration.test.ts`](../src/db/activity-images.integration.test.ts).
+- **Follow-up.** The fix has not been verified in production. After release,
+  check for recurrence and assess the affected sync scope. No deployment or
+  production recovery is claimed.
+
 ## 2026-11-11 — Activity-image claim deadlock investigation (unresolved)
 
 - **Failure / impact:** [DOFEK-SERVER-7E](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-7E) still records two production failures, at November 2 23:14:00 UTC and November 3 05:22:40 UTC. The failed operation is `UPDATE fitness.activity_image_work SET state='processing',attempts=attempts+1,processing_at=now() WHERE id=$1::uuid AND state IN ('pending','retryable_failure') AND available_at<=now() RETURNING id`; the underlying fatal error is `deadlock detected`. Read-only inspection on November 11 found both exact work IDs (`196df471-e2ed-4afe-9fbb-ded57de2788a` and `0b542948-0289-4096-b95a-79058a0c2f12`) stored with one attempt and no processing timestamp or error code. That establishes eventual acquisition, not removal of the deadlock cause.
