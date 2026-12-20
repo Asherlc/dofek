@@ -185,7 +185,7 @@ describe("mcpToolTiming", () => {
     timing.climbing_logs_ms = 17;
     timing.endedAt = 30;
 
-    expect(mcpToolTiming(server, 0, 30)).toEqual({
+    expect(mcpToolTiming(server, 0, 30)).toStrictEqual({
       pre_tool_ms: 0,
       tool_ms: 30,
       post_tool_ms: 0,
@@ -197,7 +197,7 @@ describe("mcpToolTiming", () => {
     const separateTiming = startMcpToolTiming(separateServer);
     separateTiming.endedAt = 10;
     const separateRequest = mcpToolTiming(separateServer, 0, 10);
-    expect(separateRequest).toEqual({ pre_tool_ms: 0, tool_ms: 10, post_tool_ms: 0 });
+    expect(separateRequest).toStrictEqual({ pre_tool_ms: 0, tool_ms: 10, post_tool_ms: 0 });
     expect(JSON.stringify(separateRequest)).not.toContain("climbing_");
   });
 

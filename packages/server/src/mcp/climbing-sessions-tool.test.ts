@@ -2,6 +2,7 @@ import type { ClimbingResponseVersion } from "@dofek/training/climbing-log-respo
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mcpToolTiming } from "./request-telemetry.ts";
 import {
   climbingSessionDetail,
   attachedRockClimbingObservationFixture as observation,
@@ -363,5 +364,45 @@ describe("get_climbing_sessions context", () => {
     });
     expect(mocks.getActivityLogEntriesByActivityIds).toHaveBeenCalledWith(["activity-1"]);
     expect(mocks.getAttachedRockObservations).toHaveBeenCalledWith("2026-09-01", "2026-09-30");
+  });
+  it("records exact elapsed times for the completed climbing session reads", async () => {
+    let now = 100;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      mocks.listRange.mockImplementationOnce(async () => {
+        now += 5;
+        return [
+          {
+            id: "10000000-0000-4000-8000-000000000001",
+            avg_hr: null,
+            ended_at: null,
+            started_at: "2026-09-29T10:00:00Z",
+            name: null,
+            canonical_type: "climbing",
+          },
+        ];
+      });
+      mocks.getActivityLogEntriesByActivityIds.mockImplementationOnce(async () => {
+        now += 11;
+        return new Map([["10000000-0000-4000-8000-000000000001", []]]);
+      });
+      mocks.getAttachedRockObservations.mockImplementationOnce(async () => {
+        now += 17;
+        return [];
+      });
+
+      await callTool(4);
+      if (!server) throw new Error("Expected MCP server after tool call");
+      expect(mcpToolTiming(server, 100, now)).toStrictEqual({
+        pre_tool_ms: 0,
+        tool_ms: 33,
+        post_tool_ms: 0,
+        climbing_list_ms: 5,
+        climbing_logs_ms: 11,
+        climbing_observations_ms: 17,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

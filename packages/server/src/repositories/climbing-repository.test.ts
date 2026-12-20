@@ -2,7 +2,23 @@ import type { ClimbingFilters } from "@dofek/training/climbing-filters";
 import type { ClimbingGradePreference } from "@dofek/training/climbing-grades";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it, vi } from "vitest";
+import type { ClimbingLogEntryDetail } from "../contracts/climbing-log-contracts.ts";
 import { ClimbingRepository } from "./climbing-repository.ts";
+import {
+  climbingClimbFixture,
+  climbingLogDatabaseFixture,
+  climbingLogEntryFixture,
+} from "./climbing-test-helpers.ts";
+
+const climbingUserId = "20000000-0000-4000-8000-000000000002";
+
+function activityLogDetail(
+  id: string,
+  activityId: string,
+  overrides: Partial<ClimbingLogEntryDetail> = {},
+): ClimbingLogEntryDetail {
+  return climbingLogEntryFixture({ id, userId: climbingUserId, activityId, ...overrides });
+}
 
 function repository(rows: Record<string, unknown>[], preference?: ClimbingGradePreference) {
   return new ClimbingRepository(
@@ -410,4 +426,165 @@ describe("ClimbingRepository access-policy wiring", () => {
       expect(query.params.filter((value) => value === endDateExclusive)).toHaveLength(2);
     },
   );
+});
+
+describe("ClimbingRepository batched activity log entries", () => {
+  it("skips empty selections and uses one detail lookup for a single activity", async () => {
+    const execute = vi.fn();
+    const repo = new ClimbingRepository({ execute }, climbingUserId, "UTC");
+    await expect(repo.getActivityLogEntriesByActivityIds([])).resolves.toEqual(new Map());
+    expect(execute).not.toHaveBeenCalled();
+
+    const activityId = "10000000-0000-4000-8000-000000000001";
+    const detail = activityLogDetail("20000000-0000-4000-8000-000000000011", activityId);
+    execute.mockResolvedValueOnce([climbingLogDatabaseFixture(detail)]);
+    const single = await repo.getActivityLogEntriesByActivityIds([activityId]);
+    expect(single.get(activityId)?.map((entry) => entry.toDetail())).toMatchObject([
+      { id: detail.id, activityId },
+    ]);
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it("returns only existing empty groups when other requested groups are missing", async () => {
+    const execute = vi.fn().mockResolvedValue([
+      {
+        activityId: "10000000-0000-4000-8000-000000000002",
+        memberActivityIds: [],
+      },
+    ]);
+    const repo = new ClimbingRepository({ execute }, climbingUserId, "UTC");
+    await expect(
+      repo.getActivityLogEntriesByActivityIds([
+        "10000000-0000-4000-8000-000000000001",
+        "10000000-0000-4000-8000-000000000002",
+      ]),
+    ).resolves.toEqual(new Map([["10000000-0000-4000-8000-000000000002", []]]));
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it("uses two reads for groups without location peers and keeps a logless group empty", async () => {
+    const groupWithLog = "10000000-0000-4000-8000-000000000011";
+    const emptyGroup = "10000000-0000-4000-8000-000000000012";
+    const activityWithLog = "11000000-0000-4000-8000-000000000011";
+    const emptyActivity = "11000000-0000-4000-8000-000000000012";
+    const indoorClimb = {
+      ...climbingClimbFixture("boardsesh"),
+      setting: "indoor" as const,
+      areaPath: [],
+    };
+    const detail = activityLogDetail("20000000-0000-4000-8000-000000000021", activityWithLog, {
+      providerId: "boardsesh",
+      climb: indoorClimb,
+      areaPath: [],
+    });
+    const execute = vi
+      .fn()
+      .mockResolvedValueOnce([
+        { activityId: groupWithLog, memberActivityIds: [activityWithLog] },
+        { activityId: emptyGroup, memberActivityIds: [emptyActivity] },
+      ])
+      .mockResolvedValueOnce([climbingLogDatabaseFixture(detail)]);
+    const repo = new ClimbingRepository({ execute }, climbingUserId, "UTC");
+
+    const result = await repo.getActivityLogEntriesByActivityIds([groupWithLog, emptyGroup]);
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(result.get(groupWithLog)?.map((entry) => entry.toDetail().id)).toEqual([detail.id]);
+    expect(result.get(emptyGroup)).toEqual([]);
+  });
+
+  it("groups sorted details, keeps empty groups, and resolves only matching requested peers", async () => {
+    const groupA = "10000000-0000-4000-8000-000000000001";
+    const groupEmpty = "10000000-0000-4000-8000-000000000002";
+    const groupPeer = "10000000-0000-4000-8000-000000000003";
+    const groupB = "10000000-0000-4000-8000-000000000004";
+    const activityA = "11000000-0000-4000-8000-000000000001";
+    const activityEmpty = "11000000-0000-4000-8000-000000000002";
+    const activityPeer = "11000000-0000-4000-8000-000000000003";
+    const activityB = "11000000-0000-4000-8000-000000000004";
+    const area = {
+      id: "30000000-0000-4000-8000-000000000001",
+      userId: climbingUserId,
+      providerId: "boardsesh",
+      externalId: "source-area",
+      name: "Peer Area A",
+      parentAreaId: null,
+      coordinates: { latitude: 11, longitude: 21 },
+    };
+    const indoorClimb = {
+      ...climbingClimbFixture("boardsesh"),
+      setting: "indoor" as const,
+      areaPath: [],
+    };
+    const targetAFirst = activityLogDetail("20000000-0000-4000-8000-000000000011", activityA, {
+      providerId: "boardsesh",
+      climb: indoorClimb,
+      areaPath: [],
+      raw: { sessionId: "session-a" },
+    });
+    const targetASecond = activityLogDetail("20000000-0000-4000-8000-000000000012", activityA, {
+      providerId: "boardsesh",
+      climb: indoorClimb,
+      areaPath: [],
+      raw: { sessionId: "session-a" },
+    });
+    const requestedPeer = activityLogDetail("20000000-0000-4000-8000-000000000013", activityPeer, {
+      providerId: "boardsesh",
+      climb: { ...indoorClimb, areaPath: [area] },
+      areaPath: [area],
+      raw: { sessionId: "session-a" },
+    });
+    const targetB = activityLogDetail("20000000-0000-4000-8000-000000000014", activityB, {
+      providerId: "boardsesh",
+      climb: indoorClimb,
+      areaPath: [],
+      raw: { sessionId: "session-b" },
+    });
+    const unrelatedPeer = activityLogDetail(
+      "20000000-0000-4000-8000-000000000015",
+      "11000000-0000-4000-8000-000000000005",
+      {
+        providerId: "boardsesh",
+        climb: {
+          ...indoorClimb,
+          areaPath: [{ ...area, id: "30000000-0000-4000-8000-000000000002", name: "Peer Area B" }],
+        },
+        areaPath: [{ ...area, id: "30000000-0000-4000-8000-000000000002", name: "Peer Area B" }],
+        raw: { sessionId: "session-b" },
+      },
+    );
+    const execute = vi
+      .fn()
+      .mockResolvedValueOnce([
+        { activityId: groupA, memberActivityIds: [activityA] },
+        { activityId: groupEmpty, memberActivityIds: [activityEmpty] },
+        { activityId: groupPeer, memberActivityIds: [activityPeer] },
+        { activityId: groupB, memberActivityIds: [activityB] },
+      ])
+      .mockResolvedValueOnce(
+        [targetASecond, targetAFirst, requestedPeer, targetB].map(climbingLogDatabaseFixture),
+      )
+      .mockResolvedValueOnce(
+        [targetAFirst, targetB, requestedPeer, unrelatedPeer].map(climbingLogDatabaseFixture),
+      );
+    const repo = new ClimbingRepository({ execute }, climbingUserId, "UTC");
+
+    const result = await repo.getActivityLogEntriesByActivityIds([
+      groupA,
+      groupEmpty,
+      groupPeer,
+      groupB,
+    ]);
+
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect([...result.keys()]).toEqual([groupA, groupEmpty, groupPeer, groupB]);
+    expect(result.get(groupA)?.map((entry) => entry.toDetail().id)).toEqual([
+      targetAFirst.id,
+      targetASecond.id,
+    ]);
+    expect(result.get(groupEmpty)).toEqual([]);
+    expect(result.get(groupPeer)?.[0]?.toDetail().mapLocation?.name).toBe("Peer Area A");
+    expect(result.get(groupA)?.[0]?.toDetail().mapLocation?.name).toBe("Peer Area A");
+    expect(result.get(groupB)?.[0]?.toDetail().mapLocation?.name).toBe("Peer Area B");
+  });
 });
