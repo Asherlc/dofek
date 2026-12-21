@@ -893,7 +893,14 @@
     },
     {
       "filename": "packages/climbing-catalogue/src/vertical-life.ts",
-      "words": ["Zlaggables"]
+      "words": ["Zlaggables", "cruxy", "rebolted"]
+    },
+    {
+      "filename": [
+        "packages/climbing-catalogue/src/ticks.ts",
+        "packages/climbing-catalogue/src/ticks.test.ts"
+      ],
+      "words": ["leadstyle"]
     },
     {
       "filename": "packages/climbing-catalogue/src/kaya.test.ts",
