@@ -288,6 +288,12 @@ After release, compare handler times and foreground Overview waits.
   investigate DNS. Use the label as a clue. It cannot explain earlier
   incidents. Oversized transport errors omit the field.
 
+## 2026-12-20 (UTC) — `climbing.strengths` request timing
+
+- **Evidence and impact.** Axiom `dofek-logs` [`trpc.slow_request`](axiom-observability-runbook.md#slow-trpc-requests) filtered to `climbing.strengths` from Dec 20 01:00:43 UTC inclusive to 01:06:39 exclusive showed a mixed batch taking 4,569 ms, followed by 58 slow standalone calls. This pattern is consistent with polling. User impact is unknown.
+- **Cause.** Unknown. The observations do not establish whether polling caused the elapsed time or a visible wait.
+- **Signal and follow-up.** Add the `climbing-strengths` surface to client `client_display_wait`. After release, compare aggregate duration buckets over 100 ms for waiting, refresh, and inactive states in mobile Axiom and web PostHog against the slow calls. No remediation or latency improvement is claimed.
+
 ## 2026-12-20 (UTC) — Climbing strengths ranked unrelated activity groups
 
 - **Evidence.** At 01:00:43 UTC, a Training batch took 4,569 ms. Climbing strengths took 4,552 ms. Four later reads took 300–849 ms. A [PostgreSQL integration test](../packages/server/src/repositories/climbing-strengths-repository.integration.test.ts) reproduced two rows entering the `ranked` CTE when the selected window has one. An older unrelated activity was included. Production impact is unverified.

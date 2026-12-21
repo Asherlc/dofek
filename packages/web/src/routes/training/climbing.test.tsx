@@ -19,6 +19,9 @@ const findingsQuery = vi.hoisted(() => vi.fn());
 const findingsRefetch = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const trainingDaysState = vi.hoisted<{ days: number | null }>(() => ({ days: 90 }));
 const queryDate = vi.hoisted(() => ({ value: "2026-10-26" }));
+const displayWait = vi.hoisted(() => vi.fn());
+
+vi.mock("../../hooks/useDisplayWait.ts", () => ({ useDisplayWait: displayWait }));
 
 vi.mock("../../hooks/useTodayQueryDate.ts", () => ({ useTodayQueryDate: () => queryDate.value }));
 
@@ -128,6 +131,19 @@ async function importClimbingTab() {
 }
 
 describe("ClimbingTab", () => {
+  it("tracks climbing strengths while loading", async () => {
+    const queryState = {
+      data: undefined,
+      isLoading: true,
+      isFetching: true,
+      error: null,
+    };
+    strengthsQuery.mockReturnValue(queryState);
+    const ClimbingTab = await importClimbingTab();
+    render(<ClimbingTab />);
+    expect(displayWait).toHaveBeenCalledWith("climbing-strengths", queryState, false);
+  });
+
   it("shows an attempt finding independently of the volume finding", async () => {
     findingsQuery.mockReturnValue({
       data: {
@@ -220,6 +236,7 @@ describe("ClimbingTab", () => {
     strengthsQuery.mockReturnValue(queryState);
     const ClimbingTab = await importClimbingTab();
     const { rerender } = render(<ClimbingTab />);
+    expect(displayWait).toHaveBeenCalledWith("climbing-strengths", queryState, true);
     const status = screen.getByText("Updating climbing…");
     fireEvent.click(screen.getByRole("button", { name: "Progress" }));
 
@@ -412,6 +429,7 @@ describe("ClimbingTab", () => {
     );
   });
   beforeEach(() => {
+    displayWait.mockReset();
     findingsQuery.mockReset().mockReturnValue({
       data: undefined,
       isLoading: false,
