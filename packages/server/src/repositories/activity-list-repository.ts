@@ -61,6 +61,8 @@ export interface CountVisibleInWindowInput {
 }
 
 interface CanonicalRangeOptions {
+  sensorStore: ActivitySensorReadStore;
+  authorized: { ids: string[]; keys: string[] };
   startDate: string;
   endDate: string;
   activityTypes?: string[];
@@ -229,6 +231,8 @@ export class ActivityListRepository extends BaseRepository {
     const queryPattern = escapedQuery ? `%${escapedQuery}%` : null;
     const normalizedCursor = normalizeUuidCursor(input.cursor);
     const options = {
+      sensorStore: this.#requireSensorStore(),
+      authorized: await this.#authorizedRows(),
       startDate: input.startDate,
       endDate: input.endDate,
       queryPattern,
@@ -270,7 +274,13 @@ export class ActivityListRepository extends BaseRepository {
     endDate: string,
     activityTypes?: string[],
   ): Promise<ActivityListItem[]> {
-    const rows = await this.#exactRangeRows({ startDate, endDate, activityTypes });
+    const rows = await this.#exactRangeRows({
+      sensorStore: this.#requireSensorStore(),
+      authorized: await this.#authorizedRows(),
+      startDate,
+      endDate,
+      activityTypes,
+    });
     const items: ActivityListItem[] = [];
     // Unbounded ranges can exceed ClickHouse's array-parameter field limit during
     // summary and route hydration, so keep the same bounded request width there.
@@ -331,6 +341,8 @@ export class ActivityListRepository extends BaseRepository {
   }
 
   async #exactRangeRows({
+    sensorStore,
+    authorized,
     startDate,
     endDate,
     activityTypes,
@@ -341,9 +353,7 @@ export class ActivityListRepository extends BaseRepository {
     provider,
     canonicalType,
   }: CanonicalRangeOptions) {
-    const sensorStore = this.#requireSensorStore();
     const endDateExclusive = dateWindowEndExclusiveString(endDate);
-    const authorized = await this.#authorizedRows();
     if (authorized.ids.length === 0 && !validateCursor) return [];
 
     const idFilter = chunkedInFilter(authorized.ids, "activity.activity_id", "activityIds", "UUID");

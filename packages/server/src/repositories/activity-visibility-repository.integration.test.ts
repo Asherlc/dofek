@@ -15,6 +15,10 @@ describe("activity visibility query work", () => {
   const visibleGroupId = randomUUID();
   const removedGroupId = randomUUID();
   const providerAbsentGroupId = randomUUID();
+  const historyGroupId = randomUUID();
+  const historyMemberId = randomUUID();
+  const firstVisibleMemberId = randomUUID();
+  const secondVisibleMemberId = randomUUID();
   const liveMemberId = randomUUID();
   const otherUserGroupId = randomUUID();
   const otherUserId = randomUUID();
@@ -29,11 +33,11 @@ describe("activity visibility query work", () => {
       (id, group_id, user_id, provider_id, external_id, canonical_type, provider_type,
         started_at, ended_at, local_time_source, start_utc_offset_minutes, deleted_at, provider_absent_at)
       VALUES
-        (${randomUUID()}, ${randomUUID()}, ${TEST_USER_ID}, 'activity-query-test', 'history',
+        (${historyMemberId}, ${historyGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'history',
           'climbing', 'climbing', '2020-01-01T05:00:00Z', '2020-01-01T06:00:00Z', 'unknown', NULL, NULL, NULL),
-        (${randomUUID()}, ${visibleGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'first',
+        (${firstVisibleMemberId}, ${visibleGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'first',
           'climbing', 'climbing', '2026-11-16T05:00:00Z', '2026-11-16T06:00:00Z', 'provider_offset', -420, NULL, NULL),
-        (${randomUUID()}, ${visibleGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'second',
+        (${secondVisibleMemberId}, ${visibleGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'second',
           'climbing', 'climbing', '2026-11-16T05:10:00Z', '2026-11-16T05:50:00Z', 'provider_offset', -420, NULL, NULL),
         (${randomUUID()}, ${removedGroupId}, ${TEST_USER_ID}, 'activity-query-test', 'removed',
           'climbing', 'climbing', '2026-11-15T05:00:00Z', '2026-11-15T06:00:00Z', 'unknown', NULL, now(), NULL),
@@ -91,13 +95,55 @@ describe("activity visibility query work", () => {
     expect(calls).toBe(0);
   });
 
-  it("fingerprints only the live members of a group with a provider-absent member", async () => {
-    const repository = new ActivityVisibilityRepository(context.db, TEST_USER_ID, "UTC");
+  it("ranks only this owner's live members and preserves all-history membership fingerprints", async () => {
+    const executeSpy = vi.spyOn(context.db, "execute");
+    try {
+      const repository = new ActivityVisibilityRepository(context.db, TEST_USER_ID, "UTC");
+      const rows = await repository.listVisibleActivityIdsWithMembershipKeys();
+      expect(rows.map((row) => row.id).sort()).toEqual(
+        [historyGroupId, visibleGroupId, providerAbsentGroupId].sort(),
+      );
+      const fingerprint = (groupId: string, memberIds: string[]) =>
+        createHash("sha256")
+          .update(`${groupId}:${memberIds.sort().join(",")}`, "utf8")
+          .digest("hex");
+      expect(rows.find((row) => row.id === historyGroupId)?.membershipKey).toBe(
+        fingerprint(historyGroupId, [historyMemberId]),
+      );
+      expect(rows.find((row) => row.id === visibleGroupId)?.membershipKey).toBe(
+        fingerprint(visibleGroupId, [firstVisibleMemberId, secondVisibleMemberId]),
+      );
+      expect(rows.find((row) => row.id === providerAbsentGroupId)?.membershipKey).toBe(
+        fingerprint(providerAbsentGroupId, [liveMemberId]),
+      );
+
+      const query = executeSpy.mock.calls[0]?.[0];
+      if (!query || typeof query === "string")
+        throw new Error("Expected membership visibility SQL");
+      const plan = await executeWithSchema(
+        context.db,
+        z.object({ "QUERY PLAN": z.string() }),
+        sql`EXPLAIN (ANALYZE, TIMING OFF) ${query}`,
+      );
+      const lines = plan.map((row) => row["QUERY PLAN"].trim());
+      const ranked = lines.indexOf("CTE ranked");
+      expect(ranked).toBeGreaterThanOrEqual(0);
+      expect(lines[ranked + 1]).toMatch(/actual rows=4(?:\.0+)? loops=1[)]/);
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+
+  it("applies limited entitlement to membership visibility", async () => {
+    const repository = new ActivityVisibilityRepository(context.db, TEST_USER_ID, "UTC", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-11-16",
+      endDateExclusive: "2026-11-17",
+    });
     const rows = await repository.listVisibleActivityIdsWithMembershipKeys();
-    const expected = createHash("sha256")
-      .update(`${providerAbsentGroupId}:${liveMemberId}`, "utf8")
-      .digest("hex");
-    expect(rows.find((entry) => entry.id === providerAbsentGroupId)?.membershipKey).toBe(expected);
+    expect(rows.map((row) => row.id)).toEqual([visibleGroupId]);
   });
 
   it("reads visible activity IDs once for the overview windows", async () => {

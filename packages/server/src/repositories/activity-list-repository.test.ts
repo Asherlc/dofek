@@ -94,7 +94,7 @@ describe("ActivityListRepository", () => {
         return Promise.resolve([{ activity_count: overrides.count ?? rows.length }]);
       }
       // PostgreSQL is only an ID authorization source for canonical serving.
-      if (compiledQuery.sql.includes("fitness.v_activity_group")) {
+      if (compiledQuery.sql.includes("membership_key")) {
         const ids =
           rows.length > 0
             ? rows.map((row) => String(row.id)).filter(Boolean)
@@ -646,7 +646,7 @@ describe("ActivityListRepository", () => {
       const fallback = withUnknownLocalTimeContext(
         searchRows(7, [15]).map((row) => ({ ...row, cursor_found: true })),
       );
-      const { repo, sensorStore } = makeRepository([], {
+      const { repo, execute, sensorStore } = makeRepository([], {
         queryResults: [[], fallback],
       });
       const cursor = "00000000-0000-0000-0000-000000000099";
@@ -660,6 +660,7 @@ describe("ActivityListRepository", () => {
       });
 
       expect(result).toEqual({ items: [], totalCount: 7, nextCursor: null });
+      expect(execute).toHaveBeenCalledTimes(1);
       expect(sensorStore.query).toHaveBeenCalledTimes(2);
       const firstParams = sensorStore.query.mock.calls[0]?.[2] ?? {};
       const fallbackParams = sensorStore.query.mock.calls[1]?.[2] ?? {};
@@ -678,7 +679,7 @@ describe("ActivityListRepository", () => {
         ),
       },
     ])("reports a cursor that is no longer in the filtered range", async ({ fallback }) => {
-      const { repo } = makeRepository([], { queryResults: [[], fallback] });
+      const { repo, execute } = makeRepository([], { queryResults: [[], fallback] });
 
       await expect(
         repo.search({
@@ -689,6 +690,7 @@ describe("ActivityListRepository", () => {
           cursor: "00000000-0000-4000-8000-000000000099",
         }),
       ).rejects.toThrow("The cursor does not match this activity search");
+      expect(execute).toHaveBeenCalledTimes(1);
     });
 
     it("normalizes uppercase UUID cursors before comparing them", async () => {
