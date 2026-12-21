@@ -158,11 +158,16 @@ pnpm build
 
 ## Release (Zepp Store)
 
-CI builds both `.zab` packages and attaches them to a GitHub Release. Zepp's documented publication flow requires uploading each ZAB through the developer console and submitting it for review, so CI prepares the packages while the final store uploads remain manual ([Zepp app submission](https://docs.zepp.com/docs/distribute/)).
+After CI succeeds for a push to `main`, [Release / Zepp store](../../.github/workflows/release-zepp.yml)
+creates a GitHub Release and submits both packages separately for Zepp review.
+Manual runs of the release workflow create the GitHub Release only.
 
-### Automatic builds (every main push)
+### Builds and credentials
 
-Every successful `main` CI run triggers `release-zepp.yml`: it patches an auto-generated version, builds both independently submitted Zepp packages with the local Zeus wrapper, uploads both `.zab` workflow artifacts for 90 days, and creates a GitHub Release containing both packages. Configure the public GitHub repository variable `ZEPP_WORKOUT_EXTENSION_APP_ID` with the numeric app ID provisioned for the independent Workout Extension before enabling these builds.
+Set the repository variable `ZEPP_WORKOUT_EXTENSION_APP_ID` to the numeric ID
+provisioned for the [independent Workout Extension](https://docs.zepp.com/docs/guides/workout-extension/quick-start/).
+The workflow builds both packages with the local Zeus wrapper, keeps the workflow
+artifacts for 90 days and attaches both `.zab` files to the GitHub Release.
 
 The artifacts are:
 
@@ -171,13 +176,28 @@ The artifacts are:
 
 CI versions each build as `0.0.<unix-timestamp>` with code `<timestamp>`, so version files do not need manual updates.
 
-1. Download both `.zab` files from the latest GitHub Release.
-2. Upload the normal watch app package to its existing listing in [console.zepp.com](https://console.zepp.com/).
-3. Upload the Workout Extension package to its independent Workout Extension listing and submit both upgrades for review. Zepp requires a separate app ID and submission for a Workout Extension ([Workout Extension quick start](https://docs.zepp.com/docs/guides/workout-extension/quick-start/)).
+Before enabling automatic submissions, authorize
+`Asherlc/dofek/.github/workflows/release-zepp.yml@refs/heads/main` in the
+[production Infisical OIDC policy](../../.github/workflows/README.md#workflow-identities).
+Each publish job validates its artifact and loads only `ZEPP_DEVELOPER_EMAIL`
+and `ZEPP_DEVELOPER_PASSWORD` from `prod`.
+
+### Check a submission
+
+[Zepp OS Publish v1.0.0](https://github.com/Asherlc/zepp-os-publish/tree/975542e27f7a0be23355179fb603cb662ffa66be)
+uses Zepp's unofficial API. Check each job summary separately. A submitted
+update is pending review. The action skips a listing with a pending review,
+an unchanged or older version, or no remaining quota. The next successful
+`main` push checks eligibility again with its own build.
+
+If a submission fails, check both listings in the [Zepp console](https://console.zepp.com/)
+before retrying. For a [manual submission](https://docs.zepp.com/docs/distribute/),
+download the affected package from the intended GitHub Release and upload it
+to its corresponding listing.
 
 ### Store review checklist
 
-Before submitting either package:
+Before merging changes that affect either listing:
 
 1. Open its Settings page in the Zepp mobile app and verify that the complete
    page renders, including input labels and the pairing QR image. Settings Apps
@@ -196,8 +216,8 @@ Before submitting either package:
 3. Use a separate 240×240 store icon in the Console. Do not upload the 248×248
    system icon from `assets/`; Zepp specifies different dimensions for
    [system and store icons](https://docs.zepp.com/docs/guides/faq/icon-faq/#q3-what-sizes-do-icon-applications-need-to-output).
-4. Build both packages and upload the newly generated ZAB files rather than a
-   previous release artifact.
+4. Verify both packages build successfully. After merging, check the submission
+   status of each package in the release workflow.
 
 ## Output file location
 
