@@ -267,11 +267,12 @@ The method does not retry. Share notes only when their visibility is appropriate
 for every selected logbook. Check the logbook before retrying an uncertain post.
 
 ```ts
-import { ClimbingTicks } from "@dofek/climbing-catalogue/ticks";
+import { ClimbingTicks, MountainProjectTicks } from "@dofek/climbing-catalogue/ticks";
 import { OpenBetaTicks } from "@dofek/climbing-catalogue/openbeta";
 import { VerticalLifeTicks } from "@dofek/climbing-catalogue/vertical-life";
 
 const ticks = new ClimbingTicks([
+  new MountainProjectTicks({ request: authenticatedMountainProjectFetch }),
   new OpenBetaTicks({ userId: confirmedOpenBetaUuid, request: authenticatedOpenBetaFetch }),
   new VerticalLifeTicks({
     routeUrl: (id) => confirmedEightAUrls.get(id) ?? null,
@@ -287,6 +288,7 @@ const tickWithoutClimbId = {
   notes: "Shared with each selected logbook",
 };
 const providerClimbIds = {
+  "mountain-project": "105835104",
   openbeta: confirmedOpenBetaClimbUuid,
   "eight-a": "36615",
   kaya: "confirmed-kaya-id", // explicit but not configured: returned as rejected
@@ -298,14 +300,13 @@ for (const result of results) {
 }
 ```
 
-This configures OpenBeta and Vertical-Life, so each receives one post. The
-explicit but unconfigured Kaya destination appears once as a rejected result.
-The single-provider `post(providerId, tick)` method remains available.
+This example posts to Mountain Project, OpenBeta and Vertical-Life. KAYA
+returns a rejected result because it has no configured writer. Use
+`post(providerId, tick)` for a single destination.
 
-Supply only confirmed provider climb IDs, including explicit cross-references;
-a name match alone is insufficient. The caller supplies and scopes each
-authenticated request function to its provider's exact write endpoint and
-rejects redirects. OpenBeta requires the confirmed user UUID and bearer
+Supply confirmed provider climb IDs. A name match alone is insufficient.
+Restrict each authenticated request function to its provider's endpoints
+and reject redirects. OpenBeta requires the confirmed user UUID and bearer
 authentication for its GraphQL tick mutation. Vertical-Life uses the caller's
 authenticated 8a.nu web session only for
 `https://www.8a.nu/api/unification/collection/v1/web/ascents/outdoor`; its
@@ -329,10 +330,27 @@ tested. The caller owns sign-in, consent, credential storage, duplicate
 prevention, and storing returned receipts before reporting success. Keep
 TheCrag personal keys read-only; see [its personal logbook section](#personal-thecrag-ascents).
 
-Mountain Project has a route link for manual entry, but no built-in writer.
-There is no built-in writer for Kaya or theCrag. A
-caller with separately verified access can supply a custom `TickProvider`.
-These boundaries do not claim support for unverified write endpoints.
+Mountain Project route links work without authentication. Posting requires
+a caller-supplied Mountain Project web session. The adapter checks the public
+[route JSON](https://www.mountainproject.com/api/v2/routes/105734660), then
+uses the session to read the canonical route page and
+`/ajax/edit-tick/{routeId}/0` and to submit `/ajax/edit-tick-done` on
+`https://www.mountainproject.com`. It uses the form's pitch count and accepts
+up to 2,000 characters of notes.
+
+- The [rope form](https://www.mountainproject.com/route/105734660/cragmont-crack)
+  records lead attempts as `Fell/Hung`, repeats as unqualified leads, and
+  Flash, Onsight and Redpoint by name. Top-rope successes use `TR`.
+  The form cannot represent a failed top-rope attempt, so it rejects that case.
+- The [boulder form](https://www.mountainproject.com/route/105835104/midnight-lightning)
+  preserves Flash and Attempt and maps other outcomes to Send.
+
+A receipt requires all prior tick IDs and exactly one new ID matching the
+requested date. Avoid concurrent writes to the same route in one account.
+Check the logbook before retrying an unclear result. Tests simulate saves.
+
+KAYA and theCrag have no built-in writer. Callers with separately verified
+access can supply a custom `TickProvider`.
 
 The [OpenBeta tick schema](https://github.com/OpenBeta/openbeta-graphql/blob/develop/src/graphql/schema/Tick.gql)
 and [tick form](https://github.com/OpenBeta/open-tacos/blob/develop/src/components/users/TickForm.tsx)
