@@ -165,9 +165,10 @@ const writeTickSchema = z.object({
 });
 const writeEcho = z.object({ account: identifier.optional(), node: identifier.optional() });
 const receipt = writeEcho.extend({ ascentID: identifier.optional() });
+const writeOk = z.union([receipt, z.tuple([receipt]).transform(([item]) => item)]);
 const writeResponse = z.object({
-  ok: z.union([receipt, z.tuple([receipt]).transform(([item]) => item)]),
-  data: writeEcho.optional(),
+  ok: writeOk.optional(),
+  data: writeEcho.loose().optional(),
   errors: z.never().optional(),
   error: z.never().optional(),
 });
@@ -178,22 +179,27 @@ export class TheCragTicks implements TickProvider {
   readonly #request: typeof fetch;
   readonly #accountId: number;
   readonly #origin: string;
+  readonly #auth: "application" | "web-session";
   readonly #leadStyle: ((climbId: string) => "Trad" | "Sport" | null) | undefined;
 
   constructor(config: {
     request: typeof fetch;
     accountId: string;
     environment: "sandpit" | "production";
+    auth?: "application" | "web-session";
     leadStyle?: (climbId: string) => "Trad" | "Sport" | null;
   }) {
     const account = decimalId.safeParse(config.accountId);
     if (!account.success) throw new Error("theCrag account ID must be a positive numeric ID.");
     if (config.environment !== "sandpit" && config.environment !== "production")
       throw new Error("theCrag environment must be sandpit or production.");
+    if (config.auth !== undefined && config.auth !== "application" && config.auth !== "web-session")
+      throw new Error("theCrag auth must be application or web-session.");
     this.#request = config.request;
     this.#accountId = Number(account.data);
     this.#origin =
       config.environment === "sandpit" ? "https://sandpit.thecrag.com" : "https://www.thecrag.com";
+    this.#auth = config.auth ?? "application";
     this.#leadStyle = config.leadStyle;
   }
 
@@ -210,10 +216,10 @@ export class TheCragTicks implements TickProvider {
       throw new Error("theCrag lead ticks require an explicit Trad or Sport style.");
     const climbedGearStyle =
       tick.discipline === "boulder"
-        ? "Boulder"
+        ? "boulder"
         : tick.discipline === "top-rope"
-          ? "Top rope"
-          : leadStyle;
+          ? "top-rope"
+          : leadStyle?.toLowerCase();
     const disciplineTicks = {
       Redpoint: { lead: "redpoint", "top-rope": "clean", boulder: "send" },
       Repeat: { lead: "tick", "top-rope": "clean", boulder: "repeat" },
@@ -237,13 +243,16 @@ export class TheCragTicks implements TickProvider {
     const send = async (path: "/validate" | "") => {
       let response: Response;
       try {
-        response = await this.#request(`${endpoint}${path}`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-          redirect: "error",
-          cache: "no-store",
-        });
+        response = await this.#request(
+          `${endpoint}${path}${this.#auth === "web-session" ? "?cookieAuth=1" : ""}`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+            redirect: "error",
+            cache: "no-store",
+          },
+        );
       } catch {
         throw new Error("theCrag tick request failed.");
       }
@@ -257,6 +266,14 @@ export class TheCragTicks implements TickProvider {
       const result = writeResponse.safeParse(raw);
       if (!result.success) throw new Error("theCrag returned an invalid tick response.");
       const { data, ok } = result.data;
+      if (path === "/validate") {
+        if ((this.#auth === "web-session" || !ok) && (!data?.account || !data.node))
+          throw new Error("theCrag did not confirm the account and route.");
+        for (const key of ["version", "date", "tick", "climbedGearStyle"] as const) {
+          if ((!ok || data?.[key] !== undefined) && data?.[key] !== body.data[key])
+            throw new Error("theCrag returned a mismatched tick response.");
+        }
+      }
       for (const echo of [data, ok]) {
         if (
           (echo?.account !== undefined && echo.account !== String(this.#accountId)) ||
@@ -264,11 +281,11 @@ export class TheCragTicks implements TickProvider {
         )
           throw new Error("theCrag returned a mismatched tick response.");
       }
-      return ok;
+      return ok?.ascentID;
     };
     await send("/validate");
     const created = await send("");
-    if (!created.ascentID) throw new Error("theCrag did not confirm a saved tick ID.");
-    return created.ascentID;
+    if (!created) throw new Error("theCrag did not confirm a saved tick ID.");
+    return created;
   }
 }

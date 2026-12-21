@@ -279,7 +279,8 @@ const ticks = new ClimbingTicks([
   new OpenBetaTicks({ userId: confirmedOpenBetaUuid, request: authenticatedOpenBetaFetch }),
   new TheCragTicks({
     accountId: confirmedTheCragAccountId,
-    request: authorizedTheCragWriteFetch,
+    auth: "web-session",
+    request: authenticatedTheCragSessionFetch,
     environment: approvedTheCragEnvironment,
     leadStyle: (id) => confirmedLeadStyles.get(id) ?? null,
   }),
@@ -385,28 +386,39 @@ retain the recorded outcome.
 
 ### Posting to theCrag
 
-Use `TheCragTicks` only with an approved application and the climber's
-authorization. The [general API guide](https://www.thecrag.com/article/API)
-describes application access, OAuth and the Create Ascent operation. It
-currently says that applications for non-commercial access are closed.
-The caller supplies a request function that authenticates each POST for the
-selected environment. Use `"sandpit"` for development and `"production"`
-only after theCrag approves the application. Keep credentials and IDs scoped
-to that environment. The [personal logbook key](https://www.thecrag.com/en/article/logbookreadapi)
-is read-only and cannot enable this writer.
+The caller supplies a request function that authenticates both POSTs.
+Choose the mode that matches your authorized access. The writer never
+switches modes or reads credentials from a browser.
+
+- `auth: "application"` (default) uses the [documented application API](https://www.thecrag.com/article/API).
+  The guide describes OAuth, application approval and the sandpit for testing.
+  It currently says that applications for non-commercial access are closed.
+- `auth: "web-session"` uses the [signed-in request format observed in an unofficial client](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/auth/AuthApi.kt#L35-L65).
+  It appends `?cookieAuth=1` to both API URLs. Supply a request function
+  bound to the climber's existing authorized session. This mode is unofficial
+  and does not grant permission to automate an account. Follow
+  [theCrag's usage policy](https://www.thecrag.com/en/terms).
+
+Keep credentials and IDs scoped to the selected environment. The
+[personal logbook key](https://www.thecrag.com/en/article/logbookreadapi)
+is read-only and cannot enable either mode.
 
 Supply decimal strings for the account ID and route node ID. A lead needs
 `leadStyle(nodeId)` to return `"Sport"` or `"Trad"`. Missing or unknown styles
 reject before either request. Flash, Onsight and Attempt keep their meaning.
 Boulder redpoints use `send` and repeats use `repeat`. Top-rope redpoints
 and repeats use `clean`. A lead repeat uses the generic `tick` and loses
-the repeat distinction. Notes become a comment. The route supplies its grade.
+the repeat distinction. The API receives [gear style codes](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/logbook/Logbook.kt#L292-L312)
+such as `sport` or `top-rope`. Notes become a comment. The route supplies its grade.
 
 The writer posts the same version 2 JSON to `/api/ascent/create/validate`
-and then `/api/ascent/create`. It requires an accepted validation response
-before creating the ascent and returns only the creation result's `ascentID`.
-Tests simulate both responses. Check the logbook before retrying a write
-whose result could not be confirmed.
+and then `/api/ascent/create`. A [validation response](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/api-samples/ascent_validate_reply.json)
+can echo the submitted data without an `ok` field. In that case the account,
+route, version, gear style, tick and date must all match. Web-session validation
+always requires a matching account and route, even when `ok` is present. Only the
+[creation response](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/api-samples/ascent_create_reply.json)
+can confirm a saved `ascentID`. Tests simulate both responses. Check the
+logbook before retrying a write whose result could not be confirmed.
 
 ## Development
 

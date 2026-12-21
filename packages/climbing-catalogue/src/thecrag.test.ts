@@ -187,6 +187,14 @@ describe("TheCrag ticks", () => {
     outcome: "Flash",
     notes: "clean",
   };
+  const validationEcho = {
+    account: "123",
+    node: "42",
+    version: 2,
+    tick: "flash",
+    date: tick.date,
+    climbedGearStyle: "sport",
+  };
 
   beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
   afterEach(() => server.resetHandlers());
@@ -199,11 +207,14 @@ describe("TheCrag ticks", () => {
         /^https:\/\/sandpit\.thecrag\.com\/api\/ascent\/create(?:\/validate)?$/,
         async ({ request }) => {
           requests.push({
-            path: new URL(request.url).pathname,
+            path: request.url,
             body: z.object({ data: z.record(z.string(), z.unknown()) }).parse(await request.json()),
           });
           return HttpResponse.json(
-            { ok: requests.length === 1 ? {} : { ascentID: 99, account: 123, node: 42 } },
+            {
+              ok: requests.length === 1 ? {} : { ascentID: 99 },
+              data: { account: 123, node: 42 },
+            },
             { status: 202 },
           );
         },
@@ -220,15 +231,15 @@ describe("TheCrag ticks", () => {
     expect(ticks.routeUrl("thecrag", "42")).toBe("https://www.thecrag.com/route/42");
     await expect(ticks.post("thecrag", tick)).resolves.toBe("99");
     expect(requests.map(({ path }) => path)).toEqual([
-      "/api/ascent/create/validate",
-      "/api/ascent/create",
+      "https://sandpit.thecrag.com/api/ascent/create/validate",
+      "https://sandpit.thecrag.com/api/ascent/create",
     ]);
     expect(requests[0]?.body).toEqual({
       data: {
         account: 123,
         node: 42,
         version: 2,
-        climbedGearStyle: "Sport",
+        climbedGearStyle: "sport",
         tick: "flash",
         date: tick.date,
         comment: "clean",
@@ -237,15 +248,113 @@ describe("TheCrag ticks", () => {
     expect(requests[1]?.body).toEqual(requests[0]?.body);
   });
 
+  it("posts through web-session from postAll and accepts data-only validation", async () => {
+    const urls: URL[] = [];
+    const payloads: unknown[] = [];
+    server.use(
+      http.post(
+        /^https:\/\/www\.thecrag\.com\/api\/ascent\/create(?:\/validate)?$/,
+        async ({ request }) => {
+          urls.push(new URL(request.url));
+          payloads.push(
+            z.object({ data: z.record(z.string(), z.unknown()) }).parse(await request.json()),
+          );
+          return urls.length === 1
+            ? HttpResponse.json({ data: validationEcho }, { status: 202 })
+            : HttpResponse.json({ ok: { ascentID: 99 } }, { status: 202 });
+        },
+      ),
+    );
+    const provider = new TheCragTicks({
+      request: fetch,
+      accountId: "123",
+      environment: "production",
+      auth: "web-session",
+      leadStyle: () => "Sport",
+    });
+    await expect(
+      new ClimbingTicks([provider]).postAll(
+        { name: tick.name, date: tick.date, discipline: "lead", outcome: "Flash" },
+        { thecrag: "42" },
+      ),
+    ).resolves.toMatchObject([{ status: "fulfilled", value: "99" }]);
+    expect(urls.map((url) => `${url.pathname}${url.search}`)).toEqual([
+      "/api/ascent/create/validate?cookieAuth=1",
+      "/api/ascent/create?cookieAuth=1",
+    ]);
+    expect(payloads[0]).toEqual(payloads[1]);
+  });
+
   it.each([
-    ["boulder", "Repeat", "Boulder", "repeat"],
-    ["lead", "Repeat", "Sport", "tick"],
-    ["top-rope", "Repeat", "Top rope", "clean"],
-    ["lead", "Redpoint", "Sport", "redpoint"],
-    ["boulder", "Redpoint", "Boulder", "send"],
-    ["top-rope", "Redpoint", "Top rope", "clean"],
-    ["boulder", "Onsight", "Boulder", "onsight"],
-    ["top-rope", "Attempt", "Top rope", "attempt"],
+    { ok: {} },
+    { ok: {}, data: { node: 42 } },
+    { ok: {}, data: { ...validationEcho, date: "2024-12-31" } },
+    { data: validationEcho, error: { tick: "invalid" } },
+    { data: { ...validationEcho, node: "43" } },
+    { data: validationEcho, ok: [] },
+    { data: { account: 123, node: 42 } },
+    { data: { ...validationEcho, climbedGearStyle: "trad" } },
+    { data: { ...validationEcho, tick: "redpoint" } },
+    { data: { ...validationEcho, version: 1 } },
+  ])("rejects invalid web-session validation before create (%#)", async (body) => {
+    let calls = 0;
+    server.use(
+      http.post(/^https:\/\/www\.thecrag\.com\/api\/ascent\/create(?:\/validate)?$/, () => {
+        calls++;
+        return HttpResponse.json(body, { status: 202 });
+      }),
+    );
+    const provider = new TheCragTicks({
+      request: fetch,
+      accountId: "123",
+      environment: "production",
+      auth: "web-session",
+      leadStyle: () => "Sport",
+    });
+    await expect(provider.post(tick)).rejects.toThrow();
+    expect(calls).toBe(1);
+  });
+
+  it("rejects data-only create responses without retrying and validates auth mode", async () => {
+    let writes = 0;
+    server.use(
+      http.post(
+        /^https:\/\/www\.thecrag\.com\/api\/ascent\/create(?:\/validate)?$/,
+        ({ request }) => {
+          const isValidation = new URL(request.url).pathname.endsWith("/validate");
+          if (!isValidation) writes++;
+          return HttpResponse.json(
+            isValidation ? { data: validationEcho } : { data: { ascentID: 99 } },
+            { status: 202 },
+          );
+        },
+      ),
+    );
+    const provider = new TheCragTicks({
+      request: fetch,
+      accountId: "123",
+      environment: "production",
+      auth: "web-session",
+      leadStyle: () => "Sport",
+    });
+    await expect(provider.post(tick)).rejects.toThrow(/saved tick ID/);
+    expect(writes).toBe(1);
+    expect(() =>
+      Reflect.construct(TheCragTicks, [
+        { request: fetch, accountId: "123", environment: "production", auth: "other" },
+      ]),
+    ).toThrow(/auth/);
+  });
+
+  it.each([
+    ["boulder", "Repeat", "boulder", "repeat"],
+    ["lead", "Repeat", "sport", "tick"],
+    ["top-rope", "Repeat", "top-rope", "clean"],
+    ["lead", "Redpoint", "sport", "redpoint"],
+    ["boulder", "Redpoint", "boulder", "send"],
+    ["top-rope", "Redpoint", "top-rope", "clean"],
+    ["boulder", "Onsight", "boulder", "onsight"],
+    ["top-rope", "Attempt", "top-rope", "attempt"],
   ] as const)("maps %s %s to %s/%s", async (discipline, outcome, style, tickValue) => {
     const payloads: unknown[] = [];
     server.use(
@@ -321,7 +430,7 @@ describe("TheCrag ticks", () => {
     server.use(
       http.post(/^https:\/\/www\.thecrag\.com\/api\/ascent\/create(?:\/validate)?$/, () => {
         calls += 1;
-        return HttpResponse.json({ ok: {}, data: { node: 43 } }, { status: 202 });
+        return HttpResponse.json({ ok: {}, data: { account: "123", node: 43 } }, { status: 202 });
       }),
     );
     const provider = new TheCragTicks({
@@ -344,7 +453,20 @@ describe("TheCrag ticks", () => {
     let writes = 0;
     server.use(
       http.post("https://www.thecrag.com/api/ascent/create/validate", () =>
-        HttpResponse.json({ ok: {}, data: { account: "123", node: "42" } }, { status: 202 }),
+        HttpResponse.json(
+          {
+            ok: {},
+            data: {
+              account: "123",
+              node: "42",
+              version: 2,
+              tick: "flash",
+              date: tick.date,
+              climbedGearStyle: "boulder",
+            },
+          },
+          { status: 202 },
+        ),
       ),
       http.post("https://www.thecrag.com/api/ascent/create", () => {
         writes++;
