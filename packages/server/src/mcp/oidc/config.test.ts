@@ -554,18 +554,22 @@ describe("MCP OIDC timing events", () => {
     };
     const { provider } = createOidcProvider(db, { cookiesKeys: ["test-key"] });
     const response = new EventEmitter();
+    const conditionalHeaderPresent: boolean[] = [];
 
     server.use(
-      http.get(metadataUrl, () =>
-        HttpResponse.json({
+      http.get(metadataUrl, ({ request }) => {
+        conditionalHeaderPresent.push(
+          request.headers.has("if-none-match") || request.headers.has("if-modified-since"),
+        );
+        return HttpResponse.json({
           client_id: metadataUrl,
           client_name: "synthetic-client",
           redirect_uris: ["https://client.example.test/callback"],
           grant_types: ["authorization_code"],
           response_types: ["code"],
           token_endpoint_auth_method: "none",
-        }),
-      ),
+        });
+      }),
     );
 
     const client = await runOidcTiming("authorize", response, () =>
@@ -585,6 +589,17 @@ describe("MCP OIDC timing events", () => {
     const timingLog = info.mock.calls.find((call) => call[0] === "mcp.oidc.timing")?.[1];
     expect(timingLog).toHaveProperty("oidc_cimd_fetch_ms");
     expect(typeof timingLog.oidc_cimd_fetch_ms).toBe("number");
+    expect(timingLog).toHaveProperty("oidc_cimd_fetch_result", "full_response");
     expect(JSON.stringify(timingLog)).not.toContain(metadataUrl);
+
+    const cachedResponse = new EventEmitter();
+    await runOidcTiming("token", cachedResponse, () => provider.Client.find(metadataUrl));
+    cachedResponse.emit("finish");
+    const cachedTimingLog = info.mock.calls
+      .filter((call) => call[0] === "mcp.oidc.timing")
+      .at(-1)?.[1];
+    expect(conditionalHeaderPresent).toEqual([false]);
+    expect(cachedTimingLog).not.toHaveProperty("oidc_cimd_fetch_result");
+    expect(cachedTimingLog).not.toHaveProperty("oidc_cimd_fetch_ms");
   });
 });
