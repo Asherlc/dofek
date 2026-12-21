@@ -245,15 +245,15 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
     if (String(area.id) !== areaId) throw new Error("Unexpected Mountain Project area identity.");
     const searchArea = areaLocation(area);
     const names = ancestry(area.breadcrumbs);
+    const parentIsBreadcrumb =
+      area.parent != null && area.parent.id !== area.id && names.at(-1) === area.parent.name;
     const locations = names.map(
       (name, index): CatalogueLocation => ({
         name,
         scope: "area",
         coordinates: null,
         externalId:
-          area.parent && index === names.length - 1 && name === area.parent.name
-            ? String(area.parent.id)
-            : null,
+          parentIsBreadcrumb && index === names.length - 1 ? String(area.parent?.id) : null,
       }),
     );
     locations.push(searchArea);
@@ -290,9 +290,7 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
           coordinates: position(child.coordinates),
           url: `${origin}/area/${child.id}`,
           ancestors:
-            ancestry(area.breadcrumbs).at(-1) === area.title
-              ? ancestry(area.breadcrumbs)
-              : [...ancestry(area.breadcrumbs), area.title],
+            !parentIsBreadcrumb && names.at(-1) === area.title ? names : [...names, area.title],
         },
       ]),
     );
@@ -302,9 +300,9 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
           complete:
             childAreaRows.length <= 200 &&
             childAreaResults.size === childAreaRows.length &&
-            (area.is_leaf ||
-              (area.child_areas_count !== undefined &&
-                childAreaRows.length === area.child_areas_count)),
+            (area.child_areas_count !== undefined
+              ? childAreaRows.length === area.child_areas_count
+              : area.is_leaf),
         }
       : undefined;
     return { searchArea, candidates, complete, ...(childAreas ? { childAreas } : {}) };

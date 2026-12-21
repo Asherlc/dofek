@@ -281,32 +281,43 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
         );
       }
     let childAreas: CatalogueAreaResult | undefined;
+    let childAreasFailed = false;
     if (options?.includeChildren) {
       const childrenUrl = new URL(`/api/node/id/${id}/children/area`, this.#origin);
-      const children = childAreasSchema.safeParse(await this.#get(childrenUrl));
-      if (!children.success || children.data.query.id !== id)
-        throw new TheCragCatalogueError("invalid_response");
-      const unique = new Map<string, CatalogueAreaResult["areas"][number]>();
-      for (const child of children.data.data)
-        if (!unique.has(child.id))
-          unique.set(child.id, {
-            externalId: child.id,
-            name: child.name,
-            scope: "area",
-            coordinates: null,
-            url: `https://www.thecrag.com/en/climbing/world/area/${child.id}`,
-            ancestors: [
-              ...detail.data.data.ancestors.map((ancestor) => ancestor.name),
-              detail.data.data.name,
-            ],
-          });
-      childAreas = { areas: [...unique.values()].slice(0, 200), complete: false };
+      let childResponse: unknown;
+      try {
+        childResponse = await this.#get(childrenUrl);
+      } catch {
+        childAreasFailed = true;
+      }
+      if (!childAreasFailed) {
+        const children = childAreasSchema.safeParse(childResponse);
+        if (!children.success || children.data.query.id !== id) childAreasFailed = true;
+        else {
+          const unique = new Map<string, CatalogueAreaResult["areas"][number]>();
+          for (const child of children.data.data)
+            if (!unique.has(child.id))
+              unique.set(child.id, {
+                externalId: child.id,
+                name: child.name,
+                scope: "area",
+                coordinates: null,
+                url: `https://www.thecrag.com/en/climbing/world/area/${child.id}`,
+                ancestors: [
+                  ...detail.data.data.ancestors.map((ancestor) => ancestor.name),
+                  detail.data.data.name,
+                ],
+              });
+          childAreas = { areas: [...unique.values()].slice(0, 200), complete: false };
+        }
+      }
     }
     return {
       candidates,
       complete: false,
       searchArea: { externalId: id, name: detail.data.data.name, scope: "area", coordinates: null },
       ...(childAreas ? { childAreas } : {}),
+      ...(childAreasFailed ? { childAreasFailed: true } : {}),
     };
   }
 

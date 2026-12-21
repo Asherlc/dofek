@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { ClimbingCatalogue } from "./catalogue.ts";
 import type { CatalogueSeed } from "./contracts.ts";
 import { TheCragApiCatalogueAdapter, TheCragCatalogueAdapter } from "./thecrag.ts";
 
@@ -99,6 +100,71 @@ describe("TheCragCatalogueAdapter", () => {
       new TheCragCatalogueAdapter({ request, environment: "production" }).getAreaRoutes("42"),
     ).rejects.toMatchObject({ reason: "invalid_response" });
     expect(request).toHaveBeenCalledTimes(2);
+  });
+  it.each(["network", "malformed"] as const)(
+    "preserves validated routes when the optional child-area request has a %s failure",
+    async (failure) => {
+      const request = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          Response.json({ data: { id: "42", type: "area", name: "Test Area", ancestors: [] } }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({ data: [{ id: "99", type: "route", name: "Direct", parentID: "42" }] }),
+        );
+      if (failure === "network") request.mockRejectedValueOnce(new Error("private failure"));
+      else request.mockResolvedValueOnce(Response.json({ data: [{ id: null }] }));
+      const result = await new TheCragCatalogueAdapter({
+        request,
+        environment: "production",
+      }).getAreaRoutes("42", { includeChildren: true });
+      expect(result.candidates.map((route) => route.externalId)).toEqual(["99"]);
+      expect(result).toMatchObject({ childAreasFailed: true });
+    },
+  );
+  it("returns validated route results with a failed child-area issue at the facade", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ data: { id: "42", type: "area", name: "Test Area", ancestors: [] } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ data: [{ id: "99", type: "route", name: "Direct", parentID: "42" }] }),
+      )
+      .mockRejectedValueOnce(new Error("private child failure"));
+    const adapter = new TheCragCatalogueAdapter({ request, environment: "production" });
+    const source = {
+      area: {
+        externalId: "42",
+        name: "Test Area",
+        scope: "area" as const,
+        coordinates: null,
+        url: "https://www.thecrag.com/en/climbing/world/area/42",
+        ancestors: [],
+      },
+      attribution: {
+        sourceLabel: "theCrag",
+        providerId: "thecrag" as const,
+        externalId: "42",
+        url: "https://www.thecrag.com/en/climbing/world/area/42",
+      },
+    };
+    const result = await new ClimbingCatalogue({ adapters: [adapter] }).getAreaRoutes({
+      ...source,
+      sources: [source],
+    });
+    expect(result).toMatchObject({
+      complete: false,
+      climbs: [{ climb: { externalId: "99" } }],
+      issues: [
+        { providerId: "thecrag", status: "incomplete" },
+        {
+          providerId: "thecrag",
+          status: "failed",
+          message: "Direct child area lookup failed.",
+        },
+      ],
+    });
   });
   it("uses the browser node lookup for area search and keeps it incomplete", async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(

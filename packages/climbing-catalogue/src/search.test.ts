@@ -298,7 +298,7 @@ describe("ClimbingCatalogueSearch", () => {
     ).toMatchObject({ status: "failed" });
   });
 
-  it("rejects a theCrag child response for a different parent", async () => {
+  it("preserves theCrag routes when a child response identifies a different parent", async () => {
     const request = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
@@ -309,7 +309,7 @@ describe("ClimbingCatalogueSearch", () => {
     const result = await new ClimbingCatalogueSearch([
       new TheCragCatalogueAdapter({ request, environment: "production" }),
     ]).getAreaRoutes("thecrag", "42", { includeChildren: true });
-    expect(result).toMatchObject({ status: "failed" });
+    expect(result).toMatchObject({ status: "ok", childAreasFailed: true });
     expect(request).toHaveBeenCalledTimes(3);
   });
 

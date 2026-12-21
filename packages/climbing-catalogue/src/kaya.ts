@@ -68,10 +68,22 @@ const locationFlagFields = [
   ["is_access_sensitive", "Access sensitive"],
   ["is_official", "Official"],
 ] as const;
+const parentLocation = named.extend({ slug: z.string().min(1).nullish() });
+const parentLocationAtDepth2 = parentLocation.extend({ parent_location: parentLocation.nullish() });
+const parentLocationAtDepth3 = parentLocation.extend({
+  parent_location: parentLocationAtDepth2.nullish(),
+});
+type ParentLocation = { name: string; parent_location?: ParentLocation | null };
+function parentNames(parent: ParentLocation | null | undefined): string[] {
+  const names: string[] = [];
+  for (let current = parent; current; current = current.parent_location ?? undefined)
+    names.push(current.name);
+  return names.reverse();
+}
 const location = named.extend({
   slug: z.string().min(1).nullish(),
   location_type: named.nullish(),
-  parent_location: named.extend({ slug: z.string().min(1).nullish() }).nullish(),
+  parent_location: parentLocationAtDepth3.nullish(),
   description: z.string().nullish(),
   description_bouldering: z.string().nullish(),
   description_routes: z.string().nullish(),
@@ -132,7 +144,8 @@ const climbsForLocationSchema = z.object({
   }),
   errors: z.array(z.unknown()).optional(),
 });
-const locationQuery = `query CatalogueLocations($name:String!,$offset:Int!,$count:Int!) { webSearchForLocation(name:$name,offset:$offset,count:$count) { id name slug latitude longitude location_type { id name } parent_location { id name } } }`;
+const parentLocationSelection = `parent_location { id name parent_location { id name parent_location { id name } } }`;
+const locationQuery = `query CatalogueLocations($name:String!,$offset:Int!,$count:Int!) { webSearchForLocation(name:$name,offset:$offset,count:$count) { id name slug latitude longitude location_type { id name } ${parentLocationSelection} } }`;
 // Native Location rejects the public WebLocation short-description fields.
 const nativeLocationFields = `id slug name latitude longitude description description_bouldering description_routes access_description_bouldering access_description_routes access_issues_description_bouldering access_issues_description_routes location_type { id name } parent_location { id slug name } is_access_sensitive is_closed closed_date`;
 const nativeClimbFields = `id slug name climb_type { name } grade { name } gym { id slug name latitude longitude address city postal_code region country website is_official } board { id name } destination { ${nativeLocationFields} } area { ${nativeLocationFields} } subarea { ${nativeLocationFields} } angle`;
@@ -140,7 +153,7 @@ const publicLocationFields = `id slug name latitude longitude description descri
 const publicClimbFields = `id slug name climb_type { name } grade { name } gym { id slug name latitude longitude address city postal_code region country website is_official } board { id name } destination { ${publicLocationFields} } area { ${publicLocationFields} } subarea { ${publicLocationFields} } angle`;
 const query = `query CatalogueClimbs($name:String!,$offset:Int!,$count:Int!) { webSearchForClimb(name:$name,offset:$offset,count:$count) { ${publicClimbFields} } }`;
 const locationClimbsQuery = `query CatalogueLocationClimbs($location_id:ID!,$offset:Int!,$count:Int!) { webClimbsForLocation(location_id:$location_id,offset:$offset,count:$count) { ${publicClimbFields} } }`;
-const locationClimbsWithChildrenQuery = `query CatalogueLocationClimbs($location_id:ID!,$offset:Int!,$count:Int!) { webClimbsForLocation(location_id:$location_id,offset:$offset,count:$count) { ${publicClimbFields} } webLocationsForLocation(location_id:$location_id,offset:0,count:25) { id name slug latitude longitude location_type { id name } parent_location { id name } } }`;
+const locationClimbsWithChildrenQuery = `query CatalogueLocationClimbs($location_id:ID!,$offset:Int!,$count:Int!) { webClimbsForLocation(location_id:$location_id,offset:$offset,count:$count) { ${publicClimbFields} } webLocationsForLocation(location_id:$location_id,offset:0,count:25) { id name slug latitude longitude location_type { id name } ${parentLocationSelection} } }`;
 const nativeSchema = z.object({
   data: z.object({
     climb: climbSchema.extend({
@@ -527,7 +540,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
         scope: "area" as const,
         coordinates,
         url: `${origin}/location/${encodeURIComponent(item.slug)}`,
-        ancestors: item.parent_location ? [item.parent_location.name] : [],
+        ancestors: parentNames(item.parent_location),
       });
       if (areas.size === 25) break;
     }
@@ -580,7 +593,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
                 ? { latitude: item.latitude, longitude: item.longitude }
                 : null,
             url: `${origin}/location/${encodeURIComponent(item.slug)}`,
-            ancestors: [item.parent_location.name],
+            ancestors: parentNames(item.parent_location),
           });
         if (children.size === 25) break;
       }

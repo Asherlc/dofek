@@ -233,6 +233,57 @@ describe("Kaya catalogue areas", () => {
     await expect(adapter().getAreaRoutes("100")).rejects.toThrow();
   });
 
+  it("requests and returns the bounded root-to-parent chain for areas and children", async () => {
+    const ancestorChain = {
+      id: "30",
+      name: "Root",
+      parent_location: {
+        id: "20",
+        name: "Middle",
+        parent_location: { id: "10", name: "Top" },
+      },
+    };
+    let areaQuery = "";
+    let childQuery = "";
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = await request.json();
+        if (
+          typeof body !== "object" ||
+          body === null ||
+          !("query" in body) ||
+          typeof body.query !== "string"
+        )
+          throw new Error("Expected GraphQL query text.");
+        if (body.query.includes("webSearchForLocation")) {
+          areaQuery = body.query;
+          return HttpResponse.json({
+            data: {
+              webSearchForLocation: [
+                area("30", { parent_location: ancestorChain }),
+                area("41", { parent_location: null }),
+              ],
+            },
+          });
+        }
+        childQuery = body.query;
+        return HttpResponse.json({
+          data: {
+            webClimbsForLocation: [],
+            webLocationsForLocation: [area("40", { parent_location: ancestorChain })],
+          },
+        });
+      }),
+    );
+    const areas = await adapter().searchAreas("Area");
+    const routes = await adapter().getAreaRoutes("30", { includeChildren: true });
+    expect(areas.areas[0]?.ancestors).toEqual(["Top", "Middle", "Root"]);
+    expect(areas.areas[1]?.ancestors).toEqual([]);
+    expect(routes.childAreas?.areas[0]?.ancestors).toEqual(["Top", "Middle", "Root"]);
+    expect(areaQuery).toContain("parent_location { id name parent_location");
+    expect(childQuery).toContain("parent_location { id name parent_location");
+  });
+
   it("caps direct child areas at 25 and leaves the list incomplete", async () => {
     server.use(
       http.post(endpoint, () =>

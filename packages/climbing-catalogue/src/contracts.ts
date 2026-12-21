@@ -157,6 +157,7 @@ export const catalogueSearchResultSchema = z.strictObject({
   complete: z.boolean(),
   searchArea: catalogueLocationSchema.optional(),
   childAreas: catalogueAreaResultSchema.optional(),
+  childAreasFailed: z.boolean().optional(),
 });
 export function validateAreaResult(providerId: CatalogueProviderId, result: CatalogueAreaResult) {
   const parsed = catalogueAreaResultSchema.parse(result);

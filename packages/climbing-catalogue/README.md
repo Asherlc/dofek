@@ -49,7 +49,9 @@ optional grade and notes. Writes go only to configured logbooks using the primar
 and unambiguous, conflict-free explicit provider references. Display grouping
 and name similarity never authorize another provider write. The result includes
 one outcome per configured logbook and explicit unresolved, missing, skipped,
-and failed states. Each configured provider receives at most one write attempt.
+and failed states. A Mountain Project logbook without an authorized session is
+reported as skipped for manual entry. Each configured provider receives at most
+one write attempt.
 
 The facade does not load credentials, grant provider permissions, or persist
 results. A returned climb selection carries its native candidate and only
@@ -200,6 +202,8 @@ public result totals are unavailable. Area search returns at most 25 results.
 The public climb shape omits wallarea data. Nearby discovery is unsupported.
 KAYA child areas come from `webLocationsForLocation` in the same public GraphQL
 request and remain incomplete because the response has no verified total.
+Area search and child results include the reported parent chain, bounded to
+three parent levels; missing parent data remains an empty ancestry.
 The caller supplies the token resolver; access and consent remain governed by
 Kaya's permissions.
 
@@ -213,6 +217,8 @@ verified with a real application key. Both area searches return at most 25
 results and are incomplete because these responses provide no verified total.
 theCrag direct child-area reads use `/api/node/id/{id}/children/area` only when
 requested and remain incomplete because the response supplies no verified total.
+If that optional request fails or returns malformed data, validated routes remain
+available and the facade reports a failed child-area issue.
 Nearby search walks nested map
 children, preserves ancestor names, range-checks centers, deduplicates IDs, and
 filters by distance. Area URLs use the site's

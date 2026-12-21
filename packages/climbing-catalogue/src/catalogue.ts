@@ -19,7 +19,12 @@ import {
   matchCatalogueCandidates,
 } from "./matching.ts";
 import { CatalogueSearchError, ClimbingCatalogueSearch, type DiscoveryResult } from "./search.ts";
-import { ClimbingTicks, type ClimbTick, type TickProvider } from "./ticks.ts";
+import {
+  ClimbingTicks,
+  type ClimbTick,
+  ManualTickEntryRequiredError,
+  type TickProvider,
+} from "./ticks.ts";
 
 const providerLabels: Record<CatalogueProviderId, string> = {
   kaya: "KAYA",
@@ -255,19 +260,48 @@ function verifiedReference(left: CatalogueCandidate, right: CatalogueCandidate):
   return match?.confidence === "reference";
 }
 
-function referenceEdges(members: readonly ClimbMember[]): Set<string> {
-  const incoming = new Map<string, Set<string>>();
-  const byIdentity = new Map(members.map((member) => [candidateKey(member.climb), member.climb]));
-  for (const member of members) {
-    const sourceKey = candidateKey(member.climb);
-    for (const reference of member.climb.references ?? []) {
-      const targetKey = `${reference.providerId}:${reference.externalId}`;
-      if (!byIdentity.has(targetKey) || targetKey === sourceKey) continue;
-      const sources = incoming.get(targetKey) ?? new Set<string>();
-      sources.add(sourceKey);
-      incoming.set(targetKey, sources);
-    }
-  }
+function referenceIsUncontested(
+  source: CatalogueCandidate,
+  targetProviderId: CatalogueProviderId,
+  targetId: string,
+  evidence: readonly CatalogueCandidate[],
+): boolean {
+  const sourceKey = candidateKey(source);
+  const sourceReferences = evidence
+    .filter((candidate) => candidateKey(candidate) === sourceKey)
+    .flatMap((candidate) => candidate.references ?? [])
+    .filter((reference) => reference.providerId === targetProviderId);
+  if (sourceReferences.length !== 1 || sourceReferences[0]?.externalId !== targetId) return false;
+  const claimants = new Set(
+    evidence
+      .filter((candidate) =>
+        candidate.references?.some(
+          (reference) =>
+            reference.providerId === targetProviderId && reference.externalId === targetId,
+        ),
+      )
+      .map(candidateKey),
+  );
+  return (
+    claimants.size === 1 &&
+    claimants.has(sourceKey) &&
+    !evidence.some(
+      (candidate) =>
+        candidate.providerId === targetProviderId &&
+        candidate.externalId !== targetId &&
+        candidate.references?.some(
+          (reference) =>
+            reference.providerId === source.providerId &&
+            reference.externalId === source.externalId,
+        ),
+    )
+  );
+}
+
+function referenceEdges(
+  members: readonly ClimbMember[],
+  evidence: readonly CatalogueCandidate[] = members.map((member) => member.climb),
+): Set<string> {
   const edges = new Set<string>();
   for (let leftIndex = 0; leftIndex < members.length; leftIndex++) {
     const leftMember = members[leftIndex];
@@ -276,13 +310,17 @@ function referenceEdges(members: readonly ClimbMember[]): Set<string> {
       const left = leftMember.climb;
       const right = rightMember.climb;
       if (left.providerId === right.providerId || !directlyReferences(left, right)) continue;
-      const leftTargetCount = incoming.get(candidateKey(right))?.size ?? 0;
-      const rightTargetCount = incoming.get(candidateKey(left))?.size ?? 0;
+      const leftClaimsRight = left.references?.some(
+        (reference) => reference.providerId === right.providerId,
+      );
+      const rightClaimsLeft = right.references?.some(
+        (reference) => reference.providerId === left.providerId,
+      );
       if (
-        (left.references?.some((reference) => reference.providerId === right.providerId) &&
-          leftTargetCount !== 1) ||
-        (right.references?.some((reference) => reference.providerId === left.providerId) &&
-          rightTargetCount !== 1)
+        (leftClaimsRight &&
+          !referenceIsUncontested(left, right.providerId, right.externalId, evidence)) ||
+        (rightClaimsLeft &&
+          !referenceIsUncontested(right, left.providerId, left.externalId, evidence))
       )
         continue;
       if (verifiedReference(left, right))
@@ -292,14 +330,18 @@ function referenceEdges(members: readonly ClimbMember[]): Set<string> {
   return edges;
 }
 
-function groupClimbMembers(members: readonly ClimbMember[]): ClimbingCatalogueClimb[] {
+function groupClimbMembers(
+  members: readonly ClimbMember[],
+  evidence: readonly CatalogueCandidate[] = members.map((member) => member.climb),
+): ClimbingCatalogueClimb[] {
   const firstByNativeId = new Map<string, ClimbMember>();
   for (const member of members) {
     const key = candidateKey(member.climb);
     if (!firstByNativeId.has(key)) firstByNativeId.set(key, member);
   }
   const unique = [...firstByNativeId.values()];
-  const edges = referenceEdges(unique);
+  const allEvidence = [...evidence];
+  const edges = referenceEdges(unique, allEvidence);
   const edgeKey = (left: ClimbMember, right: ClimbMember) =>
     [candidateKey(left.climb), candidateKey(right.climb)].sort().join("|");
   const groups: ClimbMember[][] = [];
@@ -354,23 +396,18 @@ function groupClimbMembers(members: readonly ClimbMember[]): ClimbingCatalogueCl
       if (edges.has(edgeKey(primary, member)))
         verifiedIds[member.climb.providerId] = member.climb.externalId;
     for (const reference of primary.climb.references ?? []) {
-      const targetReturned = unique.some(
-        (member) =>
-          candidateKey(member.climb) === `${reference.providerId}:${reference.externalId}`,
+      const targetReturned = allEvidence.some(
+        (candidate) =>
+          candidateKey(candidate) === `${reference.providerId}:${reference.externalId}`,
       );
-      const claims = unique.filter((member) =>
-        member.climb.references?.some(
-          (item) =>
-            item.providerId === reference.providerId && item.externalId === reference.externalId,
-        ),
-      );
-      const competing =
-        primary.climb.references?.filter((item) => item.providerId === reference.providerId)
-          .length !== 1;
       if (
         !targetReturned &&
-        claims.length === 1 &&
-        !competing &&
+        referenceIsUncontested(
+          primary.climb,
+          reference.providerId,
+          reference.externalId,
+          allEvidence,
+        ) &&
         !verifiedIds[reference.providerId]
       )
         verifiedIds[reference.providerId] = reference.externalId;
@@ -523,7 +560,9 @@ export class ClimbingCatalogue {
               "The provider did not confirm a complete route list.",
             ),
           );
-        if (!result.childAreas)
+        if (result.childAreasFailed)
+          issues.push(issue(result.providerId, "failed", "Direct child area lookup failed."));
+        else if (!result.childAreas)
           issues.push(
             issue(result.providerId, "unsupported", "Direct child areas are unsupported."),
           );
@@ -550,7 +589,11 @@ export class ClimbingCatalogue {
       complete:
         results.length > 0 &&
         results.every(
-          (result) => result.status === "ok" && result.complete && result.childAreas?.complete,
+          (result) =>
+            result.status === "ok" &&
+            result.complete &&
+            !result.childAreasFailed &&
+            result.childAreas?.complete,
         ),
       issues,
     };
@@ -569,15 +612,18 @@ export class ClimbingCatalogue {
     };
     let sources: CatalogueSourceResult[] = [];
     let failures: CatalogueSearchError["failures"] = [];
+    const returnedCandidates: CatalogueCandidate[] = [];
     try {
-      sources = await this.#search.search(seed);
+      sources = await this.#search.search(seed, (candidates) =>
+        returnedCandidates.push(...candidates),
+      );
     } catch (error) {
       if (!(error instanceof CatalogueSearchError)) throw error;
       sources = error.sources;
       failures = error.failures;
     }
     return {
-      climbs: groupClimbMembers(climbSearchMembers(sources)),
+      climbs: groupClimbMembers(climbSearchMembers(sources), returnedCandidates),
       complete:
         failures.length === 0 &&
         sources.length === this.#adapters.length &&
@@ -632,6 +678,13 @@ export class ClimbingCatalogue {
         };
       }
       if (!provider?.post)
+        return {
+          sourceLabel: providerLabels[result.providerId],
+          providerId: result.providerId,
+          status: "skipped",
+          message: "This configured logbook requires manual entry.",
+        };
+      if (result.reason instanceof ManualTickEntryRequiredError)
         return {
           sourceLabel: providerLabels[result.providerId],
           providerId: result.providerId,

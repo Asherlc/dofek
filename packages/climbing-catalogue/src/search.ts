@@ -1,6 +1,7 @@
 import {
   areaNameSchema,
   type CatalogueAreaResult,
+  type CatalogueCandidate,
   type CatalogueProviderId,
   type CatalogueSearchResult,
   type CatalogueSeed,
@@ -114,10 +115,15 @@ export class ClimbingCatalogueSearch {
         const checked = checkedRoutes(adapter, result);
         if (checked.searchArea?.scope !== "area" || checked.searchArea.externalId !== areaId)
           throw new Error("Catalogue response does not identify the requested area.");
-        if (!options?.includeChildren || !checked.childAreas) {
-          const { childAreas: _childAreas, ...withoutChildren } = checked;
+        if (!options?.includeChildren) {
+          const {
+            childAreas: _childAreas,
+            childAreasFailed: _childAreasFailed,
+            ...withoutChildren
+          } = checked;
           return withoutChildren;
         }
+        if (!checked.childAreas) return checked;
         const childAreas = validateAreaResult(adapter.providerId, checked.childAreas);
         if (childAreas.areas.some((area) => area.externalId === areaId))
           throw new Error("Catalogue child area cannot identify its own parent.");
@@ -138,7 +144,10 @@ export class ClimbingCatalogueSearch {
     );
   }
 
-  async search(input: CatalogueSeed): Promise<CatalogueSourceResult[]> {
+  async search(
+    input: CatalogueSeed,
+    observeCandidates?: (candidates: readonly CatalogueCandidate[]) => void,
+  ): Promise<CatalogueSourceResult[]> {
     const seed = catalogueSeedSchema.parse(input);
     const nativeAdapter = seed.externalId
       ? this.#adapters.find((adapter) => adapter.providerId === seed.providerId)
@@ -185,6 +194,7 @@ export class ClimbingCatalogueSearch {
           adapter === nativeAdapter && nativeFound
             ? nativeFound
             : await search(adapter, discoverySeed, seed.locations);
+        observeCandidates?.(found.candidates);
         return {
           providerId: adapter.providerId,
           searchComplete: found.complete,
