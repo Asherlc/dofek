@@ -380,6 +380,45 @@ function logsForMembers<T extends { activityId: string | null }>(
   return logs.filter((log) => log.activityId !== null && memberIds.has(log.activityId));
 }
 
+function locationSessions(
+  logs: readonly HydratedLogEntry[],
+): Map<string, { providerId: string; sessionId: string }> {
+  const sessions = new Map<string, { providerId: string; sessionId: string }>();
+  for (const log of logs) {
+    if (
+      log.providerAbsentAt !== null ||
+      log.climb?.setting !== "indoor" ||
+      log.mapLocation !== null ||
+      (log.areaPath ?? log.climb.areaPath).length
+    )
+      continue;
+    const sessionId = climbingSourceSession(log);
+    if (sessionId)
+      sessions.set(JSON.stringify([log.providerId, sessionId]), {
+        providerId: log.providerId,
+        sessionId,
+      });
+  }
+  return sessions;
+}
+
+function locationSessionPredicate(
+  sessions: Map<string, { providerId: string; sessionId: string }>,
+): SQL {
+  const values = [...sessions.values()];
+  return sql`EXISTS (
+    SELECT 1
+    FROM unnest(
+      ${sql.param(values.map(({ providerId }) => providerId))}::text[],
+      ${sql.param(values.map(({ sessionId }) => sessionId))}::text[]
+    ) AS requested(provider_id, session_id)
+    WHERE entry.provider_id=requested.provider_id AND (
+      btrim(entry.raw->>'sessionId')=requested.session_id OR
+      btrim(entry.raw->>'session_id')=requested.session_id
+    )
+  )`;
+}
+
 export class ClimbingActivityLogEntry {
   readonly #detail: ClimbingLogEntryDetail;
   constructor(detail: ClimbingLogEntryDetail) {
@@ -447,24 +486,10 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
     activityIds: readonly string[],
   ): Promise<Map<string, ClimbingMapLocation[]>> {
     if (!activityIds.length) return new Map();
-    const rows = await this.query(
-      z.object({ activityId: z.string(), memberActivityIds: z.array(z.string()) }),
-      sql`SELECT grouped.id AS "activityId", grouped.member_activity_ids AS "memberActivityIds"
-      FROM fitness.v_activity_group AS grouped
-      WHERE grouped.user_id=${this.userId}::uuid
-        AND grouped.id IN (${sql.join(
-          activityIds.map((id) => sql`${id}::uuid`),
-          sql`, `,
-        )})
-        ${this.dateAccessPredicate(postgresActivityCalendarDate(sql`grouped`, this.timezone))}
-      ORDER BY grouped.id`,
-    );
+    const rows = await this.#getActivityGroups(activityIds);
     const members = [...new Set(rows.flatMap((row) => row.memberActivityIds))];
     if (!members.length) return new Map();
-    const memberPredicate = sql`entry.activity_id IN (${sql.join(
-      members.map((id) => sql`${id}::uuid`),
-      sql`, `,
-    )})`;
+    const memberPredicate = sql`entry.activity_id = ANY(${sql.param(members)}::uuid[])`;
     // The detail lookup rechecks the current group date for limited accounts.
     const candidates =
       this.accessWindow.kind === "full" ? await this.#loadMapPinCandidates(memberPredicate) : null;
@@ -494,6 +519,18 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
       if (points.size) grouped.set(group.activityId, [...points.values()]);
     }
     return grouped;
+  }
+
+  async #getActivityGroups(activityIds: readonly string[]) {
+    return this.query(
+      z.object({ activityId: z.string(), memberActivityIds: z.array(z.string()) }),
+      sql`SELECT grouped.id AS "activityId", grouped.member_activity_ids AS "memberActivityIds"
+      FROM fitness.v_activity_group AS grouped
+      WHERE grouped.user_id=${this.userId}::uuid
+        AND grouped.id = ANY(${sql.param(activityIds)}::uuid[])
+        ${this.dateAccessPredicate(postgresActivityCalendarDate(sql`grouped`, this.timezone))}
+      ORDER BY grouped.id`,
+    );
   }
 
   async #loadMapPinCandidates(memberPredicate: SQL): Promise<MapPinCandidate[]> {
@@ -550,6 +587,64 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
       true,
       { membersAlreadySelected: true },
     );
+    return this.#sortActivityLogEntries(logs);
+  }
+
+  async getActivityLogEntriesByActivityIds(
+    activityIds: readonly string[],
+  ): Promise<Map<string, ClimbingActivityLogEntry[]>> {
+    if (!activityIds.length) return new Map();
+    if (activityIds.length === 1) {
+      const activityId = activityIds[0];
+      return activityId
+        ? new Map([[activityId, await this.getActivityLogEntries(activityId)]])
+        : new Map();
+    }
+
+    const groups = await this.#getActivityGroups(activityIds);
+    if (!groups.length) return new Map();
+    const memberActivityIds = [...new Set(groups.flatMap((group) => group.memberActivityIds))];
+    if (!memberActivityIds.length) {
+      const empty = new Map<string, ClimbingActivityLogEntry[]>();
+      for (const group of groups) empty.set(group.activityId, []);
+      return empty;
+    }
+
+    const memberPredicate = sql`entry.activity_id = ANY(${sql.param(memberActivityIds)}::uuid[])`;
+    const details = await this.#load(memberPredicate, "active", false, {
+      membersAlreadySelected: true,
+    });
+    const sessions = locationSessions(details);
+    const peers = sessions.size
+      ? await this.#load(locationSessionPredicate(sessions), "active", false)
+      : [];
+
+    const output = new Map<string, ClimbingActivityLogEntry[]>();
+    for (const group of groups) {
+      const selected = logsForMembers(details, group.memberActivityIds);
+      if (!selected.length) {
+        output.set(group.activityId, []);
+        continue;
+      }
+      const sessionsForGroup = locationSessions(selected);
+      const requestedIds = new Set(selected.map((log) => log.id));
+      const groupPeers = peers.filter((peer) => {
+        const sessionId = climbingSourceSession(peer);
+        return (
+          sessionId !== null &&
+          sessionsForGroup.has(JSON.stringify([peer.providerId, sessionId])) &&
+          !requestedIds.has(peer.id)
+        );
+      });
+      const resolved = resolveClimbingLocations([...selected, ...groupPeers]).filter((log) =>
+        requestedIds.has(log.id),
+      );
+      output.set(group.activityId, this.#sortActivityLogEntries(resolved));
+    }
+    return output;
+  }
+
+  #sortActivityLogEntries(logs: HydratedLogEntry[]): ClimbingActivityLogEntry[] {
     const sortValue = (log: ClimbingLogEntryDetail) => {
       if (log.providerId === "boardsesh")
         return (
@@ -714,37 +809,9 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
       };
     });
     if (!resolveLocations) return hydrated;
-    const sessions = new Map<string, { providerId: string; sessionId: string }>();
-    for (const log of hydrated) {
-      if (
-        log.providerAbsentAt !== null ||
-        log.climb?.setting !== "indoor" ||
-        log.mapLocation !== null ||
-        (log.areaPath ?? log.climb.areaPath).length
-      )
-        continue;
-      const sessionId = climbingSourceSession(log);
-      if (sessionId)
-        sessions.set(JSON.stringify([log.providerId, sessionId]), {
-          providerId: log.providerId,
-          sessionId,
-        });
-    }
+    const sessions = locationSessions(hydrated);
     const peers = sessions.size
-      ? await this.#load(
-          sql`(${sql.join(
-            [...sessions.values()].map(
-              ({ providerId, sessionId }) => sql`(
-        entry.provider_id=${providerId} AND (
-          btrim(entry.raw->>'sessionId')=${sessionId} OR btrim(entry.raw->>'session_id')=${sessionId}
-        )
-      )`,
-            ),
-            sql` OR `,
-          )})`,
-          "active",
-          false,
-        )
+      ? await this.#load(locationSessionPredicate(sessions), "active", false)
       : [];
     const requestedIds = new Set(hydrated.map((log) => log.id));
     return resolveClimbingLocations([

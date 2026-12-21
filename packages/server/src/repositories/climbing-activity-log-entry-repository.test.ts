@@ -91,7 +91,10 @@ describe("ClimbingActivityLogEntryRepository", () => {
       expect(log.toDetail().areaPath).toEqual(known.climb.areaPath);
     }
     expect(new PgDialect().sqlToQuery(execute.mock.calls[1]?.[0]).params).toEqual(
-      expect.arrayContaining([unknown.providerId, "first-session", "second-session"]),
+      expect.arrayContaining([
+        [unknown.providerId, unknown.providerId],
+        ["first-session", "second-session"],
+      ]),
     );
   });
 

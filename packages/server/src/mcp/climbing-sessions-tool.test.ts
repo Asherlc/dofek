@@ -2,6 +2,7 @@ import type { ClimbingResponseVersion } from "@dofek/training/climbing-log-respo
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mcpToolTiming } from "./request-telemetry.ts";
 import {
   climbingSessionDetail,
   attachedRockClimbingObservationFixture as observation,
@@ -11,6 +12,7 @@ import { climbingSessionsOutputSchema } from "./tool-output.ts";
 const mocks = vi.hoisted(() => ({
   listRange: vi.fn(),
   getActivityLogEntries: vi.fn(),
+  getActivityLogEntriesByActivityIds: vi.fn(),
   getAttachedRockObservations: vi.fn(),
 }));
 vi.mock("../repositories/activity-repository.ts", () => ({
@@ -24,6 +26,7 @@ vi.mock("../repositories/climbing-repository.ts", () => ({
   ClimbingRepository: vi.fn(
     class {
       getActivityLogEntries = mocks.getActivityLogEntries;
+      getActivityLogEntriesByActivityIds = mocks.getActivityLogEntriesByActivityIds;
       getAttachedRockObservations = mocks.getAttachedRockObservations;
     },
   ),
@@ -81,7 +84,9 @@ describe("get_climbing_sessions context", () => {
     const sourceArea = detail.climb?.areaPath[0];
     if (!sourceArea) throw new Error("Expected source Area fixture");
     const log = { ...detail, areaPath: [{ ...sourceArea, name: "Visited gym" }] };
-    mocks.getActivityLogEntries.mockResolvedValue([{ toDetail: () => log }]);
+    mocks.getActivityLogEntriesByActivityIds.mockResolvedValue(
+      new Map([["activity-1", [{ toDetail: () => log }]]]),
+    );
     mocks.getAttachedRockObservations.mockResolvedValue([]);
     const output = await callTool(4);
     expect(output.sessions[0]?.location).toBe("Visited gym");
@@ -105,7 +110,9 @@ describe("get_climbing_sessions context", () => {
       holdTypes: ["crimp", "jug"],
       wallAngle: { category: "slab" },
     };
-    mocks.getActivityLogEntries.mockResolvedValue([{ toDetail: () => detail }]);
+    mocks.getActivityLogEntriesByActivityIds.mockResolvedValue(
+      new Map([["activity-1", [{ toDetail: () => detail }]]]),
+    );
     mocks.getAttachedRockObservations.mockResolvedValue([]);
     const output = await callTool(version);
     const { holdTypes: _holds, ...rest } = detail;
@@ -139,11 +146,14 @@ describe("get_climbing_sessions context", () => {
         areaPath: ["Country", "Region", "Crag"].map((name) => ({ ...area, name })),
       },
     };
-    mocks.getActivityLogEntries
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([noClimb, noPath, deepPath].map((log) => ({ toDetail: () => log })))
-      .mockResolvedValueOnce([{ toDetail: () => noPath }]);
+    mocks.getActivityLogEntriesByActivityIds.mockResolvedValue(
+      new Map([
+        ["climb", []],
+        ["unlogged-hike", []],
+        ["logged-hike", [noClimb, noPath, deepPath].map((log) => ({ toDetail: () => log }))],
+        ["empty-path", [{ toDetail: () => noPath }]],
+      ]),
+    );
     mocks.getAttachedRockObservations.mockResolvedValue([]);
     const output = await callTool();
     expect(
@@ -171,6 +181,53 @@ describe("get_climbing_sessions context", () => {
         name: "Outing",
       },
     ]);
+  });
+  it("loads mixed climbing and hiking logs in one batch and preserves activity association and order", async () => {
+    const activity = {
+      avg_hr: null,
+      ended_at: null,
+      started_at: "2026-09-29T10:00:00Z",
+      name: null,
+    };
+    mocks.listRange.mockResolvedValue([
+      { ...activity, id: "10000000-0000-4000-8000-000000000001", canonical_type: "climbing" },
+      { ...activity, id: "10000000-0000-4000-8000-000000000002", canonical_type: "hiking" },
+      { ...activity, id: "10000000-0000-4000-8000-000000000003", canonical_type: "hiking" },
+      { ...activity, id: "10000000-0000-4000-8000-000000000004", canonical_type: "climbing" },
+    ]);
+    const first = climbingSessionDetail();
+    const second = { ...climbingSessionDetail(), id: "20000000-0000-4000-8000-000000000012" };
+    const hike = { ...climbingSessionDetail(), id: "20000000-0000-4000-8000-000000000013" };
+    mocks.getActivityLogEntries.mockResolvedValue([]);
+    mocks.getActivityLogEntriesByActivityIds.mockResolvedValue(
+      new Map([
+        [
+          "10000000-0000-4000-8000-000000000001",
+          [{ toDetail: () => first }, { toDetail: () => second }],
+        ],
+        ["10000000-0000-4000-8000-000000000003", [{ toDetail: () => hike }]],
+      ]),
+    );
+    mocks.getAttachedRockObservations.mockResolvedValue([]);
+
+    const output = await callTool(4);
+
+    expect(mocks.getActivityLogEntries).not.toHaveBeenCalled();
+    expect(mocks.getActivityLogEntriesByActivityIds).toHaveBeenCalledTimes(1);
+    expect(mocks.getActivityLogEntriesByActivityIds).toHaveBeenCalledWith([
+      "10000000-0000-4000-8000-000000000001",
+      "10000000-0000-4000-8000-000000000002",
+      "10000000-0000-4000-8000-000000000003",
+      "10000000-0000-4000-8000-000000000004",
+    ]);
+    expect(output.sessions.map((session) => session.activity_id)).toEqual([
+      "10000000-0000-4000-8000-000000000001",
+      "10000000-0000-4000-8000-000000000003",
+      "10000000-0000-4000-8000-000000000004",
+    ]);
+    expect(
+      output.sessions.map((session) => session.climbing_log_entries.map((log) => log.id)),
+    ).toEqual([[first.id, second.id], [hike.id], []]);
   });
   it("keeps an unknown total unknown across repeated grade buckets", async () => {
     mocks.listRange.mockResolvedValue([]);
@@ -266,7 +323,9 @@ describe("get_climbing_sessions context", () => {
         canonical_type: "climbing",
       },
     ]);
-    mocks.getActivityLogEntries.mockResolvedValue([{ toDetail: () => climbingSessionDetail() }]);
+    mocks.getActivityLogEntriesByActivityIds.mockResolvedValue(
+      new Map([["activity-1", [{ toDetail: () => climbingSessionDetail() }]]]),
+    );
     mocks.getAttachedRockObservations.mockResolvedValue([
       {
         activityId: "activity-1",
@@ -303,7 +362,47 @@ describe("get_climbing_sessions context", () => {
       recorded_attempts: 1,
       sends: 0,
     });
-    expect(mocks.getActivityLogEntries).toHaveBeenCalledWith("activity-1");
+    expect(mocks.getActivityLogEntriesByActivityIds).toHaveBeenCalledWith(["activity-1"]);
     expect(mocks.getAttachedRockObservations).toHaveBeenCalledWith("2026-09-01", "2026-09-30");
+  });
+  it("records exact elapsed times for the completed climbing session reads", async () => {
+    let now = 100;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      mocks.listRange.mockImplementationOnce(async () => {
+        now += 5;
+        return [
+          {
+            id: "10000000-0000-4000-8000-000000000001",
+            avg_hr: null,
+            ended_at: null,
+            started_at: "2026-09-29T10:00:00Z",
+            name: null,
+            canonical_type: "climbing",
+          },
+        ];
+      });
+      mocks.getActivityLogEntriesByActivityIds.mockImplementationOnce(async () => {
+        now += 11;
+        return new Map([["10000000-0000-4000-8000-000000000001", []]]);
+      });
+      mocks.getAttachedRockObservations.mockImplementationOnce(async () => {
+        now += 17;
+        return [];
+      });
+
+      await callTool(4);
+      if (!server) throw new Error("Expected MCP server after tool call");
+      expect(mcpToolTiming(server, 100, now)).toStrictEqual({
+        pre_tool_ms: 0,
+        tool_ms: 33,
+        post_tool_ms: 0,
+        climbing_list_ms: 5,
+        climbing_logs_ms: 11,
+        climbing_observations_ms: 17,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
