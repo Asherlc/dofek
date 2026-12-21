@@ -97,6 +97,13 @@ export function createMcpRouter(options: CreateMcpRouterOptions): Router {
     let responseFinished = false;
     let responseClosed = false;
     let resourcesClosed = false;
+    const setupDurations: {
+      verify_ms?: number;
+      access_window_ms?: number;
+      server_create_ms?: number;
+      transport_connect_ms?: number;
+    } = {};
+    let protocolStartedAt: number | undefined;
     let transport: NodeStreamableHTTPServerTransport | undefined;
     let server: ReturnType<typeof createDofekMcpServer> | undefined;
     const closeResources = () => {
@@ -127,6 +134,10 @@ export function createMcpRouter(options: CreateMcpRouterOptions): Router {
         ...requestTelemetry,
         ...runtimeTelemetry,
         duration_ms: Math.round(endedAt - startedAt),
+        ...setupDurations,
+        ...(protocolStartedAt === undefined
+          ? {}
+          : { protocol_ms: Math.round(endedAt - protocolStartedAt) }),
         ...(requestTelemetry.mcp_method === "tools/call"
           ? mcpToolTiming(server, startedAt, endedAt)
           : {}),
@@ -171,11 +182,13 @@ export function createMcpRouter(options: CreateMcpRouterOptions): Router {
       return;
     }
 
+    const verifyStartedAt = performance.now();
     const verifiedPrincipal = await verifyMcpAccessToken(token, {
       db: options.db,
       provider: options.provider,
       resourceUrl: getMcpResourceUrl().href,
     });
+    setupDurations.verify_ms = Math.round(performance.now() - verifyStartedAt);
     if (!verifiedPrincipal) {
       logger.info("mcp.authentication", {
         auth_outcome: "invalid_token",
@@ -214,11 +227,14 @@ export function createMcpRouter(options: CreateMcpRouterOptions): Router {
       return;
     }
     const timezone = timezoneResult.data;
+    const accessWindowStartedAt = performance.now();
     const accessWindow = await getAccessWindowForUser(
       options.db,
       verifiedPrincipal.userId,
       timezone,
     );
+    setupDurations.access_window_ms = Math.round(performance.now() - accessWindowStartedAt);
+    const serverCreateStartedAt = performance.now();
     const mcpServer = createDofekMcpServer({
       db: options.db,
       userId: verifiedPrincipal.userId,
@@ -228,7 +244,9 @@ export function createMcpRouter(options: CreateMcpRouterOptions): Router {
       accessWindow,
       sensorStore: options.sensorStore,
     });
+    setupDurations.server_create_ms = Math.round(performance.now() - serverCreateStartedAt);
     server = mcpServer;
+    const transportConnectStartedAt = performance.now();
     const mcpTransport = new NodeStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
     });
@@ -259,7 +277,13 @@ export function createMcpRouter(options: CreateMcpRouterOptions): Router {
 
     try {
       await mcpServer.connect(mcpTransport);
+      setupDurations.transport_connect_ms = Math.round(
+        performance.now() - transportConnectStartedAt,
+      );
       if (responseClosed) return;
+      if (requestTelemetry.mcp_method !== "tools/call") {
+        protocolStartedAt = performance.now();
+      }
       await mcpTransport.handleRequest(request, response, request.body);
     } catch (error: unknown) {
       const errorCategory = mcpTransportErrorCategory(error);
