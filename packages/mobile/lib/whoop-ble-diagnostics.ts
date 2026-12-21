@@ -234,6 +234,7 @@ export class WhoopBleDiagnostics {
         windowDurationMs,
         appendTransactionCount: queueWrite.appendTransactionCount,
         appendSampleCount: queueWrite.appendSampleCount,
+        appendCompressedInboxBytes: queueWrite.appendCompressedInboxBytes,
         appendWalPagesWritten: queueWrite.appendWalPagesWritten,
         appendWalPagesSpilled: queueWrite.appendWalPagesSpilled,
         appendMeasurementFailureCount: queueWrite.appendMeasurementFailureCount,

@@ -551,6 +551,15 @@ for that uploader lifetime and a restart resets it.
   rows whether or not the page measurement succeeded.
   `acknowledgeSampleCount` counts samples in retired batches. Reservation
   carries no sample count in this log.
+- `appendCompressedInboxBytes` counts LZFSE payload bytes inserted into
+  `sample_chunks` by measured append transactions. It is zero when every input
+  was erased. It is optional on older builds. Compare
+  `appendCompressedInboxBytes / appendTransactionCount` with
+  `appendWalPagesWritten / appendTransactionCount` within one report when the
+  transaction count is positive. Do not sum or join reports. Sample count
+  includes transactions whose page measurement failed, so it is not a matched
+  denominator. Compressed column payload bytes are not WAL bytes, checkpoint
+  writes, database growth, or physical device writes.
 - `append`, `acknowledge` and `reservation` each carry
   `TransactionCount`, `WalPagesWritten`, `WalPagesSpilled`,
   `MeasurementFailureCount`, `CheckpointFullObservations`,
