@@ -1,5 +1,5 @@
 import { ClimbingCatalogueSearch } from "@dofek/climbing-catalogue";
-import { TheCragCatalogueAdapter } from "@dofek/climbing-catalogue/thecrag";
+import { TheCragCatalogueAdapter, TheCragCatalogueError } from "@dofek/climbing-catalogue/thecrag";
 import type { CatalogueSeed } from "@dofek/training/climbing-catalogue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createClimbingCatalogueAdapters } from "./climbing-catalogue-sources.ts";
@@ -63,7 +63,7 @@ describe("catalogue source composition", () => {
       ),
     ).toEqual(["kaya", "mountain-project", "openbeta", "eight-a", "thecrag"]);
     expect(mocks.rateLimit.mock.calls).toEqual(
-      ["kaya", "mountain-project", "openbeta", "eight-a", "thecrag"].map((providerId) => [
+      ["kaya", "mountain-project", "openbeta", "eight-a", "thecrag-catalogue"].map((providerId) => [
         providerId,
         globalThis.fetch,
         { userId: "owner" },
@@ -83,8 +83,10 @@ describe("catalogue source composition", () => {
       "eight-a",
       "thecrag",
     ]);
-    const request = mocks.rateLimit.mock.calls.find(([provider]) => provider === "thecrag");
-    expect(request?.[0]).toBe("thecrag");
+    const request = mocks.rateLimit.mock.calls.find(
+      ([provider]) => provider === "thecrag-catalogue",
+    );
+    expect(request?.[0]).toBe("thecrag-catalogue");
     expect(request?.[2]).toEqual({ userId: "owner" });
     vi.unstubAllEnvs();
   });
@@ -107,6 +109,9 @@ describe("catalogue source composition", () => {
       const adapter = createClimbingCatalogueAdapters("owner", Object.create(null)).find(
         ({ providerId }) => providerId === "thecrag",
       );
+      expect(mocks.rateLimit).toHaveBeenCalledWith("thecrag-catalogue", fetchFn, {
+        userId: "owner",
+      });
       const result = await adapter?.search(seed);
       expect(result?.candidates.map(({ externalId }) => externalId)).toEqual(["42"]);
       expect(fetchFn.mock.calls).toHaveLength(2);
@@ -216,6 +221,7 @@ describe("catalogue source composition", () => {
     expect(mocks.captureException).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Unexpected theCrag catalogue failure." }),
     );
+    expect(mocks.captureException).toHaveBeenCalledOnce();
     expect(JSON.stringify(mocks.captureException.mock.calls)).not.toContain("private exception");
     search.mockRestore();
     vi.unstubAllEnvs();
@@ -235,6 +241,32 @@ describe("catalogue source composition", () => {
       status: 503,
     });
     vi.unstubAllEnvs();
+  });
+  it.each([
+    [99, {}],
+    [100, { status: 100 }],
+    [429.5, {}],
+    [599, { status: 599 }],
+    [600, {}],
+  ])("records only valid HTTP status labels from typed errors (%s)", async (status, label) => {
+    vi.stubEnv("THECRAG_CATALOGUE", "browser");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockRejectedValue(new TheCragCatalogueError("http", status)),
+    );
+    mocks.rateLimit.mockImplementation((_provider: string, fetchFn: typeof fetch) => fetchFn);
+    const adapter = createClimbingCatalogueAdapters("owner", Object.create(null)).find(
+      ({ providerId }) => providerId === "thecrag",
+    );
+    await adapter?.search(seed);
+    expect(mocks.metricAdd).toHaveBeenCalledTimes(1);
+    expect(mocks.metricAdd).toHaveBeenCalledWith(1, {
+      provider: "thecrag",
+      mode: "browser",
+      reason: "http",
+      ...label,
+    });
+    expect(mocks.captureException).not.toHaveBeenCalled();
   });
   it("uses public KAYA catalogue metadata when the owner has no KAYA connection", async () => {
     mocks.tokens.mockResolvedValue(null);

@@ -69,7 +69,8 @@ export function createClimbingCatalogueAdapters(
   ];
   const config = parseTheCragCatalogueConfig(process.env.THECRAG_CATALOGUE);
   if (config.mode !== "disabled") {
-    const request = createProviderRateLimitFetch("thecrag", globalThis.fetch, { userId });
+    // Keep catalogue 429s out of theCrag logbook's provider-level fallback cooldown.
+    const request = createProviderRateLimitFetch("thecrag-catalogue", globalThis.fetch, { userId });
     const configuredRequest: typeof fetch = (input, init = {}) => {
       const headers = new Headers(init.headers);
       if (config.mode === "api") headers.set("X-CData-Key", `key=${config.applicationKey}`);

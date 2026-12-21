@@ -170,8 +170,13 @@ from Cloudflare. Signing into the website does not authenticate the worker.
 The documented sandpit host did not resolve here. The application key path was tested with fixtures.
 Verify the facet response format with an approved key before relying on it.
 
-The [worker's provider wrapper](../src/climbing-catalogue-sources.ts) counts
-each failed search once in `climbing.catalogue.search_failures` with provider
+The [worker's provider wrapper](../src/climbing-catalogue-sources.ts) uses
+the `thecrag-catalogue` rate limit key for both modes. A catalogue HTTP 429
+therefore leaves the [personal logbook's retry timing](../src/jobs/provider-rate-limit-cooldown.ts)
+unchanged. The worker waits for the selected source, including rate limit
+admission and any detail requests, before publishing the combined result.
+
+The worker counts each failed search once in `climbing.catalogue.search_failures` with provider
 `thecrag`, mode `browser` or `api`, a bounded reason and the HTTP status
 when known. The worker suppresses request tracing and [filters Sentry HTTP
 breadcrumbs](../src/lib/sentry.ts) for catalogue URLs containing search
