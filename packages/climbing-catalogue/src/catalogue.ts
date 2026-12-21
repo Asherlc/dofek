@@ -271,7 +271,8 @@ function referenceIsUncontested(
     .filter((candidate) => candidateKey(candidate) === sourceKey)
     .flatMap((candidate) => candidate.references ?? [])
     .filter((reference) => reference.providerId === targetProviderId);
-  if (sourceReferences.length !== 1 || sourceReferences[0]?.externalId !== targetId) return false;
+  const targetIds = new Set(sourceReferences.map((reference) => reference.externalId));
+  if (targetIds.size !== 1 || !targetIds.has(targetId)) return false;
   const claimants = new Set(
     evidence
       .filter((candidate) =>
@@ -310,11 +311,27 @@ function referenceEdges(
       const left = leftMember.climb;
       const right = rightMember.climb;
       if (left.providerId === right.providerId || !directlyReferences(left, right)) continue;
-      const leftClaimsRight = left.references?.some(
-        (reference) => reference.providerId === right.providerId,
+      const leftObservations = evidence.filter(
+        (candidate) => candidateKey(candidate) === candidateKey(left),
       );
-      const rightClaimsLeft = right.references?.some(
-        (reference) => reference.providerId === left.providerId,
+      const rightObservations = evidence.filter(
+        (candidate) => candidateKey(candidate) === candidateKey(right),
+      );
+      if (
+        leftObservations.length === 0 ||
+        rightObservations.length === 0 ||
+        !leftObservations.every((leftObservation) =>
+          rightObservations.every((rightObservation) =>
+            verifiedReference(leftObservation, rightObservation),
+          ),
+        )
+      )
+        continue;
+      const leftClaimsRight = leftObservations.some((candidate) =>
+        candidate.references?.some((reference) => reference.providerId === right.providerId),
+      );
+      const rightClaimsLeft = rightObservations.some((candidate) =>
+        candidate.references?.some((reference) => reference.providerId === left.providerId),
       );
       if (
         (leftClaimsRight &&
@@ -323,8 +340,7 @@ function referenceEdges(
           !referenceIsUncontested(right, left.providerId, left.externalId, evidence))
       )
         continue;
-      if (verifiedReference(left, right))
-        edges.add([candidateKey(left), candidateKey(right)].sort().join("|"));
+      edges.add([candidateKey(left), candidateKey(right)].sort().join("|"));
     }
   }
   return edges;

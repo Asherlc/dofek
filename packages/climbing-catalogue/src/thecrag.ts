@@ -292,7 +292,12 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
       }
       if (!childAreasFailed) {
         const children = childAreasSchema.safeParse(childResponse);
-        if (!children.success || children.data.query.id !== id) childAreasFailed = true;
+        if (
+          !children.success ||
+          children.data.query.id !== id ||
+          children.data.data.some((child) => child.id === id)
+        )
+          childAreasFailed = true;
         else {
           const unique = new Map<string, CatalogueAreaResult["areas"][number]>();
           for (const child of children.data.data)

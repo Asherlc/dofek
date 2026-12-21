@@ -51,7 +51,9 @@ and name similarity never authorize another provider write. The result includes
 one outcome per configured logbook and explicit unresolved, missing, skipped,
 and failed states. A Mountain Project logbook without an authorized session is
 reported as skipped for manual entry. Each configured provider receives at most
-one write attempt.
+one write attempt per call. The catalogue treats each call to `postTick` as a new tick.
+After a partial result, check the logbook for any unconfirmed write. Replaying
+the entire call can duplicate ticks that already succeeded.
 
 The facade does not load credentials, grant provider permissions, or persist
 results. A returned climb selection carries its native candidate and only

@@ -118,11 +118,40 @@ it("requires two shared meaningful gym tokens when one name has extra words", ()
   expect(
     groupCatalogueAreas(
       new Map([
-        ["indoor", locatedArea("i", "kaya", { setting: "indoor" })],
-        ["outdoor", locatedArea("o", "thecrag", { setting: "outdoor" })],
+        [
+          "indoor",
+          locatedArea("indoor-anchor", "kaya", {
+            setting: "indoor",
+            area: {
+              id: "indoor-anchor",
+              providerId: "kaya",
+              name: "North Wall",
+              coordinates: { latitude: 37.23, longitude: -122.1 },
+            },
+            parents: [{ name: "North Gym" }],
+          }),
+        ],
+        [
+          "outdoor",
+          locatedArea("outdoor-anchor", "thecrag", {
+            setting: "outdoor",
+            area: {
+              id: "outdoor-anchor",
+              providerId: "thecrag",
+              name: "North Wall",
+              coordinates: { latitude: 37.23, longitude: -122.1 },
+            },
+            parents: [{ name: "North Gym" }],
+          }),
+        ],
       ]),
-    ).size,
-  ).toBe(2);
+    ),
+  ).toEqual(
+    new Map([
+      ["indoor", "indoor-anchor"],
+      ["outdoor", "outdoor-anchor"],
+    ]),
+  );
 });
 
 it("matches outdoor park suffixes only with compatible ancestry and known local pins", () => {
@@ -282,33 +311,37 @@ it("keeps blank identity parts separate and checks pins after an unknown first p
     areaPath: ["Area"],
     coordinates: null,
   };
-  const whitespaceName = { ...base, name: "   " };
-  const whitespaceGrade = { ...base, grade: "   " };
-  const emptyPath = { ...base, areaPath: [] };
-  const whitespaceAncestor = { ...base, areaPath: ["   "] };
+  const whitespaceName = { ...base, providerId: "a", name: "   " };
+  const whitespaceNameOther = { ...base, providerId: "b", name: "   " };
+  const whitespaceGrade = { ...base, providerId: "c", grade: "   " };
+  const whitespaceGradeOther = { ...base, providerId: "d", grade: "   " };
+  const emptyPath = { ...base, providerId: "e", areaPath: [] };
+  const emptyPathOther = { ...base, providerId: "f", areaPath: [] };
+  const whitespaceAncestor = { ...base, providerId: "g", areaPath: ["   "] };
+  const whitespaceAncestorOther = { ...base, providerId: "h", areaPath: ["   "] };
   expect(
     groupClimbs(
       [
         whitespaceName,
-        whitespaceName,
+        whitespaceNameOther,
         whitespaceGrade,
-        whitespaceGrade,
+        whitespaceGradeOther,
         emptyPath,
-        emptyPath,
+        emptyPathOther,
         whitespaceAncestor,
-        whitespaceAncestor,
+        whitespaceAncestorOther,
       ],
       (item) => item,
     ),
   ).toEqual([
     [whitespaceName],
-    [whitespaceName],
+    [whitespaceNameOther],
     [whitespaceGrade],
-    [whitespaceGrade],
+    [whitespaceGradeOther],
     [emptyPath],
-    [emptyPath],
+    [emptyPathOther],
     [whitespaceAncestor],
-    [whitespaceAncestor],
+    [whitespaceAncestorOther],
   ]);
 
   const first = { ...base, providerId: "a" };

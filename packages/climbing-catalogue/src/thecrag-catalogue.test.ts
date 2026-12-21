@@ -166,6 +166,56 @@ describe("TheCragCatalogueAdapter", () => {
       ],
     });
   });
+  it("rejects a self-linked optional child area at the facade and keeps routes", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ data: { id: "42", type: "area", name: "Test Area", ancestors: [] } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ data: [{ id: "99", type: "route", name: "Direct", parentID: "42" }] }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          query: { id: "42" },
+          data: [{ id: "42", name: "Test Area", type: "area" }],
+        }),
+      );
+    const adapter = new TheCragCatalogueAdapter({ request, environment: "production" });
+    const source = {
+      area: {
+        externalId: "42",
+        name: "Test Area",
+        scope: "area" as const,
+        coordinates: null,
+        url: "https://www.thecrag.com/en/climbing/world/area/42",
+        ancestors: [],
+      },
+      attribution: {
+        sourceLabel: "theCrag",
+        providerId: "thecrag" as const,
+        externalId: "42",
+        url: "https://www.thecrag.com/en/climbing/world/area/42",
+      },
+    };
+    const result = await new ClimbingCatalogue({ adapters: [adapter] }).getAreaRoutes({
+      ...source,
+      sources: [source],
+    });
+    expect(result).toMatchObject({
+      complete: false,
+      climbs: [{ climb: { externalId: "99" } }],
+      childAreas: [],
+      issues: [
+        { providerId: "thecrag", status: "incomplete" },
+        {
+          providerId: "thecrag",
+          status: "failed",
+          message: "Direct child area lookup failed.",
+        },
+      ],
+    });
+  });
   it("uses the browser node lookup for area search and keeps it incomplete", async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(
       Response.json({

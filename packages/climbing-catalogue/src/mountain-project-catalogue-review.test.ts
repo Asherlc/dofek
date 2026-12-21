@@ -57,6 +57,30 @@ describe("Mountain Project catalogue area details", () => {
     expect(leafFallback.childAreas?.complete).toBe(true);
   });
 
+  it("keeps an empty leaf incomplete when its reported child count is positive", async () => {
+    server.use(
+      http.get(endpoint, () => HttpResponse.json({ ...area, children: [], child_areas_count: 1 })),
+    );
+    const positive = await new MountainProjectCatalogueAdapter(fetch).getAreaRoutes("123", {
+      includeChildren: true,
+    });
+    expect(positive.childAreas).toEqual({ areas: [], complete: false });
+
+    server.use(
+      http.get(endpoint, () => HttpResponse.json({ ...area, children: [], child_areas_count: 0 })),
+    );
+    const zero = await new MountainProjectCatalogueAdapter(fetch).getAreaRoutes("123", {
+      includeChildren: true,
+    });
+    expect(zero.childAreas?.complete).toBe(true);
+
+    server.use(http.get(endpoint, () => HttpResponse.json({ ...area, children: [] })));
+    const omitted = await new MountainProjectCatalogueAdapter(fetch).getAreaRoutes("123", {
+      includeChildren: true,
+    });
+    expect(omitted.childAreas?.complete).toBe(true);
+  });
+
   it("includes the selected area after a same-named parent breadcrumb in child ancestry", async () => {
     server.use(
       http.get(endpoint, () =>
