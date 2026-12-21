@@ -256,6 +256,7 @@ describe("oidcTimingFetch", () => {
       oidc_duration_ms: 60,
       oidc_persistence_ms: 0,
       oidc_cimd_fetch_ms: 40,
+      oidc_cimd_fetch_result: "full_response",
       ...(route === "authorize" ? { oidc_navigation: "unknown" } : {}),
     });
     const serialized = JSON.stringify(timingLogs());
@@ -280,6 +281,47 @@ describe("oidcTimingFetch", () => {
       oidc_route: "authorize",
       oidc_navigation: "unknown",
       oidc_cimd_fetch_ms: 0,
+      oidc_cimd_fetch_result: "failed",
+    });
+  });
+
+  it.each([
+    { status: 304, result: "not_modified" },
+    { status: 404, result: "other_response" },
+  ] as const)("classifies HTTP $status as $result", async ({ status, result }) => {
+    server.use(http.get(metadataUrl, () => new HttpResponse(null, { status })));
+    const response = new EventEmitter();
+
+    const fetchResponse = await runOidcTiming("authorize", response, () =>
+      oidcTimingFetch(metadataUrl, { method: "GET", redirect: "manual" }),
+    );
+    expect(fetchResponse.status).toBe(status);
+    response.emit("finish");
+
+    expect(timingLogs()[0]).toMatchObject({ oidc_cimd_fetch_result: result });
+  });
+
+  it("classifies repeated measured completions as multiple and leaves excluded fetches unmeasured", async () => {
+    let calls = 0;
+    server.use(
+      http.get(metadataUrl, () => {
+        now += calls === 0 ? 12 : calls === 1 ? 27 : 100;
+        calls += 1;
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    const response = new EventEmitter();
+
+    await runOidcTiming("authorize", response, async () => {
+      await oidcTimingFetch(metadataUrl, { method: "GET", redirect: "manual" });
+      await oidcTimingFetch(metadataUrl, { method: "GET", redirect: "manual" });
+      await oidcTimingFetch(metadataUrl, { method: "GET" });
+    });
+    response.emit("finish");
+
+    expect(timingLogs()[0]).toMatchObject({
+      oidc_cimd_fetch_result: "multiple",
+      oidc_cimd_fetch_ms: 27,
     });
   });
 
