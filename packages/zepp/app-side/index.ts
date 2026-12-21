@@ -231,9 +231,6 @@ AppSideService(
       notifyWatchConnectionChanged = () => this.notifyWatchConnectionChanged();
       ensureTelemetryInstallId();
       flushBufferedTelemetryFromWatch();
-      settings.settingsStorage.addListener("change", ({ key, newValue }) => {
-        this.handleSettingsChange(key, newValue);
-      });
       const pairingId = settings.settingsStorage.getItem(STORAGE_KEYS.PAIRING_ID)?.trim();
       const apiToken = settings.settingsStorage.getItem(STORAGE_KEYS.DOFEK_API_TOKEN)?.trim();
       if (pairingId && !apiToken) {
@@ -331,7 +328,7 @@ AppSideService(
       void imuSyncCoordinator.requestDrain(reason);
     },
 
-    handleSettingsChange(key: string, newValue: unknown) {
+    onSettingsChange({ key, newValue }: { key: string; newValue: unknown }) {
       if (key === STORAGE_KEYS.CMD_SYNC_HEALTH) {
         this.requestHealthCatchup("manual");
       }
