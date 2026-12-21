@@ -17,6 +17,7 @@ import {
   catalogueSearchNames,
   normalizeCatalogueName,
 } from "./matching.ts";
+import type { ClimbTick, TickProvider } from "./ticks.ts";
 
 const API = "https://api.openbeta.io";
 const SEARCH = "https://typesense-01.openbeta.io/collections/climbs/documents/search";
@@ -670,5 +671,67 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
       },
       cache,
     );
+  }
+}
+
+const tickSchema = z.object({
+  climbId: z.uuid(),
+  name: z.string().trim().min(1),
+  date: z.iso.date(),
+  discipline: z.enum(["lead", "top-rope", "boulder"]),
+  outcome: z.enum(["Attempt", "Flash", "Onsight", "Redpoint", "Repeat"]),
+  grade: z.string().optional(),
+  notes: z.string().optional(),
+});
+
+const receiptSchema = z.object({
+  errors: z.array(z.unknown()).length(0).optional(),
+  data: z.object({ addTick: z.object({ _id: z.string().trim().min(1) }) }),
+});
+
+type TickAccount = { userId: string; request: typeof globalThis.fetch };
+
+export class OpenBetaTicks implements TickProvider {
+  readonly providerId = "openbeta";
+
+  readonly #account?: TickAccount;
+  constructor(account?: TickAccount) {
+    this.#account = account;
+  }
+
+  routeUrl(externalId: string) {
+    return z.uuid().safeParse(externalId).success
+      ? `https://openbeta.io/climb/${externalId}`
+      : null;
+  }
+
+  async post(tick: ClimbTick): Promise<string> {
+    if (!this.#account) throw new Error("Connect an OpenBeta account before posting.");
+    const { discipline, outcome, date, ...climb } = tickSchema.parse(tick);
+    const style = { lead: "Lead", "top-rope": "TR", boulder: "Boulder" }[discipline];
+    const send =
+      (style === "TR" && outcome !== "Attempt") ||
+      (style === "Boulder" && (outcome === "Redpoint" || outcome === "Onsight"));
+    const input = {
+      ...climb,
+      userId: z.uuid().parse(this.#account.userId),
+      source: "OB",
+      dateClimbed: `${date}T12:00:00.000Z`,
+      style,
+      attemptType: send ? "Send" : outcome,
+    };
+    const response = await this.#account.request(API, {
+      method: "POST",
+      redirect: "error",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query: "mutation LogClimb($input: Tick!) { addTick(input: $input) { _id } }",
+        variables: { input },
+      }),
+    });
+    if (!response.ok) throw new Error(`OpenBeta tick request failed (HTTP ${response.status}).`);
+    const result = receiptSchema.safeParse(await response.json());
+    if (!result.success) throw new Error("OpenBeta did not confirm this tick.");
+    return result.data.data.addTick._id;
   }
 }

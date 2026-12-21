@@ -256,6 +256,40 @@ exports coordinate and numeric wall-angle schemas. `kaya-tags` exposes literal
 Kaya tag decoding independently of the search adapter. Import subpaths when
 only one provider or pure contract is needed.
 
+## Logbook ticks
+
+Construct a separate tick client with the providers you use. The caller supplies
+an authenticated transport only to the provider that needs it. Public catalogue
+queries continue using a separate unauthenticated transport.
+
+```ts
+import { ClimbingTicks, MountainProjectTicks } from "@dofek/climbing-catalogue/ticks";
+import { OpenBetaTicks } from "@dofek/climbing-catalogue/openbeta";
+
+const ticks = new ClimbingTicks([
+  new MountainProjectTicks(),
+  new OpenBetaTicks({ userId, request: authenticatedOpenBetaFetch }),
+]);
+
+const route = ticks.routeUrl("mountain-project", "105736399");
+const receipt = await ticks.post("openbeta", confirmedTick);
+```
+
+Use confirmed provider IDs, including explicit cross-references, never a name
+match alone. Mountain Project supports manual entry via the route URL.
+OpenBeta supports links without an account and writes with the authenticated
+user's UUID and a bearer-authenticated fetch function. Restrict that transport
+to the OpenBeta GraphQL endpoint and reject redirects. The caller owns sign-in,
+consent, credential storage and duplicate prevention. Store the returned ID
+before reporting success. If delivery is uncertain, check the logbook before
+resubmitting.
+
+The [OpenBeta tick schema](https://github.com/OpenBeta/openbeta-graphql/blob/develop/src/graphql/schema/Tick.gql)
+and [tick form](https://github.com/OpenBeta/open-tacos/blob/develop/src/components/users/TickForm.tsx)
+define the available fields and combinations. A tick uses a local calendar date.
+Top-rope successes and boulder redpoints or onsights use Send. Lead results
+retain the recorded outcome.
+
 ## Development
 
 ```sh

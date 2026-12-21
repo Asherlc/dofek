@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CatalogueLocation, CatalogueSeed } from "./contracts.ts";
 import { goatRockArea, goatRockDiscovery } from "./fixtures/openbeta.ts";
-import { OpenBetaCatalogueAdapter } from "./openbeta.ts";
+import { OpenBetaCatalogueAdapter, OpenBetaTicks } from "./openbeta.ts";
+import type { ClimbTick } from "./ticks.ts";
 
 const id = "6cc9b5d5-02d5-555a-948b-e2fffc9bd82c";
 const areaId = "7120fcf9-ae19-5adc-ab0d-d04f749c2e91";
@@ -1405,5 +1406,80 @@ it("omits ambiguous OpenBeta pitch numbers without discarding the climb or other
   expect(result.candidates[0]).toMatchObject({
     externalId: id,
     pitches: [{ pitchNumber: 1, grades: { yds: "5.6" } }],
+  });
+});
+
+describe("OpenBetaTicks", () => {
+  const tick: ClimbTick = {
+    climbId: id,
+    name: "Cragmont Crack",
+    date: "2026-12-20",
+    grade: "5.6",
+    discipline: "lead",
+    outcome: "Flash",
+  };
+  const userId = "f93f615d-286d-4763-abe0-bde3ec6f9aaf";
+  const data = { addTick: { _id: "receipt" } };
+
+  it("supports route links without sharing account credentials", async () => {
+    const provider = new OpenBetaTicks();
+    expect(provider.routeUrl(id)).toBe(`https://openbeta.io/climb/${id}`);
+    expect(provider.routeUrl("bad")).toBeNull();
+    await expect(provider.post(tick)).rejects.toThrow("Connect");
+  });
+
+  it.each([
+    ["lead", "Redpoint", "Lead", "Redpoint"],
+    ["top-rope", "Flash", "TR", "Send"],
+    ["top-rope", "Attempt", "TR", "Attempt"],
+    ["boulder", "Flash", "Boulder", "Flash"],
+    ["boulder", "Redpoint", "Boulder", "Send"],
+    ["boulder", "Onsight", "Boulder", "Send"],
+  ] as const)(
+    "submits %s %s via the injected account",
+    async (discipline, outcome, style, attemptType) => {
+      const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data }));
+      const provider = new OpenBetaTicks({ userId, request });
+      expect(await provider.post({ ...tick, discipline, outcome, notes: "Good day" })).toBe(
+        "receipt",
+      );
+      expect(request).toHaveBeenCalledWith(
+        "https://api.openbeta.io",
+        expect.objectContaining({ method: "POST", redirect: "error" }),
+      );
+      expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body)).variables.input).toEqual({
+        climbId: id,
+        userId,
+        source: "OB",
+        name: tick.name,
+        grade: tick.grade,
+        notes: "Good day",
+        dateClimbed: "2026-12-20T12:00:00.000Z",
+        style,
+        attemptType,
+      });
+    },
+  );
+
+  it("rejects invalid ticks before making a request", async () => {
+    const request = vi.fn<typeof fetch>();
+    const provider = new OpenBetaTicks({ userId, request });
+    for (const fields of [{ date: "2025-02-29" }, { climbId: "invalid" }, { name: "  " }]) {
+      await expect(provider.post({ ...tick, ...fields })).rejects.toThrow();
+    }
+    await expect(new OpenBetaTicks({ userId: "wrong", request }).post(tick)).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("fails closed on HTTP errors, partial data and missing receipts", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ data }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ data, errors: [{ message: "private" }] }))
+      .mockResolvedValueOnce(Response.json({ data: { addTick: { _id: " " } } }));
+    const provider = new OpenBetaTicks({ userId, request });
+    await expect(provider.post(tick)).rejects.toThrow("401");
+    await expect(provider.post(tick)).rejects.toThrow("did not confirm");
+    await expect(provider.post(tick)).rejects.toThrow("did not confirm");
   });
 });
