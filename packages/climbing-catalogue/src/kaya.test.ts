@@ -2,7 +2,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CatalogueSeed } from "./contracts.ts";
-import { KayaCatalogueAdapter } from "./kaya.ts";
+import { KayaCatalogueAdapter, KayaTicks } from "./kaya.ts";
 
 const seed: CatalogueSeed = {
   providerId: "manual",
@@ -31,9 +31,26 @@ const climb = {
 const nativeSeed: CatalogueSeed = { ...seed, providerId: "kaya", externalId: climb.id };
 const response = (rows: unknown[]) => Response.json({ data: { webSearchForClimb: rows } });
 
+describe("KayaTicks configuration", () => {
+  it.each(["UTC+01:00", "+01:00Z", "+24:00", "+01:60", "+1x:00"])(
+    "rejects invalid UTC offset %s",
+    (utcOffset) => {
+      expect(() => new KayaTicks({ request: fetch, utcOffset })).toThrow(/UTC offset/);
+    },
+  );
+
+  it("accepts a quarter-hour UTC offset", () => {
+    expect(() => new KayaTicks({ request: fetch, utcOffset: "+12:45" })).not.toThrow();
+  });
+
+  it("returns no route URL", () => {
+    expect(new KayaTicks({ request: fetch }).routeUrl("42")).toBeNull();
+  });
+});
+
 describe("Kaya catalogue GraphQL service errors", () => {
   const server = setupServer();
-  beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+  beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
   afterEach(() => server.resetHandlers());
   afterAll(() => server.close());
 
@@ -103,7 +120,7 @@ describe("Kaya catalogue GraphQL service errors", () => {
   const bad = (fields: object) => ({ data: { climb: { ...climb, ...fields } } });
   const paths5 = ["id", "slug", "name", "climb_type", "grade"].map((k) => `data.climb.${k}`);
   const lookup = (body: unknown) => {
-    server.use(http.post("https://kaya-beta.kayaclimb.com/graphql", () => HttpResponse.json(body)));
+    server.use(http.post("https://kaya-beta.kayaclimb.com/graphql", () => Response.json(body)));
     return new KayaCatalogueAdapter(fetch, async () => "token").search(nativeSeed);
   };
   it.each([

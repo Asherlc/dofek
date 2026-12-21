@@ -151,7 +151,7 @@ within a search; callers own longer-lived caching, as defined by the
 These are evidence-based suggestions, not instructions to merge records. A
 complete search is scoped to its returned `searchArea` when supplied; an empty
 incomplete result does not establish absence. Grades and tags stay attributed
-to each provider. The library writes nothing and selects no stored winner.
+to each provider. Catalogue search writes nothing and selects no stored winner.
 See the [matching implementation](src/matching.ts) and its [regressions](src/matching.test.ts).
 
 ## Provider adapters and transport
@@ -258,37 +258,167 @@ only one provider or pure contract is needed.
 
 ## Logbook ticks
 
-Construct a separate tick client with the providers you use. The caller supplies
-an authenticated transport only to the provider that needs it. Public catalogue
-queries continue using a separate unauthenticated transport.
+`ClimbingTicks.postAll(tickWithoutClimbId, providerClimbIds)` attempts each
+distinct configured provider concurrently when its route ID is supplied.
+Missing route IDs reject individually.
+Explicitly supplied unconfigured providers return `rejected` without a write.
+Each result contains either the saved tick ID (`value`) or failure (`reason`).
+The method does not retry. Share notes only when their visibility is appropriate
+for every selected logbook. Check the logbook before retrying an uncertain post.
 
 ```ts
 import { ClimbingTicks, MountainProjectTicks } from "@dofek/climbing-catalogue/ticks";
+import { KayaTicks } from "@dofek/climbing-catalogue/kaya";
 import { OpenBetaTicks } from "@dofek/climbing-catalogue/openbeta";
+import { TheCragTicks } from "@dofek/climbing-catalogue/thecrag";
+import { VerticalLifeTicks } from "@dofek/climbing-catalogue/vertical-life";
 
 const ticks = new ClimbingTicks([
-  new MountainProjectTicks(),
-  new OpenBetaTicks({ userId, request: authenticatedOpenBetaFetch }),
+  new KayaTicks({ request: authenticatedKayaFetch, utcOffset: "-08:00" }),
+  new MountainProjectTicks({ request: authenticatedMountainProjectFetch }),
+  new OpenBetaTicks({ userId: confirmedOpenBetaUuid, request: authenticatedOpenBetaFetch }),
+  new TheCragTicks({
+    accountId: confirmedTheCragAccountId,
+    auth: "web-session",
+    request: authenticatedTheCragSessionFetch,
+    environment: approvedTheCragEnvironment,
+    leadStyle: (id) => confirmedLeadStyles.get(id) ?? null,
+  }),
+  new VerticalLifeTicks({
+    routeUrl: (id) => confirmedEightAUrls.get(id) ?? null,
+    request: authenticatedEightAFetch,
+  }),
 ]);
 
-const route = ticks.routeUrl("mountain-project", "105736399");
-const receipt = await ticks.post("openbeta", confirmedTick);
+const tickWithoutClimbId = {
+  name: "Midnight Lightning",
+  date: "2026-12-01",
+  discipline: "boulder" as const,
+  outcome: "Flash" as const,
+  notes: "Shared with each selected logbook",
+};
+const providerClimbIds = {
+  "mountain-project": "105835104",
+  openbeta: confirmedOpenBetaClimbUuid,
+  "eight-a": "36615",
+  kaya: confirmedKayaClimbId,
+  thecrag: confirmedTheCragRouteNodeId,
+};
+const results = await ticks.postAll(tickWithoutClimbId, providerClimbIds);
+for (const result of results) {
+  if (result.status === "fulfilled") console.log(result.providerId, result.value);
+  else console.error(result.providerId, result.reason);
+}
 ```
 
-Use confirmed provider IDs, including explicit cross-references, never a name
-match alone. Mountain Project supports manual entry via the route URL.
-OpenBeta supports links without an account and writes with the authenticated
-user's UUID and a bearer-authenticated fetch function. Restrict that transport
-to the OpenBeta GraphQL endpoint and reject redirects. The caller owns sign-in,
-consent, credential storage and duplicate prevention. Store the returned ID
-before reporting success. If delivery is uncertain, check the logbook before
-resubmitting.
+This example posts to KAYA, Mountain Project, OpenBeta, theCrag and Vertical-Life.
+Use `post(providerId, tick)` for a single destination.
+
+Supply confirmed provider climb IDs. A name match alone is insufficient.
+Restrict each authenticated request function to its provider's endpoints
+and reject redirects. OpenBeta requires the confirmed user UUID and bearer
+authentication for its GraphQL tick mutation. Vertical-Life uses the caller's
+authenticated 8a.nu web session only for
+`https://www.8a.nu/api/unification/collection/v1/web/ascents/outdoor`; its
+public detail lookup uses ordinary `fetch`.
+Vertical-Life reads the public detail for a confirmed 8a.nu outdoor route, such
+as the [Midnight Lightning route](https://www.8a.nu/crags/bouldering/united-states/camp-4/sectors/unknown-sector-5dd83/routes/midnight-lightning), and
+posts to the observed outdoor ascents endpoint. Its detail `unifiedId` must
+match the tick's climb ID; the payload uses the distinct native `zlaggableId`.
+The detail must include a nonnegative integer `gradeIndex`; it supplies the
+default grade proposal without treating the optional display grade as a
+proposal. `Flash`, `Onsight`, `Redpoint`,
+`Attempt`, and `Repeat` map to `f`, `os`, `rp`, `go`, and `rp` respectively;
+Repeat also sets `repeat: true`. Top-rope uses type `tr` and the mapped outcome
+as its subtype; `tries` is zero for `rp` and `go` (including Repeat), and null
+for `tr`. These observed fields are grounded in the deployed
+[8a.nu ascent client](https://www.8a.nu/_nuxt/XS8-vCgK.js),
+[native detail client](https://www.8a.nu/_nuxt/BRZ_h8ia.js), and
+[ascent form](https://www.8a.nu/_nuxt/vFnqs492.js). The library does not
+perform live validation or submit writes during tests; no live submissions were
+tested. The caller owns sign-in, consent, credential storage, duplicate
+prevention, and storing returned receipts before reporting success. Keep
+TheCrag personal keys read-only; see [its personal logbook section](#personal-thecrag-ascents).
+
+Mountain Project route links work without authentication. Posting requires
+a caller-supplied Mountain Project web session. The adapter checks the public
+[route JSON](https://www.mountainproject.com/api/v2/routes/105734660), then
+uses the session to read the canonical route page and
+`/ajax/edit-tick/{routeId}/0` and to submit `/ajax/edit-tick-done` on
+`https://www.mountainproject.com`. It uses the form's pitch count and accepts
+up to 2,000 characters of notes.
+
+- The [rope form](https://www.mountainproject.com/route/105734660/cragmont-crack)
+  records lead attempts as `Fell/Hung`, repeats as unqualified leads, and
+  Flash, Onsight and Redpoint by name. Top-rope successes use `TR`.
+  The form cannot represent a failed top-rope attempt, so it rejects that case.
+- The [boulder form](https://www.mountainproject.com/route/105835104/midnight-lightning)
+  preserves Flash and Attempt and maps other outcomes to Send.
+
+A receipt requires all prior tick IDs and exactly one new ID matching the
+requested date. Avoid concurrent writes to the same route in one account.
+Check the logbook before retrying an unclear result. Tests simulate saves.
+
+KAYA requires the numeric climb ID from the catalogue and a caller-supplied
+request with bearer authentication for the [KAYA GraphQL endpoint](https://kaya-beta.kayaclimb.com/graphql).
+Use the catalogue URL for links because it includes the climb slug. Set
+`utcOffset` to the offset at the climb on the tick date. The adapter uses local
+noon and defaults to UTC when the offset is omitted.
+
+[KAYA distinguishes sends from attempts](https://kayaclimb.com/support-articles/logging-your-climbs-on-kaya).
+The operations below were observed in the [Android client](https://play.google.com/store/apps/details?id=com.project9a.redpoint)
+3.55.4 (1681), in `assets/index.android.bundle`. Tests use simulated responses.
+
+- `createAscent` returns the saved ascent ID. Flash, Onsight, Redpoint and
+  Repeat use ascent type IDs 1, 2, 3 and 4 respectively. The adapter sends
+  notes as a comment, sets `auto_post` to false and omits the display grade.
+- `addAttemptToClimb` returns a climb and count. The adapter compares
+  `attemptsForClimbSession` IDs before and after the write using the session
+  from `sessionByDate`. It requires exactly one new ID. Avoid concurrent
+  writes to that climb and check the logbook if confirmation fails. Attempts
+  cannot carry notes, so KAYA rejects those ticks before sending a request.
 
 The [OpenBeta tick schema](https://github.com/OpenBeta/openbeta-graphql/blob/develop/src/graphql/schema/Tick.gql)
 and [tick form](https://github.com/OpenBeta/open-tacos/blob/develop/src/components/users/TickForm.tsx)
 define the available fields and combinations. A tick uses a local calendar date.
 Top-rope successes and boulder redpoints or onsights use Send. Lead results
 retain the recorded outcome.
+
+### Posting to theCrag
+
+The caller supplies a request function that authenticates both POSTs.
+Choose the mode that matches your authorized access. The writer never
+switches modes or reads credentials from a browser.
+
+- `auth: "application"` (default) uses the [documented application API](https://www.thecrag.com/article/API).
+  The guide describes OAuth, application approval and the sandpit for testing.
+  It currently says that applications for non-commercial access are closed.
+- `auth: "web-session"` uses the [signed-in request format observed in an unofficial client](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/auth/AuthApi.kt#L35-L65).
+  It appends `?cookieAuth=1` to both API URLs. Supply a request function
+  bound to the climber's existing authorized session. This mode is unofficial
+  and does not grant permission to automate an account. Follow
+  [theCrag's usage policy](https://www.thecrag.com/en/terms).
+
+Keep credentials and IDs scoped to the selected environment. The
+[personal logbook key](https://www.thecrag.com/en/article/logbookreadapi)
+is read-only and cannot enable either mode.
+
+Supply decimal strings for the account ID and route node ID. A lead needs
+`leadStyle(nodeId)` to return `"Sport"` or `"Trad"`. Missing or unknown styles
+reject before either request. Flash, Onsight and Attempt keep their meaning.
+Boulder redpoints use `send` and repeats use `repeat`. Top-rope redpoints
+and repeats use `clean`. A lead repeat uses the generic `tick` and loses
+the repeat distinction. The API receives [gear style codes](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/logbook/Logbook.kt#L292-L312)
+such as `sport` or `top-rope`. Notes become a comment. The route supplies its grade.
+
+The writer posts the same version 2 JSON to `/api/ascent/create/validate`
+and then `/api/ascent/create`. A [validation response](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/api-samples/ascent_validate_reply.json)
+can echo the submitted data without an `ok` field. In that case the account,
+route, version, gear style, tick and date must all match. Web-session validation
+always requires a matching account and route, even when `ok` is present. Only the
+[creation response](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/api-samples/ascent_create_reply.json)
+can confirm a saved `ascentID`. Tests simulate both responses. Check the
+logbook before retrying a write whose result could not be confirmed.
 
 ## Development
 

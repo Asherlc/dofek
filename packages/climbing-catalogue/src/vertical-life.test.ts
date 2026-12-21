@@ -1,6 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CatalogueSeed } from "./contracts.ts";
-import { VerticalLifeCatalogueAdapter } from "./vertical-life.ts";
+import type { ClimbTick } from "./ticks.ts";
+import { VerticalLifeCatalogueAdapter, VerticalLifeTicks } from "./vertical-life.ts";
 
 const seed: CatalogueSeed = {
   providerId: "kaya",
@@ -102,7 +105,9 @@ function page(items: unknown[] = [row]) {
   return { items, totals: 511, totalZlaggables: 463 };
 }
 function detail(overrides = {}) {
-  return { zlaggable: { ...row, unifiedId: 36615, zlaggableId: 6399, ...overrides } };
+  return {
+    zlaggable: { ...row, unifiedId: 36615, zlaggableId: 6399, gradeIndex: 26, ...overrides },
+  };
 }
 
 describe("VerticalLifeCatalogueAdapter", () => {
@@ -614,5 +619,225 @@ describe("VerticalLifeCatalogueAdapter", () => {
       [{ externalId: null, name: "Yosemite (CA)", scope: "area", coordinates: null }],
     );
     expect(found.candidates.map((candidate) => candidate.externalId)).toEqual(["36615"]);
+  });
+});
+
+describe("VerticalLifeTicks", () => {
+  const server = setupServer();
+  let writes: unknown[] = [];
+  let reads = 0;
+  beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
+  afterEach(() => {
+    server.resetHandlers();
+    writes = [];
+    reads = 0;
+  });
+  afterAll(() => server.close());
+
+  const tick = {
+    name: "Midnight Lightning",
+    date: "2026-12-01",
+    discipline: "boulder" as const,
+    outcome: "Flash" as const,
+    notes: "great",
+  };
+  const provider = (externalId = "36615", url = `https://www.8a.nu${path}`) =>
+    new VerticalLifeTicks({ routeUrl: (id) => (id === externalId ? url : null), request: fetch });
+  const mockRequests = (
+    detailOverrides = {},
+    receipt: Record<string, number> = { ascentId: 91 },
+    status = 200,
+  ) => {
+    server.use(
+      http.get(`https://vlcapi.vertical-life.info/outdoor/v1/web${path}`, () => {
+        reads += 1;
+        return HttpResponse.json(detail(detailOverrides));
+      }),
+      http.post(
+        "https://www.8a.nu/api/unification/collection/v1/web/ascents/outdoor",
+        async ({ request }) => {
+          writes.push(await request.json());
+          return HttpResponse.json(receipt, { status });
+        },
+      ),
+    );
+  };
+
+  it("resolves public detail by native zlaggableId, validates unifiedId and posts the saved ascent", async () => {
+    mockRequests();
+    const result = await provider().post({ ...tick, climbId: "36615" });
+    expect(result).toBe("91");
+    expect(writes).toHaveLength(1);
+  });
+
+  it("returns only configured native route URLs and fails before requests when missing", async () => {
+    mockRequests();
+    expect(provider().routeUrl("36615")).toBe(`https://www.8a.nu${path}`);
+    expect(provider("other").routeUrl("36615")).toBeNull();
+    await expect(provider("other").post({ ...tick, climbId: "36615" })).rejects.toThrow(
+      /not configured/,
+    );
+    expect(reads).toBe(0);
+    expect(writes).toEqual([]);
+  });
+
+  it("keeps all 8a proposal flags neutral and omits inferred route or safety attributes", async () => {
+    mockRequests();
+    await provider().post({ ...tick, climbId: "36615" });
+    const falseFlags = (keys: string[]) => Object.fromEntries(keys.map((key) => [key, false]));
+    expect(writes[0]).toMatchObject({
+      zlaggable: falseFlags([
+        "areaIsNew",
+        "cragIsNew",
+        "sectorIsNew",
+        "zlaggableIsNew",
+        "zlaggableIsBoltedByMe",
+      ]),
+      ascent: {
+        typeOfClimbing: falseFlags([
+          "athletic",
+          "cruxy",
+          "sloper",
+          "crimpy",
+          "technical",
+          "endurance",
+        ]),
+        steepness: falseFlags(["overhang", "vertical", "slab", "roof"]),
+        routeFeatures: falseFlags([
+          "morpho",
+          "crack",
+          "pinches",
+          "pockets",
+          "sharpRock",
+          "polished",
+          "rainSafe",
+          "oftenWet",
+        ]),
+        safetyIssues: falseFlags([
+          "badAnchor",
+          "badBolts",
+          "highFirstBolt",
+          "looseRock",
+          "badClippingPosition",
+          "reboltedByMe",
+          "anchorReplacedByMe",
+        ]),
+        gradeProposal: { isHard: false, isSoft: false },
+        firstAscent: false,
+        isPublicComment: false,
+        isPrivateComment: true,
+        duplicate: false,
+        recommend: false,
+        traditional: false,
+        project: false,
+        withKneepad: false,
+      },
+    });
+    for (const key of ["style", "route", "firstAscentByMe"]) {
+      expect(writes[0]).not.toHaveProperty(`ascent.${key}`);
+    }
+  });
+
+  const outcomeCases: Array<{
+    outcome: ClimbTick["outcome"];
+    type: string;
+    subType: null;
+    tries: number | null;
+    repeat: boolean;
+  }> = [
+    { outcome: "Flash", type: "f", subType: null, tries: null, repeat: false },
+    { outcome: "Onsight", type: "os", subType: null, tries: null, repeat: false },
+    { outcome: "Redpoint", type: "rp", subType: null, tries: 0, repeat: false },
+    { outcome: "Attempt", type: "go", subType: null, tries: 0, repeat: false },
+    { outcome: "Repeat", type: "rp", subType: null, tries: 0, repeat: true },
+  ];
+  it.each(outcomeCases)(
+    "maps $outcome without proposing the display grade",
+    async ({ outcome, type, subType, tries, repeat }) => {
+      mockRequests();
+      await provider().post({ ...tick, outcome, climbId: "36615" });
+      expect(writes[0]).toMatchObject({
+        ascent: {
+          type,
+          subType,
+          tries,
+          repeat,
+          date: "2026-12-01T12:00:00.000Z",
+          comment: "great",
+          gradeProposal: { gradeIndex: 26 },
+        },
+        zlaggable: { zlaggableId: 6399 },
+      });
+    },
+  );
+
+  it("uses top-rope subtype and route gradeIndex", async () => {
+    mockRequests({ category: 0, gradeIndex: 7 });
+    await provider().post({
+      ...tick,
+      discipline: "top-rope",
+      outcome: "Flash",
+      climbId: "36615",
+      grade: "5.15d",
+    });
+    expect(writes[0]).toMatchObject({
+      ascent: {
+        type: "tr",
+        subType: "f",
+        tries: null,
+        gradeProposal: { gradeIndex: 7 },
+      },
+    });
+  });
+
+  it.each(outcomeCases)("maps top-rope $outcome to subtype $type", async ({ outcome, type }) => {
+    mockRequests({ category: 0 });
+    await provider().post({ ...tick, discipline: "top-rope", outcome, climbId: "36615" });
+    expect(writes[0]).toMatchObject({ ascent: { type: "tr", subType: type, tries: null } });
+  });
+
+  it.each([
+    { detail: { unifiedId: 12 }, tick: { ...tick, discipline: "boulder" as const } },
+    { detail: { category: 0 }, tick: { ...tick, discipline: "boulder" as const } },
+    { detail: { gradeIndex: -1 }, tick },
+    { detail: { gradeIndex: undefined }, tick },
+    { detail: { zlaggableId: 0 }, tick },
+  ])(
+    "rejects mismatched or invalid detail $detail before writing",
+    async ({ detail: overrides, tick: input }) => {
+      mockRequests(overrides);
+      await expect(provider().post({ ...input, climbId: "36615" })).rejects.toThrow();
+      expect(writes).toEqual([]);
+    },
+  );
+
+  it.each([
+    { ...tick, date: "2026-02-30" },
+    { ...tick, discipline: "crack" },
+    { ...tick, outcome: "Maybe" },
+  ])("rejects invalid tick values before network calls", async (input) => {
+    mockRequests();
+    const invalidTick = { ...input, climbId: "36615" };
+    const ticks = provider();
+    await expect(Reflect.apply(ticks.post, ticks, [invalidTick])).rejects.toThrow();
+    expect(writes).toEqual([]);
+    expect(reads).toBe(0);
+  });
+
+  it("rejects foreign resolver URLs and missing or invalid receipts", async () => {
+    await expect(
+      provider("36615", `https://evil.example${path}`).post({ ...tick, climbId: "36615" }),
+    ).rejects.toThrow();
+    expect(reads).toBe(0);
+    expect(writes).toEqual([]);
+    mockRequests({}, { ascentId: 0 });
+    await expect(provider().post({ ...tick, climbId: "36615" })).rejects.toThrow();
+    mockRequests({}, {});
+    await expect(provider().post({ ...tick, climbId: "36615" })).rejects.toThrow();
+  });
+
+  it("rejects HTTP errors from the authenticated write request", async () => {
+    mockRequests({}, {}, 403);
+    await expect(provider().post({ ...tick, climbId: "36615" })).rejects.toThrow("HTTP 403");
   });
 });
