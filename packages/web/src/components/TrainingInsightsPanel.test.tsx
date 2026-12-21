@@ -11,6 +11,8 @@ import {
 import { buildChartTable } from "./chart-accessibility.ts";
 
 const chartOptions = vi.fn<(option: EChartsOption) => void>();
+const mockUseDisplayWait = vi.hoisted(() => vi.fn());
+vi.mock("../hooks/useDisplayWait.ts", () => ({ useDisplayWait: mockUseDisplayWait }));
 vi.doMock("./DofekChart.tsx", () => ({
   DofekChart: ({ option }: { option: EChartsOption }) => {
     chartOptions(option);
@@ -24,6 +26,7 @@ describe("TrainingInsightsPanel range plumbing", () => {
   beforeEach(() => {
     resetRangePlumbingState();
     chartOptions.mockClear();
+    mockUseDisplayWait.mockClear();
   });
   afterEach(cleanup);
 
@@ -35,6 +38,24 @@ describe("TrainingInsightsPanel range plumbing", () => {
     state.queryCalls.length = 0;
     render(<TrainingInsightsPanel days={null} />);
     expectRegistryInputs("trainingInsightsPanel", null);
+  });
+
+  it("tracks weekly volume display wait and treats existing data as usable", () => {
+    state.trainingVolumeQuery = { data: undefined, isLoading: true, error: null };
+    const view = render(<TrainingInsightsPanel days={30} />);
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "training-weekly-volume",
+      expect.objectContaining({ data: undefined }),
+      false,
+    );
+
+    state.trainingVolumeQuery = { data: [], isLoading: false, error: null };
+    view.rerender(<TrainingInsightsPanel days={30} />);
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "training-weekly-volume",
+      expect.objectContaining({ data: [] }),
+      true,
+    );
   });
 
   it("renders the zone distribution with its calculation method", () => {

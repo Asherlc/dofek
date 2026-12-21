@@ -32,6 +32,7 @@ export function TrainingOverview() {
     selectedRangeQueryInput(days),
     TRAINING_OVERVIEW_QUERY_OPTIONS,
   );
+  useDisplayWait("training-chart", pmcData, pmcData.data != null);
   const calendarData = trpc.calendar.calendarData.useQuery(
     selectedRangeQueryInput(days),
     TRAINING_OVERVIEW_QUERY_OPTIONS,

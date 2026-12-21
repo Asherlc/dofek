@@ -265,7 +265,10 @@ const shortWaitSurfaces = [
   "provider-records",
   "training",
   "training-load",
+  "training-chart",
+  "training-weekly-volume",
   "nutrition",
+  "climbing-strengths",
 ] as const;
 
 describe("createDisplayWait short wait thresholds", () => {
@@ -290,6 +293,19 @@ describe("createDisplayWait short wait thresholds", () => {
       expect(events, surface).toEqual([]);
     }
   });
+
+  it.each(["refresh", "inactive"] as const)(
+    "emits the climbing-strengths %s state above 100ms",
+    (state) => {
+      const { events, tracker, setNow } = setup("climbing-strengths");
+      tracker.update({ ...waitingFetch, state });
+      setNow(101);
+      tracker.update({ state, ...readySettle });
+      expect(events).toEqual([
+        { surface: "climbing-strengths", state, outcome: "ready", duration: "0.1-1s" },
+      ]);
+    },
+  );
 
   it("emits new fixed surfaces for fractional durations above 100ms", () => {
     const { events, tracker, setNow } = setup("training-load");

@@ -21,6 +21,9 @@ final class WhoopBleBackgroundUploader: NSObject {
     private var lastSubmission: [WhoopUploadStream: Date] = [:]
     private var firstArrival: [WhoopUploadStream: Date] = [:]
     private var reconciling = false
+    #if DEBUG && !SWIFT_PACKAGE
+    var isReconciliationIdleForBridgeTests: Bool { queue.sync { !reconciling } }
+    #endif
     private var rerun = false
     private var wantsPartial = false
     private var wantsActiveRefresh = false
@@ -478,12 +481,8 @@ private extension WhoopBleBackgroundUploader {
         return true
     }
 
-    func reportCompletionFailure(
-        identity: String,
-        error: Error,
-        outcome: inout WhoopUploadOutcome?,
-        reportToSentry: Bool = true
-    ) {
+    func reportCompletionFailure(identity: String, error: Error, outcome: inout WhoopUploadOutcome?,
+                                 reportToSentry: Bool = true) {
         var stateError: Error?
         do {
             let pendingBatch = try store.pendingBatches().first(where: { self.identity($0) == identity })

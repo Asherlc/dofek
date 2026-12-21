@@ -95,7 +95,11 @@ describe("password credential auth (integration)", () => {
     });
 
     const auth = await authenticatePasswordUser(ctx.db, "login@example.com", "password123");
-    expect(auth.userId).toBe(registered.userId);
+    expect(auth).toEqual({
+      userId: registered.userId,
+      accountLookupMs: expect.any(Number),
+      passwordVerificationMs: expect.any(Number),
+    });
   });
 
   it("rejects invalid credentials", async () => {
@@ -147,7 +151,11 @@ describe("password credential auth (integration)", () => {
 
       await expect(
         authenticatePasswordUser(ctx.db, "oauth@example.com", "new-password123"),
-      ).resolves.toEqual({ userId: TEST_USER_ID });
+      ).resolves.toEqual({
+        userId: TEST_USER_ID,
+        accountLookupMs: expect.any(Number),
+        passwordVerificationMs: expect.any(Number),
+      });
       await expect(getPasswordCredentialStatus(ctx.db, TEST_USER_ID)).resolves.toEqual({
         hasPassword: true,
       });
@@ -177,7 +185,11 @@ describe("password credential auth (integration)", () => {
 
       await expect(
         authenticatePasswordUser(ctx.db, "change@example.com", "new-password123"),
-      ).resolves.toEqual({ userId: registered.userId });
+      ).resolves.toEqual({
+        userId: registered.userId,
+        accountLookupMs: expect.any(Number),
+        passwordVerificationMs: expect.any(Number),
+      });
     });
 
     it("revokes all sessions and outstanding reset tokens when changing a password", async () => {

@@ -427,6 +427,42 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   three enrichment steps. Durations overlap and should not be added to estimate
   request time. Fields for unrun hidden branches are omitted. No activity
   identifiers or input data are recorded.
+- `pmc.chart` summaries may include a numeric `pmcChart` object with
+  `parametersMs`, `countMs`, `activitiesMs`, `visibilityMs`, `powerMs`,
+  `currentThresholdMs`, and `buildMs`. `activitiesMs` includes the first
+  ClickHouse read. `powerMs` covers the
+  PostgreSQL lookup and only the second ClickHouse read, with its corresponding
+  [`clickhouseReads`](../packages/server/src/repositories/limited-activity-sensor-store.ts)
+  intervals. These durations are request-local stage measurements. Read
+  intervals can overlap and are not additive. No activity identifiers or
+  query inputs are included.
+- A coarse allowlisted `trainingScreen` request field can identify `training`,
+  `activity-detail`, `hidden`, or `other` dispatch context for a streamed batch
+  containing `activity.byId` and `pmc.chart` or `training.weeklyVolume`.
+  `training` means the exact Training overview route, with an optional trailing
+  slash. `activity-detail` means an activity route with one identifier segment.
+  This hint contains no URL, parameter, or identifier and does not prove a
+  refetch or visible wait. Compare aggregate PostHog
+  `client_display_wait` observations for `training-chart` and
+  `training-weekly-volume` above 100 ms. `waiting` means focused without usable
+  data, `refresh` means focused with usable data, and `inactive` means unfocused.
+  Focus changes can split an ongoing fetch. Do not join client events to
+  individual server requests. See the [PMC repository](../packages/server/src/repositories/pmc-repository.ts),
+  [tRPC request handler](../packages/server/src/trpc.ts),
+  [web tRPC client](../packages/web/src/lib/trpc.ts),
+  [Training route](../packages/web/src/routes/training/index.tsx), and
+  [Training insights panel](../packages/web/src/components/TrainingInsightsPanel.tsx).
+- `activity.route` may include numeric `activityRoute.identityResolutionMs`
+  and `activityRoute.sensorWindowMs`, plus
+  `activityRoute.joinedWindow: true` when it joined an existing shared window
+  promise. The durations measure the caller's remaining
+  wait for shared identity resolution and the owned visible sensor window,
+  respectively. A caller joining after identity resolution has no identity
+  duration. The intervals can overlap across procedures, and only elapsed
+  durations are recorded. Use them to distinguish identity/window waiting
+  from ClickHouse read timing. They do not establish that a screen was blocked
+  or that a release improved page speed. Follow up with comparable post-release
+  mixed-request samples and retained traces before attributing user impact.
 - The record is a snapshot taken at HTTP response finish, or at connection
   close for a `closedBeforeFinish` record. It does not wait
   for reads that are still outstanding, and a read that completes after
@@ -478,9 +514,20 @@ within the same trace and procedure. A repeated stage may be ambiguous.
 
 After a committed [activity merge](../packages/server/src/routers/activity.ts),
 compare `activity.merge.timing` with `trpc.slow_request` on the same trace.
-In `attributes.custom`, `transactionMs` includes the write fence and commit.
-`refreshSchedulingMs` measures cache invalidation and scheduling, even if
-scheduling times out. The server does not wait for the worker to finish.
+The application adds only numeric durations to the existing log. In
+`attributes.custom`, `transactionEntryMs` includes connection acquisition and
+`BEGIN`, ending before fence SQL. `fenceMs` measures from transaction entry to
+the merge operation after the account-erasure fence. `groupLockMs` includes
+repository setup and the merge lock query. `visibleSelectionMs`, `membersMs`, `writesMs`,
+and `aliasesMs` attribute their repository stages. `decisionMs` covers mixed-type
+preview or same-type stored decisions.
+`completionMs` measures from completion of alias work through transaction
+resolution. `transactionMs` independently measures the full transaction,
+including entry, fence, repository work, and commit. `refreshSchedulingMs`
+measures cache invalidation and scheduling, even if scheduling times out. The
+server does not wait for the worker to finish. The record contains no activity
+identifiers or raw data. Transaction stage durations are rounded independently
+and exclude `refreshSchedulingMs`, so their sum may differ from `transactionMs`.
 
 ### Activity Detail chart reads
 

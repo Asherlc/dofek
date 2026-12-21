@@ -74,7 +74,23 @@ final class BridgeProbeModule: Module {
     }
 }
 
-func makeBodyRemovalFailure() throws -> (directory: URL, backup: URL) {
+func makeBodyRemovalFailure(
+    for uploader: WhoopBleBackgroundUploader
+) async throws -> (directory: URL, backup: URL) {
+    // An empty uploader queue can still have an orphan scan pending while task enumeration runs.
+    let uploaderIdle = XCTNSPredicateExpectation(
+        predicate: NSPredicate { _, _ in uploader.isReconciliationIdleForBridgeTests },
+        object: nil
+    )
+    let idleResult = await XCTWaiter.fulfillment(of: [uploaderIdle], timeout: 5)
+    guard idleResult == .completed else {
+        throw NSError(
+            domain: "WhoopBleBridgeTests",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "Uploader reconciliation did not become idle before body removal failure setup"]
+        )
+    }
+
     let directory = try FileManager.default.url(
         for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
     ).appendingPathComponent("WhoopBleUploads/bodies")

@@ -65,7 +65,8 @@ async function recordImageDiscovery(
   const { userId, providerId, discovery, owner } = input;
   const climbing = owner.kind === "climbing";
   const ownerColumn = sql.identifier(climbing ? "climbing_log_entry_id" : "activity_id");
-  await db.transaction(async (tx) => {
+  // Take the account fence before locking an owner row to preserve writer lock order.
+  await withAccountErasureUserWriteFence(db, userId, async (tx) => {
     const owned = await executeWithSchema(
       tx,
       idRow,
@@ -198,7 +199,8 @@ export async function completeActivityImageWork(
   work: ActivityImageWork,
   image: StoredImageMetadata,
 ): Promise<boolean> {
-  return db.transaction(async (tx) => {
+  // Take the account fence before locking owner rows to preserve writer lock order.
+  return withAccountErasureUserWriteFence(db, work.userId, async (tx) => {
     // Lock the actual owner and connection through attachment, serializing
     // deletion, source absence, retirement and disconnect with completion.
     const current = await executeWithSchema(

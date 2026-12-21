@@ -124,8 +124,7 @@ extension WhoopBleModuleTests {
         captures.expect(cleanupEventCaptured, matching: "bodies")
         captures.expect(controlEventCaptured, matching: "NativeAttributionControl")
         let (context, module) = try makeModule()
-        _ = try module.uploader
-        let fixture = try makeBodyRemovalFailure()
+        let fixture = try await makeBodyRemovalFailure(for: module.uploader)
         defer {
             XCTAssertNoThrow(try restoreBodyDirectory(fixture.directory, backup: fixture.backup))
         }
@@ -177,8 +176,7 @@ extension WhoopBleModuleTests {
 
     func testCleanupFailureKeepsConfigurationFencedUntilSuccessfulRetry() async throws {
         let (context, module) = try makeModule()
-        _ = try module.uploader
-        let fixture = try makeBodyRemovalFailure()
+        let fixture = try await makeBodyRemovalFailure(for: module.uploader)
         defer {
             XCTAssertNoThrow(try restoreBodyDirectory(fixture.directory, backup: fixture.backup))
             XCTAssertNoThrow(try module.uploader.disable())

@@ -151,6 +151,22 @@ describe("TrainingOverview training insights", () => {
     expect(mockUseDisplayWait).toHaveBeenCalledWith("training-calendar", mockCalendarQuery, true);
   });
 
+  it("tracks the PMC chart wait and treats existing query data as usable", async () => {
+    state.pmcData = undefined;
+    const TrainingOverview = await importTrainingOverview();
+    const view = render(<TrainingOverview />);
+    const pmcQuery = expect.objectContaining({ data: undefined });
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("training-chart", pmcQuery, false);
+
+    state.pmcData = { data: [], model: null };
+    view.rerender(<TrainingOverview />);
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "training-chart",
+      expect.objectContaining({ data: state.pmcData }),
+      true,
+    );
+  });
+
   it("shows skeleton cards while insights are loading", async () => {
     mockInsightsQuery.mockReturnValue({ data: undefined, isLoading: true, error: null });
 

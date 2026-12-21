@@ -178,6 +178,29 @@ describe("mcpToolTiming", () => {
     });
   });
 
+  it("keeps completed climbing read durations private and omits unfinished phases", () => {
+    const server = new McpServer({ name: "timing-test", version: "1" });
+    const timing = startMcpToolTiming(server);
+    timing.climbing_list_ms = 0;
+    timing.climbing_logs_ms = 17;
+    timing.endedAt = 30;
+
+    expect(mcpToolTiming(server, 0, 30)).toStrictEqual({
+      pre_tool_ms: 0,
+      tool_ms: 30,
+      post_tool_ms: 0,
+      climbing_list_ms: 0,
+      climbing_logs_ms: 17,
+    });
+
+    const separateServer = new McpServer({ name: "timing-test", version: "1" });
+    const separateTiming = startMcpToolTiming(separateServer);
+    separateTiming.endedAt = 10;
+    const separateRequest = mcpToolTiming(separateServer, 0, 10);
+    expect(separateRequest).toStrictEqual({ pre_tool_ms: 0, tool_ms: 10, post_tool_ms: 0 });
+    expect(JSON.stringify(separateRequest)).not.toContain("climbing_");
+  });
+
   it("validation moves to repository and prepare", () => {
     const server = new McpServer({ name: "timing-test", version: "1" });
     const timing = startMcpToolTiming(server);

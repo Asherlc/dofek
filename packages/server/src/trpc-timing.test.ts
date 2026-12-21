@@ -22,6 +22,59 @@ describe("TrpcTiming", () => {
     vi.clearAllMocks();
   });
 
+  it.each(["training", "activity-detail", "hidden", "other"] as const)(
+    "serializes PMC chart timing with the accepted screen hint %s",
+    async (trainingScreen) => {
+      vi.resetModules();
+      // Re-import to execute the module-level header allowlist for every mutation case.
+      const { TrpcTiming: RequestTiming } = await import("./trpc-timing.ts");
+      const timing = new RequestTiming(trainingScreen);
+      const state: ProcedureTiming = {
+        path: "pmc.chart",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing,
+        pmcChart: {
+          parametersMs: 1,
+          countMs: 2,
+          activitiesMs: 3,
+          visibilityMs: 4,
+          powerMs: 5,
+          currentThresholdMs: 6,
+          buildMs: 7,
+        },
+      };
+      timing.procedureStarted(state);
+      timing.recordProcedure(state, true);
+      timing.finish(state.startedAt, 1000);
+
+      const requestRecord = vi.mocked(logger.info).mock.calls[0]?.[1];
+      expect(requestRecord).toMatchObject({ trainingScreen });
+      const procedures = JSON.parse(String(requestRecord?.procedures));
+      expect(procedures[0].pmcChart).toEqual(state.pmcChart);
+    },
+  );
+
+  it.each([undefined, "unrecognized-string"] as const)(
+    "omits a missing or invalid training screen hint %s",
+    (trainingScreen) => {
+      const timing = new TrpcTiming(trainingScreen);
+      const state: ProcedureTiming = {
+        path: "pmc.chart",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing,
+      };
+      timing.procedureStarted(state);
+      timing.recordProcedure(state, true);
+      timing.finish(state.startedAt, 1000);
+
+      const record = vi.mocked(logger.info).mock.calls[0]?.[1];
+      expect(record).not.toHaveProperty("trainingScreen");
+      expect(JSON.stringify(record)).not.toContain("unrecognized-string");
+    },
+  );
+
   it("serializes numeric weekListV2 timing for a slow real calendar page", async () => {
     vi.useFakeTimers();
     const database = makeDatabase();
@@ -113,6 +166,70 @@ describe("TrpcTiming", () => {
       siblingRepository.getPage({ weeks: 1, endDate: "2026-03-18", page: 0, pageSize: 20 }),
     );
     expect(siblingState.weekListV2).toBeUndefined();
+  });
+
+  it("serializes only numeric activity route identity and sensor window waits", () => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    timing.finishContext();
+    const state: ProcedureTiming = {
+      path: "activity.route",
+      startedAt: 1000,
+      isQuery: true,
+      timing,
+      activityRoute: { identityResolutionMs: 23, sensorWindowMs: 41 },
+    };
+    timing.recordProcedure(state, true);
+    now = 1150;
+    timing.finish(1000, 150);
+
+    expect(JSON.parse(String(vi.mocked(logger.info).mock.calls[0]?.[1].procedures))).toEqual([
+      {
+        procedure: "activity.route",
+        offsetMs: 0,
+        durationMs: 0,
+        outcome: "ok",
+        activityRoute: { identityResolutionMs: 23, sensorWindowMs: 41 },
+      },
+    ]);
+  });
+
+  it("omits skipped activity route phases and keeps joined window waits separate", () => {
+    let now = 2000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    timing.finishContext();
+    const joined: ProcedureTiming = {
+      path: "activity.route",
+      startedAt: 2000,
+      isQuery: true,
+      timing,
+      activityRoute: { sensorWindowMs: 37, joinedWindow: true },
+    };
+    const otherRoute: ProcedureTiming = {
+      path: "activity.detail",
+      startedAt: 2000,
+      isQuery: true,
+      timing,
+      activityRoute: { identityResolutionMs: 9, sensorWindowMs: 12 },
+    };
+    timing.recordProcedure(joined, true);
+    timing.recordProcedure(otherRoute, false);
+    now = 2150;
+    timing.finish(2000, 150);
+
+    const procedures = JSON.parse(String(vi.mocked(logger.info).mock.calls[0]?.[1].procedures));
+    expect(procedures).toEqual([
+      {
+        procedure: "activity.route",
+        offsetMs: 0,
+        durationMs: 0,
+        outcome: "ok",
+        activityRoute: { sensorWindowMs: 37, joinedWindow: true },
+      },
+      { procedure: "activity.detail", offsetMs: 0, durationMs: 0, outcome: "error" },
+    ]);
   });
 
   it("retains the first 32 procedures, counts the omitted rest, and tails from the last completion", () => {

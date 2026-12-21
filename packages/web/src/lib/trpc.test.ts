@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const httpBatchStreamLinkMock = vi.fn((options: unknown) => ({
   type: "stream",
@@ -55,6 +55,9 @@ vi.mock("@trpc/react-query", async (importOriginal) => {
 });
 
 describe("createTRPCClient", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
   beforeEach(() => {
     httpBatchStreamLinkMock.mockClear();
     httpBatchLinkMock.mockClear();
@@ -117,7 +120,7 @@ describe("createTRPCClient", () => {
       if (!isFunction(headers)) {
         throw new Error("Expected headers to be a function");
       }
-      const headersResult = headers();
+      const headersResult = headers({ opList: [] });
       expect(headersResult).toHaveProperty("x-timezone");
       expect(typeof readObjectProperty(headersResult, "x-timezone")).toBe("string");
       const fetchImplementation = readObjectProperty(linkOptions, "fetch");
@@ -203,11 +206,50 @@ describe("createTRPCClient", () => {
       createTRPCClient();
       const headers = readObjectProperty(httpBatchStreamLinkMock.mock.calls[0]?.[0], "headers");
       if (!isFunction(headers)) throw new Error("Expected headers to be a function");
-      expect(headers()).toHaveProperty("x-timezone", "America/Los_Angeles");
+      expect(headers({ opList: [] })).toHaveProperty("x-timezone", "America/Los_Angeles");
       timeZone.mockReturnValue({ ...resolved, timeZone: "America/New_York" });
-      expect(headers()).toHaveProperty("x-timezone", "America/New_York");
+      expect(headers({ opList: [] })).toHaveProperty("x-timezone", "America/New_York");
     } finally {
       timeZone.mockRestore();
     }
+  });
+
+  it("adds only a fixed training screen hint to mixed stream batches", async () => {
+    const { createTRPCClient } = await import("./trpc.ts");
+    createTRPCClient();
+    const headers = readObjectProperty(httpBatchStreamLinkMock.mock.calls[0]?.[0], "headers");
+    if (!isFunction(headers)) throw new Error("Expected headers to be a function");
+    const invokeHeaders = (
+      pathname: string,
+      opList: Array<{ type: string; path: string }> = [
+        { type: "query", path: "activity.byId" },
+        { type: "query", path: "pmc.chart" },
+      ],
+      hidden = false,
+    ) => {
+      vi.stubGlobal("window", { location: { pathname } });
+      vi.stubGlobal("document", { hidden });
+      return headers({ opList });
+    };
+
+    expect(invokeHeaders("/training")).toMatchObject({ "x-training-screen": "training" });
+    expect(invokeHeaders("/training/")).toMatchObject({ "x-training-screen": "training" });
+    expect(invokeHeaders("/activity/record-id")).toMatchObject({
+      "x-training-screen": "activity-detail",
+    });
+    expect(invokeHeaders("/training", undefined, true)).toMatchObject({
+      "x-training-screen": "hidden",
+    });
+    expect(invokeHeaders("/dashboard")).toMatchObject({ "x-training-screen": "other" });
+    expect(
+      invokeHeaders("/training", [
+        { type: "query", path: "activity.byId" },
+        { type: "query", path: "training.weeklyVolume" },
+      ]),
+    ).toHaveProperty("x-training-screen", "training");
+    const unrelated = headers({ opList: [{ type: "query", path: "activity.byId" }] });
+    expect(unrelated).not.toHaveProperty("x-training-screen");
+    const chartOnly = headers({ opList: [{ type: "query", path: "pmc.chart" }] });
+    expect(chartOnly).not.toHaveProperty("x-training-screen");
   });
 });

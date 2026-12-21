@@ -12,7 +12,7 @@ import type { CatalogueSeed } from "@dofek/training/climbing-catalogue";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ClimbingCatalogueService } from "./climbing-catalogue.ts";
+import { ClimbingCatalogueService, catalogueSeedCacheKey } from "./climbing-catalogue.ts";
 import { MemoryCacheStore } from "./lib/cache.ts";
 import { captureException } from "./lib/error-reporting.ts";
 import { logger } from "./logger.ts";
@@ -833,6 +833,34 @@ describe("ClimbingCatalogueService", () => {
       error: null,
       sources: [],
     });
+    expect(await service.readMany([catalogueSeedCacheKey(seed)])).toEqual([
+      {
+        status: "missing",
+        fetchedAt: null,
+        expiresAt: null,
+        error: null,
+        sources: [],
+      },
+    ]);
+  });
+
+  it("reads ready and missing catalogue contexts together", async () => {
+    const { service } = setup();
+    const ready = await service.refresh(seed);
+    const missingSeed = { ...seed, externalId: "missing-source" };
+
+    await expect(
+      service.readMany([catalogueSeedCacheKey(seed), catalogueSeedCacheKey(missingSeed)]),
+    ).resolves.toEqual([
+      ready,
+      {
+        status: "missing",
+        fetchedAt: null,
+        expiresAt: null,
+        error: null,
+        sources: [],
+      },
+    ]);
   });
 
   it("shares disposable source context across repeated logs while isolating source facts and users", async () => {
