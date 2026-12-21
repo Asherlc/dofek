@@ -176,6 +176,17 @@ The artifacts are:
 
 CI versions each build as `0.0.<unix-timestamp>` with code `<timestamp>`, so version files do not need manual updates.
 
+Successful CI runs from trusted pushes to `main` also create a Zepp cloud
+preview for the Workout Extension. The release includes a public QR image for
+installing **Dofek Workout Extension** on an Amazfit T-Rex 3. Enable Developer
+Mode in the Zepp app and scan the QR there. When the US2 Zeus session expires,
+update the repository secrets `ZEPP_APP_TOKEN` and `ZEPP_USER_ID` to keep
+preview generation working. Zepp preview QR codes expire after seven days, so
+use the QR from the latest release and refresh it with another successful push
+to `main`. Manual workflow runs and other CI events do not create a preview QR
+([release workflow](../../.github/workflows/release-zepp.yml),
+[pinned preview action](https://github.com/Asherlc/zepp-os-publish/tree/2c47b51e61e07d5871845d5efa4ef4df436fb778)).
+
 Before enabling automatic submissions, authorize
 `Asherlc/dofek/.github/workflows/release-zepp.yml@refs/heads/main` in the
 [production Infisical OIDC policy](../../.github/workflows/README.md#workflow-identities).
