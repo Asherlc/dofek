@@ -45171,3 +45171,9 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** A standalone `insights.findings` event on `dofek-web` recorded 376 ms HTTP time, 370 ms procedure time, and 366 ms aggregate `climbingMs`, with no matching sampled span. The available record did not show how the parallel climbing volume and attempt reads split that time. Client impact and database attribution remain unknown. A nearby batch record was excluded because it could not be attributed to this standalone request.
 - **Change.** The findings timing log now records `climbingVolumeMs` and `climbingAttemptsMs`, each measured from its repository method invocation through resolution. Both reads remain parallel, and response and rejection behavior are unchanged.
 - **Follow-up and limitation.** After release, compare these fields in slow standalone findings logs with `climbingMs`. The durations include repository work and wait, so they do not by themselves identify a database cause.
+
+## 2026-12-20 (UTC) — WHOOP bridge cleanup failure test captured an orphan scan
+
+- **Evidence and impact.** The [WHOOP Expo bridge simulator job](https://github.com/Asherlc/dofek/actions/runs/50654910218/job/156308063226) failed in **Test WHOOP Expo bridge in Simulator**, running `pnpm --filter dofek-mobile test:ios:bridge 27.2`. `WhoopBleModuleTests.swift:151` reported `XCTAssertEqual` failed: 2 events versus 1. This blocked CI for #3824. No app impact is known.
+- **Cause.** Startup and a prior test can schedule an asynchronous `allTasks` scan. Its orphan error capture may run before this test disables uploads, so the test observes ordinary attribution alongside the expected cleanup event.
+- **Fix and follow-up.** Wait for uploader reconciliation to become idle before swapping the body directory used by the failure fixture. Verify the isolation fix in the next simulator run.
