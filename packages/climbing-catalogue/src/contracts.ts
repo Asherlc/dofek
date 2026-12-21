@@ -108,11 +108,6 @@ export const catalogueCandidateSchema = z
     },
     { message: "Catalogue source URL must belong to the recorded provider." },
   );
-export const catalogueSearchResultSchema = z.strictObject({
-  candidates: z.array(catalogueCandidateSchema),
-  complete: z.boolean(),
-  searchArea: catalogueLocationSchema.optional(),
-});
 export const catalogueSourceResultSchema = z
   .strictObject({
     providerId: catalogueProviderSchema,
@@ -157,6 +152,12 @@ export const catalogueAreaResultSchema = z.strictObject({
   complete: z.boolean(),
 });
 export type CatalogueAreaResult = z.infer<typeof catalogueAreaResultSchema>;
+export const catalogueSearchResultSchema = z.strictObject({
+  candidates: z.array(catalogueCandidateSchema),
+  complete: z.boolean(),
+  searchArea: catalogueLocationSchema.optional(),
+  childAreas: catalogueAreaResultSchema.optional(),
+});
 export function validateAreaResult(providerId: CatalogueProviderId, result: CatalogueAreaResult) {
   const parsed = catalogueAreaResultSchema.parse(result);
   for (const area of parsed.areas) {
@@ -177,7 +178,10 @@ export interface ClimbingCatalogueAdapter {
     radiusMeters: number,
   ): Promise<CatalogueAreaResult>;
   searchAreas?(name: string): Promise<CatalogueAreaResult>;
-  getAreaRoutes?(areaId: string): Promise<CatalogueSearchResult>;
+  getAreaRoutes?(
+    areaId: string,
+    options?: { includeChildren?: boolean },
+  ): Promise<CatalogueSearchResult>;
   readonly providerId: CatalogueProviderId;
   search(
     seed: CatalogueSeed,

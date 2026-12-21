@@ -16,6 +16,7 @@ import { matchCatalogueCandidates } from "./matching.ts";
 /** Failed sources stay observable while callers retain the sources that succeeded. */
 export class CatalogueSearchError extends AggregateError {
   readonly sources: CatalogueSourceResult[];
+  readonly failures: { providerId: CatalogueProviderId; error: unknown }[];
 
   constructor(
     failures: { providerId: CatalogueProviderId; error: unknown }[],
@@ -32,6 +33,7 @@ export class CatalogueSearchError extends AggregateError {
     );
     this.name = "CatalogueSearchError";
     this.sources = sources;
+    this.failures = failures;
   }
 }
 
@@ -73,6 +75,8 @@ async function discover<Result>(
 export class ClimbingCatalogueSearch {
   readonly #adapters: readonly ClimbingCatalogueAdapter[];
   constructor(adapters: readonly ClimbingCatalogueAdapter[]) {
+    if (new Set(adapters.map((adapter) => adapter.providerId)).size !== adapters.length)
+      throw new Error("Each climbing catalogue provider may be configured only once.");
     this.#adapters = [...adapters];
   }
   #areas(lookup: (adapter: ClimbingCatalogueAdapter) => Promise<CatalogueAreaResult> | undefined) {
@@ -102,14 +106,34 @@ export class ClimbingCatalogueSearch {
   async getAreaRoutes(
     providerId: CatalogueProviderId,
     areaId: string,
+    options?: { includeChildren?: boolean },
   ): Promise<DiscoveryResult<CatalogueSearchResult>> {
     const adapter = this.#adapters.find((source) => source.providerId === providerId);
     return discover(providerId, () =>
-      adapter?.getAreaRoutes?.(areaId).then((result) => {
+      adapter?.getAreaRoutes?.(areaId, options).then((result) => {
         const checked = checkedRoutes(adapter, result);
         if (checked.searchArea?.scope !== "area" || checked.searchArea.externalId !== areaId)
           throw new Error("Catalogue response does not identify the requested area.");
-        return checked;
+        if (!options?.includeChildren || !checked.childAreas) {
+          const { childAreas: _childAreas, ...withoutChildren } = checked;
+          return withoutChildren;
+        }
+        const childAreas = validateAreaResult(adapter.providerId, checked.childAreas);
+        if (childAreas.areas.some((area) => area.externalId === areaId))
+          throw new Error("Catalogue child area cannot identify its own parent.");
+        const unique = [
+          ...new Map(childAreas.areas.map((area) => [area.externalId, area])).values(),
+        ];
+        return {
+          ...checked,
+          childAreas: {
+            areas: unique.slice(0, 200),
+            complete:
+              childAreas.complete &&
+              childAreas.areas.length <= 200 &&
+              unique.length === childAreas.areas.length,
+          },
+        };
       }),
     );
   }

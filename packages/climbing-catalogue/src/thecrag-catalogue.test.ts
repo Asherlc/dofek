@@ -26,6 +26,161 @@ const detail = {
 };
 
 describe("TheCragCatalogueAdapter", () => {
+  it("exposes bounded browser area prefix search and nearby lookup", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockResolvedValueOnce(Response.json({ data: { visible: [] } }));
+    const adapter = new TheCragCatalogueAdapter({ request, environment: "production" });
+    await expect(adapter.searchAreas("Test")).resolves.toMatchObject({
+      areas: [],
+      complete: false,
+    });
+    await expect(adapter.searchNearby(37, -122, 1000)).resolves.toMatchObject({
+      areas: [],
+      complete: false,
+    });
+  });
+  it("returns only direct child routes after confirming the area ID", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          data: {
+            id: "42",
+            type: "area",
+            name: "Test Area",
+            ancestors: [{ id: "7", name: "Test Crag" }],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          data: [
+            { id: "99", type: "route", name: "Direct", parentID: "42" },
+            { id: "99", type: "route", name: "Direct", parentID: "42" },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          data: {
+            ...detail.data,
+            id: "99",
+            name: "Direct",
+            ancestors: [
+              { id: "7", name: "Test Crag" },
+              { id: "42", name: "Test Area" },
+            ],
+          },
+        }),
+      );
+    const result = await new TheCragCatalogueAdapter({
+      request,
+      environment: "production",
+    }).getAreaRoutes("42");
+    expect(result.candidates.map((route) => route.externalId)).toEqual(["99"]);
+    expect(result.candidates[0]?.locations.map((area) => area.name)).toEqual([
+      "Test Crag",
+      "Test Area",
+    ]);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+  it("rejects a child route response containing an unrelated parent", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ data: { id: "42", type: "area", name: "Test Area", ancestors: [] } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ data: [{ id: "99", type: "route", name: "Other", parentID: "43" }] }),
+      );
+    await expect(
+      new TheCragCatalogueAdapter({ request, environment: "production" }).getAreaRoutes("42"),
+    ).rejects.toMatchObject({ reason: "invalid_response" });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+  it("uses the browser node lookup for area search and keeps it incomplete", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        data: [
+          { id: 11, name: "Area A", type: "area" },
+          { id: 12, name: "Route A", type: "route" },
+        ],
+      }),
+    );
+    const result = await new TheCragCatalogueAdapter({
+      request,
+      environment: "production",
+    }).searchAreas("Area");
+    expect(result.areas.map((a) => a.externalId)).toEqual(["11"]);
+    expect(result.complete).toBe(false);
+    expect(request).toHaveBeenCalledWith(
+      expect.stringContaining("/api/lookup/node?search=Area&ancestor=7546063&page-size=25"),
+      expect.anything(),
+    );
+  });
+  it("walks nested map areas, preserves ancestry and filters by radius", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        data: {
+          visible: [
+            {
+              id: 1,
+              name: "World",
+              children: [
+                {
+                  id: 2,
+                  name: "Near parent",
+                  center: [-122, 37],
+                  children: [
+                    { id: 3, name: "Near child", center: [-122.001, 37] },
+                    { id: 4, name: "Far child", center: [-123, 37] },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    const result = await new TheCragCatalogueAdapter({
+      request,
+      environment: "production",
+    }).searchNearby(37, -122, 500);
+    expect(result.areas.map((area) => area.externalId).sort()).toEqual(["2", "3"]);
+    expect(result.areas.find((area) => area.externalId === "3")?.ancestors).toEqual([
+      "World",
+      "Near parent",
+    ]);
+    expect(result.complete).toBe(false);
+  });
+  it("uses the documented app prefix endpoint without fallback for dot segments", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: [] }));
+    const adapter = new TheCragApiCatalogueAdapter({ request, environment: "production" });
+    await adapter.searchAreas("Area");
+    expect(request).toHaveBeenCalledWith(
+      expect.stringContaining("/api/facet/areas/at/7546063/prefix-search/Area/?page=1&perPage=25"),
+      expect.anything(),
+    );
+    await adapter.searchAreas("..");
+    expect(request).toHaveBeenCalledOnce();
+  });
+  it("caps area prefix results at 25 and deduplicates IDs", async () => {
+    const data = Array.from({ length: 30 }, (_, index) => ({
+      id: 300 + index,
+      name: `Area ${index}`,
+      type: "area",
+    }));
+    data.push({ id: 300, name: "Duplicate", type: "area" });
+    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data }));
+    const result = await new TheCragApiCatalogueAdapter({
+      request,
+      environment: "production",
+    }).searchAreas("Area");
+    expect(result.areas).toHaveLength(25);
+    expect(new Set(result.areas.map((area) => area.externalId)).size).toBe(25);
+  });
   it("loads a native route ID directly and preserves root-to-leaf ancestry", async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json(detail));
     const adapter = new TheCragCatalogueAdapter({ request, environment: "production" });

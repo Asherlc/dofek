@@ -61,6 +61,7 @@ const areaSchema = z.object({
   sections: z.array(z.object({ title: z.string().min(1), html: z.string() })),
   access_notes: z.array(z.object({ title: z.string().min(1), html: z.string() })),
   route_type_counts: z.record(z.string(), z.number().int().nonnegative()),
+  child_areas_count: z.number().int().nonnegative().optional(),
 });
 const areaHit = z.object({
   id: z.string().regex(/^areas\.\d+$/),
@@ -79,7 +80,18 @@ const routeChild = z.object({
 });
 const routeList = areaSchema.extend({
   is_leaf: z.boolean(),
-  children: z.array(z.union([routeChild, z.object({ type: z.literal("Area") })])),
+  children: z.array(
+    z.union([
+      routeChild,
+      z.object({
+        type: z.literal("Area"),
+        id: z.number().int().positive(),
+        title: z.string().trim().min(1),
+        coordinates: coordinates.nullish(),
+        breadcrumbs: z.string().nullish(),
+      }),
+    ]),
+  ),
 });
 function ancestry(breadcrumbs?: string | null) {
   return breadcrumbs?.split(" > ").filter(Boolean) ?? [];
@@ -224,7 +236,10 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
     };
   }
 
-  async getAreaRoutes(areaId: string): Promise<CatalogueSearchResult> {
+  async getAreaRoutes(
+    areaId: string,
+    options?: { includeChildren?: boolean },
+  ): Promise<CatalogueSearchResult> {
     if (!/^[1-9]\d*$/.test(areaId)) throw new Error("Mountain Project area ID must be numeric.");
     const area = routeList.parse(await this.#request(`${origin}/api/v2/areas/${areaId}`));
     if (String(area.id) !== areaId) throw new Error("Unexpected Mountain Project area identity.");
@@ -264,7 +279,35 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
       candidates.length === area.children.length &&
       candidates.length === area.route_type_counts.total &&
       new Set(candidates.map((route) => route.externalId)).size === candidates.length;
-    return { searchArea, candidates, complete };
+    const childAreaRows = area.children.filter((child) => child.type === "Area");
+    const childAreaResults = new Map(
+      childAreaRows.map((child) => [
+        String(child.id),
+        {
+          externalId: String(child.id),
+          name: child.title,
+          scope: "area" as const,
+          coordinates: position(child.coordinates),
+          url: `${origin}/area/${child.id}`,
+          ancestors:
+            ancestry(area.breadcrumbs).at(-1) === area.title
+              ? ancestry(area.breadcrumbs)
+              : [...ancestry(area.breadcrumbs), area.title],
+        },
+      ]),
+    );
+    const childAreas = options?.includeChildren
+      ? {
+          areas: [...childAreaResults.values()].slice(0, 200),
+          complete:
+            childAreaRows.length <= 200 &&
+            childAreaResults.size === childAreaRows.length &&
+            (area.is_leaf ||
+              (area.child_areas_count !== undefined &&
+                childAreaRows.length === area.child_areas_count)),
+        }
+      : undefined;
+    return { searchArea, candidates, complete, ...(childAreas ? { childAreas } : {}) };
   }
 
   async search(seed: CatalogueSeed): Promise<CatalogueSearchResult> {

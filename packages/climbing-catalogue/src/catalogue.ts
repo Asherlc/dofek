@@ -1,0 +1,650 @@
+import {
+  areaNameSchema,
+  type CatalogueAreaResult,
+  type CatalogueCandidate,
+  type CatalogueMatch,
+  type CatalogueProviderId,
+  type CatalogueSearchResult,
+  type CatalogueSeed,
+  type CatalogueSourceResult,
+  type ClimbingCatalogueAdapter,
+  nearbySchema,
+} from "./contracts.ts";
+import {
+  type ClimbIdentityDescription,
+  climbIdentityKey,
+  groupCatalogueAreas,
+  groupClimbs,
+  type LocatedArea,
+  matchCatalogueCandidates,
+} from "./matching.ts";
+import { CatalogueSearchError, ClimbingCatalogueSearch, type DiscoveryResult } from "./search.ts";
+import { ClimbingTicks, type ClimbTick, type TickProvider } from "./ticks.ts";
+
+const providerLabels: Record<CatalogueProviderId, string> = {
+  kaya: "KAYA",
+  openbeta: "OpenBeta",
+  thecrag: "theCrag",
+  "mountain-project": "Mountain Project",
+  "eight-a": "8a.nu",
+};
+
+export type ClimbingCatalogueAttribution = {
+  sourceLabel: string;
+  providerId: CatalogueProviderId;
+  externalId: string;
+  url: string;
+};
+
+export type ClimbingCatalogueIssue = {
+  sourceLabel: string;
+  providerId: CatalogueProviderId;
+  status: "failed" | "unsupported" | "incomplete";
+  message: string;
+};
+
+export type ClimbingCatalogueAreaSource = {
+  area: CatalogueAreaResult["areas"][number];
+  attribution: ClimbingCatalogueAttribution;
+};
+
+export type ClimbingCatalogueArea = {
+  area: CatalogueAreaResult["areas"][number];
+  attribution: ClimbingCatalogueAttribution;
+  sources: readonly ClimbingCatalogueAreaSource[];
+};
+
+export type ClimbingCatalogueClimbSource = {
+  climb: CatalogueCandidate;
+  attribution: ClimbingCatalogueAttribution;
+  confidence?: CatalogueMatch["confidence"];
+  evidence?: readonly string[];
+};
+
+export type ClimbingCatalogueClimb = {
+  climb: CatalogueCandidate;
+  attribution: ClimbingCatalogueAttribution;
+  sources: readonly ClimbingCatalogueClimbSource[];
+  verifiedIds: Partial<Record<CatalogueProviderId, string>>;
+};
+
+export type ClimbingCatalogueAreasResult = {
+  areas: ClimbingCatalogueArea[];
+  complete: boolean;
+  issues: ClimbingCatalogueIssue[];
+};
+
+export type ClimbingCatalogueRoutesResult = {
+  climbs: ClimbingCatalogueClimb[];
+  childAreas: ClimbingCatalogueArea[];
+  complete: boolean;
+  issues: ClimbingCatalogueIssue[];
+};
+
+export type ClimbingCatalogueClimbsResult = {
+  climbs: ClimbingCatalogueClimb[];
+  complete: boolean;
+  issues: ClimbingCatalogueIssue[];
+};
+
+export type ClimbingCatalogueTickOutcome = {
+  sourceLabel: string;
+  providerId: CatalogueProviderId;
+  status: "posted" | "failed" | "unresolved" | "missing" | "skipped";
+  savedId?: string;
+  message?: string;
+};
+
+export type ClimbingCatalogueTickResult = {
+  complete: boolean;
+  summary: {
+    posted: number;
+    failed: number;
+    unresolved: number;
+    missing: number;
+    skipped: number;
+  };
+  outcomes: ClimbingCatalogueTickOutcome[];
+  issues: ClimbingCatalogueIssue[];
+};
+
+type AreaMember = ClimbingCatalogueAreaSource;
+type ClimbMember = ClimbingCatalogueClimbSource;
+
+function attribution(providerId: CatalogueProviderId, externalId: string, url: string) {
+  return { sourceLabel: providerLabels[providerId], providerId, externalId, url };
+}
+
+function errorMessage(_error: unknown): string {
+  return "Provider lookup failed.";
+}
+
+function issue(
+  providerId: CatalogueProviderId,
+  status: ClimbingCatalogueIssue["status"],
+  message: string,
+): ClimbingCatalogueIssue {
+  return { sourceLabel: providerLabels[providerId], providerId, status, message };
+}
+
+function groupAreas(members: readonly AreaMember[]): ClimbingCatalogueArea[] {
+  const unique = new Map<string, AreaMember>();
+  const located = new Map<string, LocatedArea>();
+  for (const member of members) {
+    const providerQualifiedId = `${member.attribution.providerId}:${member.area.externalId}`;
+    if (unique.has(providerQualifiedId)) continue;
+    unique.set(providerQualifiedId, member);
+    if (member.area.coordinates || member.area.ancestors.length > 0)
+      located.set(providerQualifiedId, {
+        area: {
+          id: providerQualifiedId,
+          providerId: member.attribution.providerId,
+          name: member.area.name,
+          coordinates: member.area.coordinates,
+        },
+        parents: member.area.ancestors.map((name) => ({ name })),
+        owner: "catalogue-search",
+        setting: null,
+        conflictingSettings: false,
+      });
+  }
+  const anchors = groupCatalogueAreas(located);
+  const grouped = new Map<string, AreaMember[]>();
+  for (const [key, member] of unique) {
+    const anchor = anchors.get(key) ?? key;
+    const sourceMembers = grouped.get(anchor) ?? [];
+    sourceMembers.push(member);
+    grouped.set(anchor, sourceMembers);
+  }
+  return [...grouped.values()].map((sourceMembers) => {
+    const primary = sourceMembers[0];
+    if (!primary) throw new Error("Catalogue area group is empty.");
+    return { area: primary.area, attribution: primary.attribution, sources: sourceMembers };
+  });
+}
+
+function areaIssues(
+  results: readonly DiscoveryResult<CatalogueAreaResult>[],
+): ClimbingCatalogueIssue[] {
+  const issues: ClimbingCatalogueIssue[] = [];
+  for (const result of results) {
+    if (result.status === "failed")
+      issues.push(issue(result.providerId, "failed", errorMessage(result.error)));
+    else if (result.status === "unsupported")
+      issues.push(issue(result.providerId, "unsupported", "Area discovery is unsupported."));
+    else if (!result.complete)
+      issues.push(
+        issue(
+          result.providerId,
+          "incomplete",
+          "The provider did not confirm a complete area list.",
+        ),
+      );
+  }
+  return issues;
+}
+
+function areaMembers(results: readonly DiscoveryResult<CatalogueAreaResult>[]): AreaMember[] {
+  const members: AreaMember[] = [];
+  for (const result of results) {
+    if (result.status !== "ok") continue;
+    for (const foundArea of result.areas)
+      members.push({
+        area: foundArea,
+        attribution: attribution(result.providerId, foundArea.externalId, foundArea.url),
+      });
+  }
+  return members;
+}
+
+function climbDescriptor(member: ClimbMember): ClimbIdentityDescription {
+  const areaLocations = member.climb.locations.filter((location) => location.scope === "area");
+  const nearestArea = areaLocations.at(-1);
+  const references = [...(member.climb.references ?? [])]
+    .map((reference) => `${reference.providerId}:${reference.externalId}`)
+    .sort();
+  return {
+    providerId: member.climb.providerId,
+    name: member.climb.name,
+    grade: member.climb.grade,
+    kind: member.climb.kind,
+    areaPath: areaLocations.map((location) => location.name ?? ""),
+    coordinates: nearestArea?.coordinates ?? null,
+    extra: [member.climb.setting, references],
+  };
+}
+
+function climbSeed(candidate: CatalogueCandidate): CatalogueSeed {
+  return {
+    providerId: candidate.providerId,
+    externalId: candidate.externalId,
+    sourceUrl: candidate.url,
+    name: candidate.name,
+    kind: candidate.kind,
+    setting: candidate.setting,
+    locations: candidate.locations,
+    ...(candidate.references ? { references: candidate.references } : {}),
+    ...(candidate.aliases ? { aliases: candidate.aliases } : {}),
+  };
+}
+
+function candidateKey(candidate: CatalogueCandidate): string {
+  return `${candidate.providerId}:${candidate.externalId}`;
+}
+
+function directlyReferences(left: CatalogueCandidate, right: CatalogueCandidate): boolean {
+  return (
+    left.references?.some(
+      (reference) =>
+        reference.providerId === right.providerId && reference.externalId === right.externalId,
+    ) === true ||
+    right.references?.some(
+      (reference) =>
+        reference.providerId === left.providerId && reference.externalId === left.externalId,
+    ) === true
+  );
+}
+
+function verifiedReference(left: CatalogueCandidate, right: CatalogueCandidate): boolean {
+  if (!directlyReferences(left, right)) return false;
+  const match = matchCatalogueCandidates(
+    climbSeed(left),
+    { candidates: [right], complete: false },
+    left.locations,
+  ).find((candidateMatch) => candidateKey(candidateMatch.candidate) === candidateKey(right));
+  return match?.confidence === "reference";
+}
+
+function referenceEdges(members: readonly ClimbMember[]): Set<string> {
+  const incoming = new Map<string, Set<string>>();
+  const byIdentity = new Map(members.map((member) => [candidateKey(member.climb), member.climb]));
+  for (const member of members) {
+    const sourceKey = candidateKey(member.climb);
+    for (const reference of member.climb.references ?? []) {
+      const targetKey = `${reference.providerId}:${reference.externalId}`;
+      if (!byIdentity.has(targetKey) || targetKey === sourceKey) continue;
+      const sources = incoming.get(targetKey) ?? new Set<string>();
+      sources.add(sourceKey);
+      incoming.set(targetKey, sources);
+    }
+  }
+  const edges = new Set<string>();
+  for (let leftIndex = 0; leftIndex < members.length; leftIndex++) {
+    const leftMember = members[leftIndex];
+    if (!leftMember) continue;
+    for (const rightMember of members.slice(leftIndex + 1)) {
+      const left = leftMember.climb;
+      const right = rightMember.climb;
+      if (left.providerId === right.providerId || !directlyReferences(left, right)) continue;
+      const leftTargetCount = incoming.get(candidateKey(right))?.size ?? 0;
+      const rightTargetCount = incoming.get(candidateKey(left))?.size ?? 0;
+      if (
+        (left.references?.some((reference) => reference.providerId === right.providerId) &&
+          leftTargetCount !== 1) ||
+        (right.references?.some((reference) => reference.providerId === left.providerId) &&
+          rightTargetCount !== 1)
+      )
+        continue;
+      if (verifiedReference(left, right))
+        edges.add([candidateKey(left), candidateKey(right)].sort().join("|"));
+    }
+  }
+  return edges;
+}
+
+function groupClimbMembers(members: readonly ClimbMember[]): ClimbingCatalogueClimb[] {
+  const firstByNativeId = new Map<string, ClimbMember>();
+  for (const member of members) {
+    const key = candidateKey(member.climb);
+    if (!firstByNativeId.has(key)) firstByNativeId.set(key, member);
+  }
+  const unique = [...firstByNativeId.values()];
+  const edges = referenceEdges(unique);
+  const edgeKey = (left: ClimbMember, right: ClimbMember) =>
+    [candidateKey(left.climb), candidateKey(right.climb)].sort().join("|");
+  const groups: ClimbMember[][] = [];
+  const linked = new Set<string>();
+  for (const member of unique) {
+    if (linked.has(candidateKey(member.climb))) continue;
+    const group = [member];
+    for (const candidate of unique) {
+      if (candidate === member || linked.has(candidateKey(candidate.climb))) continue;
+      if (group.every((source) => edges.has(edgeKey(source, candidate)))) group.push(candidate);
+    }
+    if (group.length > 1) {
+      for (const item of group) linked.add(candidateKey(item.climb));
+      groups.push(group);
+    }
+  }
+  const identityProviders = new Map<string, Map<string, number>>();
+  for (const member of unique) {
+    const identity = climbIdentityKey(climbDescriptor(member));
+    if (!identity) continue;
+    const providers = identityProviders.get(identity) ?? new Map<string, number>();
+    providers.set(member.climb.providerId, (providers.get(member.climb.providerId) ?? 0) + 1);
+    identityProviders.set(identity, providers);
+  }
+  const displayable = unique.filter((member) => {
+    if (linked.has(candidateKey(member.climb))) return false;
+    const identity = climbIdentityKey(climbDescriptor(member));
+    return (
+      !identity ||
+      [...(identityProviders.get(identity)?.values() ?? [])].every((count) => count === 1)
+    );
+  });
+  const ambiguous = unique.filter(
+    (member) => !linked.has(candidateKey(member.climb)) && !displayable.includes(member),
+  );
+  groups.push(...ambiguous.map((member) => [member]));
+  groups.push(...groupClimbs(displayable, climbDescriptor).map((group) => [...group]));
+  groups.sort((left, right) => {
+    const leftFirst = left[0];
+    const rightFirst = right[0];
+    return (
+      (leftFirst ? unique.indexOf(leftFirst) : 0) - (rightFirst ? unique.indexOf(rightFirst) : 0)
+    );
+  });
+  return groups.map((sourceMembers) => {
+    const primary = sourceMembers[0];
+    if (!primary) throw new Error("Catalogue climb group is empty.");
+    const verifiedIds: Partial<Record<CatalogueProviderId, string>> = {
+      [primary.climb.providerId]: primary.climb.externalId,
+    };
+    for (const member of sourceMembers.slice(1))
+      if (edges.has(edgeKey(primary, member)))
+        verifiedIds[member.climb.providerId] = member.climb.externalId;
+    for (const reference of primary.climb.references ?? []) {
+      const targetReturned = unique.some(
+        (member) =>
+          candidateKey(member.climb) === `${reference.providerId}:${reference.externalId}`,
+      );
+      const claims = unique.filter((member) =>
+        member.climb.references?.some(
+          (item) =>
+            item.providerId === reference.providerId && item.externalId === reference.externalId,
+        ),
+      );
+      const competing =
+        primary.climb.references?.filter((item) => item.providerId === reference.providerId)
+          .length !== 1;
+      if (
+        !targetReturned &&
+        claims.length === 1 &&
+        !competing &&
+        !verifiedIds[reference.providerId]
+      )
+        verifiedIds[reference.providerId] = reference.externalId;
+    }
+    return {
+      climb: primary.climb,
+      attribution: primary.attribution,
+      sources: sourceMembers,
+      verifiedIds,
+    };
+  });
+}
+
+function climbSearchMembers(sources: readonly CatalogueSourceResult[]): ClimbMember[] {
+  const members: ClimbMember[] = [];
+  for (const source of sources)
+    for (const match of source.matches)
+      members.push({
+        climb: match.candidate,
+        attribution: attribution(
+          source.providerId,
+          match.candidate.externalId,
+          match.candidate.url,
+        ),
+        confidence: match.confidence,
+        evidence: match.evidence,
+      });
+  return members;
+}
+
+function routeMembers(result: DiscoveryResult<CatalogueSearchResult>): ClimbMember[] {
+  if (result.status !== "ok") return [];
+  return result.candidates.map((candidate) => ({
+    climb: candidate,
+    attribution: attribution(result.providerId, candidate.externalId, candidate.url),
+  }));
+}
+
+function searchIssues(
+  sources: readonly CatalogueSourceResult[],
+  failures: readonly CatalogueSearchError["failures"][number][],
+): ClimbingCatalogueIssue[] {
+  return [
+    ...sources
+      .filter((source) => !source.searchComplete)
+      .map((source) =>
+        issue(
+          source.providerId,
+          "incomplete",
+          "The provider did not confirm a complete climb list.",
+        ),
+      ),
+    ...failures.map((failure) => issue(failure.providerId, "failed", errorMessage(failure.error))),
+  ];
+}
+
+function tickSummary(outcomes: readonly ClimbingCatalogueTickOutcome[]) {
+  return {
+    posted: outcomes.filter((outcome) => outcome.status === "posted").length,
+    failed: outcomes.filter((outcome) => outcome.status === "failed").length,
+    unresolved: outcomes.filter((outcome) => outcome.status === "unresolved").length,
+    missing: outcomes.filter((outcome) => outcome.status === "missing").length,
+    skipped: outcomes.filter((outcome) => outcome.status === "skipped").length,
+  };
+}
+
+function tickResult(outcomes: ClimbingCatalogueTickOutcome[]): ClimbingCatalogueTickResult {
+  const summary = tickSummary(outcomes);
+  const complete = outcomes.length > 0 && outcomes.every((outcome) => outcome.status === "posted");
+  const issues = outcomes
+    .filter((outcome) => outcome.status !== "posted")
+    .map((outcome) =>
+      issue(
+        outcome.providerId,
+        outcome.status === "failed" ? "failed" : "incomplete",
+        outcome.message ?? `Tick ${outcome.status} for ${outcome.sourceLabel}.`,
+      ),
+    );
+  return { complete, summary, outcomes, issues };
+}
+
+/** Provider-agnostic public facade. Setup owns provider selection and transports. */
+export class ClimbingCatalogue {
+  readonly #adapters: readonly ClimbingCatalogueAdapter[];
+  readonly #search: ClimbingCatalogueSearch;
+  readonly #logbooks: readonly TickProvider[];
+  readonly #ticks: ClimbingTicks;
+
+  constructor(config: {
+    adapters: readonly ClimbingCatalogueAdapter[];
+    logbooks?: readonly TickProvider[];
+  }) {
+    const logbooks = config.logbooks ?? [];
+    if (new Set(logbooks.map((logbook) => logbook.providerId)).size !== logbooks.length)
+      throw new Error("Each climbing logbook provider may be configured only once.");
+    this.#adapters = [...config.adapters];
+    this.#search = new ClimbingCatalogueSearch(this.#adapters);
+    this.#logbooks = [...logbooks];
+    this.#ticks = new ClimbingTicks(this.#logbooks);
+  }
+
+  async searchAreas(name: string): Promise<ClimbingCatalogueAreasResult> {
+    const results = await this.#search.searchAreas(areaNameSchema.parse(name));
+    const issues = areaIssues(results);
+    return {
+      areas: groupAreas(areaMembers(results)),
+      complete:
+        results.length > 0 && results.every((result) => result.status === "ok" && result.complete),
+      issues,
+    };
+  }
+
+  async searchNearby(
+    latitude: number,
+    longitude: number,
+    radiusMeters: number,
+  ): Promise<ClimbingCatalogueAreasResult> {
+    nearbySchema.parse({ latitude, longitude, radiusMeters });
+    const results = await this.#search.searchNearby(latitude, longitude, radiusMeters);
+    const issues = areaIssues(results);
+    return {
+      areas: groupAreas(areaMembers(results)),
+      complete:
+        results.length > 0 && results.every((result) => result.status === "ok" && result.complete),
+      issues,
+    };
+  }
+
+  async getAreaRoutes(area: ClimbingCatalogueArea): Promise<ClimbingCatalogueRoutesResult> {
+    const results = await Promise.all(
+      area.sources.map((source) =>
+        this.#search.getAreaRoutes(source.attribution.providerId, source.area.externalId, {
+          includeChildren: true,
+        }),
+      ),
+    );
+    const issues: ClimbingCatalogueIssue[] = [];
+    const children: AreaMember[] = [];
+    for (const result of results) {
+      if (result.status === "failed")
+        issues.push(issue(result.providerId, "failed", errorMessage(result.error)));
+      else if (result.status === "unsupported")
+        issues.push(issue(result.providerId, "unsupported", "Area routes are unsupported."));
+      else {
+        if (!result.complete)
+          issues.push(
+            issue(
+              result.providerId,
+              "incomplete",
+              "The provider did not confirm a complete route list.",
+            ),
+          );
+        if (!result.childAreas)
+          issues.push(
+            issue(result.providerId, "unsupported", "Direct child areas are unsupported."),
+          );
+        else {
+          if (!result.childAreas.complete)
+            issues.push(
+              issue(
+                result.providerId,
+                "incomplete",
+                "The provider did not confirm a complete child-area list.",
+              ),
+            );
+          for (const foundArea of result.childAreas.areas)
+            children.push({
+              area: foundArea,
+              attribution: attribution(result.providerId, foundArea.externalId, foundArea.url),
+            });
+        }
+      }
+    }
+    return {
+      climbs: groupClimbMembers(results.flatMap(routeMembers)),
+      childAreas: groupAreas(children),
+      complete:
+        results.length > 0 &&
+        results.every(
+          (result) => result.status === "ok" && result.complete && result.childAreas?.complete,
+        ),
+      issues,
+    };
+  }
+
+  async searchClimbs(name: string): Promise<ClimbingCatalogueClimbsResult> {
+    const searchName = areaNameSchema.parse(name);
+    const seed: CatalogueSeed = {
+      providerId: "catalogue",
+      externalId: null,
+      sourceUrl: null,
+      name: searchName,
+      kind: null,
+      setting: null,
+      locations: [],
+    };
+    let sources: CatalogueSourceResult[] = [];
+    let failures: CatalogueSearchError["failures"] = [];
+    try {
+      sources = await this.#search.search(seed);
+    } catch (error) {
+      if (!(error instanceof CatalogueSearchError)) throw error;
+      sources = error.sources;
+      failures = error.failures;
+    }
+    return {
+      climbs: groupClimbMembers(climbSearchMembers(sources)),
+      complete:
+        failures.length === 0 &&
+        sources.length === this.#adapters.length &&
+        sources.length > 0 &&
+        sources.every((source) => source.searchComplete),
+      issues: searchIssues(sources, failures),
+    };
+  }
+
+  async postTick(
+    selected: ClimbingCatalogueClimb,
+    tick: Omit<ClimbTick, "climbId" | "name">,
+  ): Promise<ClimbingCatalogueTickResult> {
+    const primary = selected.sources[0]?.climb;
+    if (!primary?.name) {
+      return tickResult(
+        this.#logbooks.map((logbook) => ({
+          sourceLabel: providerLabels[logbook.providerId],
+          providerId: logbook.providerId,
+          status: "unresolved",
+          message: "A named native climb is required before posting a tick.",
+        })),
+      );
+    }
+    const climbIds: Partial<Record<CatalogueProviderId, string>> = {};
+    for (const logbook of this.#logbooks) {
+      const climbId = selected.verifiedIds[logbook.providerId];
+      if (climbId) climbIds[logbook.providerId] = climbId;
+    }
+    const posted = await this.#ticks.postAll({ ...tick, name: primary.name }, climbIds);
+    const outcomes: ClimbingCatalogueTickOutcome[] = posted.map((result) => {
+      const provider = this.#logbooks.find((logbook) => logbook.providerId === result.providerId);
+      if (result.status === "fulfilled")
+        return {
+          sourceLabel: providerLabels[result.providerId],
+          providerId: result.providerId,
+          status: "posted",
+          savedId: result.value,
+        };
+      if (!climbIds[result.providerId]) {
+        const references = selected.sources.flatMap((source) =>
+          (source.climb.references ?? []).filter(
+            (reference) => reference.providerId === result.providerId,
+          ),
+        );
+        const status = references.length > 0 ? "missing" : "unresolved";
+        return {
+          sourceLabel: providerLabels[result.providerId],
+          providerId: result.providerId,
+          status,
+          message: "No unique, conflict-free reference was available.",
+        };
+      }
+      if (!provider?.post)
+        return {
+          sourceLabel: providerLabels[result.providerId],
+          providerId: result.providerId,
+          status: "skipped",
+          message: "This configured logbook requires manual entry.",
+        };
+      return {
+        sourceLabel: providerLabels[result.providerId],
+        providerId: result.providerId,
+        status: "failed",
+        message: "Could not confirm this tick. Check the logbook before retrying.",
+      };
+    });
+    return tickResult(outcomes);
+  }
+}

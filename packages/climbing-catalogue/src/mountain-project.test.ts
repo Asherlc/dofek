@@ -891,6 +891,19 @@ describe("Mountain Project areas", () => {
     expect(result.complete).toBe(false);
   });
 
+  it("retains at most 200 direct child areas and reports truncation", async () => {
+    const children = Array.from({ length: 201 }, (_, index) => ({
+      type: "Area",
+      id: index + 1000,
+      title: `Child ${index}`,
+    }));
+    const result = await new MountainProjectCatalogueAdapter(async () =>
+      Response.json({ ...leaf, is_leaf: false, children, child_areas_count: 201 }),
+    ).getAreaRoutes("123", { includeChildren: true });
+    expect(result.childAreas?.areas).toHaveLength(200);
+    expect(result.childAreas?.complete).toBe(false);
+  });
+
   it("queries one bounded Area page and keeps its position area-scoped", async () => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(response([areaHit(12)], 30));
     const result = await new MountainProjectCatalogueAdapter(fetchFn).searchAreas("Face & Wall");

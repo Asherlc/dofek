@@ -10,9 +10,143 @@ import {
   catalogueLocalArea,
   catalogueNameMatch,
   catalogueSearchNames,
+  groupCatalogueAreas,
+  groupClimbs,
+  type LocatedArea,
   matchCatalogueCandidates,
   normalizeCatalogueName,
+  normalizeClimbIdentity,
 } from "./matching.ts";
+
+const locatedArea = (
+  externalId: string,
+  providerId: string,
+  overrides: Partial<LocatedArea> = {},
+): LocatedArea => ({
+  area: {
+    id: externalId,
+    providerId,
+    name: "Goat Rock",
+    coordinates: { latitude: 37.23, longitude: -122.1 },
+  },
+  parents: [{ name: "California" }, { name: "Park" }],
+  owner: "user",
+  setting: "outdoor",
+  conflictingSettings: false,
+  ...overrides,
+});
+
+it("groups agreeing outdoor catalogue areas and retains the sorted anchor", () => {
+  const areas = new Map([
+    ["z", locatedArea("z", "openbeta")],
+    ["a", locatedArea("a", "mountain-project")],
+  ]);
+  expect(groupCatalogueAreas(areas)).toEqual(
+    new Map([
+      ["z", "a"],
+      ["a", "a"],
+    ]),
+  );
+});
+
+it("preserves same-provider, owner, and conflicting-setting boundaries", () => {
+  const areas = new Map([
+    ["first", locatedArea("first", "openbeta")],
+    ["same-provider", locatedArea("same-provider", "openbeta")],
+    ["other-owner", locatedArea("other-owner", "mountain-project", { owner: "other" })],
+    [
+      "setting-conflict",
+      locatedArea("setting-conflict", "mountain-project", {
+        setting: "indoor",
+        conflictingSettings: true,
+      }),
+    ],
+  ]);
+  expect(groupCatalogueAreas(areas)).toEqual(
+    new Map([
+      ["first", "first"],
+      ["same-provider", "same-provider"],
+      ["other-owner", "other-owner"],
+      ["setting-conflict", "setting-conflict"],
+    ]),
+  );
+});
+
+it("keeps proximity chains separate unless every member agrees pairwise", () => {
+  const areaAt = (id: string, providerId: string, longitude: number) => ({
+    ...locatedArea(id, providerId),
+    area: { ...locatedArea(id, providerId).area, coordinates: { latitude: 37.23, longitude } },
+  });
+  const areas = new Map([
+    ["first", areaAt("first", "openbeta", -122.1)],
+    ["middle", areaAt("middle", "mountain-project", -122.1007)],
+    ["last", areaAt("last", "thecrag", -122.1014)],
+  ]);
+  expect(groupCatalogueAreas(areas)).toEqual(
+    new Map([
+      ["first", "first"],
+      ["middle", "middle"],
+      ["last", "last"],
+    ]),
+  );
+});
+
+it("normalizes climb identity labels and groups cross-provider occurrences in input order", () => {
+  expect(normalizeClimbIdentity("  Goat   Rock ")).toBe("goat rock");
+  const first = {
+    providerId: "a",
+    name: " Corner ",
+    grade: " 5.10a ",
+    kind: "route",
+    areaPath: ["Crag"],
+    coordinates: null,
+  };
+  const second = { ...first, providerId: "b", name: "corner", grade: "5.10a" };
+  const repeated = { ...first, providerId: "a", id: "repeat" };
+  expect(groupClimbs([first, second, repeated], (item) => item)).toEqual([
+    [first, second],
+    [repeated],
+  ]);
+});
+
+it("keeps missing identities separate and enforces every known area pin", () => {
+  const item = (providerId: string, latitude: number | null, name: string | null = "Route") => ({
+    providerId,
+    name,
+    grade: "V2",
+    kind: "boulder",
+    areaPath: ["Area"],
+    coordinates: latitude === null ? null : { latitude: 37, longitude: latitude },
+  });
+  const noName = item("x", null, null);
+  const first = item("a", -122);
+  const nearby = item("b", -122.0009);
+  const bridge = item("c", -122.0018);
+  expect(groupClimbs([noName, noName, first, nearby, bridge], (value) => value)).toEqual([
+    [noName],
+    [noName],
+    [first, nearby],
+    [bridge],
+  ]);
+});
+
+it("uses optional extra discriminators without merging distinct log occurrences", () => {
+  const base = {
+    providerId: "kaya",
+    name: "Route",
+    grade: "5.8",
+    kind: "route",
+    areaPath: ["Crag"],
+    coordinates: null,
+  };
+  const first = { ...base, extra: [["rope", "lead"]] };
+  const same = { ...base, providerId: "openbeta", extra: [["rope", "lead"]] };
+  const different = { ...base, providerId: "mountain-project", extra: [["rope", "top_rope"]] };
+  expect(groupClimbs([first, same, different], (item) => item)).toEqual([
+    [first, same],
+    [different],
+  ]);
+});
 
 it("applies the shared 100 metre great-circle policy at high latitude and rejects unknown points", () => {
   const point = (longitude: number): CatalogueLocation => ({

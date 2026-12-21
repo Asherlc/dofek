@@ -1,11 +1,10 @@
-import { catalogueAreasAreNearby } from "@dofek/climbing-catalogue/matching";
+import { groupClimbs, normalizeClimbIdentity } from "@dofek/climbing-catalogue/matching";
 import type { ClimbingChartAnnotation } from "@dofek/training/climbing-chart";
 import {
   type ClimbingGradePreference,
   DEFAULT_CLIMBING_GRADE_PREFERENCE,
 } from "@dofek/training/climbing-grades";
 import {
-  type Area,
   areaSchema,
   type ClimbingAttempt,
   climbingAttemptSchema,
@@ -181,37 +180,6 @@ function resultLabels(
     labels.push("Pinkpoint");
   return labels;
 }
-function normalizeClimbIdentity(value: string): string {
-  return value.trim().replace(/\s+/g, " ").toLocaleLowerCase();
-}
-function identity(log: ClimbingLogEntryDetail): string | null {
-  if (!log.climb?.name || !log.climb.areaPath.length || !log.displayGrade) return null;
-  const normalized = normalizeClimbIdentity;
-  const targets = [
-    ...new Set(
-      log.attempts.map((attempt) =>
-        JSON.stringify([
-          attempt.scope,
-          attempt.pitchId === null
-            ? null
-            : (log.climb?.pitches.find((pitch) => pitch.id === attempt.pitchId)?.number ?? null),
-          attempt.ropeMethod,
-          attempt.solo,
-          attempt.protectionUsed?.slice().sort() ?? null,
-        ]),
-      ),
-    ),
-  ].sort();
-  return JSON.stringify([
-    log.climb.kind,
-    normalized(log.displayGrade),
-    normalized(log.climb.name),
-    log.climb.areaPath.map((area) => normalized(area.name)),
-    climbingLogEntryAreaPath(log).map((area) => normalized(area.name)),
-    log.climb.setting === "indoor" ? ["indoor", log.areaGroupId ?? null] : null,
-    targets,
-  ]);
-}
 function kayaFailedSessionSource(log: ClimbingLogEntryDetail): string | null {
   if (
     log.providerId !== "kaya" ||
@@ -272,10 +240,38 @@ function combineKayaSessionAttempts(logs: HydratedLogEntry[]): HydratedLogEntry[
 }
 function consolidate(logs: HydratedLogEntry[]): HydratedLogEntry[] {
   const output: HydratedLogEntry[] = [];
-  const groups = new Map<
-    string,
-    { log: HydratedLogEntry; providers: Set<string>; sources: Set<string>; areaPins: Area[] }[]
-  >();
+  const groups = groupClimbs(combineKayaSessionAttempts(logs), (log) => {
+    const currentAreaPath = climbingLogEntryAreaPath(log);
+    const leafArea = log.climb?.setting === "indoor" ? undefined : currentAreaPath.at(-1);
+    const targets = [
+      ...new Set(
+        log.attempts.map((attempt) =>
+          JSON.stringify([
+            attempt.scope,
+            attempt.pitchId === null
+              ? null
+              : (log.climb?.pitches.find((pitch) => pitch.id === attempt.pitchId)?.number ?? null),
+            attempt.ropeMethod,
+            attempt.solo,
+            attempt.protectionUsed?.slice().sort() ?? null,
+          ]),
+        ),
+      ),
+    ].sort();
+    return {
+      providerId: log.providerId,
+      name: log.climb?.name ?? null,
+      grade: log.displayGrade,
+      kind: log.climb?.kind ?? null,
+      areaPath: log.climb?.areaPath.map((area) => area.name) ?? [],
+      coordinates: leafArea?.coordinates ?? null,
+      extra: [
+        currentAreaPath.map((area) => normalizeClimbIdentity(area.name)),
+        log.climb?.setting === "indoor" ? ["indoor", log.areaGroupId ?? null] : null,
+        targets,
+      ],
+    };
+  });
   const completeness = (log: ClimbingLogEntryDetail) => [
     Number(log.recordedClimbOutcome !== null),
     log.attempts.reduce(
@@ -284,68 +280,47 @@ function consolidate(logs: HydratedLogEntry[]): HydratedLogEntry[] {
     ),
     log.attempts.length,
   ];
-  for (const log of combineKayaSessionAttempts(logs)) {
-    const key = identity(log);
-    if (key === null) {
-      output.push(log);
-      continue;
-    }
-    const candidates = groups.get(key) ?? [];
-    const leafArea =
-      log.climb?.setting === "indoor" ? undefined : climbingLogEntryAreaPath(log).at(-1);
-    const match = candidates.find(
-      (candidate) =>
-        !candidate.providers.has(log.providerId) &&
-        (!leafArea?.coordinates ||
-          candidate.areaPins.every((area) => catalogueAreasAreNearby(leafArea, area))),
-    );
-    if (!match) {
-      candidates.push({
-        log,
-        providers: new Set([log.providerId]),
-        sources: new Set(log.sourceName ? [log.sourceName] : []),
-        areaPins: leafArea?.coordinates ? [leafArea] : [],
+  for (const group of groups) {
+    const [first, ...members] = group;
+    if (!first) continue;
+    const sources = new Set(first.sourceName ? [first.sourceName] : []);
+    for (const log of members) {
+      if (log.sourceName) sources.add(log.sourceName);
+      const left = completeness(log);
+      const right = completeness(first);
+      const index = left.findIndex((value, position) => value !== right[position]);
+      const preferred = index >= 0 && (left[index] ?? 0) > (right[index] ?? 0) ? log : first;
+      const sourceLinks = [
+        ...new Map(
+          [...first.sourceLinks, ...log.sourceLinks].map((link) => [JSON.stringify(link), link]),
+        ).values(),
+      ];
+      const photoLogEntryId = first.photoLogEntryId ?? log.photoLogEntryId;
+      const tags = [
+        ...new Map(
+          [...first.tags, ...log.tags].map((tag) => [
+            JSON.stringify([tag.providerId, tag.categoryKey, tag.sourceKey]),
+            tag,
+          ]),
+        ).values(),
+      ];
+      const chartAnnotations = [
+        ...new Map(
+          [...first.chartAnnotations, ...log.chartAnnotations].map((annotation) => [
+            JSON.stringify([annotation.startedAt, annotation.endedAt]),
+            annotation,
+          ]),
+        ).values(),
+      ];
+      Object.assign(first, preferred, {
+        photoLogEntryId,
+        sourceName: [...sources].join(", ") || null,
+        sourceLinks,
+        tags,
+        chartAnnotations,
       });
-      groups.set(key, candidates);
-      output.push(log);
-      continue;
     }
-    match.providers.add(log.providerId);
-    if (leafArea?.coordinates) match.areaPins.push(leafArea);
-    if (log.sourceName) match.sources.add(log.sourceName);
-    const left = completeness(log);
-    const right = completeness(match.log);
-    const index = left.findIndex((value, position) => value !== right[position]);
-    const preferred = index >= 0 && (left[index] ?? 0) > (right[index] ?? 0) ? log : match.log;
-    const sourceLinks = [
-      ...new Map(
-        [...match.log.sourceLinks, ...log.sourceLinks].map((link) => [JSON.stringify(link), link]),
-      ).values(),
-    ];
-    const photoLogEntryId = match.log.photoLogEntryId ?? log.photoLogEntryId;
-    const tags = [
-      ...new Map(
-        [...match.log.tags, ...log.tags].map((tag) => [
-          JSON.stringify([tag.providerId, tag.categoryKey, tag.sourceKey]),
-          tag,
-        ]),
-      ).values(),
-    ];
-    const chartAnnotations = [
-      ...new Map(
-        [...match.log.chartAnnotations, ...log.chartAnnotations].map((annotation) => [
-          JSON.stringify([annotation.startedAt, annotation.endedAt]),
-          annotation,
-        ]),
-      ).values(),
-    ];
-    Object.assign(match.log, preferred, {
-      photoLogEntryId,
-      sourceName: [...match.sources].join(", ") || null,
-      sourceLinks,
-      tags,
-      chartAnnotations,
-    });
+    output.push(first);
   }
   return output;
 }

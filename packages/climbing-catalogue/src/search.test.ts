@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CatalogueCandidate, CatalogueSeed, ClimbingCatalogueAdapter } from "./contracts.ts";
+import { kayaClimb } from "./fixtures/kaya.ts";
+import { KayaCatalogueAdapter } from "./kaya.ts";
+import { MountainProjectCatalogueAdapter } from "./mountain-project.ts";
+import { OpenBetaCatalogueAdapter } from "./openbeta.ts";
 import { ClimbingCatalogueSearch } from "./search.ts";
+import { TheCragCatalogueAdapter } from "./thecrag.ts";
 
 const seed: CatalogueSeed = {
   providerId: "kaya",
@@ -27,6 +32,618 @@ const native: CatalogueCandidate = {
 };
 
 describe("ClimbingCatalogueSearch", () => {
+  it("loads direct Mountain Project child areas from its existing area response", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        id: 42,
+        title: "Parent",
+        breadcrumbs: "California > Parent",
+        parent: { id: 7, name: "California" },
+        coordinates: [-122, 37],
+        sections: [],
+        access_notes: [],
+        route_type_counts: { total: 0 },
+        is_leaf: false,
+        children: [{ type: "Area", id: 43, title: "Child" }],
+        child_areas_count: 1,
+      }),
+    );
+    const result = await new ClimbingCatalogueSearch([
+      new MountainProjectCatalogueAdapter(request),
+    ]).getAreaRoutes("mountain-project", "42", { includeChildren: true });
+    expect(result).toMatchObject({
+      status: "ok",
+      childAreas: {
+        complete: true,
+        areas: [{ externalId: "43", name: "Child", ancestors: ["California", "Parent"] }],
+      },
+    });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("appends the selected Mountain Project area and rejects duplicate child completeness", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        id: 105733893,
+        title: "Cragmont Park",
+        breadcrumbs: "California > San Francisco Bay Area > East Bay Area > Berkeley",
+        parent: { id: 105733965, name: "Berkeley" },
+        coordinates: [-122.2635, 37.892],
+        sections: [],
+        access_notes: [],
+        route_type_counts: { total: 19 },
+        is_leaf: false,
+        children: [
+          { type: "Area", id: 105734057, title: "Northeast Face" },
+          { type: "Area", id: 105734057, title: "Northeast Face" },
+        ],
+      }),
+    );
+    const result = await new ClimbingCatalogueSearch([
+      new MountainProjectCatalogueAdapter(request),
+    ]).getAreaRoutes("mountain-project", "105733893", { includeChildren: true });
+    expect(result).toMatchObject({
+      status: "ok",
+      childAreas: {
+        complete: false,
+        areas: [
+          {
+            externalId: "105734057",
+            ancestors: [
+              "California",
+              "San Francisco Bay Area",
+              "East Bay Area",
+              "Berkeley",
+              "Cragmont Park",
+            ],
+          },
+        ],
+      },
+    });
+    if (result.status === "ok")
+      expect(result.searchArea?.context?.url).toBe(
+        "https://www.mountainproject.com/area/105733893",
+      );
+  });
+
+  it("loads OpenBeta child areas in the initial area query, including non-leaf areas", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        data: {
+          area: {
+            uuid: "00000000-0000-4000-8000-000000000020",
+            area_name: "Parent",
+            pathTokens: ["Root", "Parent"],
+            ancestors: [
+              "00000000-0000-4000-8000-000000000001",
+              "00000000-0000-4000-8000-000000000020",
+            ],
+            totalClimbs: 250,
+            metadata: { lat: 37, lng: -122, mp_id: null, leaf: false },
+            children: [
+              {
+                uuid: "00000000-0000-4000-8000-000000000021",
+                area_name: "Child",
+                pathTokens: ["Root", "Parent", "Child"],
+                ancestors: [
+                  "00000000-0000-4000-8000-000000000001",
+                  "00000000-0000-4000-8000-000000000020",
+                  "00000000-0000-4000-8000-000000000021",
+                ],
+                metadata: { lat: 37.1, lng: -122.1, mp_id: null, leaf: true },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const result = await new ClimbingCatalogueSearch([
+      new OpenBetaCatalogueAdapter(request),
+    ]).getAreaRoutes("openbeta", "00000000-0000-4000-8000-000000000020", { includeChildren: true });
+    expect(result).toMatchObject({
+      status: "ok",
+      candidates: [],
+      childAreas: {
+        complete: false,
+        areas: [{ externalId: "00000000-0000-4000-8000-000000000021", name: "Child" }],
+      },
+    });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("loads Kaya child areas in the same public GraphQL request", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        data: {
+          webClimbsForLocation: [],
+          webLocationsForLocation: [
+            {
+              id: "22",
+              name: "Unrelated",
+              slug: "unrelated",
+              latitude: null,
+              longitude: null,
+              location_type: { id: "3", name: "Area" },
+              parent_location: { id: "99", name: "Other" },
+            },
+            {
+              id: "23",
+              name: "Gym",
+              slug: "gym",
+              latitude: null,
+              longitude: null,
+              location_type: { id: "7", name: "Gym" },
+              parent_location: { id: "20", name: "Parent" },
+            },
+            {
+              id: "21",
+              name: "Child",
+              slug: "child",
+              latitude: "37.1",
+              longitude: "-122.1",
+              location_type: { id: "3", name: "Area" },
+              parent_location: { id: "20", name: "Parent" },
+            },
+          ],
+        },
+      }),
+    );
+    const result = await new ClimbingCatalogueSearch([
+      new KayaCatalogueAdapter(request, async () => null),
+    ]).getAreaRoutes("kaya", "20", { includeChildren: true });
+    expect(result).toMatchObject({
+      status: "ok",
+      childAreas: {
+        complete: false,
+        areas: [{ externalId: "21", name: "Child", ancestors: ["Parent"] }],
+      },
+    });
+    expect(request).toHaveBeenCalledOnce();
+    expect(String(request.mock.calls[0]?.[1]?.body)).toContain("webLocationsForLocation");
+  });
+
+  it("loads theCrag child areas only when requested", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          data: { id: "42", type: "area", name: "Parent", ancestors: [{ id: "7", name: "World" }] },
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockResolvedValueOnce(
+        Response.json({ data: [{ id: "43", name: "Child", type: "area" }], query: { id: "42" } }),
+      );
+    const result = await new ClimbingCatalogueSearch([
+      new TheCragCatalogueAdapter({ request, environment: "production" }),
+    ]).getAreaRoutes("thecrag", "42", { includeChildren: true });
+    expect(result).toMatchObject({
+      status: "ok",
+      childAreas: {
+        complete: false,
+        areas: [{ externalId: "43", name: "Child", ancestors: ["World", "Parent"] }],
+      },
+    });
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+  it("forwards child-area options and validates, deduplicates, and caps child results", async () => {
+    const child = {
+      externalId: "21",
+      name: "Child",
+      scope: "area" as const,
+      coordinates: null,
+      url: "https://openbeta.io/area/21",
+      ancestors: ["Parent"],
+    };
+    const manyChildren = Array.from({ length: 201 }, (_, index) => ({
+      ...child,
+      externalId: String(index + 21),
+    }));
+    manyChildren.push(child);
+    const adapter = {
+      providerId: "openbeta" as const,
+      search: async () => ({ candidates: [], complete: false }),
+      getAreaRoutes: async (_id: string, options?: { includeChildren?: boolean }) => ({
+        candidates: [],
+        complete: false,
+        searchArea: { externalId: "20", name: "Parent", scope: "area" as const, coordinates: null },
+        ...(options?.includeChildren
+          ? { childAreas: { areas: manyChildren, complete: true } }
+          : {}),
+      }),
+    };
+    const catalogue = new ClimbingCatalogueSearch([adapter]);
+    const result = await catalogue.getAreaRoutes("openbeta", "20", { includeChildren: true });
+    expect(result).toMatchObject({
+      status: "ok",
+      childAreas: { areas: manyChildren.slice(0, 200), complete: false },
+    });
+    expect(await catalogue.getAreaRoutes("openbeta", "20")).toMatchObject({ status: "ok" });
+  });
+
+  it("fails child results with an invalid origin or self-link", async () => {
+    const makeAdapter = (childUrl: string, childId = "20") => ({
+      providerId: "openbeta" as const,
+      search: async () => ({ candidates: [], complete: false }),
+      getAreaRoutes: async () => ({
+        candidates: [],
+        complete: false,
+        searchArea: { externalId: "20", name: "Parent", scope: "area" as const, coordinates: null },
+        childAreas: {
+          areas: [
+            {
+              externalId: childId,
+              name: "Child",
+              scope: "area" as const,
+              coordinates: null,
+              url: childUrl,
+              ancestors: ["Parent"],
+            },
+          ],
+          complete: false,
+        },
+      }),
+    });
+    expect(
+      await new ClimbingCatalogueSearch([
+        makeAdapter("https://example.com/area/21", "21"),
+      ]).getAreaRoutes("openbeta", "20", { includeChildren: true }),
+    ).toMatchObject({ status: "failed" });
+    expect(
+      await new ClimbingCatalogueSearch([makeAdapter("https://openbeta.io/area/20")]).getAreaRoutes(
+        "openbeta",
+        "20",
+        { includeChildren: true },
+      ),
+    ).toMatchObject({ status: "failed" });
+  });
+
+  it("rejects a theCrag child response for a different parent", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ data: { id: "42", type: "area", name: "Parent", ancestors: [] } }),
+      )
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockResolvedValueOnce(Response.json({ data: [], query: { id: "99" } }));
+    const result = await new ClimbingCatalogueSearch([
+      new TheCragCatalogueAdapter({ request, environment: "production" }),
+    ]).getAreaRoutes("thecrag", "42", { includeChildren: true });
+    expect(result).toMatchObject({ status: "failed" });
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("returns canonical theCrag area URLs from sandpit child responses", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ data: { id: "42", type: "area", name: "Parent", ancestors: [] } }),
+      )
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockResolvedValueOnce(
+        Response.json({ data: [{ id: "43", name: "Child", type: "area" }], query: { id: "42" } }),
+      );
+    const result = await new ClimbingCatalogueSearch([
+      new TheCragCatalogueAdapter({ request, environment: "sandpit" }),
+    ]).getAreaRoutes("thecrag", "42", { includeChildren: true });
+    expect(result).toMatchObject({
+      status: "ok",
+      childAreas: {
+        areas: [{ url: "https://www.thecrag.com/en/climbing/world/area/43" }],
+      },
+    });
+  });
+  it.each([
+    {
+      label: "one valid area",
+      rows: [
+        {
+          id: "77",
+          name: "Area",
+          slug: "area",
+          latitude: null,
+          longitude: null,
+          location_type: { id: "3", name: "Area" },
+          parent_location: null,
+        },
+      ],
+      complete: true,
+    },
+    {
+      label: "duplicate area ID",
+      rows: [
+        {
+          id: "77",
+          name: "Area",
+          slug: "area",
+          latitude: null,
+          longitude: null,
+          location_type: { id: "3", name: "Area" },
+          parent_location: null,
+        },
+        {
+          id: "77",
+          name: "Area duplicate",
+          slug: "area-duplicate",
+          latitude: null,
+          longitude: null,
+          location_type: { id: "3", name: "Area" },
+          parent_location: null,
+        },
+      ],
+      complete: false,
+    },
+    {
+      label: "unsupported location type",
+      rows: [
+        {
+          id: "77",
+          name: "Area",
+          slug: "area",
+          latitude: null,
+          longitude: null,
+          location_type: { id: "3", name: "Area" },
+          parent_location: null,
+        },
+        {
+          id: "78",
+          name: "Wall",
+          slug: "wall",
+          latitude: null,
+          longitude: null,
+          location_type: { id: "7", name: "Wallarea" },
+          parent_location: null,
+        },
+      ],
+      complete: false,
+    },
+  ])(
+    "sets completeness correctly for a short Kaya area page: $label",
+    async ({ rows, complete }) => {
+      const request = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(Response.json({ data: { webSearchForLocation: rows } }));
+      const result = await new ClimbingCatalogueSearch([
+        new KayaCatalogueAdapter(request, async () => null),
+      ]).searchAreas("Area");
+      expect(result[0]).toMatchObject({ status: "ok", providerId: "kaya", complete });
+      if (result[0]?.status === "ok") expect(result[0].areas).toHaveLength(1);
+    },
+  );
+
+  it("discovers public Kaya areas, retaining distinct IDs and marking duplicate or omitted rows incomplete", async () => {
+    const rows = [
+      {
+        id: "1712",
+        name: "Bishop",
+        slug: "bishop",
+        latitude: "37.36",
+        longitude: "-118.40",
+        location_type: { id: "2", name: "Destination" },
+        parent_location: null,
+      },
+      ...Array.from({ length: 25 }, (_, index) => ({
+        id: String(9000 + index),
+        name: "Shared Area",
+        slug: `shared-${index}`,
+        latitude: null,
+        longitude: null,
+        location_type: { id: "3", name: "Area" },
+        parent_location: null,
+      })),
+      {
+        id: "9000",
+        name: "Duplicate",
+        slug: "duplicate",
+        latitude: null,
+        longitude: null,
+        location_type: { id: "3", name: "Area" },
+        parent_location: null,
+      },
+    ];
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json({ data: { webSearchForLocation: rows } }));
+    const getAccessToken = vi.fn(async () => null);
+    const catalogue = new ClimbingCatalogueSearch([
+      new KayaCatalogueAdapter(request, getAccessToken),
+    ]);
+    const result = await catalogue.searchAreas("Bishop");
+    expect(result[0]).toMatchObject({ status: "ok", providerId: "kaya", complete: false });
+    if (result[0]?.status === "ok") {
+      expect(result[0].areas).toHaveLength(25);
+      expect(new Set(result[0].areas.map((area) => area.externalId)).size).toBe(25);
+      expect(result[0].areas[0]).toMatchObject({
+        externalId: "1712",
+        coordinates: { latitude: 37.36, longitude: -118.4 },
+      });
+    }
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body)).variables).toEqual({
+      name: "Bishop",
+      offset: 0,
+      count: 25,
+    });
+    expect(getAccessToken).toHaveBeenCalledOnce();
+  });
+
+  it("omits unsupported Kaya location types and reports an incomplete result", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        data: {
+          webSearchForLocation: [
+            {
+              id: "9",
+              name: "Wall",
+              slug: "wall",
+              latitude: null,
+              longitude: null,
+              location_type: { id: "7", name: "Wallarea" },
+              parent_location: null,
+            },
+          ],
+        },
+      }),
+    );
+    const result = await new ClimbingCatalogueSearch([
+      new KayaCatalogueAdapter(request, async () => null),
+    ]).searchAreas("Wall");
+    expect(result[0]).toMatchObject({
+      providerId: "kaya",
+      status: "ok",
+      complete: false,
+      areas: [],
+    });
+  });
+
+  it("reports malformed Kaya area IDs as failed discovery", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        data: {
+          webSearchForLocation: [
+            {
+              id: "bishop",
+              name: "Bishop",
+              slug: "bishop",
+              latitude: null,
+              longitude: null,
+              location_type: { id: "2", name: "Destination" },
+              parent_location: null,
+            },
+          ],
+        },
+      }),
+    );
+    const result = await new ClimbingCatalogueSearch([
+      new KayaCatalogueAdapter(request, async () => null),
+    ]).searchAreas("Bishop");
+    expect(result[0]).toMatchObject({ providerId: "kaya", status: "failed" });
+  });
+
+  it("retrieves only direct Kaya area climbs and forwards the resolved token", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        data: {
+          webClimbsForLocation: [
+            kayaClimb,
+            kayaClimb,
+            { ...kayaClimb, id: "999", subarea: { id: "14865", name: "Happy Boulders" } },
+          ],
+        },
+      }),
+    );
+    const result = await new ClimbingCatalogueSearch([
+      new KayaCatalogueAdapter(request, async () => "simulated-token"),
+    ]).getAreaRoutes("kaya", "46806");
+    expect(result).toMatchObject({
+      providerId: "kaya",
+      status: "ok",
+      candidates: [{ externalId: "1062267" }],
+      complete: false,
+    });
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[1]?.headers).toMatchObject({
+      authorization: "Bearer simulated-token",
+    });
+  });
+
+  it("echoes an empty Kaya area without inventing metadata", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json({ data: { webClimbsForLocation: [] } }));
+    const result = await new ClimbingCatalogueSearch([
+      new KayaCatalogueAdapter(request, async () => null),
+    ]).getAreaRoutes("kaya", "14865");
+    expect(result).toMatchObject({
+      providerId: "kaya",
+      status: "ok",
+      candidates: [],
+      complete: false,
+      searchArea: { externalId: "14865", name: null, coordinates: null, scope: "area" },
+    });
+  });
+
+  it("returns failed discovery for malformed Kaya area route data", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json({ data: { webClimbsForLocation: [{}] } }));
+    const result = await new ClimbingCatalogueSearch([
+      new KayaCatalogueAdapter(request, async () => null),
+    ]).getAreaRoutes("kaya", "14865");
+    expect(result).toMatchObject({ providerId: "kaya", status: "failed" });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("keeps Kaya area metadata found on descendants while excluding their routes", async () => {
+    const descendant = {
+      ...kayaClimb,
+      subarea: {
+        id: "14865",
+        slug: "happy-boulders",
+        name: "Happy Boulders",
+        latitude: "37.41",
+        longitude: "-118.45",
+        location_type: { id: "4", name: "Subarea" },
+        parent_location: null,
+        description: "Area metadata",
+      },
+    };
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json({ data: { webClimbsForLocation: [descendant] } }));
+    const result = await new ClimbingCatalogueSearch([
+      new KayaCatalogueAdapter(request, async () => null),
+    ]).getAreaRoutes("kaya", "46806");
+    expect(result).toMatchObject({
+      status: "ok",
+      candidates: [],
+      searchArea: { externalId: "46806", name: "Cragmont Park", scope: "area" },
+    });
+  });
+
+  it("does not include Kaya indoor gym or board climbs from a requested destination", async () => {
+    const indoor = {
+      ...kayaClimb,
+      area: null,
+      subarea: null,
+      gym: {
+        id: "44",
+        name: "Training Gym",
+        slug: "training-gym",
+        latitude: null,
+        longitude: null,
+        location_type: null,
+        parent_location: null,
+      },
+      board: { id: "45", name: "Training Board" },
+    };
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json({ data: { webClimbsForLocation: [indoor] } }));
+    const result = await new ClimbingCatalogueSearch([
+      new KayaCatalogueAdapter(request, async () => null),
+    ]).getAreaRoutes("kaya", "1720");
+    expect(result).toMatchObject({
+      status: "ok",
+      candidates: [],
+      searchArea: { externalId: "1720", name: null, coordinates: null, scope: "area" },
+    });
+  });
+
+  it("caps oversized Kaya area routes at 100 unique climbs", async () => {
+    const rows = Array.from({ length: 105 }, (_, index) => ({
+      ...kayaClimb,
+      id: String(20000 + index),
+    }));
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json({ data: { webClimbsForLocation: rows } }));
+    const result = await new ClimbingCatalogueSearch([
+      new KayaCatalogueAdapter(request, async () => null),
+    ]).getAreaRoutes("kaya", "46806");
+    expect(result).toMatchObject({ status: "ok", complete: false });
+    if (result.status === "ok") expect(result.candidates).toHaveLength(100);
+  });
+
   it("hydrates the matching native ID first, reuses that lookup, and preserves local coverage", async () => {
     const events: string[] = [];
     const queries: CatalogueSeed[] = [];
