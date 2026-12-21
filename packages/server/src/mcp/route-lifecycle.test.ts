@@ -15,6 +15,7 @@ const routeMocks = vi.hoisted(() => {
   const mocks = {
     captureException: vi.fn(),
     createDofekMcpServer: vi.fn(),
+    getAccessWindowForUser: vi.fn(),
     handleRequest: vi.fn(),
     loggerError: vi.fn(),
     loggerInfo: vi.fn(),
@@ -30,6 +31,14 @@ const routeMocks = vi.hoisted(() => {
 
 const sentinelArgument = "sentinel-timing-argument";
 const sentinelResult = "sentinel-timing-result";
+const fullAccessWindow = { kind: "full", paid: true, reason: "paid_grant" } as const;
+const personalTokenPrincipal = {
+  kind: "personal_token",
+  expiresAt: null,
+  scopes: ["health:read"],
+  tokenId: "token-id",
+  userId: "user-id",
+} as const;
 const toolsCallParams = {
   name: "get_daily_health_summary",
   arguments: { secret: sentinelArgument },
@@ -82,11 +91,7 @@ vi.mock("../logger.ts", () => ({
 }));
 
 vi.mock("../billing/access-window-repository.ts", () => ({
-  getAccessWindowForUser: vi.fn().mockResolvedValue({
-    kind: "full",
-    paid: true,
-    reason: "paid_grant",
-  }),
+  getAccessWindowForUser: routeMocks.getAccessWindowForUser,
 }));
 
 vi.mock("./access-token-verifier.ts", () => ({
@@ -213,13 +218,8 @@ describe("createMcpRouter lifecycle handling", () => {
     vi.clearAllMocks();
     transportErrorHandler = undefined;
     transportSend = undefined;
-    routeMocks.verifyMcpAccessToken.mockResolvedValue({
-      kind: "personal_token",
-      expiresAt: null,
-      scopes: ["health:read"],
-      tokenId: "token-id",
-      userId: "user-id",
-    });
+    routeMocks.verifyMcpAccessToken.mockResolvedValue(personalTokenPrincipal);
+    routeMocks.getAccessWindowForUser.mockResolvedValue(fullAccessWindow);
     routeMocks.serverConnect.mockResolvedValue(undefined);
     routeMocks.serverClose.mockResolvedValue(undefined);
     routeMocks.transportClose.mockResolvedValue(undefined);
@@ -292,6 +292,50 @@ describe("createMcpRouter lifecycle handling", () => {
     ).toBe(false);
   });
 
+  it("records shared setup and protocol durations for initialize without retaining request data", async () => {
+    const clock = useMockClock();
+    routeMocks.verifyMcpAccessToken.mockImplementationOnce(async () => {
+      clock.advance(11);
+      return personalTokenPrincipal;
+    });
+    routeMocks.getAccessWindowForUser.mockImplementationOnce(async () => {
+      clock.advance(23);
+      return fullAccessWindow;
+    });
+    routeMocks.createDofekMcpServer.mockImplementationOnce(() => {
+      clock.advance(31);
+      return { close: routeMocks.serverClose, connect: routeMocks.serverConnect };
+    });
+    routeMocks.transportConstructor.mockImplementationOnce(() => clock.advance(47));
+    routeMocks.serverConnect.mockImplementationOnce(async () => clock.advance(59));
+    routeMocks.handleRequest.mockImplementationOnce(
+      async (_request: unknown, response: unknown) => {
+        clock.advance(71);
+        sendResponse(response, 204);
+      },
+    );
+
+    await request({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { secret: sentinelArgument },
+    });
+    const payload = completedRequestPayload("completed");
+
+    expect(payload).toEqual(
+      expect.objectContaining({
+        duration_ms: 242,
+        verify_ms: 11,
+        access_window_ms: 23,
+        server_create_ms: 31,
+        transport_connect_ms: 106,
+        protocol_ms: 71,
+      }),
+    );
+    expect(JSON.stringify(routeMocks.loggerInfo.mock.calls)).not.toContain(sentinelArgument);
+  });
+
   it("records a bounded diagnostic when the bearer header is absent", async () => {
     const response = await request({ jsonrpc: "2.0", id: 1, method: "initialize" }, null);
 
@@ -303,7 +347,11 @@ describe("createMcpRouter lifecycle handling", () => {
   });
 
   it("records a bounded diagnostic when token validation rejects the request", async () => {
-    routeMocks.verifyMcpAccessToken.mockResolvedValueOnce(null);
+    const clock = useMockClock();
+    routeMocks.verifyMcpAccessToken.mockImplementationOnce(async () => {
+      clock.advance(17);
+      return null;
+    });
     const response = await request({ jsonrpc: "2.0", id: 1, method: "initialize" });
 
     expect(response.status).toBe(401);
@@ -319,6 +367,12 @@ describe("createMcpRouter lifecycle handling", () => {
       "mcp.request",
       expect.objectContaining({ http_status: 401, outcome: "http_rejected" }),
     );
+    const payload = completedRequestPayload("http_rejected");
+    expect(payload).toEqual(expect.objectContaining({ verify_ms: 17 }));
+    expect(payload).not.toHaveProperty("access_window_ms");
+    expect(payload).not.toHaveProperty("server_create_ms");
+    expect(payload).not.toHaveProperty("transport_connect_ms");
+    expect(payload).not.toHaveProperty("protocol_ms");
   });
 
   it("records a privacy-safe completion lifecycle for food mutations", async () => {
@@ -667,6 +721,10 @@ describe("createMcpRouter lifecycle handling", () => {
       expect(completedRequestPayload("completed")).toEqual(
         expect.objectContaining({
           duration_ms: 80,
+          verify_ms: 0,
+          access_window_ms: 0,
+          server_create_ms: 0,
+          transport_connect_ms: 0,
           http_status: 200,
           mcp_method: "tools/call",
           outcome: "completed",
@@ -676,6 +734,7 @@ describe("createMcpRouter lifecycle handling", () => {
           tool_name: "get_daily_health_summary",
         }),
       );
+      expect(completedRequestPayload("completed")).not.toHaveProperty("protocol_ms");
       const logged = JSON.stringify(routeMocks.loggerInfo.mock.calls);
       expect(logged).not.toContain(sentinelArgument);
       expect(logged).not.toContain(sentinelResult);

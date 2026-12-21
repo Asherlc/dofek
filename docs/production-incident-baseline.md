@@ -726,6 +726,12 @@ live release, and the canonical web-stack is available if HCP is unavailable.
   An abort inside the callback should show elapsed `tool_ms` without
   `post_tool_ms`.
 
+## 2026-12-20 (UTC) — MCP initialize duration lacked request setup stages
+
+- **Evidence.** On release `b1a7471a9`, a connected client waited for one web `initialize` request that took 190 ms. Its corresponding MCP request took 189 ms between 21:36:21 and 21:36:23 UTC. Authentication was accepted. The trace was shared and no matching spans were retained, so the delay's cause is unknown.
+- **Instrumentation.** The existing [terminal record](../packages/server/src/mcp/route.ts) adds rounded `verify_ms`, `access_window_ms`, `server_create_ms`, and `transport_connect_ms` for completed setup stages. When `pre_tool_ms` is present, it includes these setup stages. Tool execution remains separately timed. Non-`tools/call` requests also record `protocol_ms` from `handleRequest` through response finish or abort. [Lifecycle tests](../packages/server/src/mcp/route-lifecycle.test.ts) cover distinct stage durations, early verification rejection, redaction, and shared setup without including tool time.
+- **Next check.** On the next slow occurrence, compare these stages on the same request record.
+
 ## 2026-12-17 (UTC) — MCP activity search lacked timing inside the tool
 
 - **Evidence.** At 22:33:35.578 UTC on web release `d0e37365a`, one successful interactive `search_activities` request took 661 ms over HTTP. Axiom recorded 660 ms in `mcp.request`, with 20 ms before the callback, 626 ms inside and 15 ms after. The client waited for the result. Human presence is unknown. Four queue waits were each below 1 ms and no child spans were retained. The cause inside the callback remains unknown.
