@@ -165,7 +165,7 @@ describe("personal theCrag logbook", () => {
     for (const invalidKey of ["invalid\nkey", "secret\r\n", "secret\u007f", "secret\u0100"])
       expect(() => new TheCragLogbookClient(fetchFn, invalidKey)).toThrow(TheCragAccessError);
     expect(() => new TheCragLogbookClient(fetchFn, "  ")).toThrow(TheCragAccessError);
-    expect(() => new TheCragLogbookClient(fetchFn, "key\tvalueé")).not.toThrow();
+    expect(() => new TheCragLogbookClient(fetchFn, "key\t123\xe9")).not.toThrow();
     // Plain JavaScript callers can omit a required constructor argument.
     expect(() => Reflect.construct(TheCragLogbookClient, [fetchFn])).toThrow(TheCragAccessError);
     const client = new TheCragLogbookClient(fetchFn, "test-key");

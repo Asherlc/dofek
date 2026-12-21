@@ -80,7 +80,7 @@ describe("TheCragCatalogueAdapter", () => {
     ).rejects.toThrow("theCrag catalogue lookup failed.");
   });
 
-  it("does not let an unrelated first lookup suppress a later alias match and caps fanout", async () => {
+  it("does not let an unrelated first lookup suppress a later alias match and limits lookup requests", async () => {
     const request = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = new URL(String(input));
       if (url.pathname === "/api/lookup/node")
