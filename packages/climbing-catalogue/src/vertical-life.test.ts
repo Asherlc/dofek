@@ -670,6 +670,74 @@ describe("VerticalLifeTicks", () => {
     expect(writes).toHaveLength(1);
   });
 
+  it("returns only configured native route URLs and fails before requests when missing", async () => {
+    mockRequests();
+    expect(provider().routeUrl("36615")).toBe(`https://www.8a.nu${path}`);
+    expect(provider("other").routeUrl("36615")).toBeNull();
+    await expect(provider("other").post({ ...tick, climbId: "36615" })).rejects.toThrow(
+      /not configured/,
+    );
+    expect(reads).toBe(0);
+    expect(writes).toEqual([]);
+  });
+
+  it("keeps all 8a proposal flags neutral and omits inferred route or safety attributes", async () => {
+    mockRequests();
+    await provider().post({ ...tick, climbId: "36615" });
+    const falseFlags = (keys: string[]) => Object.fromEntries(keys.map((key) => [key, false]));
+    expect(writes[0]).toMatchObject({
+      zlaggable: falseFlags([
+        "areaIsNew",
+        "cragIsNew",
+        "sectorIsNew",
+        "zlaggableIsNew",
+        "zlaggableIsBoltedByMe",
+      ]),
+      ascent: {
+        typeOfClimbing: falseFlags([
+          "athletic",
+          "cruxy",
+          "sloper",
+          "crimpy",
+          "technical",
+          "endurance",
+        ]),
+        steepness: falseFlags(["overhang", "vertical", "slab", "roof"]),
+        routeFeatures: falseFlags([
+          "morpho",
+          "crack",
+          "pinches",
+          "pockets",
+          "sharpRock",
+          "polished",
+          "rainSafe",
+          "oftenWet",
+        ]),
+        safetyIssues: falseFlags([
+          "badAnchor",
+          "badBolts",
+          "highFirstBolt",
+          "looseRock",
+          "badClippingPosition",
+          "reboltedByMe",
+          "anchorReplacedByMe",
+        ]),
+        gradeProposal: { isHard: false, isSoft: false },
+        firstAscent: false,
+        isPublicComment: false,
+        isPrivateComment: true,
+        duplicate: false,
+        recommend: false,
+        traditional: false,
+        project: false,
+        withKneepad: false,
+      },
+    });
+    for (const key of ["style", "route", "firstAscentByMe"]) {
+      expect(writes[0]).not.toHaveProperty(`ascent.${key}`);
+    }
+  });
+
   const outcomeCases: Array<{
     outcome: ClimbTick["outcome"];
     type: string;

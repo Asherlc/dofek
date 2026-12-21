@@ -67,9 +67,12 @@ describe("Kaya ticks", () => {
   it("uses one attempt mutation and verifies the unique new session attempt", async () => {
     let sessionReads = 0;
     let attemptReads = 0;
+    let mutationVariables: Record<string, unknown> | undefined;
     server.use(
       http.post("https://kaya-beta.kayaclimb.com/graphql", async ({ request }) => {
-        const { query } = z.object({ query: z.string() }).parse(await request.json());
+        const { query, variables } = z
+          .object({ query: z.string(), variables: z.record(z.string(), z.unknown()) })
+          .parse(await request.json());
         if (query.includes("sessionByDate")) {
           sessionReads += 1;
           return HttpResponse.json({ data: { sessionByDate: { id: "8" } } });
@@ -82,10 +85,12 @@ describe("Kaya ticks", () => {
             },
           });
         }
-        if (query.includes("addAttemptToClimb"))
+        if (query.includes("addAttemptToClimb")) {
+          mutationVariables = variables;
           return HttpResponse.json({
             data: { addAttemptToClimb: { id: "42", session_attempts: 1 } },
           });
+        }
         return HttpResponse.json({ errors: [{ message: "unhandled" }] });
       }),
     );
@@ -98,6 +103,7 @@ describe("Kaya ticks", () => {
     await expect(new KayaTicks({ request: fetch }).post(attempt)).resolves.toBe("93");
     expect(sessionReads).toBe(2);
     expect(attemptReads).toBe(2);
+    expect(mutationVariables).toMatchObject({ climb_id: "42", date_tz: "+00:00" });
   });
 
   it("rejects attempt notes before any request", async () => {
@@ -146,6 +152,26 @@ describe("Kaya ticks", () => {
     ).resolves.toBe("94");
   });
 
+  it.each(["session", "attempts"] as const)("rejects malformed %s snapshots", async (snapshot) => {
+    server.use(
+      http.post("https://kaya-beta.kayaclimb.com/graphql", async ({ request }) => {
+        const { query } = z.object({ query: z.string() }).parse(await request.json());
+        if (query.includes("sessionByDate"))
+          return HttpResponse.json({
+            data: { sessionByDate: snapshot === "session" ? { id: "bad" } : { id: 8 } },
+          });
+        if (query.includes("attemptsForClimbSession"))
+          return HttpResponse.json({
+            data: { attemptsForClimbSession: [{ id: "bad", climb_id: 42 }] },
+          });
+        return HttpResponse.json({ data: { addAttemptToClimb: { id: 42, session_attempts: 1 } } });
+      }),
+    );
+    await expect(
+      new KayaTicks({ request: fetch }).post({ ...tick, outcome: "Attempt", notes: undefined }),
+    ).rejects.toThrow(snapshot === "session" ? "invalid session" : "invalid attempts");
+  });
+
   it.each([
     { issue: "duplicate", before: [90, 90], after: [90, 91], climb: 42, writes: 0 },
     { issue: "duplicate after save", before: [90], after: [90, 91, 91], climb: 42, writes: 1 },
@@ -153,47 +179,78 @@ describe("Kaya ticks", () => {
     { issue: "unchanged", before: [90], after: [90], climb: 42, writes: 1 },
     { issue: "ambiguous", before: [90], after: [90, 91, 92], climb: 42, writes: 1 },
     { issue: "wrong climb", before: [90], after: [90, 91], climb: 8, writes: 1 },
-  ])("rejects $issue attempt receipts", async ({ before, after, climb, writes }) => {
-    let reads = 0;
-    let mutations = 0;
-    server.use(
-      http.post("https://kaya-beta.kayaclimb.com/graphql", async ({ request }) => {
-        const { query } = z.object({ query: z.string() }).parse(await request.json());
-        if (query.includes("sessionByDate"))
-          return HttpResponse.json({ data: { sessionByDate: { id: 8 } } });
-        if (query.includes("attemptsForClimbSession")) {
-          reads += 1;
-          const ids = reads === 1 ? before : after;
+    {
+      issue: "wrong attempt climb",
+      before: [90],
+      after: [90, 91],
+      climb: 42,
+      attemptClimb: 8,
+      writes: 1,
+    },
+    {
+      issue: "changed session",
+      before: [90],
+      after: [90, 91],
+      climb: 42,
+      changedSession: true,
+      writes: 1,
+    },
+  ])(
+    "rejects $issue attempt receipts",
+    async ({ before, after, climb, attemptClimb, changedSession, writes }) => {
+      let reads = 0;
+      let mutations = 0;
+      server.use(
+        http.post("https://kaya-beta.kayaclimb.com/graphql", async ({ request }) => {
+          const { query } = z.object({ query: z.string() }).parse(await request.json());
+          if (query.includes("sessionByDate"))
+            return HttpResponse.json({
+              data: { sessionByDate: { id: changedSession && reads > 0 ? 9 : 8 } },
+            });
+          if (query.includes("attemptsForClimbSession")) {
+            reads += 1;
+            const ids = reads === 1 ? before : after;
+            return HttpResponse.json({
+              data: {
+                attemptsForClimbSession: ids.map((id) => ({
+                  id,
+                  climb_id: reads > 1 ? (attemptClimb ?? 42) : 42,
+                })),
+              },
+            });
+          }
+          if (query.includes("addAttemptToClimb")) mutations++;
           return HttpResponse.json({
-            data: { attemptsForClimbSession: ids.map((id) => ({ id, climb_id: 42 })) },
+            data: { addAttemptToClimb: { id: climb, session_attempts: 2 } },
           });
-        }
-        if (query.includes("addAttemptToClimb")) mutations++;
-        return HttpResponse.json({
-          data: { addAttemptToClimb: { id: climb, session_attempts: 2 } },
-        });
-      }),
-    );
-    await expect(
-      new KayaTicks({ request: fetch }).post({
-        ...tick,
-        outcome: "Attempt",
-        discipline: "boulder",
-        notes: undefined,
-      }),
-    ).rejects.toThrow();
-    expect(mutations).toBe(writes);
-  });
+        }),
+      );
+      await expect(
+        new KayaTicks({ request: fetch }).post({
+          ...tick,
+          outcome: "Attempt",
+          discipline: "boulder",
+          notes: undefined,
+        }),
+      ).rejects.toThrow();
+      expect(mutations).toBe(writes);
+    },
+  );
 
   it("rejects HTTP and GraphQL request errors without exposing response content", async () => {
     server.use(
       http.post("https://kaya-beta.kayaclimb.com/graphql", () =>
-        HttpResponse.json({ errors: [{ message: "private upstream detail" }] }, { status: 503 }),
+        HttpResponse.json(
+          { data: { createAscent: { id: "71", climb: { id: "42" } } }, errors: [] },
+          { status: 503 },
+        ),
       ),
     );
-    await expect(new KayaTicks({ request: fetch }).post(tick)).rejects.not.toThrow(
-      "private upstream detail",
+    await expect(new KayaTicks({ request: fetch }).post(tick)).rejects.toThrow("HTTP 503");
+    server.use(
+      http.post("https://kaya-beta.kayaclimb.com/graphql", () => new Response("not JSON")),
     );
+    await expect(new KayaTicks({ request: fetch }).post(tick)).rejects.toThrow(/malformed JSON/);
     server.use(
       http.post("https://kaya-beta.kayaclimb.com/graphql", () =>
         HttpResponse.json({ errors: [{ message: "private upstream detail" }] }),
@@ -208,6 +265,8 @@ describe("Kaya ticks", () => {
     { data: { createAscent: { id: "0", climb: { id: "42" } } } },
     { data: { createAscent: { id: "71", climb: { id: "43" } } } },
     { data: { createAscent: { id: "71", climb: { id: "42" } } }, errors: [{ message: "private" }] },
+    { data: { createAscent: { id: "invalid", climb: { id: "42" } } } },
+    { data: { createAscent: { id: "71", climb: { id: "invalid" } } } },
   ])("rejects malformed or partial ascent receipts", async (body) => {
     server.use(http.post("https://kaya-beta.kayaclimb.com/graphql", () => HttpResponse.json(body)));
     await expect(new KayaTicks({ request: fetch }).post(tick)).rejects.toThrow();
@@ -230,6 +289,23 @@ describe("Kaya ticks", () => {
     );
     await expect(new KayaTicks({ request: fetch }).post({ ...tick, outcome })).resolves.toBe("80");
     expect(variables).toMatchObject({ ascent_type_id: ascentType, attempts });
+  });
+
+  it.each([
+    ["top-rope", false],
+    ["boulder", null],
+  ] as const)("maps %s to its lead variable", async (discipline, lead) => {
+    let variables: Record<string, unknown> | undefined;
+    server.use(
+      http.post("https://kaya-beta.kayaclimb.com/graphql", async ({ request }) => {
+        variables = z
+          .object({ variables: z.record(z.string(), z.unknown()) })
+          .parse(await request.json()).variables;
+        return HttpResponse.json({ data: { createAscent: { id: 80, climb: { id: 42 } } } });
+      }),
+    );
+    await new KayaTicks({ request: fetch }).post({ ...tick, discipline, outcome: "Flash" });
+    expect(variables).toMatchObject({ lead });
   });
 
   it.each(["0", "01", "1.2"])("rejects invalid climb ID %s without a request", async (climbId) => {

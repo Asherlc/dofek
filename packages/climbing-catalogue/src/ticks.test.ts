@@ -264,6 +264,24 @@ describe("climbing ticks", () => {
       );
     });
 
+    it.each([
+      "https://www.mountainproject.com/route/105734660/%ZZ",
+      "https://www.mountainproject.com/route/9/cragmont-crack",
+      `${routeUrl}?redirect=elsewhere`,
+      `${routeUrl}#section`,
+      "https://www.mountainproject.com/route/105734660/bad%2Fslug",
+      "https://www.mountainproject.com/route/105734660/bad%5Cslug",
+      `${routeUrl}/extra`,
+      "https://evil.example/route/105734660/cragmont-crack",
+      "https://www.mountainproject.com/route/105734660/%",
+    ])("rejects noncanonical route URL %s before submission", async (canonicalUrl) => {
+      mockMountainProject({ canonicalUrl });
+      await expect(new MountainProjectTicks({ request: fetch }).post(routeTick)).rejects.toThrow(
+        "noncanonical route URL",
+      );
+      expect(submissions).toEqual([]);
+    });
+
     const styleCases = [
       { discipline: "lead", outcome: "Flash", style: "Lead", leadstyle: "Flash" },
       { discipline: "lead", outcome: "Onsight", style: "Lead", leadstyle: "Onsight" },
@@ -329,7 +347,15 @@ describe("climbing ticks", () => {
       {
         list: `<div id="your-ticks"><li id="tick-bad"><img class="edit-tick" data-id="bad"></li></div>`,
       },
+      {
+        list: `<div id="your-ticks"><li id="tick-12"><img class="edit-tick" data-id="12"></li><li id="tick-12"><img class="edit-tick" data-id="12"></li></div>`,
+      },
+      {
+        list: `<div id="your-ticks"><li id="tick-12"><img class="edit-tick" data-id="13"></li></div>`,
+      },
       { formHtml: form().replace('value="csrf-value"', 'value=""') },
+      { formHtml: `${form()}${form()}` },
+      { formHtml: "<div>not a form</div>" },
       { formHtml: form().replace(`name="routeId" value="${routeId}"`, `name="routeId" value="9"`) },
       { formHtml: form().replace('name="id" value=""', 'name="id" value="123"') },
       { formHtml: form().replace('name="pitches" value="2"', 'name="pitches" value="0"') },

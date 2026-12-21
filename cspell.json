@@ -889,7 +889,7 @@
   "overrides": [
     {
       "filename": "packages/climbing-catalogue/src/vertical-life.test.ts",
-      "words": ["lentejuelas", "Speyside", "Zlaggables"]
+      "words": ["lentejuelas", "Speyside", "Zlaggables", "cruxy", "rebolted"]
     },
     {
       "filename": "packages/climbing-catalogue/src/vertical-life.ts",
