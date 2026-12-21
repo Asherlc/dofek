@@ -14,6 +14,7 @@
         "scripts/run-analytics-build.ts!",
         "scripts/warm-query-cache.ts!",
         "scripts/check-ota-image-visibility.ts",
+        "scripts/zepp-store-dry-run.ts",
         "scripts/verify-published-ota.ts",
         "scripts/stack-service-image.ts",
         "scripts/prepare-mutation-shards.ts",

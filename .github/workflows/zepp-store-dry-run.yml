@@ -1,0 +1,67 @@
+name: Zepp store review dry run
+
+on:
+  schedule:
+    - cron: "17 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  dry-run:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js and pnpm
+        uses: ./.github/actions/setup-node-pnpm
+
+      - name: Select newest Zepp release and packages
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          RELEASES="$(gh release list --repo "$GH_REPO" --exclude-drafts --exclude-pre-releases --limit 100 --json tagName)"
+          RELEASE_TAG="$(jq -er '[.[] | select(.tagName | test("^zepp-v0[.]0[.][0-9]+$")) | .tagName] | max_by(. | split(".")[-1] | tonumber) // error("no matching Zepp release")' <<< "$RELEASES")"
+          ASSETS="$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets --jq '[.assets[].name | select(endswith(".zab"))]')"
+          if [ "$(jq 'length' <<< "$ASSETS")" -ne 2 ]; then
+            echo "::error::Selected Zepp release must contain exactly two ZAB assets."
+            exit 1
+          fi
+          WATCH_FILE="$(jq -er '[.[] | select(test("^1118306-[A-Za-z0-9_.-]+[.]zab$"))] | if length == 1 then .[0] else error("watch package missing or ambiguous") end' <<< "$ASSETS")"
+          EXTENSION_FILE="$(jq -er '[.[] | select(test("^1120920-[A-Za-z0-9_.-]+[.]zab$"))] | if length == 1 then .[0] else error("extension package missing or ambiguous") end' <<< "$ASSETS")"
+          {
+            echo "tag=$RELEASE_TAG"
+            echo "watch_file=$WATCH_FILE"
+            echo "extension_file=$EXTENSION_FILE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Load Zepp developer credentials
+        uses: ./.github/actions/load-infisical-secrets
+        with:
+          env: prod
+          keys: |
+            ZEPP_DEVELOPER_EMAIL
+            ZEPP_DEVELOPER_PASSWORD
+
+      - name: Check Zepp store review state
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          WATCH_FILE: ${{ steps.release.outputs.watch_file }}
+          EXTENSION_FILE: ${{ steps.release.outputs.extension_file }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            printf '```json\n'
+            pnpm tsx scripts/zepp-store-dry-run.ts "$RELEASE_TAG" "$WATCH_FILE" "$EXTENSION_FILE"
+            printf '\n```\n'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

@@ -175,6 +175,27 @@ CI versions each build as `0.0.<unix-timestamp>` with code `<timestamp>`, so ver
 2. Upload the normal watch app package to its existing listing in [console.zepp.com](https://console.zepp.com/).
 3. Upload the Workout Extension package to its independent Workout Extension listing and submit both upgrades for review. Zepp requires a separate app ID and submission for a Workout Extension ([Workout Extension quick start](https://docs.zepp.com/docs/guides/workout-extension/quick-start/)).
 
+### Automated store review dry run
+
+The `Zepp store review dry run` workflow runs daily and can be started manually
+from the `main` branch. The CLI can also be run directly with
+`pnpm tsx scripts/zepp-store-dry-run.ts <github-zepp-release-tag> <watch-zab-filename> <extension-zab-filename>`
+when `ZEPP_DEVELOPER_EMAIL` and `ZEPP_DEVELOPER_PASSWORD` are already set. The
+workflow selects the numerically newest matching `zepp-v0.0.<timestamp>` GitHub Release, verifies its two ZAB assets, then reads review state and quota
+using fresh Zepp developer sign-in. It only reports whether each package would
+be eligible based on the release version, current review status, and available
+quota; it never uploads a package or submits an application.
+
+The private API behavior is observed and may change. The review response is
+assumed to expose the listing ID, package app ID, numeric status, and dotted
+version, while the quota response exposes numeric `left` and `total`. Statuses
+1 and 6 are treated as pending and status 2 as approved. These assumptions are
+validated fail-closed before a plan is printed; they are not a supported Zepp
+contract. See the [Zepp developer console](https://console.zepp.com/) and
+[distribution documentation](https://docs.zepp.com/docs/distribute/). The
+workflow uses only `ZEPP_DEVELOPER_EMAIL` and `ZEPP_DEVELOPER_PASSWORD` from
+Infisical and does not include credential values in its summary.
+
 ### Store review checklist
 
 Before submitting either package:
