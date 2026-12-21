@@ -249,6 +249,31 @@ describe("initProductionSentry", () => {
     expect(mocks.initProductionPostHog).toHaveBeenCalledOnce();
   });
 
+  it("drops only theCrag JSON HTTP breadcrumbs for route lookup and details", async () => {
+    vi.stubEnv("DEPLOY_ENVIRONMENT", "production");
+    (await loadInitProductionSentry())("https://key@sentry.example/456");
+    const beforeBreadcrumb = mocks.init.mock.calls[0]?.[0].beforeBreadcrumb;
+    if (!beforeBreadcrumb) throw new Error("Sentry beforeBreadcrumb was not configured");
+    const breadcrumb = (url: string, category = "http") => ({ category, data: { url } });
+    for (const url of [
+      "https://www.thecrag.com/api/lookup/node?search=secret",
+      "https://www.thecrag.com/api/facet/nodes/of-node-type/route/at/7546063/fuzzy-search/secret/?page=1",
+      "https://www.thecrag.com/api/node/id/42?show=ancestors",
+    ]) {
+      expect(beforeBreadcrumb(breadcrumb(url), {})).toBeNull();
+    }
+    for (const item of [
+      breadcrumb("https://www.thecrag.com/api/lookup/nodes?search=keep"),
+      breadcrumb("https://www.thecrag.com/api/lookup/node-extra?search=keep"),
+      breadcrumb("https://www.thecrag.com.evil/api/lookup/node?search=keep"),
+      breadcrumb("https://other.example/api/node/id/42"),
+      breadcrumb("https://www.thecrag.com/api/node/id/42/extra"),
+      breadcrumb("https://www.thecrag.com/api/node/id/42", "fetch"),
+    ]) {
+      expect(beforeBreadcrumb(item, {})).toBe(item);
+    }
+  });
+
   it("redacts receiver credentials from error requests and HTTP breadcrumbs", async () => {
     vi.stubEnv("DEPLOY_ENVIRONMENT", "production");
     (await loadInitProductionSentry())("https://key@sentry.example/456");

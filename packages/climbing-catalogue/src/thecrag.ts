@@ -1,13 +1,188 @@
-import { validateHeaderValue } from "node:http";
 import { z } from "zod";
+import {
+  type CatalogueCandidate,
+  type CatalogueSearchResult,
+  type CatalogueSeed,
+  type ClimbingCatalogueAdapter,
+  catalogueCandidateSchema,
+} from "./contracts.ts";
+import { catalogueNameMatch, catalogueSearchNames } from "./matching.ts";
 import type { ClimbTick, TickProvider } from "./ticks.ts";
+
+const identifier = z
+  .union([z.string().regex(/^[1-9]\d*$/), z.number().int().positive().safe()])
+  .transform(String);
+const lookupResponse = z.object({
+  data: z.array(
+    z.object({
+      id: identifier,
+      name: z.string().trim().min(1),
+      type: z.string(),
+    }),
+  ),
+});
+const routeDetail = z.object({
+  id: identifier,
+  type: z.literal("route"),
+  name: z.string().trim().min(1),
+  grade: z.string().nullish(),
+  ancestors: z.array(z.object({ id: identifier, name: z.string().trim().min(1) })),
+});
+const routeDetailEnvelope = z.object({ data: routeDetail });
+
+function hasValidHeaderValueCharacters(value: string): boolean {
+  // Match Node's HTTP header-value byte range: horizontal tab, visible ASCII, and Latin-1.
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code !== 0x09 && !(code >= 0x20 && code <= 0x7e) && !(code >= 0x80 && code <= 0xff))
+      return false;
+  }
+  return true;
+}
+
+export class TheCragCatalogueError extends Error {
+  readonly reason: "http" | "transport" | "invalid_response";
+  readonly status: number | null;
+  constructor(reason: "http" | "transport" | "invalid_response", status: number | null = null) {
+    super("theCrag catalogue lookup failed.");
+    this.reason = reason;
+    this.status = status;
+  }
+}
+
+/** Route discovery through theCrag JSON endpoints. */
+export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
+  readonly providerId = "thecrag" as const;
+  protected readonly credentials: "same-origin" | "omit" = "same-origin";
+  readonly #request: typeof fetch;
+  readonly #origin: string;
+
+  constructor(config: { request: typeof fetch; environment: "sandpit" | "production" }) {
+    if (config.environment !== "sandpit" && config.environment !== "production")
+      throw new Error("theCrag environment must be sandpit or production.");
+    this.#request = config.request;
+    this.#origin =
+      config.environment === "sandpit" ? "https://sandpit.thecrag.com" : "https://www.thecrag.com";
+  }
+
+  async #get(url: URL): Promise<unknown> {
+    let response: Response;
+    try {
+      const request = this.#request;
+      response = await request(url.href, {
+        method: "GET",
+        redirect: "error",
+        cache: "no-store",
+        credentials: this.credentials,
+        headers: { Accept: "application/json" },
+      });
+    } catch (error) {
+      if (error instanceof TheCragCatalogueError) throw error;
+      const statusCode =
+        typeof error === "object" && error !== null && "statusCode" in error
+          ? error.statusCode
+          : null;
+      if (
+        typeof statusCode === "number" &&
+        Number.isInteger(statusCode) &&
+        statusCode >= 100 &&
+        statusCode <= 599
+      )
+        throw new TheCragCatalogueError("http", statusCode);
+      throw new TheCragCatalogueError("transport");
+    }
+    if (!response.ok) throw new TheCragCatalogueError("http", response.status);
+    if (response.redirected || (response.url && new URL(response.url).origin !== this.#origin))
+      throw new TheCragCatalogueError("invalid_response");
+    try {
+      return await response.json();
+    } catch {
+      throw new TheCragCatalogueError("invalid_response");
+    }
+  }
+
+  async #route(id: string): Promise<CatalogueCandidate> {
+    const url = new URL(`/api/node/id/${encodeURIComponent(id)}`, this.#origin);
+    url.searchParams.set("show", "ancestors");
+    const parsed = routeDetailEnvelope.safeParse(await this.#get(url));
+    if (!parsed.success || parsed.data.data.id !== id)
+      throw new TheCragCatalogueError("invalid_response");
+    const route = parsed.data.data;
+    return catalogueCandidateSchema.parse({
+      providerId: this.providerId,
+      externalId: route.id,
+      url: `https://www.thecrag.com/route/${route.id}`,
+      name: route.name,
+      kind: null,
+      setting: null,
+      locations: route.ancestors.map((ancestor) => ({
+        externalId: ancestor.id,
+        name: ancestor.name,
+        scope: "area",
+        coordinates: null,
+      })),
+      grade: route.grade ?? null,
+      angle: null,
+      tags: [],
+    });
+  }
+
+  protected lookupUrl(name: string, origin: string): URL | null {
+    const url = new URL("/api/lookup/node", origin);
+    url.searchParams.set("search", name);
+    url.searchParams.set("ancestor", "7546063");
+    url.searchParams.set("page-size", "25");
+    return url;
+  }
+
+  async search(seed: CatalogueSeed): Promise<CatalogueSearchResult> {
+    const reference = seed.references?.find(({ providerId }) => providerId === this.providerId);
+    const nativeId =
+      seed.providerId === this.providerId
+        ? (seed.externalId ?? reference?.externalId)
+        : reference?.externalId;
+    if (nativeId) {
+      const id = identifier.safeParse(nativeId);
+      if (!id.success) throw new Error("theCrag route ID must be a positive numeric ID.");
+      return { candidates: [await this.#route(id.data)], complete: true };
+    }
+
+    const names = catalogueSearchNames(seed).slice(0, 3);
+    const ids = new Set<string>();
+    for (const name of names) {
+      const lookupUrl = this.lookupUrl(name, this.#origin);
+      if (!lookupUrl) continue;
+      const parsed = lookupResponse.safeParse(await this.#get(lookupUrl));
+      if (!parsed.success) throw new TheCragCatalogueError("invalid_response");
+      for (const hit of parsed.data.data) {
+        if (hit.type === "route" && catalogueNameMatch(name, hit) !== null) ids.add(hit.id);
+        if (ids.size >= 5) break;
+      }
+      if (ids.size >= 5) break;
+    }
+    const candidates: CatalogueCandidate[] = [];
+    for (const id of ids) candidates.push(await this.#route(id));
+    return { candidates, complete: false };
+  }
+}
+
+/** theCrag lookup using caller-authorized application API access. */
+export class TheCragApiCatalogueAdapter extends TheCragCatalogueAdapter {
+  protected override readonly credentials = "omit";
+
+  protected override lookupUrl(name: string, origin: string): URL | null {
+    if (name === "." || name === "..") return null;
+    const safeName = encodeURIComponent(name);
+    return new URL(
+      `/api/facet/nodes/of-node-type/route/at/7546063/fuzzy-search/${safeName}/?page=1&perPage=25`,
+      origin,
+    );
+  }
+}
 
 const integer = z
   .union([z.number(), z.string().regex(/^\d+$/).transform(Number)])
   .pipe(z.number().int().nonnegative().safe());
-const identifier = z
-  .union([z.string().regex(/^[1-9]\d*$/), z.number().int().positive().safe()])
-  .transform(String);
 const pageSchema = z.object({
   data: z.object({
     account: z.object({ id: identifier }),
@@ -53,9 +228,7 @@ export class TheCragLogbookClient {
         null,
         "Paste your personal API key from theCrag Settings > API Keys.",
       );
-    try {
-      validateHeaderValue("X-CData-Key", `key=${key}`);
-    } catch {
+    if (!hasValidHeaderValueCharacters(key)) {
       throw new TheCragAccessError(
         null,
         "Your personal API key contains invalid characters. Copy it again from theCrag Settings > API Keys.",

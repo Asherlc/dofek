@@ -59,6 +59,38 @@ and `name`, `scope: "area" | "climb"`, and nullable
 `coordinates: { latitude, longitude }`. Area coordinates and route coordinates
 remain distinct observations.
 
+### Optional theCrag route search
+
+Choose one adapter from `@dofek/climbing-catalogue/thecrag`. Both use the
+`thecrag` provider ID and accept `{ request, environment }`.
+
+- `TheCragCatalogueAdapter` uses the [website's JSON autocomplete endpoint](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/research/api.md).
+  Both autocomplete and route details use [same-origin credentials](https://developer.mozilla.org/en-US/docs/Web/API/Request/credentials).
+  On a signed-in page at `https://www.thecrag.com`, pass the browser's
+  `fetch` as `request` and select `environment: "production"`. The browser
+  manages the session. A page on another origin or a Node process cannot
+  inherit that login. Outside the page, supply a request function bound
+  to an authorized session. Anonymous requests can fail.
+- `TheCragApiCatalogueAdapter` uses [theCrag's documented facet search](https://www.thecrag.com/article/API)
+  with a route filter and fuzzy name matching. Supply a request function that
+  adds the approved application key in `X-CData-Key` on every request.
+  This adapter sets `credentials: "omit"` for both search and details.
+
+Select `"sandpit"` or `"production"` explicitly. Check the provider's access
+terms for the selected endpoints. Neither adapter retries via the other.
+Keep sandpit results separate from production. The environment selects
+the request host, while candidate links use the canonical public origin.
+
+A native theCrag ID uses one detail request. Cross-provider
+search uses up to three seed names/aliases under the world ancestor, filters
+route hits, and loads at most five unique matching route details. Each lookup
+requests up to 25 hits. The adapter reports
+`complete: false` for discovery because the lookup API does not establish that
+all matching routes were returned. Published route grades and root-to-leaf
+ancestors are included when supplied by the detail response. Route kind and
+setting remain unknown unless explicit source evidence is available. No theCrag
+catalogue response is cached by this package.
+
 ## Discover areas and routes
 
 Use the same `search` instance for public discovery. Nearby search accepts
@@ -169,6 +201,8 @@ your own adapter for one of the supported provider namespaces.
 | `mountain-project` | `MountainProjectCatalogueAdapter` | `(fetchFn = fetch)` |
 | `openbeta` | `OpenBetaCatalogueAdapter` | `(fetchFn)` |
 | `vertical-life` | `VerticalLifeCatalogueAdapter` | `(fetchFn)` |
+| `thecrag` | `TheCragCatalogueAdapter` | `({ request, environment })` |
+| `thecrag` | `TheCragApiCatalogueAdapter` | `({ request, environment })` |
 
 Kaya's token resolver returns `Promise<string | null>`; return null for public
 metadata or resolve the current user's access token for authenticated details.
