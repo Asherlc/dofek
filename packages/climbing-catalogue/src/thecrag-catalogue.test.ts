@@ -154,6 +154,39 @@ describe("TheCragCatalogueAdapter", () => {
       "Near parent",
     ]);
     expect(result.complete).toBe(false);
+    const nearbyUrl = new URL(String(request.mock.calls[0]?.[0]));
+    expect(nearbyUrl.pathname).toBe("/api/map/bbox/heirachy");
+    expect(nearbyUrl.searchParams.get("f")).toBe("geometry");
+    const bounds = nearbyUrl.searchParams.get("s")?.split(",").map(Number);
+    expect(bounds).toHaveLength(4);
+    expect(bounds?.[0]).toBeCloseTo(-122.0056, 3);
+    expect(bounds?.[1]).toBeCloseTo(36.9955, 3);
+    expect(bounds?.[2]).toBeCloseTo(-121.9944, 3);
+    expect(bounds?.[3]).toBeCloseTo(37.0045, 3);
+  });
+  it("rejects malformed map nodes and caps deduplicated nearby areas", async () => {
+    const malformed = new TheCragCatalogueAdapter({
+      request: async () =>
+        Response.json({ data: { visible: [{ id: 1, name: "Broken", children: [null] }] } }),
+      environment: "production",
+    });
+    await expect(malformed.searchNearby(37, -122, 1000)).rejects.toMatchObject({
+      reason: "invalid_response",
+    });
+
+    const visible = Array.from({ length: 30 }, (_, index) => ({
+      id: index < 2 ? 2 : index + 1,
+      name: `Area ${index}`,
+      center: [-122, 37],
+    }));
+    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: { visible } }));
+    const result = await new TheCragCatalogueAdapter({
+      request,
+      environment: "production",
+    }).searchNearby(37, -122, 1000);
+    expect(result.areas).toHaveLength(25);
+    expect(new Set(result.areas.map((item) => item.externalId)).size).toBe(25);
+    expect(result.areas[0]?.ancestors).toEqual([]);
   });
   it("uses the documented app prefix endpoint without fallback for dot segments", async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: [] }));

@@ -579,4 +579,398 @@ describe("ClimbingCatalogue", () => {
       { providerId: "thecrag", status: "unresolved" },
     ]);
   });
+
+  it("returns exact complete and partial search summaries across public methods", async () => {
+    const foundArea = area("openbeta", openBetaId, "Shared Wall", ["Crag"], {
+      latitude: 37.89,
+      longitude: -122.26,
+    });
+    const route = climb("openbeta", "00000000-0000-4000-8000-000000000042");
+    const good = adapter("openbeta", {
+      searchAreas: async () => ({ areas: [foundArea], complete: true }),
+      searchNearby: async () => ({ areas: [foundArea], complete: true }),
+      search: async () => ({ candidates: [route], complete: true }),
+      getAreaRoutes: async (id) => ({
+        candidates: [route],
+        complete: true,
+        searchArea: {
+          externalId: id,
+          name: foundArea.name,
+          scope: "area",
+          coordinates: foundArea.coordinates,
+        },
+        childAreas: { areas: [], complete: true },
+      }),
+    });
+    const catalogue = new ClimbingCatalogue({ adapters: [good] });
+    const areas = await catalogue.searchAreas("Shared Wall");
+    const nearby = await catalogue.searchNearby(37.89, -122.26, 500);
+    const climbs = await catalogue.searchClimbs("Cragmont Crack");
+    const routes = await catalogue.getAreaRoutes(required(areas.areas[0]));
+    expect(areas).toMatchObject({ complete: true, issues: [], areas: [{ area: foundArea }] });
+    expect(nearby).toMatchObject({ complete: true, issues: [], areas: [{ area: foundArea }] });
+    expect(climbs).toMatchObject({ complete: true, issues: [], climbs: [{ climb: route }] });
+    expect(routes).toMatchObject({
+      complete: true,
+      issues: [],
+      climbs: [{ climb: route }],
+      childAreas: [],
+    });
+
+    const broken = adapter("kaya", {
+      searchAreas: async () => {
+        throw new Error("private area token");
+      },
+      searchNearby: async () => ({ areas: [], complete: false }),
+      search: async () => {
+        throw new Error("private climb token");
+      },
+      getAreaRoutes: async () => {
+        throw new Error("private route token");
+      },
+    });
+    const mixed = new ClimbingCatalogue({ adapters: [good, broken] });
+    const mixedAreas = await mixed.searchAreas("Shared Wall");
+    const mixedNearby = await mixed.searchNearby(37.89, -122.26, 500);
+    const mixedClimbs = await mixed.searchClimbs("Cragmont Crack");
+    const routeBroken = adapter("mountain-project", {
+      searchAreas: async () => ({
+        areas: [
+          {
+            ...foundArea,
+            externalId: "105733893",
+            url: "https://www.mountainproject.com/area/105733893",
+          },
+        ],
+        complete: true,
+      }),
+      getAreaRoutes: async () => {
+        throw new Error("private route token");
+      },
+    });
+    const routeMixed = new ClimbingCatalogue({ adapters: [good, routeBroken] });
+    const routeAreas = await routeMixed.searchAreas("Shared Wall");
+    const mixedRoutes = await routeMixed.getAreaRoutes(required(routeAreas.areas[0]));
+    expect(mixedAreas).toMatchObject({
+      complete: false,
+      areas: [{ area: foundArea }],
+      issues: [
+        {
+          sourceLabel: "KAYA",
+          providerId: "kaya",
+          status: "failed",
+          message: "Provider lookup failed.",
+        },
+      ],
+    });
+    expect(mixedNearby).toMatchObject({
+      complete: false,
+      areas: [{ area: foundArea }],
+      issues: [{ sourceLabel: "KAYA", status: "incomplete" }],
+    });
+    expect(mixedClimbs).toMatchObject({
+      complete: false,
+      climbs: [{ climb: route }],
+      issues: [{ sourceLabel: "KAYA", status: "failed", message: "Provider lookup failed." }],
+    });
+    expect(mixedRoutes).toMatchObject({
+      complete: false,
+      climbs: [{ climb: route }],
+      issues: [
+        { sourceLabel: "Mountain Project", status: "failed", message: "Provider lookup failed." },
+      ],
+    });
+    const empty = new ClimbingCatalogue({ adapters: [] });
+    expect(await empty.searchAreas("Shared Wall")).toEqual({
+      areas: [],
+      complete: false,
+      issues: [],
+    });
+    expect(await empty.searchNearby(37.89, -122.26, 500)).toEqual({
+      areas: [],
+      complete: false,
+      issues: [],
+    });
+    expect(await empty.searchClimbs("Cragmont Crack")).toEqual({
+      climbs: [],
+      complete: false,
+      issues: [],
+    });
+    expect(
+      await empty.getAreaRoutes({
+        area: foundArea,
+        attribution: {
+          sourceLabel: "OpenBeta",
+          providerId: "openbeta",
+          externalId: openBetaId,
+          url: foundArea.url,
+        },
+        sources: [],
+      }),
+    ).toEqual({ climbs: [], childAreas: [], complete: false, issues: [] });
+  });
+
+  it("merges only area names supported by ancestry or equal pins and follows both merged sources", async () => {
+    const rootless = [
+      area("openbeta", openBetaId, "Same Wall"),
+      area("mountain-project", "105733893", "Same Wall"),
+    ];
+    const noParent = new ClimbingCatalogue({
+      adapters: [
+        adapter("openbeta", {
+          searchAreas: async () => ({ areas: [required(rootless[0])], complete: true }),
+        }),
+        adapter("mountain-project", {
+          searchAreas: async () => ({ areas: [required(rootless[1])], complete: true }),
+        }),
+      ],
+    });
+    expect((await noParent.searchAreas("Same Wall")).areas).toHaveLength(2);
+    const placed = rootless.map((item) => ({
+      ...item,
+      coordinates: { latitude: 37.89, longitude: -122.26 },
+    }));
+    const calls: string[] = [];
+    const merged = new ClimbingCatalogue({
+      adapters: [
+        adapter("openbeta", {
+          searchAreas: async () => ({ areas: [required(placed[0])], complete: true }),
+          getAreaRoutes: async (id) => {
+            calls.push(`openbeta:${id}`);
+            return {
+              candidates: [climb("openbeta", "route-ob")],
+              complete: true,
+              searchArea: {
+                externalId: id,
+                name: "Same Wall",
+                scope: "area",
+                coordinates: required(placed[0]).coordinates,
+              },
+              childAreas: {
+                areas: [
+                  area("openbeta", "00000000-0000-4000-8000-000000000055", "Lower Wall", [
+                    "Same Wall",
+                  ]),
+                ],
+                complete: false,
+              },
+            };
+          },
+        }),
+        adapter("mountain-project", {
+          searchAreas: async () => ({ areas: [required(placed[1])], complete: true }),
+          getAreaRoutes: async (id) => {
+            calls.push(`mountain-project:${id}`);
+            throw new Error("private");
+          },
+        }),
+      ],
+    });
+    const result = await merged.searchAreas("Same Wall");
+    expect(result.areas).toHaveLength(1);
+    const followed = await merged.getAreaRoutes(required(result.areas[0]));
+    expect(calls).toEqual([`openbeta:${openBetaId}`, "mountain-project:105733893"]);
+    expect(followed.complete).toBe(false);
+    expect(followed.climbs.map((item) => item.climb.externalId)).toEqual(["route-ob"]);
+    expect(followed.childAreas).toHaveLength(1);
+    expect(followed.issues).toEqual([
+      {
+        sourceLabel: "OpenBeta",
+        providerId: "openbeta",
+        status: "incomplete",
+        message: "The provider did not confirm a complete child-area list.",
+      },
+      {
+        sourceLabel: "Mountain Project",
+        providerId: "mountain-project",
+        status: "failed",
+        message: "Provider lookup failed.",
+      },
+    ]);
+  });
+
+  it("reports exact tick summaries for posted, skipped, unresolved, missing, and rejected writes", async () => {
+    const primary = climb("openbeta", openBetaId, "Route", {
+      references: [{ providerId: "mountain-project", externalId: "11" }],
+    });
+    const posted = vi.fn(async () => "saved");
+    const allPosted = new ClimbingCatalogue({
+      adapters: [
+        adapter("openbeta", { search: async () => ({ candidates: [primary], complete: true }) }),
+      ],
+      logbooks: [logbook("openbeta", posted)],
+    });
+    const selected = required((await allPosted.searchClimbs("Route")).climbs[0]);
+    const tick = { date: "2026-12-20", discipline: "lead" as const, outcome: "Attempt" as const };
+    expect(await allPosted.postTick(selected, tick)).toEqual({
+      complete: true,
+      summary: { posted: 1, failed: 0, unresolved: 0, missing: 0, skipped: 0 },
+      outcomes: [
+        { sourceLabel: "OpenBeta", providerId: "openbeta", status: "posted", savedId: "saved" },
+      ],
+      issues: [],
+    });
+    const manual = new ClimbingCatalogue({
+      adapters: [
+        adapter("openbeta", { search: async () => ({ candidates: [primary], complete: true }) }),
+      ],
+      logbooks: [logbook("openbeta", undefined)],
+    });
+    const manualResult = await manual.postTick(
+      required((await manual.searchClimbs("Route")).climbs[0]),
+      tick,
+    );
+    expect(manualResult).toEqual({
+      complete: false,
+      summary: { posted: 0, failed: 0, unresolved: 0, missing: 0, skipped: 1 },
+      outcomes: [
+        {
+          sourceLabel: "OpenBeta",
+          providerId: "openbeta",
+          status: "skipped",
+          message: "This configured logbook requires manual entry.",
+        },
+      ],
+      issues: [
+        {
+          sourceLabel: "OpenBeta",
+          providerId: "openbeta",
+          status: "incomplete",
+          message: "This configured logbook requires manual entry.",
+        },
+      ],
+    });
+    const emptyLogbooks = new ClimbingCatalogue({
+      adapters: [
+        adapter("openbeta", { search: async () => ({ candidates: [primary], complete: true }) }),
+      ],
+    });
+    expect(
+      await emptyLogbooks.postTick(
+        required((await emptyLogbooks.searchClimbs("Route")).climbs[0]),
+        tick,
+      ),
+    ).toEqual({
+      complete: false,
+      summary: { posted: 0, failed: 0, unresolved: 0, missing: 0, skipped: 0 },
+      outcomes: [],
+      issues: [],
+    });
+  });
+
+  it("reports exact counters and issues for missing, unresolved, manual, and rejected destinations", async () => {
+    const first = climb("openbeta", openBetaId, "Route", {
+      references: [
+        { providerId: "mountain-project", externalId: "11" },
+        { providerId: "kaya", externalId: "22" },
+        { providerId: "thecrag", externalId: "33" },
+      ],
+    });
+    const second = climb("openbeta", "00000000-0000-4000-8000-000000000056", "Route", {
+      references: [{ providerId: "mountain-project", externalId: "11" }],
+      grade: "5.11a",
+    });
+    const failing = vi.fn(async () => {
+      throw new Error("private receipt detail");
+    });
+    const catalogue = new ClimbingCatalogue({
+      adapters: [
+        adapter("openbeta", {
+          search: async () => ({ candidates: [first, second], complete: true }),
+        }),
+      ],
+      logbooks: [
+        logbook(
+          "mountain-project",
+          vi.fn(async () => "unused"),
+        ),
+        logbook("kaya", undefined),
+        logbook("thecrag", failing),
+        logbook(
+          "eight-a",
+          vi.fn(async () => "unused"),
+        ),
+      ],
+    });
+    const result = await catalogue.searchClimbs("Route");
+    const write = await catalogue.postTick(required(result.climbs[0]), {
+      date: "2026-12-20",
+      discipline: "lead",
+      outcome: "Attempt",
+    });
+    expect(write).toEqual({
+      complete: false,
+      summary: { posted: 0, failed: 1, unresolved: 1, missing: 1, skipped: 1 },
+      outcomes: [
+        {
+          sourceLabel: "Mountain Project",
+          providerId: "mountain-project",
+          status: "missing",
+          message: "No unique, conflict-free reference was available.",
+        },
+        {
+          sourceLabel: "KAYA",
+          providerId: "kaya",
+          status: "skipped",
+          message: "This configured logbook requires manual entry.",
+        },
+        {
+          sourceLabel: "theCrag",
+          providerId: "thecrag",
+          status: "failed",
+          message: "Could not confirm this tick. Check the logbook before retrying.",
+        },
+        {
+          sourceLabel: "8a.nu",
+          providerId: "eight-a",
+          status: "unresolved",
+          message: "No unique, conflict-free reference was available.",
+        },
+      ],
+      issues: [
+        {
+          sourceLabel: "Mountain Project",
+          providerId: "mountain-project",
+          status: "incomplete",
+          message: "No unique, conflict-free reference was available.",
+        },
+        {
+          sourceLabel: "KAYA",
+          providerId: "kaya",
+          status: "incomplete",
+          message: "This configured logbook requires manual entry.",
+        },
+        {
+          sourceLabel: "theCrag",
+          providerId: "thecrag",
+          status: "failed",
+          message: "Could not confirm this tick. Check the logbook before retrying.",
+        },
+        {
+          sourceLabel: "8a.nu",
+          providerId: "eight-a",
+          status: "incomplete",
+          message: "No unique, conflict-free reference was available.",
+        },
+      ],
+    });
+    expect(failing).toHaveBeenCalledOnce();
+  });
+
+  it("returns one result per native climb ID", async () => {
+    const first = climb("openbeta", openBetaId, "Cragmont Crack", { grade: "5.10a" });
+    const duplicate = climb("openbeta", openBetaId, "Cragmont Crack", { grade: "5.11a" });
+    const result = await new ClimbingCatalogue({
+      adapters: [
+        adapter("openbeta", {
+          search: async () => ({ candidates: [first, duplicate], complete: true }),
+        }),
+      ],
+    }).searchClimbs("Cragmont Crack");
+    expect(result.climbs).toHaveLength(1);
+    expect(result.climbs[0]?.climb.externalId).toBe(openBetaId);
+    expect(result.climbs[0]?.sources.map((source) => source.climb.name)).toEqual([
+      "Cragmont Crack",
+    ]);
+  });
 });

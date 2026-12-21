@@ -2,6 +2,7 @@ import {
   type ClimbSetting,
   climbingAttemptSchema,
   climbingLogEntrySchema,
+  type ProtectionStyle,
 } from "@dofek/training/climbing-log";
 import type { ClimbingProjectHistory } from "@dofek/training/climbing-project-history";
 import type { AccessWindow } from "../billing/entitlement.ts";
@@ -273,7 +274,45 @@ export function climbingConsolidationCases() {
     });
   }
 
-  return [
+  function pitchCase(
+    scenario: string,
+    pitchNumbers: readonly [readonly [number, number], readonly [number, number]],
+    protection: readonly [readonly ProtectionStyle[] | null, readonly ProtectionStyle[] | null],
+    count: number,
+  ) {
+    const entries = logs("outdoor", [
+      ["kaya", 37.892],
+      ["openbeta", 37.8921],
+    ]);
+    for (const [index, entry] of entries.entries()) {
+      if (!entry.climb) throw new Error("Expected a climb");
+      const first = {
+        id: `20000000-0000-4000-8000-${String(index + 70).padStart(12, "0")}`,
+        climbId: entry.climb.id,
+        externalId: `native-first-${index}`,
+        number: pitchNumbers[index]?.[0] ?? 1,
+        name: "First pitch",
+        publishedGrades: [{ value: "5.9", system: "yds" as const }],
+      };
+      const second = {
+        ...first,
+        id: `20000000-0000-4000-8000-${String(index + 80).padStart(12, "0")}`,
+        externalId: `native-second-${index}`,
+        number: pitchNumbers[index]?.[1] ?? 2,
+        name: "Second pitch",
+        publishedGrades: [{ value: "5.10a", system: "yds" as const }],
+      };
+      entry.climb.pitches = [first, second];
+      entry.attempts = entry.attempts.map((attempt) => ({
+        ...attempt,
+        scope: "pitch",
+        pitchId: second.id,
+        protectionUsed: protection[index] ? [...protection[index]] : null,
+      }));
+    }
+    return { scenario, entries, count };
+  }
+  const cases = [
     {
       scenario: "nearby pins with an unspecified setting",
       entries: logs(null, [
@@ -351,6 +390,48 @@ export function climbingConsolidationCases() {
       count: 1,
     },
   ];
+  cases.push(
+    pitchCase(
+      "different native IDs for the same second pitch number",
+      [
+        [1, 2],
+        [1, 2],
+      ],
+      [null, null],
+      1,
+    ),
+    pitchCase(
+      "different second pitch numbers",
+      [
+        [1, 2],
+        [1, 3],
+      ],
+      [null, null],
+      2,
+    ),
+    pitchCase(
+      "different protection sets",
+      [
+        [1, 2],
+        [1, 2],
+      ],
+      [["trad"], ["sport"]],
+      2,
+    ),
+    pitchCase(
+      "protection set order does not change identity",
+      [
+        [1, 2],
+        [1, 2],
+      ],
+      [
+        ["sport", "trad"],
+        ["trad", "sport"],
+      ],
+      1,
+    ),
+  );
+  return cases;
 }
 
 export function climbingBoardSeshGradeFixture({

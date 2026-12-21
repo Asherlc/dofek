@@ -49,6 +49,149 @@ it("groups agreeing outdoor catalogue areas and retains the sorted anchor", () =
   );
 });
 
+it("normalizes gym facility words but requires meaningful token overlap and matching parent gyms", () => {
+  const gym = (id: string, providerId: string, name: string, parent: string, longitude = -122.1) =>
+    locatedArea(id, providerId, {
+      setting: "indoor",
+      area: { id, providerId, name, coordinates: { latitude: 37.23, longitude } },
+      parents: [{ name: parent }],
+    });
+  const cases = [
+    [
+      gym("a", "kaya", "The North Climbing Gym", "North Fitness Centre"),
+      gym("b", "thecrag", "North Boulder Club", "North Gymnasium"),
+      1,
+    ],
+    [
+      gym("a", "kaya", "North Wall", "North Gym"),
+      gym("b", "thecrag", "South Wall", "North Gym"),
+      2,
+    ],
+    [
+      gym("a", "kaya", "North Wall", "North Gym"),
+      gym("b", "thecrag", "North Wall", "South Gym"),
+      2,
+    ],
+    [
+      gym("a", "kaya", "North Wall", "North Gym"),
+      gym("b", "thecrag", "North Wall", "North Gym", -122.103),
+      2,
+    ],
+  ] as const;
+  for (const [first, second, expected] of cases)
+    expect(
+      new Set(
+        groupCatalogueAreas(
+          new Map([
+            ["a", first],
+            ["b", second],
+          ]),
+        ).values(),
+      ),
+    ).toHaveLength(expected);
+});
+
+it("requires two shared meaningful gym tokens when one name has extra words", () => {
+  const gym = (providerId: string, name: string) =>
+    locatedArea(providerId, providerId, {
+      setting: "indoor",
+      area: {
+        id: providerId,
+        providerId,
+        name,
+        coordinates: { latitude: 37.23, longitude: -122.1 },
+      },
+      parents: [{ name: "North Gym" }],
+    });
+  const groups = (firstName: string, secondName: string) =>
+    new Set(
+      groupCatalogueAreas(
+        new Map([
+          ["first", gym("kaya", firstName)],
+          ["second", gym("thecrag", secondName)],
+        ]),
+      ).values(),
+    ).size;
+  expect(groups("North Wall", "North Wall Berkeley")).toBe(1);
+  expect(groups("North Wall", "North Cave")).toBe(2);
+  expect(groups("The Climbing Gym", "Bouldering Club")).toBe(2);
+  expect(
+    groupCatalogueAreas(
+      new Map([
+        ["indoor", locatedArea("i", "kaya", { setting: "indoor" })],
+        ["outdoor", locatedArea("o", "thecrag", { setting: "outdoor" })],
+      ]),
+    ).size,
+  ).toBe(2);
+});
+
+it("matches outdoor park suffixes only with compatible ancestry and known local pins", () => {
+  const outdoor = (
+    id: string,
+    providerId: string,
+    name: string,
+    parents: string[],
+    longitude: number | null,
+  ) =>
+    locatedArea(id, providerId, {
+      area: {
+        id,
+        providerId,
+        name,
+        coordinates: longitude === null ? null : { latitude: 37.23, longitude },
+      },
+      parents: parents.map((parent) => ({ name: parent })),
+    });
+  const pairs = [
+    [
+      outdoor("a", "kaya", "Picnic Table Wall", ["California", "Indian Rock Park"], -122.1),
+      outdoor("b", "thecrag", "Picnic Table Wall", ["California", "Indian Rock"], -122.1002),
+      1,
+    ],
+    [
+      outdoor("a", "kaya", "Picnic Table Wall", ["California", "Indian Rock Park"], -122.1),
+      outdoor("b", "thecrag", "Picnic Table Wall", ["California", "Mortar Rock"], -122.1002),
+      2,
+    ],
+    [
+      outdoor("a", "kaya", "Picnic Table Wall", ["California"], -122.1),
+      outdoor("b", "thecrag", "Picnic Table Wall", ["California"], -122.11),
+      2,
+    ],
+    [
+      outdoor("a", "kaya", "Picnic Table Wall", ["California", "Indian Rock Park"], null),
+      outdoor("b", "thecrag", "Picnic Table Wall", ["California", "Indian Rock"], -122.1),
+      1,
+    ],
+    [
+      outdoor("a", "kaya", "Picnic Table Wall", ["California", "Indian Rock"], -122.1),
+      outdoor("b", "thecrag", "Mortar Rock Wall", ["California", "Indian Rock"], -122.1001),
+      2,
+    ],
+    [
+      outdoor("a", "kaya", "Picnic Table Wall", ["California", "Indian Rock"], -122.1),
+      outdoor("b", "thecrag", "Picnic Table Wall", ["California", "Indian Rock", "Upper"], -122.11),
+      2,
+    ],
+    [
+      outdoor("a", "kaya", "Picnic Table Wall", [], -122.1),
+      outdoor("b", "thecrag", "Picnic Table Wall", ["California"], -122.1001),
+      2,
+    ],
+  ] as const;
+  for (const [first, second, expected] of pairs)
+    expect(
+      new Set(
+        groupCatalogueAreas(
+          new Map([
+            ["a", first],
+            ["b", second],
+          ]),
+        ).values(),
+      ),
+    ).toHaveLength(expected);
+});
+
 it("preserves same-provider, owner, and conflicting-setting boundaries", () => {
   const areas = new Map([
     ["first", locatedArea("first", "openbeta")],
@@ -128,6 +271,58 @@ it("keeps missing identities separate and enforces every known area pin", () => 
     [first, nearby],
     [bridge],
   ]);
+});
+
+it("keeps blank identity parts separate and checks pins after an unknown first pin", () => {
+  const base = {
+    providerId: "one",
+    name: "Route",
+    grade: "V2",
+    kind: "boulder",
+    areaPath: ["Area"],
+    coordinates: null,
+  };
+  const whitespaceName = { ...base, name: "   " };
+  const whitespaceGrade = { ...base, grade: "   " };
+  const emptyPath = { ...base, areaPath: [] };
+  const whitespaceAncestor = { ...base, areaPath: ["   "] };
+  expect(
+    groupClimbs(
+      [
+        whitespaceName,
+        whitespaceName,
+        whitespaceGrade,
+        whitespaceGrade,
+        emptyPath,
+        emptyPath,
+        whitespaceAncestor,
+        whitespaceAncestor,
+      ],
+      (item) => item,
+    ),
+  ).toEqual([
+    [whitespaceName],
+    [whitespaceName],
+    [whitespaceGrade],
+    [whitespaceGrade],
+    [emptyPath],
+    [emptyPath],
+    [whitespaceAncestor],
+    [whitespaceAncestor],
+  ]);
+
+  const first = { ...base, providerId: "a" };
+  const second = {
+    ...base,
+    providerId: "b",
+    coordinates: { latitude: 37, longitude: -122 },
+  };
+  const far = {
+    ...base,
+    providerId: "c",
+    coordinates: { latitude: 37, longitude: -122.01 },
+  };
+  expect(groupClimbs([first, second, far], (item) => item)).toEqual([[first, second], [far]]);
 });
 
 it("uses optional extra discriminators without merging distinct log occurrences", () => {

@@ -45,6 +45,35 @@ const areaContext = {
 };
 
 describe("catalogue contracts", () => {
+  it("validates public search results with valid direct child areas", () => {
+    const childResult = {
+      candidates: [candidate],
+      complete: true,
+      childAreas: {
+        areas: [
+          {
+            externalId: "child",
+            name: "Northeast Face",
+            scope: "area",
+            coordinates: { latitude: 37.89, longitude: -122.26 },
+            url: "https://openbeta.io/area/child",
+            ancestors: ["Cragmont"],
+          },
+        ],
+        complete: false,
+      },
+    };
+    expect(contracts.catalogueSearchResultSchema.parse(childResult)).toEqual(childResult);
+    expect(
+      contracts.catalogueSearchResultSchema.safeParse({
+        ...childResult,
+        childAreas: {
+          areas: [{ ...childResult.childAreas.areas[0], scope: "climb" }],
+          complete: true,
+        },
+      }).success,
+    ).toBe(false);
+  });
   it("preserves the complete public area context, including nullable and numeric counts", () => {
     expect(contracts.catalogueAreaContextSchema.parse(areaContext)).toEqual(areaContext);
     for (const count of [null, 0, 12]) {
