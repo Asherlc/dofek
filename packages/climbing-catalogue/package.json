@@ -38,7 +38,8 @@
     "./mountain-project": "./src/mountain-project.ts",
     "./openbeta": "./src/openbeta.ts",
     "./thecrag": "./src/thecrag.ts",
-    "./vertical-life": "./src/vertical-life.ts"
+    "./vertical-life": "./src/vertical-life.ts",
+    "./ticks": "./src/ticks.ts"
   },
   "publishConfig": {
     "access": "public",
@@ -82,6 +83,10 @@
       "./vertical-life": {
         "types": "./dist/vertical-life.d.ts",
         "import": "./dist/vertical-life.js"
+      },
+      "./ticks": {
+        "types": "./dist/ticks.d.ts",
+        "import": "./dist/ticks.js"
       }
     }
   },
