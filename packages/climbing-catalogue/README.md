@@ -268,10 +268,12 @@ for every selected logbook. Check the logbook before retrying an uncertain post.
 
 ```ts
 import { ClimbingTicks, MountainProjectTicks } from "@dofek/climbing-catalogue/ticks";
+import { KayaTicks } from "@dofek/climbing-catalogue/kaya";
 import { OpenBetaTicks } from "@dofek/climbing-catalogue/openbeta";
 import { VerticalLifeTicks } from "@dofek/climbing-catalogue/vertical-life";
 
 const ticks = new ClimbingTicks([
+  new KayaTicks({ request: authenticatedKayaFetch, utcOffset: "-08:00" }),
   new MountainProjectTicks({ request: authenticatedMountainProjectFetch }),
   new OpenBetaTicks({ userId: confirmedOpenBetaUuid, request: authenticatedOpenBetaFetch }),
   new VerticalLifeTicks({
@@ -291,7 +293,7 @@ const providerClimbIds = {
   "mountain-project": "105835104",
   openbeta: confirmedOpenBetaClimbUuid,
   "eight-a": "36615",
-  kaya: "confirmed-kaya-id", // explicit but not configured: returned as rejected
+  kaya: confirmedKayaClimbId,
 };
 const results = await ticks.postAll(tickWithoutClimbId, providerClimbIds);
 for (const result of results) {
@@ -300,9 +302,8 @@ for (const result of results) {
 }
 ```
 
-This example posts to Mountain Project, OpenBeta and Vertical-Life. KAYA
-returns a rejected result because it has no configured writer. Use
-`post(providerId, tick)` for a single destination.
+This example posts to KAYA, Mountain Project, OpenBeta and Vertical-Life.
+Use `post(providerId, tick)` for a single destination.
 
 Supply confirmed provider climb IDs. A name match alone is insufficient.
 Restrict each authenticated request function to its provider's endpoints
@@ -349,7 +350,26 @@ A receipt requires all prior tick IDs and exactly one new ID matching the
 requested date. Avoid concurrent writes to the same route in one account.
 Check the logbook before retrying an unclear result. Tests simulate saves.
 
-KAYA and theCrag have no built-in writer. Callers with separately verified
+KAYA requires the numeric climb ID from the catalogue and a caller-supplied
+request with bearer authentication for the [KAYA GraphQL endpoint](https://kaya-beta.kayaclimb.com/graphql).
+Use the catalogue URL for links because it includes the climb slug. Set
+`utcOffset` to the offset at the climb on the tick date. The adapter uses local
+noon and defaults to UTC when the offset is omitted.
+
+[KAYA distinguishes sends from attempts](https://kayaclimb.com/support-articles/logging-your-climbs-on-kaya).
+The operations below were observed in the [Android client](https://play.google.com/store/apps/details?id=com.project9a.redpoint)
+3.55.4 (1681), in `assets/index.android.bundle`. Tests use simulated responses.
+
+- `createAscent` returns the saved ascent ID. Flash, Onsight, Redpoint and
+  Repeat use ascent type IDs 1, 2, 3 and 4 respectively. The adapter sends
+  notes as a comment, sets `auto_post` to false and omits the display grade.
+- `addAttemptToClimb` returns a climb and count. The adapter compares
+  `attemptsForClimbSession` IDs before and after the write using the session
+  from `sessionByDate`. It requires exactly one new ID. Avoid concurrent
+  writes to that climb and check the logbook if confirmation fails. Attempts
+  cannot carry notes, so KAYA rejects those ticks before sending a request.
+
+TheCrag has no built-in writer. Callers with separately verified write
 access can supply a custom `TickProvider`.
 
 The [OpenBeta tick schema](https://github.com/OpenBeta/openbeta-graphql/blob/develop/src/graphql/schema/Tick.gql)

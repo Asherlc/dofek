@@ -9,10 +9,33 @@ import {
   catalogueCandidateSchema,
 } from "./contracts.ts";
 import { decodeKayaClimbingTags } from "./kaya-tags.ts";
+import { kayaGraphqlEndpoint as endpoint, postKayaTick } from "./kaya-ticks.ts";
 import { catalogueNameMatch, catalogueSearchNames } from "./matching.ts";
+import type { ClimbTick, TickProvider } from "./ticks.ts";
+
+/** Posts Kaya ticks using the authenticated request supplied by the caller. */
+export class KayaTicks implements TickProvider {
+  readonly providerId = "kaya";
+  readonly #request: typeof fetch;
+  readonly #utcOffset: string;
+
+  constructor(config: { request: typeof fetch; utcOffset?: string }) {
+    this.#request = config.request;
+    this.#utcOffset = config.utcOffset ?? "+00:00";
+    if (!/^[+-](?:0\d|1\d|2[0-3]):[0-5]\d$/.test(this.#utcOffset))
+      throw new Error("Kaya UTC offset must use ±HH:MM format.");
+  }
+
+  routeUrl(_externalId: string): string | null {
+    return null;
+  }
+
+  post(input: ClimbTick): Promise<string> {
+    return postKayaTick(input, this.#request, this.#utcOffset);
+  }
+}
 
 const origin = "https://kaya-app.kayaclimb.com";
-const endpoint = "https://kaya-beta.kayaclimb.com/graphql";
 const named = z.object({ id: z.string().min(1), name: z.string().min(1) });
 const coordinate = z.union([
   z.number().finite(),
