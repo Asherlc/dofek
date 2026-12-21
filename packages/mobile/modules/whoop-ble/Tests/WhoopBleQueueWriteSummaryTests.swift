@@ -3,6 +3,23 @@ import XCTest
 @testable import WhoopBLE
 
 extension WhoopBleBackgroundUploaderTests {
+    func testAppendSummaryIncludesCompressedInboxBytesAndSaturates() {
+        var summary = WhoopQueueWriteSummary()
+        summary.recordAppend(measurement: nil, sampleCount: 2, checkpointObservation: nil, compressedInboxBytes: 0)
+        XCTAssertEqual(summary.asDictionary["appendCompressedInboxBytes"], 0)
+        summary.recordAppend(measurement: nil, sampleCount: 1, checkpointObservation: nil, compressedInboxBytes: Int.max)
+        XCTAssertEqual(summary.asDictionary["appendCompressedInboxBytes"], 0)
+        summary.recordAppend(measurement: WhoopSQLiteWriteMeasurement(walPagesWritten: 3, walPagesSpilled: 0),
+                             sampleCount: 2, checkpointObservation: nil, compressedInboxBytes: 19)
+        XCTAssertEqual(summary.asDictionary["appendCompressedInboxBytes"], 19)
+        summary.recordAppend(measurement: WhoopSQLiteWriteMeasurement(walPagesWritten: 1, walPagesSpilled: 0),
+                             sampleCount: 0, checkpointObservation: nil, compressedInboxBytes: Int.max)
+        XCTAssertEqual(summary.asDictionary["appendCompressedInboxBytes"], Int.max)
+        summary.recordAppend(measurement: WhoopSQLiteWriteMeasurement(walPagesWritten: 1, walPagesSpilled: 0),
+                             sampleCount: 0, checkpointObservation: nil, compressedInboxBytes: 0)
+        XCTAssertEqual(summary.asDictionary["appendCompressedInboxBytes"], Int.max)
+    }
+
     func testIMUBodyWriteFailureStillSubmitsRealtimeAndReportsError() throws {
         var errors: [Error] = []
         let (uploader, store, transport) = try setup(reportError: { errors.append($0) })
@@ -82,6 +99,16 @@ extension WhoopBleBackgroundUploaderTests {
         try XCTUnwrap(summary[key] as? Int)
     }
 
+    func storedCompressedInboxBytes(_ store: WhoopBleSampleStore) throws -> Int {
+        try store.synchronized {
+            let row = try XCTUnwrap(store.rows(
+                "SELECT COALESCE(SUM(length(payload)), 0) AS bytes FROM sample_chunks"
+            ).first)
+            let bytes: Int = try store.field("bytes", in: row)
+            return bytes
+        }
+    }
+
     func testQueueWriteSummaryExistsAfterAppend() throws {
         let (uploader, _, _) = try setup()
 
@@ -118,20 +145,40 @@ extension WhoopBleBackgroundUploaderTests {
         let summary = try queueWriteSummary(uploader)
         XCTAssertEqual(try queueWriteValue(summary, "appendTransactionCount"), 1)
         XCTAssertEqual(try queueWriteValue(summary, "appendSampleCount"), 4)
+        let firstStoredBytes = try storedCompressedInboxBytes(store)
+        XCTAssertGreaterThan(firstStoredBytes, 0)
+        XCTAssertEqual(try queueWriteValue(summary, "appendCompressedInboxBytes"), firstStoredBytes)
+
+        try uploader.append(deviceId: "a", samplesByStream: [.realtime: [sample(1)]],
+                            sensorRecords: [WhoopBleSensorRecord(payload: sample(2), sourceTime: nil)])
+        try settle(uploader)
+        let afterErasedAppend = try queueWriteSummary(uploader)
+        XCTAssertEqual(try queueWriteValue(afterErasedAppend, "appendTransactionCount"), 2)
+        XCTAssertEqual(try queueWriteValue(afterErasedAppend, "appendSampleCount"), 6)
+        XCTAssertEqual(try storedCompressedInboxBytes(store), firstStoredBytes)
+        XCTAssertEqual(try queueWriteValue(afterErasedAppend, "appendCompressedInboxBytes"), firstStoredBytes)
     }
 
     func testRolledBackAppendIsNotCounted() throws {
-        let (uploader, _, _) = try setup()
+        let (uploader, store, _) = try setup()
 
         XCTAssertThrowsError(
-            try uploader.append(deviceId: "a", samplesByStream: [.realtime: [["timestamp": "bad"]]])
+            try uploader.append(deviceId: "a", samplesByStream: [
+                .imu: rows, .realtime: [["timestamp": "bad"]],
+            ])
         )
+        try settle(uploader)
+        let afterRollback = try queueWriteSummary(uploader)
+        XCTAssertEqual(try queueWriteValue(afterRollback, "appendTransactionCount"), 0)
+        XCTAssertEqual(try queueWriteValue(afterRollback, "appendCompressedInboxBytes"), 0)
         try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
         try settle(uploader)
 
         let summary = try queueWriteSummary(uploader)
         XCTAssertEqual(try queueWriteValue(summary, "appendTransactionCount"), 1)
         XCTAssertEqual(try queueWriteValue(summary, "appendSampleCount"), 1)
+        let storedBytes = try storedCompressedInboxBytes(store)
+        XCTAssertEqual(try queueWriteValue(summary, "appendCompressedInboxBytes"), storedBytes)
     }
 
     func testAcknowledgeAndReservationAreCountedSeparatelyFromAppend() throws {
@@ -269,16 +316,16 @@ extension WhoopBleBackgroundUploaderTests {
     func testQueueWriteSummaryPreservesMissingVersusMeasuredZero() {
         var summary = WhoopQueueWriteSummary()
         summary.recordAppend(
-            measurement: nil, sampleCount: 3, checkpointObservation: nil)
+            measurement: nil, sampleCount: 3, checkpointObservation: nil, compressedInboxBytes: 41)
         summary.recordAppend(
             measurement: WhoopSQLiteWriteMeasurement(walPagesWritten: 0, walPagesSpilled: 0),
-            sampleCount: 0, checkpointObservation: nil)
+            sampleCount: 0, checkpointObservation: nil, compressedInboxBytes: 0)
         summary.recordAppend(
             measurement: WhoopSQLiteWriteMeasurement(walPagesWritten: 2, walPagesSpilled: 0),
-            sampleCount: 1, checkpointObservation: .invalid)
+            sampleCount: 1, checkpointObservation: .invalid, compressedInboxBytes: 19)
         summary.recordAppend(
             measurement: WhoopSQLiteWriteMeasurement(walPagesWritten: 1, walPagesSpilled: 0),
-            sampleCount: 1, checkpointObservation: .notFullyCheckpointed)
+            sampleCount: 1, checkpointObservation: .notFullyCheckpointed, compressedInboxBytes: 7)
         summary.recordReservation(
             measurement: WhoopSQLiteWriteMeasurement(walPagesWritten: 3, walPagesSpilled: 1),
             checkpointObservation: .notFullyCheckpointed)
@@ -286,6 +333,7 @@ extension WhoopBleBackgroundUploaderTests {
         let dictionary = summary.asDictionary
         XCTAssertEqual(dictionary["appendTransactionCount"], 3)
         XCTAssertEqual(dictionary["appendSampleCount"], 5)
+        XCTAssertEqual(dictionary["appendCompressedInboxBytes"], 26)
         XCTAssertEqual(dictionary["appendWalPagesWritten"], 3)
         XCTAssertEqual(dictionary["appendMeasurementFailureCount"], 1)
         XCTAssertEqual(dictionary["appendCheckpointFullObservations"], 0)
@@ -310,7 +358,8 @@ extension WhoopBleBackgroundUploaderTests {
         var summary = WhoopQueueWriteSummary()
         let measurement = WhoopSQLiteWriteMeasurement(walPagesWritten: 1, walPagesSpilled: 0)
         for observation in [WhoopCheckpointObservation.unsupported, .empty, .error, .invalid] {
-            summary.recordAppend(measurement: measurement, sampleCount: 1, checkpointObservation: observation)
+            summary.recordAppend(measurement: measurement, sampleCount: 1, checkpointObservation: observation,
+                                 compressedInboxBytes: 0)
             summary.recordAcknowledge(measurement: measurement, sampleCount: 1, checkpointObservation: observation)
             summary.recordReservation(measurement: measurement, checkpointObservation: observation)
         }

@@ -26,9 +26,13 @@ extension WhoopBleSampleStore {
         samplesByStream: [WhoopUploadStream: [[String: Any]]],
         sensorRecords: [WhoopBleSensorRecord] = [],
         historicalImuIndices: IndexSet = [],
-        reportWrites: ((WhoopSQLiteWriteMeasurement?) -> Void)? = nil
+        reportWrites: ((WhoopSQLiteWriteMeasurement?, Int) -> Void)? = nil
     ) throws -> WhoopBleHistoricalAppendResult? {
-        try transaction(reportWrites: reportWrites) {
+        var compressedInboxBytes = 0
+        let measurementCallback = reportWrites.map { callback in
+            { measurement in callback(measurement, compressedInboxBytes) }
+        }
+        return try transaction(reportWrites: measurementCallback) {
             guard try readBinding() != nil else { throw StoreError("Configure an authenticated WHOOP account before capture") }
             var historicalResult: WhoopBleHistoricalAppendResult?
             for stream in WhoopUploadStream.allCases {
@@ -39,7 +43,8 @@ extension WhoopBleSampleStore {
                     stream: stream, deviceId: deviceId, samples: samples,
                     sensorRecords: records, historicalImuIndices: stream == .imu ? historicalImuIndices : []
                 )
-                historicalResult = result ?? historicalResult
+                compressedInboxBytes += result.compressedInboxBytes
+                historicalResult = result.history ?? historicalResult
             }
             return historicalResult
         }
@@ -49,7 +54,7 @@ extension WhoopBleSampleStore {
     private func appendLocked(
         stream: WhoopUploadStream, deviceId: String, samples: [[String: Any]],
         sensorRecords: [WhoopBleSensorRecord], historicalImuIndices: IndexSet
-    ) throws -> WhoopBleHistoricalAppendResult? {
+    ) throws -> (history: WhoopBleHistoricalAppendResult?, compressedInboxBytes: Int) {
         let cutoff = try metadata("cutoff").flatMap(Double.init)
         var retained: [(time: Double, payload: Data)] = []
         retained.reserveCapacity(samples.count + sensorRecords.count)
@@ -101,23 +106,24 @@ extension WhoopBleSampleStore {
                 [erased, erased, stream.rawValue]
             )
         }
-        if !retained.isEmpty {
-            try appendInboxLocked(stream: stream, deviceId: deviceId, retained: retained)
-        }
-        guard !historicalImuIndices.isEmpty else { return nil }
-        return WhoopBleHistoricalAppendResult(
+        let chunkBytes = retained.isEmpty ? 0 : try appendInboxLocked(
+            stream: stream, deviceId: deviceId, retained: retained
+        )
+        guard !historicalImuIndices.isEmpty else { return (nil, chunkBytes) }
+        let history = WhoopBleHistoricalAppendResult(
             queuedSampleCount: selectedCount,
             oldestTime: selectedOldest?.time,
             newestTime: selectedNewest?.time,
             oldestTimestamp: selectedOldest?.timestamp,
             newestTimestamp: selectedNewest?.timestamp
         )
+        return (history, chunkBytes)
     }
 
     /// Stage one notification's retained samples for a single stream. Called
     /// inside the notification's existing FULL transaction, before any commit.
     func appendInboxLocked(stream: WhoopUploadStream, deviceId: String,
-                           retained: [(time: Double, payload: Data)]) throws {
+                           retained: [(time: Double, payload: Data)]) throws -> Int {
         let entries = retained.map { WhoopInboxEntry(timestamp: $0.time, payload: $0.payload) }
         let encoded = try inboxEncoder.encode(entries)
         let payload = try (encoded as NSData).compressed(using: .lzfse) as Data
@@ -130,6 +136,7 @@ extension WhoopBleSampleStore {
             """,
             [stream.rawValue, deviceId, retained.count, oldest, newest, payload]
         )
+        return payload.count
     }
 
     func reserveChunks(

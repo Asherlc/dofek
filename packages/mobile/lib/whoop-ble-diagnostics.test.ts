@@ -81,6 +81,7 @@ describe("WhoopBleDiagnostics", () => {
     const queueWriteSummary = {
       ...legacySummary,
       appendTransactionCount: 52,
+      appendCompressedInboxBytes: 19001,
       appendCheckpointUnavailableReads: 50,
       appendCheckpointUnsupportedReads: 11,
       appendCheckpointEmptyReads: 12,

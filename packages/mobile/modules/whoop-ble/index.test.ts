@@ -271,9 +271,11 @@ describe("WhoopBle native bridge", () => {
     expect(parsed.buffers.queueWriteSummary).toMatchObject(legacySummary);
     expect(parsed.buffers.queueWriteSummary?.appendCheckpointEmptyReads).toBeUndefined();
     expect(parsed.buffers.queueWriteSummary?.reservationCheckpointInvalidReads).toBeUndefined();
+    expect(parsed.buffers.queueWriteSummary?.appendCompressedInboxBytes).toBeUndefined();
 
     const bodySummary = {
       ...legacySummary,
+      appendCompressedInboxBytes: 54321,
       newReservationBodyWriteCount: 2,
       newReservationBodyBytes: 900,
       existingReservationBodyWriteCount: 1,
@@ -286,6 +288,22 @@ describe("WhoopBle native bridge", () => {
     await expect(getDataPathStats()).resolves.toMatchObject({
       buffers: { queueWriteSummary: bodySummary },
     });
+    const zeroBytesSummary = { ...bodySummary, appendCompressedInboxBytes: 0 };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      buffers: { ...stats.buffers, queueWriteSummary: zeroBytesSummary },
+    });
+    await expect(getDataPathStats()).resolves.toMatchObject({
+      buffers: { queueWriteSummary: zeroBytesSummary },
+    });
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      buffers: {
+        ...stats.buffers,
+        queueWriteSummary: { ...bodySummary, appendCompressedInboxBytes: -1 },
+      },
+    });
+    await expect(getDataPathStats()).rejects.toThrow();
   });
 
   it("accepts a native history reconnect summary with bounded metadata", async () => {

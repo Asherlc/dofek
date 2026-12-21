@@ -203,6 +203,7 @@ const WhoopBufferCheckpointSchema = z.object({
     .object({
       appendTransactionCount: DiagnosticCountSchema,
       appendSampleCount: DiagnosticCountSchema,
+      appendCompressedInboxBytes: DiagnosticCountSchema.optional(),
       appendWalPagesWritten: DiagnosticCountSchema,
       appendWalPagesSpilled: DiagnosticCountSchema,
       appendMeasurementFailureCount: DiagnosticCountSchema,
