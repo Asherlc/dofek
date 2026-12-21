@@ -161,3 +161,79 @@ jobs:
             --notes-file "$NOTES_FILE" \
             "$WATCH_APP_ZAB" \
             "$WORKOUT_EXTENSION_ZAB"
+
+  publish:
+    name: Publish ${{ matrix.label }} to Zepp
+    needs: [build, release]
+    if: >
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - artifact: dofek-zepp-app-zab
+            package: app
+            label: Dofek Zepp
+          - artifact: dofek-zepp-workout-extension-zab
+            package: workout-extension
+            label: Dofek Zepp Workout Extension
+    concurrency:
+      group: zepp-publish-${{ matrix.package }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.package }}
+
+      - name: Validate package artifact
+        id: zab
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          mapfile -d '' -t zab_files < <(find "dist/$PACKAGE" -type f -name '*.zab' -print0)
+          if [ "${#zab_files[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one .zab file for $PACKAGE; found ${#zab_files[@]}."
+            exit 1
+          fi
+          echo "path=${zab_files[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Load Zepp developer credentials
+        uses: ./.github/actions/load-infisical-secrets
+        with:
+          env: prod
+          keys: |
+            ZEPP_DEVELOPER_EMAIL
+            ZEPP_DEVELOPER_PASSWORD
+
+      - name: Publish package to Zepp
+        id: publish
+        uses: Asherlc/zepp-os-publish@975542e27f7a0be23355179fb603cb662ffa66be # v1.0.0
+        with:
+          email: ${{ env.ZEPP_DEVELOPER_EMAIL }}
+          password: ${{ env.ZEPP_DEVELOPER_PASSWORD }}
+          package: ${{ steps.zab.outputs.path }}
+          dry-run: 'false'
+          release-notes: "${{ matrix.label }} version ${{ needs.build.outputs.version }}"
+
+      - name: Summarize Zepp review status
+        if: ${{ !cancelled() && steps.publish.outputs.status != '' }}
+        env:
+          LABEL: ${{ matrix.label }}
+          VERSION: ${{ needs.build.outputs.version }}
+          STATUS: ${{ steps.publish.outputs.status }}
+        run: echo "$LABEL $VERSION — $STATUS" >> "$GITHUB_STEP_SUMMARY"
