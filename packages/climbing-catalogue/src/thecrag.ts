@@ -1,5 +1,6 @@
 import { validateHeaderValue } from "node:http";
 import { z } from "zod";
+import type { ClimbTick, TickProvider } from "./ticks.ts";
 
 const integer = z
   .union([z.number(), z.string().regex(/^\d+$/).transform(Number)])
@@ -147,5 +148,127 @@ export class TheCragLogbookClient {
     if (parsed.data.data.page !== page)
       throw new Error("theCrag returned a different logbook page.");
     return parsed.data.data;
+  }
+}
+
+const decimalId = z
+  .string()
+  .regex(/^[1-9]\d*$/)
+  .refine((id) => Number.isSafeInteger(Number(id)));
+const writeTickSchema = z.object({
+  climbId: decimalId,
+  name: z.string().trim().min(1),
+  date: z.iso.date(),
+  discipline: z.enum(["lead", "top-rope", "boulder"]),
+  outcome: z.enum(["Attempt", "Redpoint", "Flash", "Onsight", "Repeat"]),
+  notes: z.string().optional(),
+});
+const writeEcho = z.object({ account: identifier.optional(), node: identifier.optional() });
+const receipt = writeEcho.extend({ ascentID: identifier.optional() });
+const writeResponse = z.object({
+  ok: z.union([receipt, z.tuple([receipt]).transform(([item]) => item)]),
+  data: writeEcho.optional(),
+  errors: z.never().optional(),
+  error: z.never().optional(),
+});
+
+/** Writes confirmed theCrag ticks using only the caller's authenticated transport. */
+export class TheCragTicks implements TickProvider {
+  readonly providerId = "thecrag";
+  readonly #request: typeof fetch;
+  readonly #accountId: number;
+  readonly #origin: string;
+  readonly #leadStyle: ((climbId: string) => "Trad" | "Sport" | null) | undefined;
+
+  constructor(config: {
+    request: typeof fetch;
+    accountId: string;
+    environment: "sandpit" | "production";
+    leadStyle?: (climbId: string) => "Trad" | "Sport" | null;
+  }) {
+    const account = decimalId.safeParse(config.accountId);
+    if (!account.success) throw new Error("theCrag account ID must be a positive numeric ID.");
+    if (config.environment !== "sandpit" && config.environment !== "production")
+      throw new Error("theCrag environment must be sandpit or production.");
+    this.#request = config.request;
+    this.#accountId = Number(account.data);
+    this.#origin =
+      config.environment === "sandpit" ? "https://sandpit.thecrag.com" : "https://www.thecrag.com";
+    this.#leadStyle = config.leadStyle;
+  }
+
+  routeUrl(externalId: string): string | null {
+    const id = decimalId.safeParse(externalId);
+    return id.success ? `https://www.thecrag.com/route/${id.data}` : null;
+  }
+
+  async post(input: ClimbTick): Promise<string> {
+    const tick = writeTickSchema.parse(input);
+    const node = Number(tick.climbId);
+    const leadStyle = tick.discipline === "lead" ? this.#leadStyle?.(tick.climbId) : undefined;
+    if (tick.discipline === "lead" && leadStyle !== "Trad" && leadStyle !== "Sport")
+      throw new Error("theCrag lead ticks require an explicit Trad or Sport style.");
+    const climbedGearStyle =
+      tick.discipline === "boulder"
+        ? "Boulder"
+        : tick.discipline === "top-rope"
+          ? "Top rope"
+          : leadStyle;
+    const disciplineTicks = {
+      Redpoint: { lead: "redpoint", "top-rope": "clean", boulder: "send" },
+      Repeat: { lead: "tick", "top-rope": "clean", boulder: "repeat" },
+    } as const;
+    const tickValue =
+      tick.outcome === "Redpoint" || tick.outcome === "Repeat"
+        ? disciplineTicks[tick.outcome][tick.discipline]
+        : tick.outcome.toLowerCase();
+    const body = {
+      data: {
+        account: this.#accountId,
+        node,
+        version: 2,
+        climbedGearStyle,
+        tick: tickValue,
+        date: tick.date,
+        ...(tick.notes === undefined ? {} : { comment: tick.notes }),
+      },
+    };
+    const endpoint = `${this.#origin}/api/ascent/create`;
+    const send = async (path: "/validate" | "") => {
+      let response: Response;
+      try {
+        response = await this.#request(`${endpoint}${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+          redirect: "error",
+          cache: "no-store",
+        });
+      } catch {
+        throw new Error("theCrag tick request failed.");
+      }
+      if (response.status !== 202) throw new Error("theCrag rejected the tick request.");
+      let raw: unknown;
+      try {
+        raw = await response.json();
+      } catch {
+        throw new Error("theCrag returned an invalid tick response.");
+      }
+      const result = writeResponse.safeParse(raw);
+      if (!result.success) throw new Error("theCrag returned an invalid tick response.");
+      const { data, ok } = result.data;
+      for (const echo of [data, ok]) {
+        if (
+          (echo?.account !== undefined && echo.account !== String(this.#accountId)) ||
+          (echo?.node !== undefined && echo.node !== tick.climbId)
+        )
+          throw new Error("theCrag returned a mismatched tick response.");
+      }
+      return ok;
+    };
+    await send("/validate");
+    const created = await send("");
+    if (!created.ascentID) throw new Error("theCrag did not confirm a saved tick ID.");
+    return created.ascentID;
   }
 }

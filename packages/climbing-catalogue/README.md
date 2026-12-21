@@ -270,12 +270,19 @@ for every selected logbook. Check the logbook before retrying an uncertain post.
 import { ClimbingTicks, MountainProjectTicks } from "@dofek/climbing-catalogue/ticks";
 import { KayaTicks } from "@dofek/climbing-catalogue/kaya";
 import { OpenBetaTicks } from "@dofek/climbing-catalogue/openbeta";
+import { TheCragTicks } from "@dofek/climbing-catalogue/thecrag";
 import { VerticalLifeTicks } from "@dofek/climbing-catalogue/vertical-life";
 
 const ticks = new ClimbingTicks([
   new KayaTicks({ request: authenticatedKayaFetch, utcOffset: "-08:00" }),
   new MountainProjectTicks({ request: authenticatedMountainProjectFetch }),
   new OpenBetaTicks({ userId: confirmedOpenBetaUuid, request: authenticatedOpenBetaFetch }),
+  new TheCragTicks({
+    accountId: confirmedTheCragAccountId,
+    request: authorizedTheCragWriteFetch,
+    environment: approvedTheCragEnvironment,
+    leadStyle: (id) => confirmedLeadStyles.get(id) ?? null,
+  }),
   new VerticalLifeTicks({
     routeUrl: (id) => confirmedEightAUrls.get(id) ?? null,
     request: authenticatedEightAFetch,
@@ -294,6 +301,7 @@ const providerClimbIds = {
   openbeta: confirmedOpenBetaClimbUuid,
   "eight-a": "36615",
   kaya: confirmedKayaClimbId,
+  thecrag: confirmedTheCragRouteNodeId,
 };
 const results = await ticks.postAll(tickWithoutClimbId, providerClimbIds);
 for (const result of results) {
@@ -302,7 +310,7 @@ for (const result of results) {
 }
 ```
 
-This example posts to KAYA, Mountain Project, OpenBeta and Vertical-Life.
+This example posts to KAYA, Mountain Project, OpenBeta, theCrag and Vertical-Life.
 Use `post(providerId, tick)` for a single destination.
 
 Supply confirmed provider climb IDs. A name match alone is insufficient.
@@ -369,14 +377,36 @@ The operations below were observed in the [Android client](https://play.google.c
   writes to that climb and check the logbook if confirmation fails. Attempts
   cannot carry notes, so KAYA rejects those ticks before sending a request.
 
-TheCrag has no built-in writer. Callers with separately verified write
-access can supply a custom `TickProvider`.
-
 The [OpenBeta tick schema](https://github.com/OpenBeta/openbeta-graphql/blob/develop/src/graphql/schema/Tick.gql)
 and [tick form](https://github.com/OpenBeta/open-tacos/blob/develop/src/components/users/TickForm.tsx)
 define the available fields and combinations. A tick uses a local calendar date.
 Top-rope successes and boulder redpoints or onsights use Send. Lead results
 retain the recorded outcome.
+
+### Posting to theCrag
+
+Use `TheCragTicks` only with an approved application and the climber's
+authorization. The [general API guide](https://www.thecrag.com/article/API)
+describes application access, OAuth and the Create Ascent operation. It
+currently says that applications for non-commercial access are closed.
+The caller supplies a request function that authenticates each POST for the
+selected environment. Use `"sandpit"` for development and `"production"`
+only after theCrag approves the application. Keep credentials and IDs scoped
+to that environment. The [personal logbook key](https://www.thecrag.com/en/article/logbookreadapi)
+is read-only and cannot enable this writer.
+
+Supply decimal strings for the account ID and route node ID. A lead needs
+`leadStyle(nodeId)` to return `"Sport"` or `"Trad"`. Missing or unknown styles
+reject before either request. Flash, Onsight and Attempt keep their meaning.
+Boulder redpoints use `send` and repeats use `repeat`. Top-rope redpoints
+and repeats use `clean`. A lead repeat uses the generic `tick` and loses
+the repeat distinction. Notes become a comment. The route supplies its grade.
+
+The writer posts the same version 2 JSON to `/api/ascent/create/validate`
+and then `/api/ascent/create`. It requires an accepted validation response
+before creating the ascent and returns only the creation result's `ascentID`.
+Tests simulate both responses. Check the logbook before retrying a write
+whose result could not be confirmed.
 
 ## Development
 
