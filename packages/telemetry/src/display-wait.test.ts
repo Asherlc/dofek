@@ -44,6 +44,7 @@ const visibleWaitSurfaces = [
   "activities-processing",
   "overview-processing",
   "sleep-processing",
+  "processing-alerts",
 ] as const;
 
 const waitingFetch = {

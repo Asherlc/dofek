@@ -1,9 +1,11 @@
+import { focusManager } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AlertsScreen from "../app/alerts";
 
 const {
   mockAlertsQuery,
+  mockIsFocused,
   mockDismissAlert,
   mockDismissState,
   mockInvalidateAlerts,
@@ -12,6 +14,7 @@ const {
   mockRetrySync,
 } = vi.hoisted(() => ({
   mockAlertsQuery: vi.fn(),
+  mockIsFocused: vi.fn(() => true),
   mockDismissAlert: vi.fn(),
   mockDismissState: {
     error: null,
@@ -26,6 +29,9 @@ const {
 vi.mock("../lib/useProcessingAlerts", () => ({
   useProcessingAlerts: () => mockAlertsQuery(),
 }));
+
+const mockCaptureDisplayWait = vi.hoisted(() => vi.fn());
+vi.mock("../lib/telemetry", () => ({ captureDisplayWait: mockCaptureDisplayWait }));
 
 vi.mock("../lib/trpc", () => ({
   trpc: {
@@ -63,6 +69,7 @@ vi.mock("../lib/trpc", () => ({
 
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: mockPush }),
+  useIsFocused: mockIsFocused,
 }));
 
 describe("AlertsScreen", () => {
@@ -115,9 +122,86 @@ describe("AlertsScreen", () => {
     });
   });
 
+  it.each([
+    {
+      label: "foreground",
+      screenFocused: true,
+      appFocused: true,
+      snapshot: false,
+      capturesWait: true,
+    },
+    {
+      label: "cached empty refresh",
+      screenFocused: true,
+      appFocused: true,
+      snapshot: true,
+      capturesWait: false,
+    },
+    {
+      label: "background",
+      screenFocused: true,
+      appFocused: false,
+      snapshot: false,
+      capturesWait: false,
+    },
+    {
+      label: "screen blur",
+      screenFocused: false,
+      appFocused: true,
+      snapshot: false,
+      capturesWait: false,
+    },
+  ])(
+    "tracks only an uncached foreground wait: $label",
+    ({ screenFocused, appFocused, snapshot, capturesWait }) => {
+      mockIsFocused.mockReturnValue(screenFocused);
+      focusManager.setFocused(appFocused);
+      const initial = mockAlertsQuery();
+      const waiting = {
+        ...initial,
+        data: snapshot ? { generatedAt: "2026-07-24T12:00:00.000Z", alerts: [] } : undefined,
+        status: snapshot ? "success" : "pending",
+        fetchStatus: "fetching",
+        isPlaceholderData: false,
+        isLoading: !snapshot,
+        isFetching: true,
+      };
+      mockAlertsQuery.mockReturnValue(waiting);
+      const now = vi.spyOn(performance, "now").mockReturnValue(0);
+      const { rerender, unmount } = render(<AlertsScreen />);
+      now.mockReturnValue(1500);
+      mockAlertsQuery.mockReturnValue({
+        ...waiting,
+        data: { generatedAt: "2026-07-24T12:00:00.000Z", alerts: [] },
+        status: "success",
+        fetchStatus: "idle",
+        isLoading: false,
+        isFetching: false,
+      });
+      rerender(<AlertsScreen />);
+      expect(mockCaptureDisplayWait.mock.calls).toEqual(
+        capturesWait
+          ? [
+              [
+                {
+                  surface: "processing-alerts",
+                  state: "waiting",
+                  outcome: "ready",
+                  duration: "1-2s",
+                },
+              ],
+            ]
+          : [],
+      );
+      unmount();
+    },
+  );
+
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
+    mockIsFocused.mockReturnValue(true);
+    focusManager.setFocused(undefined);
   });
 
   it("renders one grouped alert card with dataset labels and occurrence time", () => {

@@ -10,12 +10,14 @@ import { useState } from "react";
 import { PageLayout } from "../components/PageLayout.tsx";
 import { PaginationControls } from "../components/PaginationControls.tsx";
 import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
+import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { trpc } from "../lib/trpc.ts";
 
 const PAGE_SIZE = 20;
 
 export function AlertsPage() {
   const alertsQuery = trpc.processing.alerts.useQuery();
+  useDisplayWait("processing-alerts", alertsQuery, alertsQuery.data !== undefined);
   const trpcUtils = trpc.useUtils();
   const [startedProviderId, setStartedProviderId] = useState<string | null>(null);
   const [page, setPage] = useState(0);
