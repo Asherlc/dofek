@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { readGhostRouteLabelsWorkerConfig } from "../src/analytics/ghost-route-label-config.ts";
+import { parseTheCragCatalogueConfig } from "../src/thecrag-catalogue-config.ts";
 
 const KAFKA_TIERED_STORAGE_KEYS = [
   "KAFKA_TIERED_STORAGE_BUCKET",
@@ -311,6 +312,7 @@ const DEPLOY_SERVICE_ENVIRONMENT_POLICIES: Record<
       "SENTRY_API_HOST",
       "SENTRY_AUTH_TOKEN",
       "SENTRY_ORG",
+      "THECRAG_CATALOGUE",
     ],
     requiredKeys: [
       "KAFKA_CLUSTER_ID",
@@ -460,6 +462,8 @@ export function renderDeployServiceEnvironmentFiles(
   const source = readFileSync(sourcePath, "utf8");
   const environment = parseEnv(source);
   const assignments = readRawAssignments(source);
+  const theCragSetting = environment.THECRAG_CATALOGUE;
+  parseTheCragCatalogueConfig(theCragSetting);
   const ghostMapLabelsEnabled = readGhostRouteLabelsWorkerConfig(environment) !== undefined;
   const searchEnabled = environment.ACTIVITY_SEARCH_ENABLED;
   if (searchEnabled !== undefined && searchEnabled !== "true" && searchEnabled !== "false") {
@@ -504,6 +508,8 @@ export function renderDeployServiceEnvironmentFiles(
     const keys = [...allowedKeys, ...activitySearchKeys];
     if (serviceName === "worker" && ghostMapLabelsEnabled) keys.push("GEOAPIFY_API_KEY");
     const lines = keys.flatMap((key) => {
+      if (key === "THECRAG_CATALOGUE" && (!theCragSetting || theCragSetting === "disabled"))
+        return [];
       if (key === "KAFKA_CLUSTER_ID") {
         const targetKey = serviceName === "kafka" ? "CLUSTER_ID" : key;
         return [`${targetKey}=${environment.KAFKA_CLUSTER_ID}`];

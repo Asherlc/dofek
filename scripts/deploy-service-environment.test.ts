@@ -201,6 +201,34 @@ afterEach(() => {
 });
 
 describe("renderDeployServiceEnvironmentFiles", () => {
+  it("renders THECRAG_CATALOGUE to the worker only when configured", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(
+      sourcePath,
+      dotenv({
+        ...completeDeployEnvironment(),
+        THECRAG_CATALOGUE: '{"environment":"production","applicationKey":"app-secret"}',
+      }),
+    );
+    const paths = renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services"));
+    expect(parseEnv(readFileSync(paths.worker, "utf8")).THECRAG_CATALOGUE).toBe(
+      '{"environment":"production","applicationKey":"app-secret"}',
+    );
+    expect(parseEnv(readFileSync(paths.web, "utf8"))).not.toHaveProperty("THECRAG_CATALOGUE");
+  });
+
+  it("rejects malformed theCrag JSON without including the credential in the error", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(
+      sourcePath,
+      dotenv({ ...completeDeployEnvironment(), THECRAG_CATALOGUE: "private-secret" }),
+    );
+    expect(() =>
+      renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services")),
+    ).toThrow("Invalid THECRAG_CATALOGUE configuration.");
+  });
   it.each(["us-east-1", "AUTO"])("rejects an unqualified tiered region: %s", (region) => {
     const directory = makeTemporaryDirectory();
     const sourcePath = join(directory, "all.env");

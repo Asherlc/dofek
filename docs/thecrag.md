@@ -8,8 +8,8 @@ The API is account-scoped and read-only, includes public and private ascent
 notes, and is intended for third-party dashboards without a separate commercial
 agreement, according to that reference.
 
-This official personal API remains the only theCrag source used for climbing
-data. Automated public-page catalogue enrichment has been removed: the site
+The personal API supplies logbook imports. The optional [catalogue search](#informational-catalogue)
+requires separate application access. Dofek does not scrape public pages. The site
 policy prohibits screen scraping for programmatic access, the general API guide
 requires a legal agreement, and the personal logbook API is scoped to its owner's
 ascents rather than general catalogue discovery. See the [usage policy](https://www.thecrag.com/en/terms),
@@ -138,11 +138,28 @@ to verify an owner-managed upstream revocation.
 
 ## Informational catalogue
 
-Automated public-page catalogue enrichment has been removed. Historical
-observations about route tags and the old reader are retained in the
-[trait coverage inventory](climbing-trait-coverage.md), but they do not describe
-current imported catalogue context. The supported scope and access references
-are summarized above.
+Leave `THECRAG_CATALOGUE` set to `disabled` until theCrag authorizes the
+application to use both endpoints below and the [catalogue cache](../src/climbing-catalogue.ts)
+(up to seven days). Follow the [application API terms](https://www.thecrag.com/article/API)
+for development and production approval. Supply the [worker setting](../README.md)
+through Infisical. Never substitute a personal logbook key.
+
+We traced the [Android client's requests](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/remote/TheCragApi.kt)
+and compared its [recorded lookup](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/api-samples/lookup_node.json)
+with its [response types](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/remote/dto/Dtos.kt).
+The [adapter](../packages/climbing-catalogue/src/thecrag.ts) queries
+`/api/lookup/node` under the world ancestor, keeps matching route IDs, then reads
+`/api/node/id/{id}?show=ancestors`. An existing route ID skips name search.
+Autocomplete can return multiple routes and areas with the same name. Treat
+discovery as incomplete. The lookup contract comes from the unofficial client.
+On 2026-12-21 an anonymous lookup returned HTTP 403 and the documented sandpit
+host did not resolve here. Fixture replay verifies parsing only.
+
+The [worker's provider wrapper](../src/climbing-catalogue-sources.ts) counts
+each failed search once in `climbing.catalogue.search_failures` with provider
+`thecrag`, a bounded reason and the HTTP status when known. It returns an
+incomplete source so other providers' matches remain available. Check this
+counter before interpreting empty results as missing routes.
 
 ## Public read path
 
