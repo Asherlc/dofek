@@ -508,8 +508,6 @@ export function renderDeployServiceEnvironmentFiles(
     const keys = [...allowedKeys, ...activitySearchKeys];
     if (serviceName === "worker" && ghostMapLabelsEnabled) keys.push("GEOAPIFY_API_KEY");
     const lines = keys.flatMap((key) => {
-      if (key === "THECRAG_CATALOGUE" && (!theCragSetting || theCragSetting === "disabled"))
-        return [];
       if (key === "KAFKA_CLUSTER_ID") {
         const targetKey = serviceName === "kafka" ? "CLUSTER_ID" : key;
         return [`${targetKey}=${environment.KAFKA_CLUSTER_ID}`];

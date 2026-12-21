@@ -48,25 +48,29 @@ const source = {
 describe("catalogue source composition", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv("THECRAG_CATALOGUE", undefined);
     mocks.rateLimit.mockImplementation((_id: string, fetchFn: typeof fetch) => fetchFn);
     mocks.tokens.mockResolvedValue({ accessToken: "owner-token" });
   });
-  afterEach(() => vi.unstubAllGlobals());
-  it("includes every climbing catalogue provider", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+  it("defaults to one browser theCrag adapter without an application key", () => {
     expect(
       createClimbingCatalogueAdapters("owner", Object.create(null)).map(
         (adapter) => adapter.providerId,
       ),
-    ).toEqual(["kaya", "mountain-project", "openbeta", "eight-a"]);
+    ).toEqual(["kaya", "mountain-project", "openbeta", "eight-a", "thecrag"]);
     expect(mocks.rateLimit.mock.calls).toEqual(
-      ["kaya", "mountain-project", "openbeta", "eight-a"].map((providerId) => [
+      ["kaya", "mountain-project", "openbeta", "eight-a", "thecrag"].map((providerId) => [
         providerId,
         globalThis.fetch,
         { userId: "owner" },
       ]),
     );
   });
-  it("adds theCrag only when the worker application setting is configured", () => {
+  it("uses API mode only when the worker application setting is configured", () => {
     vi.stubEnv(
       "THECRAG_CATALOGUE",
       JSON.stringify({ environment: "production", applicationKey: "key" }),
@@ -84,6 +88,36 @@ describe("catalogue source composition", () => {
     expect(request?.[2]).toEqual({ userId: "owner" });
     vi.unstubAllEnvs();
   });
+  it.each([
+    [undefined, "browser", false],
+    ["browser", "browser", false],
+    ['{"environment":"production","applicationKey":"key"}', "api", true],
+  ] as const)(
+    "uses one same-name lookup and correct credentials (%s)",
+    async (setting, mode, hasKey) => {
+      if (setting !== undefined) vi.stubEnv("THECRAG_CATALOGUE", setting);
+      const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+        const url = new URL(String(input));
+        return url.pathname.includes("fuzzy-search") || url.pathname === "/api/lookup/node"
+          ? Response.json({ data: [{ id: "42", name: seed.name, type: "route" }] })
+          : Response.json({ data: { id: "42", type: "route", name: seed.name, ancestors: [] } });
+      });
+      vi.stubGlobal("fetch", fetchFn);
+      mocks.rateLimit.mockImplementation((_id: string, inner: typeof fetch) => inner);
+      const adapter = createClimbingCatalogueAdapters("owner", Object.create(null)).find(
+        ({ providerId }) => providerId === "thecrag",
+      );
+      const result = await adapter?.search(seed);
+      expect(result?.candidates.map(({ externalId }) => externalId)).toEqual(["42"]);
+      expect(fetchFn.mock.calls).toHaveLength(2);
+      expect(String(fetchFn.mock.calls[0]?.[0])).toContain(
+        mode === "browser" ? "/api/lookup/node?" : "/fuzzy-search/",
+      );
+      expect(fetchFn.mock.calls.every(([, init]) => init?.credentials === "omit")).toBe(true);
+      for (const [, init] of fetchFn.mock.calls)
+        expect(new Headers(init?.headers).get("X-CData-Key")).toBe(hasKey ? "key=key" : null);
+    },
+  );
   it("fails invalid theCrag config with a fixed sanitized error", () => {
     vi.stubEnv("THECRAG_CATALOGUE", '{"environment":"wrong","applicationKey":"private"}');
     expect(() => createClimbingCatalogueAdapters("owner", Object.create(null))).toThrow(
@@ -98,11 +132,16 @@ describe("catalogue source composition", () => {
     );
     vi.unstubAllEnvs();
   });
+  it("omits theCrag when explicitly disabled", () => {
+    vi.stubEnv("THECRAG_CATALOGUE", "disabled");
+    expect(
+      createClimbingCatalogueAdapters("owner", Object.create(null)).map(
+        ({ providerId }) => providerId,
+      ),
+    ).toEqual(["kaya", "mountain-project", "openbeta", "eight-a"]);
+  });
   it("isolates theCrag failures while retaining other provider adapters", async () => {
-    vi.stubEnv(
-      "THECRAG_CATALOGUE",
-      JSON.stringify({ environment: "production", applicationKey: "secret" }),
-    );
+    vi.stubEnv("THECRAG_CATALOGUE", "browser");
     vi.stubGlobal(
       "fetch",
       vi.fn<typeof fetch>().mockRejectedValue(new TypeError("private transport details")),
@@ -112,7 +151,11 @@ describe("catalogue source composition", () => {
     expect(theCrag).toBeDefined();
     const result = await theCrag?.search(seed);
     expect(result).toEqual({ candidates: [], complete: false });
-    expect(mocks.metricAdd).toHaveBeenCalledWith(1, { provider: "thecrag", reason: "transport" });
+    expect(mocks.metricAdd).toHaveBeenCalledWith(1, {
+      provider: "thecrag",
+      mode: "browser",
+      reason: "transport",
+    });
     expect(mocks.tracingWith).toHaveBeenCalledWith("suppressed", expect.any(Function));
     const successful = {
       providerId: "openbeta" as const,
@@ -150,6 +193,7 @@ describe("catalogue source composition", () => {
     await adapter?.search(seed);
     expect(mocks.metricAdd).toHaveBeenCalledWith(1, {
       provider: "thecrag",
+      mode: "api",
       reason: "http",
       status: 429,
     });
@@ -162,6 +206,7 @@ describe("catalogue source composition", () => {
     await unexpected?.search(seed);
     expect(mocks.metricAdd).toHaveBeenLastCalledWith(1, {
       provider: "thecrag",
+      mode: "api",
       reason: "unexpected",
     });
     expect(mocks.captureException).toHaveBeenCalledWith(
@@ -169,6 +214,22 @@ describe("catalogue source composition", () => {
     );
     expect(JSON.stringify(mocks.captureException.mock.calls)).not.toContain("private exception");
     search.mockRestore();
+    vi.unstubAllEnvs();
+  });
+  it("tags browser-mode HTTP failures separately", async () => {
+    vi.stubEnv("THECRAG_CATALOGUE", "browser");
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockRejectedValue({ statusCode: 503 }));
+    mocks.rateLimit.mockImplementation((_provider: string, fetchFn: typeof fetch) => fetchFn);
+    const adapter = createClimbingCatalogueAdapters("owner", Object.create(null)).find(
+      ({ providerId }) => providerId === "thecrag",
+    );
+    await adapter?.search(seed);
+    expect(mocks.metricAdd).toHaveBeenCalledWith(1, {
+      provider: "thecrag",
+      mode: "browser",
+      reason: "http",
+      status: 503,
+    });
     vi.unstubAllEnvs();
   });
   it("uses public KAYA catalogue metadata when the owner has no KAYA connection", async () => {

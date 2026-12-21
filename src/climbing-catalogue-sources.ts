@@ -2,7 +2,11 @@ import type { ClimbingCatalogueAdapter } from "@dofek/climbing-catalogue/contrac
 import { KayaCatalogueAdapter } from "@dofek/climbing-catalogue/kaya";
 import { MountainProjectCatalogueAdapter } from "@dofek/climbing-catalogue/mountain-project";
 import { OpenBetaCatalogueAdapter } from "@dofek/climbing-catalogue/openbeta";
-import { TheCragCatalogueAdapter, TheCragCatalogueError } from "@dofek/climbing-catalogue/thecrag";
+import {
+  TheCragApiCatalogueAdapter,
+  TheCragCatalogueAdapter,
+  TheCragCatalogueError,
+} from "@dofek/climbing-catalogue/thecrag";
 import { VerticalLifeCatalogueAdapter } from "@dofek/climbing-catalogue/vertical-life";
 import { context, metrics } from "@opentelemetry/api";
 import { suppressTracing } from "@opentelemetry/core";
@@ -12,7 +16,10 @@ import { captureException } from "./lib/error-reporting.ts";
 import { createProviderRateLimitFetch } from "./lib/provider-rate-limit-fetch.ts";
 import { parseTheCragCatalogueConfig } from "./thecrag-catalogue-config.ts";
 
-function isolateTheCrag(adapter: TheCragCatalogueAdapter): ClimbingCatalogueAdapter {
+function isolateTheCrag(
+  adapter: TheCragCatalogueAdapter,
+  mode: "browser" | "api",
+): ClimbingCatalogueAdapter {
   return {
     providerId: "thecrag",
     async search(seed) {
@@ -28,6 +35,7 @@ function isolateTheCrag(adapter: TheCragCatalogueAdapter): ClimbingCatalogueAdap
             : null;
         meter.createCounter("climbing.catalogue.search_failures").add(1, {
           provider: "thecrag",
+          mode,
           reason,
           ...(status === null ? {} : { status }),
         });
@@ -60,20 +68,21 @@ export function createClimbingCatalogueAdapters(
     ),
   ];
   const config = parseTheCragCatalogueConfig(process.env.THECRAG_CATALOGUE);
-  if (config) {
+  if (config.mode !== "disabled") {
     const request = createProviderRateLimitFetch("thecrag", globalThis.fetch, { userId });
-    const authenticated: typeof fetch = (input, init = {}) => {
+    const configuredRequest: typeof fetch = (input, init = {}) => {
       const headers = new Headers(init.headers);
-      headers.set("X-CData-Key", `key=${config.applicationKey}`);
+      if (config.mode === "api") headers.set("X-CData-Key", `key=${config.applicationKey}`);
       return context.with(suppressTracing(context.active()), () =>
         request(input, { ...init, headers }),
       );
     };
-    adapters.push(
-      isolateTheCrag(
-        new TheCragCatalogueAdapter({ request: authenticated, environment: config.environment }),
-      ),
-    );
+    const mode = config.mode;
+    const adapter =
+      mode === "api"
+        ? new TheCragApiCatalogueAdapter({ request: configuredRequest, environment: "production" })
+        : new TheCragCatalogueAdapter({ request: configuredRequest, environment: "production" });
+    adapters.push(isolateTheCrag(adapter, mode));
   }
   return adapters;
 }

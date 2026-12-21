@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CatalogueSeed } from "./contracts.ts";
-import { TheCragCatalogueAdapter } from "./thecrag.ts";
+import { TheCragApiCatalogueAdapter, TheCragCatalogueAdapter } from "./thecrag.ts";
 
 const seed: CatalogueSeed = {
   providerId: "eight-a",
@@ -96,5 +96,52 @@ describe("TheCragCatalogueAdapter", () => {
       request.mock.calls.filter(([url]) => String(url).includes("/api/lookup/node")),
     ).toHaveLength(3);
     expect(result.candidates.map(({ externalId }) => externalId)).toEqual(["42"]);
+  });
+
+  it("uses the official fuzzy route endpoint, safely encodes names, and shares detail lookup", async () => {
+    const request = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.includes("fuzzy-search"))
+        return Response.json({ data: [{ id: "42", name: "A/B Route", type: "route" }] });
+      return Response.json(detail);
+    });
+    const adapter = new TheCragApiCatalogueAdapter({ request, environment: "sandpit" });
+    const result = await adapter.search({ ...seed, name: "A/B Route" });
+    const lookup = String(request.mock.calls[0]?.[0]);
+    expect(lookup.startsWith("https://sandpit.thecrag.com/")).toBe(true);
+    expect(lookup).toContain(
+      "/api/facet/nodes/of-node-type/route/at/7546063/fuzzy-search/A%2FB%20Route/",
+    );
+    expect(lookup).toContain("page=1&perPage=25");
+    expect(String(request.mock.calls[1]?.[0])).toBe(
+      "https://sandpit.thecrag.com/api/node/id/42?show=ancestors",
+    );
+    expect(result.candidates.map(({ externalId }) => externalId)).toEqual(["42"]);
+  });
+
+  it.each([".", ".."])("skips official lookup for path segment %s", async (name) => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: [] }));
+    const adapter = new TheCragApiCatalogueAdapter({ request, environment: "production" });
+    const result = await adapter.search({ ...seed, name });
+    expect(request).not.toHaveBeenCalled();
+    expect(result).toEqual({ candidates: [], complete: false });
+  });
+
+  it("uses native IDs directly in API mode and sanitizes request failures", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockRejectedValue({ statusCode: 503, responseBody: "private" });
+    const adapter = new TheCragApiCatalogueAdapter({ request, environment: "production" });
+    await expect(
+      adapter.search({ ...seed, providerId: "thecrag", externalId: "42" }),
+    ).rejects.toMatchObject({
+      reason: "http",
+      status: 503,
+      message: "theCrag catalogue lookup failed.",
+    });
+    expect(request).toHaveBeenCalledOnce();
+    expect(String(request.mock.calls[0]?.[0])).toBe(
+      "https://www.thecrag.com/api/node/id/42?show=ancestors",
+    );
   });
 });

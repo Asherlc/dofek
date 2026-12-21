@@ -189,11 +189,11 @@ Dofek's [catalogue service](src/climbing-catalogue.ts) supplies application cach
 policy; [source composition](src/climbing-catalogue-sources.ts) supplies credentials
 and rate-limited transport.
 
-The worker's optional `THECRAG_CATALOGUE` setting accepts `disabled` or JSON
-`{"environment":"production","applicationKey":"..."}`. Leave it disabled
-until theCrag approves both lookup and Dofek's seven-day cache for matches.
-The worker sends the application key in the `X-CData-Key` header and counts
-failed searches while keeping other providers' results available. See the
+The worker defaults to theCrag's browser JSON search without credentials.
+Set `THECRAG_CATALOGUE` to `browser` for that default, `disabled` to opt out,
+or `{"environment":"production","applicationKey":"..."}` for approved API access.
+The worker counts failed searches by mode and keeps other providers' results
+available. Check access and cache permissions before deploying. See the
 [catalogue runbook](docs/thecrag.md#informational-catalogue) and
 [theCrag's application API terms](https://www.thecrag.com/article/API).
 

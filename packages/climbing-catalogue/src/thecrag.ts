@@ -62,6 +62,7 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
         method: "GET",
         redirect: "error",
         cache: "no-store",
+        credentials: "omit",
         headers: { Accept: "application/json" },
       });
     } catch (error) {
@@ -115,6 +116,14 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
     });
   }
 
+  protected lookupUrl(name: string, origin: string): URL | null {
+    const url = new URL("/api/lookup/node", origin);
+    url.searchParams.set("search", name);
+    url.searchParams.set("ancestor", "7546063");
+    url.searchParams.set("page-size", "25");
+    return url;
+  }
+
   async search(seed: CatalogueSeed): Promise<CatalogueSearchResult> {
     const reference = seed.references?.find(({ providerId }) => providerId === this.providerId);
     const nativeId =
@@ -130,11 +139,9 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
     const names = catalogueSearchNames(seed).slice(0, 3);
     const ids = new Set<string>();
     for (const name of names) {
-      const url = new URL("/api/lookup/node", this.#origin);
-      url.searchParams.set("search", name);
-      url.searchParams.set("ancestor", "7546063");
-      url.searchParams.set("page-size", "25");
-      const parsed = lookupResponse.safeParse(await this.#get(url));
+      const lookupUrl = this.lookupUrl(name, this.#origin);
+      if (!lookupUrl) continue;
+      const parsed = lookupResponse.safeParse(await this.#get(lookupUrl));
       if (!parsed.success) throw new TheCragCatalogueError("invalid_response");
       for (const hit of parsed.data.data) {
         if (hit.type === "route" && catalogueNameMatch(name, hit) !== null) ids.add(hit.id);
@@ -145,6 +152,18 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
     const candidates: CatalogueCandidate[] = [];
     for (const id of ids) candidates.push(await this.#route(id));
     return { candidates, complete: false };
+  }
+}
+
+/** theCrag lookup using caller-authorized application API access. */
+export class TheCragApiCatalogueAdapter extends TheCragCatalogueAdapter {
+  protected override lookupUrl(name: string, origin: string): URL | null {
+    if (name === "." || name === "..") return null;
+    const safeName = encodeURIComponent(name);
+    return new URL(
+      `/api/facet/nodes/of-node-type/route/at/7546063/fuzzy-search/${safeName}/?page=1&perPage=25`,
+      origin,
+    );
   }
 }
 

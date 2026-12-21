@@ -218,6 +218,20 @@ describe("renderDeployServiceEnvironmentFiles", () => {
     expect(parseEnv(readFileSync(paths.web, "utf8"))).not.toHaveProperty("THECRAG_CATALOGUE");
   });
 
+  it.each(["disabled", "browser"])(
+    "preserves THECRAG_CATALOGUE=%s in worker environment",
+    (value) => {
+      const directory = makeTemporaryDirectory();
+      const sourcePath = join(directory, "all.env");
+      writeFileSync(
+        sourcePath,
+        dotenv({ ...completeDeployEnvironment(), THECRAG_CATALOGUE: value }),
+      );
+      const paths = renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services"));
+      expect(parseEnv(readFileSync(paths.worker, "utf8")).THECRAG_CATALOGUE).toBe(value);
+    },
+  );
+
   it("rejects malformed theCrag JSON without including the credential in the error", () => {
     const directory = makeTemporaryDirectory();
     const sourcePath = join(directory, "all.env");

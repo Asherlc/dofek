@@ -61,10 +61,18 @@ remain distinct observations.
 
 ### Optional theCrag route search
 
-Import `TheCragCatalogueAdapter` from `@dofek/climbing-catalogue/thecrag`.
-Pass an application-authenticated request function and select
-`"sandpit"` or `"production"`. Follow [theCrag's application API terms](https://www.thecrag.com/article/API)
-and confirm access to the [lookup and node endpoints observed by the community client](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/research/api.md).
+Choose one adapter from `@dofek/climbing-catalogue/thecrag`. Both use the
+`thecrag` provider ID and accept `{ request, environment }`.
+
+- `TheCragCatalogueAdapter` uses the [website's JSON autocomplete endpoint](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/research/api.md).
+  Use a credential-free request function for anonymous search. Anonymous
+  requests can fail with HTTP 403.
+- `TheCragApiCatalogueAdapter` uses [theCrag's documented facet search](https://www.thecrag.com/article/API)
+  with a route filter and fuzzy name matching. Supply a request function that
+  adds the approved application key in `X-CData-Key` on every request.
+
+Select `"sandpit"` or `"production"` explicitly. Check the provider's access
+terms for the selected endpoints. Neither adapter retries via the other.
 Keep sandpit results separate from production. The environment selects
 the request host, while candidate links use the canonical public origin.
 
@@ -189,13 +197,12 @@ your own adapter for one of the supported provider namespaces.
 | `openbeta` | `OpenBetaCatalogueAdapter` | `(fetchFn)` |
 | `vertical-life` | `VerticalLifeCatalogueAdapter` | `(fetchFn)` |
 | `thecrag` | `TheCragCatalogueAdapter` | `({ request, environment })` |
+| `thecrag` | `TheCragApiCatalogueAdapter` | `({ request, environment })` |
 
 Kaya's token resolver returns `Promise<string | null>`; return null for public
 metadata or resolve the current user's access token for authenticated details.
 Supply your own rate-limited fetch, request deadlines, or specialized transport.
-The library does not load credentials or set up sessions. TheCrag requests need
-an application-approved request function that adds `X-CData-Key`; never pass
-bare `fetch` unless the caller's fetch already adds that header.
+The library does not load credentials or set up sessions.
 The Kaya adapter throws `KayaCatalogueUnavailableError` when every error in a
 GraphQL response has code `INTERNAL_SERVER_ERROR`, including responses with
 HTTP 200. The error contains a safe message for the caller's retry policy.

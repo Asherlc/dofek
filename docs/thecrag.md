@@ -8,11 +8,10 @@ The API is account-scoped and read-only, includes public and private ascent
 notes, and is intended for third-party dashboards without a separate commercial
 agreement, according to that reference.
 
-The personal API supplies logbook imports. The optional [catalogue search](#informational-catalogue)
-requires separate application access. Dofek does not scrape public pages. The site
-policy prohibits screen scraping for programmatic access, the general API guide
-requires a legal agreement, and the personal logbook API is scoped to its owner's
-ascents rather than general catalogue discovery. See the [usage policy](https://www.thecrag.com/en/terms),
+The personal API supplies logbook imports. [Catalogue search](#informational-catalogue)
+never uses personal logbook credentials. Both search modes read JSON. The site
+policy prohibits screen scraping and the general API guide requires a legal
+agreement for application access. See the [usage policy](https://www.thecrag.com/en/terms),
 [API integration guide](https://www.thecrag.com/en/article/extend), and
 [personal logbook API](https://www.thecrag.com/en/article/logbookreadapi).
 
@@ -138,27 +137,39 @@ to verify an owner-managed upstream revocation.
 
 ## Informational catalogue
 
-Leave `THECRAG_CATALOGUE` set to `disabled` until theCrag authorizes the
-application to use both endpoints below and the [catalogue cache](../src/climbing-catalogue.ts)
-(up to seven days). Follow the [application API terms](https://www.thecrag.com/article/API)
-for development and production approval. Supply the [worker setting](../README.md)
-through Infisical. Never substitute a personal logbook key.
+The [worker setting](../src/thecrag-catalogue-config.ts) `THECRAG_CATALOGUE`
+selects one search mode for each new lookup. Configure it through Infisical.
+
+| Setting | Search behavior |
+| --- | --- |
+| Unset or `browser` | Query the website's JSON autocomplete endpoint `/api/lookup/node` without an application key or user cookies. This unofficial endpoint can reject anonymous requests. |
+| `{"environment":"production","applicationKey":"..."}` | Use the [documented route facet search](https://www.thecrag.com/article/API) with the application's `X-CData-Key` header on search and detail requests. |
+| `disabled` | Skip theCrag catalogue queries. Personal logbook sync continues independently. |
+
+There is no automatic switch between modes after an error. Confirm that
+your use of the selected endpoints and the [catalogue cache](../src/climbing-catalogue.ts)
+is authorized. A response without a key does not establish permission.
+Settings changes affect new lookups. Cached matches can remain for seven days.
 
 We traced the [Android client's requests](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/remote/TheCragApi.kt)
 and compared its [recorded lookup](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/api-samples/lookup_node.json)
 with its [response types](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/remote/dto/Dtos.kt).
-The [adapter](../packages/climbing-catalogue/src/thecrag.ts) queries
-`/api/lookup/node` under the world ancestor, keeps matching route IDs, then reads
+Both [adapters](../packages/climbing-catalogue/src/thecrag.ts) search under
+the world ancestor, keep matching route IDs, then read
 `/api/node/id/{id}?show=ancestors`. An existing route ID skips name search.
 Autocomplete can return multiple routes and areas with the same name. Treat
 discovery as incomplete. The lookup contract comes from the unofficial client.
 On 2026-12-21 an anonymous lookup returned HTTP 403 and the documented sandpit
-host did not resolve here. Fixture replay verifies parsing only.
+host did not resolve here. The application key path was tested with fixtures.
+Verify the facet response format with an approved key before relying on it.
 
 The [worker's provider wrapper](../src/climbing-catalogue-sources.ts) counts
 each failed search once in `climbing.catalogue.search_failures` with provider
-`thecrag`, a bounded reason and the HTTP status when known. It returns an
-incomplete source so other providers' matches remain available. Check this
+`thecrag`, mode `browser` or `api`, a bounded reason and the HTTP status
+when known. The worker suppresses request tracing and [filters Sentry HTTP
+breadcrumbs](../src/lib/sentry.ts) for catalogue URLs containing search
+terms and route IDs. A failed search returns an incomplete source so
+other providers' matches remain available. Check this
 counter before interpreting empty results as missing routes.
 
 ## Public read path
