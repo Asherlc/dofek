@@ -151,7 +151,7 @@ within a search; callers own longer-lived caching, as defined by the
 These are evidence-based suggestions, not instructions to merge records. A
 complete search is scoped to its returned `searchArea` when supplied; an empty
 incomplete result does not establish absence. Grades and tags stay attributed
-to each provider. The library writes nothing and selects no stored winner.
+to each provider. Catalogue search writes nothing and selects no stored winner.
 See the [matching implementation](src/matching.ts) and its [regressions](src/matching.test.ts).
 
 ## Provider adapters and transport
@@ -258,31 +258,81 @@ only one provider or pure contract is needed.
 
 ## Logbook ticks
 
-Construct a separate tick client with the providers you use. The caller supplies
-an authenticated transport only to the provider that needs it. Public catalogue
-queries continue using a separate unauthenticated transport.
+`ClimbingTicks.postAll(tickWithoutClimbId, providerClimbIds)` attempts each
+distinct configured provider concurrently when its route ID is supplied.
+Missing route IDs reject individually.
+Explicitly supplied unconfigured providers return `rejected` without a write.
+Each result contains either the saved tick ID (`value`) or failure (`reason`).
+The method does not retry. Share notes only when their visibility is appropriate
+for every selected logbook. Check the logbook before retrying an uncertain post.
 
 ```ts
-import { ClimbingTicks, MountainProjectTicks } from "@dofek/climbing-catalogue/ticks";
+import { ClimbingTicks } from "@dofek/climbing-catalogue/ticks";
 import { OpenBetaTicks } from "@dofek/climbing-catalogue/openbeta";
+import { VerticalLifeTicks } from "@dofek/climbing-catalogue/vertical-life";
 
 const ticks = new ClimbingTicks([
-  new MountainProjectTicks(),
-  new OpenBetaTicks({ userId, request: authenticatedOpenBetaFetch }),
+  new OpenBetaTicks({ userId: confirmedOpenBetaUuid, request: authenticatedOpenBetaFetch }),
+  new VerticalLifeTicks({
+    routeUrl: (id) => confirmedEightAUrls.get(id) ?? null,
+    request: authenticatedEightAFetch,
+  }),
 ]);
 
-const route = ticks.routeUrl("mountain-project", "105736399");
-const receipt = await ticks.post("openbeta", confirmedTick);
+const tickWithoutClimbId = {
+  name: "Midnight Lightning",
+  date: "2026-12-01",
+  discipline: "boulder" as const,
+  outcome: "Flash" as const,
+  notes: "Shared with each selected logbook",
+};
+const providerClimbIds = {
+  openbeta: confirmedOpenBetaClimbUuid,
+  "eight-a": "36615",
+  kaya: "confirmed-kaya-id", // explicit but not configured: returned as rejected
+};
+const results = await ticks.postAll(tickWithoutClimbId, providerClimbIds);
+for (const result of results) {
+  if (result.status === "fulfilled") console.log(result.providerId, result.value);
+  else console.error(result.providerId, result.reason);
+}
 ```
 
-Use confirmed provider IDs, including explicit cross-references, never a name
-match alone. Mountain Project supports manual entry via the route URL.
-OpenBeta supports links without an account and writes with the authenticated
-user's UUID and a bearer-authenticated fetch function. Restrict that transport
-to the OpenBeta GraphQL endpoint and reject redirects. The caller owns sign-in,
-consent, credential storage and duplicate prevention. Store the returned ID
-before reporting success. If delivery is uncertain, check the logbook before
-resubmitting.
+This configures OpenBeta and Vertical-Life, so each receives one post. The
+explicit but unconfigured Kaya destination appears once as a rejected result.
+The single-provider `post(providerId, tick)` method remains available.
+
+Supply only confirmed provider climb IDs, including explicit cross-references;
+a name match alone is insufficient. The caller supplies and scopes each
+authenticated request function to its provider's exact write endpoint and
+rejects redirects. OpenBeta requires the confirmed user UUID and bearer
+authentication for its GraphQL tick mutation. Vertical-Life uses the caller's
+authenticated 8a.nu web session only for
+`https://www.8a.nu/api/unification/collection/v1/web/ascents/outdoor`; its
+public detail lookup uses ordinary `fetch`.
+Vertical-Life reads the public detail for a confirmed 8a.nu outdoor route, such
+as the [Midnight Lightning route](https://www.8a.nu/crags/bouldering/united-states/camp-4/sectors/unknown-sector-5dd83/routes/midnight-lightning), and
+posts to the observed outdoor ascents endpoint. Its detail `unifiedId` must
+match the tick's climb ID; the payload uses the distinct native `zlaggableId`.
+The detail must include a nonnegative integer `gradeIndex`; it supplies the
+default grade proposal without treating the optional display grade as a
+proposal. `Flash`, `Onsight`, `Redpoint`,
+`Attempt`, and `Repeat` map to `f`, `os`, `rp`, `go`, and `rp` respectively;
+Repeat also sets `repeat: true`. Top-rope uses type `tr` and the mapped outcome
+as its subtype; `tries` is zero for `rp` and `go` (including Repeat), and null
+for `tr`. These observed fields are grounded in the deployed
+[8a.nu ascent client](https://www.8a.nu/_nuxt/XS8-vCgK.js),
+[native detail client](https://www.8a.nu/_nuxt/BRZ_h8ia.js), and
+[ascent form](https://www.8a.nu/_nuxt/vFnqs492.js). The library does not
+perform live validation or submit writes during tests; no live submissions were
+tested. The caller owns sign-in, consent, credential storage, duplicate
+prevention, and storing returned receipts before reporting success. Keep
+TheCrag personal keys read-only; see [its personal logbook section](#personal-thecrag-ascents).
+
+Mountain Project has a route link for manual entry, but no built-in writer.
+There is no built-in writer for Kaya or theCrag. A
+caller with separately verified access can supply a custom `TickProvider`.
+These boundaries do not claim support for unverified write endpoints.
 
 The [OpenBeta tick schema](https://github.com/OpenBeta/openbeta-graphql/blob/develop/src/graphql/schema/Tick.gql)
 and [tick form](https://github.com/OpenBeta/open-tacos/blob/develop/src/components/users/TickForm.tsx)

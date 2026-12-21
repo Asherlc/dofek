@@ -1,4 +1,4 @@
-import type { CatalogueProviderId } from "./contracts.ts";
+import { type CatalogueProviderId, catalogueProviderSchema } from "./contracts.ts";
 
 export interface ClimbTick {
   climbId: string;
@@ -15,6 +15,10 @@ export interface TickProvider {
   routeUrl(externalId: string): string | null;
   post?(tick: ClimbTick): Promise<string>;
 }
+
+type TickPostResult =
+  | { providerId: CatalogueProviderId; status: "fulfilled"; value: string }
+  | { providerId: CatalogueProviderId; status: "rejected"; reason: unknown };
 
 export class MountainProjectTicks implements TickProvider {
   readonly providerId = "mountain-project";
@@ -44,5 +48,33 @@ export class ClimbingTicks {
     if (!provider) throw new Error("Tick provider is not configured.");
     if (!provider.post) throw new Error("This provider requires manual entry.");
     return provider.post(tick);
+  }
+
+  async postAll(
+    tick: Omit<ClimbTick, "climbId">,
+    climbIds: Partial<Record<CatalogueProviderId, string>>,
+  ): Promise<TickPostResult[]> {
+    const providerIds = [
+      ...new Set([
+        ...this.#providers.map((provider) => provider.providerId),
+        ...catalogueProviderSchema.options.filter((providerId) =>
+          Object.hasOwn(climbIds, providerId),
+        ),
+      ]),
+    ];
+
+    return Promise.all(
+      providerIds.map(async (providerId): Promise<TickPostResult> => {
+        try {
+          const climbId = Object.hasOwn(climbIds, providerId) ? climbIds[providerId] : undefined;
+          if (!climbId?.trim()) throw new Error("A provider-specific climb ID is required.");
+          const value = await this.post(providerId, { ...tick, climbId });
+          if (!value.trim()) throw new Error("Tick provider returned no saved tick ID.");
+          return { providerId, status: "fulfilled", value };
+        } catch (reason) {
+          return { providerId, status: "rejected", reason };
+        }
+      }),
+    );
   }
 }
