@@ -136,7 +136,12 @@ export class ActivityVisibilityRepository extends BaseRepository {
               ),
               'hex'
             ) AS membership_key
-          FROM fitness.v_activity_group a
+          -- ClickHouse determines requested dates, so Postgres authorizes all history.
+          FROM fitness.activity_groups_in_window(
+            ${this.userId}::uuid,
+            '-infinity'::date,
+            'infinity'::date
+          ) a
           WHERE a.user_id = ${this.userId}::uuid
             ${this.timestampAccessPredicate(sql`a.started_at`, accessWindow)}`,
     );
