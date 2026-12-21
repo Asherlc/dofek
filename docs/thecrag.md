@@ -142,7 +142,7 @@ selects one search mode for each new lookup. Configure it through Infisical.
 
 | Setting | Search behavior |
 | --- | --- |
-| Unset or `browser` | Query the website's JSON autocomplete endpoint `/api/lookup/node` without an application key or user cookies. This unofficial endpoint can reject anonymous requests. |
+| Unset or `browser` | Query the website's JSON autocomplete endpoint `/api/lookup/node`. The worker uses Node fetch and has no browser session. Anonymous requests can fail. |
 | `{"environment":"production","applicationKey":"..."}` | Use the [documented route facet search](https://www.thecrag.com/article/API) with the application's `X-CData-Key` header on search and detail requests. |
 | `disabled` | Skip theCrag catalogue queries. Personal logbook sync continues independently. |
 
@@ -159,8 +159,15 @@ the world ancestor, keep matching route IDs, then read
 `/api/node/id/{id}?show=ancestors`. An existing route ID skips name search.
 Autocomplete can return multiple routes and areas with the same name. Treat
 discovery as incomplete. The lookup contract comes from the unofficial client.
-On 2026-12-21 an anonymous lookup returned HTTP 403 and the documented sandpit
-host did not resolve here. The application key path was tested with fixtures.
+
+The browser adapter uses [same-origin credentials](https://developer.mozilla.org/en-US/docs/Web/API/Request/credentials).
+On 2026-12-21, a signed-in search on `https://www.thecrag.com` returned
+HTTP 200 for autocomplete and five route details. Omitting credentials on
+the same page returned HTTP 400 for autocomplete. The [Dofek worker](../src/climbing-catalogue-sources.ts)
+runs separately from the page. Its anonymous Node request received HTTP 403
+from Cloudflare. Signing into the website does not authenticate the worker.
+
+The documented sandpit host did not resolve here. The application key path was tested with fixtures.
 Verify the facet response format with an approved key before relying on it.
 
 The [worker's provider wrapper](../src/climbing-catalogue-sources.ts) counts

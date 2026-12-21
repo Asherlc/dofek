@@ -33,7 +33,7 @@ describe("TheCragCatalogueAdapter", () => {
     expect(request).toHaveBeenCalledOnce();
     expect(request).toHaveBeenCalledWith(
       "https://www.thecrag.com/api/node/id/42?show=ancestors",
-      expect.objectContaining({ method: "GET", redirect: "error" }),
+      expect.objectContaining({ method: "GET", redirect: "error", credentials: "same-origin" }),
     );
     expect(result).toMatchObject({
       complete: true,
@@ -63,6 +63,9 @@ describe("TheCragCatalogueAdapter", () => {
     expect(lookup.origin).toBe("https://sandpit.thecrag.com");
     expect(lookup.searchParams.get("ancestor")).toBe("7546063");
     expect(lookup.searchParams.get("page-size")).toBe("25");
+    expect(request.mock.calls.every(([, init]) => init?.credentials === "same-origin")).toBe(true);
+    expect(request.mock.calls.every(([, init]) => init?.redirect === "error")).toBe(true);
+    expect(request.mock.contexts.every((receiver) => receiver === undefined)).toBe(true);
     expect(result.candidates.map(({ externalId }) => externalId)).toEqual(["42"]);
     expect(result.complete).toBe(false);
   });
@@ -116,6 +119,8 @@ describe("TheCragCatalogueAdapter", () => {
     expect(String(request.mock.calls[1]?.[0])).toBe(
       "https://sandpit.thecrag.com/api/node/id/42?show=ancestors",
     );
+    expect(request.mock.calls.map(([, init]) => init?.credentials)).toEqual(["omit", "omit"]);
+    expect(request.mock.calls.every(([, init]) => init?.redirect === "error")).toBe(true);
     expect(result.candidates.map(({ externalId }) => externalId)).toEqual(["42"]);
   });
 
@@ -143,5 +148,6 @@ describe("TheCragCatalogueAdapter", () => {
     expect(String(request.mock.calls[0]?.[0])).toBe(
       "https://www.thecrag.com/api/node/id/42?show=ancestors",
     );
+    expect(request.mock.calls[0]?.[1]).toMatchObject({ credentials: "omit", redirect: "error" });
   });
 });

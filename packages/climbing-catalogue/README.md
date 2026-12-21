@@ -65,11 +65,16 @@ Choose one adapter from `@dofek/climbing-catalogue/thecrag`. Both use the
 `thecrag` provider ID and accept `{ request, environment }`.
 
 - `TheCragCatalogueAdapter` uses the [website's JSON autocomplete endpoint](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/research/api.md).
-  Use a credential-free request function for anonymous search. Anonymous
-  requests can fail with HTTP 403.
+  Both autocomplete and route details use [same-origin credentials](https://developer.mozilla.org/en-US/docs/Web/API/Request/credentials).
+  On a signed-in page at `https://www.thecrag.com`, pass the browser's
+  `fetch` as `request` and select `environment: "production"`. The browser
+  manages the session. A page on another origin or a Node process cannot
+  inherit that login. Outside the page, supply a request function bound
+  to an authorized session. Anonymous requests can fail.
 - `TheCragApiCatalogueAdapter` uses [theCrag's documented facet search](https://www.thecrag.com/article/API)
   with a route filter and fuzzy name matching. Supply a request function that
   adds the approved application key in `X-CData-Key` on every request.
+  This adapter sets `credentials: "omit"` for both search and details.
 
 Select `"sandpit"` or `"production"` explicitly. Check the provider's access
 terms for the selected endpoints. Neither adapter retries via the other.

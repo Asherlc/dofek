@@ -113,7 +113,11 @@ describe("catalogue source composition", () => {
       expect(String(fetchFn.mock.calls[0]?.[0])).toContain(
         mode === "browser" ? "/api/lookup/node?" : "/fuzzy-search/",
       );
-      expect(fetchFn.mock.calls.every(([, init]) => init?.credentials === "omit")).toBe(true);
+      expect(
+        fetchFn.mock.calls.every(
+          ([, init]) => init?.credentials === (mode === "api" ? "omit" : "same-origin"),
+        ),
+      ).toBe(true);
       for (const [, init] of fetchFn.mock.calls)
         expect(new Headers(init?.headers).get("X-CData-Key")).toBe(hasKey ? "key=key" : null);
     },

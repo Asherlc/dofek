@@ -162,8 +162,10 @@ describe("personal theCrag logbook", () => {
   });
   it("rejects invalid keys, pagination and timestamps before dispatch", async () => {
     const fetchFn = vi.fn<typeof fetch>();
-    expect(() => new TheCragLogbookClient(fetchFn, "invalid\nkey")).toThrow(/key/);
+    for (const invalidKey of ["invalid\nkey", "secret\r\n", "secret\u007f", "secret\u0100"])
+      expect(() => new TheCragLogbookClient(fetchFn, invalidKey)).toThrow(TheCragAccessError);
     expect(() => new TheCragLogbookClient(fetchFn, "  ")).toThrow(TheCragAccessError);
+    expect(() => new TheCragLogbookClient(fetchFn, "key\tvalueé")).not.toThrow();
     // Plain JavaScript callers can omit a required constructor argument.
     expect(() => Reflect.construct(TheCragLogbookClient, [fetchFn])).toThrow(TheCragAccessError);
     const client = new TheCragLogbookClient(fetchFn, "test-key");

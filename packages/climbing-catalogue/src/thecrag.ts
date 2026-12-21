@@ -1,4 +1,3 @@
-import { validateHeaderValue } from "node:http";
 import { z } from "zod";
 import {
   type CatalogueCandidate,
@@ -31,6 +30,16 @@ const routeDetail = z.object({
 });
 const routeDetailEnvelope = z.object({ data: routeDetail });
 
+function hasValidHeaderValueCharacters(value: string): boolean {
+  // Match Node's HTTP header-value byte range: HTAB, visible ASCII, and Latin-1.
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code !== 0x09 && !(code >= 0x20 && code <= 0x7e) && !(code >= 0x80 && code <= 0xff))
+      return false;
+  }
+  return true;
+}
+
 export class TheCragCatalogueError extends Error {
   readonly reason: "http" | "transport" | "invalid_response";
   readonly status: number | null;
@@ -44,6 +53,7 @@ export class TheCragCatalogueError extends Error {
 /** Route discovery through theCrag JSON endpoints. */
 export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
   readonly providerId = "thecrag" as const;
+  protected readonly credentials: "same-origin" | "omit" = "same-origin";
   readonly #request: typeof fetch;
   readonly #origin: string;
 
@@ -58,11 +68,12 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
   async #get(url: URL): Promise<unknown> {
     let response: Response;
     try {
-      response = await this.#request(url.href, {
+      const request = this.#request;
+      response = await request(url.href, {
         method: "GET",
         redirect: "error",
         cache: "no-store",
-        credentials: "omit",
+        credentials: this.credentials,
         headers: { Accept: "application/json" },
       });
     } catch (error) {
@@ -157,6 +168,8 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
 
 /** theCrag lookup using caller-authorized application API access. */
 export class TheCragApiCatalogueAdapter extends TheCragCatalogueAdapter {
+  protected override readonly credentials = "omit";
+
   protected override lookupUrl(name: string, origin: string): URL | null {
     if (name === "." || name === "..") return null;
     const safeName = encodeURIComponent(name);
@@ -215,9 +228,7 @@ export class TheCragLogbookClient {
         null,
         "Paste your personal API key from theCrag Settings > API Keys.",
       );
-    try {
-      validateHeaderValue("X-CData-Key", `key=${key}`);
-    } catch {
+    if (!hasValidHeaderValueCharacters(key)) {
       throw new TheCragAccessError(
         null,
         "Your personal API key contains invalid characters. Copy it again from theCrag Settings > API Keys.",
