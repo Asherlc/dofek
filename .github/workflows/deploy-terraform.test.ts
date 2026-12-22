@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -84,6 +84,9 @@ it("requires a successful matching Terraform deployment to skip a routine apply"
     const digest = /^digest=([a-f0-9]{64})$/m.exec(first)?.[1];
     if (!digest) throw new Error("Missing infrastructure digest");
     expect(check(digest, "success")).toContain("apply=false");
+    mkdirSync(join(cwd, "deploy/activity-search-legacy"), { recursive: true });
+    track("deploy/activity-search-legacy/main.tf", "# independent legacy root");
+    expect(check(digest, "success")).toContain("apply=false");
     expect(check(digest, "success", "192.0.2.2")).toContain("apply=true");
     expect(check("a".repeat(64), "success")).toContain("apply=true");
     expect(check(digest, "pending")).toContain("apply=true");
@@ -158,4 +161,78 @@ it("re-verifies server receipt ownership before releasing it after a failed prio
   expect(releaseStep.if).toContain("env.SERVER_DEPLOYMENT_ID != ''");
   expect(releaseStep.if).toContain("steps.execute.outputs.started != 'true'");
   expect(releaseStep.if).not.toContain("steps.prior.outputs.verified");
+});
+
+it("blocks routine Terraform when state is unreadable or contains indexed activity-search resources", () => {
+  const script = workflowStep(workflow, "terraform", "activity_search_state");
+  const run = (state: string, status = 0) =>
+    spawnSync("bash", ["-euo", "pipefail", "-c", `terraform() { [ "$1 $2" = "state list" ] || return 2; [ "$STATE_STATUS" = 0 ] || return "$STATE_STATUS"; printf '%s\\n' "$STATE"; }; export -f terraform; ${script}`], {
+      encoding: "utf8",
+      env: { ...process.env, STATE: state, STATE_STATUS: String(status) },
+    });
+
+  expect(run("cloudflare_record.example").status).toBe(0);
+  for (const resource of [
+    'aiven_opensearch_user.activity_search["read"]',
+    'aiven_opensearch_acl_rule.activity_search["erase"]',
+    'opensearch_index.activity_search',
+    'infisical_secret.activity_search_uri["write"]',
+    "data.aiven_opensearch.activity_search",
+  ]) {
+    const result = run(resource);
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).not.toContain(resource);
+  }
+  expect(run("", 1).status).not.toBe(0);
+});
+
+it("keeps the legacy root protected and rejects routine state overlap before execution", () => {
+  const legacyRoot = readFileSync("deploy/activity-search-legacy/main.tf", "utf8");
+  const legacy = readFileSync("deploy/activity-search-legacy/activity-search.tf", "utf8");
+  const steps = parse(readFileSync(workflow, "utf8")).jobs.terraform.steps;
+  const guardIndex = steps.findIndex((step: { id?: string }) => step.id === "activity_search_state");
+  const executeIndex = steps.findIndex((step: { id?: string }) => step.id === "execute");
+  expect(legacyRoot).toContain('name = "dofek-activity-search-legacy"');
+  expect(legacyRoot).not.toMatch(/provider\s+"aiven"/);
+  expect(legacyRoot).not.toMatch(/data\s+"aiven_opensearch"/);
+  expect(legacy).toContain("import {");
+  expect(legacy).toContain('resource "infisical_secret" "activity_search_uri"');
+  expect((legacy.match(/prevent_destroy\s*=\s*true/g) ?? []).length).toBe(2);
+  expect(lstatSync("deploy/activity-search-legacy/activity-search.tf").isSymbolicLink()).toBe(false);
+  expect(guardIndex).toBeGreaterThanOrEqual(0);
+  expect(executeIndex).toBeGreaterThan(guardIndex);
+});
+
+it("refuses a restored historical activity-search file before primary initialization", () => {
+  const script = workflowStep(workflow, "terraform", "source");
+  const cwd = mkdtempSync(join(tmpdir(), "terraform-old-search-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  try {
+    git("init", "--initial-branch=main");
+    git("config", "user.name", "Terraform test");
+    git("config", "user.email", "terraform@example.test");
+    mkdirSync(join(cwd, "deploy"));
+    writeFileSync(join(cwd, "deploy/main.tf"), "# approved");
+    writeFileSync(join(cwd, "deploy/activity-search.tf"), "# historical root");
+    git("add", "deploy");
+    git("commit", "-m", "historical activity search");
+    const sha = git("rev-parse", "HEAD");
+    const result = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_REF: "refs/heads/main", GITHUB_SHA: sha, SOURCE_SHA: sha },
+    });
+    expect(result.status).not.toBe(0);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it("keeps activity search providers and credentials outside routine deployment", () => {
+  const workflowText = readFileSync(workflow, "utf8");
+  const primaryRoot = readFileSync("deploy/main.tf", "utf8");
+  const primaryLock = readFileSync("deploy/.terraform.lock.hcl", "utf8");
+  expect(workflowText).not.toContain("AIVEN_TOKEN");
+  expect(primaryRoot).not.toMatch(/aiven\/aiven|opensearch-project\/opensearch/);
+  expect(primaryLock).not.toMatch(/registry\.terraform\.io\/(aiven\/aiven|opensearch-project\/opensearch)/);
 });

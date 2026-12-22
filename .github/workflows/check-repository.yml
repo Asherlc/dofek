@@ -282,7 +282,10 @@ jobs:
       - name: Initialize tflint plugins
         run: tflint --init
       - name: Run tflint
-        run: tflint --format compact
+        run: |
+          for root in . activity-search-legacy; do
+            (cd "$root" && tflint --config "$GITHUB_WORKSPACE/deploy/.tflint.hcl" --format compact)
+          done
 
   sherif:
     name: Sherif
@@ -375,13 +378,15 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TF_PLUGIN_CACHE_DIR }}
-          key: terraform-provider-v1-${{ runner.os }}-${{ hashFiles('deploy/.terraform.lock.hcl') }}
+          key: terraform-provider-v1-${{ runner.os }}-${{ hashFiles('deploy/.terraform.lock.hcl', 'deploy/activity-search-legacy/.terraform.lock.hcl') }}
           restore-keys: terraform-provider-v1-${{ runner.os }}-
       - run: |
           mkdir -p "$TF_PLUGIN_CACHE_DIR"
-          cd deploy
-          terraform init -backend=false
-          terraform validate
+          for root in deploy deploy/activity-search-legacy; do
+            cd "$GITHUB_WORKSPACE/$root"
+            terraform init -backend=false -lockfile=readonly
+            terraform validate
+          done
 
   check-dns-records:
     name: DNS Record Coverage

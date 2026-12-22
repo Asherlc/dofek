@@ -1,5 +1,11 @@
 # Production Incident Baseline
 
+## 2026-12-22 (UTC) — Activity-search Terraform apply failed after service power-off
+
+- **Symptoms and evidence.** `terraform apply -input=false -auto-approve -lock-timeout=5m` in [release 51162717015, job 158013450375](https://github.com/Asherlc/dofek/actions/runs/51162717015/job/158013450375) failed first with `HEAD healthcheck failed`. The primary apply refreshed optional index and user resources while the service was powered off after its trial.
+- **Impact and status.** The web rollout failed. The proposed split is pending verified state handoff; no production changes were made. Preserve the existing erasure path.
+- **Follow-up.** Complete the verified offline state handoff and review the no-destroy plan and exact inventory before merge. See the [state handoff gate](../deploy/README.md#state-handoff-gate).
+
 ## 2026-12-21 (UTC) — Activity metric source setup timing unresolved
 
 - **Symptoms and evidence.** Activity Detail's first chart load waits for source

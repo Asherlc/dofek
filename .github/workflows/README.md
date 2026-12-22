@@ -32,6 +32,17 @@ These are labels, not folders or hidden workflows.
 
 ## Workflow validation
 
+Routine [Terraform deployment](deploy-terraform.yml) rejects a restored
+historical `deploy/activity-search.tf` before initialization and checks the
+primary HCP workspace state before plan/apply. A failed or unreadable state
+inventory blocks the routine path. Repository checks validate and lint the
+primary and frozen legacy roots offline; those checks do not authorize a state
+transfer or an Aiven action. The separate activity-search
+state handoff, evidence, rollback, and release-freeze gates are documented in
+the [deployment runbook](../../deploy/README.md#state-handoff-gate). Keep the
+legacy root frozen and do not merge the transition until its authorized
+operator handoff is proven.
+
 The [repository check](check-repository.yml) builds Actionlint from the
 pinned commit of [upstream PR 654](https://github.com/rhysd/actionlint/pull/654).
 The [1.7.12 release rejects the concurrency queue field](https://github.com/rhysd/actionlint/issues/657).

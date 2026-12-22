@@ -16,7 +16,7 @@ locals {
   }
 }
 
-# Authentication comes from the existing Terraform workflow's Infisical session.
+# AIVEN_TOKEN is for isolated search management only.
 provider "aiven" {}
 
 import {

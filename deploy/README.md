@@ -489,7 +489,12 @@ and deployment workflows:
 
 ### Activities search
 
-`activity-search.tf` adopts the existing `dofek/dofek-opensearch` service.
+The normal `deploy` root no longer owns activity search or requests
+`AIVEN_TOKEN`. Search resources remain in the `dofek` HCP state until the
+authorized handoff. The planned destination is `dofek-activity-search-legacy`, which is frozen pending
+the verified state handoff below. The legacy root retains the existing imported
+service, index, ACL resources, and credential ownership.
+
 The index receives canonical activity titles from the analytics worker. The web
 service ranks matches in OpenSearch and checks current ownership, visibility,
 and history access before returning activity cards.
@@ -509,6 +514,32 @@ and [OpenSearch index ACLs](https://aiven.io/docs/products/opensearch/concepts/a
 The [Aiven Go client](https://pkg.go.dev/github.com/aiven/go-client-codegen/handler/project#ProjectHandler.ProjectServicePlanSpecsGet)
 lists the roles accepted by the service plan endpoint.
 
+#### State handoff gate
+
+Do not merge until the authorized operator handoff is complete and reviewed.
+Freeze releases and all activity-search writers, including old release reruns.
+Capture encrypted snapshots and lineage/serial metadata for source workspace
+`dofek` and planned destination `dofek-activity-search-legacy`. Work only from
+verified offline copies. Using same-address `terraform state mv`, transfer and
+inventory every activity-search
+instance: `aiven_opensearch.activity_search`,
+`data.aiven_opensearch.activity_search`,
+`aiven_opensearch_acl_config.activity_search`, the index template and index,
+all three `aiven_opensearch_user.activity_search[...]` instances, all three
+`aiven_opensearch_acl_rule.activity_search[...]` instances, and all three
+`infisical_secret.activity_search_uri[...]` instances. Reconcile the exact
+source and destination address inventories. Verify the destination state is
+persisted before updating the source, and preserve unrelated source resources.
+Verify neither plan destroys or replaces resources. Never use `terraform state rm`,
+force a state push, or run a live apply for this transfer. Stop and fail closed
+if snapshots, lineage, serials, resource inventory, ownership, or rollback
+evidence are uncertain. Before merge, review the exact source and destination
+address inventories and a no-destroy plan. Keep the legacy root frozen. For
+rollback, retain the release freeze and restore only from the verified encrypted
+source snapshot into an isolated review copy, then reconcile lineage, serial,
+and the complete address inventory again. Never force-push a state or use a live
+workspace as a rollback experiment.
+
 Before setting `ACTIVITY_SEARCH_ENABLED=true` in Infisical production, verify
 the scoped credentials with synthetic activity documents. Check ranked search,
 replayed updates, account erasure through the index's segment statistics, and
@@ -518,6 +549,9 @@ The scheduled analytics worker starts the history backfill on its next
 publication. Search becomes available after the initial backfill completes.
 Keep both erasure credentials configured while the service holds activity data,
 including periods when search and publishing are paused.
+
+Terraform state refactors must preserve object identity and state ownership;
+follow HashiCorp's [state refactoring guidance](https://developer.hashicorp.com/terraform/language/state/refactor).
 
 Public place lookup on Activities uses `GEOAPIFY_API_KEY` in Infisical
 production. The environment renderer passes it to the web service. Verify
