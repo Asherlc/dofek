@@ -166,7 +166,13 @@ export async function signStoredImages(
 ) {
   try {
     const comparisonStart = performance.now();
-    const images = await consolidateActivityImageCopies(result.images, deps.readImage);
+    let originalReadMs = 0;
+    const images = await consolidateActivityImageCopies(result.images, async (objectKey) => {
+      const readStart = performance.now();
+      const bytes = await deps.readImage(objectKey);
+      originalReadMs += performance.now() - readStart;
+      return bytes;
+    });
     const afterComparison = performance.now();
     const comparisonMs = afterComparison - comparisonStart;
     const signedImages = await Promise.all(
@@ -180,6 +186,7 @@ export async function signStoredImages(
         memberLookupMs: context.memberLookupMs,
         imageRecordsMs: context.imageRecordsMs,
         comparisonMs,
+        originalReadMs,
         signingMs: performance.now() - afterComparison,
       });
     }

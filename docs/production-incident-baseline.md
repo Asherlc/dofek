@@ -587,6 +587,19 @@ After release, compare aggregate durations and counts for that fixed label by me
   has been applied, so the delay may recur.
 - **Follow-up.** `sync.syncStatus` now records bounded per-call phase timings (`lookupMs`, `progressMs`, `invalidateMs`, and normalized `status`) in the slow-request summary, omitting unattempted fields and excluding identifiers, user data, provider names, error messages, and progress values. See the [status handler](../packages/server/src/routers/sync.ts) and [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests). At the next occurrence, compare the two calls against shared setup and siblings.
 
+## 2026-12-21 (UTC) — Slow activity photo comparison
+
+Sanitized `activity.images.timing` logs recorded 19 successful procedure timings
+and seven slow comparisons, from 636.71 to 1937.84 ms. Seven separate HTTP
+completions, two batches and five singles, ran from 17:22:20 to 18:16:59 UTC.
+They cannot be mapped to a screen or device. Users may have waited longer for
+initial photos, though the logs do not establish what they saw. The cause
+within comparison time remains unresolved. The new `originalReadMs` field is
+the cumulative measurement for actual image reads. After release, subtract it
+from inclusive `comparisonMs` to estimate remaining processing and scheduling
+time. Read time is elapsed wait and can include scheduling. Image processing
+may still dominate.
+
 ## 2026-12-17 (UTC) — Slow activity image member lookup
 
 - **Evidence and impact.** Native thumbnail and detail photo waits were observed
@@ -45218,6 +45231,12 @@ on recurrence. The cause and frequency remain open.
 - **Measurement.** The anonymous queue-write window now includes compressed payload bytes inserted into `sample_chunks` by append transactions with successful SQLite page measurements. The synthetic controlled comparison retained the same chunk count and compressed payload total while measuring fewer SQLite pages with one notification transaction. This is diagnostic evidence only. It does not change batching or durability. See the [WHOOP queue-write diagnostics](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics).
 - **Follow-up and limitation.** After release, compare compressed bytes per measured append transaction with WAL pages per measured append transaction in one report. These values do not include checkpoint or main-database writes. They do not establish physical device bytes or the warning's cause.
 
+## 2026-12-21 (UTC) — Activity stream read scanned unselected daily temperature history
+
+- **Evidence and impact.** Axiom recorded an Activity Detail batch at 17:22:32 UTC lasting 3,844 ms on Dec 21. `activity.stream` took 2,081 ms, including 16 ms of queue time, with 1,877 ms from query execution to response headers. The matching ClickHouse query log recorded 1,913 ms and 87,136,364 bytes read. Processor records showed two unnecessary daily-history timestamp scans despite the outer SQL filter being false. The controlled synthetic fixture measured 2,102,852 bytes before the fix and 132 bytes after it, with the expected power point returned.
+- **Cause and fix.** `getStream` included the daily temperature history SQL arm when skin temperature was not selected. It now adds that arm only when skin temperature is selected. See the [implementation](../packages/server/src/repositories/clickhouse-activity-sensor-store.ts) and [integration regression](../packages/server/src/repositories/activity-metric-sources-repository.integration.test.ts).
+- **Validation and follow-up.** The focused integration suite passed 22 tests and the unit/client suites passed 77 tests. This does not establish that the full Activity Detail delay is eliminated or that the change has been released. After release, compare `activity.chart_read` `queryMs` with matching ClickHouse query logs.
+
 ## 2026-12-22 (UTC) — WHOOP cleanup fixture blocked the npm workflow PR
 
 - **Evidence and impact.** [CI on #3842](https://github.com/Asherlc/dofek/actions/runs/50980470802/job/157390317600) failed in Test WHOOP Expo bridge in Simulator. The Xcode report for the ExpoWhoopBle-Unit-BridgeTests scheme first reported “Uploader reconciliation did not become idle before body removal failure setup”. The next test threw a missing Sentry app.state error and left cleanup expectations unwaited. No app impact is known.
@@ -45229,3 +45248,14 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** The Dec 21 Axiom slow-request summary recorded a 4,259 ms request. Baseline, trends and insights started 41 ms in and finished at 2,032, 2,793 and 4,254 ms. The server wrote headers only after insights finished. The visible waits were interrupted after 1–2 seconds, before those completions, so no faster actual visit or exact paint time is established. There is no client/server request join.
 - **Change and synthetic validation.** `insights.compute` now uses the existing individual-query link. The deferred synthetic test failed before the route change because only one request was made instead of two. After the change, it confirmed trends, baseline and status arrived while insights was pending, then confirmed the synthetic insights server error propagated after release. The focused mobile link suite passed. See the [mobile tRPC link](../packages/mobile/lib/trpc-links.ts) and [link regression test](../packages/mobile/lib/trpc-links.test.ts).
 - **Limitation and follow-up.** The synthetic result proves request independence, not a production latency saving. After release, compare mobile Overview section-wait aggregates with server timing windows in Axiom, treating them as approximate.
+
+## 2026-12-22 (UTC) — npm release skipped after a concurrent merge
+
+- **Evidence and impact.** [CI for #3842](https://github.com/Asherlc/dofek/actions/runs/51108198399) passed. In [the npm release](https://github.com/Asherlc/dofek/actions/runs/51116014828), “Confirm the tested commit is current” logged “A newer commit is on main” after #3846 merged. Publication and tagging were skipped despite a green workflow. The [version job](https://github.com/Asherlc/dofek/actions/runs/51116015247) deferred further bumps while packages remained unpublished.
+- **Cause and fix.** Independent checkouts of main required a quiet branch through CI and the native build. Pin versioning, native preparation and publishing to the successful push commit and verify ancestry and artifact identity. Defer stale manifest changes to the newer version run.
+- **Follow-up.** Verify the publish and tag steps individually, then check npm and the next version PR. Registry access and trusted publisher validation remain separate prerequisites.
+
+## 2026-12-22 (UTC) — Knip misidentified the npm registry query
+
+- **Evidence and impact.** [Check the full project](https://github.com/Asherlc/dofek/actions/runs/51128866774/job/157894205012) ran pnpm knip and reported “Unlisted binaries (1)” for view in release-npm.yml, blocking #3855.
+- **Cause and fix.** The installed Knip pnpm resolver treats unrecognized subcommands as external binaries. Scope the public registry setting to the pnpm lookup process. Verify the live range lookup plus full and production Knip checks. No dependency or lint exemption is required.
