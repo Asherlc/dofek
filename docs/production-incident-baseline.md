@@ -1,5 +1,14 @@
 # Production Incident Baseline
 
+## 2026-12-21 — Automatic npm releases stalled
+
+- **CI validation.** [Unit Tests on PR #3842](https://github.com/Asherlc/dofek/actions/runs/50960180950/job/157321125684) failed in `pnpm exec vitest run --project unit --coverage` with `bash: line 37: /dev/stdout: No such device or address`. On Linux, Bash could not reopen the Node child process output socket for appending. A local Linux reproduction failed with that path and passed with a regular file. The tests now use a temporary output file, matching [GitHub Actions step outputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-output-parameter). This blocked validation of the repair and did not affect running applications.
+- **Impact.** At diagnosis, npm had only three of the 16 versions in [version PR #3347](https://github.com/Asherlc/dofek/pull/3347). Newer climbing changes were unavailable to npm consumers.
+- **Registry failure.** In [run 49664354390](https://github.com/Asherlc/dofek/actions/runs/49664354390), `pnpm release:npm:publish` encountered an OIDC exchange HTTP 404 and then `[E404] 404 Not Found - PUT https://registry.npmjs.org/@dofek%2foura-ble`. [Oura package settings](https://www.npmjs.com/package/@dofek/oura-ble/access) showed an expired trusted publisher for `Asherlc/dofek` and `release-npm.yml`. The expired entry was removed. Recreating the connection required a second security-key confirmation.
+- **Build failure.** At `3c14e8877`, [Verify public packages](https://github.com/Asherlc/dofek/actions/runs/50937514465) failed running `lerna run build --stream` with `SyntaxError: The requested module 'minimatch' does not provide an export named 'minimatch'`. The workspace forced 3.1.4 over Lerna 10.1.3’s declared 11.0.8. [Version discovery](https://github.com/Asherlc/dofek/actions/runs/50937513669) masked the same failure as an empty change set.
+- **Repair and validation.** Restored Lerna’s declared dependency and propagated discovery failures through both workflows. [Lerna 10.1.3](https://github.com/lerna/lerna/blob/v10.1.3/libs/core/src/lib/describe-ref.ts) used [git describe without --tags](https://git-scm.com/docs/git-describe), which ignored lightweight release tags, so new annotated tags mark the commits introducing each version. In an isolated clone all 16 tags resolved to `8881b2a1e`. A second run preserved them and Lerna selected 11 packages for the next patch, including climbing-catalogue.
+- **Recovery.** Confirm the replacement Oura connection and complete its [first trusted publish within two days](https://docs.npmjs.com/trusted-publishers/). Verify the 13 outstanding versions and tags before running [version discovery](../.github/workflows/version-npm.yml) again on green main.
+
 ## 2026-12-20 (UTC) — Terraform Apply lacked Linux AMD64 provider checksums
 
 - **Impact and evidence.** Release was held after [Terraform Apply run 50661343648, job 156325243342](https://github.com/Asherlc/dofek/actions/runs/50661343648/job/156325243342) failed during `terraform apply -input=false -auto-approve -lock-timeout=5m`. The first fatal error was `Required plugins are not installed`. Follow-up runs [50682349654](https://github.com/Asherlc/dofek/actions/runs/50682349654) and [50688501982](https://github.com/Asherlc/dofek/actions/runs/50688501982) remained held by pending publication `8709063937`.
@@ -584,6 +593,19 @@ After release, compare aggregate durations and counts for that fixed label by me
 - **Remaining risk.** These timings help diagnose future delays. No mitigation
   has been applied, so the delay may recur.
 - **Follow-up.** `sync.syncStatus` now records bounded per-call phase timings (`lookupMs`, `progressMs`, `invalidateMs`, and normalized `status`) in the slow-request summary, omitting unattempted fields and excluding identifiers, user data, provider names, error messages, and progress values. See the [status handler](../packages/server/src/routers/sync.ts) and [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests). At the next occurrence, compare the two calls against shared setup and siblings.
+
+## 2026-12-21 (UTC) — Slow activity photo comparison
+
+Sanitized `activity.images.timing` logs recorded 19 successful procedure timings
+and seven slow comparisons, from 636.71 to 1937.84 ms. Seven separate HTTP
+completions, two batches and five singles, ran from 17:22:20 to 18:16:59 UTC.
+They cannot be mapped to a screen or device. Users may have waited longer for
+initial photos, though the logs do not establish what they saw. The cause
+within comparison time remains unresolved. The new `originalReadMs` field is
+the cumulative measurement for actual image reads. After release, subtract it
+from inclusive `comparisonMs` to estimate remaining processing and scheduling
+time. Read time is elapsed wait and can include scheduling. Image processing
+may still dominate.
 
 ## 2026-12-17 (UTC) — Slow activity image member lookup
 
@@ -45215,3 +45237,15 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) reported an iPhone storage warning during queue saves on Dec 20 at 21:31 UTC on build `d0a95e6c5`. A separate anonymous Dec 21 snapshot cannot be attributed to that warning. User impact, frequency, and cause remain unknown.
 - **Measurement.** The anonymous queue-write window now includes compressed payload bytes inserted into `sample_chunks` by append transactions with successful SQLite page measurements. The synthetic controlled comparison retained the same chunk count and compressed payload total while measuring fewer SQLite pages with one notification transaction. This is diagnostic evidence only. It does not change batching or durability. See the [WHOOP queue-write diagnostics](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics).
 - **Follow-up and limitation.** After release, compare compressed bytes per measured append transaction with WAL pages per measured append transaction in one report. These values do not include checkpoint or main-database writes. They do not establish physical device bytes or the warning's cause.
+
+## 2026-12-21 (UTC) — Activity stream read scanned unselected daily temperature history
+
+- **Evidence and impact.** Axiom recorded an Activity Detail batch at 17:22:32 UTC lasting 3,844 ms on Dec 21. `activity.stream` took 2,081 ms, including 16 ms of queue time, with 1,877 ms from query execution to response headers. The matching ClickHouse query log recorded 1,913 ms and 87,136,364 bytes read. Processor records showed two unnecessary daily-history timestamp scans despite the outer SQL filter being false. The controlled synthetic fixture measured 2,102,852 bytes before the fix and 132 bytes after it, with the expected power point returned.
+- **Cause and fix.** `getStream` included the daily temperature history SQL arm when skin temperature was not selected. It now adds that arm only when skin temperature is selected. See the [implementation](../packages/server/src/repositories/clickhouse-activity-sensor-store.ts) and [integration regression](../packages/server/src/repositories/activity-metric-sources-repository.integration.test.ts).
+- **Validation and follow-up.** The focused integration suite passed 22 tests and the unit/client suites passed 77 tests. This does not establish that the full Activity Detail delay is eliminated or that the change has been released. After release, compare `activity.chart_read` `queryMs` with matching ClickHouse query logs.
+
+## 2026-12-22 (UTC) — WHOOP cleanup fixture blocked the npm workflow PR
+
+- **Evidence and impact.** [CI on #3842](https://github.com/Asherlc/dofek/actions/runs/50980470802/job/157390317600) failed in Test WHOOP Expo bridge in Simulator. The Xcode report for the ExpoWhoopBle-Unit-BridgeTests scheme first reported “Uploader reconciliation did not become idle before body removal failure setup”. The next test threw a missing Sentry app.state error and left cleanup expectations unwaited. No app impact is known.
+- **Cause and fix.** Both tests depended on a timed idle check and replacing the shared upload directory to force a cleanup error. The check could expire before cleanup even began. The source of the missing app.state error remains unconfirmed. Each bridge test supplies a failing body-removal operation on its own module. Restore normal file removal before checking that configuration stays blocked until cleanup succeeds.
+- **Follow-up.** Check both tests in Simulator and monitor subsequent runs for independent Sentry cache failures.
