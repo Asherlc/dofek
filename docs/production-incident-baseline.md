@@ -4,11 +4,14 @@
 
 - **Symptoms and evidence.** Activity Detail's first chart load waits for source
   choices or an error on web and mobile; cached chart data remains usable.
-  Axiom recorded one `activity.metricSources` procedure at 2,238 ms, including
-  462 ms before enqueue, 0.038 ms queue wait, and 1,771 ms after admission.
-  The pre-enqueue interval is not attributed. The affected event had no stage
-  timings; the observed `origin/main` code had route-only window timing. No user impact
-  beyond the observed wait is established.
+  A sanitized Axiom `dofek-logs` event for `dofek-web` `trpc.slow_request` at
+  2026-12-21 17:22:26.582 UTC recorded `activity.metricSources` at 2,238 ms.
+  Its first `clickhouseReads` entry had `offsetMs: 462`, `waitMs: 0.038`, and
+  `postAdmissionMs: 1,771`. No matching sampled spans were found. The event has
+  no revision label; nearby build signal `b1a7471a9` is not event revision
+  evidence. Original main had route-only timing
+  ([source](https://github.com/Asherlc/dofek/blob/26957e5bd23dbbdf7b74803616f2f2ad00b44d43/packages/server/src/trpc-timing.ts#L174)).
+  User impact beyond the observed wait is unknown.
 - **Cause.** Unresolved. Evidence does not attribute the wait to identity
   resolution, the owned sensor window, hardware lookup, v2 ancestry/log-session
   work, or synchronous source-tree construction. This is separate from the
