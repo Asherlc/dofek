@@ -45279,3 +45279,9 @@ on recurrence. The cause and frequency remain open.
 
 - **Evidence and impact.** [Check the full project](https://github.com/Asherlc/dofek/actions/runs/51128866774/job/157894205012) ran pnpm knip and reported “Unlisted binaries (1)” for view in release-npm.yml, blocking #3855.
 - **Cause and fix.** The installed Knip pnpm resolver treats unrecognized subcommands as external binaries. Scope the public registry setting to the pnpm lookup process. Verify the live range lookup plus full and production Knip checks. No dependency or lint exemption is required.
+
+## 2026-12-22 (UTC) — pnpm range lookup blocked publication
+
+- **Evidence and impact.** [Publish job](https://github.com/Asherlc/dofek/actions/runs/51139909306/job/157942594907) stopped in Check for newer npm versions. The first error was “[ERR_PNPM_PACKAGE_NOT_FOUND] No matching version found for @dofek/climbing-catalogue@>0.1.6”. Publication and tagging were skipped.
+- **Cause and fix.** The local launcher returned E404, but the pinned pnpm 11.17.0 executable returned its own range diagnostic. Accept only the no-match diagnostic for the specific package and range. Other lookup failures still stop the release.
+- **Validation and follow-up.** The pinned executable passed the live inventory and rejected an older climbing-catalogue version. Check the next publish and tag steps. Recheck the diagnostic when upgrading pnpm.
