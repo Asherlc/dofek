@@ -21,9 +21,6 @@ final class WhoopBleBackgroundUploader: NSObject {
     private var lastSubmission: [WhoopUploadStream: Date] = [:]
     private var firstArrival: [WhoopUploadStream: Date] = [:]
     private var reconciling = false
-    #if DEBUG && !SWIFT_PACKAGE
-    var isReconciliationIdleForBridgeTests: Bool { queue.sync { !reconciling } }
-    #endif
     private var rerun = false
     private var wantsPartial = false
     private var wantsActiveRefresh = false
@@ -96,7 +93,7 @@ final class WhoopBleBackgroundUploader: NSObject {
                 // Capture identities to clear before store.configure purges them.
                 rotatedIdentities = try cancelOwnedTasks()
                 active.removeAll(); submitted.removeAll(); authRetriedEpoch.removeAll()
-                try removeBodies()
+                try WhoopUploadBody.removeAll(in: directory)
             }
             try store.configure(binding)
             if changed && existingBinding != nil {
@@ -170,12 +167,20 @@ final class WhoopBleBackgroundUploader: NSObject {
         }
     }
 
-    func disable(cutoff: Date? = nil, onStage: WhoopCleanupStageHandler = { _ in }) throws {
+    func disable(
+        cutoff: Date? = nil,
+        removeBodies: (URL) throws -> Void = WhoopUploadBody.removeAll,
+        onStage: WhoopCleanupStageHandler = { _ in }
+    ) throws {
         onStage(WhoopCleanupStage("uploader_queue_wait"))
-        try queue.sync { try disableLocked(cutoff: cutoff, onStage: onStage) }
+        try queue.sync { try disableLocked(cutoff: cutoff, removeBodies: removeBodies, onStage: onStage) }
     }
 
-    private func disableLocked(cutoff: Date? = nil, onStage: WhoopCleanupStageHandler) throws {
+    private func disableLocked(
+        cutoff: Date? = nil,
+        removeBodies: (URL) throws -> Void = WhoopUploadBody.removeAll,
+        onStage: WhoopCleanupStageHandler
+    ) throws {
         lastUploadOutcome = nil
         metrics.resetReservations()
         token = nil; headers = [:]; blocked.removeAll()
@@ -199,7 +204,7 @@ final class WhoopBleBackgroundUploader: NSObject {
         try store.purge(onStage: onStage)
         telemetry.logPurged(purgedIdentities, previousDiagnosticId: previousDiagnosticId)
         onStage(WhoopCleanupStage("uploader_remove_bodies"))
-        try removeBodies()
+        try removeBodies(directory)
     }
 
     func purge(cutoff: Date) throws {
@@ -398,11 +403,6 @@ final class WhoopBleBackgroundUploader: NSObject {
         if reportToSentry { reportError(reportedError) }
     }
     private func identity(_ batch: WhoopStoredBatch) -> String { batch.generation + "." + batch.id }
-    private func removeBodies() throws {
-        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-            try FileManager.default.removeItem(at: file)
-        }
-    }
     private static func iso(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
 }
 

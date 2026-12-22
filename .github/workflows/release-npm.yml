@@ -127,17 +127,43 @@ jobs:
       - name: Tag published packages
         if: steps.current.outputs.should_release == 'true'
         run: |
+          set -eo pipefail
+          # Assign before the loop: process substitution hides a failing Lerna or
+          # jq, which would otherwise look like "nothing left to tag". The
+          # `location` field from `lerna list --json` is the package path.
+          TAGS=$(
+            pnpm exec lerna list --json --loglevel silent |
+              jq -r '.[] | "\(.name)@\(.version)|\(.location)"'
+          )
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           CREATED_TAGS=()
-          while read -r TAG; do
-            [ -n "$TAG" ] || continue
+          while read -r ENTRY; do
+            [ -n "$ENTRY" ] || continue
+            TAG="${ENTRY%%|*}"
+            LOCATION="${ENTRY##*|}"
+            REL_PATH="${LOCATION#"$GITHUB_WORKSPACE"/}"
             if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
               continue
             fi
-            git tag "$TAG"
+            VERSION="${TAG##*@}"
+            # Find the commit that introduced this manifest version. Requires
+            # the full history checked out (fetch-depth: 0 above).
+            HISTORY=$(git log --first-parent --format=%H -- "$REL_PATH/package.json")
+            COMMIT=""
+            while read -r REVISION; do
+              [ -n "$REVISION" ] || break
+              ROOT_VERSION=$(git show "$REVISION:$REL_PATH/package.json" | jq -er '.version')
+              [ "$ROOT_VERSION" = "$VERSION" ] || break
+              COMMIT="$REVISION"
+            done <<< "$HISTORY"
+            if [ -z "$COMMIT" ]; then
+              echo "No commit found that introduced $VERSION in $REL_PATH/package.json." >&2
+              exit 1
+            fi
+            git tag -a "$TAG" -m "Release $TAG" "$COMMIT"
             CREATED_TAGS+=("refs/tags/$TAG")
-          done < <(pnpm exec lerna list --json --loglevel silent | jq -r '.[] | "\(.name)@\(.version)"')
+          done <<< "$TAGS"
           if [ "${#CREATED_TAGS[@]}" -eq 0 ]; then
             echo "All package versions are already tagged."
           else
