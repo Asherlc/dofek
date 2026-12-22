@@ -23,7 +23,7 @@ extension WhoopBleModule {
                 currentCacheWritePages = { uploader.sqliteCacheWritePages }
                 telemetry.record("uploader_disable")
                 let cutoff = UserDefaults.standard.object(forKey: Self.deviceErasureCutoffKey) as? Date
-                try uploader.disable(cutoff: cutoff) { nextStage in
+                try uploader.disable(cutoff: cutoff, removeBodies: self.removeUploadBodies) { nextStage in
                     telemetry.record(
                         nextStage.name,
                         attributes: nextStage.attributes,

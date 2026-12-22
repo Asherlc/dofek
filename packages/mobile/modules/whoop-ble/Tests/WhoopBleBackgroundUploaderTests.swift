@@ -30,10 +30,10 @@ final class WhoopBleBackgroundUploaderTests: XCTestCase {
         wait(for: [occupied], timeout: 5)
         DispatchQueue.global().async {
             do {
-                try uploader.disable { stage in
+                try uploader.disable(onStage: { stage in
                     stages.append(stage)
                     if stage.name == "uploader_queue_wait" { waiting.fulfill() }
-                }
+                })
             } catch { XCTFail("Unexpected cleanup error: \(error)") }
             cleaned.fulfill()
         }
@@ -69,7 +69,7 @@ extension WhoopBleBackgroundUploaderTests {
         let cutoff = Date(timeIntervalSince1970: 1_800_000_000)
         let stages = CleanupStageRecorder()
 
-        try uploader.disable(cutoff: cutoff) { stages.append($0) }
+        try uploader.disable(cutoff: cutoff, onStage: { stages.append($0) })
         try assertUploaderCutoffStageOrder(stages.snapshot)
         try store.configure(WhoopUploadBinding(userId: "alice", serverURL: "https://example.com"))
         try store.append(deviceId: "a", samplesByStream: [.realtime: uploaderCutoffBoundaryRows(cutoff)])

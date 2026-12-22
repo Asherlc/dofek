@@ -124,9 +124,7 @@ extension WhoopBleModuleTests {
         captures.expect(cleanupEventCaptured, matching: "bodies")
         captures.expect(controlEventCaptured, matching: "NativeAttributionControl")
         let (context, module) = try makeModule()
-        let uploader = try module.uploader
-        uploader.setBodyRemovalErrorForBridgeTests(bodyRemovalError)
-        defer { uploader.setBodyRemovalErrorForBridgeTests(nil) }
+        module.removeUploadBodies = { _ in throw bodyRemovalError }
         let blocked = expectation(description: "BLE queue occupied during disable failure")
         let release = DispatchSemaphore(value: 0)
         module.connectionManager.bleQueue.async {
@@ -176,9 +174,8 @@ extension WhoopBleModuleTests {
     func testCleanupFailureKeepsConfigurationFencedUntilSuccessfulRetry() async throws {
         let (context, module) = try makeModule()
         let uploader = try module.uploader
-        uploader.setBodyRemovalErrorForBridgeTests(bodyRemovalError)
+        module.removeUploadBodies = { _ in throw bodyRemovalError }
         defer {
-            uploader.setBodyRemovalErrorForBridgeTests(nil)
             XCTAssertNoThrow(try uploader.disable())
         }
 
@@ -192,7 +189,7 @@ extension WhoopBleModuleTests {
                 token: 'test-session', headers: {}
             })
             """
-        uploader.setBodyRemovalErrorForBridgeTests(nil)
+        module.removeUploadBodies = WhoopUploadBody.removeAll
         let rejectedConfiguration = try await outcome(configure, in: context)
         XCTAssertNotEqual(rejectedConfiguration, "unexpected success")
         module.connectionManager.syncOnBleQueue { XCTAssertTrue(module.captureSuspended) }
