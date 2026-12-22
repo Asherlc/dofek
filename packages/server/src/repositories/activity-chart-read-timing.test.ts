@@ -76,6 +76,18 @@ afterEach(() => {
 });
 
 describe("activity chart ClickHouse timing", () => {
+  it("does not log zone metadata when a zone read kind is passed for context", async () => {
+    const log = info();
+    await run("activity.heartRateContext", () =>
+      measureActivityChartRead(async () => {
+        vi.advanceTimersByTime(13);
+      }, "default"),
+    );
+    expect(log.mock.calls).toStrictEqual([
+      ["activity.chart_read", { procedure: "activity.heartRateContext", durationMs: 13 }],
+    ]);
+  });
+
   it("times the default zone path through the ClickHouse store", async () => {
     const log = info();
     const zoneRow = {
