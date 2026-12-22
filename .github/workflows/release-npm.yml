@@ -118,15 +118,44 @@ jobs:
           pnpm release:npm:build
           pnpm release:npm:test
 
+      - name: Check for newer npm versions
+        id: versions
+        run: |
+          set -eo pipefail
+          PACKAGES_TSV=$(
+            pnpm exec lerna list --json --loglevel silent |
+              jq -r '.[] | [.name,.version] | @tsv'
+          )
+          while IFS=$'\t' read -r NAME VERSION; do
+            [ -n "$NAME" ] || continue
+            if OUTPUT=$(pnpm view "$NAME@>$VERSION" version --registry=https://registry.npmjs.org/ 2>&1); then
+              echo "A newer stable version of $NAME is already published; deferring this release."
+              echo "superseded=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            else
+              STATUS=$?
+              if ! grep -q 'E404' <<< "$OUTPUT"; then
+                echo "Unable to check published versions for $NAME:" >&2
+                echo "$OUTPUT" >&2
+                exit "$STATUS"
+              fi
+            fi
+          done <<< "$PACKAGES_TSV"
+
       # Version bumps reach main through the reviewed pull request opened by
       # "Version npm Packages". Publishing is a no-op for any package whose
       # version is already on the registry.
       - name: Publish packages
+        if: steps.versions.outputs.superseded != 'true'
         env:
           NPM_CONFIG_PROVENANCE: "true"
-        run: pnpm release:npm:publish
+        run: |
+          # pnpm reads GITHUB_SHA for provenance; use the checked out release commit.
+          SHA=$(git rev-parse HEAD)
+          env GITHUB_SHA="$SHA" pnpm release:npm:publish
 
       - name: Tag published packages
+        if: steps.versions.outputs.superseded != 'true'
         run: |
           set -eo pipefail
           # Assign before the loop: process substitution hides a failing Lerna or

@@ -51,8 +51,11 @@ The automatic path is:
 4. After the version pull request merges and `CI` succeeds again,
    `.github/workflows/release-npm.yml` uses the same commit for the native
    build and publication. It builds every package in `lerna.json`,
-   runs the public-package unit suite, and publishes with
-   `pnpm --recursive publish`. Private application workspaces are skipped.
+   runs the public-package unit suite, and checks for newer stable releases
+   with a [registry version range](https://docs.npmjs.com/cli/view/).
+   If a package already has a higher stable version, the run skips publication
+   and tagging to protect the [`latest` tag](https://docs.npmjs.com/cli/dist-tag/).
+   Otherwise, `pnpm --recursive publish` publishes missing public versions.
 5. npm authenticates the publish job with a short-lived GitHub OIDC credential
    and automatically records provenance. No npm write token is stored in
    GitHub. After a successful publish, the workflow creates and pushes only the
@@ -72,9 +75,12 @@ considers annotated tags by default. The workflow creates
 introducing each manifest version. This keeps changes made during a delayed
 publication eligible for the next version PR. To verify the build revision,
 compare the SHA in the release run's `oura-ble-ios-<sha>` artifact name with
-the triggering CI commit. Check [npm provenance](https://docs.npmjs.com/generating-provenance-statements)
-for the publishing workflow. A [workflow_run event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
-can have a newer default-branch SHA than the tested checkout.
+the triggering CI commit. A [workflow_run event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
+can have a newer default-branch SHA than the tested checkout. The publish
+command passes the verified checkout SHA to the [provenance generator](https://github.com/npm/cli/blob/latest/workspaces/libnpmpublish/lib/provenance.js)
+as `GITHUB_SHA` for that process only. The source digest in
+[npm provenance](https://docs.npmjs.com/generating-provenance-statements)
+should match the build revision.
 
 ### Recovering a failed release
 

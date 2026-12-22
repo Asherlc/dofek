@@ -1,12 +1,14 @@
 import { describe, it, expect } from "vitest";
 import { makeAheadFixture, run, workflowStep } from "./npm-release.test-helpers.ts";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const releaseStep = workflowStep(".github/workflows/release-npm.yml", "publish", "Tag published packages");
 const currentStep = workflowStep(".github/workflows/release-npm.yml", "publish", "current");
+const versionsStep = workflowStep(".github/workflows/release-npm.yml", "publish", "versions");
+const publishStep = workflowStep(".github/workflows/release-npm.yml", "publish", "Publish packages");
 
 describe("release-npm tag step", () => {
   it("accepts a tested commit behind an unrelated origin/main update", () => {
@@ -133,5 +135,54 @@ describe("release-npm tag step", () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe("release-npm publication gates", () => {
+  it("uses the checked out commit for pnpm provenance", () => {
+    const directory = mkdtempSync(join(tmpdir(), "npm-provenance-"));
+    const pnpm = join(directory, "pnpm");
+    try {
+      writeFileSync(pnpm, '#!/bin/sh\nprintf "sha=%s\\nargs=%s\\n" "$GITHUB_SHA" "$*"\n');
+      chmodSync(pnpm, 0o755);
+      const testedSha = "tested-release-sha";
+      const result = run(
+        publishStep,
+        [
+          `export PATH='${directory}':"$PATH"`,
+          `export GITHUB_SHA=outer-workflow-sha TESTED_SHA=${testedSha}`,
+          'git() { [ "$1 $2" = "rev-parse HEAD" ] && printf "%s\\n" "$TESTED_SHA"; }',
+        ].join("\n"),
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain(`sha=${testedSha}`);
+      expect(result.stdout).toContain("args=release:npm:publish");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("defers when a package version above the manifest version is published", () => {
+    const result = run(versionsStep, [
+      'pnpm() { if [ "$1 $2 $3 $4" = "exec lerna list --json" ]; then printf \'[{"name":"@dofek/example","version":"1.2.3"}]\\n\'; elif [ "$1" = view ]; then [ "$2" = "@dofek/example@>1.2.3" ] || return 9; return 0; fi; }',
+    ].join("\n"));
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("superseded=true");
+  });
+
+  it("continues when the registry has no higher matching version", () => {
+    const result = run(versionsStep, [
+      'pnpm() { if [ "$1 $2 $3 $4" = "exec lerna list --json" ]; then printf \'[{"name":"example","version":"1.2.3"}]\\n\'; elif [ "$1" = view ]; then echo E404; return 1; fi; }',
+    ].join("\n"));
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("superseded=true");
+  });
+
+  it("fails when the registry query fails for a reason other than E404", () => {
+    const result = run(versionsStep, [
+      'pnpm() { if [ "$1 $2 $3 $4" = "exec lerna list --json" ]; then printf \'[{"name":"example","version":"1.2.3"}]\\n\'; elif [ "$1" = view ]; then echo ERR_PNPM_FETCH_500 >&2; return 1; fi; }',
+    ].join("\n"));
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(result.stdout).not.toContain("superseded=true");
   });
 });
