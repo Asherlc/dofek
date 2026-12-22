@@ -1,5 +1,13 @@
 # Production Incident Baseline
 
+## 2026-12-21 — Automatic npm releases stalled
+
+- **Impact.** At diagnosis, npm had only three of the 16 versions in [version PR #3347](https://github.com/Asherlc/dofek/pull/3347). Newer climbing changes were unavailable to npm consumers.
+- **Registry failure.** In [run 49664354390](https://github.com/Asherlc/dofek/actions/runs/49664354390), `pnpm release:npm:publish` encountered an OIDC exchange HTTP 404 and then `[E404] 404 Not Found - PUT https://registry.npmjs.org/@dofek%2foura-ble`. [Oura package settings](https://www.npmjs.com/package/@dofek/oura-ble/access) showed an expired trusted publisher for `Asherlc/dofek` and `release-npm.yml`. The expired entry was removed. Recreating the connection required a second security-key confirmation.
+- **Build failure.** At `3c14e8877`, [Verify public packages](https://github.com/Asherlc/dofek/actions/runs/50937514465) failed running `lerna run build --stream` with `SyntaxError: The requested module 'minimatch' does not provide an export named 'minimatch'`. The workspace forced 3.1.4 over Lerna 10.1.3’s declared 11.0.8. [Version discovery](https://github.com/Asherlc/dofek/actions/runs/50937513669) masked the same failure as an empty change set.
+- **Repair and validation.** Restored Lerna’s declared dependency and propagated discovery failures through both workflows. Lerna ignored lightweight release tags, so new annotated tags mark the commits introducing each version. In an isolated clone all 16 tags resolved to `8881b2a1e`. A second run preserved them and Lerna selected 11 packages for the next patch, including climbing-catalogue.
+- **Recovery.** Confirm the replacement Oura connection and complete its [first trusted publish within two days](https://docs.npmjs.com/trusted-publishers/). Verify the 13 outstanding versions and tags before running [version discovery](../.github/workflows/version-npm.yml) again on green main.
+
 ## 2026-12-20 (UTC) — Terraform Apply lacked Linux AMD64 provider checksums
 
 - **Impact and evidence.** Release was held after [Terraform Apply run 50661343648, job 156325243342](https://github.com/Asherlc/dofek/actions/runs/50661343648/job/156325243342) failed during `terraform apply -input=false -auto-approve -lock-timeout=5m`. The first fatal error was `Required plugins are not installed`. Follow-up runs [50682349654](https://github.com/Asherlc/dofek/actions/runs/50682349654) and [50688501982](https://github.com/Asherlc/dofek/actions/runs/50688501982) remained held by pending publication `8709063937`.

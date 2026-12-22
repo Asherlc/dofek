@@ -52,6 +52,22 @@ requires a package to exist before its trusted publisher can be configured
 ([npm trusted publishing](https://docs.npmjs.com/trusted-publishers/),
 [`npm trust`](https://docs.npmjs.com/cli/v11/commands/npm-trust/)).
 
+### Release-tag provenance
+
+Lerna uses [git describe](https://git-scm.com/docs/git-describe), which
+considers annotated tags by default. The workflow creates
+[annotated tags](https://git-scm.com/docs/git-tag) on the first-parent commit
+introducing each manifest version. This keeps changes made during a delayed
+publication eligible for the next version PR. Use
+[npm provenance](https://docs.npmjs.com/generating-provenance-statements)
+to identify the actual build revision.
+
+### Recovering a failed release
+
+If npm rejects the OIDC token exchange, check the affected package’s trusted
+publisher status. An expired connection must be recreated and
+[validated by publishing within two days](https://docs.npmjs.com/trusted-publishers/).
+
 A failed registry upload is recoverable with `workflow_dispatch` on
 `release-npm.yml`: pnpm publishes workspace versions that are not yet in the
 registry, and the tagging step is a no-op for versions already tagged. It does

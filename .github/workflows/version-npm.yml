@@ -112,6 +112,7 @@ jobs:
           steps.open_pr.outputs.exists != 'true'
         id: changed
         run: |
+          set -eo pipefail
           # A merged version bump reaches main before "Release npm Packages" has
           # published it. Both workflows start from the same CI run, so without
           # this guard `lerna changed` could open a second bump on top of the first.
@@ -138,9 +139,10 @@ jobs:
             echo "$PENDING"
             exit 0
           fi
-          # `lerna changed` exits non-zero to mean "nothing changed", which is a
-          # normal outcome here rather than a failure.
-          CHANGED_PACKAGES=$(pnpm exec lerna changed --json --loglevel silent) || CHANGED_PACKAGES='[]'
+          # `lerna list --since` is equivalent to `lerna changed` here, but exits
+          # zero with an empty array when nothing changed, so a real failure must
+          # not be swallowed by a catch-all.
+          CHANGED_PACKAGES=$(pnpm exec lerna list --since --json --loglevel silent)
           if [ "$(jq 'length' <<< "$CHANGED_PACKAGES")" -eq 0 ]; then
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
             echo "No package changes since the last release."
