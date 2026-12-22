@@ -331,8 +331,10 @@ When a pool is available, zero `poolIdleAtStart` and positive
 measurements. The unsampled slow event also includes numeric `checkoutMs`,
 `handoffSchedulingMs`, and `freshConnection` (1 or 0). Checkout duration runs
 from immediately before the explicit pool checkout call until its continuation
-resumes. Handoff scheduling measures from the pool's `acquire` event until that
-same continuation resumes, so it is included in checkout. The time before
+resumes, including when checkout rejects. `freshConnection` (1 new, 0 reused)
+and handoff scheduling are available only after a client is assigned. Handoff
+measures from the pool's `acquire` event until that same continuation resumes,
+so it is included in checkout. The time before
 `acquire` cannot overlap handoff scheduling. Event loop activity may overlap
 either interval. `durationMs - checkoutMs` is the post-checkout remainder,
 including query execution, result parsing, and other lookup overhead. A fresh

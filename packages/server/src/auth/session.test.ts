@@ -448,6 +448,27 @@ describe("session", () => {
       });
     });
 
+    it("logs slow pool checkout rejection with exact timing and initial pool counts", async () => {
+      let now = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      const pool = new Pool();
+      const failure = new Error("synthetic checkout failure");
+      vi.spyOn(pool, "connect").mockImplementation(async () => {
+        now = 141;
+        throw failure;
+      });
+
+      await expect(lookupSession({ ...mockDb, $client: pool }, "synthetic")).rejects.toBe(failure);
+
+      expect(loggerMocks.info).toHaveBeenCalledExactlyOnceWith("session.slow_lookup", {
+        durationMs: 141,
+        checkoutMs: 141,
+        eventLoopActiveMs: expect.any(Number),
+        poolIdleAtStart: 0,
+        poolWaitingAtStart: 0,
+      });
+    });
+
     it("keeps fresh connection state isolated across concurrent acquisitions and clears it on reuse", async () => {
       let now = 0;
       vi.spyOn(performance, "now").mockImplementation(() => now);

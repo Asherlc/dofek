@@ -91,10 +91,15 @@ async function lookupWithPool(
 ): Promise<z.infer<typeof sessionRowSchema>[]> {
   observePool(pool);
   const checkoutStartedAt = performance.now();
-  const client = await pool.connect();
-  const resumedAt = performance.now();
+  let client: PoolClient;
+  let resumedAt: number;
+  try {
+    client = await pool.connect();
+  } finally {
+    resumedAt = performance.now();
+    timing.checkoutMs = resumedAt - checkoutStartedAt;
+  }
   const acquired = acquiredAt.get(client);
-  timing.checkoutMs = resumedAt - checkoutStartedAt;
   if (acquired !== undefined) timing.handoffSchedulingMs = resumedAt - acquired;
   timing.freshConnection = Number(freshClients.has(client));
   let discard = true;
