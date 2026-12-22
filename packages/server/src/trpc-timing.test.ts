@@ -75,6 +75,56 @@ describe("TrpcTiming", () => {
     },
   );
 
+  it("serializes named activity metric timings without inputs or unrelated path data", () => {
+    const timing = new TrpcTiming();
+    const privateSentinel = "synthetic-private-activity-id";
+    const suppliedActivityTiming = {
+      identityResolutionMs: 11,
+      sensorWindowMs: 22,
+      joinedWindow: true as const,
+      hardwareMs: 33,
+      ancestryMs: 44,
+      logSessionsMs: 55,
+      sourceTreeMs: 66,
+      privateActivityId: privateSentinel,
+    };
+    const state: ProcedureTiming = {
+      path: "activity.metricSources",
+      startedAt: Date.now(),
+      isQuery: true,
+      timing,
+      clickhouseReads: [{ offsetMs: 3, waitMs: 5, postAdmissionMs: 7 }],
+      activityMetricSources: suppliedActivityTiming,
+    };
+    const unrelated: ProcedureTiming = {
+      path: "activity.stream",
+      startedAt: state.startedAt,
+      isQuery: true,
+      timing,
+      activityMetricSources: { identityResolutionMs: 9 },
+    };
+    timing.procedureStarted(state);
+    timing.recordProcedure(state, true);
+    timing.procedureStarted(unrelated);
+    timing.recordProcedure(unrelated, true);
+    timing.finish(state.startedAt, 1000);
+
+    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
+    const procedures = JSON.parse(String(record?.procedures));
+    expect(procedures[0].activityMetricSources).toEqual({
+      identityResolutionMs: 11,
+      sensorWindowMs: 22,
+      joinedWindow: true,
+      hardwareMs: 33,
+      ancestryMs: 44,
+      logSessionsMs: 55,
+      sourceTreeMs: 66,
+    });
+    expect(procedures[0].clickhouseReads).toEqual([{ offsetMs: 3, waitMs: 5, postAdmissionMs: 7 }]);
+    expect(procedures[1]).not.toHaveProperty("activityMetricSources");
+    expect(JSON.stringify(record)).not.toContain(privateSentinel);
+  });
+
   it("serializes numeric weekListV2 timing for a slow real calendar page", async () => {
     vi.useFakeTimers();
     const database = makeDatabase();

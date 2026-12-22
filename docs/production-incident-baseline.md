@@ -1,5 +1,26 @@
 # Production Incident Baseline
 
+## 2026-12-21 (UTC) — Activity metric source setup timing unresolved
+
+- **Symptoms and evidence.** Activity Detail's first chart load waits for source
+  choices or an error on web and mobile; cached chart data remains usable.
+  Axiom recorded one `activity.metricSources` procedure at 2,238 ms, including
+  462 ms before enqueue, 0.038 ms queue wait, and 1,771 ms after admission.
+  The pre-enqueue interval is not attributed. The affected event had no stage
+  timings; the observed `origin/main` code had route-only window timing. No user impact
+  beyond the observed wait is established.
+- **Cause.** Unresolved. Evidence does not attribute the wait to identity
+  resolution, the owned sensor window, hardware lookup, v2 ancestry/log-session
+  work, or synchronous source-tree construction. This is separate from the
+  activity rotation path.
+- **Measurement.** Add optional numeric, caller-local timings to the existing
+  completed `activity.metricSources` slow procedure record. Keep first-read
+  offset and ClickHouse queue fields independent; omit stages that did not run.
+  Preserve errors and measure failed waits. No inputs or identifiers are added.
+- **Follow-up.** After confirmed release, compare equivalent slow events,
+  counts, first-read offset, stage timings, joins, queue wait, and residual.
+  Measurements do not claim a latency improvement.
+
 ## 2026-12-21 — Automatic npm releases stalled
 
 - **CI validation.** [Unit Tests on PR #3842](https://github.com/Asherlc/dofek/actions/runs/50960180950/job/157321125684) failed in `pnpm exec vitest run --project unit --coverage` with `bash: line 37: /dev/stdout: No such device or address`. On Linux, Bash could not reopen the Node child process output socket for appending. A local Linux reproduction failed with that path and passed with a regular file. The tests now use a temporary output file, matching [GitHub Actions step outputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-output-parameter). This blocked validation of the repair and did not affect running applications.

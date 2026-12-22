@@ -9,7 +9,11 @@ import type { RangeDays } from "../lib/date-window.ts";
 import { timestampStringSchema } from "../lib/typed-sql.ts";
 import { logger } from "../logger.ts";
 import type { ActivityRow } from "../models/activity.ts";
-import { activeProcedure } from "../trpc-timing.ts";
+import {
+  type ActivitySensorWindowTiming,
+  activeProcedure,
+  measureActivityMetricSourcesStage,
+} from "../trpc-timing.ts";
 import type {
   ActivityListItem,
   ActivitySearchTiming,
@@ -515,7 +519,9 @@ export class ActivityRepository extends BaseRepository {
   async getMetricSources(activityId: string, responseVersion: 1 | 2 = 1) {
     const window = await this.findSensorWindow(activityId);
     if (!window) throw activityNotFoundError();
-    const hardware = await this.#sensorRepository.getHardware(window);
+    const hardware = await measureActivityMetricSourcesStage("hardwareMs", () =>
+      this.#sensorRepository.getHardware(window),
+    );
     const store = this.#requireSensorStore("metric sources");
     return this.#sensorRepository.getMetricSources(store, window, hardware, responseVersion);
   }
@@ -576,22 +582,30 @@ export class ActivityRepository extends BaseRepository {
       return await entry.window;
     } finally {
       const timing = activeProcedure.getStore();
+      let activityWindowTiming: ActivitySensorWindowTiming | undefined;
       if (timing?.path === "activity.route") {
         timing.activityRoute ??= {};
-        const activityRoute = timing.activityRoute;
+        activityWindowTiming = timing.activityRoute;
+      } else if (timing?.path === "activity.metricSources") {
+        timing.activityMetricSources ??= {};
+        activityWindowTiming = timing.activityMetricSources;
+      }
+      if (activityWindowTiming) {
         const finishedAt = performance.now();
         const windowStartedAt = entry.windowStartedAt;
         if (windowStartedAt === undefined) {
-          activityRoute.identityResolutionMs = Math.round(finishedAt - callerStartedAt);
+          activityWindowTiming.identityResolutionMs = Math.round(finishedAt - callerStartedAt);
         } else {
           if (!joinedDuringWindowRead) {
-            activityRoute.identityResolutionMs = Math.round(windowStartedAt - callerStartedAt);
+            activityWindowTiming.identityResolutionMs = Math.round(
+              windowStartedAt - callerStartedAt,
+            );
           }
-          activityRoute.sensorWindowMs = Math.round(
+          activityWindowTiming.sensorWindowMs = Math.round(
             finishedAt - Math.max(callerStartedAt, windowStartedAt),
           );
         }
-        if (joinedWindow) activityRoute.joinedWindow = true;
+        if (joinedWindow) activityWindowTiming.joinedWindow = true;
       }
     }
   }

@@ -42,11 +42,20 @@ export interface PmcChartTiming {
 
 const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
 
-interface ActivityRouteTiming {
+export interface ActivitySensorWindowTiming {
   identityResolutionMs?: number;
   sensorWindowMs?: number;
   joinedWindow?: true;
 }
+
+interface ActivityMetricSourcesTiming extends ActivitySensorWindowTiming {
+  hardwareMs?: number;
+  ancestryMs?: number;
+  logSessionsMs?: number;
+  sourceTreeMs?: number;
+}
+
+type ActivityMetricSourcesStage = "hardwareMs" | "ancestryMs" | "logSessionsMs";
 
 export interface ProcedureTiming {
   path: string;
@@ -59,10 +68,26 @@ export interface ProcedureTiming {
   foodByDate?: { settingsMs?: number; entriesMs?: number; nutritionMs?: number };
   weekListV2?: WeekListV2Timing;
   pmcChart?: PmcChartTiming;
-  activityRoute?: ActivityRouteTiming;
+  activityRoute?: ActivitySensorWindowTiming;
+  activityMetricSources?: ActivityMetricSourcesTiming;
 }
 
 export const activeProcedure = new AsyncLocalStorage<ProcedureTiming>();
+
+export async function measureActivityMetricSourcesStage<T>(
+  field: ActivityMetricSourcesStage,
+  work: () => Promise<T>,
+): Promise<T> {
+  const timing = activeProcedure.getStore();
+  if (timing?.path !== "activity.metricSources") return work();
+  const startedAt = performance.now();
+  try {
+    return await work();
+  } finally {
+    timing.activityMetricSources ??= {};
+    timing.activityMetricSources[field] = Math.round(performance.now() - startedAt);
+  }
+}
 
 interface CompletedProcedure {
   state: ProcedureTiming;
@@ -172,6 +197,18 @@ export class TrpcTiming {
         weekListV2: state.weekListV2,
         pmcChart: state.pmcChart,
         activityRoute: state.path === "activity.route" ? state.activityRoute : undefined,
+        activityMetricSources:
+          state.path === "activity.metricSources" && state.activityMetricSources
+            ? {
+                identityResolutionMs: state.activityMetricSources.identityResolutionMs,
+                sensorWindowMs: state.activityMetricSources.sensorWindowMs,
+                joinedWindow: state.activityMetricSources.joinedWindow,
+                hardwareMs: state.activityMetricSources.hardwareMs,
+                ancestryMs: state.activityMetricSources.ancestryMs,
+                logSessionsMs: state.activityMetricSources.logSessionsMs,
+                sourceTreeMs: state.activityMetricSources.sourceTreeMs,
+              }
+            : undefined,
       })),
     );
   }
