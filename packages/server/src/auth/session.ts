@@ -3,12 +3,33 @@ import { performance } from "node:perf_hooks";
 import { type Span, trace } from "@opentelemetry/api";
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { startEventLoopTiming } from "../lib/event-loop-timing.ts";
 import { executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import { logger } from "../logger.ts";
 
 const SESSION_DURATION_DAYS = 30;
+const observedPools = new WeakSet<Pool>();
+const acquiredAt = new WeakMap<PoolClient, number>();
+const freshClients = new WeakSet<PoolClient>();
+type PoolLookupTiming = {
+  checkoutMs?: number;
+  freshConnection?: number;
+  handoffSchedulingMs?: number;
+};
+
+function observePool(pool: Pool): void {
+  if (observedPools.has(pool)) return;
+  observedPools.add(pool);
+  pool.on("connect", (client) => freshClients.add(client));
+  pool.on("acquire", (client) => acquiredAt.set(client, performance.now()));
+  pool.on("release", (_error, client) => {
+    acquiredAt.delete(client);
+    freshClients.delete(client);
+  });
+}
 
 /** Generate a cryptographically random session token (64 hex chars). */
 function generateSessionToken(): string {
@@ -45,13 +66,14 @@ function startUnsampledTiming(pool?: Pick<Database["$client"], "idleCount" | "wa
   const poolIdleAtStart = pool?.idleCount;
   const poolWaitingAtStart = pool?.waitingCount;
 
-  return (row?: z.infer<typeof sessionRowSchema>) => {
+  return (row?: z.infer<typeof sessionRowSchema>, poolTiming: PoolLookupTiming = {}) => {
     const durationMs = performance.now() - startedAt;
     if (durationMs < 100) return;
     logger.info("session.slow_lookup", {
       durationMs,
       eventLoopActiveMs: performance.eventLoopUtilization(eventLoopStart).active,
       ...(pool ? { poolIdleAtStart, poolWaitingAtStart } : {}),
+      ...poolTiming,
       ...(row
         ? {
             beforeStatementMs: Math.max(0, row.before_statement_ms),
@@ -60,6 +82,38 @@ function startUnsampledTiming(pool?: Pick<Database["$client"], "idleCount" | "wa
         : {}),
     });
   };
+}
+
+async function lookupWithPool(
+  pool: Pool,
+  query: ReturnType<typeof sql>,
+  timing: PoolLookupTiming,
+): Promise<z.infer<typeof sessionRowSchema>[]> {
+  observePool(pool);
+  const checkoutStartedAt = performance.now();
+  const client = await pool.connect();
+  const resumedAt = performance.now();
+  const acquired = acquiredAt.get(client);
+  timing.checkoutMs = resumedAt - checkoutStartedAt;
+  if (acquired !== undefined) timing.handoffSchedulingMs = resumedAt - acquired;
+  timing.freshConnection = Number(freshClients.has(client));
+  let discard = true;
+  let clientError: Error | undefined;
+  const onClientError = (error: Error) => {
+    clientError = error;
+  };
+
+  try {
+    client.on("error", onClientError);
+    const queryDb = drizzle(client);
+    const rows = await executeWithSchema(queryDb, sessionRowSchema, query);
+    if (clientError) throw clientError;
+    discard = false;
+    return rows;
+  } finally {
+    client.removeListener("error", onClientError);
+    client.release(discard ? (clientError ?? true) : undefined);
+  }
 }
 
 /**
@@ -100,31 +154,32 @@ export async function createSession(
  */
 export async function lookupSession(
   db: Pick<Database, "execute"> & {
-    $client?: Pick<Database["$client"], "idleCount" | "waitingCount">;
+    $client?: Pool;
   },
   sessionId: string,
 ): Promise<SessionLookup> {
   const span = trace.getActiveSpan();
   const recordingSpan = span?.isRecording() ? span : undefined;
+  const pool = recordingSpan === undefined ? db.$client : undefined;
+  const poolTiming: PoolLookupTiming = {};
   const recordTiming = recordingSpan
     ? startSessionTiming(recordingSpan)
-    : startUnsampledTiming(db.$client);
+    : startUnsampledTiming(pool);
 
   let row: z.infer<typeof sessionRowSchema> | undefined;
   try {
     // Pre-Execute time can include lock waits for the autocommit lookup.
-    const rows = await executeWithSchema(
-      db,
-      sessionRowSchema,
-      sql`SELECT user_id, created_at, (expires_at > NOW()) AS not_expired,
+    const query = sql`SELECT user_id, created_at, (expires_at > NOW()) AS not_expired,
           (EXTRACT(EPOCH FROM statement_timestamp() - transaction_timestamp()) * 1000)::double precision
             AS before_statement_ms,
           (EXTRACT(EPOCH FROM clock_timestamp() - statement_timestamp()) * 1000)::double precision
             AS statement_elapsed_ms
         FROM fitness.session
         WHERE id = ${sessionId}
-        LIMIT 1`,
-    );
+        LIMIT 1`;
+    const rows = pool
+      ? await lookupWithPool(pool, query, poolTiming)
+      : await executeWithSchema(db, sessionRowSchema, query);
 
     row = rows[0];
     if (!row) return { kind: "rejected", reason: "unrecognized_or_revoked" };
@@ -141,7 +196,7 @@ export async function lookupSession(
     if (!row.not_expired) return { kind: "rejected", reason: "expired" };
     return { authenticatedAt: new Date(row.created_at), kind: "valid", userId: row.user_id };
   } finally {
-    recordTiming(row);
+    recordTiming(row, poolTiming);
   }
 }
 
