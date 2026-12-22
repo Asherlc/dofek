@@ -6,6 +6,7 @@ import { BaseRepository } from "../lib/base-repository.ts";
 import { activityOriginFromColumns } from "../models/activity-origin.ts";
 import { ActivitySourceAttribution } from "../models/activity-source-attribution.ts";
 import { buildActivitySourceTree } from "../models/activity-source-tree.ts";
+import { activeProcedure, measureActivityMetricSourcesStage } from "../trpc-timing.ts";
 import { measureActivityChartRead } from "./activity-chart-read-timing.ts";
 import { listActivityHardware } from "./activity-hardware-repository.ts";
 import { getActivityMetricSources } from "./activity-metric-sources-repository.ts";
@@ -65,7 +66,9 @@ export class ActivitySensorRepository extends BaseRepository {
   }
 
   async getHardware(window: ActivitySensorWindow) {
-    return listActivityHardware(this.db, window);
+    return measureActivityMetricSourcesStage("hardwareMs", () =>
+      listActivityHardware(this.db, window),
+    );
   }
 
   async getMetricSources(
@@ -75,37 +78,51 @@ export class ActivitySensorRepository extends BaseRepository {
     responseVersion: 1 | 2,
   ) {
     if (responseVersion === 1) return getActivityMetricSources(store, window, hardware);
-    const [ancestry] = await this.query(
-      activityDetailRowSchema.pick({
-        primary_activity_id: true,
-        primary_provider_id: true,
-        primary_source_name: true,
-        origin_candidate_member_ids: true,
-        origin_evidence: true,
-        source_external_ids: true,
-        absent_source_external_ids: true,
-      }),
-      sql`SELECT primary_activity_id::text, primary_provider_id, primary_source_name,
-        origin_candidate_member_ids::text[], origin_evidence,
-        source_external_ids, absent_source_external_ids
-      FROM fitness.v_activity WHERE id = ${window.activityId}::uuid AND user_id = ${this.userId}::uuid`,
+    const [ancestry] = await measureActivityMetricSourcesStage("ancestryMs", () =>
+      this.query(
+        activityDetailRowSchema.pick({
+          primary_activity_id: true,
+          primary_provider_id: true,
+          primary_source_name: true,
+          origin_candidate_member_ids: true,
+          origin_evidence: true,
+          source_external_ids: true,
+          absent_source_external_ids: true,
+        }),
+        sql`SELECT primary_activity_id::text, primary_provider_id, primary_source_name,
+          origin_candidate_member_ids::text[], origin_evidence,
+          source_external_ids, absent_source_external_ids
+        FROM fitness.v_activity WHERE id = ${window.activityId}::uuid AND user_id = ${this.userId}::uuid`,
+      ),
     );
     if (!ancestry) throw activityNotFoundError();
-    const sessions = await new ClimbingActivityLogEntryRepository(
-      this.db,
-      this.userId,
-      this.timezone,
-      this.accessWindow,
-    ).getActivityLogSessions([window.activityId]);
-    const sourceTree = buildActivitySourceTree(
-      activityOriginFromColumns(ancestry),
-      ActivitySourceAttribution.fromEntries(
-        ancestry.source_external_ids,
-        ancestry.absent_source_external_ids,
-      ).toSourceLinks(() => undefined),
-      ancestry.origin_evidence,
-      sessions.get(window.activityId) ?? [],
+    const sessions = await measureActivityMetricSourcesStage("logSessionsMs", () =>
+      new ClimbingActivityLogEntryRepository(
+        this.db,
+        this.userId,
+        this.timezone,
+        this.accessWindow,
+      ).getActivityLogSessions([window.activityId]),
     );
+    const timing = activeProcedure.getStore();
+    const treeStartedAt = performance.now();
+    let sourceTree: ReturnType<typeof buildActivitySourceTree>;
+    try {
+      sourceTree = buildActivitySourceTree(
+        activityOriginFromColumns(ancestry),
+        ActivitySourceAttribution.fromEntries(
+          ancestry.source_external_ids,
+          ancestry.absent_source_external_ids,
+        ).toSourceLinks(() => undefined),
+        ancestry.origin_evidence,
+        sessions.get(window.activityId) ?? [],
+      );
+    } finally {
+      if (timing?.path === "activity.metricSources") {
+        timing.activityMetricSources ??= {};
+        timing.activityMetricSources.sourceTreeMs = Math.round(performance.now() - treeStartedAt);
+      }
+    }
     return getActivityMetricSources(store, window, hardware, sourceTree);
   }
 

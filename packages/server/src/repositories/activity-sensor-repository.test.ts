@@ -1,11 +1,13 @@
 import { PgDialect } from "drizzle-orm/pg-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.ts";
-import { activeProcedure } from "../trpc-timing.ts";
+import { ActivitySourceAttribution } from "../models/activity-source-attribution.ts";
+import { activeProcedure, type ProcedureTiming } from "../trpc-timing.ts";
 import * as hardwareRepository from "./activity-hardware-repository.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { ActivitySensorRepository, StreamPoint } from "./activity-sensor-repository.ts";
 import type { ActivitySensorWindow } from "./activity-sensor-types.ts";
+import { ClimbingActivityLogEntryRepository } from "./climbing-activity-log-entry-repository.ts";
 
 const window: ActivitySensorWindow = {
   activityId: "22222222-2222-2222-2222-222222222222",
@@ -14,6 +16,16 @@ const window: ActivitySensorWindow = {
   endedAt: "2026-10-20T13:00:00.000Z",
   providerType: null,
   memberActivityIds: ["22222222-2222-2222-2222-222222222222"],
+};
+
+const emptyAncestry = {
+  primary_activity_id: null,
+  primary_provider_id: null,
+  primary_source_name: null,
+  origin_candidate_member_ids: [],
+  origin_evidence: [],
+  source_external_ids: [],
+  absent_source_external_ids: [],
 };
 
 function makeSensorStore(): ActivitySensorStore {
@@ -61,6 +73,11 @@ function makeSensorRepository(execute = vi.fn().mockResolvedValue([])) {
 }
 
 describe("ActivitySensorRepository", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
   it("maps selected-source stream rows into stream points", async () => {
     const { repository } = makeSensorRepository();
     const sensorStore = makeSensorStore();
@@ -175,7 +192,45 @@ describe("ActivitySensorRepository", () => {
     await expect(repository.getHardware(window)).resolves.toBe(hardware);
 
     expect(listHardware).toHaveBeenCalledExactlyOnceWith(expect.anything(), window);
-    listHardware.mockRestore();
+  });
+
+  it.each([
+    { path: "activity.metricSources", measured: true },
+    { path: "activity.route", measured: false },
+  ] as const)("times hardware only for $path", async ({ path, measured }) => {
+    vi.useFakeTimers();
+    const { repository } = makeSensorRepository();
+    const hardware = { items: [], power: [] };
+    vi.spyOn(hardwareRepository, "listActivityHardware").mockImplementation(async () => {
+      vi.advanceTimersByTime(11);
+      return hardware;
+    });
+    const state: ProcedureTiming = { path, startedAt: Date.now(), isQuery: true };
+
+    await expect(activeProcedure.run(state, () => repository.getHardware(window))).resolves.toBe(
+      hardware,
+    );
+    expect(state.activityMetricSources).toEqual(measured ? { hardwareMs: 11 } : undefined);
+  });
+
+  it("records failed hardware timing and preserves the original error", async () => {
+    vi.useFakeTimers();
+    const { repository } = makeSensorRepository();
+    const failure = new Error("synthetic hardware failure");
+    vi.spyOn(hardwareRepository, "listActivityHardware").mockImplementation(async () => {
+      vi.advanceTimersByTime(11);
+      throw failure;
+    });
+    const state: ProcedureTiming = {
+      path: "activity.metricSources",
+      startedAt: Date.now(),
+      isQuery: true,
+    };
+
+    await expect(activeProcedure.run(state, () => repository.getHardware(window))).rejects.toBe(
+      failure,
+    );
+    expect(state.activityMetricSources).toEqual({ hardwareMs: 11 });
   });
 
   it("reads V1 metric sources directly for the resolved window", async () => {
@@ -370,6 +425,135 @@ describe("ActivitySensorRepository", () => {
     ).rejects.toMatchObject({ code: "NOT_FOUND", message: "Activity not found" });
 
     expect(sensorStore.query).not.toHaveBeenCalled();
+  });
+
+  it("keeps delayed V1 catalog reads outside setup-stage timing", async () => {
+    vi.useFakeTimers();
+    const { repository } = makeSensorRepository();
+    const sensorStore = makeSensorStore();
+    sensorStore.query = vi.fn().mockImplementation(async () => {
+      vi.advanceTimersByTime(40);
+      return [];
+    });
+    const state: ProcedureTiming = {
+      path: "activity.metricSources",
+      startedAt: Date.now(),
+      isQuery: true,
+    };
+    await activeProcedure.run(state, () =>
+      repository.getMetricSources(sensorStore, window, { items: [], power: [] }, 1),
+    );
+    expect(state.activityMetricSources).toBeUndefined();
+  });
+
+  it.each(["activity.metricSources", "activity.stream"] as const)(
+    "records V2 setup durations only for %s without catalog time",
+    async (path) => {
+      vi.useFakeTimers();
+      const execute = vi.fn().mockImplementation(() => {
+        vi.advanceTimersByTime(5);
+        return [emptyAncestry];
+      });
+      const { repository } = makeSensorRepository(execute);
+      const sensorStore = makeSensorStore();
+      sensorStore.query = vi.fn().mockImplementation(async () => {
+        vi.advanceTimersByTime(40);
+        return [];
+      });
+      vi.spyOn(
+        ClimbingActivityLogEntryRepository.prototype,
+        "getActivityLogSessions",
+      ).mockImplementation(async () => {
+        vi.advanceTimersByTime(7);
+        return new Map();
+      });
+      const fromEntries = ActivitySourceAttribution.fromEntries;
+      vi.spyOn(ActivitySourceAttribution, "fromEntries").mockImplementation((active, absent) => {
+        vi.advanceTimersByTime(9);
+        return fromEntries(active, absent);
+      });
+      const state: ProcedureTiming = {
+        path,
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      await activeProcedure.run(state, () =>
+        repository.getMetricSources(sensorStore, window, { items: [], power: [] }, 2),
+      );
+      expect(state.activityMetricSources).toEqual(
+        path === "activity.metricSources"
+          ? { ancestryMs: 5, logSessionsMs: 7, sourceTreeMs: 9 }
+          : undefined,
+      );
+    },
+  );
+
+  it("records a failed V2 ancestry wait and preserves the original error", async () => {
+    vi.useFakeTimers();
+    const failure = new Error("synthetic ancestry failure");
+    const execute = vi.fn().mockImplementation(() => {
+      vi.advanceTimersByTime(5);
+      throw failure;
+    });
+    const { repository } = makeSensorRepository(execute);
+    const state: ProcedureTiming = {
+      path: "activity.metricSources",
+      startedAt: Date.now(),
+      isQuery: true,
+    };
+    await expect(
+      activeProcedure.run(state, () =>
+        repository.getMetricSources(makeSensorStore(), window, { items: [], power: [] }, 2),
+      ),
+    ).rejects.toBe(failure);
+    expect(state.activityMetricSources?.ancestryMs).toBe(5);
+  });
+
+  it("records a failed V2 log-session wait and preserves the original error", async () => {
+    vi.useFakeTimers();
+    const { repository } = makeSensorRepository(vi.fn().mockResolvedValue([emptyAncestry]));
+    const failure = new Error("synthetic private sessions error");
+    vi.spyOn(
+      ClimbingActivityLogEntryRepository.prototype,
+      "getActivityLogSessions",
+    ).mockImplementation(async () => {
+      vi.advanceTimersByTime(7);
+      throw failure;
+    });
+    const state: ProcedureTiming = {
+      path: "activity.metricSources",
+      startedAt: Date.now(),
+      isQuery: true,
+    };
+    await expect(
+      activeProcedure.run(state, () =>
+        repository.getMetricSources(makeSensorStore(), window, { items: [], power: [] }, 2),
+      ),
+    ).rejects.toBe(failure);
+    expect(state.activityMetricSources?.logSessionsMs).toBe(7);
+  });
+
+  it("records synchronous V2 source-tree failure and preserves its original error", async () => {
+    const { repository } = makeSensorRepository(vi.fn().mockResolvedValue([emptyAncestry]));
+    vi.spyOn(
+      ClimbingActivityLogEntryRepository.prototype,
+      "getActivityLogSessions",
+    ).mockResolvedValue(new Map());
+    const failure = new Error("synthetic private source-tree failure");
+    vi.spyOn(ActivitySourceAttribution, "fromEntries").mockImplementation(() => {
+      throw failure;
+    });
+    const state: ProcedureTiming = {
+      path: "activity.metricSources",
+      startedAt: Date.now(),
+      isQuery: true,
+    };
+    await expect(
+      activeProcedure.run(state, () =>
+        repository.getMetricSources(makeSensorStore(), window, { items: [], power: [] }, 2),
+      ),
+    ).rejects.toBe(failure);
+    expect(state.activityMetricSources?.sourceTreeMs).toEqual(expect.any(Number));
   });
 });
 

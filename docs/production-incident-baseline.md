@@ -1,5 +1,29 @@
 # Production Incident Baseline
 
+## 2026-12-21 (UTC) — Activity metric source setup timing unresolved
+
+- **Symptoms and evidence.** Activity Detail's first chart load waits for source
+  choices or an error on web and mobile; cached chart data remains usable.
+  A sanitized Axiom `dofek-logs` event for `dofek-web` `trpc.slow_request` at
+  2026-12-21 17:22:26.582 UTC recorded `activity.metricSources` at 2,238 ms.
+  Its first `clickhouseReads` entry had `offsetMs: 462`, `waitMs: 0.038`, and
+  `postAdmissionMs: 1,771`. No matching sampled spans were found. The event has
+  no revision label; nearby build signal `b1a7471a9` is not event revision
+  evidence. Original main had route-only timing
+  ([source](https://github.com/Asherlc/dofek/blob/26957e5bd23dbbdf7b74803616f2f2ad00b44d43/packages/server/src/trpc-timing.ts#L174)).
+  User impact beyond the observed wait is unknown.
+- **Cause.** Unresolved. Evidence does not attribute the wait to identity
+  resolution, the owned sensor window, hardware lookup, v2 ancestry/log-session
+  work, or synchronous source-tree construction. This is separate from the
+  activity rotation path.
+- **Measurement.** Add optional numeric, caller-local timings to the existing
+  completed `activity.metricSources` slow procedure record. Keep first-read
+  offset and ClickHouse queue fields independent; omit stages that did not run.
+  Preserve errors and measure failed waits. No inputs or identifiers are added.
+- **Follow-up.** After confirmed release, compare equivalent slow events,
+  counts, first-read offset, stage timings, joins, queue wait, and residual.
+  Measurements do not claim a latency improvement.
+
 ## 2026-12-21 — Automatic npm releases stalled
 
 - **CI validation.** [Unit Tests on PR #3842](https://github.com/Asherlc/dofek/actions/runs/50960180950/job/157321125684) failed in `pnpm exec vitest run --project unit --coverage` with `bash: line 37: /dev/stdout: No such device or address`. On Linux, Bash could not reopen the Node child process output socket for appending. A local Linux reproduction failed with that path and passed with a regular file. The tests now use a temporary output file, matching [GitHub Actions step outputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-output-parameter). This blocked validation of the repair and did not affect running applications.
