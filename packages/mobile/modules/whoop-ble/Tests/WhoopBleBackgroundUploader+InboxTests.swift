@@ -101,7 +101,7 @@ extension WhoopBleBackgroundUploaderTests {
         try store.append(deviceId: "a", samplesByStream: [.realtime: rows])
         try probe.executeFixture("UPDATE incoming_samples SET payload = X'00010203'")
         let stages = CleanupStageRecorder()
-        try uploader.disable(cutoff: Date(timeIntervalSince1970: 1_800_000_000)) { stages.append($0) }
+        try uploader.disable(cutoff: Date(timeIntervalSince1970: 1_800_000_000), onStage: { stages.append($0) })
 
         try assertUploaderCutoffStageOrder(stages.snapshot)
         XCTAssertNil(try store.binding)

@@ -18,6 +18,7 @@ public class WhoopBleModule: Module {
     internal var captureFailure: String?
     internal var captureSuspended = true
     var cleanupFailure: String?
+    var removeUploadBodies: (URL) throws -> Void = WhoopUploadBody.removeAll
     internal var uploader: WhoopBleBackgroundUploader {
         get throws { try WhoopBleUploadRuntime.shared() }
     }

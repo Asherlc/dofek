@@ -29,14 +29,20 @@ The automatic path is:
    version is absent from the npm registry (a release is already in flight).
    The guard queries exact package versions with `npm view`, which is the npm
    CLI's registry-inspection command ([npm view](https://docs.npmjs.com/cli/v11/commands/npm-view)).
-3. `lerna version patch --yes --no-git-tag-version --no-push` independently
-   patch-bumps only changed packages and updates internal package references
-   without creating a local version commit or tag. The workflow stages and
-   commits those changes, then pushes the resulting commit on a `release/npm-*`
-   branch; it opens a squash pull request and enables auto-merge so required
-   checks run before the bump lands on `main`. Tags are not created here, so an
-   abandoned pull request or a stale remote tag cannot block version-PR
-   preparation ([Lerna version and publish](https://lerna.js.org/docs/features/version-and-publish)).
+3. The workflow [compares each package directory](https://git-scm.com/docs/git-diff)
+   with its own `<name>@<version>` tag. It includes a package if its files
+   changed or the tag is outside the current commit's history. If any tag
+   is missing, the batch waits for publication to finish. After the tags
+   arrive, the next successful CI run on main checks again. To check sooner,
+   run `version-npm.yml` manually on main.
+   This catches changes that landed before another package's more recent
+   release, which [Lerna's shared comparison point](https://github.com/lerna/lerna/blob/v10.1.3/libs/core/src/lib/collect-updates/collect-project-updates.ts)
+   can miss. The workflow passes those names to
+   [`lerna version patch --force-publish`](https://github.com/lerna/lerna/blob/v10.1.3/libs/commands/version/README.md#--force-publish).
+   Lerna includes dependent packages and updates internal references. The
+   workflow pushes the manifest changes to a `release/npm-*` branch and
+   enables squash auto-merge after required checks pass. Publication and
+   tagging happen separately.
 4. After the version pull request merges and `CI` succeeds again,
    `.github/workflows/release-npm.yml` builds every package in `lerna.json`,
    runs the public-package unit suite, and publishes with
@@ -51,6 +57,22 @@ GitHub-hosted runner, and an exact trusted-publisher workflow filename. It also
 requires a package to exist before its trusted publisher can be configured
 ([npm trusted publishing](https://docs.npmjs.com/trusted-publishers/),
 [`npm trust`](https://docs.npmjs.com/cli/v11/commands/npm-trust/)).
+
+### Release-tag provenance
+
+Lerna uses [git describe](https://git-scm.com/docs/git-describe), which
+considers annotated tags by default. The workflow creates
+[annotated tags](https://git-scm.com/docs/git-tag) on the first-parent commit
+introducing each manifest version. This keeps changes made during a delayed
+publication eligible for the next version PR. Use
+[npm provenance](https://docs.npmjs.com/generating-provenance-statements)
+to identify the actual build revision.
+
+### Recovering a failed release
+
+If npm rejects the OIDC token exchange, check the affected package’s trusted
+publisher status. An expired connection must be recreated and
+[validated by publishing within two days](https://docs.npmjs.com/trusted-publishers/).
 
 A failed registry upload is recoverable with `workflow_dispatch` on
 `release-npm.yml`: pnpm publishes workspace versions that are not yet in the
