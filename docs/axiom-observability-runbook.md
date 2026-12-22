@@ -327,9 +327,21 @@ the lookup. It can overlap database time and does not measure a stall directly.
 
 When a pool is available, zero `poolIdleAtStart` and positive
 `poolWaitingAtStart` show contention at the start of the lookup. These
-[pool counts](../src/db/pool-metrics.ts) cannot time an individual checkout.
-Unexplained time can include checkout, transport and scheduling. Compare
-[pool gauges](#postgresql-pool-gauges) and check a sampled trace for confirmation.
+[pool counts](../src/db/pool-metrics.ts) are snapshots, not per-request queue
+measurements. The unsampled slow event also includes numeric `checkoutMs`,
+`handoffSchedulingMs`, and `freshConnection` (1 or 0). Checkout duration runs
+from immediately before the explicit pool checkout call until its continuation
+resumes, including when checkout rejects. `freshConnection` (1 new, 0 reused)
+and handoff scheduling are available only after a client is assigned. Handoff
+measures from the pool's `acquire` event until that same continuation resumes,
+so it is included in checkout. The time before
+`acquire` cannot overlap handoff scheduling. Event loop activity may overlap
+either interval. `durationMs - checkoutMs` is the post-checkout remainder,
+including query execution, result parsing, and other lookup overhead. A fresh
+connection can include queueing and connection setup. A reused connection does
+not imply the pool was uncontended. These measurements separate intervals but
+do not prove a cause. The [public `pg.Pool` events](https://node-postgres.com/apis/pool)
+expose connection, acquisition, and release lifecycle events.
 
 Find the enclosing span in `dofek-traces` and compare it with the
 `pg-pool.connect` and PostgreSQL query spans on the same trace. These
@@ -422,8 +434,9 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   `selectionMs` measures deduplication, sorting and page selection.
   `activeRowsMs` includes `visibilityMs`. Active rows and hidden rows run
   concurrently, as do the active and hidden grouping stages. Within
-  `activeGroupsMs`, route previews, source locations (including preference
-  lookup), and log sessions run concurrently. `mapReadinessMs` follows those
+  `activeGroupsMs`, route previews, source locations (including a saved grade
+  preference lookup only when map-pin details are needed), and log sessions
+  run concurrently. `mapReadinessMs` follows those
   three enrichment steps. Durations overlap and should not be added to estimate
   request time. Fields for unrun hidden branches are omitted. No activity
   identifiers or input data are recorded.
@@ -463,6 +476,24 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   from ClickHouse read timing. They do not establish that a screen was blocked
   or that a release improved page speed. Follow up with comparable post-release
   mixed-request samples and retained traces before attributing user impact.
+- `activity.powerZones` may include numeric elapsed durations in
+  `activityPowerZones`: `activityLookupMs` for the Postgres activity lookup
+  and summary enrichment,
+  `thresholdActivityMs` for the Postgres activity and dated FTP query,
+  `normalizedPowerMs` for the ClickHouse normalized-power read,
+  `activityWindowMs` for resolving the visible activity sensor window, and
+  `zoneReadMs` for the ClickHouse power-zone read and mapping. A phase is
+  omitted when its conditional work is skipped. Durations are recorded when
+  the awaited phase completes or fails. They do not identify query contents,
+  activity IDs, or health values. Compare their summed elapsed duration with
+  the procedure duration. Each sequential phase includes its own
+  `clickhouseReads` intervals, so compare those fields and never add them to
+  the phase duration. Elapsed phase measurements can include synchronous work
+  after an awaited operation and do not by themselves establish a user-visible
+  delay or production improvement.
+  See [activity power-zone instrumentation](../packages/server/src/routers/activity.ts),
+  [threshold reads](../packages/server/src/repositories/cycling-threshold-repository.ts),
+  and [request timing serialization](../packages/server/src/trpc-timing.ts).
 - The record is a snapshot taken at HTTP response finish, or at connection
   close for a `closedBeforeFinish` record. It does not wait
   for reads that are still outstanding, and a read that completes after

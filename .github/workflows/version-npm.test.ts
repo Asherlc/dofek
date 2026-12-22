@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { run, workflowStep } from "./npm-release.test-helpers.ts";
+import { makeAheadFixture, run, workflowStep } from "./npm-release.test-helpers.ts";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,8 +10,48 @@ const changedStep = workflowStep(
   "version",
   "changed",
 );
+const currentStep = workflowStep(
+  ".github/workflows/version-npm.yml",
+  "version",
+  "current",
+);
 
 describe("npm version discovery", () => {
+  it("accepts the tested commit when origin/main only has unrelated newer changes", () => {
+    const fixture = makeAheadFixture();
+    try {
+      const overrides = `unset -f git\nexport TESTED_SHA=${fixture.testedSha}`;
+      const result = run(currentStep, overrides, fixture.repo);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain("should_version=true");
+      expect(execFileSync("git", ["-C", fixture.repo, "branch", "--show-current"], { encoding: "utf8" }).trim()).toBe("main");
+      expect(execFileSync("git", ["-C", fixture.repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim()).toBe(fixture.testedSha);
+    } finally {
+      rmSync(fixture.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("fails when HEAD does not match the tested SHA", () => {
+    const fixture = makeAheadFixture();
+    try {
+      const result = run(currentStep, `unset -f git\nexport TESTED_SHA=deadbeef`, fixture.repo);
+      expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    } finally {
+      rmSync(fixture.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("defers when newer main contains a package manifest bump", () => {
+    const fixture = makeAheadFixture(true);
+    try {
+      const result = run(currentStep, `unset -f git\nexport TESTED_SHA=${fixture.testedSha}`, fixture.repo);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain("should_version=false");
+    } finally {
+      rmSync(fixture.directory, { recursive: true, force: true });
+    }
+  });
+
   it("reports no changes when every package tag is current", () => {
     const overrides = [
       "unset -f git",

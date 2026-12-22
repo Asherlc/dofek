@@ -9,6 +9,7 @@ import type { RangeDays } from "../lib/date-window.ts";
 import { timestampStringSchema } from "../lib/typed-sql.ts";
 import { logger } from "../logger.ts";
 import type { ActivityRow } from "../models/activity.ts";
+import { measurePowerZonePhase } from "../trpc-timing.ts";
 import type {
   ActivityListItem,
   ActivitySearchTiming,
@@ -540,9 +541,13 @@ export class ActivityRepository extends BaseRepository {
     powerSourceId?: string,
   ): Promise<import("@dofek/zones/zones").ActivityPowerZone[]> {
     const sensorStore = this.#requireSensorStore("power zones");
-    const window = await this.findSensorWindow(activityId);
+    const window = await measurePowerZonePhase("activityWindowMs", () =>
+      this.findSensorWindow(activityId),
+    );
     if (!window) throw activityNotFoundError();
-    return this.#sensorRepository.getPowerZones(sensorStore, window, ftp, powerSourceId);
+    return measurePowerZonePhase("zoneReadMs", () =>
+      this.#sensorRepository.getPowerZones(sensorStore, window, ftp, powerSourceId),
+    );
   }
 
   #requireSensorStore(featureName: string): ActivitySensorStore {
