@@ -587,6 +587,19 @@ After release, compare aggregate durations and counts for that fixed label by me
   has been applied, so the delay may recur.
 - **Follow-up.** `sync.syncStatus` now records bounded per-call phase timings (`lookupMs`, `progressMs`, `invalidateMs`, and normalized `status`) in the slow-request summary, omitting unattempted fields and excluding identifiers, user data, provider names, error messages, and progress values. See the [status handler](../packages/server/src/routers/sync.ts) and [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests). At the next occurrence, compare the two calls against shared setup and siblings.
 
+## 2026-12-21 (UTC) — Slow activity photo comparison
+
+Sanitized `activity.images.timing` logs recorded 19 successful procedure timings
+and seven slow comparisons, from 636.71 to 1937.84 ms. Seven separate HTTP
+completions, two batches and five singles, ran from 17:22:20 to 18:16:59 UTC.
+They cannot be mapped to a screen or device. Users may have waited longer for
+initial photos, though the logs do not establish what they saw. The cause
+within comparison time remains unresolved. The new `originalReadMs` field is
+the cumulative measurement for actual image reads. After release, subtract it
+from inclusive `comparisonMs` to estimate remaining processing and scheduling
+time. Read time is elapsed wait and can include scheduling. Image processing
+may still dominate.
+
 ## 2026-12-17 (UTC) — Slow activity image member lookup
 
 - **Evidence and impact.** Native thumbnail and detail photo waits were observed
