@@ -2,7 +2,6 @@ import { activityAgendaPlannedWindow } from "@dofek/format/activity-agenda";
 import type { ClimbingMapLocation } from "@dofek/training/climbing-map";
 import type { Database } from "dofek/db";
 import type { z } from "zod";
-import { loadClimbingGradePreference } from "../climbing-grade-preferences.ts";
 import { BaseRepository } from "../lib/base-repository.ts";
 import { dateWindowStartString } from "../lib/date-window.ts";
 import { activeProcedure, type WeekListV2Timing } from "../trpc-timing.ts";
@@ -273,15 +272,12 @@ export class ActivitiesCalendarRepository extends BaseRepository {
         ),
         sourceActivityIds.length
           ? measure(timing, "sourceLocationsMs", () =>
-              loadClimbingGradePreference(this.db, this.userId).then((preference) =>
-                new ClimbingActivityLogEntryRepository(
-                  this.db,
-                  this.userId,
-                  this.timezone,
-                  this.accessWindow,
-                  preference,
-                ).getActivityMapLocations(sourceActivityIds),
-              ),
+              new ClimbingActivityLogEntryRepository(
+                this.db,
+                this.userId,
+                this.timezone,
+                this.accessWindow,
+              ).getActivityMapLocations(sourceActivityIds),
             )
           : Promise.resolve(new Map<string, ClimbingMapLocation[]>()),
         measure(timing, "logSessionsMs", () =>

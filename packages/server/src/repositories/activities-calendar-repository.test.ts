@@ -349,6 +349,8 @@ describe("ActivitiesCalendarRepository", () => {
     const [day] = await repository.getWeekList({ weeks: 4, endDate: "2026-03-20" });
 
     expect(locations).toHaveBeenCalledExactlyOnceWith(rows.slice(0, 3).map((row) => row.id));
+    // Activity visibility, source groups, map pins, and log sessions are the four DB calls.
+    expect(database.execute).toHaveBeenCalledTimes(4);
     expect(day?.activities.slice(0, 3).map((entry) => entry.location)).toEqual(
       rows.slice(0, 3).map(() =>
         expect.objectContaining({

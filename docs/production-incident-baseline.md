@@ -45231,6 +45231,12 @@ on recurrence. The cause and frequency remain open.
 - **Cause.** Startup and a prior test can schedule an asynchronous `allTasks` scan. Its orphan error capture may run before this test disables uploads, so the test observes ordinary attribution alongside the expected cleanup event.
 - **Fix and follow-up.** Wait for uploader reconciliation to become idle before swapping the body directory used by the failure fixture. Verify the isolation fix in the next simulator run.
 
+## 2026-12-21 17:22:18 UTC — Weekly activity map preference read
+
+- **Evidence and impact.** Axiom on Dec 21 at 17:22:18.482 UTC recorded a 2,160 ms `calendar.weekListV2` batch, of which the handler took 1,325 ms. The handler recorded 618 ms groups, 516 ms source, 383 ms parallel sessions, 98 ms previews, and 90 ms readiness. These overlapping timings do not establish the production query split or user impact. Revisions `b1a7471a9` and `44ffe219d` still loaded the saved climbing grade preference before simple map pins were known.
+- **Change and validation.** Defer the preference read until map-pin details are needed. Simple map pins keep the same selected sources and ordering while eliminating the settings query (one fewer DB call on that branch); details continue using the same database, user, timezone, access window, and saved grade preference. Focused calendar unit suite passed 48/48.
+- **Remaining uncertainty and follow-up.** Production attribution and the end-to-end latency effect remain unknown. After release, compare `sourceLocationsMs` for `calendar.weekListV2`; the stage includes source-location work and any detail-only preference lookup, and does not independently identify database time.
+
 ## 2026-12-21 (UTC) — WHOOP queue-save storage pressure remains unresolved
 
 - **Evidence and impact.** [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) reported an iPhone storage warning during queue saves on Dec 20 at 21:31 UTC on build `d0a95e6c5`. A separate anonymous Dec 21 snapshot cannot be attributed to that warning. User impact, frequency, and cause remain unknown.

@@ -717,7 +717,7 @@ export function climbingMapTestCases(): ClimbingMapTestCase[] {
       groups: group(act(10)),
       mapLogs: [first, second],
       detailLogs: [[first, second]],
-      expectedCallCount: 3,
+      expectedCallCount: 4,
       expectedPins: { group: [{ coordinates: pin37.coordinates, scope: "climb" }] },
     },
     {
@@ -725,7 +725,7 @@ export function climbingMapTestCases(): ClimbingMapTestCase[] {
       groups: group(act(11)),
       mapLogs: [indoorMissing, peerWithPin],
       detailLogs: [[indoorMissing, peerWithPin], [peerWithPin]],
-      expectedCallCount: 4,
+      expectedCallCount: 5,
       expectedPins: { group: [{ coordinates: { latitude: 40, longitude: -74 }, scope: "climb" }] },
     },
     {
@@ -733,7 +733,7 @@ export function climbingMapTestCases(): ClimbingMapTestCase[] {
       groups: group(act(12)),
       mapLogs: [kayaLog],
       detailLogs: [[kayaLog]],
-      expectedCallCount: 3,
+      expectedCallCount: 4,
     },
     {
       name: "skips details lookup when pin already present",
@@ -789,7 +789,7 @@ export function climbingMapTestCases(): ClimbingMapTestCase[] {
         startDate: "2026-11-18",
         endDateExclusive: "2026-11-25",
       },
-      expectedCallCount: 2,
+      expectedCallCount: 3,
       detailsSqlContains: "LEFT JOIN fitness.v_activity_group",
     },
     {
@@ -798,7 +798,7 @@ export function climbingMapTestCases(): ClimbingMapTestCase[] {
       mapLogs: [fullKaya],
       detailLogs: [[fullKaya]],
       access: { kind: "full", paid: true, reason: "paid_grant" },
-      expectedCallCount: 3,
+      expectedCallCount: 4,
       detailsSqlNotContains: "LEFT JOIN fitness.v_activity_group",
     },
   ];

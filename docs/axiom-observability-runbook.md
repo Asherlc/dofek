@@ -434,8 +434,9 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   `selectionMs` measures deduplication, sorting and page selection.
   `activeRowsMs` includes `visibilityMs`. Active rows and hidden rows run
   concurrently, as do the active and hidden grouping stages. Within
-  `activeGroupsMs`, route previews, source locations (including preference
-  lookup), and log sessions run concurrently. `mapReadinessMs` follows those
+  `activeGroupsMs`, route previews, source locations (including a saved grade
+  preference lookup only when map-pin details are needed), and log sessions
+  run concurrently. `mapReadinessMs` follows those
   three enrichment steps. Durations overlap and should not be added to estimate
   request time. Fields for unrun hidden branches are omitted. No activity
   identifiers or input data are recorded.
