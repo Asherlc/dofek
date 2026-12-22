@@ -1,0 +1,92 @@
+import { describe, it, expect } from "vitest";
+import { run, workflowStep } from "./npm-release.test-helpers.ts";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const releaseStep = workflowStep(".github/workflows/release-npm.yml", "publish", "Tag published packages");
+
+describe("release-npm tag step", () => {
+  it("tags and pushes published package versions", () => {
+    const result = run(releaseStep, 'pnpm() { echo "$PACKAGES"; }');
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stderr).toContain("tag -a example@1.0.0 -m Release example@1.0.0 abc123");
+    expect(result.stdout).toContain("Pushed 1 release tag(s).");
+  });
+
+  it("does nothing when no package versions are discovered", () => {
+    const result = run(releaseStep, 'pnpm() { echo "[]"; }');
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("All package versions are already tagged.");
+    expect(result.stderr).not.toContain("tag -a ");
+  });
+
+  it("preserves an existing tag without recreating it", () => {
+    const result = run(
+      releaseStep,
+      [
+        'pnpm() { echo "$PACKAGES"; }',
+        'git() { echo "$*" >&2; case $1 in rev-parse) return 0;; log) echo abc123;; esac; }',
+      ].join("\n"),
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("All package versions are already tagged.");
+  });
+
+  it("fails before tagging when jq cannot parse lerna output", () => {
+    const result = run(releaseStep, 'pnpm() { echo "not json"; }');
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(result.stderr).not.toContain("tag -a ");
+  });
+
+  it("fails before tagging when Lerna discovery fails", () => {
+    const result = run(releaseStep, "pnpm() { return 7; }");
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(result.stderr).not.toContain("tag -a ");
+  });
+
+  it("happy path: creates annotated tag example@1.0.0 on first-parent commit and pushes it", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "npm-release-happy-"));
+    const originDir = join(tmp, "origin.git");
+    const repoDir = join(tmp, "repo");
+    try {
+      execFileSync("git", ["init", "--bare", originDir], { cwd: tmp, encoding: "utf8" });
+      execFileSync("git", ["clone", originDir, repoDir], { cwd: tmp, encoding: "utf8" });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, encoding: "utf8" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir, encoding: "utf8" });
+
+      // Initial commit v0.9.0 (compact JSON)
+      execFileSync("mkdir", ["-p", join(repoDir, "packages/example")], { cwd: repoDir, encoding: "utf8" });
+      writeFileSync(join(repoDir, "packages/example/package.json"), '{"name":"example","version":"0.9.0"}');
+      execFileSync("git", ["add", "-A"], { cwd: repoDir, encoding: "utf8" });
+      execFileSync("git", ["commit", "-m", "initial 0.9.0"], { cwd: repoDir, encoding: "utf8" });
+
+      // Bump to 1.0.0 (compact JSON)
+      writeFileSync(join(repoDir, "packages/example/package.json"), '{"name":"example","version":"1.0.0"}');
+      execFileSync("git", ["add", "-A"], { cwd: repoDir, encoding: "utf8" });
+      execFileSync("git", ["commit", "-am", "bump to 1.0.0"], { cwd: repoDir, encoding: "utf8" });
+      const bumpSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+
+      // Source edit after bump - reformat to pretty JSON (same version, different whitespace)
+      writeFileSync(join(repoDir, "packages/example/package.json"), JSON.stringify({ name: "example", version: "1.0.0" }, null, 2));
+      writeFileSync(join(repoDir, "README.md"), "# Updated\n");
+      execFileSync("git", ["add", "-A"], { cwd: repoDir, encoding: "utf8" });
+      execFileSync("git", ["commit", "-m", "source edit"], { cwd: repoDir, encoding: "utf8" });
+
+      // Run the release step via helper with real git (unset the mock).
+      const overrides = 'pnpm() { echo "$PACKAGES"; }\nunset -f git';
+      const result = run(releaseStep, overrides, repoDir);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain("Pushed 1 release tag(s).");
+
+      // Verify tag exists in bare origin and points at the bump commit.
+      const catResult = execFileSync("git", ["cat-file", "-t", "example@1.0.0"], { cwd: originDir, encoding: "utf8" });
+      const revParseResult = execFileSync("git", ["rev-parse", "example@1.0.0^{}"], { cwd: originDir, encoding: "utf8" }).trim();
+      expect(catResult).toBe("tag\n");
+      expect(revParseResult).toBe(bumpSha);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
