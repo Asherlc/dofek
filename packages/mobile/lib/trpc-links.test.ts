@@ -245,6 +245,66 @@ describe("createMobileTrpcLinks", () => {
     expect(statsFinished).toHaveBeenCalledOnce();
   });
 
+  it("delivers Overview metrics and status while insights.compute is pending", async () => {
+    const computeStarted = Promise.withResolvers<void>();
+    const releaseCompute = Promise.withResolvers<void>();
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
+      if (paths.includes("insights.compute")) {
+        computeStarted.resolve();
+        await releaseCompute.promise;
+        return Response.json(
+          { error: { code: -32603, message: "Synthetic server failure" } },
+          { status: 500 },
+        );
+      }
+      const results = paths.map((path) => ({ result: { data: path } }));
+      return Response.json(url.searchParams.has("batch") ? results : results[0]);
+    });
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({
+        url: "https://dofek.test/api/trpc",
+        fetch: fetchImpl,
+        methodOverride: "POST",
+        headers: () => ({ "x-test": "synthetic" }),
+      }),
+    });
+    const overviewInput = { days: 30, endDate: "2026-12-22" };
+    const compute = client.query("insights.compute", overviewInput);
+    const trends = client.query("dailyMetrics.trends", {
+      ...overviewInput,
+      includeSleepDuration: true,
+    });
+    const baseline = client.query("dailyMetrics.hrvBaseline", overviewInput);
+    const status = client.query("processing.status");
+
+    try {
+      await computeStarted.promise;
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+      const requests = fetchImpl.mock.calls.map(([input, init]) => new Request(input, init));
+      expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
+        "/api/trpc/insights.compute",
+        "/api/trpc/dailyMetrics.trends,dailyMetrics.hrvBaseline,processing.status",
+      ]);
+      expect(requests.every((request) => request.method === "POST")).toBe(true);
+      expect(requests.every((request) => request.headers.get("x-test") === "synthetic")).toBe(true);
+      expect(new URL(requests[0].url).searchParams.has("batch")).toBe(false);
+      expect(new URL(requests[1].url).searchParams.get("batch")).toBe("1");
+
+      await expect(Promise.all([trends, baseline, status])).resolves.toEqual([
+        "dailyMetrics.trends",
+        "dailyMetrics.hrvBaseline",
+        "processing.status",
+      ]);
+      releaseCompute.resolve();
+      await expect(compute).rejects.toThrow("Synthetic server failure");
+    } finally {
+      releaseCompute.resolve();
+      await Promise.allSettled([compute, trends, baseline, status]);
+    }
+  });
+
   it("delivers weekListV2 feeds over its own POST while the shared Activities batch is held", async () => {
     const cards = Array.from({ length: 20 }, (_, index) => ({
       id: `seeded-no-map-${index + 1}`,
