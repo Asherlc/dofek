@@ -45203,6 +45203,13 @@ on recurrence. The cause and frequency remain open.
 - **Cause.** Startup and a prior test can schedule an asynchronous `allTasks` scan. Its orphan error capture may run before this test disables uploads, so the test observes ordinary attribution alongside the expected cleanup event.
 - **Fix and follow-up.** Wait for uploader reconciliation to become idle before swapping the body directory used by the failure fixture. Verify the isolation fix in the next simulator run.
 
+## 2026-12-22 (UTC) — Overview findings health-status reads serialized
+
+- **Evidence and impact.** At Dec 21 20:56 UTC, Axiom recorded `insights.findings` health-status totals of 1,321/2,802 ms. Inputs took 42/83 ms, baseline took 228/1,363 ms, trends took 1,027/1,342 ms, and processing took 15/6 ms. Source inspection confirmed that baseline was awaited before trends started. A mobile Overview findings wait was interrupted after roughly 1–2 seconds. No direct client/server correlation or matching child spans were available. User impact beyond that wait is unknown.
+- **Measured contention.** The regular queue allowed two reads at a time. Fourteen waits were recorded, the longest lasting 1,249 ms. The logs do not identify which reads waited. Climbing findings finished last at 2,120/2,809 ms in the reviewed requests. Batch totals were 2,152/2,962 ms. These observations do not establish that contention caused the waits.
+- **Fix.** Start eligible independent baseline and trends reads together after shared inputs and join them before status processing. Preserve access gates and per-read timing fields. No query or client behavior changes.
+- **Remaining risk and follow-up.** Concurrent reads may still contend for backend capacity. Existing timings do not label individual read queue waits. After release, compare server phase timing and client wait buckets. The synthetic timing regression does not establish end-to-end savings.
+
 ## 2026-12-21 (UTC) — WHOOP queue-save storage pressure remains unresolved
 
 - **Evidence and impact.** [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) reported an iPhone storage warning during queue saves on Dec 20 at 21:31 UTC on build `d0a95e6c5`. A separate anonymous Dec 21 snapshot cannot be attributed to that warning. User impact, frequency, and cause remain unknown.

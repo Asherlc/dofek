@@ -432,20 +432,35 @@ async function loadHealthStatusFindings(
   // Processing status only changes insufficient-data states, which never enter
   // this feed, so evaluators receive null and no status query is issued.
   const baselineStart = performance.now();
-  const baselineRows = input.fullBaselineAccess
-    ? await new RecoveryBaselineRepository(
-        input.userId,
-        input.sensorStore,
-        input.accessWindow,
-      ).listRange(
-        dateWindowStartString(input.endDate, HEALTH_STATUS_RHR_LOOKBACK_DAYS - 1),
-        input.endDate,
-      )
-    : [];
-  let processingStart = performance.now();
-  let processingMs = 0;
-  if (input.fullBaselineAccess)
-    timings.healthStatusBaselineMs = Math.round(processingStart - baselineStart);
+  const baselinePromise = input.fullBaselineAccess
+    ? new RecoveryBaselineRepository(input.userId, input.sensorStore, input.accessWindow)
+        .listRange(
+          dateWindowStartString(input.endDate, HEALTH_STATUS_RHR_LOOKBACK_DAYS - 1),
+          input.endDate,
+        )
+        .then((rows) => {
+          timings.healthStatusBaselineMs = Math.round(performance.now() - baselineStart);
+          return rows;
+        })
+    : Promise.resolve([]);
+  const trendsStart = performance.now();
+  const trendsPromise =
+    input.wantsRecovery && input.restingHeartRateCte
+      ? new DailyMetricsRepository(
+          input.db,
+          input.userId,
+          input.timezone,
+          input.sensorStore,
+          input.accessWindow,
+        )
+          .getTrends(90, input.endDate, input.restingHeartRateCte)
+          .then((result) => {
+            timings.healthStatusTrendsMs = Math.round(performance.now() - trendsStart);
+            return result;
+          })
+      : Promise.resolve(null);
+  const [baselineRows, trends] = await Promise.all([baselinePromise, trendsPromise]);
+  const processingStart = performance.now();
   const baseMetrics = latestRecoveryBaselineMetrics(baselineRows);
   const measuredDates = new Map<HealthMetricKey, string | null>(
     baseMetrics.map((metric) => {
@@ -466,25 +481,9 @@ async function loadHealthStatusFindings(
   );
   const notable = new Map<HealthMetricKey, HealthStatusMetric>();
 
-  if (input.wantsRecovery) {
-    const trendsStart = performance.now();
-    processingMs = trendsStart - processingStart;
-    const trends = input.restingHeartRateCte
-      ? await new DailyMetricsRepository(
-          input.db,
-          input.userId,
-          input.timezone,
-          input.sensorStore,
-          input.accessWindow,
-        ).getTrends(90, input.endDate, input.restingHeartRateCte)
-      : null;
-    processingStart = performance.now();
-    if (input.restingHeartRateCte)
-      timings.healthStatusTrendsMs = Math.round(processingStart - trendsStart);
-    if (trends) {
-      for (const status of buildDailyMetricHealthStatuses(trends, baseMetrics, null, 90)) {
-        if (NOTABLE_TOKENS.has(status.statusToken)) notable.set(status.metric, status);
-      }
+  if (trends) {
+    for (const status of buildDailyMetricHealthStatuses(trends, baseMetrics, null, 90)) {
+      if (NOTABLE_TOKENS.has(status.statusToken)) notable.set(status.metric, status);
     }
   }
 
@@ -505,9 +504,7 @@ async function loadHealthStatusFindings(
     }
     return input.wantsRecovery ? [baselineDeviationFinding(status, "recovery", measuredOn)] : [];
   });
-  timings.healthStatusProcessingMs = Math.round(
-    processingMs + (performance.now() - processingStart),
-  );
+  timings.healthStatusProcessingMs = Math.round(performance.now() - processingStart);
   return findings;
 }
 
