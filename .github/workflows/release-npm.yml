@@ -1,202 +1,126 @@
 name: Release / npm packages
 
 on:
-  workflow_run:
-    workflows: ["CI"]
+  push:
     branches: [main]
-    types:
-      - completed
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: release-npm
-  cancel-in-progress: false
-
 jobs:
-  prepare-native:
-    name: Prepare native packages
-    if: >
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_branch == 'main' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
-    runs-on: macos-latest
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
     outputs:
-      sha: ${{ steps.revision.outputs.sha }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
-
-      - name: Record the source revision
-        id: revision
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Test Swift package
-        working-directory: packages/mobile/modules/whoop-ble
-        run: swift test
-
-      - name: Set up Node.js and pnpm
-        uses: ./.github/actions/setup-node-pnpm
-
-      - name: Install the Oura Rust toolchain and targets
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - name: Select untagged package lanes
+        id: matrix
         run: |
-          rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
-          cargo +1.100.0 install --locked cargo-about --version 0.9.3 --features cli
-
-      - name: Build and test the Oura iOS library
-        run: |
-          cargo +1.100.0 test --locked --lib --manifest-path packages/oura-ble/native/Cargo.toml
-          pnpm --filter @dofek/oura-ble build:ios
-
-      - name: Archive the Oura iOS build
-        run: tar -czf "$RUNNER_TEMP/oura-ble-ios.tar.gz" -C packages/oura-ble/ios/generated .
-
-      - name: Upload the Oura iOS build
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: oura-ble-ios-${{ steps.revision.outputs.sha }}
-          path: ${{ runner.temp }}/oura-ble-ios.tar.gz
-          if-no-files-found: error
+          set -euo pipefail
+          TYPESCRIPT=()
+          OURA=false
+          WHOOP=false
+          LOCATIONS=$(jq -er '.packages[]' lerna.json)
+          while IFS= read -r LOCATION; do
+            [ -n "$LOCATION" ] || continue
+            MANIFEST="$LOCATION/package.json"
+            if [ "$(jq -r '.private // false' "$MANIFEST")" = true ]; then continue; fi
+            NAME=$(jq -er '.name' "$MANIFEST")
+            VERSION=$(jq -er '.version' "$MANIFEST")
+            if git show-ref --verify --quiet "refs/tags/$NAME@$VERSION"; then
+              continue
+            else
+              STATUS=$?
+              if [ "$STATUS" -ne 1 ]; then exit "$STATUS"; fi
+            fi
+            case "$NAME" in
+              @dofek/oura-ble) OURA=true ;;
+              @dofek/whoop-ble) WHOOP=true ;;
+              *) TYPESCRIPT+=("$NAME") ;;
+            esac
+          done <<< "$LOCATIONS"
+          INCLUDE='[]'
+          if [ "${#TYPESCRIPT[@]}" -gt 0 ]; then
+            NAMES=$(IFS=,; echo "${TYPESCRIPT[*]}")
+            INCLUDE=$(jq -c --arg names "$NAMES" '. + [{lane:"typescript",packages:$names}]' <<< "$INCLUDE")
+          fi
+          if [ "$OURA" = true ]; then INCLUDE=$(jq -c '. + [{lane:"oura",packages:"@dofek/oura-ble"}]' <<< "$INCLUDE"); fi
+          if [ "$WHOOP" = true ]; then INCLUDE=$(jq -c '. + [{lane:"whoop",packages:"@dofek/whoop-ble"}]' <<< "$INCLUDE"); fi
+          echo "matrix={\"include\":$INCLUDE}" >> "$GITHUB_OUTPUT"
 
   publish:
-    name: Publish
-    needs: prepare-native
-    runs-on: ubuntu-24.04
+    needs: plan
+    if: needs.plan.outputs.matrix != '{"include":[]}'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    concurrency:
+      group: npm-${{ matrix.lane }}
+      cancel-in-progress: false
+    runs-on: ${{ matrix.lane == 'typescript' && 'ubuntu-24.04' || 'macos-latest' }}
     permissions:
-      # `contents: write` pushes release tags. Tags are not covered by the branch
-      # rulesets, so this needs no elevated credential.
       contents: write
-      # OIDC for npm trusted publishing; no npm token is involved.
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ needs.prepare-native.outputs.sha }}
-
-      - name: Verify the tested release revision
-        id: current
-        env:
-          TESTED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-          NATIVE_SHA: ${{ needs.prepare-native.outputs.sha }}
+          ref: ${{ github.sha }}
+      - name: Verify the release revision
         run: |
           set -euo pipefail
-          CURRENT_SHA="$(git rev-parse HEAD)"
-          if [ "$CURRENT_SHA" != "$TESTED_SHA" ]; then
-            echo "Checked out commit does not match TESTED_SHA" >&2
-            exit 1
-          fi
-          if [ "$NATIVE_SHA" != "$TESTED_SHA" ]; then
-            echo "Native artifact SHA does not match TESTED_SHA" >&2
-            exit 1
-          fi
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]
           git merge-base --is-ancestor HEAD origin/main
-
-      - name: Set up Node.js and pnpm
-        uses: ./.github/actions/setup-node-pnpm
-
-      - name: Download the matching Oura iOS build
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: oura-ble-ios-${{ needs.prepare-native.outputs.sha }}
-          path: ${{ runner.temp }}
-
-      - name: Restore the Oura iOS build
-        run: |
-          mkdir -p packages/oura-ble/ios/generated
-          tar -xzf "$RUNNER_TEMP/oura-ble-ios.tar.gz" -C packages/oura-ble/ios/generated
-
-      - name: Verify public packages
-        run: |
-          pnpm release:npm:build
-          pnpm release:npm:test
-
-      - name: Check for newer npm versions
-        id: versions
-        run: |
-          set -eo pipefail
-          PACKAGES_TSV=$(
-            pnpm exec lerna list --json --loglevel silent |
-              jq -r '.[] | [.name,.version] | @tsv'
-          )
-          while IFS=$'\t' read -r NAME VERSION; do
-            [ -n "$NAME" ] || continue
-            if OUTPUT=$(env npm_config_registry=https://registry.npmjs.org/ pnpm view "$NAME@>$VERSION" version 2>&1); then
-              echo "A newer stable version of $NAME is already published; deferring this release."
-              echo "superseded=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            else
-              STATUS=$?
-              if ! grep -Fq "[ERR_PNPM_PACKAGE_NOT_FOUND] No matching version found for $NAME@>$VERSION" <<< "$OUTPUT"; then
-                echo "Unable to check published versions for $NAME:" >&2
-                echo "$OUTPUT" >&2
-                exit "$STATUS"
-              fi
-            fi
-          done <<< "$PACKAGES_TSV"
-
-      # Version bumps reach main through the reviewed pull request opened by
-      # "Version npm Packages". Publishing is a no-op for any package whose
-      # version is already on the registry.
-      - name: Publish packages
-        if: steps.versions.outputs.superseded != 'true'
-        env:
-          NPM_CONFIG_PROVENANCE: "true"
-        run: |
-          # pnpm reads GITHUB_SHA for provenance; use the checked out release commit.
-          SHA=$(git rev-parse HEAD)
-          env GITHUB_SHA="$SHA" pnpm release:npm:publish
-
-      - name: Tag published packages
-        if: steps.versions.outputs.superseded != 'true'
-        run: |
-          set -eo pipefail
-          # Assign before the loop: process substitution hides a failing Lerna or
-          # jq, which would otherwise look like "nothing left to tag". The
-          # `location` field from `lerna list --json` is the package path.
-          TAGS=$(
-            pnpm exec lerna list --json --loglevel silent |
-              jq -r '.[] | "\(.name)@\(.version)|\(.location)"'
-          )
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          CREATED_TAGS=()
-          while read -r ENTRY; do
-            [ -n "$ENTRY" ] || continue
-            TAG="${ENTRY%%|*}"
-            LOCATION="${ENTRY##*|}"
-            REL_PATH="${LOCATION#"$GITHUB_WORKSPACE"/}"
-            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-              continue
-            fi
-            VERSION="${TAG##*@}"
-            # Find the commit that introduced this manifest version. Requires
-            # the full history checked out (fetch-depth: 0 above).
-            HISTORY=$(git log --first-parent --format=%H -- "$REL_PATH/package.json")
-            COMMIT=""
-            while read -r REVISION; do
-              [ -n "$REVISION" ] || break
-              ROOT_VERSION=$(git show "$REVISION:$REL_PATH/package.json" | jq -er '.version')
-              [ "$ROOT_VERSION" = "$VERSION" ] || break
-              COMMIT="$REVISION"
-            done <<< "$HISTORY"
-            if [ -z "$COMMIT" ]; then
-              echo "No commit found that introduced $VERSION in $REL_PATH/package.json." >&2
-              exit 1
-            fi
-            git tag -a "$TAG" -m "Release $TAG" "$COMMIT"
-            CREATED_TAGS+=("refs/tags/$TAG")
-          done <<< "$TAGS"
-          if [ "${#CREATED_TAGS[@]}" -eq 0 ]; then
-            echo "All package versions are already tagged."
+      - name: Check whether native package is already tagged
+        id: native
+        if: matrix.lane != 'typescript'
+        run: |
+          set -euo pipefail
+          if [ "$LANE" = "oura" ]; then MANIFEST=packages/oura-ble/package.json; else MANIFEST=packages/mobile/modules/whoop-ble/package.json; fi
+          NAME=$(jq -er '.name' "$MANIFEST")
+          VERSION=$(jq -er '.version' "$MANIFEST")
+          if git show-ref --verify --quiet "refs/tags/$NAME@$VERSION"; then
+            echo "tagged=true" >> "$GITHUB_OUTPUT"
           else
-            git push origin "${CREATED_TAGS[@]}"
-            echo "Pushed ${#CREATED_TAGS[@]} release tag(s)."
+            STATUS=$?
+            if [ "$STATUS" -ne 1 ]; then exit "$STATUS"; fi
           fi
+        env:
+          LANE: ${{ matrix.lane }}
+      - name: Set up Node.js and pnpm
+        if: steps.native.outputs.tagged != 'true'
+        uses: ./.github/actions/setup-node-pnpm
+      - name: Test WHOOP Swift package
+        if: matrix.lane == 'whoop' && steps.native.outputs.tagged != 'true'
+        working-directory: packages/mobile/modules/whoop-ble
+        run: swift test
+      - name: Set up Oura Rust
+        if: matrix.lane == 'oura' && steps.native.outputs.tagged != 'true'
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+          cargo +1.100.0 install --locked cargo-about --version 0.9.3 --features cli
+      - name: Build Oura iOS library
+        if: matrix.lane == 'oura' && steps.native.outputs.tagged != 'true'
+        run: |
+          cargo +1.100.0 test --locked --lib --manifest-path packages/oura-ble/native/Cargo.toml
+          pnpm --filter @dofek/oura-ble build:ios
+      - name: Publish selected packages in dependency order
+        if: steps.native.outputs.tagged != 'true'
+        env:
+          PACKAGES: ${{ matrix.packages }}
+          NPM_CONFIG_PROVENANCE: "true"
+        run: |
+          set -euo pipefail
+          [ -n "$PACKAGES" ] || { echo 'Empty npm publish selection' >&2; exit 1; }
+          IFS=',' read -r -a NAMES <<< "$PACKAGES"
+          FILTERS=()
+          for NAME in "${NAMES[@]}"; do FILTERS+=(--filter "$NAME"); done
+          pnpm -r --no-bail "${FILTERS[@]}" exec tsx "$GITHUB_WORKSPACE/scripts/publish-npm-package.ts"

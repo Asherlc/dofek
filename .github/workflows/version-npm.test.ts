@@ -16,6 +16,44 @@ const currentStep = workflowStep(
   "current",
 );
 
+function makeTaggedRepo(names: string[]) {
+  const directory = mkdtempSync(join(tmpdir(), "version-tags-"));
+  execFileSync("git", ["init", "--initial-branch=main", directory], { stdio: "ignore" });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: directory });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: directory });
+  execFileSync("git", ["config", "commit.gpgsign", "false"], { cwd: directory });
+  for (const name of names) {
+    mkdirSync(join(directory, `packages/${name}`), { recursive: true });
+    writeFileSync(join(directory, `packages/${name}/package.json`), JSON.stringify({ name, version: "1.0.0" }));
+    writeFileSync(join(directory, `packages/${name}/src.ts`), "export const value = 1;\n");
+  }
+  execFileSync("git", ["add", "."], { cwd: directory });
+  execFileSync("git", ["commit", "-m", "initial packages"], { cwd: directory });
+  for (const name of names) execFileSync("git", ["tag", `${name}@1.0.0`], { cwd: directory });
+  return directory;
+}
+
+function inventory(names: string[]) {
+  return JSON.stringify(names.map((name) => ({
+    name,
+    version: "1.0.0",
+    location: `packages/${name}`,
+  })));
+}
+
+function commitEdit(directory: string, paths: string[], message: string) {
+  execFileSync("git", ["add", ...paths], { cwd: directory });
+  execFileSync("git", ["commit", "-m", message], { cwd: directory });
+}
+
+function discoveryOverrides(packages: string, scopePackages = "[]") {
+  return [
+    "unset -f git",
+    `export PACKAGES='${packages}' SCOPE_PACKAGES='${scopePackages}'`,
+    'pnpm() { if [[ "$1 $2" == "exec lerna" ]]; then if [[ " $* " == *" --scope "* ]]; then echo "$SCOPE_PACKAGES"; else echo "$PACKAGES"; fi; else return 9; fi; }',
+  ].join("\n");
+}
+
 describe("npm version discovery", () => {
   it("accepts the tested commit when origin/main only has unrelated newer changes", () => {
     const fixture = makeAheadFixture();
@@ -52,78 +90,83 @@ describe("npm version discovery", () => {
     }
   });
 
-  it("reports no changes when every package tag is current", () => {
-    const overrides = [
-      "unset -f git",
-      "git() { return 0; }",
-      'pnpm() { echo "$PACKAGES"; }',
-    ].join("\n");
-    const result = run(changedStep, overrides);
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout).toContain("has_changes=false");
-    expect(result.stdout).toContain("No package changes since the last release.");
-  });
-
-  it("finds an older package edit when another package has a newer tag", () => {
-    const fixture = mkdtempSync(join(tmpdir(), "version-test-"));
+  it("finds overlapping production edits across real package tags", () => {
+    const directory = makeTaggedRepo(["a", "b"]);
     try {
-      execFileSync("git", ["init", "--initial-branch=main"], { cwd: fixture, stdio: "ignore" });
-      execFileSync("git", ["config", "user.name", "test"], { cwd: fixture, stdio: "ignore" });
-      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: fixture, stdio: "ignore" });
-      mkdirSync(join(fixture, "a"));
-      mkdirSync(join(fixture, "b"));
-      writeFileSync(join(fixture, "a", "a.txt"), "a");
-      writeFileSync(join(fixture, "b", "b.txt"), "b");
-      execFileSync("git", ["add", "."], { cwd: fixture, stdio: "ignore" });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: fixture, stdio: "ignore" });
-      execFileSync("git", ["tag", "a@1.0.0"], { cwd: fixture, stdio: "ignore" });
-      writeFileSync(join(fixture, "a", "file"), "edited A");
-      execFileSync("git", ["add", "a/file"], { cwd: fixture, stdio: "ignore" });
-      execFileSync("git", ["commit", "-m", "edit A"], { cwd: fixture, stdio: "ignore" });
-      writeFileSync(join(fixture, "b", "file"), "edited B");
-      execFileSync("git", ["add", "b/file"], { cwd: fixture, stdio: "ignore" });
-      execFileSync("git", ["commit", "-m", "edit B"], { cwd: fixture, stdio: "ignore" });
-      execFileSync("git", ["tag", "b@1.0.0"], { cwd: fixture, stdio: "ignore" });
-      const packages = JSON.stringify(["a", "b"].map((name) => ({
-        name,
-        version: "1.0.0",
-        location: join(fixture, name),
-      })));
-      const overrides = [
-        "unset -f git",
-        `pnpm() { echo '${packages}'; }`,
-      ].join("\n");
-      const result = run(changedStep, overrides, fixture);
+      writeFileSync(join(directory, "packages/a/src.ts"), "export const value = 2;\n");
+      writeFileSync(join(directory, "packages/b/src.ts"), "export const value = 2;\n");
+      commitEdit(directory, ["packages/a/src.ts", "packages/b/src.ts"], "edit both packages");
+      const result = run(changedStep, discoveryOverrides(inventory(["a", "b"])), directory);
       expect(result.status, result.stdout + result.stderr).toBe(0);
-      expect(result.stdout.split("\n")).toContain("packages=a");
+      expect(result.stdout).toContain("packages=a,b");
     } finally {
-      rmSync(fixture, { recursive: true, force: true });
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 
-  it("defers the batch when a published package tag is not visible yet", () => {
-    const overrides = [
-      "unset -f git",
-      "git() { return 1; }",
-      'pnpm() { echo "$PACKAGES"; }',
-    ].join("\n");
-    const result = run(changedStep, overrides);
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout).toContain("has_changes=false");
-    expect(result.stdout).toContain("Waiting for published package tag");
-    expect(result.stdout.split("\n")).not.toContain("packages=example");
+  it("ignores documentation and test-only edits", () => {
+    const directory = makeTaggedRepo(["a"]);
+    try {
+      for (const path of ["README.md", "docs/guide.mdx", "src/a.test.ts", "src/a.spec.ts", "__tests__/a.ts", "Tests/a.swift", "BridgeTests/a.swift", "tests/a.ts", "test/a.ts"]) {
+        mkdirSync(join(directory, path, ".."), { recursive: true });
+        writeFileSync(join(directory, path), "test-only edit\n");
+      }
+      commitEdit(directory, ["."], "documentation and test edits");
+      const result = run(changedStep, discoveryOverrides(inventory(["a"])), directory);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain("has_changes=false");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
-  it("skips versioning while a release is pending (E404)", () => {
-    const overrides = [
-      `pnpm() { echo "$PACKAGES"; }`,
-      "npm() { echo 'E404' >&2; return 1; }",
-    ].join("\n");
-    const result = run(changedStep, overrides);
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout).toContain("has_changes=false");
-    expect(result.stdout).toContain("A release is already in flight");
-    expect(result.stdout).toContain("example@1.0.0");
+  it("keeps an unrelated tagged package candidate when another package is untagged", () => {
+    const directory = makeTaggedRepo(["a", "b"]);
+    try {
+      writeFileSync(join(directory, "packages/a/src.ts"), "export const value = 2;\n");
+      commitEdit(directory, ["packages/a/src.ts"], "edit tagged package");
+      execFileSync("git", ["tag", "-d", "b@1.0.0"], { cwd: directory });
+      const names = ["a", "b"];
+      const result = run(changedStep, discoveryOverrides(inventory(names), JSON.stringify([{ name: "b" }])), directory);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain("packages=a");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("excludes changed dependencies of a pending package", () => {
+    const directory = makeTaggedRepo(["a", "b"]);
+    try {
+      writeFileSync(join(directory, "packages/a/src.ts"), "export const value = 2;\n");
+      commitEdit(directory, ["packages/a/src.ts"], "edit dependency");
+      execFileSync("git", ["tag", "-d", "b@1.0.0"], { cwd: directory });
+      const scope = JSON.stringify([{ name: "a" }, { name: "b" }]);
+      const result = run(changedStep, discoveryOverrides(inventory(["a", "b"]), scope), directory);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain("has_changes=false");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("queries Lerna once with a scope for every pending package", () => {
+    const directory = makeTaggedRepo(["a", "b", "c"]);
+    try {
+      writeFileSync(join(directory, "packages/a/src.ts"), "export const value = 2;\n");
+      commitEdit(directory, ["packages/a/src.ts"], "edit tagged package");
+      execFileSync("git", ["tag", "-d", "b@1.0.0", "c@1.0.0"], { cwd: directory });
+      const packages = inventory(["a", "b", "c"]);
+      const result = run(changedStep, [
+        "unset -f git",
+        `export PACKAGES='${packages}' SCOPE_PACKAGES='[]'`,
+        'pnpm() { if [[ "$1 $2" == "exec lerna" && " $* " == *" --scope "* ]]; then [ "$*" = "exec lerna list --scope b --scope c --include-dependencies --json --loglevel silent" ] || return 8; echo "$SCOPE_PACKAGES"; else echo "$PACKAGES"; fi; }',
+      ].join("\n"), directory);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain("packages=a");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("fails when lerna list fails", () => {
@@ -141,6 +184,24 @@ describe("npm version discovery", () => {
     const result = run(changedStep, overrides);
     expect(result.status).toBe(2);
     expect(result.stdout).not.toContain("has_changes=");
+  });
+
+  it("fails when pending dependency discovery fails", () => {
+    const directory = makeTaggedRepo(["a", "b"]);
+    try {
+      writeFileSync(join(directory, "packages/a/src.ts"), "export const value = 2;\n");
+      commitEdit(directory, ["packages/a/src.ts"], "edit dependency");
+      execFileSync("git", ["tag", "-d", "b@1.0.0"], { cwd: directory });
+      const overrides = [
+        "unset -f git",
+        `export PACKAGES='${inventory(["a", "b"])}'`,
+        'pnpm() { if [[ "$1 $2" == "exec lerna" && " $* " == *" --scope "* ]]; then return 7; fi; echo "$PACKAGES"; }',
+      ].join("\n");
+      const result = run(changedStep, overrides, directory);
+      expect(result.status, result.stdout + result.stderr).toBe(7);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("passes --force-publish with changed packages", () => {
@@ -162,6 +223,7 @@ describe("npm version discovery", () => {
     const result = run(versionStep, overrides);
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain("--force-publish=pkg-a,pkg-b");
+    expect(result.stdout).toContain("--ignore-changes **");
   });
 
   it("fails fast when CHANGED_PACKAGES is empty", () => {

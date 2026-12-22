@@ -1,228 +1,174 @@
-import { describe, it, expect } from "vitest";
-import { makeAheadFixture, run, workflowStep } from "./npm-release.test-helpers.ts";
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { run, workflowStep } from "./npm-release.test-helpers.ts";
 
-const releaseStep = workflowStep(".github/workflows/release-npm.yml", "publish", "Tag published packages");
-const currentStep = workflowStep(".github/workflows/release-npm.yml", "publish", "current");
-const versionsStep = workflowStep(".github/workflows/release-npm.yml", "publish", "versions");
-const publishStep = workflowStep(".github/workflows/release-npm.yml", "publish", "Publish packages");
+const planStep = workflowStep(".github/workflows/release-npm.yml", "plan", "matrix");
+const root = process.cwd();
+const publisher = join(root, "scripts/publish-npm-package.ts");
+const tsx = join(root, "node_modules/tsx/dist/cli.mjs");
 
-function makePnpmViewStub(body: string) {
-  const directory = mkdtempSync(join(tmpdir(), "npm-view-stub-"));
-  const pnpm = join(directory, "pnpm");
-  writeFileSync(pnpm, `#!/bin/sh\n${body}\n`);
-  chmodSync(pnpm, 0o755);
+function git(cwd: string, ...args: string[]) {
+  return execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "commit.gpgsign", GIT_CONFIG_VALUE_0: "false" } }).trim();
+}
+
+function planRepo(packages: Array<{ name: string; path: string; tag?: boolean; private?: boolean }>) {
+  const directory = mkdtempSync(join(tmpdir(), "npm-plan-"));
+  git(directory, "init", "--initial-branch=main");
+  git(directory, "config", "user.name", "Test");
+  git(directory, "config", "user.email", "test@example.com");
+  writeFileSync(join(directory, "lerna.json"), JSON.stringify({ packages: packages.map((pkg) => pkg.path) }));
+  for (const pkg of packages) {
+    mkdirSync(join(directory, pkg.path), { recursive: true });
+    writeFileSync(join(directory, pkg.path, "package.json"), JSON.stringify({ name: pkg.name, version: "1.0.0", private: pkg.private }));
+  }
+  git(directory, "add", ".");
+  git(directory, "commit", "-m", "packages");
+  for (const pkg of packages.filter((item) => item.tag)) git(directory, "tag", `${pkg.name}@1.0.0`);
   return directory;
 }
 
-describe("release-npm tag step", () => {
-  it("accepts a tested commit behind an unrelated origin/main update", () => {
-    const fixture = makeAheadFixture();
+function publishFixture(versions: string, publishStatus = "0", dependencyTag = true) {
+  const directory = mkdtempSync(join(tmpdir(), "npm-package-publish-"));
+  const remote = join(directory, "origin.git");
+  const repo = join(directory, "repo");
+  const pkg = join(repo, "packages/example");
+  const bin = join(directory, "bin");
+  mkdirSync(pkg, { recursive: true });
+  mkdirSync(bin);
+  git(directory, "init", "--bare", remote);
+  git(repo, "init", "--initial-branch=main");
+  git(repo, "config", "user.name", "Test");
+  git(repo, "config", "user.email", "test@example.com");
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "example", version: "0.9.0" }));
+  git(repo, "add", "."); git(repo, "commit", "-m", "initial");
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "example", version: "1.0.0" }));
+  git(repo, "add", "."); git(repo, "commit", "-m", "version");
+  const introduced = git(repo, "rev-parse", "HEAD");
+  writeFileSync(join(pkg, "src.ts"), "export const x = 1;\n");
+  git(repo, "add", "."); git(repo, "commit", "-m", "source");
+  git(repo, "remote", "add", "origin", remote); git(repo, "push", "-u", "origin", "main");
+  writeFileSync(join(bin, "pnpm"), `#!/bin/sh\n[ "$1" = "--registry=https://registry.npmjs.org/" ] && shift\ncase "$1" in view) printf '%s\\n' '${versions}';; exec) exit 0;; publish) exit ${publishStatus};; esac\n`);
+  chmodSync(join(bin, "pnpm"), 0o755);
+  if (!dependencyTag) {
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "example", version: "1.0.0", dependencies: { "@dofek/core": "workspace:*" } }));
+    mkdirSync(join(pkg, "node_modules/@dofek/core"), { recursive: true });
+    writeFileSync(join(pkg, "node_modules/@dofek/core/package.json"), JSON.stringify({ name: "@dofek/core", version: "1.0.0" }));
+  }
+  return { directory, repo, pkg, remote, bin, introduced };
+}
+
+function publish(fixture: ReturnType<typeof publishFixture>) {
+  return spawnSync(process.execPath, [tsx, publisher], {
+    cwd: fixture.pkg, encoding: "utf8", timeout: 15_000,
+    env: { ...process.env, PATH: `${fixture.bin}:${process.env.PATH}`, GITHUB_WORKSPACE: realpathSync(fixture.repo), GITHUB_SHA: git(fixture.repo, "rev-parse", "HEAD") },
+  });
+}
+
+describe("npm release selection", () => {
+  it("selects only missing tags and omits native lanes when already published", () => {
+    const directory = planRepo([
+      { name: "example", path: "packages/example" },
+      { name: "@dofek/oura-ble", path: "packages/oura-ble", tag: true },
+      { name: "@dofek/whoop-ble", path: "packages/mobile/modules/whoop-ble", tag: true },
+    ]);
     try {
-      const result = run(currentStep,
-        `unset -f git\nexport TESTED_SHA=${fixture.testedSha}\nexport NATIVE_SHA=${fixture.testedSha}`, fixture.repo);
+      const result = run(planStep, "unset -f git", directory);
       expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain('"lane":"typescript","packages":"example"');
+      expect(result.stdout).not.toContain('"lane":"oura"');
+      expect(result.stdout).not.toContain('"lane":"whoop"');
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  it("does not create an empty native lane", () => {
+    const directory = planRepo([{ name: "example", path: "packages/example", tag: true }]);
+    try {
+      const result = run(planStep, "unset -f git", directory);
+      expect(result.stdout).toContain('{"include":[]}');
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  it("ignores private manifests and fails malformed package inventories", () => {
+    const directory = planRepo([{ name: "internal", path: "packages/internal", private: true }]);
+    const malformed = mkdtempSync(join(tmpdir(), "npm-plan-invalid-"));
+    try {
+      const privateResult = run(planStep, "unset -f git", directory);
+      expect(privateResult.status, privateResult.stdout + privateResult.stderr).toBe(0);
+      expect(privateResult.stdout).toContain('{"include":[]}');
+      writeFileSync(join(malformed, "lerna.json"), "not-json");
+      expect(run(planStep, "unset -f git", malformed).status).not.toBe(0);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+      rmSync(malformed, { recursive: true, force: true });
+    }
+  });
+
+  it("selects only a missing Oura package for the Oura native lane", () => {
+    const directory = planRepo([
+      { name: "example", path: "packages/example", tag: true },
+      { name: "@dofek/oura-ble", path: "packages/oura-ble" },
+      { name: "@dofek/whoop-ble", path: "packages/mobile/modules/whoop-ble", tag: true },
+    ]);
+    try {
+      const result = run(planStep, "unset -f git", directory);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain('"lane":"oura","packages":"@dofek/oura-ble"');
+      expect(result.stdout).not.toContain('"lane":"typescript"');
+      expect(result.stdout).not.toContain('"lane":"whoop"');
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  it("repairs the tag for an already published version at its introducing commit", () => {
+    const fixture = publishFixture('["1.0.0"]');
+    try {
+      const result = publish(fixture);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(git(fixture.remote, "rev-parse", "refs/tags/example@1.0.0^{}")).toBe(fixture.introduced);
+    } finally { rmSync(fixture.directory, { recursive: true, force: true }); }
+  });
+
+  it("skips a superseded unpublished version", () => {
+    const fixture = publishFixture('["2.0.0"]');
+    try {
+      const result = publish(fixture);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain("superseded");
+      expect(git(fixture.repo, "tag", "--list")).toBe("");
+    } finally { rmSync(fixture.directory, { recursive: true, force: true }); }
+  });
+
+  it("publishes and tags only after publish succeeds", () => {
+    const fixture = publishFixture('["0.9.0"]');
+    try {
+      const result = publish(fixture);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(git(fixture.remote, "rev-parse", "refs/tags/example@1.0.0^{}")).toBe(fixture.introduced);
+    } finally { rmSync(fixture.directory, { recursive: true, force: true }); }
+  });
+
+  it("fails on registry errors and failed publishes without creating tags", () => {
+    const fixture = publishFixture("not-json");
+    const failure = publishFixture('["0.9.0"]', "1");
+    try {
+      expect(publish(fixture).status).not.toBe(0);
+      expect(publish(failure).status).not.toBe(0);
+      expect(git(failure.repo, "tag", "--list")).toBe("");
     } finally {
       rmSync(fixture.directory, { recursive: true, force: true });
+      rmSync(failure.directory, { recursive: true, force: true });
     }
   });
 
-  it("fails when the checked out commit does not match the tested SHA", () => {
-    const fixture = makeAheadFixture();
+  it("does not publish without tags for direct workspace dependencies", () => {
+    const fixture = publishFixture('["0.9.0"]', "0", false);
     try {
-      const result = run(currentStep,
-        `unset -f git\nexport TESTED_SHA=deadbeef\nexport NATIVE_SHA=${fixture.testedSha}`, fixture.repo);
+      const result = publish(fixture);
       expect(result.status, result.stdout + result.stderr).not.toBe(0);
-    } finally {
-      rmSync(fixture.directory, { recursive: true, force: true });
-    }
-  });
-
-  it("fails when the native artifact SHA does not match the tested SHA", () => {
-    const fixture = makeAheadFixture();
-    try {
-      const result = run(currentStep,
-        `unset -f git\nexport TESTED_SHA=${fixture.testedSha}\nexport NATIVE_SHA=deadbeef`, fixture.repo);
-      expect(result.status, result.stdout + result.stderr).not.toBe(0);
-    } finally {
-      rmSync(fixture.directory, { recursive: true, force: true });
-    }
-  });
-
-  it("fails when the tested SHA is not an ancestor of origin/main", () => {
-    const fixture = makeAheadFixture();
-    try {
-      execFileSync("git", ["-C", fixture.repo, "checkout", "--orphan", "unrelated-main"], { stdio: "ignore" });
-      execFileSync("git", ["-C", fixture.repo, "rm", "-rf", "."], { stdio: "ignore" });
-      writeFileSync(join(fixture.repo, "other.txt"), "unrelated history");
-      execFileSync("git", ["-C", fixture.repo, "add", "."]);
-      execFileSync("git", ["-C", fixture.repo, "commit", "-m", "unrelated main"]);
-      execFileSync("git", ["-C", fixture.repo, "update-ref", "refs/remotes/origin/main", "HEAD"]);
-      execFileSync("git", ["-C", fixture.repo, "checkout", "--detach", fixture.testedSha], { stdio: "ignore" });
-      const result = run(currentStep,
-        `unset -f git\nexport TESTED_SHA=${fixture.testedSha}\nexport NATIVE_SHA=${fixture.testedSha}`, fixture.repo);
-      expect(result.status, result.stdout + result.stderr).not.toBe(0);
-    } finally {
-      rmSync(fixture.directory, { recursive: true, force: true });
-    }
-  });
-
-  it("does nothing when no package versions are discovered", () => {
-    const result = run(releaseStep, 'pnpm() { echo "[]"; }');
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout).toContain("All package versions are already tagged.");
-    expect(result.stderr).not.toContain("tag -a ");
-  });
-
-  it("preserves an existing tag without recreating it", () => {
-    const result = run(
-      releaseStep,
-      [
-        'pnpm() { echo "$PACKAGES"; }',
-        'git() { echo "$*" >&2; case $1 in rev-parse) return 0;; log) echo abc123;; esac; }',
-      ].join("\n"),
-    );
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout).toContain("All package versions are already tagged.");
-  });
-
-  it("fails before tagging when jq cannot parse lerna output", () => {
-    const result = run(releaseStep, 'pnpm() { echo "not json"; }');
-    expect(result.status, result.stdout + result.stderr).not.toBe(0);
-    expect(result.stderr).not.toContain("tag -a ");
-  });
-
-  it("fails before tagging when Lerna discovery fails", () => {
-    const result = run(releaseStep, "pnpm() { return 7; }");
-    expect(result.status, result.stdout + result.stderr).not.toBe(0);
-    expect(result.stderr).not.toContain("tag -a ");
-  });
-
-  it("happy path: creates annotated tag example@1.0.0 on first-parent commit and pushes it", () => {
-    const tmp = mkdtempSync(join(tmpdir(), "npm-release-happy-"));
-    const originDir = join(tmp, "origin.git");
-    const repoDir = join(tmp, "repo");
-    try {
-      execFileSync("git", ["init", "--bare", originDir], { cwd: tmp, encoding: "utf8" });
-      execFileSync("git", ["clone", originDir, repoDir], { cwd: tmp, encoding: "utf8" });
-      execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, encoding: "utf8" });
-      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir, encoding: "utf8" });
-
-      // Initial commit v0.9.0 (compact JSON)
-      execFileSync("mkdir", ["-p", join(repoDir, "packages/example")], { cwd: repoDir, encoding: "utf8" });
-      writeFileSync(join(repoDir, "packages/example/package.json"), '{"name":"example","version":"0.9.0"}');
-      execFileSync("git", ["add", "-A"], { cwd: repoDir, encoding: "utf8" });
-      execFileSync("git", ["commit", "-m", "initial 0.9.0"], { cwd: repoDir, encoding: "utf8" });
-
-      // Bump to 1.0.0 (compact JSON)
-      writeFileSync(join(repoDir, "packages/example/package.json"), '{"name":"example","version":"1.0.0"}');
-      execFileSync("git", ["add", "-A"], { cwd: repoDir, encoding: "utf8" });
-      execFileSync("git", ["commit", "-am", "bump to 1.0.0"], { cwd: repoDir, encoding: "utf8" });
-      const bumpSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
-
-      // Source edit after bump - reformat to pretty JSON (same version, different whitespace)
-      writeFileSync(join(repoDir, "packages/example/package.json"), JSON.stringify({ name: "example", version: "1.0.0", config: { version: "1.0.0" } }, null, 2));
-      writeFileSync(join(repoDir, "README.md"), "# Updated\n");
-      execFileSync("git", ["add", "-A"], { cwd: repoDir, encoding: "utf8" });
-      execFileSync("git", ["commit", "-m", "source edit"], { cwd: repoDir, encoding: "utf8" });
-
-      // Run the release step via helper with real git (unset the mock).
-      const overrides = 'pnpm() { echo "$PACKAGES"; }\nunset -f git';
-      const result = run(releaseStep, overrides, repoDir);
-      expect(result.status, result.stdout + result.stderr).toBe(0);
-      expect(result.stdout).toContain("Pushed 1 release tag(s).");
-
-      // Verify tag exists in bare origin and points at the bump commit.
-      const catResult = execFileSync("git", ["cat-file", "-t", "example@1.0.0"], { cwd: originDir, encoding: "utf8" });
-      const revParseResult = execFileSync("git", ["rev-parse", "example@1.0.0^{}"], { cwd: originDir, encoding: "utf8" }).trim();
-      expect(catResult).toBe("tag\n");
-      expect(revParseResult).toBe(bumpSha);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("release-npm publication gates", () => {
-  it("uses the checked out commit for pnpm provenance", () => {
-    const directory = mkdtempSync(join(tmpdir(), "npm-provenance-"));
-    const pnpm = join(directory, "pnpm");
-    try {
-      writeFileSync(pnpm, '#!/bin/sh\nprintf "sha=%s\\nargs=%s\\n" "$GITHUB_SHA" "$*"\n');
-      chmodSync(pnpm, 0o755);
-      const testedSha = "tested-release-sha";
-      const result = run(
-        publishStep,
-        [
-          `export PATH='${directory}':"$PATH"`,
-          `export GITHUB_SHA=outer-workflow-sha TESTED_SHA=${testedSha}`,
-          'git() { [ "$1 $2" = "rev-parse HEAD" ] && printf "%s\\n" "$TESTED_SHA"; }',
-        ].join("\n"),
-      );
-      expect(result.status, result.stdout + result.stderr).toBe(0);
-      expect(result.stdout).toContain(`sha=${testedSha}`);
-      expect(result.stdout).toContain("args=release:npm:publish");
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it("defers when a package version above the manifest version is published", () => {
-    const directory = makePnpmViewStub('[ "$1" = view ] && [ "$2" = "@dofek/example@>1.2.3" ] && [ "$npm_config_registry" = "https://registry.npmjs.org/" ] || exit 9');
-    try {
-      const result = run(versionsStep, [
-        `export PATH='${directory}':"$PATH"`,
-        'pnpm() { printf \'[{"name":"@dofek/example","version":"1.2.3"}]\\n\'; }',
-      ].join("\n"));
-      expect(result.status, result.stdout + result.stderr).toBe(0);
-      expect(result.stdout).toContain("superseded=true");
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it("continues when the registry has no higher matching version", () => {
-    const directory = makePnpmViewStub('echo "[ERR_PNPM_PACKAGE_NOT_FOUND] No matching version found for example@>1.2.3" >&2; exit 1');
-    try {
-      const result = run(versionsStep, [
-        `export PATH='${directory}':"$PATH"`,
-        'pnpm() { printf \'[{"name":"example","version":"1.2.3"}]\\n\'; }',
-      ].join("\n"));
-      expect(result.status, result.stdout + result.stderr).toBe(0);
-      expect(result.stdout).not.toContain("superseded=true");
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it("fails when an unrelated E404 is returned", () => {
-    const directory = makePnpmViewStub('echo "E404 unrelated registry failure" >&2; exit 1');
-    try {
-      const result = run(versionsStep, [
-        `export PATH='${directory}':"$PATH"`,
-        'pnpm() { printf \'[{"name":"example","version":"1.2.3"}]\\n\'; }',
-      ].join("\n"));
-      expect(result.status, result.stdout + result.stderr).not.toBe(0);
-      expect(result.stdout).not.toContain("superseded=true");
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it("fails when the registry query fails for a reason other than E404", () => {
-    const directory = makePnpmViewStub('echo ERR_PNPM_FETCH_500 >&2; exit 1');
-    try {
-      const result = run(versionsStep, [
-        `export PATH='${directory}':"$PATH"`,
-        'pnpm() { printf \'[{"name":"example","version":"1.2.3"}]\\n\'; }',
-      ].join("\n"));
-      expect(result.status, result.stdout + result.stderr).not.toBe(0);
-      expect(result.stdout).not.toContain("superseded=true");
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
+      expect(result.stderr).toContain("has no published release tag");
+      expect(git(fixture.repo, "tag", "--list")).toBe("");
+    } finally { rmSync(fixture.directory, { recursive: true, force: true }); }
   });
 });

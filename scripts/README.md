@@ -18,6 +18,10 @@ and GitHub removes [service containers at job completion](https://docs.github.co
 the CI audit. See [dependency security patches](../docs/dependency-security-patches.md)
 for the upstream fixes, regression coverage, and scoped advisory exceptions.
 
+`publish-npm-package.ts` runs inside each selected package in the
+[npm release workflow](../docs/package-publishing.md). It checks dependency
+tags and registry versions, runs package tests, publishes and tags the release.
+
 ## Database & Seeding
 
 - `seed-dev-db.ts`: Seeds a local development or review-app database with deterministic reviewer data.
