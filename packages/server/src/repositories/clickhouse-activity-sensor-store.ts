@@ -465,6 +465,12 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
       selected.some((metric) => metric.key === key)
         ? "CAST(NULL, 'Nullable(Float64)')"
         : `point.${index}`;
+    const skinTemperatureSamples = selected.some((metric) => metric.channel === "skin_temperature")
+      ? `UNION ALL
+            SELECT id, recorded_at, channel, provider_id, device_id, scalar,
+              provider_priority, measurement_kind
+            FROM (${activitySkinTemperatureSamplesSql})`
+      : "";
     const selectedSamples = `SELECT recorded_at,
           anyIf(toNullable(scalar), channel = 'heart_rate') AS heart_rate,
           anyIf(toNullable(scalar), channel = 'power') AS power,
@@ -483,11 +489,7 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
               provider_priority, measurement_kind
             FROM (${activityMetricSamplesSql})
             WHERE channel IN {selectedChannels:Array(String)} AND channel != 'skin_temperature'
-            UNION ALL
-            SELECT id, recorded_at, channel, provider_id, device_id, scalar,
-              provider_priority, measurement_kind
-            FROM (${activitySkinTemperatureSamplesSql})
-            WHERE has({selectedChannels:Array(String)}, 'skin_temperature')
+            ${skinTemperatureSamples}
           ) AS candidates
           WHERE channel IN {selectedChannels:Array(String)}
             AND ${activityMetricSourceIdSql} = arrayElement(
