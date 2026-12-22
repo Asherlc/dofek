@@ -22,7 +22,8 @@ final class WhoopBleBackgroundUploader: NSObject {
     private var firstArrival: [WhoopUploadStream: Date] = [:]
     private var reconciling = false
     #if DEBUG && !SWIFT_PACKAGE
-    var isReconciliationIdleForBridgeTests: Bool { queue.sync { !reconciling } }
+    private var bodyRemovalErrorForBridgeTests: Error?
+    func setBodyRemovalErrorForBridgeTests(_ error: Error?) { queue.sync { bodyRemovalErrorForBridgeTests = error } }
     #endif
     private var rerun = false
     private var wantsPartial = false
@@ -399,6 +400,9 @@ final class WhoopBleBackgroundUploader: NSObject {
     }
     private func identity(_ batch: WhoopStoredBatch) -> String { batch.generation + "." + batch.id }
     private func removeBodies() throws {
+        #if DEBUG && !SWIFT_PACKAGE
+        if let error = bodyRemovalErrorForBridgeTests { throw error }
+        #endif
         for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
             try FileManager.default.removeItem(at: file)
         }
@@ -423,13 +427,9 @@ private extension WhoopBleBackgroundUploader {
             disposition: disposition, attemptId: context.uploadAttempt?.id)
     }
 
-    func validateResponse(
-        batch: WhoopStoredBatch,
-        response: WhoopUploadResponse,
-        context: WhoopUploadCompletionContext,
-        outcome: inout WhoopUploadOutcome?,
-        nextPartial: inout Bool?
-    ) throws -> Bool {
+    func validateResponse(batch: WhoopStoredBatch, response: WhoopUploadResponse,
+                          context: WhoopUploadCompletionContext, outcome: inout WhoopUploadOutcome?,
+                          nextPartial: inout Bool?) throws -> Bool {
         let validatedResponseOrigin = response.originString.flatMap {
             try? WhoopUploadResponse.validatedOrigin($0)
         }

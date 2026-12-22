@@ -124,10 +124,9 @@ extension WhoopBleModuleTests {
         captures.expect(cleanupEventCaptured, matching: "bodies")
         captures.expect(controlEventCaptured, matching: "NativeAttributionControl")
         let (context, module) = try makeModule()
-        let fixture = try await makeBodyRemovalFailure(for: module.uploader)
-        defer {
-            XCTAssertNoThrow(try restoreBodyDirectory(fixture.directory, backup: fixture.backup))
-        }
+        let uploader = try module.uploader
+        uploader.setBodyRemovalErrorForBridgeTests(bodyRemovalError)
+        defer { uploader.setBodyRemovalErrorForBridgeTests(nil) }
         let blocked = expectation(description: "BLE queue occupied during disable failure")
         let release = DispatchSemaphore(value: 0)
         module.connectionManager.bleQueue.async {
@@ -176,16 +175,16 @@ extension WhoopBleModuleTests {
 
     func testCleanupFailureKeepsConfigurationFencedUntilSuccessfulRetry() async throws {
         let (context, module) = try makeModule()
-        let fixture = try await makeBodyRemovalFailure(for: module.uploader)
+        let uploader = try module.uploader
+        uploader.setBodyRemovalErrorForBridgeTests(bodyRemovalError)
         defer {
-            XCTAssertNoThrow(try restoreBodyDirectory(fixture.directory, backup: fixture.backup))
-            XCTAssertNoThrow(try module.uploader.disable())
+            uploader.setBodyRemovalErrorForBridgeTests(nil)
+            XCTAssertNoThrow(try uploader.disable())
         }
 
         let cleanupFailure = try await outcome("disableUploads()", in: context)
         XCTAssertNotEqual(cleanupFailure, "unexpected success")
         module.connectionManager.syncOnBleQueue { XCTAssertTrue(module.captureSuspended) }
-        try restoreBodyDirectory(fixture.directory, backup: fixture.backup)
 
         let configure = """
             configureUpload({
@@ -193,6 +192,7 @@ extension WhoopBleModuleTests {
                 token: 'test-session', headers: {}
             })
             """
+        uploader.setBodyRemovalErrorForBridgeTests(nil)
         let rejectedConfiguration = try await outcome(configure, in: context)
         XCTAssertNotEqual(rejectedConfiguration, "unexpected success")
         module.connectionManager.syncOnBleQueue { XCTAssertTrue(module.captureSuspended) }

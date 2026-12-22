@@ -11,6 +11,11 @@ var captureError: NSError {
     ])
 }
 
+var bodyRemovalError: NSError {
+    NSError(domain: "WhoopBleBridgeTests", code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "Injected bodies removal failure"])
+}
+
 func makeModule() throws -> (TestAppContext, WhoopBleModule) {
     let context = TestAppContext()
     context.registerNativeModules(provider: WhoopBridgeModulesProvider())
@@ -72,40 +77,6 @@ final class BridgeProbeModule: Module {
             return true
         }
     }
-}
-
-func makeBodyRemovalFailure(
-    for uploader: WhoopBleBackgroundUploader
-) async throws -> (directory: URL, backup: URL) {
-    // An empty uploader queue can still have an orphan scan pending while task enumeration runs.
-    let uploaderIdle = XCTNSPredicateExpectation(
-        predicate: NSPredicate { _, _ in uploader.isReconciliationIdleForBridgeTests },
-        object: nil
-    )
-    let idleResult = await XCTWaiter.fulfillment(of: [uploaderIdle], timeout: 5)
-    guard idleResult == .completed else {
-        throw NSError(
-            domain: "WhoopBleBridgeTests",
-            code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "Uploader reconciliation did not become idle before body removal failure setup"]
-        )
-    }
-
-    let directory = try FileManager.default.url(
-        for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-    ).appendingPathComponent("WhoopBleUploads/bodies")
-    let backup = directory.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
-    try FileManager.default.moveItem(at: directory, to: backup)
-    try Data().write(to: directory)
-    return (directory, backup)
-}
-
-func restoreBodyDirectory(_ directory: URL, backup: URL) throws {
-    guard FileManager.default.fileExists(atPath: backup.path) else { return }
-    if FileManager.default.fileExists(atPath: directory.path) {
-        try FileManager.default.removeItem(at: directory)
-    }
-    try FileManager.default.moveItem(at: backup, to: directory)
 }
 
 final class SQLiteCutoffFailureFixture {
