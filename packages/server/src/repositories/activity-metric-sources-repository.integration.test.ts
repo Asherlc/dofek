@@ -329,7 +329,7 @@ describe("activity metric source selection", () => {
       metrics.find((metric) => metric.key === "power")?.sources.map((source) => source.id),
     ).toEqual(["garmin", "wahoo"]);
   });
-  it("keeps daily_health_sensor reads under 4 MiB", async () => {
+  it("keeps daily_health_sensor reads under 1.5 MiB", async () => {
     const randomQueryId = randomUUID();
     const owner = randomUUID();
     await executeCommand(
@@ -367,8 +367,8 @@ describe("activity metric source selection", () => {
       format: "JSONEachRow",
     });
     const logged = (await logRows.json<{ read_bytes: string }>())[0];
-    // Two timestamp passes fit this budget; reading full tuples exceeds it.
-    expect(Number(logged?.read_bytes)).toBeLessThan(4 * 1024 * 1024);
+    // One timestamp pass is about 1 MiB; repeated scans exceed this budget.
+    expect(Number(logged?.read_bytes)).toBeLessThan(1.5 * 1024 * 1024);
   });
   it("inherits an upstream source tree while keeping Garmin delivery from real rows", async () => {
     const upstreamId = randomUUID();
