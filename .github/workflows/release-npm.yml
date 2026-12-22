@@ -128,7 +128,7 @@ jobs:
           )
           while IFS=$'\t' read -r NAME VERSION; do
             [ -n "$NAME" ] || continue
-            if OUTPUT=$(pnpm view "$NAME@>$VERSION" version --registry=https://registry.npmjs.org/ 2>&1); then
+            if OUTPUT=$(env npm_config_registry=https://registry.npmjs.org/ pnpm view "$NAME@>$VERSION" version 2>&1); then
               echo "A newer stable version of $NAME is already published; deferring this release."
               echo "superseded=true" >> "$GITHUB_OUTPUT"
               exit 0

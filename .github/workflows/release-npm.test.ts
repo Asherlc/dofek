@@ -10,6 +10,14 @@ const currentStep = workflowStep(".github/workflows/release-npm.yml", "publish",
 const versionsStep = workflowStep(".github/workflows/release-npm.yml", "publish", "versions");
 const publishStep = workflowStep(".github/workflows/release-npm.yml", "publish", "Publish packages");
 
+function makePnpmViewStub(body: string) {
+  const directory = mkdtempSync(join(tmpdir(), "npm-view-stub-"));
+  const pnpm = join(directory, "pnpm");
+  writeFileSync(pnpm, `#!/bin/sh\n${body}\n`);
+  chmodSync(pnpm, 0o755);
+  return directory;
+}
+
 describe("release-npm tag step", () => {
   it("accepts a tested commit behind an unrelated origin/main update", () => {
     const fixture = makeAheadFixture();
@@ -163,26 +171,44 @@ describe("release-npm publication gates", () => {
   });
 
   it("defers when a package version above the manifest version is published", () => {
-    const result = run(versionsStep, [
-      'pnpm() { if [ "$1 $2 $3 $4" = "exec lerna list --json" ]; then printf \'[{"name":"@dofek/example","version":"1.2.3"}]\\n\'; elif [ "$1" = view ]; then [ "$2" = "@dofek/example@>1.2.3" ] || return 9; return 0; fi; }',
-    ].join("\n"));
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout).toContain("superseded=true");
+    const directory = makePnpmViewStub('[ "$1" = view ] && [ "$2" = "@dofek/example@>1.2.3" ] && [ "$npm_config_registry" = "https://registry.npmjs.org/" ] || exit 9');
+    try {
+      const result = run(versionsStep, [
+        `export PATH='${directory}':"$PATH"`,
+        'pnpm() { printf \'[{"name":"@dofek/example","version":"1.2.3"}]\\n\'; }',
+      ].join("\n"));
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain("superseded=true");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("continues when the registry has no higher matching version", () => {
-    const result = run(versionsStep, [
-      'pnpm() { if [ "$1 $2 $3 $4" = "exec lerna list --json" ]; then printf \'[{"name":"example","version":"1.2.3"}]\\n\'; elif [ "$1" = view ]; then echo E404; return 1; fi; }',
-    ].join("\n"));
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout).not.toContain("superseded=true");
+    const directory = makePnpmViewStub('echo E404 >&2; exit 1');
+    try {
+      const result = run(versionsStep, [
+        `export PATH='${directory}':"$PATH"`,
+        'pnpm() { printf \'[{"name":"example","version":"1.2.3"}]\\n\'; }',
+      ].join("\n"));
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).not.toContain("superseded=true");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("fails when the registry query fails for a reason other than E404", () => {
-    const result = run(versionsStep, [
-      'pnpm() { if [ "$1 $2 $3 $4" = "exec lerna list --json" ]; then printf \'[{"name":"example","version":"1.2.3"}]\\n\'; elif [ "$1" = view ]; then echo ERR_PNPM_FETCH_500 >&2; return 1; fi; }',
-    ].join("\n"));
-    expect(result.status, result.stdout + result.stderr).not.toBe(0);
-    expect(result.stdout).not.toContain("superseded=true");
+    const directory = makePnpmViewStub('echo ERR_PNPM_FETCH_500 >&2; exit 1');
+    try {
+      const result = run(versionsStep, [
+        `export PATH='${directory}':"$PATH"`,
+        'pnpm() { printf \'[{"name":"example","version":"1.2.3"}]\\n\'; }',
+      ].join("\n"));
+      expect(result.status, result.stdout + result.stderr).not.toBe(0);
+      expect(result.stdout).not.toContain("superseded=true");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

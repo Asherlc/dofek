@@ -45242,3 +45242,8 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** [CI for #3842](https://github.com/Asherlc/dofek/actions/runs/51108198399) passed. In [the npm release](https://github.com/Asherlc/dofek/actions/runs/51116014828), “Confirm the tested commit is current” logged “A newer commit is on main” after #3846 merged. Publication and tagging were skipped despite a green workflow. The [version job](https://github.com/Asherlc/dofek/actions/runs/51116015247) deferred further bumps while packages remained unpublished.
 - **Cause and fix.** Independent checkouts of main required a quiet branch through CI and the native build. Pin versioning, native preparation and publishing to the successful push commit and verify ancestry and artifact identity. Defer stale manifest changes to the newer version run.
 - **Follow-up.** Verify the publish and tag steps individually, then check npm and the next version PR. Registry access and trusted publisher validation remain separate prerequisites.
+
+## 2026-12-22 (UTC) — Knip misidentified the npm registry query
+
+- **Evidence and impact.** [Check the full project](https://github.com/Asherlc/dofek/actions/runs/51128866774/job/157894205012) ran pnpm knip and reported “Unlisted binaries (1)” for view in release-npm.yml, blocking #3855.
+- **Cause and fix.** The installed Knip pnpm resolver treats unrecognized subcommands as external binaries. Scope the public registry setting to the pnpm lookup process. Verify the live range lookup plus full and production Knip checks. No dependency or lint exemption is required.
