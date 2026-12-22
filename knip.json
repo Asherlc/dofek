@@ -17,6 +17,7 @@
         "scripts/verify-published-ota.ts",
         "scripts/stack-service-image.ts",
         "scripts/prepare-mutation-shards.ts",
+        "scripts/publish-npm-package.ts",
         "vitest.config.mutation.ts",
         "vitest.config.shared-mutation.ts",
         "stryker.shared.config.cjs",

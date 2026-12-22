@@ -42,6 +42,7 @@ const workflowSchema = z.object({
   jobs: z.record(
     z.string(),
     z.object({
+      if: z.string().optional(),
       steps: z
         .array(
           z.object({

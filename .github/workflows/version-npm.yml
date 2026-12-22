@@ -1,11 +1,12 @@
 name: Release / npm version PR
 
 on:
-  workflow_run:
-    workflows: ["CI"]
+  push:
     branches: [main]
-    types:
-      - completed
+  workflow_run:
+    workflows: ["Release / npm packages"]
+    branches: [main]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -22,11 +23,8 @@ jobs:
       contents: read
       id-token: write
     if: >
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_branch == 'main' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04
     steps:
@@ -34,7 +32,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
 
       - name: Load credentials through Infisical OIDC
         uses: ./.github/actions/load-infisical-secrets
@@ -55,13 +53,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
           token: ${{ steps.release_token.outputs.token }}
 
       - name: Verify the versioning base
         id: current
         env:
-          TESTED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          TESTED_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           if [ "$(git rev-parse HEAD)" != "$TESTED_SHA" ]; then
@@ -131,32 +129,20 @@ jobs:
           # a package whose edits are older than another package's newer release
           # tag, so every candidate is compared against its own tag instead.
           PACKAGES_JSON=$(pnpm exec lerna list --json --loglevel silent)
-          # A merged version bump reaches main before "Release npm Packages" has
-          # published it. Both workflows start from the same CI run, so without
-          # this guard versioning could open a second bump on top of the first.
-          # The registry is the publication source of truth: a tag can exist while
-          # pointing at an unmerged commit or while its version is absent from npm.
-          PENDING=$(
-            jq -r '.[]|[.name,.version]|join("@")' <<< "$PACKAGES_JSON" |
-              while read -r PACKAGE_VERSION; do
-                if NPM_OUTPUT=$(npm view "$PACKAGE_VERSION" version --registry=https://registry.npmjs.org/ 2>&1); then
-                  continue
-                elif grep -q 'E404' <<< "$NPM_OUTPUT"; then
-                  echo "$PACKAGE_VERSION"
-                else
-                  echo "Unable to verify $PACKAGE_VERSION in the npm registry:" >&2
-                  echo "$NPM_OUTPUT" >&2
-                  exit 1
-                fi
-              done
-          )
-          if [ -n "$PENDING" ]; then
-            echo "has_changes=false" >> "$GITHUB_OUTPUT"
-            echo "A release is already in flight; these versions are not published on npm yet:"
-            echo "$PENDING"
-            exit 0
-          fi
           PACKAGES_TSV=$(jq -r '.[]|[.name,.version,.location]|@tsv' <<< "$PACKAGES_JSON")
+          EXCLUDED_PATHS=(
+            ':(exclude,glob)**/*.md'
+            ':(exclude,glob)**/*.mdx'
+            ':(exclude,glob)**/docs/**'
+            ':(exclude,glob)**/*.test.*'
+            ':(exclude,glob)**/*.spec.*'
+            ':(exclude,glob)**/__tests__/**'
+            ':(exclude,glob)**/Tests/**'
+            ':(exclude,glob)**/BridgeTests/**'
+            ':(exclude,glob)**/tests/**'
+            ':(exclude,glob)**/test/**'
+          )
+          PENDING_NAMES=()
           CHANGED_NAMES=()
           while IFS=$'\t' read -r NAME VERSION LOCATION; do
             if [ -z "$NAME" ]; then
@@ -168,22 +154,38 @@ jobs:
             else
               STATUS=$?
               if [ "$STATUS" -eq 1 ]; then
-                echo "has_changes=false" >> "$GITHUB_OUTPUT"
-                echo "Waiting for published package tag $TAG to become visible."
-                exit 0
+                PENDING_NAMES+=("$NAME")
+                continue
               fi
               exit "$STATUS"
             fi
-            # Existing tags must be ancestors; compare each package path to its tag.
-            if git merge-base --is-ancestor "$TAG" HEAD &&
-              git diff --quiet "$TAG" HEAD -- "$LOCATION"; then
-              continue
+            if git merge-base --is-ancestor "$TAG" HEAD; then
+              if git diff --quiet "$TAG" HEAD -- "$LOCATION" "${EXCLUDED_PATHS[@]}"; then
+                continue
+              else
+                STATUS=$?
+                if [ "$STATUS" -ne 1 ]; then exit "$STATUS"; fi
+              fi
             else
               STATUS=$?
               if [ "$STATUS" -ne 1 ]; then exit "$STATUS"; fi
-              CHANGED_NAMES+=("$NAME")
             fi
+            CHANGED_NAMES+=("$NAME")
           done <<< "$PACKAGES_TSV"
+
+          if [ "${#PENDING_NAMES[@]}" -gt 0 ] && [ "${#CHANGED_NAMES[@]}" -gt 0 ]; then
+            SCOPE_ARGS=()
+            for PENDING_NAME in "${PENDING_NAMES[@]}"; do
+              SCOPE_ARGS+=(--scope "$PENDING_NAME")
+            done
+            DEPENDENCIES=$(pnpm exec lerna list "${SCOPE_ARGS[@]}" --include-dependencies --json --loglevel silent |
+              jq -r '.[].name')
+            CANDIDATE_NAMES=()
+            for NAME in "${CHANGED_NAMES[@]}"; do
+              if ! grep -Fxq -- "$NAME" <<< "$DEPENDENCIES"; then CANDIDATE_NAMES+=("$NAME"); fi
+            done
+            CHANGED_NAMES=("${CANDIDATE_NAMES[@]}")
+          fi
           if [ "${#CHANGED_NAMES[@]}" -eq 0 ]; then
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
             echo "No package changes since the last release."
@@ -222,7 +224,7 @@ jobs:
             echo "Missing changed package names" >&2
             exit 1
           fi
-          pnpm exec lerna version patch --yes --no-git-tag-version --no-push --force-publish="$CHANGED_PACKAGES"
+          pnpm exec lerna version patch --yes --no-git-tag-version --no-push --ignore-changes '**' --force-publish="$CHANGED_PACKAGES"
 
       - name: Commit version manifests
         if: >

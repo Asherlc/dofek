@@ -6,6 +6,19 @@ import { readWorkflow } from "./deploy-publication.test-helpers.ts";
 
 const workspace = process.cwd();
 
+export function git(cwd: string, ...args: string[]) {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "commit.gpgsign",
+      GIT_CONFIG_VALUE_0: "false",
+    },
+  }).trim();
+}
+
 export function makeAheadFixture(changeManifest = false) {
   const directory = mkdtempSync(join(tmpdir(), "npm-current-"));
   const repo = join(directory, "repo");

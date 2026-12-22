@@ -308,6 +308,9 @@ importers:
       '@types/sax':
         specifier: 1.2.7
         version: 1.2.7
+      '@types/semver':
+        specifier: 7.8.0
+        version: 7.8.0
       '@types/tz-lookup':
         specifier: 6.1.2
         version: 6.1.2
@@ -356,6 +359,9 @@ importers:
       plantuml-encoder:
         specifier: 1.4.0
         version: 1.4.0
+      semver:
+        specifier: 7.8.6
+        version: 7.8.6
       sherif:
         specifier: 1.13.0
         version: 1.13.0
@@ -9415,6 +9421,9 @@ packages:
 
   '@types/sax@1.2.7':
     resolution: {integrity: sha512-rO73L89PJxeYM3s3pPPjiPgVVcymqU490g0YO5n5By0k2Erzj6tay/4lr1CHAAU4JyOWd1rpQ8bCf6cZfHU96A==}
+
+  '@types/semver@7.8.0':
+    resolution: {integrity: sha512-1mAINjtQCXXeLkJ9ehXkwOcBpqtLxiVtKhpUf83DdRNdQKV0iXZpaHYqRr7nj+wvxuJzoAmAwXI+sCNMv1CzLQ==}
 
   '@types/send@1.2.1':
     resolution: {integrity: sha512-arsCikDvlU99zl1g69TcAB3mzZPpxgw0UQnaHeC1Nwb015xp8bknZv5rIfri9xTOcMuaVgvabfIRA7PSZVuZIQ==}
@@ -27749,6 +27758,8 @@ snapshots:
   '@types/sax@1.2.7':
     dependencies:
       '@types/node': 26.6.6
+
+  '@types/semver@7.8.0': {}
 
   '@types/send@1.2.1':
     dependencies:
