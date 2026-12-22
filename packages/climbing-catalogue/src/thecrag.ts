@@ -1,12 +1,14 @@
 import { z } from "zod";
 import {
+  type CatalogueAreaResult,
   type CatalogueCandidate,
   type CatalogueSearchResult,
   type CatalogueSeed,
   type ClimbingCatalogueAdapter,
   catalogueCandidateSchema,
+  nearbySchema,
 } from "./contracts.ts";
-import { catalogueNameMatch, catalogueSearchNames } from "./matching.ts";
+import { catalogueAreasAreNearby, catalogueNameMatch, catalogueSearchNames } from "./matching.ts";
 import type { ClimbTick, TickProvider } from "./ticks.ts";
 
 const identifier = z
@@ -29,6 +31,47 @@ const routeDetail = z.object({
   ancestors: z.array(z.object({ id: identifier, name: z.string().trim().min(1) })),
 });
 const routeDetailEnvelope = z.object({ data: routeDetail });
+function routeCandidate(route: z.infer<typeof routeDetail>): CatalogueCandidate {
+  return catalogueCandidateSchema.parse({
+    providerId: "thecrag",
+    externalId: route.id,
+    url: `https://www.thecrag.com/route/${route.id}`,
+    name: route.name,
+    kind: null,
+    setting: null,
+    locations: route.ancestors.map((ancestor) => ({
+      externalId: ancestor.id,
+      name: ancestor.name,
+      scope: "area",
+      coordinates: null,
+    })),
+    grade: route.grade ?? null,
+    angle: null,
+    tags: [],
+  });
+}
+const mapNode = z.object({
+  id: identifier,
+  name: z.string().trim().min(1),
+  center: z.tuple([z.number().min(-180).max(180), z.number().min(-90).max(90)]).optional(),
+  children: z.array(z.unknown()).optional(),
+});
+const mapResponse = z.object({ data: z.object({ visible: z.array(z.unknown()) }) });
+type MapAncestor = { name: string; parent: MapAncestor | null };
+const childRouteSchema = z.object({
+  id: identifier,
+  name: z.string().trim().min(1),
+  type: z.literal("route"),
+  parentID: identifier,
+  grade: z.string().nullish(),
+});
+const childRoutesSchema = z.object({ data: z.array(childRouteSchema) });
+const childAreasSchema = z.object({
+  data: z.array(
+    z.object({ id: identifier, name: z.string().trim().min(1), type: z.literal("area") }),
+  ),
+  query: z.object({ id: identifier }),
+});
 
 function hasValidHeaderValueCharacters(value: string): boolean {
   // Match Node's HTTP header-value byte range: horizontal tab, visible ASCII, and Latin-1.
@@ -107,24 +150,7 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
     const parsed = routeDetailEnvelope.safeParse(await this.#get(url));
     if (!parsed.success || parsed.data.data.id !== id)
       throw new TheCragCatalogueError("invalid_response");
-    const route = parsed.data.data;
-    return catalogueCandidateSchema.parse({
-      providerId: this.providerId,
-      externalId: route.id,
-      url: `https://www.thecrag.com/route/${route.id}`,
-      name: route.name,
-      kind: null,
-      setting: null,
-      locations: route.ancestors.map((ancestor) => ({
-        externalId: ancestor.id,
-        name: ancestor.name,
-        scope: "area",
-        coordinates: null,
-      })),
-      grade: route.grade ?? null,
-      angle: null,
-      tags: [],
-    });
+    return routeCandidate(parsed.data.data);
   }
 
   protected lookupUrl(name: string, origin: string): URL | null {
@@ -133,6 +159,171 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
     url.searchParams.set("ancestor", "7546063");
     url.searchParams.set("page-size", "25");
     return url;
+  }
+
+  protected areaLookupUrl(name: string, origin: string): URL | null {
+    return this.lookupUrl(name, origin);
+  }
+
+  async searchAreas(name: string): Promise<CatalogueAreaResult> {
+    const safe = name.trim();
+    if (!safe) throw new TheCragCatalogueError("invalid_response");
+    const areas = new Map<string, CatalogueAreaResult["areas"][number]>();
+    const url = this.areaLookupUrl(safe, this.#origin);
+    if (!url) return { areas: [], complete: false };
+    const parsed = lookupResponse.safeParse(await this.#get(url));
+    if (!parsed.success) throw new TheCragCatalogueError("invalid_response");
+    for (const hit of parsed.data.data) {
+      if (hit.type !== "area") continue;
+      areas.set(hit.id, {
+        externalId: hit.id,
+        name: hit.name,
+        scope: "area",
+        coordinates: null,
+        url: `https://www.thecrag.com/en/climbing/world/area/${hit.id}`,
+        ancestors: [],
+      });
+    }
+    return { areas: [...areas.values()].slice(0, 25), complete: false };
+  }
+
+  async searchNearby(
+    latitude: number,
+    longitude: number,
+    radiusMeters: number,
+  ): Promise<CatalogueAreaResult> {
+    nearbySchema.parse({ latitude, longitude, radiusMeters });
+    const lat = radiusMeters / 111_320;
+    const lon = lat / Math.cos((latitude * Math.PI) / 180);
+    const bounds = [
+      Math.max(-180, longitude - lon),
+      Math.max(-90, latitude - lat),
+      Math.min(180, longitude + lon),
+      Math.min(90, latitude + lat),
+    ].join(",");
+    const url = new URL("/api/map/bbox/heirachy", this.#origin);
+    url.searchParams.set("s", bounds);
+    url.searchParams.set("f", "geometry");
+    const parsed = mapResponse.safeParse(await this.#get(url));
+    if (!parsed.success) throw new TheCragCatalogueError("invalid_response");
+    const areas = new Map<string, CatalogueAreaResult["areas"][number]>();
+    const pending: { node: unknown; parent: MapAncestor | null }[] = parsed.data.data.visible.map(
+      (node) => ({ node, parent: null }),
+    );
+    while (pending.length > 0) {
+      const current = pending.pop();
+      if (!current) break;
+      const node = mapNode.safeParse(current.node);
+      if (!node.success) throw new TheCragCatalogueError("invalid_response");
+      if (node.data.center) {
+        const ancestors: string[] = [];
+        let ancestor = current.parent;
+        while (ancestor) {
+          ancestors.push(ancestor.name);
+          ancestor = ancestor.parent;
+        }
+        ancestors.reverse();
+        const area = {
+          externalId: node.data.id,
+          name: node.data.name,
+          scope: "area" as const,
+          coordinates: { latitude: node.data.center[1], longitude: node.data.center[0] },
+          url: `https://www.thecrag.com/en/climbing/world/area/${node.data.id}`,
+          ancestors,
+        };
+        if (catalogueAreasAreNearby(area, { coordinates: { latitude, longitude } }, radiusMeters))
+          areas.set(area.externalId, area);
+      }
+      for (const child of node.data.children ?? [])
+        pending.push({ node: child, parent: { name: node.data.name, parent: current.parent } });
+    }
+    return {
+      areas: [...areas.values()].slice(0, 25),
+      complete: false,
+    };
+  }
+
+  async getAreaRoutes(
+    areaId: string,
+    options?: { includeChildren?: boolean },
+  ): Promise<CatalogueSearchResult> {
+    const id = identifier.parse(areaId);
+    const areaUrl = new URL(`/api/node/id/${id}`, this.#origin);
+    areaUrl.searchParams.set("show", "ancestors");
+    const detail = z
+      .object({
+        data: z.object({
+          id: identifier,
+          type: z.literal("area"),
+          name: z.string().trim().min(1),
+          ancestors: z.array(z.object({ id: identifier, name: z.string().trim().min(1) })),
+        }),
+      })
+      .safeParse(await this.#get(areaUrl));
+    if (!detail.success || detail.data.data.id !== id)
+      throw new TheCragCatalogueError("invalid_response");
+    const url = new URL(`/api/node/id/${id}/children/route`, this.#origin);
+    const routes = childRoutesSchema.safeParse(await this.#get(url));
+    if (!routes.success) throw new TheCragCatalogueError("invalid_response");
+    if (routes.data.data.some((route) => route.parentID !== id))
+      throw new TheCragCatalogueError("invalid_response");
+    const candidates: CatalogueCandidate[] = [];
+    const seen = new Set<string>();
+    for (const route of routes.data.data)
+      if (!seen.has(route.id)) {
+        if (seen.size === 200) break;
+        seen.add(route.id);
+        candidates.push(
+          routeCandidate({
+            ...route,
+            ancestors: [...detail.data.data.ancestors, { id, name: detail.data.data.name }],
+          }),
+        );
+      }
+    let childAreas: CatalogueAreaResult | undefined;
+    let childAreasFailed = false;
+    if (options?.includeChildren) {
+      const childrenUrl = new URL(`/api/node/id/${id}/children/area`, this.#origin);
+      let childResponse: unknown;
+      try {
+        childResponse = await this.#get(childrenUrl);
+      } catch {
+        childAreasFailed = true;
+      }
+      if (!childAreasFailed) {
+        const children = childAreasSchema.safeParse(childResponse);
+        if (
+          !children.success ||
+          children.data.query.id !== id ||
+          children.data.data.some((child) => child.id === id)
+        )
+          childAreasFailed = true;
+        else {
+          const unique = new Map<string, CatalogueAreaResult["areas"][number]>();
+          for (const child of children.data.data)
+            if (!unique.has(child.id))
+              unique.set(child.id, {
+                externalId: child.id,
+                name: child.name,
+                scope: "area",
+                coordinates: null,
+                url: `https://www.thecrag.com/en/climbing/world/area/${child.id}`,
+                ancestors: [
+                  ...detail.data.data.ancestors.map((ancestor) => ancestor.name),
+                  detail.data.data.name,
+                ],
+              });
+          childAreas = { areas: [...unique.values()].slice(0, 200), complete: false };
+        }
+      }
+    }
+    return {
+      candidates,
+      complete: false,
+      searchArea: { externalId: id, name: detail.data.data.name, scope: "area", coordinates: null },
+      ...(childAreas ? { childAreas } : {}),
+      ...(childAreasFailed ? { childAreasFailed: true } : {}),
+    };
   }
 
   async search(seed: CatalogueSeed): Promise<CatalogueSearchResult> {
@@ -177,6 +368,17 @@ export class TheCragApiCatalogueAdapter extends TheCragCatalogueAdapter {
       `/api/facet/nodes/of-node-type/route/at/7546063/fuzzy-search/${safeName}/?page=1&perPage=25`,
       origin,
     );
+  }
+
+  protected override areaLookupUrl(name: string, origin: string): URL | null {
+    if (name === "." || name === "..") return null;
+    const url = new URL(
+      `/api/facet/areas/at/7546063/prefix-search/${encodeURIComponent(name)}/`,
+      origin,
+    );
+    url.searchParams.set("page", "1");
+    url.searchParams.set("perPage", "25");
+    return url;
   }
 }
 

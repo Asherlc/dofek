@@ -88,6 +88,8 @@ const contextFields = `content { description areaLocation } aggregate { byGrade 
 const hydratedAreaSchema = contextAreaSchema.extend({ climbs: z.array(z.unknown()) });
 const areaFields =
   "uuid area_name pathTokens ancestors totalClimbs metadata { lat lng mp_id leaf }";
+const childAreaFields =
+  "children { uuid area_name pathTokens ancestors metadata { lat lng mp_id leaf } }";
 const climbFields = `uuid name type { trad sport bouldering deepwatersolo alpine snow ice mixed aid tr }
     grades { yds vscale french font ewbank uiaa brazilianCrux wi }
     pitches { pitchNumber grades { yds vscale french font ewbank uiaa brazilianCrux wi } }
@@ -423,13 +425,22 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
     return { areas: areas.slice(0, 25), complete: false };
   }
 
-  async getAreaRoutes(areaId: string): Promise<CatalogueSearchResult> {
-    const area = await this.#area(uuid.parse(areaId), new Map());
+  async getAreaRoutes(
+    areaId: string,
+    options?: { includeChildren?: boolean },
+  ): Promise<CatalogueSearchResult> {
+    const area = await this.#area(uuid.parse(areaId), new Map(), options?.includeChildren === true);
     const searchArea = contextLocation(area);
+    const childAreas = options?.includeChildren
+      ? {
+          areas: (area.children ?? []).slice(0, 200).map(discoveredArea),
+          complete: area.metadata.leaf === true && (area.children?.length ?? 0) <= 200,
+        }
+      : undefined;
     if (area.metadata.leaf !== true || area.totalClimbs > 200)
-      return { candidates: [], complete: false, searchArea };
+      return { candidates: [], complete: false, searchArea, ...(childAreas ? { childAreas } : {}) };
     const { candidates, complete } = await this.#routes(area, 200);
-    return { candidates, complete, searchArea };
+    return { candidates, complete, searchArea, ...(childAreas ? { childAreas } : {}) };
   }
 
   async #routes(area: z.infer<typeof contextAreaSchema>, remaining: number) {
@@ -571,17 +582,21 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
   async #area(
     id: string,
     cache: Map<string, z.infer<typeof contextAreaSchema>>,
-  ): Promise<z.infer<typeof contextAreaSchema>> {
+    includeChildren = false,
+  ): Promise<z.infer<typeof contextAreaSchema> & { children?: z.infer<typeof areaSchema>[] }> {
     const cached = cache.get(id);
-    if (cached) return cached;
+    if (cached && !includeChildren) return cached;
+    const responseAreaSchema = contextAreaSchema.extend({
+      children: z.array(areaSchema).optional(),
+    });
     const result = z
       .object({
         errors: z.array(z.unknown()).optional(),
-        data: z.object({ area: contextAreaSchema.nullable() }).optional(),
+        data: z.object({ area: responseAreaSchema.nullable() }).optional(),
       })
       .safeParse(
         await this.#graph(
-          `query CatalogueParentContext($uuid:ID!) { area(uuid:$uuid) { ${areaFields} ${contextFields} } }`,
+          `query CatalogueParentContext($uuid:ID!) { area(uuid:$uuid) { ${areaFields} ${contextFields} ${includeChildren ? childAreaFields : ""} } }`,
           { uuid: id },
         ),
       );

@@ -78,7 +78,9 @@ overrides:
   node-forge: 1.4.2
   "nanoid@<3.3.17": 3.3.18
   image-size: "file:vendor/image-size"
+  parse5: 8.1.1
   "picomatch@>=4.0.0 <4.0.4": 4.0.4
+  plist: 5.2.2
   postcss: 8.5.23
   "posthog-js>fflate": 0.4.9
   protobufjs: 8.7.1

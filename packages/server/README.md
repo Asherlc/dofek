@@ -5,6 +5,12 @@ ClimbingLogEntry records with current shared Area, Climb, and Pitch definitions,
 separate published and reported grades, and scoped attempt facts. See the
 [canonical contract](src/contracts/climbing-log-contracts.ts).
 
+Shared climb identity consolidation and cross-provider area grouping live in
+[`@dofek/climbing-catalogue/matching`](../climbing-catalogue/src/matching.ts)
+(`groupClimbs` and `groupCatalogueAreas`). The server keeps SQL, KAYA session
+preprocessing, hydration, and application-specific tag/link/photo/annotation
+merging in its repositories.
+
 The backend API and background job processor for Dofek. Built with Node.js, Express, tRPC, and Drizzle ORM.
 
 The [mobile dashboard overview](src/services/dashboard-overview.ts) serves

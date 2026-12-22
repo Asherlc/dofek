@@ -18,6 +18,13 @@ export interface TickProvider {
   post?(tick: ClimbTick): Promise<string>;
 }
 
+export class ManualTickEntryRequiredError extends Error {
+  constructor() {
+    super("This provider requires manual entry.");
+    this.name = "ManualTickEntryRequiredError";
+  }
+}
+
 type TickPostResult =
   | { providerId: CatalogueProviderId; status: "fulfilled"; value: string }
   | { providerId: CatalogueProviderId; status: "rejected"; reason: unknown };
@@ -38,7 +45,7 @@ export class MountainProjectTicks implements TickProvider {
 
   async post(input: ClimbTick): Promise<string> {
     const request = this.#request;
-    if (!request) throw new Error("This provider requires manual entry.");
+    if (!request) throw new ManualTickEntryRequiredError();
     const tick = mountainProjectTickSchema.parse(input);
     const publicResponse = await fetch(
       `https://www.mountainproject.com/api/v2/routes/${tick.climbId}`,
@@ -261,7 +268,7 @@ export class ClimbingTicks {
   async post(providerId: CatalogueProviderId, tick: ClimbTick): Promise<string> {
     const provider = this.#providers.find((item) => item.providerId === providerId);
     if (!provider) throw new Error("Tick provider is not configured.");
-    if (!provider.post) throw new Error("This provider requires manual entry.");
+    if (!provider.post) throw new ManualTickEntryRequiredError();
     return provider.post(tick);
   }
 

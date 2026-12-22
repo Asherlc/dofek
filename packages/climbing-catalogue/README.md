@@ -10,6 +10,65 @@ npm install @dofek/climbing-catalogue
 
 Requires Node.js 22.14 or newer. Ships ESM JavaScript and TypeScript declarations.
 
+## Unified catalogue
+
+Use `ClimbingCatalogue` for provider-agnostic area, route, and climb discovery.
+Configure read adapters once; pass returned area and climb items directly to the
+next operation.
+
+```ts
+import { ClimbingCatalogue } from "@dofek/climbing-catalogue/catalogue";
+import { MountainProjectCatalogueAdapter } from "@dofek/climbing-catalogue/mountain-project";
+import { OpenBetaCatalogueAdapter } from "@dofek/climbing-catalogue/openbeta";
+
+const catalogue = new ClimbingCatalogue({
+  adapters: [new MountainProjectCatalogueAdapter(fetch), new OpenBetaCatalogueAdapter(fetch)],
+});
+
+const { areas, complete, issues } = await catalogue.searchAreas("Cragmont Park");
+const selected = areas[0];
+if (selected) {
+  const { climbs, childAreas } = await catalogue.getAreaRoutes(selected);
+  console.log(complete, issues, climbs[0]?.attribution, childAreas);
+}
+```
+
+`searchNearby(latitude, longitude, radiusMeters)` uses the same area result
+shape. `getAreaRoutes` asks each source represented by the selected area for
+direct child areas and direct routes. Child areas are returned as selectable
+area items; following one does not recursively load its descendants.
+`searchClimbs(name)` returns grouped suggestions with each candidate's original
+provider result, match evidence, URL, provider ID, and external ID. Check
+`complete` and `issues` on every result: unsupported operations, partial lists,
+and provider failures remain visible.
+
+Configure `logbooks` with caller-owned `TickProvider` instances to enable
+`postTick(selectedClimb, tick)`. The selected climb supplies its primary name
+and native ID; the caller supplies the date, discipline, and outcome, with
+optional grade and notes. Writes go only to configured logbooks using the primary native identity
+and unambiguous, conflict-free explicit provider references. Display grouping
+and name similarity never authorize another provider write. The result includes
+one outcome per configured logbook and explicit unresolved, missing, skipped,
+and failed states. A Mountain Project logbook without an authorized session is
+reported as skipped for manual entry. Each configured provider receives at most
+one write attempt per call. The catalogue treats each call to `postTick` as a new tick.
+After a partial result, check the logbook for any unconfirmed write. Replaying
+the entire call can duplicate ticks that already succeeded.
+
+The facade does not load credentials, grant provider permissions, or persist
+results. A returned climb selection carries its native candidate and only
+verified destination IDs for tick posting. Direct reference groups are checked
+against returned candidates and conflicting identity facts; a primary's
+explicit provider reference is eligible when its target was not returned and
+no competing reference claim exists. Display-only grouping never authorizes a
+write. Pass a selection returned by this facade to `postTick`; constructing or
+altering selections yourself bypasses the discovery checks. Only configured
+logbooks contribute outcomes or determine completion. Configure each adapter's transport and token or application-key policy
+according to that provider's section below. Public providers can return
+incomplete data; `complete` records only what their responses establish.
+`ClimbingCatalogueSearch` and the provider adapters remain available for callers
+that need their lower-level source-specific results.
+
 ## Search
 
 ```ts
@@ -46,7 +105,8 @@ the original seed is unchanged. Provider results validate before matching.
 An unsuccessful provider request rejects with `CatalogueSearchError`, an
 [`AggregateError`](https://tc39.es/ecma262/multipage/control-abstraction-objects.html#sec-aggregate-error-objects)
 whose `errors` retains the original failures, whose `sources` retains successful
-source results, and whose message has one display line per failed provider.
+source results, whose `failures` pairs each failed provider ID with its original
+error, and whose message has one display line per failed provider.
 A failed native lookup leaves other discovery on the original
 seed; it is not requested twice. Callers own error reporting, user messages,
 caching, scheduling, and retry policy; see the [search implementation](src/search.ts).
@@ -104,7 +164,9 @@ for (const source of sources) {
   if (source.status !== "ok") continue;
   const area = source.areas[0];
   if (!area) continue;
-  const routes = await search.getAreaRoutes(source.providerId, area.externalId);
+  const routes = await search.getAreaRoutes(source.providerId, area.externalId, {
+    includeChildren: true,
+  });
   if (routes.status === "ok") {
     for (const route of routes.candidates) {
       console.log(route.providerId, route.url, route.grade, route.pitches);
@@ -116,6 +178,11 @@ for (const source of sources) {
 Both area searches return one result per configured adapter in input order.
 `getAreaRoutes` returns one result for the specified provider. Each result
 identifies the provider. Check `status` before reading its data.
+The optional third argument `{ includeChildren: true }` asks for direct child
+areas in the same result. Children are capped at 200, deduplicated by native ID,
+and validated against their provider before returning. Providers that cannot
+list children omit `childAreas`; default calls retain their existing request
+budgets.
 
 - `ok` carries `areas` or `candidates` with `searchArea`. Check `complete` even
   when the list is empty. Areas include the native ID, URL, name, root-to-parent
@@ -126,11 +193,49 @@ identifies the provider. Check `status` before reading its data.
 - `failed` carries the provider error. Successful results from other providers
   remain available. Invalid area names or nearby inputs reject before dispatch.
 
+Kaya uses the public GraphQL `webSearchForLocation` and
+`webClimbsForLocation` operations in the [observed web client bundle](https://kaya-app.kayaclimb.com/static/js/main.43b335fd.chunk.js).
+It recognizes destination, area, and subarea location type IDs `2`, `3`, and
+`4`; other types are excluded. Area route lookup sends only the requested ID,
+filters climbs to the deepest matching outdoor location, deduplicates by climb
+ID, and echoes the requested area with null name/coordinates when no returned
+climb confirms it. Route lists are capped at 100 and remain incomplete because
+public result totals are unavailable. Area search returns at most 25 results.
+The public climb shape omits wallarea data. Nearby discovery is unsupported.
+KAYA child areas come from `webLocationsForLocation` in the same public GraphQL
+request and remain incomplete because the response has no verified total.
+Area search and child results include the reported parent chain, bounded to
+three parent levels; missing parent data remains an empty ancestry.
+The caller supplies the token resolver; access and consent remain governed by
+Kaya's permissions.
+
+TheCrag browser area search uses `/api/lookup/node` and filters `type: area`;
+browser use of secondary endpoints may require special permission under the
+[site API terms](https://www.thecrag.com/article/API).
+The app adapter uses the documented area prefix endpoint and does not fall back
+to browser lookup. App access requires the caller-authorized application key;
+the adapter omits browser credentials. The app facet response has not been
+verified with a real application key. Both area searches return at most 25
+results and are incomplete because these responses provide no verified total.
+theCrag direct child-area reads use `/api/node/id/{id}/children/area` only when
+requested and remain incomplete because the response supplies no verified total.
+If that optional request fails or returns malformed data, validated routes remain
+available and the facade reports a failed child-area issue.
+Nearby search walks nested map
+children, preserves ancestor names, range-checks centers, deduplicates IDs, and
+filters by distance. Area URLs use the site's
+[`/en/climbing/world/area/{id}`](https://www.thecrag.com/en/climbing/world/area/11740915)
+form. Area route reads validate direct parent IDs and route types, reuse route
+detail conversion, cap at 200 routes, and remain incomplete. See the [official API overview](https://www.thecrag.com/article/API)
+and [published API samples](https://github.com/intiluha/thecrag-android-unofficial/tree/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/api-samples).
+
 [Mountain Project](src/mountain-project.ts) uses one
 [search request](https://www.mountainproject.com/api/v2/search?q=Yosemite&from=0)
 (POST with type `Area`) or one
 [area read](https://www.mountainproject.com/api/v2/areas/105734057).
-It lists direct route children only. No verified radius query is available.
+It reads direct route and area children from that same area response; child-area
+completeness is asserted only when the response's child count confirms the list.
+No verified radius query is available.
 The observed [multi-pitch route JSON](https://www.mountainproject.com/api/v2/routes/105833505)
 provides a pitch count and a summary grade, which cannot establish pitch grades.
 
@@ -140,8 +245,11 @@ for `areas`, `cragsWithin` and `area`. Nearby results always report
 area coordinates. The viewport clips at ±180° longitude and approximates its
 width using latitude, so it can miss areas across the date line or near the poles.
 Each area search returns at most 25 areas per provider. Route reads stop at
-200 direct climbs. OpenBeta checks area metadata first and skips expansion of
-non-leaf or oversized areas. Neither adapter recursively descends into subareas.
+200 direct climbs. With `includeChildren`, OpenBeta reads direct `children` from
+the initial area query, including for non-leaf and oversized areas; see the
+upstream [Area definition](https://raw.githubusercontent.com/OpenBeta/openbeta-graphql/develop/src/graphql/schema/Area.gql).
+OpenBeta checks area metadata first and skips expansion of non-leaf or oversized
+areas. Neither adapter recursively descends into subareas.
 
 OpenBeta [published pitches](https://github.com/OpenBeta/openbeta-graphql/blob/develop/src/graphql/schema/Climb.gql)
 appear in optional `candidate.pitches` in ascending `pitchNumber` order with

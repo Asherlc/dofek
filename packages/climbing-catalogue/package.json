@@ -30,6 +30,7 @@
   ],
   "exports": {
     ".": "./src/search.ts",
+    "./catalogue": "./src/catalogue.ts",
     "./contracts": "./src/contracts.ts",
     "./matching": "./src/matching.ts",
     "./geometry": "./src/geometry.ts",
@@ -47,6 +48,10 @@
       ".": {
         "types": "./dist/search.d.ts",
         "import": "./dist/search.js"
+      },
+      "./catalogue": {
+        "types": "./dist/catalogue.d.ts",
+        "import": "./dist/catalogue.js"
       },
       "./contracts": {
         "types": "./dist/contracts.d.ts",

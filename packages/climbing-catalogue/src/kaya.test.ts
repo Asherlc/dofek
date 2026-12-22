@@ -2,6 +2,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CatalogueSeed } from "./contracts.ts";
+import { kayaClimb as climb } from "./fixtures/kaya.ts";
 import { KayaCatalogueAdapter, KayaTicks } from "./kaya.ts";
 
 const seed: CatalogueSeed = {
@@ -12,21 +13,6 @@ const seed: CatalogueSeed = {
   kind: "route",
   setting: "outdoor",
   locations: [],
-};
-const climb = {
-  id: "1062267",
-  slug: "Cragmont-Crack",
-  name: "Cragmont Crack",
-  climb_type: { name: "Routes" },
-  grade: { name: "5.6" },
-  gym: null,
-  board: null,
-  destination: { id: "1720", name: "Berkeley", latitude: "37.89", longitude: "-122.27" },
-  area: { id: "46806", name: "Cragmont Park" },
-  subarea: null,
-  angle: -20,
-  description: "crimps",
-  tags: [],
 };
 const nativeSeed: CatalogueSeed = { ...seed, providerId: "kaya", externalId: climb.id };
 const response = (rows: unknown[]) => Response.json({ data: { webSearchForClimb: rows } });
