@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readWorkflow } from "./deploy-publication.test-helpers.ts";
 
 const changedStep = workflowStep(
   ".github/workflows/version-npm.yml",
@@ -55,6 +56,13 @@ function discoveryOverrides(packages: string, scopePackages = "[]") {
 }
 
 describe("npm version discovery", () => {
+  it("allows same-repository release completion on the same main SHA", () => {
+    const condition = readWorkflow(".github/workflows/version-npm.yml").jobs.version.if;
+    expect(condition).toContain("github.ref == 'refs/heads/main'");
+    expect(condition).toContain("github.event.workflow_run.head_repository.full_name == github.repository");
+    expect(condition).not.toContain("github.sha != github.event.workflow_run.head_sha");
+  });
+
   it("accepts the tested commit when origin/main only has unrelated newer changes", () => {
     const fixture = makeAheadFixture();
     try {

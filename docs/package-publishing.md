@@ -21,10 +21,10 @@ inputs within the package remain eligible.
 A missing tag indicates pending publication. The workflow holds that package
 and its [workspace dependencies](https://lerna.js.org/docs/api-reference/commands#include-dependencies)
 back so a dependency bump cannot cause a second bump of the pending package.
-Other packages can proceed. If main advances during publication, the
+Other packages can proceed. The
 [completion event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
-triggers another check of main so edits made while a tag was missing
-remain eligible. A stale run defers when newer manifests have landed.
+triggers another check of main even after a retry on the same commit.
+This picks up changes held while a tag was missing. A stale run defers when newer manifests have landed.
 
 [Lerna independent versioning](https://lerna.js.org/docs/features/version-and-publish)
 applies patch bumps to the selected packages and their dependents.
