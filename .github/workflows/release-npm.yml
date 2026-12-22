@@ -149,8 +149,14 @@ jobs:
             VERSION="${TAG##*@}"
             # Find the commit that introduced this manifest version. Requires
             # the full history checked out (fetch-depth: 0 above).
-            VERSION_PATTERN=$(printf '%s' "$VERSION" | sed 's/[.+]/[&]/g')
-            COMMIT=$(git log -1 --first-parent --format=%H --pickaxe-regex -S "\"version\"[[:space:]]*:[[:space:]]*\"$VERSION_PATTERN\"" -- "$REL_PATH/package.json")
+            HISTORY=$(git log --first-parent --format=%H -- "$REL_PATH/package.json")
+            COMMIT=""
+            while read -r REVISION; do
+              [ -n "$REVISION" ] || break
+              ROOT_VERSION=$(git show "$REVISION:$REL_PATH/package.json" | jq -er '.version')
+              [ "$ROOT_VERSION" = "$VERSION" ] || break
+              COMMIT="$REVISION"
+            done <<< "$HISTORY"
             if [ -z "$COMMIT" ]; then
               echo "No commit found that introduced $VERSION in $REL_PATH/package.json." >&2
               exit 1

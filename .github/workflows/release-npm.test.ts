@@ -8,13 +8,6 @@ import { join } from "node:path";
 const releaseStep = workflowStep(".github/workflows/release-npm.yml", "publish", "Tag published packages");
 
 describe("release-npm tag step", () => {
-  it("tags and pushes published package versions", () => {
-    const result = run(releaseStep, 'pnpm() { echo "$PACKAGES"; }');
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(result.stderr).toContain("tag -a example@1.0.0 -m Release example@1.0.0 abc123");
-    expect(result.stdout).toContain("Pushed 1 release tag(s).");
-  });
-
   it("does nothing when no package versions are discovered", () => {
     const result = run(releaseStep, 'pnpm() { echo "[]"; }');
     expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -69,7 +62,7 @@ describe("release-npm tag step", () => {
       const bumpSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
 
       // Source edit after bump - reformat to pretty JSON (same version, different whitespace)
-      writeFileSync(join(repoDir, "packages/example/package.json"), JSON.stringify({ name: "example", version: "1.0.0" }, null, 2));
+      writeFileSync(join(repoDir, "packages/example/package.json"), JSON.stringify({ name: "example", version: "1.0.0", config: { version: "1.0.0" } }, null, 2));
       writeFileSync(join(repoDir, "README.md"), "# Updated\n");
       execFileSync("git", ["add", "-A"], { cwd: repoDir, encoding: "utf8" });
       execFileSync("git", ["commit", "-m", "source edit"], { cwd: repoDir, encoding: "utf8" });

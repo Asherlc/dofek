@@ -149,9 +149,19 @@ jobs:
               continue
             fi
             TAG="refs/tags/$NAME@$VERSION"
-            # Check if tag exists, is ancestor of HEAD, and has no diffs.
-            if git show-ref --verify --quiet "$TAG" &&
-              git merge-base --is-ancestor "$TAG" HEAD &&
+            if git show-ref --verify --quiet "$TAG"; then
+              :
+            else
+              STATUS=$?
+              if [ "$STATUS" -eq 1 ]; then
+                echo "has_changes=false" >> "$GITHUB_OUTPUT"
+                echo "Waiting for published package tag $TAG to become visible."
+                exit 0
+              fi
+              exit "$STATUS"
+            fi
+            # Existing tags must be ancestors; compare each package path to its tag.
+            if git merge-base --is-ancestor "$TAG" HEAD &&
               git diff --quiet "$TAG" HEAD -- "$LOCATION"; then
               continue
             else

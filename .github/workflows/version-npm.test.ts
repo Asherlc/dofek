@@ -61,7 +61,7 @@ describe("npm version discovery", () => {
     }
   });
 
-  it("includes a package with no release tag", () => {
+  it("defers the batch when a published package tag is not visible yet", () => {
     const overrides = [
       "unset -f git",
       "git() { return 1; }",
@@ -69,8 +69,9 @@ describe("npm version discovery", () => {
     ].join("\n");
     const result = run(changedStep, overrides);
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout).toContain("has_changes=true");
-    expect(result.stdout).toContain("packages=example");
+    expect(result.stdout).toContain("has_changes=false");
+    expect(result.stdout).toContain("Waiting for published package tag");
+    expect(result.stdout.split("\n")).not.toContain("packages=example");
   });
 
   it("skips versioning while a release is pending (E404)", () => {

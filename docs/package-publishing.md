@@ -31,7 +31,10 @@ The automatic path is:
    CLI's registry-inspection command ([npm view](https://docs.npmjs.com/cli/v11/commands/npm-view)).
 3. The workflow [compares each package directory](https://git-scm.com/docs/git-diff)
    with its own `<name>@<version>` tag. It includes a package if its files
-   changed or the tag is missing or outside the current commit's history.
+   changed or the tag is outside the current commit's history. If any tag
+   is missing, the batch waits for publication to finish. After the tags
+   arrive, the next successful CI run on main checks again. To check sooner,
+   run `version-npm.yml` manually on main.
    This catches changes that landed before another package's more recent
    release, which [Lerna's shared comparison point](https://github.com/lerna/lerna/blob/v10.1.3/libs/core/src/lib/collect-updates/collect-project-updates.ts)
    can miss. The workflow passes those names to
