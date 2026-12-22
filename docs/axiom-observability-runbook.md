@@ -463,6 +463,24 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   from ClickHouse read timing. They do not establish that a screen was blocked
   or that a release improved page speed. Follow up with comparable post-release
   mixed-request samples and retained traces before attributing user impact.
+- `activity.powerZones` may include numeric elapsed durations in
+  `activityPowerZones`: `activityLookupMs` for the Postgres activity lookup
+  and summary enrichment,
+  `thresholdActivityMs` for the Postgres activity and dated FTP query,
+  `normalizedPowerMs` for the ClickHouse normalized-power read,
+  `activityWindowMs` for resolving the visible activity sensor window, and
+  `zoneReadMs` for the ClickHouse power-zone read and mapping. A phase is
+  omitted when its conditional work is skipped. Durations are recorded when
+  the awaited phase completes or fails. They do not identify query contents,
+  activity IDs, or health values. Compare their summed elapsed duration with
+  the procedure duration. Each sequential phase includes its own
+  `clickhouseReads` intervals, so compare those fields and never add them to
+  the phase duration. Elapsed phase measurements can include synchronous work
+  after an awaited operation and do not by themselves establish a user-visible
+  delay or production improvement.
+  See [activity power-zone instrumentation](../packages/server/src/routers/activity.ts),
+  [threshold reads](../packages/server/src/repositories/cycling-threshold-repository.ts),
+  and [request timing serialization](../packages/server/src/trpc-timing.ts).
 - The record is a snapshot taken at HTTP response finish, or at connection
   close for a `closedBeforeFinish` record. It does not wait
   for reads that are still outstanding, and a read that completes after

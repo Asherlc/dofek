@@ -10,6 +10,12 @@
   and actual Terraform/Swarm state as required by the [deployment runbook](../deploy/README.md#infrastructure-and-application-releases)
   before recovery. Publication remains pending.
 
+## 2026-12-21 (UTC) — Activity power-zone latency attribution unresolved
+
+- **Evidence and impact.** Axiom recorded `activity.powerZones` at 17:22:32.482 UTC with `trpc.slow_request` total 3,844 ms and procedure duration 3,838 ms. Its four ClickHouse read enqueue offsets were 111, 111, 156, and 3,802 ms from procedure start. The third read included 1,272 ms queued and 91 ms after admission. The fourth read took 32 ms. No sampled span explains the gap from about 1,519 ms to 3,802 ms. The web client streams results and the mobile client batches them, but the client responsible for this request is unknown. Signal `b1a7471a9` was present at 17:19:56 UTC. Builds `b1a7471a9` and `44ffe219d` did not establish request attribution.
+- **Cause and fix.** The contribution of activity lookup/enrichment, the Postgres dated threshold query, normalized power, activity-window resolution, and zone read was not established. `activity.powerZones` now records only fixed-name elapsed durations at those existing await boundaries in the existing slow-request record. Query and response semantics are unchanged.
+- **Validation and follow-up.** Focused deterministic regression tests verify real phase measurement, skipped phase omission, procedure isolation, and privacy. After release, inspect a new slow `activity.powerZones` record to locate the elapsed phase contribution. These measurements do not establish that the same phase caused the earlier sample or that production latency improved. See the [Axiom slow tRPC request guide](axiom-observability-runbook.md#slow-trpc-requests) and [instrumentation](../packages/server/src/trpc-timing.ts).
+
 ## 2026-12-20 (UTC) — Sleep analysis repeated episode joins
 
 - **Symptoms and impact.** Axiom mobile Sleep visible waits on Dec 19 at 19:12:50 UTC were 2–5 seconds. On Dec 20 at 07:51:16 UTC they were 1–2 seconds. `recovery.sleepAnalytics` took 2,474/1,613 ms and 2,469/1,606 ms after admission. `recovery.sleepConsistency` took 2,359/1,622 ms. Five `sleep.stagesByDate` procedures took 732–4,780 ms.

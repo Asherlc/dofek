@@ -40,6 +40,14 @@ export interface PmcChartTiming {
   buildMs?: number;
 }
 
+interface ActivityPowerZonesTiming {
+  activityLookupMs?: number;
+  thresholdActivityMs?: number;
+  normalizedPowerMs?: number;
+  activityWindowMs?: number;
+  zoneReadMs?: number;
+}
+
 const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
 
 interface ActivityRouteTiming {
@@ -59,10 +67,26 @@ export interface ProcedureTiming {
   foodByDate?: { settingsMs?: number; entriesMs?: number; nutritionMs?: number };
   weekListV2?: WeekListV2Timing;
   pmcChart?: PmcChartTiming;
+  activityPowerZones?: ActivityPowerZonesTiming;
   activityRoute?: ActivityRouteTiming;
 }
 
 export const activeProcedure = new AsyncLocalStorage<ProcedureTiming>();
+
+export async function measurePowerZonePhase<T>(
+  phase: keyof ActivityPowerZonesTiming,
+  read: () => Promise<T>,
+): Promise<T> {
+  const procedure = activeProcedure.getStore();
+  if (procedure?.path !== "activity.powerZones") return read();
+  const startedAt = performance.now();
+  try {
+    return await read();
+  } finally {
+    procedure.activityPowerZones ??= {};
+    procedure.activityPowerZones[phase] = Math.round(performance.now() - startedAt);
+  }
+}
 
 interface CompletedProcedure {
   state: ProcedureTiming;
@@ -171,6 +195,8 @@ export class TrpcTiming {
         foodByDate: state.foodByDate,
         weekListV2: state.weekListV2,
         pmcChart: state.pmcChart,
+        activityPowerZones:
+          state.path === "activity.powerZones" ? state.activityPowerZones : undefined,
         activityRoute: state.path === "activity.route" ? state.activityRoute : undefined,
       })),
     );
