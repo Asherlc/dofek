@@ -327,9 +327,21 @@ the lookup. It can overlap database time and does not measure a stall directly.
 
 When a pool is available, zero `poolIdleAtStart` and positive
 `poolWaitingAtStart` show contention at the start of the lookup. These
-[pool counts](../src/db/pool-metrics.ts) cannot time an individual checkout.
-Unexplained time can include checkout, transport and scheduling. Compare
-[pool gauges](#postgresql-pool-gauges) and check a sampled trace for confirmation.
+[pool counts](../src/db/pool-metrics.ts) are snapshots, not per-request queue
+measurements. The unsampled slow event also includes numeric `checkoutMs`,
+`handoffSchedulingMs`, and `freshConnection` (1 or 0). Checkout duration runs
+from immediately before the explicit pool checkout call until its continuation
+resumes, including when checkout rejects. `freshConnection` (1 new, 0 reused)
+and handoff scheduling are available only after a client is assigned. Handoff
+measures from the pool's `acquire` event until that same continuation resumes,
+so it is included in checkout. The time before
+`acquire` cannot overlap handoff scheduling. Event loop activity may overlap
+either interval. `durationMs - checkoutMs` is the post-checkout remainder,
+including query execution, result parsing, and other lookup overhead. A fresh
+connection can include queueing and connection setup. A reused connection does
+not imply the pool was uncontended. These measurements separate intervals but
+do not prove a cause. The [public `pg.Pool` events](https://node-postgres.com/apis/pool)
+expose connection, acquisition, and release lifecycle events.
 
 Find the enclosing span in `dofek-traces` and compare it with the
 `pg-pool.connect` and PostgreSQL query spans on the same trace. These

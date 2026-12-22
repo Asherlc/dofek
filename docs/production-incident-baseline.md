@@ -45213,6 +45213,12 @@ on recurrence. The cause and frequency remain open.
 - **Cause.** The pinned pod required a noninteractive Git clone. The runner received a credential challenge during ref discovery. The exact upstream trigger is unknown. An anonymous checkout of v5.2.4 resolved to the pinned commit, and its files matched the extracted archive.
 - **Fix and follow-up.** The [local podspec](../packages/mobile/plugins/ReachabilitySwift.podspec) selects the same source through [CocoaPods HTTP download and SHA-256 verification](https://guides.cocoapods.org/syntax/podspec.html#source). Archive availability remains an external dependency. Compare any changed archive with the pinned source before updating the checksum.
 
+## 2026-12-21 17:22:17.139 UTC — Session lookup delay cause unresolved
+
+- **Evidence and impact.** A `trpc.slow_request` took 2,160 ms. Its unsampled `session.slow_lookup` took 807 ms with three waiting pool clients, no idle clients at lookup start, and 329 ms event-loop active time. PostgreSQL timing was 0.802 ms before the latest statement and 0.028 ms through row projection. No saved trace was available. A specific user impact was not established.
+- **Cause.** Unknown. The available event did not attribute the unexplained interval.
+- **Fix and follow-up.** Unsampled slow lookups now record request checkout duration, acquire-to-continuation scheduling delay, and fresh-versus-reused client. `durationMs - checkoutMs` is the remaining lookup time. These timings distinguish intervals only. Inspect a matching trace and pool gauges before attributing a future delay.
+
 ## 2026-12-20 01:06:25 UTC — Climbing findings timing lacked repository split
 
 - **Evidence and impact.** A standalone `insights.findings` event on `dofek-web` recorded 376 ms HTTP time, 370 ms procedure time, and 366 ms aggregate `climbingMs`, with no matching sampled span. The available record did not show how the parallel climbing volume and attempt reads split that time. Client impact and database attribution remain unknown. A nearby batch record was excluded because it could not be attributed to this standalone request.
