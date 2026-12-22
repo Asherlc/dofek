@@ -12,16 +12,14 @@ import {
 import { presentActivityMetricSource } from "./activity-metric-source-presentation.ts";
 import type { ActivitySensorQueryStore, ActivitySensorWindow } from "./activity-sensor-types.ts";
 
-type ActivitySkinTemperatureSqlUsage = "catalog" | "stream";
-
 /** Decoded temperature is filtered by strap measurement time, not the upload/reception day. */
-function buildActivitySkinTemperatureSamplesSql(usage: ActivitySkinTemperatureSqlUsage) {
+function buildActivitySkinTemperatureSamplesSql(candidateBinding: "AS" | "AS MATERIALIZED") {
   return `SELECT id, CAST(NULL, 'Nullable(UUID)') AS activity_id,
     recorded_at, provider_id, source_name AS device_id, scalar,
     coalesce(device_priority, provider_priority, 1000) AS provider_priority,
     '' AS measurement_kind, 'skin_temperature' AS channel
   FROM (
-    WITH temperature_candidates AS${usage === "catalog" ? " MATERIALIZED" : ""} (
+    WITH temperature_candidates ${candidateBinding} (
       -- Filter by measurement timestamp first; late receipts may land on any recorded_date.
       SELECT sample.id AS id, sample.measured_at AS recorded_at,
         health_sensor.provider_id AS provider_id, sample.source_name AS source_name,
@@ -89,7 +87,7 @@ function buildActivitySkinTemperatureSamplesSql(usage: ActivitySkinTemperatureSq
   ) AS selected_temperature`;
 }
 
-export const activitySkinTemperatureSamplesSql = buildActivitySkinTemperatureSamplesSql("stream");
+export const activitySkinTemperatureSamplesSql = buildActivitySkinTemperatureSamplesSql("AS");
 
 export function activityMetricParams(window: ActivitySensorWindow) {
   return {
@@ -130,7 +128,7 @@ export async function getActivityMetricSources(
       FROM (${activityMetricSamplesSql})
       UNION ALL
       SELECT id, activity_id, recorded_at, channel, provider_id, device_id, provider_priority
-      FROM (${buildActivitySkinTemperatureSamplesSql("catalog")})
+      FROM (${buildActivitySkinTemperatureSamplesSql("AS MATERIALIZED")})
     ), source_samples AS (
       SELECT *, ${activityMetricSourceIdSql} AS source_id FROM source_candidates
     )
