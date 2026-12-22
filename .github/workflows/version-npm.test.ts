@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { makeAheadFixture, run, workflowStep } from "./npm-release.test-helpers.ts";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -116,10 +116,17 @@ describe("npm version discovery", () => {
     const directory = makeTaggedRepo(["a"]);
     try {
       for (const path of ["README.md", "docs/guide.mdx", "src/a.test.ts", "src/a.spec.ts", "__tests__/a.ts", "Tests/a.swift", "BridgeTests/a.swift", "tests/a.ts", "test/a.ts"]) {
-        mkdirSync(join(directory, path, ".."), { recursive: true });
-        writeFileSync(join(directory, path), "test-only edit\n");
+        const file = join(directory, "packages/a", path);
+        mkdirSync(join(file, ".."), { recursive: true });
+        writeFileSync(file, "test-only edit\n");
       }
       commitEdit(directory, ["."], "documentation and test edits");
+      const diff = spawnSync("git", ["diff", "--name-only", "a@1.0.0..HEAD", "--", "packages/a"], {
+        cwd: directory,
+        encoding: "utf8",
+      });
+      expect(diff.status, diff.stderr).toBe(0);
+      expect(diff.stdout.trim()).not.toBe("");
       const result = run(changedStep, discoveryOverrides(inventory(["a"])), directory);
       expect(result.status, result.stdout + result.stderr).toBe(0);
       expect(result.stdout).toContain("has_changes=false");
