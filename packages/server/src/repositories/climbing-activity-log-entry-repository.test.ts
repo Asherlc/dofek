@@ -637,6 +637,7 @@ describe("ClimbingActivityLogEntryRepository", () => {
   it.each(climbingMapTestCases())("$name", async (c) => {
     const execute = vi.fn().mockResolvedValueOnce(c.groups);
     if (c.mapLogs) execute.mockResolvedValueOnce(c.mapLogs.map(climbingMapPinDatabaseFixture));
+    if (c.detailLogs.length > 0) execute.mockResolvedValueOnce([]);
     for (const logs of c.detailLogs)
       execute.mockResolvedValueOnce(logs.map(climbingLogDatabaseFixture));
     const repo = new ClimbingActivityLogEntryRepository({ execute }, "user", "UTC", c.access);
