@@ -1,8 +1,9 @@
 # Package publishing
 
 Dofek publishes reusable TypeScript packages from this monorepo and mirrors
-native packages into dedicated SwiftPM repositories. Both release paths run
-only after the `CI` workflow succeeds for the current `main` commit.
+native packages into dedicated SwiftPM repositories. Automatic npm releases
+use the commit that passed CI on `main`, even if another merge lands during
+the build.
 
 ## npm architecture
 
@@ -22,10 +23,14 @@ JavaScript and declarations
 
 The automatic path is:
 
-1. `.github/workflows/version-npm.yml` receives a successful `CI`
-   `workflow_run` for `main`.
-2. The workflow mints a short-lived GitHub App installation token, verifies
-   that the tested commit is still current, and skips when any current package
+1. Both npm workflows accept successful [CI runs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
+   for pushes to this repository's `main` branch. They [check out the tested SHA](https://github.com/actions/checkout#usage)
+   from `workflow_run.head_sha`. Manual runs use the SHA selected at dispatch
+   on `main`. This keeps [untrusted PR code](https://docs.github.com/en/actions/reference/security/secure-use#mitigating-the-risks-of-untrusted-code-checkout)
+   out of privileged release jobs.
+2. `.github/workflows/version-npm.yml` mints a short-lived GitHub App token.
+   It defers a bump if package manifests or `lerna.json` changed on `main`
+   after the tested commit. It also skips when any current package
    version is absent from the npm registry (a release is already in flight).
    The guard queries exact package versions with `npm view`, which is the npm
    CLI's registry-inspection command ([npm view](https://docs.npmjs.com/cli/v11/commands/npm-view)).
@@ -44,7 +49,8 @@ The automatic path is:
    enables squash auto-merge after required checks pass. Publication and
    tagging happen separately.
 4. After the version pull request merges and `CI` succeeds again,
-   `.github/workflows/release-npm.yml` builds every package in `lerna.json`,
+   `.github/workflows/release-npm.yml` uses the same commit for the native
+   build and publication. It builds every package in `lerna.json`,
    runs the public-package unit suite, and publishes with
    `pnpm --recursive publish`. Private application workspaces are skipped.
 5. npm authenticates the publish job with a short-lived GitHub OIDC credential
@@ -64,9 +70,11 @@ Lerna uses [git describe](https://git-scm.com/docs/git-describe), which
 considers annotated tags by default. The workflow creates
 [annotated tags](https://git-scm.com/docs/git-tag) on the first-parent commit
 introducing each manifest version. This keeps changes made during a delayed
-publication eligible for the next version PR. Use
-[npm provenance](https://docs.npmjs.com/generating-provenance-statements)
-to identify the actual build revision.
+publication eligible for the next version PR. To verify the build revision,
+compare the SHA in the release run's `oura-ble-ios-<sha>` artifact name with
+the triggering CI commit. Check [npm provenance](https://docs.npmjs.com/generating-provenance-statements)
+for the publishing workflow. A [workflow_run event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
+can have a newer default-branch SHA than the tested checkout.
 
 ### Recovering a failed release
 

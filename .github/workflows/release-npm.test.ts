@@ -1,13 +1,65 @@
 import { describe, it, expect } from "vitest";
-import { run, workflowStep } from "./npm-release.test-helpers.ts";
+import { makeAheadFixture, run, workflowStep } from "./npm-release.test-helpers.ts";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const releaseStep = workflowStep(".github/workflows/release-npm.yml", "publish", "Tag published packages");
+const currentStep = workflowStep(".github/workflows/release-npm.yml", "publish", "current");
 
 describe("release-npm tag step", () => {
+  it("accepts a tested commit behind an unrelated origin/main update", () => {
+    const fixture = makeAheadFixture();
+    try {
+      const result = run(currentStep,
+        `unset -f git\nexport TESTED_SHA=${fixture.testedSha}\nexport NATIVE_SHA=${fixture.testedSha}`, fixture.repo);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+    } finally {
+      rmSync(fixture.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("fails when the checked out commit does not match the tested SHA", () => {
+    const fixture = makeAheadFixture();
+    try {
+      const result = run(currentStep,
+        `unset -f git\nexport TESTED_SHA=deadbeef\nexport NATIVE_SHA=${fixture.testedSha}`, fixture.repo);
+      expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    } finally {
+      rmSync(fixture.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("fails when the native artifact SHA does not match the tested SHA", () => {
+    const fixture = makeAheadFixture();
+    try {
+      const result = run(currentStep,
+        `unset -f git\nexport TESTED_SHA=${fixture.testedSha}\nexport NATIVE_SHA=deadbeef`, fixture.repo);
+      expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    } finally {
+      rmSync(fixture.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("fails when the tested SHA is not an ancestor of origin/main", () => {
+    const fixture = makeAheadFixture();
+    try {
+      execFileSync("git", ["-C", fixture.repo, "checkout", "--orphan", "unrelated-main"], { stdio: "ignore" });
+      execFileSync("git", ["-C", fixture.repo, "rm", "-rf", "."], { stdio: "ignore" });
+      writeFileSync(join(fixture.repo, "other.txt"), "unrelated history");
+      execFileSync("git", ["-C", fixture.repo, "add", "."]);
+      execFileSync("git", ["-C", fixture.repo, "commit", "-m", "unrelated main"]);
+      execFileSync("git", ["-C", fixture.repo, "update-ref", "refs/remotes/origin/main", "HEAD"]);
+      execFileSync("git", ["-C", fixture.repo, "checkout", "--detach", fixture.testedSha], { stdio: "ignore" });
+      const result = run(currentStep,
+        `unset -f git\nexport TESTED_SHA=${fixture.testedSha}\nexport NATIVE_SHA=${fixture.testedSha}`, fixture.repo);
+      expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    } finally {
+      rmSync(fixture.directory, { recursive: true, force: true });
+    }
+  });
+
   it("does nothing when no package versions are discovered", () => {
     const result = run(releaseStep, 'pnpm() { echo "[]"; }');
     expect(result.status, result.stdout + result.stderr).toBe(0);
